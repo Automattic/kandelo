@@ -4147,14 +4147,15 @@ PHP 8.5.13's CLI is also a lazy executable at `/usr/bin/php` (with a
 first use. The shell also carries GD as a lazy PHP extension at
 `/usr/lib/php/extensions/gd.so`. Run `php -d extension=gd.so --ri gd` to see
 its PNG and JPEG support. PHP 8.5 includes OPcache in the executable, with
-caching disabled by default. The PHP-FPM images explicitly enable its file-cache-only mode
-because cross-process shared-memory caching remains unsupported.
+caching disabled by default. OPcache maps its shared memory `MAP_PRIVATE`, so
+each process keeps its own cache. The PHP-FPM images explicitly enable its
+file-cache-only mode so that workers share compiled scripts on disk.
 Their cache tree is owned by the PHP-FPM worker account (`nobody`), so
 workers can update prewarmed entries and cache new scripts. CLI caching
 stays disabled in these images: terminal commands run as `maker`, which
-does not own the server cache. To enable CLI caching, explicitly select
-a separate writable directory with `-d opcache.enable_cli=1` and
-`-d opcache.file_cache=/path/to/your/cache`.
+does not own the server cache. To enable CLI caching, pass
+`-d opcache.enable_cli=1`. To also keep a file cache, select a separate
+writable directory with `-d opcache.file_cache=/path/to/your/cache`.
 Composer 2.10.3 is a separate lazy archive at `/usr/bin/composer`
 (also `/bin/composer`). Its package pins the upstream signed PHAR by SHA-256
 and carries the PHAR, curl, and zip PHP extensions. The launcher enables those

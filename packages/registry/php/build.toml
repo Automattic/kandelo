@@ -21,6 +21,8 @@ commit      = "UNPUBLISHED"
 # built-in, opt-in OPcache with a deterministic file-cache arena (19), then
 # move to PHP 8.5.13, whose file cache loads attributed constants on 32-bit
 # targets (22), then add the shared GD extension with PNG and JPEG support
-# (23), then retain the libc fnmatch export required by curl.so (24).
-revision = 32
+# (23), then retain the libc fnmatch export required by curl.so (24), then map
+# opcache's shared memory MAP_PRIVATE instead of rejecting its normal mode
+# (33).
+revision = 33
 publication_state = "pending"

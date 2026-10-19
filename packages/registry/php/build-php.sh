@@ -685,48 +685,10 @@ p.write_text(s.replace(anchor, recheck + anchor, 1))
 PY
 fi
 
-# PHP requires one shared-memory backend to be compiled even when callers use
-# opcache.file_cache_only=1. The MAP_ANON backend is the only viable build-time
-# choice for this target, but Kandelo does not yet provide cross-process
-# MAP_SHARED: the normal opcache SHM mode would therefore give FPM workers
-# divergent cache/lock state. Enable the backend only so the file-cache path can
-# be built, then add a target guard below that rejects opcache startup unless
-# file-cache-only mode is explicitly configured. This is a documented runtime
-# boundary, not a claim that the configure probe's fork-sharing semantics pass.
-if [ -f configure ] && ! grep -q "wasm-opcache patch applied" configure; then
-    perl -i.bak -0pe 's/      have_shm_mmap_anon=no\n      ;;/      have_shm_mmap_anon=yes\n      ;; # wasm-opcache patch applied/' configure
-    rm -f configure.bak
-fi
-
-if [ -f ext/opcache/ZendAccelerator.c ] \
-   && ! grep -q "kandelo-opcache-file-cache-only" ext/opcache/ZendAccelerator.c; then
-    python3 - <<'PY'
-from pathlib import Path
-
-p = Path("ext/opcache/ZendAccelerator.c")
-s = p.read_text()
-marker = "\tfile_cache_only = ZCG(accel_directives).file_cache_only;\n"
-guard = """#if defined(__wasm__) /* kandelo-opcache-file-cache-only */
-\tif (!ZCG(accel_directives).file_cache_only) {
-\t\taccel_startup_ok = false;
-\t\tzend_accel_error_noreturn(
-\t\t\tACCEL_LOG_FATAL,
-\t\t\t\"Kandelo requires opcache.file_cache_only=1 because cross-process MAP_SHARED is unavailable.\");
-\t\treturn SUCCESS;
-\t}
-#endif
-\tfile_cache_only = ZCG(accel_directives).file_cache_only;
-"""
-if marker not in s:
-    raise SystemExit("opcache file-cache-only guard: startup marker not found")
-p.write_text(s.replace(marker, guard, 1))
-PY
-fi
-
 # PHP 8.5 always includes OPcache. Keep caching opt-in on Kandelo because
-# its default shared-memory backend requires unsupported cross-process
-# MAP_SHARED. Images explicitly enable the supported file-cache-only backend;
-# the startup guard above still rejects an explicitly enabled SHM backend.
+# its shared memory is private to each process (see
+# patches/0007-map-opcache-shared-memory-private-on-wasm.patch). Images
+# explicitly enable the file-cache-only backend.
 if ! grep -q 'kandelo-opcache-opt-in' ext/opcache/zend_accelerator_module.c; then
     python3 - <<'PY_DEFAULT'
 from pathlib import Path
@@ -962,6 +924,13 @@ if [ ! -f Makefile ]; then
     # this preserves the actual 1.11.4 API instead of silently compiling an
     # older, reduced ZipArchive surface.
     #
+    # php_cv_shm_mmap_anon=yes: opcache's probe for its mmap shared-memory
+    # backend runs a fork test, which a cross compile cannot run, and falls
+    # back to "no" for every non-Linux host. Without a backend, opcache cannot
+    # start outside file-cache-only mode. Select the MAP_ANON backend, which
+    # patches/0007-map-opcache-shared-memory-private-on-wasm.patch adapts to
+    # this target.
+    #
     # musl exposes Linux unshare() as an ENOSYS stub. PHP must not advertise
     # pcntl_unshare() when this target cannot provide namespace isolation, so
     # override the cross probe with the target's real capability.
@@ -1023,6 +992,7 @@ if [ ! -f Makefile ]; then
     ac_cv_lib_iconv_libiconv=yes \
     ac_cv_lib_curl_curl_easy_perform=yes \
     ac_cv_func_unshare=no \
+    php_cv_shm_mmap_anon=yes \
     wasm32posix-configure \
         --disable-all \
         --disable-rpath \

@@ -25,3 +25,21 @@ is smaller. That keeps the default PHP check inside the engine's separate
 WebAssembly call stack budget for the upstream property-hook recursion tests.
 An explicit `zend.max_allowed_stack_size` setting still controls the Zend
 check. WebAssembly host limits can apply before that setting is reached.
+
+## OPcache memory
+
+[The private OPcache mapping](patches/0007-map-opcache-shared-memory-private-on-wasm.patch)
+maps OPcache's shared memory `MAP_PRIVATE`. Each process, such as each
+PHP-FPM worker, owns its own cache, and a worker compiles again a script that
+another worker cached. With `opcache.preload_user`, the preload child passes
+its result to the parent through an unlinked temporary file. Caching stays
+disabled by default; set `opcache.enable=1`, and `opcache.enable_cli=1` for
+the command-line interpreter. To share compiled scripts between processes, use
+`opcache.file_cache` with `opcache.file_cache_only=1`, as Kandelo's PHP-FPM
+images do.
+
+Kandelo merges a `MAP_SHARED` mapping across processes at syscall boundaries
+([POSIX status](../../../docs/posix-status.md#known-posix-gaps)), so one cache
+shared by all workers is not available. The upstream `ext/opcache/tests` cover
+the port. `ext/opcache/tests/gh9164.phpt` fails because it expects a script
+that a forked child cached to be in the parent's cache.

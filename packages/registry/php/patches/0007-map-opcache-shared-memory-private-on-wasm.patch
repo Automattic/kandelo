@@ -1,0 +1,254 @@
+# Give each process its own OPcache memory on WebAssembly.
+#
+# OPcache keeps compiled scripts in one MAP_SHARED|MAP_ANONYMOUS region that
+# a parent maps before it forks, such as the PHP-FPM master and its workers.
+# Kandelo merges a shared mapping across processes at syscall boundaries, not
+# on direct loads and stores (docs/posix-status.md, "No immediate
+# cross-process shared-memory or futex semantics"). Workers would read a cache
+# that another worker is changing, and the merge of a 64 MiB region at every
+# syscall made the first WordPress page request take more than 90 s when
+# measured for this patch.
+#
+# ext/opcache/shared_alloc_mmap.c maps the region MAP_PRIVATE instead. Fork
+# copies it, and each process reads and writes its own cache. OPcache's locks
+# are fcntl() locks on its lock file, which the kernel keeps across processes.
+# A worker compiles again a script that another worker cached.
+#
+# ext/opcache/ZendAccelerator.c keeps opcache.preload_user working. PHP
+# preloads in a forked child that drops to that user, and the parent reads
+# the result from the shared memory. With a private mapping the child writes
+# the used part of each segment to an unlinked temporary file, and the parent
+# reads it back at the same addresses after the child exits with status 0.
+#
+# The boundary is that documented platform gap, not an upstream defect, so
+# both changes are gated on __wasm__. The upstream ext/opcache/tests cover
+# them, including preload_user_002.phpt and preload_user_003.phpt.
+# gh9164.phpt still fails: it expects a script that a forked child cached to
+# be in the parent's cache.
+#
+# Drop when Kandelo makes MAP_SHARED stores visible to other processes
+# immediately, or when the 64 MiB merge no longer dominates a request.
+--- a/ext/opcache/ZendAccelerator.c
++++ b/ext/opcache/ZendAccelerator.c
+@@ -5087,7 +5087,91 @@
+ 	return SUCCESS;
+ }
+ #endif /* ZEND_WIN32 */
++
++/* The preload child writes into its private copy of the shared memory. It
++ * hands the used part of each segment to the parent through an unlinked file,
++ * because a segment can be larger than a pipe holds. */
++#ifdef __wasm__
++static int kandelo_preload_open_segments(void)
++{
++	char path[MAXPATHLEN];
++	int len = snprintf(path, sizeof(path), "%s/opcache-preload-XXXXXX", php_get_temporary_directory());
++	if (len < 0 || (size_t) len >= sizeof(path)) {
++		return -1;
++	}
++	int fd = mkstemp(path);
++	if (fd >= 0) {
++		unlink(path);
++	}
++	return fd;
++}
++
++static bool kandelo_preload_write_all(int fd, const void *buf, size_t len)
++{
++	const char *p = buf;
++	while (len > 0) {
++		ssize_t n = write(fd, p, len);
++		if (n < 0 && errno == EINTR) {
++			continue;
++		}
++		if (n <= 0) {
++			return false;
++		}
++		p += n;
++		len -= n;
++	}
++	return true;
++}
++
++static bool kandelo_preload_read_all(int fd, void *buf, size_t len, off_t offset)
++{
++	char *p = buf;
++	while (len > 0) {
++		ssize_t n = pread(fd, p, len, offset);
++		if (n < 0 && errno == EINTR) {
++			continue;
++		}
++		if (n <= 0) {
++			return false;
++		}
++		p += n;
++		len -= n;
++		offset += n;
++	}
++	return true;
++}
++
++static bool kandelo_preload_send_segments(int fd)
++{
++	for (int i = 0; i < ZSMMG(shared_segments_count); i++) {
++		zend_shared_segment *segment = ZSMMG(shared_segments)[i];
++		if (!kandelo_preload_write_all(fd, &segment->pos, sizeof(segment->pos))
++		 || !kandelo_preload_write_all(fd, segment->p, segment->pos)) {
++			return false;
++		}
++	}
++	return true;
++}
+ 
++static bool kandelo_preload_receive_segments(int fd)
++{
++	off_t offset = 0;
++	for (int i = 0; i < ZSMMG(shared_segments_count); i++) {
++		zend_shared_segment *segment = ZSMMG(shared_segments)[i];
++		size_t used;
++		if (!kandelo_preload_read_all(fd, &used, sizeof(used), offset) || used > segment->size) {
++			return false;
++		}
++		offset += sizeof(used);
++		if (!kandelo_preload_read_all(fd, segment->p, used, offset)) {
++			return false;
++		}
++		offset += used;
++	}
++	return true;
++}
++#endif
++
+ static zend_result accel_finish_startup(void)
+ {
+ 	if (!ZCG(enabled) || !accel_startup_ok) {
+@@ -5118,20 +5202,38 @@
+ 		return SUCCESS;
+ 	}
+ 
++#ifdef __wasm__
++	int segments = kandelo_preload_open_segments();
++	if (segments < 0) {
++		zend_shared_alloc_unlock();
++		zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Preloading failed to create a temporary file");
++		return FAILURE;
++	}
++#endif
+ 
+ 	pid_t pid;
+ 	if (accel_finish_startup_preload_subprocess(&pid) == FAILURE) {
++#ifdef __wasm__
++		close(segments);
++#endif
+ 		zend_shared_alloc_unlock();
+ 		return FAILURE;
+ 	}
+ 
+ 	if (pid == -1) { /* no subprocess was needed */
++#ifdef __wasm__
++		close(segments);
++#endif
+ 		/* The called function unlocks the shared alloc lock */
+ 		return accel_finish_startup_preload(false);
+ 	} else if (pid == 0) { /* subprocess */
+ 		const zend_result ret = accel_finish_startup_preload(true);
+ 
++#ifdef __wasm__
++		exit(ret == SUCCESS && kandelo_preload_send_segments(segments) ? 0 : 1);
++#else
+ 		exit(ret == SUCCESS ? 0 : 1);
++#endif
+ 	} else { /* parent */
+ 		int status;
+ 
+@@ -5140,6 +5242,16 @@
+ 			zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Preloading failed to waitpid(%d)", pid);
+ 		}
+ 
++#ifdef __wasm__
++		bool preloaded = WIFEXITED(status) && WEXITSTATUS(status) == 0;
++		bool received = preloaded && kandelo_preload_receive_segments(segments);
++		close(segments);
++		if (preloaded && !received) {
++			zend_shared_alloc_unlock();
++			zend_accel_error_noreturn(ACCEL_LOG_FATAL, "Preloading failed to read the shared memory of process %d", pid);
++		}
++#endif
++
+ 		if (ZCSG(preload_script)) {
+ 			preload_load(zend_map_ptr_static_last);
+ 		}
+--- a/ext/opcache/shared_alloc_mmap.c
++++ b/ext/opcache/shared_alloc_mmap.c
+@@ -41,6 +41,14 @@
+ #include <sys/procctl.h>
+ #endif
+ 
++/* Kandelo merges a shared mapping across processes at each syscall, so every
++ * process keeps a private copy of the cache. */
++#ifdef __wasm__
++# define ZEND_OPCACHE_MAP_SHARING MAP_PRIVATE
++#else
++# define ZEND_OPCACHE_MAP_SHARING MAP_SHARED
++#endif
++
+ #if defined(MAP_ANON) && !defined(MAP_ANONYMOUS)
+ # define MAP_ANONYMOUS MAP_ANON
+ #endif
+@@ -215,13 +223,13 @@
+ # ifdef MAP_HUGETLB
+ 		size_t huge_page_size = 2 * 1024 * 1024;
+ 		if (requested_size >= huge_page_size && requested_size % huge_page_size == 0) {
+-			p = mmap(hint, requested_size, flags, MAP_SHARED|MAP_ANONYMOUS|MAP_HUGETLB|MAP_FIXED, -1, 0);
++			p = mmap(hint, requested_size, flags, ZEND_OPCACHE_MAP_SHARING|MAP_ANONYMOUS|MAP_HUGETLB|MAP_FIXED, -1, 0);
+ 			if (p != MAP_FAILED) {
+ 				goto success;
+ 			}
+ 		}
+ #endif
+-		p = mmap(hint, requested_size, flags, MAP_SHARED|MAP_ANONYMOUS|MAP_FIXED, -1, 0);
++		p = mmap(hint, requested_size, flags, ZEND_OPCACHE_MAP_SHARING|MAP_ANONYMOUS|MAP_FIXED, -1, 0);
+ 		if (p != MAP_FAILED) {
+ 			goto success;
+ 		}
+@@ -245,34 +253,34 @@
+ 		/* to got HUGE PAGES in low 32-bit address we have to reserve address
+ 		   space and then remap it using MAP_HUGETLB */
+ 
+-		p = mmap(NULL, requested_size + huge_page_size, flags, MAP_SHARED|MAP_ANONYMOUS|MAP_32BIT, fd, 0);
++		p = mmap(NULL, requested_size + huge_page_size, flags, ZEND_OPCACHE_MAP_SHARING|MAP_ANONYMOUS|MAP_32BIT, fd, 0);
+ 		if (p != MAP_FAILED) {
+ 			munmap(p, requested_size + huge_page_size);
+ 			p = (void*)(ZEND_MM_ALIGNED_SIZE_EX((ptrdiff_t)p, huge_page_size));
+-			p = mmap(p, requested_size, flags, MAP_SHARED|MAP_ANONYMOUS|MAP_32BIT|MAP_HUGETLB|MAP_FIXED, -1, 0);
++			p = mmap(p, requested_size, flags, ZEND_OPCACHE_MAP_SHARING|MAP_ANONYMOUS|MAP_32BIT|MAP_HUGETLB|MAP_FIXED, -1, 0);
+ 			if (p != MAP_FAILED) {
+ 				goto success;
+ 			} else {
+-				p = mmap(NULL, requested_size, flags, MAP_SHARED|MAP_ANONYMOUS|MAP_32BIT, fd, 0);
++				p = mmap(NULL, requested_size, flags, ZEND_OPCACHE_MAP_SHARING|MAP_ANONYMOUS|MAP_32BIT, fd, 0);
+ 				if (p != MAP_FAILED) {
+ 					goto success;
+ 				}
+ 			}
+ 		}
+ # endif
+-		p = mmap(0, requested_size, flags, MAP_SHARED|MAP_ANONYMOUS|MAP_HUGETLB, fd, 0);
++		p = mmap(0, requested_size, flags, ZEND_OPCACHE_MAP_SHARING|MAP_ANONYMOUS|MAP_HUGETLB, fd, 0);
+ 		if (p != MAP_FAILED) {
+ 			goto success;
+ 		}
+ 	}
+ #elif defined(PREFER_MAP_32BIT) && defined(__x86_64__) && defined(MAP_32BIT)
+-	p = mmap(NULL, requested_size, flags, MAP_SHARED|MAP_ANONYMOUS|MAP_32BIT, fd, 0);
++	p = mmap(NULL, requested_size, flags, ZEND_OPCACHE_MAP_SHARING|MAP_ANONYMOUS|MAP_32BIT, fd, 0);
+ 	if (p != MAP_FAILED) {
+ 		goto success;
+ 	}
+ #endif
+ 
+-	p = mmap(0, requested_size, flags, MAP_SHARED|MAP_ANONYMOUS, fd, 0);
++	p = mmap(0, requested_size, flags, ZEND_OPCACHE_MAP_SHARING|MAP_ANONYMOUS, fd, 0);
+ 	if (p == MAP_FAILED) {
+ 		*error_in = "mmap";
+ 		return ALLOC_FAILURE;
