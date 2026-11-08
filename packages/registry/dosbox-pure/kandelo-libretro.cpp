@@ -1,6 +1,6 @@
 // Minimal libretro frontend for running DOSBox Pure as a Kandelo process.
-// Video, audio, keyboard, mouse, storage, and timing all use Kandelo's normal
-// POSIX/device path; no browser-specific emulator code is involved.
+// Video, audio, keyboard, mouse, gamepad, storage, and timing all use Kandelo's
+// normal POSIX/device path; no browser-specific emulator code is involved.
 
 #include "libretro-common/include/libretro.h"
 
@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <linux/fb.h>
 #include <linux/kd.h>
@@ -86,6 +87,197 @@ bool keypad_arrows = false;
 retro_keyboard_event_t keyboard_event = nullptr;
 bool keyboard_down[RETROK_LAST]{};
 bool quit_chord = false;
+
+bool test_bit(const uint8_t *bits, unsigned bit) {
+  return bits[bit / 8] & (1u << (bit % 8));
+}
+
+// The first evdev device with a south face button and a left stick. A host
+// connects gamepads as /dev/input/event2 and up while the emulator runs (a
+// browser reveals a pad only after a button press), so the frontend looks
+// again whenever /dev/input changes and drops a device that reports ENODEV.
+class Gamepad {
+public:
+  void poll(uint64_t now_ns) {
+    if (fd_ < 0) {
+      if (now_ns >= next_scan_ns_) {
+        next_scan_ns_ = now_ns + 500000000ULL;
+        scan();
+      }
+      return;
+    }
+    input_event events[32];
+    bool resync = false;
+    for (;;) {
+      const ssize_t count = read(fd_, events, sizeof events);
+      if (count < 0) {
+        if (errno == ENODEV) {
+          fprintf(stderr, "dosbox-pure: gamepad disconnected\n");
+          close_device();
+          return;
+        }
+        break;
+      }
+      if (count == 0) break;
+      for (size_t i = 0; i < static_cast<size_t>(count) / sizeof(input_event); ++i) {
+        const input_event &ev = events[i];
+        if (ev.type == EV_KEY && ev.code < KEY_CNT)
+          keys_[ev.code] = ev.value != 0;
+        else if (ev.type == EV_ABS && ev.code < ABS_CNT)
+          abs_[ev.code].value = ev.value;
+        else if (ev.type == EV_SYN && ev.code == SYN_DROPPED)
+          resync = true;
+      }
+    }
+    if (resync) sync_state();
+  }
+
+  // libretro names buttons by the SNES layout: B bottom, A right, Y left,
+  // X top. Kandelo's virtual gamepad reports Linux's xpad layout, where the
+  // left face button is BTN_X and the top one BTN_Y.
+  int16_t button(unsigned id) const {
+    if (fd_ < 0) return 0;
+    switch (id) {
+    case RETRO_DEVICE_ID_JOYPAD_B: return key(BTN_SOUTH);
+    case RETRO_DEVICE_ID_JOYPAD_A: return key(BTN_EAST);
+    case RETRO_DEVICE_ID_JOYPAD_Y: return key(BTN_X);
+    case RETRO_DEVICE_ID_JOYPAD_X: return key(BTN_Y);
+    case RETRO_DEVICE_ID_JOYPAD_L: return key(BTN_TL);
+    case RETRO_DEVICE_ID_JOYPAD_R: return key(BTN_TR);
+    case RETRO_DEVICE_ID_JOYPAD_L2: return key(BTN_TL2) || trigger(ABS_Z) > 16384;
+    case RETRO_DEVICE_ID_JOYPAD_R2: return key(BTN_TR2) || trigger(ABS_RZ) > 16384;
+    case RETRO_DEVICE_ID_JOYPAD_L3: return key(BTN_THUMBL);
+    case RETRO_DEVICE_ID_JOYPAD_R3: return key(BTN_THUMBR);
+    case RETRO_DEVICE_ID_JOYPAD_SELECT: return key(BTN_SELECT);
+    case RETRO_DEVICE_ID_JOYPAD_START: return key(BTN_START);
+    case RETRO_DEVICE_ID_JOYPAD_UP: return key(BTN_DPAD_UP) || hat(ABS_HAT0Y) < 0;
+    case RETRO_DEVICE_ID_JOYPAD_DOWN: return key(BTN_DPAD_DOWN) || hat(ABS_HAT0Y) > 0;
+    case RETRO_DEVICE_ID_JOYPAD_LEFT: return key(BTN_DPAD_LEFT) || hat(ABS_HAT0X) < 0;
+    case RETRO_DEVICE_ID_JOYPAD_RIGHT: return key(BTN_DPAD_RIGHT) || hat(ABS_HAT0X) > 0;
+    default: return 0;
+    }
+  }
+
+  int16_t analog(unsigned index, unsigned id) const {
+    if (fd_ < 0) return 0;
+    const bool x = id == RETRO_DEVICE_ID_ANALOG_X;
+    switch (index) {
+    case RETRO_DEVICE_INDEX_ANALOG_LEFT: return stick(x ? ABS_X : ABS_Y);
+    case RETRO_DEVICE_INDEX_ANALOG_RIGHT: return stick(x ? ABS_RX : ABS_RY);
+    case RETRO_DEVICE_INDEX_ANALOG_BUTTON:
+      if (id == RETRO_DEVICE_ID_JOYPAD_L2) return trigger(ABS_Z);
+      if (id == RETRO_DEVICE_ID_JOYPAD_R2) return trigger(ABS_RZ);
+      return button(id) ? 32767 : 0;
+    default: return 0;
+    }
+  }
+
+  void close_device() {
+    if (fd_ >= 0) close(fd_);
+    fd_ = -1;
+    std::fill(std::begin(keys_), std::end(keys_), false);
+    std::fill(std::begin(has_abs_), std::end(has_abs_), false);
+    dir_mtime_ = {-1, 0};
+  }
+
+private:
+  int16_t key(unsigned code) const { return keys_[code] ? 1 : 0; }
+
+  int hat(unsigned axis) const {
+    return has_abs_[axis] ? abs_[axis].value : 0;
+  }
+
+  // An axis mapped onto [-32768, 32767] across its advertised range.
+  int16_t stick(unsigned axis) const {
+    if (!has_abs_[axis] || abs_[axis].maximum <= abs_[axis].minimum) return 0;
+    const int64_t range = int64_t(abs_[axis].maximum) - abs_[axis].minimum;
+    const int64_t offset = int64_t(abs_[axis].value) - abs_[axis].minimum;
+    return static_cast<int16_t>(
+        std::clamp<int64_t>(offset * 65535 / range - 32768, -32768, 32767));
+  }
+
+  // A trigger mapped onto [0, 32767].
+  int16_t trigger(unsigned axis) const {
+    if (!has_abs_[axis] || abs_[axis].maximum <= abs_[axis].minimum) return 0;
+    const int64_t range = int64_t(abs_[axis].maximum) - abs_[axis].minimum;
+    const int64_t offset = int64_t(abs_[axis].value) - abs_[axis].minimum;
+    return static_cast<int16_t>(std::clamp<int64_t>(offset * 32767 / range, 0, 32767));
+  }
+
+  void scan() {
+    struct stat st{};
+    if (stat("/dev/input", &st) != 0) return;
+    if (st.st_mtim.tv_sec == dir_mtime_.tv_sec &&
+        st.st_mtim.tv_nsec == dir_mtime_.tv_nsec)
+      return;
+    dir_mtime_ = st.st_mtim;
+    DIR *dir = opendir("/dev/input");
+    if (!dir) return;
+    std::vector<unsigned> numbers;
+    while (const dirent *entry = readdir(dir)) {
+      unsigned number;
+      char rest;
+      if (sscanf(entry->d_name, "event%u%c", &number, &rest) == 1)
+        numbers.push_back(number);
+    }
+    closedir(dir);
+    std::sort(numbers.begin(), numbers.end());
+    for (unsigned number : numbers) {
+      char path[32];
+      snprintf(path, sizeof path, "/dev/input/event%u", number);
+      if (open_device(path)) return;
+    }
+  }
+
+  bool open_device(const char *path) {
+    const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return false;
+    uint8_t types[EV_MAX / 8 + 1]{}, keys[KEY_MAX / 8 + 1]{}, axes[ABS_MAX / 8 + 1]{};
+    if (ioctl(fd, EVIOCGBIT(0, sizeof types), types) < 0 ||
+        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0 ||
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) < 0 ||
+        !test_bit(types, EV_KEY) || !test_bit(types, EV_ABS) ||
+        !test_bit(keys, BTN_SOUTH) || !test_bit(axes, ABS_X) ||
+        !test_bit(axes, ABS_Y)) {
+      close(fd);
+      return false;
+    }
+    fd_ = fd;
+    for (unsigned axis = 0; axis < ABS_CNT; ++axis)
+      has_abs_[axis] = test_bit(axes, axis);
+    sync_state();
+    char name[128] = {};
+    if (ioctl(fd, EVIOCGNAME(sizeof name - 1), name) < 0)
+      strcpy(name, "unnamed");
+    fprintf(stderr, "dosbox-pure: gamepad %s (%s)\n", path, name);
+    return true;
+  }
+
+  // Read the current buttons and axes, at open and after SYN_DROPPED.
+  void sync_state() {
+    uint8_t keys[KEY_MAX / 8 + 1]{};
+    if (ioctl(fd_, EVIOCGKEY(sizeof keys), keys) >= 0)
+      for (unsigned code = 0; code < KEY_CNT; ++code)
+        keys_[code] = test_bit(keys, code);
+    for (unsigned axis = 0; axis < ABS_CNT; ++axis)
+      if (has_abs_[axis] && ioctl(fd_, EVIOCGABS(axis), &abs_[axis]) < 0)
+        has_abs_[axis] = false;
+  }
+
+  int fd_ = -1;
+  timespec dir_mtime_{-1, 0};
+  uint64_t next_scan_ns_ = 0;
+  bool keys_[KEY_CNT]{};
+  input_absinfo abs_[ABS_CNT]{};
+  bool has_abs_[ABS_CNT]{};
+};
+Gamepad gamepad;
+
+uint64_t monotonic_ns() {
+  timespec now{};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return static_cast<uint64_t>(now.tv_sec) * 1000000000ULL + now.tv_nsec;
+}
 std::map<std::string, std::string> options;
 std::string system_dir;
 std::string save_dir;
@@ -169,7 +361,9 @@ bool environment(unsigned command, void *data) {
     return true;
   case RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES:
     *static_cast<uint64_t *>(data) = (UINT64_C(1) << RETRO_DEVICE_KEYBOARD) |
-                                     (UINT64_C(1) << RETRO_DEVICE_MOUSE);
+                                     (UINT64_C(1) << RETRO_DEVICE_MOUSE) |
+                                     (UINT64_C(1) << RETRO_DEVICE_JOYPAD) |
+                                     (UINT64_C(1) << RETRO_DEVICE_ANALOG);
     return true;
   case RETRO_ENVIRONMENT_GET_INPUT_MAX_USERS:
     *static_cast<unsigned *>(data) = 1;
@@ -461,6 +655,7 @@ void key_event(unsigned key, bool down) {
 }
 
 void input_poll() {
+  gamepad.poll(monotonic_ns());
   mouse_dx = mouse_dy = 0;
   if (mouse_fd >= 0) {
     uint8_t packet[3];
@@ -491,6 +686,10 @@ int16_t input_state(unsigned port, unsigned device, unsigned index,
     return 0;
   if (device == RETRO_DEVICE_KEYBOARD)
     return id < RETROK_LAST && keyboard_down[id] ? 1 : 0;
+  if (device == RETRO_DEVICE_JOYPAD)
+    return gamepad.button(id);
+  if (device == RETRO_DEVICE_ANALOG)
+    return gamepad.analog(index, id);
   if (device != RETRO_DEVICE_MOUSE)
     return 0;
   switch (id) {
@@ -598,6 +797,7 @@ void close_devices() {
     (void)tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_stdin_termios);
   if (mouse_fd >= 0)
     close(mouse_fd);
+  gamepad.close_device();
   close_audio();
   if (fb_pixels)
     munmap(fb_pixels, fb_bytes);

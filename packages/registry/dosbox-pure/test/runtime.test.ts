@@ -3,6 +3,13 @@ import { unzipSync } from "fflate";
 import { beforeAll, describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
+import {
+  connectedGamepadState,
+  gamepadFrame,
+  standardGamepadDescription,
+  standardGamepadState,
+  type GamepadSnapshot,
+} from "../../../../host/src/input/gamepad";
 import { dosSmokeImage } from "./fixtures";
 
 const env = ["HOME=/home/player", "XDG_DATA_HOME=/home/player/data"];
@@ -48,6 +55,47 @@ describe("DOSBox Pure interpreter", () => {
       expect(stderr.join("")).not.toContain("unavailable");
     } catch (error) {
       console.error({ stderr: stderr.join(""), stdout: stdout.join("") });
+      throw error;
+    } finally { await host.destroy(); }
+  }, 90_000);
+
+  it("delivers a gamepad connected mid-game to DOS through the core's key mapping", async () => {
+    const stderr: string[] = [];
+    const host = new NodeKernelHost({
+      rootfsImage: directoryImage,
+      onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
+    });
+    const pad = (pressed: number[]): GamepadSnapshot => ({
+      id: "Test Pad (STANDARD GAMEPAD)",
+      mapping: "standard",
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: pressed.includes(i), value: pressed.includes(i) ? 1 : 0 })),
+    });
+    await host.init(kernelBytes);
+    try {
+      const child = await host.spawnFromVfs("/usr/bin/dosbox-pure", ["dosbox-pure", "/games/dosbox.conf"],
+        { env, uid: 1000, gid: 1000 });
+      await expect.poll(async () => Array.from(await host.readFileFromVfs("/games/READY.TXT") ?? []),
+        { timeout: 30_000 }).toEqual([1]);
+      // The program is now waiting on the BIOS for a key. Plug the pad in.
+      const description = standardGamepadDescription(pad([]));
+      expect(await host.connectInputDevice("pad", description)).toEqual({ ok: true, device: 2 });
+      await expect.poll(() => stderr.join(""), { timeout: 10_000 })
+        .toContain("dosbox-pure: gamepad /dev/input/event2 (Test Pad (STANDARD GAMEPAD))");
+      // With no game-specific mapping the core binds the generic keyboard
+      // preset: the left shoulder (standard button 4, BTN_TL) is the 1 key.
+      const pressed = standardGamepadState(pad([4]));
+      host.injectInputDeviceEvents("pad", gamepadFrame(connectedGamepadState(description), pressed));
+      await expect.poll(async () => Array.from(await host.readFileFromVfs("/games/RESULT.TXT") ?? []),
+        { timeout: 30_000 }).toEqual([0x31]);
+      host.injectInputDeviceEvents("pad", gamepadFrame(pressed, standardGamepadState(pad([]))));
+      host.disconnectInputDevice("pad");
+      await expect.poll(() => stderr.join(""), { timeout: 10_000 })
+        .toContain("dosbox-pure: gamepad disconnected");
+      expect(await host.signalProcess(child.pid, 15)).toBe(true);
+      expect(await child.exit).toBe(0);
+    } catch (error) {
+      console.error({ stderr: stderr.join("") });
       throw error;
     } finally { await host.destroy(); }
   }, 90_000);

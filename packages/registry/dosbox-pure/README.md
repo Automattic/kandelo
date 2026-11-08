@@ -52,7 +52,13 @@ SoundFont or ROM is bundled.
 
 Keyboard input uses the foreground terminal's MEDIUMRAW stream, or
 `/dev/input/event0` when there is no terminal. The mouse uses
-`/dev/input/mice`. Press and release Ctrl+Shift+F12 to quit cleanly; ordinary DOS
+`/dev/input/mice`. A gamepad is the first evdev device with a south face
+button and a left stick; the frontend looks for one whenever `/dev/input`
+changes, so a pad the browser reveals mid-game is picked up within half a
+second, and a disconnected pad is dropped. The core maps it: a game in its
+auto-mapping list gets that game's controls, and anything else gets the
+generic keyboard preset (d-pad and left stick as arrows, Start as Enter,
+the shoulders as 1 and 2). The frontend reports the pad on stderr. Press and release Ctrl+Shift+F12 to quit cleanly; ordinary DOS
 Ctrl+C stays available to the emulated program. SIGINT, SIGTERM and
 SIGHUP also request an orderly exit and core unload. `--keypad-arrows`
 maps the navigation cluster to keypad keys for older games that expect
@@ -211,8 +217,8 @@ the first samples, so frame scheduling jitter need not interrupt playback;
 when the sink is suspended or full, samples are dropped so input and
 emulation can continue. The browser still requires a user gesture for
 audible playback. Quitting cancels queued PCM before closing the audio
-device, so a suspended browser clock cannot hold the game open. Gamepad input,
-frontend save-state controls, external
+device, so a suspended browser clock cannot hold the game open. Rumble,
+more than one gamepad, frontend save-state controls, external
 disk-control UI, accelerated 3dfx rendering and multiplayer are not
 implemented by this frontend.
 

@@ -1,0 +1,31 @@
+Select SDL's evdev joystick driver on Kandelo.
+
+SDL_JOYSTICK_LINUX is an evdev driver: it scans /dev/input/event*, reads
+capability bitmaps and input records, and maps gamepads by their BTN_*
+codes. Configure already admits it on FreeBSD, which also provides
+<linux/input.h> evdev without being Linux, under the same header and
+input-events conditions. Kandelo meets them; take that arm rather than
+claiming to be Linux.
+
+--- a/configure.ac
++++ b/configure.ac
+@@ -3921,7 +3921,7 @@
+                     have_joystick=yes
+                 fi
+             ;;
+-            freebsd)
++            freebsd|kandelo)
+                 if test x$use_input_events = xyes -a x$ac_cv_header_linux_input_h = xyes; then
+                     AC_DEFINE(SDL_JOYSTICK_LINUX, 1, [ ])
+                     SOURCES="$SOURCES $srcdir/src/joystick/linux/*.c"
+--- a/configure
++++ b/configure
+@@ -28821,7 +28821,7 @@
+                     have_joystick=yes
+                 fi
+             ;;
+-            freebsd)
++            freebsd|kandelo)
+                 if test x$use_input_events = xyes -a x$ac_cv_header_linux_input_h = xyes; then
+ 
+ printf "%s\n" "#define SDL_JOYSTICK_LINUX 1" >>confdefs.h
