@@ -50651,6 +50651,45 @@ impl HostIO for NetMock {
         assert_ne!(proc.signals.deliverable(), 0);
     }
 
+
+    #[test]
+    fn test_epoll_pwait_sigmask_discards_pending_default_ignored_signal() {
+        // libwayland's SIGCHLD source: SIGCHLD stays SIG_DFL and blocked, so
+        // a signalfd reads it. A wait whose mask unblocks it delivers it,
+        // which has no effect, so the wait parks instead of ending in EINTR.
+        use wasm_posix_shared::signal::SIGCHLD;
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+
+        let (read_fd, _write_fd) = sys_pipe(&mut proc).unwrap();
+        let epfd = sys_epoll_create1(&mut proc, 0).unwrap();
+        sys_epoll_ctl(&mut proc, epfd, 1, read_fd, 0x001, 7).unwrap();
+
+        let orig_mask = proc.signals.blocked;
+        sys_sigprocmask(&mut proc, SIG_BLOCK, crate::signal::sig_bit(SIGCHLD))
+            .unwrap();
+        proc.signals.raise(SIGCHLD);
+        assert!(proc.signals.is_pending(SIGCHLD));
+
+        let parked =
+            sys_epoll_pwait(&mut proc, &mut host, epfd, 10, -1, Some(orig_mask));
+        assert_eq!(parked, Err(Errno::EAGAIN));
+        assert!(!proc.signals.is_pending(SIGCHLD));
+    }
+
+    #[test]
+    fn test_sigprocmask_unblock_discards_pending_default_ignored_signal() {
+        use wasm_posix_shared::signal::SIGCHLD;
+        let mut proc = Process::new(1);
+        sys_sigprocmask(&mut proc, SIG_BLOCK, crate::signal::sig_bit(SIGCHLD))
+            .unwrap();
+        proc.signals.raise(SIGCHLD);
+        assert!(proc.signals.is_pending(SIGCHLD));
+
+        sys_sigprocmask(&mut proc, SIG_UNBLOCK, crate::signal::sig_bit(SIGCHLD))
+            .unwrap();
+        assert!(!proc.signals.is_pending(SIGCHLD));
+    }
     #[test]
     fn test_epoll_nested_readiness() {
         // An outer epoll monitoring an inner epoll fd must report it readable

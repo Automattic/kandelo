@@ -1,0 +1,1 @@
+A program that blocks `SIGCHLD` now receives it through `sigwait()` or a signalfd. Kandelo discarded a blocked signal whose default action is to ignore it, so a Wayland compositor or client built on libwayland never saw its child processes exit.
