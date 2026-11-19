@@ -217,7 +217,7 @@ export interface VfsImageFilesystem {
     uid?: number;
     gid?: number;
     directoryMode?: number;
-    integrity?: { sha256: string; bytes: number };
+    integrity: { sha256?: string; bytes: number };
   }): number;
   registerLazyZstdFile?(args: {
     path: string;
