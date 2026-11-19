@@ -159,6 +159,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     if (!slot) return;
     const display = host.kmsDisplayCanvas(crtcId, { width: MODESET_FB_W, height: MODESET_FB_H });
     display.classList.add("kmodeset-canvas");
+    display.dataset.kandeloDisplay = "kms";
     display.tabIndex = 0;
     // No cursor plane here: the GPU worker composites the cursor into each
     // frame (Rust GPU slice 6 ruling H4).
