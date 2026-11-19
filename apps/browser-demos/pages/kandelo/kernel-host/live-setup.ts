@@ -2213,19 +2213,19 @@ async function bootProfile(
         disposeLocalWebBridge();
       } });
     setWebMcpSession(host, agentIdentity());
-    const terminalPolicy = experimentalTerminalSessionPolicy(terminalSession);
+    const terminalPolicy = terminalSession === null ? null : experimentalTerminalSessionPolicy(terminalSession);
     // Every terminal is an ordinary login. A `kms` machine's command is its
     // terminal's program (below), so the terminal's after-exit program
     // becomes the automatic login a new terminal gets
     // (`applyMachineProgramAfterExit`).
-    if (!deferActivityLaunch) {
+    if (terminalPolicy !== null && !deferActivityLaunch) {
       applyMachineProgramAfterExit(terminalPolicy, machine.runtime);
     }
     const runScriptId = requestedDescriptor.boot.parameters?.runScript;
     const scriptInput = typeof runScriptId === "string"
       ? bootInputManifest?.inputs.find((entry) => entry.id === runScriptId)
       : undefined;
-    if (!profile.framebufferTest && scriptInput !== undefined) {
+    if (terminalSession !== null && terminalPolicy !== null && !profile.framebufferTest && scriptInput !== undefined) {
       // A per-program environment replaces the kernel default, so keep the
       // normal login environment alongside the one-shot Bash startup hook.
       terminalPolicy.initial.env = [

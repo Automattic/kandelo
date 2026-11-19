@@ -92,6 +92,47 @@ async function withOpfsPage<Result>(
   }
 }
 
+test("composer keeps an image with no terminal session and refuses its shell command", async ({ page, baseURL }) => {
+  const image = async (init?: { shellCommand: string }) => {
+    const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(imageModulePath!)));
+    filesystem.mkdir("/etc", 0o755);
+    filesystem.mkdir("/etc/kandelo", 0o755);
+    filesystem.writeFile("/etc/kandelo/demo.json", new TextEncoder().encode(JSON.stringify({
+      version: 1,
+      defaultProfile: "foo",
+      profiles: { foo: { identity: { title: "foo", summary: "bar", accent: "#123456", glyph: "sh" }, init } },
+    })), 0o644);
+    return Array.from(await filesystem.saveImage());
+  };
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  const result = await page.evaluate(async ({ composerUrl, plain, command }) => {
+    const { composeImageInWorker } = await import(composerUrl);
+    const compose = (imageBytes: number[]) =>
+      composeImageInWorker({
+        imageBytes: new Uint8Array(imageBytes),
+        maxVfsByteLength: 64 * 1024 * 1024,
+        imageLabel: "foo",
+        requestedProfileId: "foo",
+        requestedProfileSource: "test",
+        hasCandidateEvidence: false,
+        descriptor: { boot: { inputs: [] } } as never,
+        appPath: "/pages/kandelo/",
+        proto: "http",
+        preforkServiceProcesses: 1,
+      }, {
+        onTick: () => {},
+        isCurrent: () => true,
+        supersededError: () => new Error("superseded"),
+      });
+    return {
+      terminalSession: (await compose(plain)).terminalSession,
+      refusal: await compose(command).then(() => "", (error: Error) => error.message),
+    };
+  }, { composerUrl: new URL(`/@fs/${composerPath}`, baseURL).href, plain: await image(), command: await image({ shellCommand: "baz" }) });
+  expect(result.terminalSession).toBeNull();
+  expect(result.refusal).toContain("declares a shell command but has no /etc/kandelo/experimental-terminal-session.json");
+});
+
 test("composer reuses exact frozen computer image despite a changed source", async ({ page, baseURL }) => {
   test.setTimeout(90_000);
   const firstImage = await imageWithState("abcdefgh");
