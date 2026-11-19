@@ -60,9 +60,10 @@ describe("Kandelo exchange (Node host)", () => {
     async () => {
       let out = "";
       let err = "";
-      // The test program is the consumer, so no agent races it.
+      // The agent file mounts the exchange. Activation is off, so the kernel
+      // never starts it and the test program is the only consumer.
       const host = new NodeKernelHost({
-        rootfsImage: await KandeloImageFs.create().saveImage(),
+        rootfsImage: await imageWithAgent(helloWasm),
         exchange: { activation: "off" },
         onStdout: (_pid, data) => { out += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err += new TextDecoder().decode(data); },
@@ -170,6 +171,20 @@ describe("Kandelo exchange (Node host)", () => {
       );
       expect(await host.exchange.consumerState()).toEqual({ state: "unavailable", activation: "on-demand" });
       expect(host.exchange.stats()).toMatchObject({ sources: 0, batches: 0 });
+    } finally {
+      await host.destroy();
+    }
+  }, 60_000);
+
+  it("refuses an offer at once on an image without the agent, with activation off too", async () => {
+    const host = new NodeKernelHost({ rootfsImage: await imageWithAgent(), exchange: { activation: "off" } });
+    try {
+      await host.init();
+      await expect(
+        host.exchange.offer([{ name: "a.txt", source: new Blob(["a"]) }]),
+      ).rejects.toSatisfy(
+        (error) => error instanceof ExchangeOfferError && error.reason === "unavailable",
+      );
     } finally {
       await host.destroy();
     }

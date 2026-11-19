@@ -162,12 +162,18 @@ pub(crate) fn mounts() -> impl Iterator<Item = (&'static [u8], u64, &'static str
     mounts_with(crate::rootfs::is_foreign_mount_point)
 }
 
+/// Whether `mount` is in the namespace: every scratch mount is, and the
+/// exchange mount while [`crate::exchange::is_mounted`].
+fn is_mounted(mount: &ScratchMount) -> bool {
+    mount.prefix != crate::exchange::MOUNT_PATH || crate::exchange::is_mounted()
+}
+
 fn mounts_with(
     is_foreign_mount_point: impl Fn(&[u8]) -> bool,
 ) -> impl Iterator<Item = (&'static [u8], u64, &'static str)> {
     SCRATCH_MOUNTS
         .iter()
-        .filter(move |mount| !replaced_by_host(mount, &is_foreign_mount_point))
+        .filter(move |mount| is_mounted(mount) && !replaced_by_host(mount, &is_foreign_mount_point))
         .map(|mount| (mount.prefix, mount.st_dev, mount.fs_type))
 }
 
@@ -763,6 +769,9 @@ fn split_components(rel: &[u8]) -> Vec<&[u8]> {
 fn match_mount(path: &[u8]) -> Option<(usize, &[u8])> {
     let mut best: Option<(usize, &[u8])> = None;
     for (idx, mount) in SCRATCH_MOUNTS.iter().enumerate() {
+        if !is_mounted(mount) {
+            continue;
+        }
         let p = mount.prefix;
         let is_match = path == p
             || (path.len() > p.len() && path.starts_with(p) && path[p.len()] == b'/');

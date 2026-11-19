@@ -3,7 +3,8 @@
  *
  * In the browser host every external HTTPS connection is terminated by the
  * TLS-MITM (see `TlsNetworkBackend`), which installs a per-session CA at
- * {@link BROWSER_MITM_CA_BUNDLE_PATH}. Standalone `curl` trusts it because its
+ * {@link BROWSER_MITM_CA_BUNDLE_PATH} in an image that carries its
+ * directory. Standalone `curl` trusts it because its
  * libcurl falls through to `SSL_CERT_FILE` (which the demo image points at that
  * path). git's remote helper (`git-remote-http`) and some other libcurl guests
  * do NOT fall through — they use libcurl's compiled-in default CAfile — so
