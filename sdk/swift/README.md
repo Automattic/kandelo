@@ -16,8 +16,26 @@ scripts/dev-shell.sh /path/to/swift-frontend -typecheck -parse-stdlib \
     -target wasm32-unknown-kandelo-musl sdk/swift/test/target.swift
 ```
 
-This stage adds frontend target recognition. The Swift driver and static
-Swift runtime and standard library still need Kandelo build support.
+Apply `swift-6.4.2-kandelo-musl.patch` to the same Swift source for the
+Clang module behind the `Musl` overlay. Swift's static Linux SDK map
+requires a split musl header tree. The Kandelo map imports the SDK's
+ordinary public musl headers, retaining `bits/alltypes.h`. On Wasm the
+umbrella header omits the Linux register and process inspection headers
+and includes the BSD `fts.h` extension only when the SDK supplies it.
+
+With the Kandelo wasm32 sysroot built, check the Clang module from the
+development shell. `swift_source` is the root of the patched checkout.
+
+```sh
+source sdk/activate.sh
+printf '#pragma clang module import SwiftMusl\n' | \
+    wasm32posix-cc -x c -fsyntax-only -fmodules -fimplicit-modules \
+    -fmodule-map-file="$swift_source/stdlib/public/Platform/kandelo-musl.modulemap" -
+```
+
+The Swift driver and static runtime and standard library still need
+Kandelo build support. The `Musl` overlay build must select the Kandelo
+module map when targeting `wasm32-unknown-kandelo-musl`.
 
 Build `test/posix.swift` with the Kandelo Swift runtime and Musl module for
 the first guest smoke test. It checks ARC deinitialization and transfers a
