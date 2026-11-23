@@ -33,9 +33,13 @@ printf '#pragma clang module import SwiftMusl\n' | \
     -fmodule-map-file="$swift_source/stdlib/public/Platform/kandelo-musl.modulemap" -
 ```
 
-The Swift driver and static runtime and standard library still need
-Kandelo build support. The `Musl` overlay build must select the Kandelo
-module map when targeting `wasm32-unknown-kandelo-musl`.
+Apply `swift-6.4.2-kandelo-sdk.patch` for the Swift CMake SDK
+configuration. Add `KANDELO` to `SWIFT_SDKS` alongside the host SDK and
+set `SWIFT_KANDELO_SYSROOT_PATH` to the built Kandelo wasm32 sysroot.
+The Kandelo SDK selects static Wasm libraries, POSIX threads, and the
+Kandelo module map for the `Musl` overlay. The Swift driver still needs
+support for linking through `wasm32posix-cc`, and the full runtime and
+standard library build still needs verification.
 
 Build `test/posix.swift` with the Kandelo Swift runtime and Musl module for
 the first guest smoke test. It checks ARC deinitialization and transfers a

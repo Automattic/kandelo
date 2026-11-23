@@ -1,0 +1,128 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -517,4 +517,7 @@
+ set(SWIFT_WASI_SYSROOT_PATH "" CACHE PATH
+   "Path to the directory that contains WASI Sysroot")
++
++set(SWIFT_KANDELO_SYSROOT_PATH "" CACHE PATH
++  "Path to the Kandelo wasm32 POSIX sysroot")
+
+ option(SWIFT_STDLIB_ENABLE_SIB_TARGETS
+@@ -1399,4 +1402,13 @@
+ if(swift_build_wasm AND NOT "${SWIFT_HOST_VARIANT_SDK}" STREQUAL "WASI")
+   configure_sdk_unix(WASI wasm32)
++endif()
++
++if(KANDELO IN_LIST SWIFT_SDKS)
++  if(NOT SWIFT_KANDELO_SYSROOT_PATH OR
++     NOT EXISTS "${SWIFT_KANDELO_SYSROOT_PATH}/include/unistd.h" OR
++     NOT EXISTS "${SWIFT_KANDELO_SYSROOT_PATH}/lib/libc.a")
++    message(FATAL_ERROR "Set SWIFT_KANDELO_SYSROOT_PATH to the built Kandelo wasm32 sysroot")
++  endif()
++  configure_sdk_unix(Kandelo wasm32)
+ endif()
+
+--- a/cmake/modules/SwiftConfigureSDK.cmake
++++ b/cmake/modules/SwiftConfigureSDK.cmake
+@@ -309,5 +309,6 @@
+     set(SWIFT_SDK_${prefix}_IMPORT_LIBRARY_PREFIX "")
+     set(SWIFT_SDK_${prefix}_IMPORT_LIBRARY_SUFFIX ".lib")
+-  elseif("${prefix}" STREQUAL "WASI" OR "${prefix}" STREQUAL "EMSCRIPTEN")
++  elseif("${prefix}" STREQUAL "WASI" OR "${prefix}" STREQUAL "EMSCRIPTEN"
++      OR "${prefix}" STREQUAL "KANDELO")
+     set(SWIFT_SDK_${prefix}_OBJECT_FORMAT "WASM")
+     set(SWIFT_SDK_${prefix}_SHARED_LIBRARY_PREFIX "lib")
+@@ -328,9 +329,10 @@
+   set(SWIFT_SDK_${prefix}_USE_ISYSROOT FALSE)
+
+-  # Static linking is supported on Linux and WASI
++  # Static linking is supported on Linux and WebAssembly SDKs.
+   if("${prefix}" STREQUAL "LINUX"
+       OR "${prefix}" STREQUAL "LINUX_STATIC"
+       OR "${prefix}" STREQUAL "EMSCRIPTEN"
+-      OR "${prefix}" STREQUAL "WASI")
++      OR "${prefix}" STREQUAL "WASI"
++      OR "${prefix}" STREQUAL "KANDELO")
+     set(SWIFT_SDK_${prefix}_STATIC_LINKING_SUPPORTED TRUE)
+   else()
+@@ -338,6 +340,5 @@
+   endif()
+
+-  # For LINUX_STATIC, build static only
+-  if("${prefix}" STREQUAL "LINUX_STATIC")
++  if("${prefix}" STREQUAL "LINUX_STATIC" OR "${prefix}" STREQUAL "KANDELO")
+     set(SWIFT_SDK_${prefix}_STATIC_ONLY TRUE)
+   else()
+@@ -365,7 +366,9 @@
+   # depending on the architecture, so having a single value is the only
+   # possibility right now.
+-  set(SWIFT_SDK_${prefix}_CXX_OVERLAY_SWIFT_COMPILE_FLAGS
+-      -Xcc --gcc-toolchain=/usr
+-    CACHE STRING "Extra flags for compiling the C++ overlay")
++  if(NOT "${prefix}" STREQUAL "KANDELO")
++    set(SWIFT_SDK_${prefix}_CXX_OVERLAY_SWIFT_COMPILE_FLAGS
++        -Xcc --gcc-toolchain=/usr
++      CACHE STRING "Extra flags for compiling the C++ overlay")
++  endif()
+
+   set(_default_threading_package "pthreads")
+@@ -476,4 +479,10 @@
+           set(SWIFT_SDK_WASI_ARCH_wasm32_TRIPLE "wasm32-unknown-wasip1")
+         endif()
++      elseif("${prefix}" STREQUAL "KANDELO")
++        if(NOT arch STREQUAL "wasm32")
++          message(FATAL_ERROR "unsupported arch for Kandelo: ${arch}")
++        endif()
++        set(SWIFT_SDK_KANDELO_ARCH_wasm32_PATH "${SWIFT_KANDELO_SYSROOT_PATH}")
++        set(SWIFT_SDK_KANDELO_ARCH_wasm32_TRIPLE "wasm32-unknown-kandelo-musl")
+       elseif("${prefix}" STREQUAL "EMSCRIPTEN")
+         set(SWIFT_SDK_EMSCRIPTEN_ARCH_${arch}_TRIPLE "${arch}-unknown-emscripten")
+--- a/stdlib/public/Platform/CMakeLists.txt
++++ b/stdlib/public/Platform/CMakeLists.txt
+@@ -44,5 +44,5 @@
+       ${swift_platform_compile_flags}
+     LINK_FLAGS "${SWIFT_RUNTIME_SWIFT_LINK_FLAGS}"
+-    TARGET_SDKS LINUX_STATIC
++    TARGET_SDKS LINUX_STATIC KANDELO
+     INSTALL_IN_COMPONENT sdk-overlay
+     DEPENDS musl_modulemap)
+@@ -83,10 +83,13 @@
+
+ foreach(sdk ${SWIFT_SDKS})
+-  # Add more platforms supporting Musl to these checks,
+-  if(NOT "${sdk}" STREQUAL "LINUX_STATIC")
++  set(musl_modulemap "musl.modulemap")
++  if("${sdk}" STREQUAL "KANDELO")
++    set(musl_modulemap_source "kandelo-musl.modulemap")
++  elseif("${sdk}" STREQUAL "LINUX_STATIC")
++    set(musl_modulemap_source "${musl_modulemap}")
++  else()
+     continue()
+   endif()
+
+-  set(musl_modulemap "musl.modulemap")
+   set(musl_header "SwiftMusl.h")
+
+@@ -107,5 +110,5 @@
+       COMMAND
+         "${CMAKE_COMMAND}" "-E" "copy"
+-          ${CMAKE_CURRENT_LIST_DIR}/${musl_modulemap}
++          ${CMAKE_CURRENT_LIST_DIR}/${musl_modulemap_source}
+           ${musl_modulemap_out}
+       COMMAND
+@@ -125,5 +128,5 @@
+         COMMAND
+           "${CMAKE_COMMAND}" "-E" "copy"
+-            ${CMAKE_CURRENT_LIST_DIR}/${musl_modulemap}
++            ${CMAKE_CURRENT_LIST_DIR}/${musl_modulemap_source}
+             ${musl_modulemap_out_static}
+         COMMAND
+--- a/stdlib/cmake/modules/AddSwiftStdlib.cmake
++++ b/stdlib/cmake/modules/AddSwiftStdlib.cmake
+@@ -156,4 +156,6 @@
+   if("${CFLAGS_SDK}" STREQUAL "LINUX_STATIC")
+     list(APPEND result "-isystem" "${SWIFT_MUSL_PATH}/${CFLAGS_ARCH}/usr/include/c++/v1")
++  endif()
++  if("${CFLAGS_SDK}" STREQUAL "LINUX_STATIC" OR "${CFLAGS_SDK}" STREQUAL "KANDELO")
+     list(APPEND result "-DSWIFT_LIBC_IS_MUSL")
+   endif()
