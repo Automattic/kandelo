@@ -17,8 +17,9 @@ scripts/dev-shell.sh /path/to/swift-frontend -typecheck -parse-stdlib \
 ```
 
 This stage adds frontend target recognition. The Swift driver and static
-Swift runtime and standard library still need Kandelo build support. The
-first guest application should use ordinary Swift with ARC and the Musl
-module. The existing D guest checks provide POSIX cases for process pipes,
-pthreads and loopback sockets. Run the same cases through Swift after the
-runtime and its C interop build.
+Swift runtime and standard library still need Kandelo build support.
+
+Build `test/posix.swift` with the Kandelo Swift runtime and Musl module for
+the first guest smoke test. It checks ARC deinitialization and transfers a
+byte through a real POSIX pipe. The existing D guest checks also provide
+cases for subprocess pipes, pthreads and loopback sockets.
