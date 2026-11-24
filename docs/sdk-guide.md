@@ -752,6 +752,12 @@ promise a Linux kernel: `wasm32posix-cc` continues to invoke Clang with
 `--target=wasm32-unknown-unknown`, and Kandelo's documented POSIX surface
 remains authoritative.
 
+The driver replaces a caller's `--target` when it names this same target:
+`wasm32-unknown-linux-musl` and `wasm32-linux-musl` from configure scripts, and
+`wasm32-unknown-kandelo-musl` or `wasm32-kandelo-musl`, the Kandelo target name
+that the D, Swift and Zig toolchains pass when they compile C and C++ runtime
+sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
+
 The tuple is not the operating system's name. gnulib's host-os module would
 derive "GNU/Linux" from it and bake that into programs at configure time, so
 `sdk/config.site` (below) sets `gl_cv_host_operating_system` to `Kandelo`;

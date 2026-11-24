@@ -477,6 +477,13 @@ fn normalizes_equivalent_configure_supplied_wasm_target_aliases() {
 }
 
 #[test]
+fn normalizes_the_kandelo_target_to_the_sdk_target() {
+    let args = build(&["--target=wasm32-unknown-kandelo-musl", "-c", "foo.c"]);
+    let targets: Vec<&String> = args.iter().filter(|a| a.starts_with("--target=")).collect();
+    assert_eq!(targets, ["--target=wasm32-unknown-unknown"]);
+}
+
+#[test]
 fn treats_linker_response_lists_as_link_commands() {
     let args = build(&["-fuse-ld=lld", "-o", "out.wasm", "-Wl,@/tmp/objects.list"]);
     assert!(has(&args, "-Wl,--no-entry"));
