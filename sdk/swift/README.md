@@ -121,10 +121,13 @@ real POSIX pipe. `test/target.swift` checks the platform conditions with
 ## The compiler inside a guest
 
 `build-guest.sh` cross-builds Swift's LLVM and Clang libraries, cmark,
-`swift-frontend` and the standard library for Kandelo, and stages a `/usr`
-tree for a guest image. It needs the host build above from the same patched
-checkout (its TableGen, `swiftc` and build tools run on the build machine),
-and the wasm32 `libcxx` and `libuuid` packages.
+`swift-frontend` and the standard library for Kandelo. It prints its two
+outputs: `swift-frontend.wasm`, fork-instrumented and stamped like every
+Kandelo program, and `swift-usr.zip`, a `/usr` tree with the standard
+library, Clang's builtin headers and `share/swift/swiftc-target.args`. It
+needs the host build above from the same patched checkout (its TableGen,
+`swiftc` and build tools run on the build machine) and the wasm32 `libcxx`
+and `libuuid` packages.
 
 ```sh
 scripts/dev-shell.sh sdk/swift/build-guest.sh "$checkout" \
@@ -132,23 +135,59 @@ scripts/dev-shell.sh sdk/swift/build-guest.sh "$checkout" \
 ```
 
 Swift 6 requires the compiler's Swift-written parts, the SIL optimizer
-among them. They are compiled for Kandelo by the host `swiftc`, using C++
-interop, against the standard library built in the same tree
+among them. The host `swiftc` compiles them for Kandelo, using C++ interop,
+against the standard library built in the same tree
 (`BOOTSTRAPPING_MODE=CROSSCOMPILE`). swift-syntax is not built, so macros
 and the Swift-written parser are unavailable. `libSwiftScan`, the dependency
 scanner library for the separate `swift-driver`, is not built either.
 
-`test/guest-swift.ts` boots a guest with the Kandelo C/C++ SDK,
-`wasm-fork-instrument` and the staged tree, compiles `test/posix.swift`
-with `swift-frontend`, links it with the guest `wasm32posix-cc` and runs it.
+The guest compiler is the first 32-bit Swift compiler host in this tree:
+`swift-6.4.2-kandelo-host.patch` fixes the 64-bit assumptions it hit.
+
+`host/test/fixtures/swift-compiler.ts` builds a guest image with the
+compiler, `swift-usr.zip`, the Kandelo C/C++ SDK (`kandelo-sdk.zip` from
+`kandelo-sdk-browser-bundle`) and `wasm-fork-instrument`, all as lazy files.
+`test/guest-swift.ts` (Node.js) and
+`apps/browser-demos/test/swift-in-guest.spec.ts` (Chromium, Firefox and
+WebKit) compile `test/posix.swift` with the guest `swift-frontend`, link it
+with the guest `wasm32posix-cc` and run it.
 
 ```sh
 scripts/dev-shell.sh ./node_modules/.bin/tsx sdk/swift/test/guest-swift.ts \
-    "$kernel_wasm" "$kandelo_sdk_zip" "$fork_instrument_wasm" "$work_dir/install/usr"
+    "$kernel_wasm" "$kandelo_sdk_zip" "$fork_instrument_wasm" \
+    "$work_dir/swift-frontend.wasm" "$work_dir/swift-usr.zip"
+KANDELO_SWIFT_GUEST_DIR="$work_dir" KANDELO_SDK_ZIP="$kandelo_sdk_zip" \
+    KANDELO_GUEST_FORK_INSTRUMENT="$fork_instrument_wasm" \
+    scripts/dev-shell.sh npx playwright test test/swift-in-guest.spec.ts
 ```
 
-Status: `swift-frontend.wasm` builds and links, with about 83 MB of code.
-Like every Kandelo program that can fork, it must be fork-instrumented
-before the host runs it, and that step does not complete yet: see the
-limits below.
+The browser test uses a persistent root filesystem by default;
+`KANDELO_SWIFT_EPHEMERAL=1` runs it on an ephemeral one.
 
+Status: the guest compiles, links and runs `test/posix.swift` on Node.js
+and in Chromium, Firefox and WebKit, on ephemeral and persistent root
+filesystems. Times with an ephemeral root filesystem:
+
+| Host | Compile | Link | Run |
+|---|---|---|---|
+| Node.js | 5.4 s | 16.2 s | 0.2 s |
+| Chromium | 4.8 s | 12.7 s | 0.1 s |
+| Firefox | 5.9 s | 18.7 s | 0.1 s |
+| WebKit | 17.3 s | 49.9 s | 0.1 s |
+
+Limits:
+
+- Fork instrumentation of `swift-frontend.wasm` (1.2 GB as linked, of which
+  1.15 GB is compiler facts; 163 MB instrumented) exceeds
+  `wasm-fork-instrument`'s 1 GiB module metadata ceiling
+  (`MODULE_METADATA_BYTES` in `crates/fork-instrument/src/limits.rs`): its
+  activation support catalog covers 355,804 functions. The results above
+  used an instrumenter built with a 4 GiB ceiling, passed as
+  `WASM_POSIX_FORK_INSTRUMENT`, and `BINARYEN_CORES=1` for the final
+  `wasm-opt` on macOS. Instrumentation takes about 40 minutes.
+- On a persistent root filesystem, linking needs the kernel change
+  "Kernel: Persist large mapping publications in batches". Without it,
+  `wasm-ld`'s 46 MB output mapping exhausts the kernel's I/O budget, and
+  the link fails with `I/O error`.
+- Without `-sdk`, as for `--version`, the compiler warns that it found no C
+  library; compiles pass `-sdk /usr/lib/kandelo/wasm32posix/sysroot`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-build the Swift compiler (swift-frontend) and its standard library to
-# run inside Kandelo, and stage them as a /usr tree for a guest image. Run
-# from the repository dev shell. The script prints the staged /usr tree.
+# run inside Kandelo. Run from the repository dev shell. The script prints
+# its two outputs, swift-frontend.wasm and swift-usr.zip.
 #
 # usage: sdk/swift/build-guest.sh <checkout> <host-build> <libcxx-package-dir> \
 #            <libuuid-package-dir> <work-dir>
@@ -175,22 +175,23 @@ cmake -S "$checkout/swift" -B "$swift_build" "${cross[@]}" \
     -DLLVM_ENABLE_ASSERTIONS=OFF
 ninja -C "$swift_build" -j "$jobs" swift-frontend stdlib sdk-overlay
 
-# --- Stage the guest /usr tree ----------------------------------------------
-# The standard library, its overlays and Clang's builtin headers install
-# through Swift's own components. swift-frontend gets fork instrumentation and
-# the program ABI stamp, as every Kandelo executable does. Swift compiles for
-# Kandelo pass share/swift/swiftc-target.args (see README.md).
+# --- Guest outputs -----------------------------------------------------------
+# swift-frontend.wasm, prepared like every Kandelo executable (fork
+# instrumentation and the program ABI stamp), and swift-usr.zip, rooted at
+# /usr: the standard library, its overlays, Clang's builtin headers and
+# share/swift/swiftc-target.args, which Swift compiles for Kandelo pass.
 stage="$work/install"
 rm -rf "$stage"
 for component in stdlib sdk-overlay clang-builtin-headers license; do
     DESTDIR="$stage" cmake --install "$swift_build" --prefix /usr --component "$component"
 done
-mkdir -p "$stage/usr/bin" "$stage/usr/share/swift"
+mkdir -p "$stage/usr/share/swift"
 cp "$repo/sdk/swift/swiftc-target.args" "$stage/usr/share/swift/"
+bash images/vfs/scripts/create-deterministic-zip.sh "$stage/usr" "$work/swift-usr.zip"
 scripts/run-wasm-fork-instrument.sh "$swift_build/bin/swift-frontend.wasm" \
-    -o "$stage/usr/bin/swift-frontend"
+    -o "$work/swift-frontend.wasm"
 REPO_ROOT="$repo"
 source scripts/abi-contract-stamp.sh
 abi_contract_stamp_prepare
-abi_contract_stamp "$stage/usr/bin/swift-frontend"
-echo "$stage/usr"
+abi_contract_stamp "$work/swift-frontend.wasm"
+printf '%s\n' "$work/swift-frontend.wasm" "$work/swift-usr.zip"
