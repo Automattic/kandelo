@@ -28,12 +28,26 @@ and change no code generation or runtime behavior:
 3. `swift-6.4.2-kandelo-sdk.patch` adds the `KANDELO` CMake SDK: static Wasm
    libraries, POSIX threads and the Kandelo module map. CMake's `Kandelo`
    system name, set by `sdk/cmake/kandelo-toolchain.cmake`, selects it as the
-   runtime build's host SDK. Its `static-executable-args.lnk` lists the
+   runtime build's host SDK, and links the compiler built for Kandelo
+   against that SDK's runtime. Its `static-executable-args.lnk` lists the
    libraries a Swift executable links and sets the function-table base
    described below.
 4. `swift-6.4.2-kandelo-runtime.patch` selects Kandelo's `<endian.h>` in the
    runtime and adds `os(Kandelo)` to the `Musl` overlay's signal, semaphore
    and `timespec`/`timeval` conversions, which match musl's values.
+5. `swift-6.4.2-kandelo-host.patch` is needed only to build the compiler to
+   run inside Kandelo. Two compiler data structures pack a 3-bit kind into
+   pointer bits that a 32-bit host does not have, and one self-test uses a
+   64-bit literal. When the Swift-written compiler modules are
+   cross-compiled, they now find SwiftShims in the target's resource
+   directory instead of also importing the build compiler's copy.
+
+The compiler running inside Kandelo also needs
+`llvm-project-swift-6.4.2-kandelo.patch` (LLVM's `Error.h` uses `errno`
+without including `<cerrno>`, which matters when Swift imports it as a
+Clang module) and the guest clang package's
+`packages/registry/clang/patches/0004-wasm-path-statvfs.patch`, applied to
+Swift's `llvm-project` checkout.
 
 Two parts of the target contract live in Kandelo instead of the patches:
 
@@ -103,3 +117,38 @@ scripts/dev-shell.sh npx tsx examples/run-wasm.ts posix.wasm
 `test/posix.swift` checks ARC deinitialization and moves a byte through a
 real POSIX pipe. `test/target.swift` checks the platform conditions with
 `swift-frontend -typecheck -parse-stdlib -target wasm32-unknown-kandelo-musl`.
+
+## The compiler inside a guest
+
+`build-guest.sh` cross-builds Swift's LLVM and Clang libraries, cmark,
+`swift-frontend` and the standard library for Kandelo, and stages a `/usr`
+tree for a guest image. It needs the host build above from the same patched
+checkout (its TableGen, `swiftc` and build tools run on the build machine),
+and the wasm32 `libcxx` and `libuuid` packages.
+
+```sh
+scripts/dev-shell.sh sdk/swift/build-guest.sh "$checkout" \
+    "$checkout/build/kandelo" "$libcxx" "$libuuid" "$work_dir"
+```
+
+Swift 6 requires the compiler's Swift-written parts, the SIL optimizer
+among them. They are compiled for Kandelo by the host `swiftc`, using C++
+interop, against the standard library built in the same tree
+(`BOOTSTRAPPING_MODE=CROSSCOMPILE`). swift-syntax is not built, so macros
+and the Swift-written parser are unavailable. `libSwiftScan`, the dependency
+scanner library for the separate `swift-driver`, is not built either.
+
+`test/guest-swift.ts` boots a guest with the Kandelo C/C++ SDK,
+`wasm-fork-instrument` and the staged tree, compiles `test/posix.swift`
+with `swift-frontend`, links it with the guest `wasm32posix-cc` and runs it.
+
+```sh
+scripts/dev-shell.sh ./node_modules/.bin/tsx sdk/swift/test/guest-swift.ts \
+    "$kernel_wasm" "$kandelo_sdk_zip" "$fork_instrument_wasm" "$work_dir/install/usr"
+```
+
+Status: `swift-frontend.wasm` builds and links, with about 83 MB of code.
+Like every Kandelo program that can fork, it must be fork-instrumented
+before the host runs it, and that step does not complete yet: see the
+limits below.
+
