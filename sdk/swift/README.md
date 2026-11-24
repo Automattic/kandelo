@@ -14,7 +14,8 @@ threads.
 ## Patches
 
 Apply these patches in order to upstream Swift `swift-6.4.2-RELEASE`
-(`83eb12448e4323abbf81b0153dced2faff02d22f`):
+(`83eb12448e4323abbf81b0153dced2faff02d22f`). They add Kandelo as a platform
+and change no code generation or runtime behavior:
 
 1. `swift-6.4.2-kandelo-target.patch` recognizes the triple and
    `os(Kandelo)`.
@@ -27,19 +28,27 @@ Apply these patches in order to upstream Swift `swift-6.4.2-RELEASE`
 3. `swift-6.4.2-kandelo-sdk.patch` adds the `KANDELO` CMake SDK: static Wasm
    libraries, POSIX threads and the Kandelo module map. CMake's `Kandelo`
    system name, set by `sdk/cmake/kandelo-toolchain.cmake`, selects it as the
-   runtime build's host SDK.
-4. `swift-6.4.2-kandelo-abi.patch` reserves only the null representation as
-   an extra inhabitant of a pointer, because Kandelo can place functions at
-   low table indices and data at low addresses. It stages the static
-   executable link arguments under `lib/swift_static/kandelo`. For the
-   Kandelo triple, the Clang importer adds the target part of the C SDK's
-   compile contract (`-D__unix__`, `-matomics`, `-mbulk-memory`,
-   `-fno-trapping-math`), so Swift objects carry the same Wasm features and
-   link into shared-memory programs. Wasm exception handling is left to C++
-   objects; Swift code does not unwind.
-5. `swift-6.4.2-kandelo-runtime.patch` selects Kandelo's `<endian.h>` in the
+   runtime build's host SDK. Its `static-executable-args.lnk` lists the
+   libraries a Swift executable links and sets the function-table base
+   described below.
+4. `swift-6.4.2-kandelo-runtime.patch` selects Kandelo's `<endian.h>` in the
    runtime and adds `os(Kandelo)` to the `Musl` overlay's signal, semaphore
    and `timespec`/`timeval` conversions, which match musl's values.
+
+Two parts of the target contract live in Kandelo instead of the patches:
+
+- `swiftc-target.args` holds the target part of the C SDK's compile contract
+  (`-D__unix__`, `-matomics`, `-mbulk-memory`, `-fno-trapping-math`) as
+  `-Xcc` options. Swift takes its Wasm target features from its Clang
+  importer, so every Swift compile for Kandelo passes this file; without it,
+  the objects cannot link into Kandelo's shared-memory programs. Wasm
+  exception handling is left to C++ objects; Swift code does not unwind.
+- Swift's runtime treats every value below 4096 as a spare pointer
+  representation (`SWIFT_ABI_WASM32_LEAST_VALID_POINTER`), as on WASI.
+  Kandelo's data starts at 0x110000, and Swift executables link with
+  `--table-base=4096` so that no function pointer is below 4096 either. The
+  Kandelo C driver accepts a caller's table base of 3 or more; see
+  `docs/sdk-guide.md`.
 
 Apply `swift-driver-6.4.2-kandelo.patch` to upstream Swift Driver
 `swift-6.4.2-RELEASE` (`174567a5681a9a949bcd52f821deb8fa65105434`). The
