@@ -33,6 +33,7 @@ trap 'rm -rf -- "$temporary"' EXIT
     -target wasm32-unknown-kandelo-musl \
     -sdk "$REPO_ROOT/sysroot" \
     -resource-dir "$stdlib/lib/swift" \
+    @"$REPO_ROOT/sdk/swift/swiftc-target.args" \
     -Xfrontend -disable-implicit-concurrency-module-import \
     -Xfrontend -disable-implicit-string-processing-module-import \
     "$@"

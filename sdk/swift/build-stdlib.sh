@@ -41,6 +41,9 @@ for tool in wasm32posix-cc wasm32posix-c++ wasm32posix-ar wasm32posix-ranlib \
 done
 
 cxx_flags="-isystem $libcxx/include/c++/v1"
+# Swift takes its Wasm target features from its Clang importer, so the Swift
+# sources get the target part of the C SDK's compile contract this way.
+swift_flags=$(paste -sd ';' "$repo/sdk/swift/swiftc-target.args")
 
 # The runtime build reads LLVM's CMake package. Configure, without building,
 # an LLVM tree for this target with host-only dependencies disabled, as
@@ -68,6 +71,7 @@ cmake -G Ninja -S "$swift_source" -B "$build_dir/stdlib" \
     -DCMAKE_TOOLCHAIN_FILE="$repo/sdk/cmake/kandelo-toolchain.cmake" \
     -DCMAKE_Swift_COMPILER="$host_swift/bin/swiftc" \
     -DCMAKE_CXX_FLAGS="$cxx_flags" \
+    -DSWIFT_STDLIB_EXTRA_SWIFT_COMPILE_FLAGS="$swift_flags" \
     -DCMAKE_C_COMPILER_WORKS=TRUE \
     -DCMAKE_CXX_COMPILER_WORKS=TRUE \
     -DCMAKE_Swift_COMPILER_WORKS=TRUE \

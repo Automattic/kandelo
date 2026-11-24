@@ -1,8 +1,6 @@
-diff --git a/CMakeLists.txt b/CMakeLists.txt
-index c47789bc72..d32ad90baa 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -159,6 +159,8 @@ else()
+@@ -159,6 +159,8 @@
      set(SWIFT_HOST_VARIANT_SDK_default "WASI")
    elseif("${CMAKE_SYSTEM_NAME}" STREQUAL "Emscripten")
      set(SWIFT_HOST_VARIANT_SDK_default "EMSCRIPTEN")
@@ -11,7 +9,7 @@ index c47789bc72..d32ad90baa 100644
    else()
      message(FATAL_ERROR "Unable to detect SDK for host system: ${CMAKE_SYSTEM_NAME}")
    endif()
-@@ -517,6 +519,9 @@ set(SWIFT_NATIVE_SWIFT_TOOLS_PATH "" CACHE STRING
+@@ -517,6 +519,9 @@
  set(SWIFT_WASI_SYSROOT_PATH "" CACHE PATH
    "Path to the directory that contains WASI Sysroot")
  
@@ -21,7 +19,7 @@ index c47789bc72..d32ad90baa 100644
  option(SWIFT_STDLIB_ENABLE_SIB_TARGETS
         "Should we generate sib targets for the stdlib or not?"
         FALSE)
-@@ -1318,6 +1323,15 @@ elseif("${SWIFT_HOST_VARIANT_SDK}" STREQUAL "WASI")
+@@ -1318,6 +1323,15 @@
    set(SWIFT_PRIMARY_VARIANT_SDK_default  "${SWIFT_HOST_VARIANT_SDK}")
    set(SWIFT_PRIMARY_VARIANT_ARCH_default "${SWIFT_HOST_VARIANT_ARCH}")
  
@@ -37,7 +35,7 @@ index c47789bc72..d32ad90baa 100644
  elseif("${SWIFT_HOST_VARIANT_SDK}" STREQUAL "EMSCRIPTEN")
  
    set(SWIFT_HOST_VARIANT "emscripten" CACHE STRING
-@@ -1400,6 +1414,15 @@ if(swift_build_wasm AND NOT "${SWIFT_HOST_VARIANT_SDK}" STREQUAL "WASI")
+@@ -1400,6 +1414,15 @@
    configure_sdk_unix(WASI wasm32)
  endif()
  
@@ -53,11 +51,9 @@ index c47789bc72..d32ad90baa 100644
  if("${SWIFT_SDKS}" STREQUAL "")
    set(SWIFT_SDKS "${SWIFT_CONFIGURED_SDKS}")
  endif()
-diff --git a/cmake/modules/SwiftConfigureSDK.cmake b/cmake/modules/SwiftConfigureSDK.cmake
-index 008ff5bea1..0f39f13e2f 100644
 --- a/cmake/modules/SwiftConfigureSDK.cmake
 +++ b/cmake/modules/SwiftConfigureSDK.cmake
-@@ -308,7 +308,8 @@ macro(configure_sdk_unix name architectures)
+@@ -308,7 +308,8 @@
      set(SWIFT_SDK_${prefix}_STATIC_LIBRARY_SUFFIX ".lib")
      set(SWIFT_SDK_${prefix}_IMPORT_LIBRARY_PREFIX "")
      set(SWIFT_SDK_${prefix}_IMPORT_LIBRARY_SUFFIX ".lib")
@@ -67,7 +63,7 @@ index 008ff5bea1..0f39f13e2f 100644
      set(SWIFT_SDK_${prefix}_OBJECT_FORMAT "WASM")
      set(SWIFT_SDK_${prefix}_SHARED_LIBRARY_PREFIX "lib")
      set(SWIFT_SDK_${prefix}_SHARED_LIBRARY_SUFFIX ".so")
-@@ -327,18 +328,18 @@ macro(configure_sdk_unix name architectures)
+@@ -327,18 +328,18 @@
    endif()
    set(SWIFT_SDK_${prefix}_USE_ISYSROOT FALSE)
  
@@ -90,7 +86,7 @@ index 008ff5bea1..0f39f13e2f 100644
      set(SWIFT_SDK_${prefix}_STATIC_ONLY TRUE)
    else()
      set(SWIFT_SDK_${prefix}_STATIC_ONLY FALSE)
-@@ -364,9 +365,11 @@ macro(configure_sdk_unix name architectures)
+@@ -364,9 +365,11 @@
    # but add_swift_target_library does not allow passing different values
    # depending on the architecture, so having a single value is the only
    # possibility right now.
@@ -105,7 +101,7 @@ index 008ff5bea1..0f39f13e2f 100644
  
    set(_default_threading_package "pthreads")
    if("${prefix}" STREQUAL "LINUX" OR "${prefix}" STREQUAL "LINUX_STATIC")
-@@ -475,6 +478,12 @@ macro(configure_sdk_unix name architectures)
+@@ -475,6 +478,12 @@
          else()
            set(SWIFT_SDK_WASI_ARCH_wasm32_TRIPLE "wasm32-unknown-wasip1")
          endif()
@@ -118,11 +114,9 @@ index 008ff5bea1..0f39f13e2f 100644
        elseif("${prefix}" STREQUAL "EMSCRIPTEN")
          set(SWIFT_SDK_EMSCRIPTEN_ARCH_${arch}_TRIPLE "${arch}-unknown-emscripten")
        elseif("${prefix}" STREQUAL "LINUX_STATIC")
-diff --git a/stdlib/cmake/modules/AddSwiftStdlib.cmake b/stdlib/cmake/modules/AddSwiftStdlib.cmake
-index d538410690..45592fe993 100644
 --- a/stdlib/cmake/modules/AddSwiftStdlib.cmake
 +++ b/stdlib/cmake/modules/AddSwiftStdlib.cmake
-@@ -155,6 +155,8 @@ function(_add_target_variant_c_compile_link_flags)
+@@ -155,8 +155,13 @@
  
    if("${CFLAGS_SDK}" STREQUAL "LINUX_STATIC")
      list(APPEND result "-isystem" "${SWIFT_MUSL_PATH}/${CFLAGS_ARCH}/usr/include/c++/v1")
@@ -130,12 +124,15 @@ index d538410690..45592fe993 100644
 +  if("${CFLAGS_SDK}" STREQUAL "LINUX_STATIC" OR "${CFLAGS_SDK}" STREQUAL "KANDELO")
      list(APPEND result "-DSWIFT_LIBC_IS_MUSL")
    endif()
++  if("${CFLAGS_SDK}" STREQUAL "KANDELO")
++    list(APPEND result "-DSWIFT_TARGET_KANDELO")
++  endif()
  
-diff --git a/stdlib/public/Platform/CMakeLists.txt b/stdlib/public/Platform/CMakeLists.txt
-index c185e42353..4967ba0e47 100644
+ 
+   if("${CFLAGS_SDK}" STREQUAL "ANDROID")
 --- a/stdlib/public/Platform/CMakeLists.txt
 +++ b/stdlib/public/Platform/CMakeLists.txt
-@@ -43,7 +43,7 @@ add_swift_target_library(swiftMusl ${SWIFT_STDLIB_LIBRARY_BUILD_TYPES} IS_SDK_OV
+@@ -43,7 +43,7 @@
        ${SWIFT_STANDARD_LIBRARY_SWIFT_FLAGS}
        ${swift_platform_compile_flags}
      LINK_FLAGS "${SWIFT_RUNTIME_SWIFT_LINK_FLAGS}"
@@ -144,7 +141,7 @@ index c185e42353..4967ba0e47 100644
      INSTALL_IN_COMPONENT sdk-overlay
      DEPENDS musl_modulemap)
  
-@@ -82,12 +82,15 @@ add_swift_target_library(swiftCRT ${SWIFT_STDLIB_LIBRARY_BUILD_TYPES} IS_SDK_OVE
+@@ -82,12 +82,15 @@
      INSTALL_IN_COMPONENT sdk-overlay)
  
  foreach(sdk ${SWIFT_SDKS})
@@ -163,7 +160,7 @@ index c185e42353..4967ba0e47 100644
    set(musl_header "SwiftMusl.h")
  
    foreach(arch ${SWIFT_SDK_${sdk}_ARCHITECTURES})
-@@ -106,7 +109,7 @@ foreach(sdk ${SWIFT_SDKS})
+@@ -106,7 +109,7 @@
          "${CMAKE_COMMAND}" "-E" "make_directory" ${module_dir}
        COMMAND
          "${CMAKE_COMMAND}" "-E" "copy"
@@ -172,7 +169,7 @@ index c185e42353..4967ba0e47 100644
            ${musl_modulemap_out}
        COMMAND
          "${CMAKE_COMMAND}" "-E" "copy"
-@@ -124,7 +127,7 @@ foreach(sdk ${SWIFT_SDKS})
+@@ -124,7 +127,7 @@
            "${CMAKE_COMMAND}" "-E" "make_directory" ${module_dir_static}
          COMMAND
            "${CMAKE_COMMAND}" "-E" "copy"
@@ -181,3 +178,13 @@ index c185e42353..4967ba0e47 100644
              ${musl_modulemap_out_static}
          COMMAND
            "${CMAKE_COMMAND}" "-E" "copy"
+--- /dev/null
++++ b/stdlib/public/Resources/kandelo/static-executable-args.lnk
+@@ -0,0 +1,7 @@
++-lswiftSwiftOnoneSupport
++-lswiftCore
++-lc++
++-lc++abi
++-lm
++-Xlinker
++--table-base=4096
