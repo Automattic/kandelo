@@ -9,7 +9,7 @@ use kandelo_cc::driver::{
     linker_args_from_clang_trace, post_link_wasm_opt_job, run_compiler_driver,
     working_directory_from_clang_trace,
 };
-use kandelo_cc::flags::MAX_EXECUTABLE_MEMORY_SIZE;
+use kandelo_cc::flags::{MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE};
 use kandelo_cc::toolchain::Toolchain;
 
 const MIB: u64 = 1024 * 1024;
@@ -34,6 +34,7 @@ fn toolchain() -> Toolchain {
 fn executable_link(stack: u64) -> Option<LinkerPreparation> {
     Some(LinkerPreparation::ExecutableLink {
         main_thread_stack_size_bytes: stack,
+        function_table_base: MIN_FUNCTION_TABLE_BASE,
     })
 }
 

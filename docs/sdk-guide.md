@@ -648,6 +648,7 @@ directly bypasses the SDK driver.
 -Wl,--shared-memory                # Enable SharedArrayBuffer
 -Wl,--max-memory=1073741824        # 1GB max memory
 -Wl,-z,stack-size=8388608          # 8 MiB main-thread shadow stack (see below)
+-Wl,--table-base=3                 # First function-table index (see below)
 -Wl,--global-base=1114112          # Data segment start
 -Wl,--no-stack-first               # LLVM 22+: preserve stack-after-data layout
 -Wl,--allow-undefined-file=<glue>/kandelo-link-imports.txt  # Base host imports and versioned extensions only
@@ -661,6 +662,16 @@ directly bypasses the SDK driver.
 -Wl,--export=__tls_base            # Required for TLS
 -Wl,--export=__wasm_init_tls       # TLS initialization
 ```
+
+Function pointers are function-table indices. Musl's `SIG_DFL`, `SIG_IGN`
+and `SIG_HOLD` are the pointers 0, 1 and 2, and the host dispatches signal
+handlers by table index, so executables place functions from index 3. A caller
+may raise the base with `-Wl,--table-base=<n>`; the driver reads the last
+request from the link, as it does for `-z stack-size=`, and passes that value
+in place of 3. A runtime that gives low values a non-pointer meaning uses
+this: Swift treats every value below 4096 as a spare pointer representation,
+so Swift executables link with `--table-base=4096`. A base below 3, or one
+that is not a decimal integer, is a driver error.
 
 Kandelo deliberately uses reactor link mode while retaining the exported
 `_start` function. This prevents `wasm-ld` from inserting a constructor call
