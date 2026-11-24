@@ -1,8 +1,26 @@
 Build the Swift compiler to run on a 32-bit Kandelo host.
 
+The compiler packs tags into the low bits of pointers, and several of its
+assumptions about how many bits are free hold only on 64-bit hosts:
+
 - IRGen's StackAddress and the SIL optimizer's StackNesting packed a 3-bit
-  kind into the low bits of a pointer whose type is only 4-byte aligned on a
-  32-bit host, which has 2 such bits. Store the kind in its own field.
+  kind into pointers that are only 4-byte aligned on a 32-bit host. Store
+  the kind in its own field.
+- DeclName's pointer traits claim the spare bits of an Identifier, but
+  CompoundDeclName and SelectiveDeclNameRef were only pointer-aligned. On a
+  32-bit host DeclNameRef's tag then overlapped DeclName's, and compound
+  names read back as simple ones. Align both to Identifier's required
+  alignment.
+- AbstractConformance's pointer traits claim TypeAlignInBits spare bits;
+  give the class that alignment.
+- AllocStackInst, DebugValueInst and the literal instructions summed the
+  sizes of their trailing objects without the alignment padding between
+  them, which is zero on 64-bit hosts but not on 32-bit ones, so the
+  instructions overflowed their allocations. Size them as TrailingObjects
+  lays them out.
+- The C++ header of a bridged Swift object used a 64-bit reference count;
+  Swift's object header holds a pointer-sized one, so on a 32-bit host the
+  two layouts disagreed. Make it intptr_t.
 - A SmallProjectionPath self-test uses a 52-bit index literal; run that case
   only where Int is 64 bits.
 - When the compiler cross-compiles its Swift-written modules
@@ -112,6 +130,141 @@ Build the Swift compiler to run on a 32-bit Kandelo host.
    }
  };
  
+--- a/lib/SIL/IR/SILInstructions.cpp
++++ b/lib/SIL/IR/SILInstructions.cpp
+@@ -154,20 +154,6 @@
+ //===----------------------------------------------------------------------===//
+ // SILInstruction Subclasses
+ //===----------------------------------------------------------------------===//
+-
+-template <typename INST>
+-static void *allocateDebugVarCarryingInst(SILModule &M,
+-                                          std::optional<SILDebugVariable> Var,
+-                                          ArrayRef<SILValue> Operands = {}) {
+-  return M.allocateInst(
+-      sizeof(INST) + (Var ? Var->Name.size() : 0) +
+-          (Var && Var->Type ? sizeof(SILType) : 0) +
+-          (Var && Var->Loc ? sizeof(SILLocation) : 0) +
+-          (Var && Var->Scope ? sizeof(const SILDebugScope *) : 0) +
+-          sizeof(SILDIExprElement) * (Var ? Var->DIExpr.getNumElements() : 0) +
+-          sizeof(Operand) * Operands.size(),
+-      alignof(INST));
+-}
+ 
+ TailAllocatedDebugVariable::TailAllocatedDebugVariable(
+     std::optional<SILDebugVariable> Var, char *buf, SILType *AuxVarType,
+@@ -276,8 +262,14 @@
+   SmallVector<SILValue, 8> TypeDependentOperands;
+   collectTypeDependentOperands(TypeDependentOperands, F,
+                                elementType.getASTType());
+-  void *Buffer = allocateDebugVarCarryingInst<AllocStackInst>(
+-      F.getModule(), Var, TypeDependentOperands);
++  // totalSizeToAlloc includes the padding between trailing objects, which a
++  // 32-bit host needs.
++  size_t size = totalSizeToAlloc<SILType, SILLocation, const SILDebugScope *,
++                                 Operand, char>(
++      Var && Var->Type ? 1 : 0, Var && Var->Loc ? 1 : 0,
++      Var && Var->Scope ? 1 : 0, TypeDependentOperands.size(),
++      Var ? Var->Name.size() : 0);
++  void *Buffer = F.getModule().allocateInst(size, alignof(AllocStackInst));
+   return ::new (Buffer)
+       AllocStackInst(Loc, elementType, TypeDependentOperands, F, Var,
+                      hasDynamicLifetime, isLexical, isFromVarDecl, wasMoved);
+@@ -466,7 +458,11 @@
+     Var.Scope = nullptr;
+   if (Var.Type == Operand->getType().getObjectType())
+     Var.Type = {};
+-  void *buf = allocateDebugVarCarryingInst<DebugValueInst>(M, Var);
++  size_t size = totalSizeToAlloc<SILType, SILLocation, const SILDebugScope *,
++                                 SILDIExprElement, char>(
++      Var.Type ? 1 : 0, Var.Loc ? 1 : 0, Var.Scope ? 1 : 0,
++      Var.DIExpr.getNumElements(), Var.Name.size());
++  void *buf = M.allocateInst(size, alignof(DebugValueInst));
+   return ::new (buf)
+     DebugValueInst(DebugLoc, Operand, Var, poisonRefs, wasMoved, trace);
+ }
+@@ -1127,8 +1123,12 @@
+ template<typename INST>
+ static void *allocateLiteralInstWithBitSize(SILModule &M, unsigned bits) {
+   unsigned words = getWordsForBitWidth(bits);
++  // The words are trailing objects, which start at the next word-aligned
++  // offset after the instruction; on a 32-bit host that adds padding.
+   return M.allocateInst(
+-      sizeof(INST) + sizeof(llvm::APInt::WordType)*words, alignof(INST));
++      llvm::alignTo(sizeof(INST), alignof(llvm::APInt::WordType)) +
++          sizeof(llvm::APInt::WordType) * words,
++      alignof(INST));
+ }
+ 
+ IntegerLiteralInst::IntegerLiteralInst(SILDebugLocation Loc, SILType Ty,
+--- a/include/swift/AST/Identifier.h
++++ b/include/swift/AST/Identifier.h
+@@ -513,8 +513,11 @@
+ class DeclName {
+   friend class ASTContext;
+ 
+-  /// Represents a compound declaration name.
+-  struct alignas(Identifier) CompoundDeclName final : llvm::FoldingSetNode,
++  /// Represents a compound declaration name. Its pointer shares the spare
++  /// bits of an Identifier (see PointerLikeTypeTraits<DeclName>), so it needs
++  /// the same alignment, which exceeds pointer alignment on 32-bit hosts.
++  struct alignas(Identifier::RequiredAlignment) CompoundDeclName final
++      : llvm::FoldingSetNode,
+       private llvm::TrailingObjects<CompoundDeclName, Identifier> {
+     friend TrailingObjects;
+     friend class DeclName;
+@@ -750,7 +753,8 @@
+   friend struct llvm::PointerLikeTypeTraits<DeclNameRef>;
+ 
+   /// Contains the name and module for a DeclNameRef with a module selector.
+-  struct alignas(Identifier) SelectiveDeclNameRef : llvm::FoldingSetNode {
++  struct alignas(Identifier::RequiredAlignment) SelectiveDeclNameRef
++      : llvm::FoldingSetNode {
+     Identifier moduleSelector;   // Note: currently can never be empty().
+     DeclName fullName;
+ 
+--- a/lib/AST/AbstractConformance.h
++++ b/lib/AST/AbstractConformance.h
+@@ -22,7 +22,11 @@
+ #include "llvm/ADT/FoldingSet.h"
+ 
+ namespace swift {
+-class AbstractConformance final : public llvm::FoldingSetNode {
++// PointerLikeTypeTraits<AbstractConformance *> (ProtocolConformanceRef.h)
++// claims TypeAlignInBits spare bits, more than pointer alignment gives a
++// 32-bit host.
++class alignas(1 << TypeAlignInBits) AbstractConformance final
++    : public llvm::FoldingSetNode {
+   Type conformingType;
+   ProtocolDecl *requirement;
+ 
+--- a/include/swift/Basic/BridgedSwiftObject.h
++++ b/include/swift/Basic/BridgedSwiftObject.h
+@@ -37,10 +37,11 @@
+ /// The header of a Swift object.
+ ///
+ /// This must be in sync with HeapObject, which is defined in the runtime lib.
+-/// It must be layout compatible with the Swift object header.
++/// It must be layout compatible with the Swift object header, whose inline
++/// reference count is pointer-sized.
+ struct BridgedSwiftObject {
+   SwiftMetatype metatype;
+-  int64_t refCounts;
++  intptr_t refCounts;
+ };
+ 
+ typedef struct BridgedSwiftObject * _Nonnull SwiftObject;
+--- a/include/swift/Basic/SwiftObjectHeader.h
++++ b/include/swift/Basic/SwiftObjectHeader.h
+@@ -25,7 +25,7 @@
+ struct SwiftObjectHeader : BridgedSwiftObject {
+   SwiftObjectHeader(SwiftMetatype metatype) {
+     this->metatype = metatype;
+-    this->refCounts = ~(uint64_t)0;
++    this->refCounts = ~(intptr_t)0;
+   }
+ 
+   bool isBridged() const { return metatype != nullptr; }
 --- a/SwiftCompilerSources/Sources/SIL/Utilities/SmallProjectionPath.swift
 +++ b/SwiftCompilerSources/Sources/SIL/Utilities/SmallProjectionPath.swift
 @@ -993,6 +993,7 @@
