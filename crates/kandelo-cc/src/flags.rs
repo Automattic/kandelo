@@ -657,11 +657,16 @@ const IGNORED_PREFIXES: &[&str] = &[
 
 const WARN_FLAGS: &[&str] = &["-dynamiclib"];
 
+/// Target spellings that name this SDK's own target. Configure scripts pass
+/// the Linux musl aliases. D, Swift and Zig name the Kandelo target itself;
+/// their build systems pass it to the C compiler for runtime sources.
 fn is_equivalent_wasm_target(value: &str, arch: WasmArch) -> bool {
     value == target_triple(arch)
         || value == arch.kandelo_host_triple()
         || value == format!("{}-unknown-linux-musl", arch.as_str())
         || value == format!("{}-linux-musl", arch.as_str())
+        || value == format!("{}-unknown-kandelo-musl", arch.as_str())
+        || value == format!("{}-kandelo-musl", arch.as_str())
 }
 
 pub struct FilterResult {

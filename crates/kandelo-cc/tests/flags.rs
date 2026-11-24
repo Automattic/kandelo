@@ -167,6 +167,17 @@ fn filter_removes_equivalent_wasm_target_aliases_supplied_by_configure_scripts()
 }
 
 #[test]
+fn filter_removes_the_kandelo_target_named_by_language_toolchains() {
+    let result = filtered(&[
+        "--target=wasm32-unknown-kandelo-musl",
+        "-target",
+        "wasm32-kandelo-musl",
+        "main.c",
+    ]);
+    assert_eq!(result, strings(&["main.c"]));
+}
+
+#[test]
 fn filter_preserves_non_equivalent_target_flags() {
     assert_eq!(
         filtered(&["--target=x86_64-linux-gnu", "main.c"]),

@@ -1018,6 +1018,13 @@ FFmpeg selects `--target-os=none` to probe individual capabilities.
 OpenSSL selects its `linux-generic32` or `linux-generic64` build profile
 according to the selected address width.
 
+The driver replaces a caller's `--target` when it names this same target:
+the `wasm32-unknown-kandelo` host name, the `wasm32-unknown-linux-musl` and
+`wasm32-linux-musl` musl compatibility tuples from configure scripts, and
+`wasm32-unknown-kandelo-musl` or `wasm32-kandelo-musl`, the Kandelo target name
+that the D, Swift and Zig toolchains pass when they compile C and C++ runtime
+sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
+
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
 functions present in the Kandelo musl sysroot and extension functions that are
