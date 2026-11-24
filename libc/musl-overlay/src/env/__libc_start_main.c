@@ -6,8 +6,8 @@
  * a Wasm call_indirect type mismatch. This version uses 2 args.
  *
  * Additionally, the standard __init_libc is replaced with a simplified
- * version for Wasm that avoids iterating auxv (not available on Wasm)
- * and avoids TLS init (single-threaded).
+ * version for Wasm. No initial process stack carries an auxiliary vector,
+ * so libc supplies one, and it avoids TLS init (single-threaded).
  */
 
 #include <stdlib.h>
@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <elf.h>
 #include "syscall.h"
 #include "atomic.h"
 #include "libc.h"
@@ -53,6 +54,17 @@ static void secure_standard_fds(void)
 	}
 }
 
+/* The auxiliary vector a Linux kernel places after envp. Kandelo starts
+ * processes without such a stack, so libc provides the entries whose values
+ * are fixed for the platform. Programs read them through getauxval: LLVM, for
+ * one, takes its page size from AT_PAGESZ. getauxval answers AT_SECURE from
+ * libc.secure. */
+static size_t kandelo_auxv[] = {
+	AT_PAGESZ, 65536, /* one Wasm page; sysconf(_SC_PAGESIZE) agrees */
+	AT_CLKTCK, 100,   /* sysconf(_SC_CLK_TCK) */
+	AT_NULL, 0,
+};
+
 void __init_libc(char **envp, char *pn)
 {
 	size_t i;
@@ -60,8 +72,8 @@ void __init_libc(char **envp, char *pn)
 	if (libc.secure) secure_standard_fds();
 	__environ = envp;
 
-	/* On Wasm, there is no auxv. Set up minimal libc state only. */
-	libc.page_size = 65536; /* Wasm page size */
+	libc.auxv = kandelo_auxv;
+	libc.page_size = kandelo_auxv[1];
 
 	/* Set minimal TLS metrics so pthread_create's __copy_tls can
 	 * correctly lay out struct pthread for new threads. LLVM Wasm TLS
