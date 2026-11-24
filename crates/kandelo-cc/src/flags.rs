@@ -483,6 +483,59 @@ pub fn main_thread_stack_size(
     Ok(result)
 }
 
+/// The lowest function-table index an executable gives a function. musl's
+/// `SIG_DFL`, `SIG_IGN` and `SIG_HOLD` are the function pointers 0, 1 and 2,
+/// and the host dispatches signal handlers by table index, so those slots
+/// stay empty.
+pub const MIN_FUNCTION_TABLE_BASE: u64 = 3;
+
+/// The function-table base an executable link uses: the caller's last
+/// `--table-base` request, or `MIN_FUNCTION_TABLE_BASE`. A language runtime
+/// that gives low values a non-pointer meaning raises the base so that no
+/// function lands there; Swift's runtime, for one, treats every value below
+/// 4096 as an extra inhabitant of a pointer. Like `main_thread_stack_size`,
+/// this reads the exact argv Clang's `-###` trace emits for wasm-ld, with
+/// response files already expanded.
+///
+/// wasm-ld keeps the last occurrence and reads it as a decimal integer. The
+/// SDK appends its own `--table-base` after the caller's arguments, so a
+/// request it cannot read is an error here rather than silently replaced.
+pub fn function_table_base(linker_args: &[String]) -> Result<u64> {
+    let mut result = MIN_FUNCTION_TABLE_BASE;
+    let mut i = 0;
+    while i < linker_args.len() {
+        let arg = &linker_args[i];
+        if arg == "--" {
+            break;
+        }
+        let value = if arg == "--table-base" || arg == "-table-base" {
+            i += 1;
+            Some(linker_args.get(i).map(String::as_str).unwrap_or(""))
+        } else {
+            arg.strip_prefix("--table-base=")
+                .or_else(|| arg.strip_prefix("-table-base="))
+        };
+        if let Some(value) = value {
+            let requested = value
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| value.parse::<u32>().ok())
+                .flatten()
+                .ok_or_else(|| format!("--table-base={value} is not a decimal table index"))?;
+            if u64::from(requested) < MIN_FUNCTION_TABLE_BASE {
+                return Err(format!(
+                    "--table-base={requested} would place functions in the table slots \
+                     reserved for SIG_DFL, SIG_IGN and SIG_HOLD; the lowest base is \
+                     {MIN_FUNCTION_TABLE_BASE}"
+                ));
+            }
+            result = u64::from(requested);
+        }
+        i += 1;
+    }
+    Ok(result)
+}
+
 /// The generated link-time allowance (see `host_imports_allowance`).
 pub const HOST_IMPORTS_ALLOWANCE_FILE: &str = "kandelo-link-imports.txt";
 
@@ -495,16 +548,17 @@ pub fn join(dir: &str, name: &str) -> String {
     crate::node_path::join(&[dir, name])
 }
 
-/// `None` omits the stack-size flag entirely instead of falling back to the
-/// default. The driver's provisional link trace uses that to take an
-/// uncontaminated measurement of a caller's own `-z stack-size=` request:
-/// wasm-ld resolves repeated `-z stack-size=` operands last-one-wins, so
-/// injecting even the default value would override a genuine caller request
-/// in the same measurement trace.
+/// `None` omits the stack-size or table-base flag entirely instead of
+/// falling back to the default. The driver's provisional link trace uses
+/// that to take an uncontaminated measurement of the caller's own
+/// `-z stack-size=` and `--table-base` requests: wasm-ld resolves repeated
+/// operands last-one-wins, so injecting even the default value would
+/// override a genuine caller request in the same measurement trace.
 pub fn link_flags(
     _arch: WasmArch,
     host_imports_file: &str,
     main_thread_stack_size_bytes: Option<u64>,
+    function_table_base: Option<u64>,
 ) -> Vec<String> {
     let mut flags: Vec<String> = [
         "-nostdlib",
@@ -532,10 +586,12 @@ pub fn link_flags(
     if let Some(size) = main_thread_stack_size_bytes {
         flags.push(format!("-Wl,-z,stack-size={size}"));
     }
+    if let Some(base) = function_table_base {
+        flags.push(format!("-Wl,--table-base={base}"));
+    }
     flags.extend(
         [
             "-Wl,--global-base=1114112",
-            "-Wl,--table-base=3",
             "-Wl,--export-table",
             "-Wl,--growable-table",
             "-Wl,--export=__wasm_init_tls",
