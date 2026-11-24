@@ -76,7 +76,12 @@
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Config/llvm-config.h"
+#if LLVM_VERSION_MAJOR >= 23
 #include "llvm/Plugins/PassPlugin.h"
+#else
+#include "llvm/Passes/PassPlugin.h"
+#endif
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/Compression.h"
 #include "llvm/Support/Endian.h"
@@ -88,6 +93,21 @@
 #include <set>
 
 using namespace llvm;
+
+// LLVM 23 split BranchInst into CondBrInst and UncondBrInst. The D SDK's LDC
+// links this pass into an LLVM 21 compiler (sdk/d/README.md).
+#if LLVM_VERSION_MAJOR >= 23
+using KandeloCondBr = CondBrInst;
+static KandeloCondBr *asCondBr(Value *V) { return dyn_cast<CondBrInst>(V); }
+static void insertUncondBr(BasicBlock *Dest, BasicBlock::iterator At) { UncondBrInst::Create(Dest, At); }
+#else
+using KandeloCondBr = BranchInst;
+static KandeloCondBr *asCondBr(Value *V) {
+  auto *B = dyn_cast<BranchInst>(V);
+  return B && B->isConditional() ? B : nullptr;
+}
+static void insertUncondBr(BasicBlock *Dest, BasicBlock::iterator At) { BranchInst::Create(Dest, At); }
+#endif
 
 // Source-level facts from KandeloFnCasts.cpp (same dylib, same process).
 std::string &kandeloAstFacts();
@@ -370,10 +390,10 @@ struct TagPass : PassInfoMixin<TagPass> {
       }
       F.setMetadata("kandelo.hadtests", MDNode::get(Ctx, {}));
       // Delete the tests: the optimizer must see an ordinary build.
-      std::vector<CondBrInst *> checks;
+      std::vector<KandeloCondBr *> checks;
       for (CallInst *T : dead) {
         for (User *U : T->users())
-          if (auto *BI = dyn_cast<CondBrInst>(U); BI && isTrapBlock(BI->getSuccessor(1)))
+          if (auto *BI = asCondBr(U); BI && isTrapBlock(BI->getSuccessor(1)))
             checks.push_back(BI);
         T->replaceAllUsesWith(ConstantInt::getTrue(Ctx));
         T->eraseFromParent();
@@ -382,10 +402,10 @@ struct TagPass : PassInfoMixin<TagPass> {
       // the call's block. Without optimization nothing folds it, so restore
       // the block clang emits without the check (code at -O0 would
       // otherwise keep the dead trap).
-      for (CondBrInst *BI : checks) {
+      for (KandeloCondBr *BI : checks) {
         BasicBlock *Cont = BI->getSuccessor(0), *Trap = BI->getSuccessor(1);
         Trap->removePredecessor(BI->getParent());
-        UncondBrInst::Create(Cont, BI->getIterator());
+        insertUncondBr(Cont, BI->getIterator());
         BI->eraseFromParent();
         if (pred_empty(Trap)) DeleteDeadBlock(Trap);
         MergeBlockIntoPredecessor(Cont);
@@ -574,7 +594,7 @@ std::set<BasicBlock *> reachable(Function &F, Argument *P, Constant *PV,
     if (!seen.insert(B).second) continue;
     Instruction *T = B->getTerminator();
     if (!T) continue;
-    if (auto *Br = dyn_cast<CondBrInst>(T)) {
+    if (auto *Br = asCondBr(T)) {
       Value *C = Br->getCondition();
       if (PV) {
         if (auto *K = dyn_cast_or_null<ConstantInt>(evalWith(C, P, PV, DL, memo))) {

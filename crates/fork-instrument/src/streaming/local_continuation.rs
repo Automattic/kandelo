@@ -41,7 +41,16 @@ pub(crate) fn prepare(input: &[u8], limits: Limits) -> Result<Option<MappedArtif
 
     let scan = scan(input)?;
     crate::native::reject_instrumented_input(input)?;
+    // Compiler facts that describe this exact code stay valid through the
+    // lowering: they bind to functions by name, original functions keep
+    // their indices and types, and a function whose indirect calls the
+    // lowering changes no longer matches its facts' call signatures, so the
+    // analysis treats it (and the generated helpers) without facts. Facts
+    // that did not match the linked code are dropped, as before.
+    let keep_facts = scan.custom_data(crate::facts::SECTION).next().is_some()
+        && scan.verify_facts_hash().is_ok();
     let mut emitter = Emitter::plan(&scan, limits.pipeline)?;
+    emitter.keep_facts = keep_facts;
     let mut raw = ArtifactSpool::new(limits.output_bytes)?;
     emit_remapped(&scan, &mut emitter, &mut raw, limits.pipeline.emission)?;
     let raw = raw.freeze()?;
@@ -54,7 +63,24 @@ pub(crate) fn prepare(input: &[u8], limits: Limits) -> Result<Option<MappedArtif
     let artifact = declared.freeze()?;
     crate::native::validate(artifact.bytes())
         .context("validate guest-local continuation lowering")?;
-    Ok(Some(artifact))
+    if !keep_facts {
+        return Ok(Some(artifact));
+    }
+    // Bind the kept facts to the lowered code.
+    let hash = crate::facts::code_sha256(artifact.bytes())?;
+    let mut bound = ArtifactSpool::new(limits.output_bytes)?;
+    use std::io::Write as _;
+    bound.write_all(artifact.bytes())?;
+    let mut section = Vec::new();
+    wasm_encoder::Section::append_to(
+        &wasm_encoder::CustomSection {
+            name: crate::facts::CODE_HASH_SECTION.into(),
+            data: hash.as_slice().into(),
+        },
+        &mut section,
+    );
+    bound.write_all(&section)?;
+    Ok(Some(bound.freeze()?))
 }
 
 struct Emitter<'s, 'a> {
@@ -66,6 +92,7 @@ struct Emitter<'s, 'a> {
     aliases: BTreeMap<u32, (u32, u32)>,
     generated: Option<generated::Generated>,
     ir_limits: IrLimits,
+    keep_facts: bool,
 }
 
 impl<'s, 'a> Emitter<'s, 'a> {
@@ -259,6 +286,7 @@ impl<'s, 'a> Emitter<'s, 'a> {
             aliases,
             generated,
             ir_limits: limits.activations.ir,
+            keep_facts: false,
         })
     }
 }
@@ -303,6 +331,9 @@ impl Reencode for Emitter<'_, '_> {
 }
 
 impl FunctionTransform for Emitter<'_, '_> {
+    fn preserve_facts(&self) -> bool {
+        self.keep_facts
+    }
     fn imports(&self) -> Option<&FrozenImports> {
         Some(self.runtime.imports_plan())
     }

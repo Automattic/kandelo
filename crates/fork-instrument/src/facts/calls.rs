@@ -492,6 +492,22 @@ impl FactsStore {
 
     fn targets(&self) -> Result<()> {
         let cleanup = self.atom("_pthread_cleanup_pop")?;
+        // `?` is a function type outside the facts' type system (a D function
+        // converted to a C function type, for example). A function whose
+        // conversions reach it may be called through any type, so it is
+        // matched by Wasm signature; a call site whose type a `?` value may
+        // reach can call any function of its signature.
+        let opaque = self.atom("?")?;
+        self.db.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS opaque_type (ty INTEGER PRIMARY KEY) WITHOUT ROWID;
+            DELETE FROM opaque_type;",
+        )?;
+        self.execute(
+            "WITH RECURSIVE reach(ty) AS (
+              SELECT ?1 UNION SELECT e.dst FROM reach r JOIN conversion_edge e ON e.src=r.ty
+            ) INSERT OR IGNORE INTO opaque_type SELECT ty FROM reach",
+            [opaque],
+        )?;
         self.execute(
             "INSERT INTO call_group SELECT caller,sig FROM wasm_indirect",
             [],
@@ -501,15 +517,18 @@ impl FactsStore {
           SELECT g.caller,g.sig FROM call_group g JOIN wasm_function w ON w.id=g.caller
           WHERE NOT w.imported AND w.name<>?1 AND (w.chosen_count=0 OR EXISTS(
             SELECT 1 FROM chosen_definition c JOIN site s ON s.definition=c.definition
-            WHERE c.caller=w.id AND s.direct IS NULL AND s.sig=g.sig AND s.untyped))",
+            WHERE c.caller=w.id AND s.direct IS NULL AND s.sig=g.sig AND (s.untyped
+              OR EXISTS(SELECT 1 FROM icall i JOIN opaque_type o ON o.ty=i.ty
+                WHERE i.definition=s.definition AND i.site=s.ordinal))))",
             [cleanup],
         )?;
         self.execute(
             "INSERT INTO call_target_class
           SELECT t.sig,(EXISTS(SELECT 1 FROM own_known o WHERE o.target=t.id)
-            OR EXISTS(SELECT 1 FROM vslot v WHERE v.name=t.name)),t.id
+            OR EXISTS(SELECT 1 FROM vslot v WHERE v.name=t.name))
+            AND NOT EXISTS(SELECT 1 FROM conversion_reach r WHERE r.name=t.name AND r.ty=?1),t.id
           FROM wasm_function t WHERE t.in_table",
-            [],
+            [opaque],
         )?;
         self.execute(
             "INSERT INTO call_unknown_group

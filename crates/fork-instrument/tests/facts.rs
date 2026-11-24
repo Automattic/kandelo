@@ -368,3 +368,34 @@ fn a_module_outside_fork_keeps_its_bytes_minus_the_facts() {
     );
     assert_eq!(instrument(&with, &Options::default()).unwrap(), plain);
 }
+
+/// `?` is a function type outside the facts' type system. A function whose
+/// address is converted to it (`W forker ?`) may be called through any
+/// type, so the typed site in `main` reaches it by Wasm signature.
+#[test]
+fn a_function_converted_to_an_opaque_type_is_matched_by_signature() {
+    let facts = format!("{FACTS}W\tforker\t?\n");
+    let (_, with) = linked(TYPED_DISPATCH, &facts, None);
+    let report = sink_report(&with, &Options::default()).unwrap();
+    assert_eq!(report.source, PlanSource::Facts, "{:?}", report.facts_error);
+    assert!(
+        report.instrumented.contains(&"main".to_string()),
+        "{:?}",
+        report.instrumented
+    );
+}
+
+/// A value of the opaque type converted to the site's type (`Z ? t`) may be
+/// any function, so the site matches by Wasm signature.
+#[test]
+fn a_site_type_reached_from_an_opaque_type_is_matched_by_signature() {
+    let facts = format!("{FACTS}Z\t?\t_ZTSFiiE\n");
+    let (_, with) = linked(TYPED_DISPATCH, &facts, None);
+    let report = sink_report(&with, &Options::default()).unwrap();
+    assert_eq!(report.source, PlanSource::Facts, "{:?}", report.facts_error);
+    assert!(
+        report.instrumented.contains(&"main".to_string()),
+        "{:?}",
+        report.instrumented
+    );
+}

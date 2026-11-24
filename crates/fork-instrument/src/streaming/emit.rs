@@ -49,6 +49,12 @@ pub trait FunctionTransform: Reencode {
     fn defer_module_initializers(&self) -> bool {
         false
     }
+    /// Copy the compiler facts section through. Only a transform that keeps
+    /// every original function's name, type and indirect calls bindable
+    /// (and binds the facts to its output code itself) may return true.
+    fn preserve_facts(&self) -> bool {
+        false
+    }
     /// Runtime imports are frozen before emission. The transform's Reencode
     /// mapping must use this plan (or a complete mapping derived from it).
     fn imports(&self) -> Option<&FrozenImports> {
@@ -572,7 +578,9 @@ where
                 }
             }
             Payload::CustomSection(s) => {
-                if s.name() == crate::facts::SECTION
+                let kept_facts =
+                    s.name() == crate::facts::SECTION && transform.preserve_facts();
+                if (s.name() == crate::facts::SECTION && !kept_facts)
                     || s.name() == crate::facts::CODE_HASH_SECTION
                     || s.name().starts_with(".debug")
                     || s.name() == crate::debug_info::SECTION
