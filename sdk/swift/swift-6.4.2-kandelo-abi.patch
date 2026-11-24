@@ -1,18 +1,27 @@
 diff --git a/lib/ClangImporter/ClangImporter.cpp b/lib/ClangImporter/ClangImporter.cpp
-index 2815b8b..64c5a58 100644
+index 2815b8baf4..2c58eb4ee5 100644
 --- a/lib/ClangImporter/ClangImporter.cpp
 +++ b/lib/ClangImporter/ClangImporter.cpp
-@@ -911,6 +911,8 @@ void importer::addCommonInvocationArguments(
-
+@@ -911,6 +911,17 @@ void importer::addCommonInvocationArguments(
+ 
    invocationArgStrs.push_back("-target");
    invocationArgStrs.push_back(triple.str());
-+  if (tripleIsKandelo(ctx.LangOpts.Target))
-+    invocationArgStrs.push_back("-DSWIFT_TARGET_KANDELO");
-
++  if (tripleIsKandelo(ctx.LangOpts.Target)) {
++    // The target part of Kandelo's C/C++ SDK compile contract
++    // (crates/kandelo-cc/src/flags.rs). Swift takes its LLVM target features
++    // from these arguments, so Swift objects link into the same
++    // shared-memory programs as C and C++. Wasm exception handling is left
++    // to C++ objects: its backend options are not passed to Swift's code
++    // generation, and Swift code itself does not unwind.
++    invocationArgStrs.insert(invocationArgStrs.end(), {
++        "-DSWIFT_TARGET_KANDELO", "-D__unix__=1", "-D__unix=1",
++        "-matomics", "-mbulk-memory", "-fno-trapping-math"});
++  }
+ 
    if (ctx.LangOpts.SDKVersion) {
      invocationArgStrs.push_back("-Xclang");
 diff --git a/lib/IRGen/SwiftTargetInfo.cpp b/lib/IRGen/SwiftTargetInfo.cpp
-index b8ed587..1eeaf64 100644
+index b8ed58763b..1eeaf6476d 100644
 --- a/lib/IRGen/SwiftTargetInfo.cpp
 +++ b/lib/IRGen/SwiftTargetInfo.cpp
 @@ -195,8 +195,9 @@ static void configureSystemZ(IRGenModule &IGM, const llvm::Triple &triple,
@@ -25,10 +34,10 @@ index b8ed587..1eeaf64 100644
 +      ? SWIFT_ABI_KANDELO_WASM32_LEAST_VALID_POINTER
 +      : SWIFT_ABI_WASM32_LEAST_VALID_POINTER;
  }
-
+ 
  /// Configure a default target.
 diff --git a/stdlib/cmake/modules/AddSwiftStdlib.cmake b/stdlib/cmake/modules/AddSwiftStdlib.cmake
-index 45592fe..2660000 100644
+index 45592fe993..26600007a5 100644
 --- a/stdlib/cmake/modules/AddSwiftStdlib.cmake
 +++ b/stdlib/cmake/modules/AddSwiftStdlib.cmake
 @@ -159,6 +159,9 @@ function(_add_target_variant_c_compile_link_flags)
@@ -38,12 +47,12 @@ index 45592fe..2660000 100644
 +  if("${CFLAGS_SDK}" STREQUAL "KANDELO")
 +    list(APPEND result "-DSWIFT_TARGET_KANDELO")
 +  endif()
-
-
+ 
+ 
    if("${CFLAGS_SDK}" STREQUAL "ANDROID")
 diff --git a/stdlib/public/Resources/kandelo/static-executable-args.lnk b/stdlib/public/Resources/kandelo/static-executable-args.lnk
 new file mode 100644
-index 0000000..787418a
+index 0000000000..787418a006
 --- /dev/null
 +++ b/stdlib/public/Resources/kandelo/static-executable-args.lnk
 @@ -0,0 +1,5 @@
@@ -53,13 +62,13 @@ index 0000000..787418a
 +-lc++abi
 +-lm
 diff --git a/stdlib/public/SwiftShims/swift/shims/HeapObject.h b/stdlib/public/SwiftShims/swift/shims/HeapObject.h
-index 6a6bffb..6905361 100644
+index 6a6bffb2e1..6905361ff6 100644
 --- a/stdlib/public/SwiftShims/swift/shims/HeapObject.h
 +++ b/stdlib/public/SwiftShims/swift/shims/HeapObject.h
 @@ -233,8 +233,13 @@ static_assert(alignof(HeapObject) == alignof(void*),
-
+ 
  #elif defined(__wasm32__)
-
+ 
 +#if defined(SWIFT_TARGET_KANDELO)
  #define _swift_abi_LeastValidPointerValue                                      \
 -  (__swift_uintptr_t) SWIFT_ABI_WASM32_LEAST_VALID_POINTER
@@ -68,17 +77,17 @@ index 6a6bffb..6905361 100644
 +#define _swift_abi_LeastValidPointerValue                                      \
 +    (__swift_uintptr_t) SWIFT_ABI_WASM32_LEAST_VALID_POINTER
 +#endif
-
+ 
  #define _swift_abi_SwiftSpareBitsMask                                          \
    (__swift_uintptr_t) SWIFT_ABI_DEFAULT_SWIFT_SPARE_BITS_MASK
 diff --git a/stdlib/public/SwiftShims/swift/shims/System.h b/stdlib/public/SwiftShims/swift/shims/System.h
-index 328f81e..c90a7ad 100644
+index 328f81ebec..c90a7ad48a 100644
 --- a/stdlib/public/SwiftShims/swift/shims/System.h
 +++ b/stdlib/public/SwiftShims/swift/shims/System.h
 @@ -224,4 +224,8 @@
  // reserve low 4KB.
  #define SWIFT_ABI_WASM32_LEAST_VALID_POINTER 4096
-
+ 
 +// The Kandelo linker can place functions at low table indices. Only null
 +// is guaranteed to be an extra inhabitant of a function pointer.
 +#define SWIFT_ABI_KANDELO_WASM32_LEAST_VALID_POINTER 1
