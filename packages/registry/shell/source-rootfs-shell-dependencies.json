@@ -832,6 +832,11 @@
       "role": "lazy-archive"
     },
     {
+      "name": "zig-toolchain",
+      "version": "0.17.1",
+      "role": "lazy-archive"
+    },
+    {
       "name": "clang",
       "version": "23.1.3",
       "role": "lazy-file"

@@ -567,6 +567,10 @@ name = "go-toolchain"
 class = "browser-product"
 
 [[packages]]
+name = "zig-toolchain"
+class = "browser-product"
+
+[[packages]]
 name = "kernel"
 class = "platform"
 

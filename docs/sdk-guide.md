@@ -1125,6 +1125,17 @@ to build a partial shell for Fortran.
 ./run.sh partial shell kandelo-sdk-browser-bundle flang-browser-bundle
 ```
 
+The experimental Zig 0.17.1 compiler is a third lazy archive, `zig.zip`
+from the `zig-toolchain` package. It contains `/usr/bin/zig` and the
+standard library under `/usr/lib/zig`. The guest compiler emits LLVM
+bitcode and uses the C/C++ SDK's Clang to lower it and to link, so it
+also needs the SDK archive; `zig cc` is unavailable. See
+[Compiling Zig programs inside Kandelo](../sdk/zig/README.md#compiling-zig-programs-inside-kandelo).
+
+```sh
+./run.sh partial shell kandelo-sdk-browser-bundle wasm-fork-instrument zig-toolchain
+```
+
 The guest smoke test in `host/test/partial-image.test.ts` compiles a
 Fortran program and a C helper, links them with `flang` in the guest, and
 checks formatted file I/O, scalar and array record lengths, and

@@ -1,0 +1,32 @@
+kind = "program"
+name = "zig-toolchain"
+version = "0.17.1"
+kernel_abi = 56
+arches = ["wasm32"]
+
+[source]
+provider = "archive"
+url = "https://ziglang.org/download/0.17.1/zig-0.17.1.tar.xz"
+sha256 = "1e89bf06610b769a8c77676c6c8d54b093a0db60f4891f2f91014829012f0e24"
+
+[license]
+spdx = "MIT"
+url = "https://github.com/ziglang/zig/blob/0.17.1/LICENSE"
+
+[build]
+script_path = "packages/registry/zig-toolchain/build.sh"
+
+[[outputs]]
+name = "zig"
+wasm = "zig.zip"
+fork_instrumentation = "disabled"
+
+# The guest compiler is built by Zig itself, with the Kandelo target patches
+# the dev shell's Zig carries (flake.nix `kandeloZig`). build.sh requires
+# exactly 0.17.1; the resolver accepts only minimum versions.
+[[host_tools]]
+name = "zig"
+version_constraint = ">=0.17.1"
+
+[host_tools.probe]
+args = ["version"]
