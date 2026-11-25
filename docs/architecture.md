@@ -2838,7 +2838,14 @@ write-through backing retains dirty pages, it first persists that already
 accepted prefix, releases the resulting clean cache, and retries the same
 immutable source page once against its advanced comparison snapshot. This
 avoids needing a whole mapping of dirty cache in addition to its retained
-snapshots. Ordinary publication adds no per-page flush. A failed pressure
+snapshots. Waiting for that refusal is not enough when persisting needs
+I/O memory too, as the journaled persistent root filesystem's writes do:
+the refusal leaves nothing to stage the flush in. So once the I/O budget
+is half used, publication to a write-through backing also persists each
+persistent-journal batch of dirty pages (64 pages) as it fills, as Linux
+starts writeback at its dirty limit; a refused early flush keeps its pages
+dirty for the refusal path. Below that, publication adds no per-page
+flush. A failed pressure
 writeback retains dirty custody and records the writeback loss; the
 unaccepted tail still returns its original admission failure. A retry
 cannot replay an accepted prefix over a later descriptor write. Failure invalidation walks resident cache entries without
