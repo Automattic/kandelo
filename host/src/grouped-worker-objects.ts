@@ -5,6 +5,7 @@ import type { MemoryGroupTaskReceipt } from './memory-group-protocol';
 import { DeferredWorkerHandle } from './deferred-worker-handle';
 import { createGroupedWorkerCancellation, createGroupedWorkerLaunch, createGroupedWorkerPrepare, observeGroupedWorkerReady, type GroupedWorkerInit } from './grouped-worker-initialization';
 import type { ProcessMemoryEnvelope } from './process-memory-descriptor';
+import type { WasmModuleCache } from './wasm-module-cache';
 import type { WorkerAdapter } from './worker-adapter';
 
 interface WorkerPreparation {
@@ -56,10 +57,13 @@ export class GroupedWorkerObjects {
   cancelReadiness(reason: Error): void {
     this.initialization?.readiness.cancel(reason);
   }
-  deliverLaunch(init: GroupedWorkerInit): void {
+  /** `modules` is the kernel Worker's compile cache. When it already holds
+   * the module for this program's bytes, the launch carries it so the new
+   * Worker does not compile the same program again. */
+  deliverLaunch(init: GroupedWorkerInit, modules?: WasmModuleCache): void {
     const prepared = this.initialization;
     if (!prepared) throw Error('Grouped launch lost its exact Worker');
-    const message = createGroupedWorkerLaunch(init, prepared.envelope);
+    const message = createGroupedWorkerLaunch(init, prepared.envelope, modules);
     // Once posting begins, the Worker may hold the envelope's stop flag.
     this.launchAttempted = true;
     if (!this.worker.postMessageToStartedWorker(message)) throw Error('Grouped launch lost its exact Worker');

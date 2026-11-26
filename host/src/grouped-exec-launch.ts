@@ -109,7 +109,7 @@ export function prepareGroupedExecWorker(options: GroupedExecWorkerOptions): Pre
           waitReady: () => replacement.waitReady(),
           deliverLaunch: () => {
             if (!replacement || !options.isCurrent(replacement)) throw Error('Stale grouped exec before memory launch');
-            replacement.deliverLaunch(init);
+            replacement.deliverLaunch(init, kernel.wasmModules);
           },
         });
       } catch (cause) { return kernel.containMemoryGroupExecFailure(cause); }
