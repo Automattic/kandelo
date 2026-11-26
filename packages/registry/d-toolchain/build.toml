@@ -1,0 +1,33 @@
+script_path = "packages/registry/d-toolchain/build.sh"
+inputs = [
+  "packages/registry/d-toolchain/build.sh",
+  "packages/registry/d-toolchain/guest-runtime.sh",
+  "packages/registry/clang/patches/0004-wasm-path-statvfs.patch",
+  "sdk/d/ldc-1.43.0-kandelo.patch",
+  "sdk/d/ldc-1.43.0-wasm-eh.patch",
+  "sdk/d/ldc-1.43.0-guest.patch",
+  "sdk/d/llvm-22.1.8-kandelo-spawn.patch",
+  "sdk/d/dub-1.43.0-sdlang-without-fiber.patch",
+  "sdk/d/ldc2.conf",
+  "sdk/d/guest-link.d",
+  "sdk/d/test/quad_precision.d",
+  "sdk/kandelo/continuation",
+  "sdk/cmake",
+  "abi/snapshot.json",
+  "scripts/abi-contract-stamp.sh",
+  "images/vfs/scripts/create-deterministic-zip.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/run-wasm-fork-instrument.sh",
+  "scripts/wasm-artifact-guards.sh",
+  # The runtime is built inside a Kandelo machine: the runner and the host
+  # runtime it boots are part of the output's identity (docs/package-management.md,
+  # "Building inside Kandelo").
+  "scripts/guest-build.sh",
+  "scripts/guest-build.ts",
+  "host/src",
+  "cargo:runtime-core",
+]
+repo_url = "https://github.com/ldc-developers/ldc.git"
+commit = "UNPUBLISHED"
+revision = 1

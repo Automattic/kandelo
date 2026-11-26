@@ -1,6 +1,8 @@
 schema = 1
 policy = "source-only-v1"
 dependency_only = [
+  "dub-source",
+  "llvm-22-source",
   "node-core-source",
   "node-amaro-serde-source",
   "bytepath-source",
@@ -581,6 +583,10 @@ class = "browser-product"
 
 [[packages]]
 name = "go-toolchain"
+class = "browser-product"
+
+[[packages]]
+name = "d-toolchain"
 class = "browser-product"
 
 [[packages]]
