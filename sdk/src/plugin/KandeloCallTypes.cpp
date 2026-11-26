@@ -95,7 +95,7 @@
 using namespace llvm;
 
 // LLVM 23 split BranchInst into CondBrInst and UncondBrInst. The D SDK's LDC
-// links this pass into an LLVM 21 compiler (sdk/d/README.md).
+// links this pass into an LLVM 22 compiler (sdk/d/README.md).
 #if LLVM_VERSION_MAJOR >= 23
 using KandeloCondBr = CondBrInst;
 static KandeloCondBr *asCondBr(Value *V) { return dyn_cast<CondBrInst>(V); }
