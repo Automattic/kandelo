@@ -75,7 +75,7 @@ three engines:
 | `glCreateProgram` | 6 | 5 |
 | `glIsProgram` | 0 | 2 |
 
-**WebKit `color_clear`: 7 failures, a suspected JavaScriptCore defect.**
+**WebKit `color_clear`: 7 failures, a confirmed JavaScriptCore defect.**
 `masked_rgb`, `masked_rgba`, `masked_scissored_rgb`,
 `masked_scissored_rgba`, `scissored_rgb`, `scissored_rgba` and
 `short_scissored_rgb` fail their image comparison. Each result is one
@@ -104,25 +104,33 @@ The guest driver never sent those clears' scissor or color mask:
   a few counters added passed on WebKit. `glClear` was taken out of
   `deqp-gles2.wasm`, with stubs for the functions it calls, and called in
   a loop with a new mask each time. On Playwright WebKit 26.6 it stops
-  updating the sent mask after about 36,000 calls (first wrong answer at
-  call 35,968, and 35,899 in a second run). Chromium 153 answers correctly
-  for 3,000,000 calls. Without the fork instrumentation's
-  `try_table`/`loop` wrapper, WebKit answers correctly for 3,000,000 calls.
-  Most single deletions of other statements also make it pass, including
-  code that never runs. The `jsc` shell of macOS 27.2.1 answers correctly
-  for 5,000,000 calls, but it is not known which tier it reached.
+  updating the sent mask after about 36,000 calls. Chromium 153 and
+  Firefox 155 answer correctly. In Playwright WebKit's own `jsc` shell it
+  fails the same way, and answers correctly with the optimizing tier
+  (OMG) disabled.
 
-The extracted function is compiled Kandelo code. The
-[registry](../../tests/runtime-workarounds/README.md) needs a
-reproduction without Kandelo code before calling a runtime defect
-confirmed, and hand-written reductions did not reproduce it. So this is a
-*suspected* defect in JavaScriptCore's WebAssembly compilation, not a
-confirmed one. There is no workaround in the tree, and therefore no
-registry entry. An earlier note that a 1x1 read after each clear hid the
-defect is withdrawn: that run had only `short_scissored_rgb`, which passes
-alone anyway. Evidence is in `.context/d-wk1/` of the producing worktree:
-the decoded streams, the state dumps, and the extracted reproduction with
-its harness.
+The cause is a JavaScriptCore code-generation defect, confirmed by a
+standalone reproduction:
+[`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md).
+On ARM64, OMG lowers a branch on "this OR of comparisons and plain values
+is zero" to a chain of conditional compares that leaves some OR operands
+out. `sync_clear_state`'s "nothing changed" branch has that shape. In
+`glClear`'s OMG code the OR has seven operands, but the emitted compare
+chain tests only two of them, so a changed color mask or scissor reads as
+unchanged. A 71-byte hand-written module with the same shape returns the
+wrong value on Playwright WebKit 26.6 and is correct on Chromium and
+Firefox. The released JavaScriptCore of macOS 27.2.1 compiles it
+correctly. The fork instrumentation's `try_table`/`loop` wrapper is not
+part of the defect: the reduced module has no exception handling or loop.
+Removing the wrapper only changed whether `glClear` produced the shape.
+
+There is no workaround in the tree; the entry lists the possible
+platform-level mitigations and their costs. An earlier note that a 1x1
+read after each clear hid the defect is withdrawn: that run had only
+`short_scissored_rgb`, which passes alone anyway. Evidence is in
+`.context/d-wk1/` of the producing worktree: the decoded streams, the
+state dumps, the extracted function with its harness, and the reduction
+(`reduce/`).
 
 **`GL_OES_rgb8_rgba8` (Ruling S16)** changes dEQP's expectations, not
 these counts. Firefox at `d4bedd42e6` gave the same 303 Pass and 69
@@ -226,8 +234,10 @@ body had run with sane values; that record is in this file's history.
 These are open limits of the stack or of this record, not results.
 
 - **WebKit `color_clear`.** Seven cases fail on WebKit only. The guest
-  driver's `glClear` runs wrongly there after a long history: a suspected
-  JavaScriptCore defect, with no workaround (above).
+  driver's `glClear` runs wrongly there after a long history: a confirmed
+  JavaScriptCore defect
+  ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)),
+  with no workaround (above).
 - **Stream retention is bounded by polling, not capped.** The driver keeps
   each submitted stream and upload staging copy until it retires. A flush
   holding eight streams, or more than 16 MiB of staging, polls the oldest;

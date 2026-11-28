@@ -8352,8 +8352,11 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   fail on WebKit 26.6 only. After about 36,000 calls the driver's
   `glClear` treats a changed scissor or color mask as unchanged, so it
   never sends the `SetState`. Chromium runs the same `deqp-gles2.wasm`
-  correctly. It is a suspected JavaScriptCore WebAssembly defect, with no
-  workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
+  correctly. It is a confirmed JavaScriptCore defect: on ARM64 the
+  optimizing WebAssembly tier drops operands of an OR when it compiles a
+  branch on the OR being zero
+  ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
+  There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
 - **No drawing yet.** Shaders, programs, uniforms and draws are slice 4
   (the slice 3 plan's decisions D2 and D3): each of those entry points
   writes `kandelo-gl: <function> not implemented` and aborts, and dEQP

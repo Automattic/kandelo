@@ -1,0 +1,37 @@
+id = "JSC-OMG-CCMP-DROPS-OR-OPERANDS"
+kind = "bug"
+status = "confirmed"
+runtimes = ["webkit"]
+summary = "OMG lowers a branch on !(x | y | (c != k) | (d != k)) to an ARM64 ccmp chain that never tests x | y"
+reports = "human-only"
+
+# The page judges itself: it compares every result with the same expression
+# computed in JavaScript, after sanity probes that show the function can
+# return both 0 and 1. Chromium and Firefox are controls, run by hand with
+# the driver (see entry.md).
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["webkit"]
+self_judging = true
+attempts = 2
+min_reproduced = 1
+timeout_seconds = 120
+
+# No product workaround exists; these prose sites disclose the defect.
+[[sites_without_tags]]
+path = "docs/graphics/kgpu-conformance.md"
+note = "Prose: the WebKit functional.color_clear failures, their cause in the guest driver's glClear, and the link to this entry. No workaround is implemented."
+
+[[sites_without_tags]]
+path = "docs/architecture.md"
+note = "Prose: the kgpu known-gap entry for the WebKit color_clear failures; links the conformance record. No workaround is implemented."
+
+[[observed]]
+runtime = "webkit"
+version = "26.6"
+os = "macos"
+reproduced = true
+date = 2026-11-28
+source = "suite"
+released = false
