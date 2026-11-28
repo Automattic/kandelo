@@ -24,6 +24,69 @@ attempts (default 8).
 
 ## Current results
 
+### Shaders and programs (slice 4a)
+
+Run 2026-11-28 at commit `646fb3f215` (slice 4a Task 5: the GLES2 shader
+and program API on the driver's own GLSL ES 1.00 front end), on Firefox
+155.0 only (Playwright 1.63.0 headless). Artifacts: `deqp-gles2`
+`bedeae66…` (16,717,198 B), data `fdfc40b9…`. Every run used 25-case
+chunks with `KANDELO_CTS_MAX_ATTEMPTS=60`, so a family that crashes case
+by case finishes.
+
+| Family | Cases | Pass | Fail | NS | Crash |
+|---|---:|---:|---:|---:|---:|
+| `functional.shader_api` | 38 | 38 | 0 | 0 | 0 |
+| `functional.negative_api.shader` | 36 | 17 | 0 | 0 | 19 |
+| `functional.attribute_location` | 57 | 57 | 0 | 0 | 0 |
+| `functional.uniform_api.info_query` | 159 | 159 | 0 | 0 | 0 |
+| `functional.state_query.shader` | 39 | 33 | 0 | 0 | 6 |
+| `functional.state_query` (all nine groups) | 396 | 390 | 0 | 0 | 6 |
+| `functional.negative_api.state` | 31 | 29 | 0 | 0 | 2 |
+
+No case failed, timed out or went missing. `functional.state_query` by
+group: boolean 48/48, floats 27/27, integers 252/252, string 5/5, texture
+16/16, buffer_object 2/2, fbo 3/3, rbo 4/4, shader 33/39; its six crashes
+are `state_query.shader`'s. The `negative_api` and `state_query.shader`
+rows are those groups' cases selected by name from the inventory.
+
+**Every crash is a slice 4b stub.** Each is the driver's loud abort in a
+uniform function (decision D3):
+
+| Function not implemented yet | `negative_api.shader` | `state_query.shader` | `negative_api.state` |
+|---|---:|---:|---:|
+| `glUniform1f` | 3 | 1 | 0 |
+| `glUniform1fv` | 4 | 1 | 0 |
+| `glUniform1i` | 3 | 3 | 0 |
+| `glUniform1iv` | 4 | 0 | 0 |
+| `glUniformMatrix2fv` | 5 | 1 | 0 |
+| `glGetUniformfv` | 0 | 0 | 1 |
+| `glGetUniformiv` | 0 | 0 | 1 |
+
+The crashing cases are `negative_api.shader.uniform*` (19),
+`state_query.shader.uniform_value_*` (6) and
+`negative_api.state.get_uniform{f,i}v`. The shader and program crashes
+of slice 3's run (`glCreateShader`, `glCreateProgram`, `glIsProgram`,
+`glGetShaderPrecisionFormat`) are gone.
+
+**`attribute_location` checks queries only.** The GLES2 variant of these
+cases links and checks `glGetActiveAttrib` and `glGetAttribLocation`; it
+does not draw, so it needs no slice 4b function. A first run at
+`0c65f675dd` failed the eight `bind_aliasing.max_cond_*` and
+`max_inactive_*` cases for `float` and `vec2`-`vec4`: they bind 32
+attributes in aliased pairs to 16 locations and expect the link to
+succeed, and the linker refused more than 16 active attributes.
+`646fb3f215` counts the generic attributes the active ones take instead,
+aliased bindings sharing theirs (§2.10.4); all 57 pass. The other 49
+passed in both runs.
+
+Not run for slice 4a: WebKit and Chromium, and the rendering families
+(slice 4b). Evidence: `.context/s4at5-kgpu-cts/` of the producing
+worktree holds `runs.sh`, the selectors, each final run's `summary.json`,
+`cases.tsv` and log, and the first run's, with the QPA log of
+`max_inactive_float`'s failure.
+
+### Slice 3 acceptance
+
 Slice 3's acceptance run, 2026-11-28 at commit `f2f0e5e5a9` (all of
 slice 3: the state model, buffers, textures, framebuffers,
 `GL_OES_rgb8_rgba8` and copies between component sizes), on Playwright
@@ -64,9 +127,9 @@ all `attachment_combinations`: upstream runs the 12 of 81 that core GLES
 attachment needs `GL_NV_fbo_color_attachments` and a depth or stencil
 texture needs `GL_OES_depth_texture` or `GL_OES_texture_stencil8`.
 
-**Crashes: every one needs slice 4.** Each is the driver's loud abort in a
-shader or program function (slice 3 plan, decision D3), identical on all
-three engines:
+**Crashes: every one needed slice 4.** Each was the driver's loud abort in
+a shader or program function (slice 3 plan, decision D3), identical on all
+three engines; slice 4a implements all four (above):
 
 | Function not implemented yet | `state_query` | `negative_api.state` |
 |---|---:|---:|
@@ -256,8 +319,9 @@ These are open limits of the stack or of this record, not results.
   no shipped image opens the kgpu device yet. Slice 3 added GPU-worker
   objects with their own lifetimes, so it is due when slice 6 moves the
   demos.
-- **Drawing is slice 4.** Every shader, program, uniform and draw entry
-  point aborts (decision D3), so dEQP's rendering families are not run.
+- **Drawing is slice 4b.** Shaders and programs are modeled (slice 4a),
+  but every uniform and draw entry point aborts (decision D3), so dEQP's
+  rendering families are not run.
 
 ## Defects found and fixed
 
