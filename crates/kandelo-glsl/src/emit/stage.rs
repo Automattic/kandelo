@@ -53,6 +53,9 @@ pub(super) struct Emitter<'a> {
     var_names: Vec<(VarId, String)>,
     /// Each structure's emitted name.
     struct_names: Vec<String>,
+    /// Structures defined by an earlier, identical one (global anonymous
+    /// structures with the same fields), which share its definition.
+    struct_shared: Vec<bool>,
     /// The functions `main` reaches.
     reachable: Vec<bool>,
     frag: FragOut,
@@ -88,6 +91,7 @@ pub(super) fn emit(
         attributes,
         var_names: Vec::new(),
         struct_names: Vec::new(),
+        struct_shared: Vec::new(),
         reachable: Vec::new(),
         frag: FragOut::None,
         temps: 0,
@@ -162,16 +166,25 @@ impl Emitter<'_> {
                 }
             }
         }
-        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        // Each name in use, with the field list of the anonymous
+        // structure it names.
+        let mut used: BTreeMap<String, Option<String>> = BTreeMap::new();
         for (i, def) in self.c.types.structs.iter().enumerate() {
             let global = global_structs[i];
             let mut name = String::new();
+            let mut shared = false;
+            let mut fields = None;
             match def.name {
                 Some(n) if self.sym(n).starts_with("gl_") => name.push_str(self.sym(n)),
                 Some(n) if global => self.long.structure(&mut name, self.sym(n)),
                 None if global => {
-                    // A global anonymous structure is named by its fields, so
-                    // a uniform of that type in both stages has one type.
+                    // A global anonymous structure is named by a hash of
+                    // its canonical field list (each field's emitted name,
+                    // type, array size and precision), so a uniform of that
+                    // type in both stages has one type whatever else either
+                    // declares. Identical ones in a stage share the first's
+                    // definition; a different list with the same hash (no
+                    // known case) takes a suffix, in declaration order.
                     let mut signature = String::new();
                     for f in &def.fields {
                         self.long.user(&mut signature, self.sym(f.name));
@@ -187,17 +200,30 @@ impl Emitter<'_> {
                     let _ = write!(name, "_gs0x{:016x}", hash64(&signature));
                     let base = name.clone();
                     let mut k = 1;
-                    while used.contains_key(&name) {
-                        name = format!("{base}_{k}");
-                        k += 1;
+                    loop {
+                        match used.get(&name) {
+                            None => break,
+                            Some(Some(other)) if *other == signature => {
+                                shared = true;
+                                break;
+                            }
+                            Some(_) => {
+                                name = format!("{base}_{k}");
+                                k += 1;
+                            }
+                        }
                     }
+                    fields = Some(signature);
                 }
                 _ => {
                     let _ = write!(name, "_gs{i}");
                 }
             }
-            used.insert(name.clone(), i);
+            if !shared {
+                used.insert(name.clone(), fields);
+            }
             self.struct_names.push(name);
+            self.struct_shared.push(shared);
         }
 
         // Functions main reaches (§6.1: the static call graph).
@@ -505,6 +531,9 @@ impl Emitter<'_> {
         let Some(id) = s.id else {
             return;
         };
+        if self.struct_shared[id.0 as usize] {
+            return;
+        }
         let _ = writeln!(out, "struct {} {{", self.struct_names[id.0 as usize]);
         for f in &self.c.types.get_struct(id).fields {
             let mut name = String::new();

@@ -950,3 +950,40 @@ fn temporaries_take_the_precision_they_stand_for() {
         "highp vec4 _gh0(lowp sampler2D _gr0[2], highp int _gi0_0, highp vec2 _gp1) {",
     );
 }
+
+#[test]
+fn anonymous_structures_are_named_by_their_fields() {
+    // Identical anonymous structures share one definition and one name,
+    // whatever else a stage declares, so a uniform has one type in both
+    // stages (GLSL ES 3.00.6 §4.3.5 matches structures by name).
+    let v = "uniform struct { vec4 x; } a;\nuniform struct { vec4 x; } b;\n\
+             uniform struct { vec4 y; } c;\n\
+             void main() { gl_Position = a.x + b.x + c.y; }\n";
+    let f = "precision mediump float;\nuniform struct { highp vec4 x; } b;\n\
+             void main() { gl_FragColor = b.x; }\n";
+    let e = emitted(v, f);
+    let declared = |text: &str, var: &str| -> String {
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("uniform ") && l.ends_with(&format!(" {var};")))
+            .unwrap_or_else(|| panic!("no uniform {var} in:\n{text}"));
+        String::from(line.split(' ').nth(1).unwrap())
+    };
+    let ty = declared(&e.vertex, "_kb");
+    assert!(ty.starts_with("_gs0x"), "{}", e.vertex);
+    assert_eq!(declared(&e.vertex, "_ka"), ty);
+    assert_eq!(declared(&e.fragment, "_kb"), ty);
+    assert_ne!(declared(&e.vertex, "_kc"), ty);
+    assert_eq!(
+        e.vertex.matches(&format!("struct {ty} {{")).count(),
+        1,
+        "{}",
+        e.vertex
+    );
+    assert_eq!(
+        e.fragment.matches(&format!("struct {ty} {{")).count(),
+        1,
+        "{}",
+        e.fragment
+    );
+}

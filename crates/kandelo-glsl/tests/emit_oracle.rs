@@ -223,9 +223,10 @@ const TARGETED: &[(&str, &str, &str, &[(&str, u32)])] = &[
     (
         "anonymous structures across stages",
         vs!(
-            "uniform struct { float a; vec3 b; } u;\nuniform struct { vec4 x; } v1, v2;\n\
+            "uniform struct { float a; vec3 b; } u0;\n\
+             uniform struct { float a; vec3 b; } u;\nuniform struct { vec4 x; } v1, v2;\n\
              struct { float q; } local;",
-            "local.q = u.a; o = vec4(u.b, local.q) + v1.x + v2.x;"
+            "local.q = u.a; o = vec4(u.b, local.q) + v1.x + v2.x + vec4(u0.b, u0.a);"
         ),
         fs!(
             "uniform struct { highp float a; highp vec3 b; } u;",

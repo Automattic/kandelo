@@ -13,7 +13,11 @@
 //!   function (`layout`, `uint`, `texture`, ...) can collide with one.
 //!   Names the emitter makes start with `_g`, which no renamed name does:
 //!   structures are `_gs` + their name, so neither a variable nor a
-//!   function can hide one. A name too long for WebGL's 1024-character
+//!   function can hide one. A global anonymous structure is `_gs0x` + a
+//!   hash of its canonical field list, and identical ones share one
+//!   definition, so a uniform of such a type has one type name in both
+//!   stages (GLSL ES 3.00.6 §4.3.5 matches structures by name); a local
+//!   one is `_gs<id>`. A name too long for WebGL's 1024-character
 //!   limit becomes `_l<n>`, numbered over both shaders so the two
 //!   stages agree (`names`). `main` stays `main`.
 //! - **Scopes.** GLSL ES 3.00 puts a function's parameters and its body
