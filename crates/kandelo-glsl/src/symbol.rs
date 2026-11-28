@@ -8,8 +8,9 @@
 //! replacement copies no text however long its spelling is (plan ruling
 //! E6).
 //!
-//! [`Symbols::new`] interns the punctuators first, at fixed indices: the
-//! symbol of [`Punct`] `p` is `p as u32`.
+//! [`Symbols::new`] interns the punctuators and the keywords first, at
+//! fixed indices: the symbol of [`Punct`] `p` is `p as u32`, and the
+//! lexer (`crate::lex`) recognizes a keyword by its symbol's index alone.
 
 use alloc::string::String;
 use alloc::vec;
@@ -34,6 +35,10 @@ impl Symbol {
 
 /// The spelling of a new-line token (preprocessing only).
 pub(crate) const NEWLINE: Symbol = Symbol(Punct::COUNT as u32);
+/// The first keyword's symbol: keyword `k` of `crate::lex::KEYWORDS` is
+/// `KEYWORD_BASE + k`, and the reserved words of `crate::lex::RESERVED`
+/// follow them.
+pub(crate) const KEYWORD_BASE: u32 = Punct::COUNT as u32 + 1;
 
 /// The spellings of one compilation unit.
 #[derive(Clone, Debug)]
@@ -77,6 +82,14 @@ impl Symbols {
         }
         let s = symbols.intern("\n");
         debug_assert_eq!(s, NEWLINE);
+        let words = crate::lex::KEYWORDS
+            .iter()
+            .map(|(k, _)| *k)
+            .chain(crate::lex::RESERVED.iter().copied());
+        for (i, word) in words.enumerate() {
+            let s = symbols.intern(word);
+            debug_assert_eq!(s.0, KEYWORD_BASE + i as u32);
+        }
         symbols
     }
 

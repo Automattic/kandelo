@@ -12,6 +12,10 @@
 //! 1. [`preprocess`]: source strings to preprocessing tokens, directives,
 //!    macro expansion (§3.1–§3.5). Tokens carry interned spellings
 //!    ([`Symbols`]) and own no heap memory.
+//! 2. [`parse`]: the tokens to an [`ast::TranslationUnit`] by the grammar
+//!    of Chapter 9, after the lexical rules of [`lex`] (keywords and
+//!    reserved words of §3.7, identifiers, constants). Nesting is bounded
+//!    by [`MAX_NESTING`].
 //!
 //! The crate is `no_std` + `alloc` so it builds for the Kandelo guest
 //! target inside `libkandelo_gl.a`; native `cargo test` runs it over dEQP's
@@ -20,12 +24,16 @@
 
 extern crate alloc;
 
+pub mod ast;
+pub mod lex;
 pub mod log;
+pub mod parse;
 pub mod pp;
 pub mod source;
 pub mod symbol;
 
 pub use log::{Diagnostic, Diagnostics, Severity};
+pub use parse::{MAX_NESTING, parse};
 pub use pp::token::{Punct, Token, TokenKind};
 pub use pp::{
     ExtensionBehavior, ExtensionDirective, MAX_CONDITIONAL_NESTING, MAX_EXPANDED_TOKENS,
@@ -53,7 +61,7 @@ pub enum Phase {
 
 impl Phase {
     /// The last phase [`check_shader`] runs.
-    pub const IMPLEMENTED: Phase = Phase::Preprocess;
+    pub const IMPLEMENTED: Phase = Phase::Parse;
 
     pub fn name(self) -> &'static str {
         match self {
@@ -78,8 +86,11 @@ pub struct ShaderCheck {
 pub fn check_shader(stage: Stage, sources: &[&str]) -> ShaderCheck {
     let mut diagnostics = Diagnostics::new();
     let failed = match preprocess(stage, sources, &mut diagnostics) {
-        Some(_) => None,
         None => Some(Phase::Preprocess),
+        Some(pp) => match parse(stage, pp.tokens, pp.symbols, &mut diagnostics) {
+            None => Some(Phase::Parse),
+            Some(_) => None,
+        },
     };
     ShaderCheck {
         failed,

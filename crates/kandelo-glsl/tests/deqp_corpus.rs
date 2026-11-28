@@ -335,10 +335,9 @@ fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
     }
 }
 
-#[test]
-fn deqp_gles2_shader_corpus() {
+/// Every `.test` file of the staged corpus, by stem, with its cases.
+fn corpus() -> Vec<(String, Vec<Case>)> {
     let dir = corpus_dir();
-    let listed = allowlists();
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
         .map(|e| e.unwrap().path())
@@ -351,16 +350,68 @@ fn deqp_gles2_shader_corpus() {
         dir.display(),
         stage_command()
     );
+    files
+        .iter()
+        .map(|path| {
+            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let text = std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+            let cases = shader_library::parse_file(&stem, &text).unwrap_or_else(|e| panic!("{e}"));
+            (stem, cases)
+        })
+        .collect()
+}
+
+/// The files whose every case the implemented phases must already decide
+/// (Task 2: the parser decides keywords.test and reserved_operators.test).
+const FULLY_DECIDED: &[&str] = &["keywords", "reserved_operators"];
+
+/// Every case dEQP expects to build passes the implemented phases: the
+/// 1,774 `pass` cases and the 4 `build_successful` ones, with no
+/// exception for optional features.
+#[test]
+fn parse_every_corpus_case_that_is_expected_to_pass() {
+    let mut checked = (0, 0);
+    let mut failures = String::new();
+    for (_, cases) in corpus() {
+        for case in cases {
+            match case.expect {
+                Expect::Pass => checked.0 += 1,
+                Expect::BuildSuccessful => checked.1 += 1,
+                _ => continue,
+            }
+            for (stage, source) in &case.shaders {
+                let check = check_shader(*stage, &[source.as_str()]);
+                if let Some(phase) = check.failed {
+                    let _ = writeln!(
+                        failures,
+                        "  {} ({stage:?}) fails at {}:\n{}",
+                        case.name,
+                        phase.name(),
+                        check.diagnostics.log()
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(checked, (1774, 4), "pass and build_successful cases");
+    assert!(
+        failures.is_empty(),
+        "cases expected to build fail through the {} phase:\n{failures}",
+        Phase::IMPLEMENTED.name()
+    );
+}
+
+#[test]
+fn deqp_gles2_shader_corpus() {
+    let listed = allowlists();
+    let files = corpus();
 
     let mut seen = BTreeSet::new();
     let mut per_file = BTreeMap::new();
     let mut disagreements = String::new();
     let mut total = Counts::default();
-    for path in &files {
-        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let text = std::fs::read_to_string(path)
-            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        let cases = shader_library::parse_file(&stem, &text).unwrap_or_else(|e| panic!("{e}"));
+    for (stem, cases) in files.iter().cloned() {
         let mut counts = Counts::default();
         for case in &cases {
             assert!(
@@ -443,4 +494,8 @@ fn deqp_gles2_shader_corpus() {
         "{table}\n{} disagreement(s):\n{disagreements}",
         total.disagree
     );
+    for stem in FULLY_DECIDED {
+        let (n, c) = &per_file[*stem];
+        assert_eq!(c.agree, *n, "every case of {stem}.test agrees\n{table}");
+    }
 }

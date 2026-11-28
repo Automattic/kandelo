@@ -1,0 +1,316 @@
+# dEQP GLES2 shader cases whose expected failure the parser decides
+# (GLSL ES 1.00.17 §3.6-§3.8, §4.1.3, §4.1.4 and the grammar of Chapter
+# 9), checked by tests/deqp_corpus.rs.
+#
+# The list must name exactly the cases that fail in the parser: a listed
+# case that does not fail there, or an unlisted case that does, is a
+# disagreement. Each line is `<case name> | <message fragment>`, and the
+# case's first error message must contain the fragment. Each entry was
+# checked against the specification and the case's source; the comment
+# before a group names the rule. Where a case written to test a semantic
+# rule is also syntactically invalid (functions.invalid.write_const_arg,
+# name_type_conflict), the syntax error is its first error and is listed
+# here.
+
+
+# keywords: a §3.7 keyword where the grammar needs an IDENTIFIER (Chapter 9)
+keywords.keywords.attribute_vertex | syntax error: unexpected 'attribute', expected an identifier or ';'
+keywords.keywords.attribute_fragment | syntax error: unexpected 'attribute', expected an identifier or ';'
+keywords.keywords.const_vertex | syntax error: unexpected 'const', expected an identifier or ';'
+keywords.keywords.const_fragment | syntax error: unexpected 'const', expected an identifier or ';'
+keywords.keywords.uniform_vertex | syntax error: unexpected 'uniform', expected an identifier or ';'
+keywords.keywords.uniform_fragment | syntax error: unexpected 'uniform', expected an identifier or ';'
+keywords.keywords.varying_vertex | syntax error: unexpected 'varying', expected an identifier or ';'
+keywords.keywords.varying_fragment | syntax error: unexpected 'varying', expected an identifier or ';'
+keywords.keywords.break_vertex | syntax error: unexpected 'break', expected an identifier or ';'
+keywords.keywords.break_fragment | syntax error: unexpected 'break', expected an identifier or ';'
+keywords.keywords.continue_vertex | syntax error: unexpected 'continue', expected an identifier or ';'
+keywords.keywords.continue_fragment | syntax error: unexpected 'continue', expected an identifier or ';'
+keywords.keywords.do_vertex | syntax error: unexpected 'do', expected an identifier or ';'
+keywords.keywords.do_fragment | syntax error: unexpected 'do', expected an identifier or ';'
+keywords.keywords.for_vertex | syntax error: unexpected 'for', expected an identifier or ';'
+keywords.keywords.for_fragment | syntax error: unexpected 'for', expected an identifier or ';'
+keywords.keywords.while_vertex | syntax error: unexpected 'while', expected an identifier or ';'
+keywords.keywords.while_fragment | syntax error: unexpected 'while', expected an identifier or ';'
+keywords.keywords.if_vertex | syntax error: unexpected 'if', expected an identifier or ';'
+keywords.keywords.if_fragment | syntax error: unexpected 'if', expected an identifier or ';'
+keywords.keywords.else_vertex | syntax error: unexpected 'else', expected an identifier or ';'
+keywords.keywords.else_fragment | syntax error: unexpected 'else', expected an identifier or ';'
+keywords.keywords.in_vertex | syntax error: unexpected 'in', expected an identifier or ';'
+keywords.keywords.in_fragment | syntax error: unexpected 'in', expected an identifier or ';'
+keywords.keywords.out_vertex | syntax error: unexpected 'out', expected an identifier or ';'
+keywords.keywords.out_fragment | syntax error: unexpected 'out', expected an identifier or ';'
+keywords.keywords.inout_vertex | syntax error: unexpected 'inout', expected an identifier or ';'
+keywords.keywords.inout_fragment | syntax error: unexpected 'inout', expected an identifier or ';'
+keywords.keywords.float_vertex | syntax error: unexpected 'float', expected an identifier or ';'
+keywords.keywords.float_fragment | syntax error: unexpected 'float', expected an identifier or ';'
+keywords.keywords.int_vertex | syntax error: unexpected 'int', expected an identifier or ';'
+keywords.keywords.int_fragment | syntax error: unexpected 'int', expected an identifier or ';'
+keywords.keywords.void_vertex | syntax error: unexpected 'void', expected an identifier or ';'
+keywords.keywords.void_fragment | syntax error: unexpected 'void', expected an identifier or ';'
+keywords.keywords.bool_vertex | syntax error: unexpected 'bool', expected an identifier or ';'
+keywords.keywords.bool_fragment | syntax error: unexpected 'bool', expected an identifier or ';'
+keywords.keywords.true_vertex | syntax error: unexpected 'true', expected an identifier or ';'
+keywords.keywords.true_fragment | syntax error: unexpected 'true', expected an identifier or ';'
+keywords.keywords.false_vertex | syntax error: unexpected 'false', expected an identifier or ';'
+keywords.keywords.false_fragment | syntax error: unexpected 'false', expected an identifier or ';'
+keywords.keywords.lowp_vertex | syntax error: unexpected 'lowp', expected an identifier or ';'
+keywords.keywords.lowp_fragment | syntax error: unexpected 'lowp', expected an identifier or ';'
+keywords.keywords.mediump_vertex | syntax error: unexpected 'mediump', expected an identifier or ';'
+keywords.keywords.mediump_fragment | syntax error: unexpected 'mediump', expected an identifier or ';'
+keywords.keywords.highp_vertex | syntax error: unexpected 'highp', expected an identifier or ';'
+keywords.keywords.highp_fragment | syntax error: unexpected 'highp', expected an identifier or ';'
+keywords.keywords.precision_vertex | syntax error: unexpected 'precision', expected an identifier or ';'
+keywords.keywords.precision_fragment | syntax error: unexpected 'precision', expected an identifier or ';'
+keywords.keywords.invariant_vertex | syntax error: unexpected 'invariant', expected an identifier or ';'
+keywords.keywords.invariant_fragment | syntax error: unexpected 'invariant', expected an identifier or ';'
+keywords.keywords.discard_vertex | syntax error: unexpected 'discard', expected an identifier or ';'
+keywords.keywords.discard_fragment | syntax error: unexpected 'discard', expected an identifier or ';'
+keywords.keywords.return_vertex | syntax error: unexpected 'return', expected an identifier or ';'
+keywords.keywords.return_fragment | syntax error: unexpected 'return', expected an identifier or ';'
+keywords.keywords.mat2_vertex | syntax error: unexpected 'mat2', expected an identifier or ';'
+keywords.keywords.mat2_fragment | syntax error: unexpected 'mat2', expected an identifier or ';'
+keywords.keywords.mat3_vertex | syntax error: unexpected 'mat3', expected an identifier or ';'
+keywords.keywords.mat3_fragment | syntax error: unexpected 'mat3', expected an identifier or ';'
+keywords.keywords.mat4_vertex | syntax error: unexpected 'mat4', expected an identifier or ';'
+keywords.keywords.mat4_fragment | syntax error: unexpected 'mat4', expected an identifier or ';'
+keywords.keywords.vec2_vertex | syntax error: unexpected 'vec2', expected an identifier or ';'
+keywords.keywords.vec2_fragment | syntax error: unexpected 'vec2', expected an identifier or ';'
+keywords.keywords.vec3_vertex | syntax error: unexpected 'vec3', expected an identifier or ';'
+keywords.keywords.vec3_fragment | syntax error: unexpected 'vec3', expected an identifier or ';'
+keywords.keywords.vec4_vertex | syntax error: unexpected 'vec4', expected an identifier or ';'
+keywords.keywords.vec4_fragment | syntax error: unexpected 'vec4', expected an identifier or ';'
+keywords.keywords.ivec2_vertex | syntax error: unexpected 'ivec2', expected an identifier or ';'
+keywords.keywords.ivec2_fragment | syntax error: unexpected 'ivec2', expected an identifier or ';'
+keywords.keywords.ivec3_vertex | syntax error: unexpected 'ivec3', expected an identifier or ';'
+keywords.keywords.ivec3_fragment | syntax error: unexpected 'ivec3', expected an identifier or ';'
+keywords.keywords.ivec4_vertex | syntax error: unexpected 'ivec4', expected an identifier or ';'
+keywords.keywords.ivec4_fragment | syntax error: unexpected 'ivec4', expected an identifier or ';'
+keywords.keywords.bvec2_vertex | syntax error: unexpected 'bvec2', expected an identifier or ';'
+keywords.keywords.bvec2_fragment | syntax error: unexpected 'bvec2', expected an identifier or ';'
+keywords.keywords.bvec3_vertex | syntax error: unexpected 'bvec3', expected an identifier or ';'
+keywords.keywords.bvec3_fragment | syntax error: unexpected 'bvec3', expected an identifier or ';'
+keywords.keywords.bvec4_vertex | syntax error: unexpected 'bvec4', expected an identifier or ';'
+keywords.keywords.bvec4_fragment | syntax error: unexpected 'bvec4', expected an identifier or ';'
+keywords.keywords.sampler2D_vertex | syntax error: unexpected 'sampler2D', expected an identifier or ';'
+keywords.keywords.sampler2D_fragment | syntax error: unexpected 'sampler2D', expected an identifier or ';'
+keywords.keywords.samplerCube_vertex | syntax error: unexpected 'samplerCube', expected an identifier or ';'
+keywords.keywords.samplerCube_fragment | syntax error: unexpected 'samplerCube', expected an identifier or ';'
+keywords.keywords.struct_vertex | syntax error: unexpected 'struct', expected an identifier or ';'
+keywords.keywords.struct_fragment | syntax error: unexpected 'struct', expected an identifier or ';'
+
+# keywords: keywords reserved for future use are errors wherever they appear (§3.7)
+keywords.reserved_keywords.asm_vertex | 'asm' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.asm_fragment | 'asm' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.class_vertex | 'class' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.class_fragment | 'class' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.union_vertex | 'union' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.union_fragment | 'union' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.enum_vertex | 'enum' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.enum_fragment | 'enum' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.typedef_vertex | 'typedef' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.typedef_fragment | 'typedef' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.template_vertex | 'template' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.template_fragment | 'template' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.this_vertex | 'this' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.this_fragment | 'this' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.packed_vertex | 'packed' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.packed_fragment | 'packed' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.goto_vertex | 'goto' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.goto_fragment | 'goto' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.switch_vertex | 'switch' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.switch_fragment | 'switch' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.default_vertex | 'default' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.default_fragment | 'default' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.inline_vertex | 'inline' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.inline_fragment | 'inline' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.noinline_vertex | 'noinline' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.noinline_fragment | 'noinline' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.volatile_vertex | 'volatile' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.volatile_fragment | 'volatile' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.public_vertex | 'public' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.public_fragment | 'public' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.static_vertex | 'static' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.static_fragment | 'static' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.extern_vertex | 'extern' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.extern_fragment | 'extern' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.external_vertex | 'external' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.external_fragment | 'external' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.interface_vertex | 'interface' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.interface_fragment | 'interface' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.flat_vertex | 'flat' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.flat_fragment | 'flat' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.long_vertex | 'long' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.long_fragment | 'long' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.short_vertex | 'short' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.short_fragment | 'short' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.double_vertex | 'double' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.double_fragment | 'double' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.half_vertex | 'half' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.half_fragment | 'half' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.fixed_vertex | 'fixed' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.fixed_fragment | 'fixed' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.unsigned_vertex | 'unsigned' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.unsigned_fragment | 'unsigned' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.superp_vertex | 'superp' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.superp_fragment | 'superp' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.input_vertex | 'input' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.input_fragment | 'input' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.output_vertex | 'output' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.output_fragment | 'output' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.hvec2_vertex | 'hvec2' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.hvec2_fragment | 'hvec2' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.hvec3_vertex | 'hvec3' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.hvec3_fragment | 'hvec3' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.hvec4_vertex | 'hvec4' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.hvec4_fragment | 'hvec4' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.dvec2_vertex | 'dvec2' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.dvec2_fragment | 'dvec2' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.dvec3_vertex | 'dvec3' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.dvec3_fragment | 'dvec3' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.dvec4_vertex | 'dvec4' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.dvec4_fragment | 'dvec4' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.fvec2_vertex | 'fvec2' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.fvec2_fragment | 'fvec2' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.fvec3_vertex | 'fvec3' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.fvec3_fragment | 'fvec3' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.fvec4_vertex | 'fvec4' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.fvec4_fragment | 'fvec4' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler1D_vertex | 'sampler1D' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler1D_fragment | 'sampler1D' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler3D_vertex | 'sampler3D' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler3D_fragment | 'sampler3D' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler1DShadow_vertex | 'sampler1DShadow' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler1DShadow_fragment | 'sampler1DShadow' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler2DShadow_vertex | 'sampler2DShadow' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler2DShadow_fragment | 'sampler2DShadow' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler2DRect_vertex | 'sampler2DRect' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler2DRect_fragment | 'sampler2DRect' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler3DRect_vertex | 'sampler3DRect' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler3DRect_fragment | 'sampler3DRect' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler2DRectShadow_vertex | 'sampler2DRectShadow' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sampler2DRectShadow_fragment | 'sampler2DRectShadow' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sizeof_vertex | 'sizeof' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.sizeof_fragment | 'sizeof' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.cast_vertex | 'cast' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.cast_fragment | 'cast' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.namespace_vertex | 'namespace' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.namespace_fragment | 'namespace' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.using_vertex | 'using' is a keyword reserved for future use (§3.7)
+keywords.reserved_keywords.using_fragment | 'using' is a keyword reserved for future use (§3.7)
+
+# keywords: a declared name may not begin with gl_ (§3.8); 0123 is an octal constant where an IDENTIFIER is needed, and 0invalid is no constant at all (§3.8, §4.1.3)
+keywords.invalid_identifiers.gl_begin_vertex | 'gl_Invalid' is reserved: no user-defined identifier may begin with 'gl_' (§3.8)
+keywords.invalid_identifiers.gl_begin_fragment | 'gl_Invalid' is reserved: no user-defined identifier may begin with 'gl_' (§3.8)
+keywords.invalid_identifiers.digit_vertex | syntax error: unexpected '0123', expected an identifier or ';'
+keywords.invalid_identifiers.digit_fragment | syntax error: unexpected '0123', expected an identifier or ';'
+keywords.invalid_identifiers.digit_begin_vertex | '0invalid': not a valid integer or floating-point constant (GLSL ES 1.00 constants have no suffix)
+keywords.invalid_identifiers.digit_begin_fragment | '0invalid': not a valid integer or floating-point constant (GLSL ES 1.00 constants have no suffix)
+
+# reserved_operators: % ~ << >> & ^ | and their assignment forms are reserved (§5.1, Chapter 9 'reserved')
+reserved_operators.operator_modulo_vertex | operator '%' is reserved (§5.1)
+reserved_operators.operator_modulo_fragment | operator '%' is reserved (§5.1)
+reserved_operators.operator_bitwise_not_vertex | operator '~' is reserved (§5.1)
+reserved_operators.operator_bitwise_not_fragment | operator '~' is reserved (§5.1)
+reserved_operators.operator_bitwise_shift_left_vertex | operator '<<' is reserved (§5.1)
+reserved_operators.operator_bitwise_shift_left_fragment | operator '<<' is reserved (§5.1)
+reserved_operators.operator_bitwise_shift_right_vertex | operator '>>' is reserved (§5.1)
+reserved_operators.operator_bitwise_shift_right_fragment | operator '>>' is reserved (§5.1)
+reserved_operators.operator_bitwise_and_vertex | operator '&' is reserved (§5.1)
+reserved_operators.operator_bitwise_and_fragment | operator '&' is reserved (§5.1)
+reserved_operators.operator_bitwise_xor_vertex | operator '^' is reserved (§5.1)
+reserved_operators.operator_bitwise_xor_fragment | operator '^' is reserved (§5.1)
+reserved_operators.operator_bitwise_or_vertex | operator '|' is reserved (§5.1)
+reserved_operators.operator_bitwise_or_fragment | operator '|' is reserved (§5.1)
+reserved_operators.operator_assign_modulo_vertex | operator '%=' is reserved (§5.1)
+reserved_operators.operator_assign_modulo_fragment | operator '%=' is reserved (§5.1)
+reserved_operators.operator_assign_shift_left_vertex | operator '<<=' is reserved (§5.1)
+reserved_operators.operator_assign_shift_left_fragment | operator '<<=' is reserved (§5.1)
+reserved_operators.operator_assign_shift_right_vertex | operator '>>=' is reserved (§5.1)
+reserved_operators.operator_assign_shift_right_fragment | operator '>>=' is reserved (§5.1)
+reserved_operators.operator_assign_and_vertex | operator '&=' is reserved (§5.1)
+reserved_operators.operator_assign_and_fragment | operator '&=' is reserved (§5.1)
+reserved_operators.operator_assign_xor_vertex | operator '^=' is reserved (§5.1)
+reserved_operators.operator_assign_xor_fragment | operator '^=' is reserved (§5.1)
+reserved_operators.operator_assign_or_vertex | operator '|=' is reserved (§5.1)
+reserved_operators.operator_assign_or_fragment | operator '|=' is reserved (§5.1)
+
+# preprocessor: the pp-numbers 1e and 1xyz are not constants (§4.1.3, §4.1.4; issue 10.15)
+preprocessor.basic.correct_phases_vertex | '1e': not a valid integer or floating-point constant (GLSL ES 1.00 constants have no suffix)
+preprocessor.basic.correct_phases_fragment | '1e': not a valid integer or floating-point constant (GLSL ES 1.00 constants have no suffix)
+preprocessor.basic.invalid_identifier_vertex | '1xyz': not a valid integer or floating-point constant (GLSL ES 1.00 constants have no suffix)
+preprocessor.basic.invalid_identifier_fragment | '1xyz': not a valid integer or floating-point constant (GLSL ES 1.00 constants have no suffix)
+
+# preprocessor: a stray */ outside a comment is the tokens * and / (§3.5), which no production accepts there
+preprocessor.comments.invalid_comment_vertex | syntax error: unexpected '*', expected an expression
+preprocessor.comments.invalid_comment_fragment | syntax error: unexpected '*', expected an expression
+
+# preprocessor: the macro invocations are well formed, but their replacements are not GLSL (Chapter 9)
+preprocessor.invalid_function_definitions.arguments_4_vertex | syntax error: unexpected ')', expected ';'
+preprocessor.invalid_function_definitions.arguments_4_fragment | syntax error: unexpected ')', expected ';'
+preprocessor.invalid_function_definitions.arguments_6_vertex | syntax error: unexpected ';', expected ')'
+preprocessor.invalid_function_definitions.arguments_6_fragment | syntax error: unexpected ';', expected ')'
+preprocessor.invalid_function_definitions.arguments_7_vertex | syntax error: unexpected ')', expected an expression
+preprocessor.invalid_function_definitions.arguments_7_fragment | syntax error: unexpected ')', expected an expression
+
+# conditionals: if requires ( expression ) (Chapter 9 selection_statement)
+conditionals.invalid_if.missing_parenthesis_vertex | syntax error: unexpected 'true', expected '('
+conditionals.invalid_if.missing_parenthesis_fragment | syntax error: unexpected 'true', expected '('
+conditionals.invalid_if.unclosed_parenthesis_vertex | syntax error: unexpected 'gl_Position', expected ')'
+conditionals.invalid_if.unclosed_parenthesis_fragment | syntax error: unexpected 'gl_FragColor', expected ')'
+
+# declarations: invariant qualifies only varying in type_qualifier (Chapter 9; §4.6.1)
+declarations.invalid_declarations.invariant_attribute | syntax error: unexpected 'attribute', expected 'varying' after 'invariant'
+declarations.invalid_declarations.invariant_uniform | syntax error: unexpected 'uniform', expected 'varying' after 'invariant'
+
+# functions: a parameter's array size is a constant_expression, never empty (Chapter 9 parameter_declarator)
+functions.invalid.prototype_unspecified_array_size_vertex | syntax error: unexpected ']', expected an expression
+functions.invalid.prototype_unspecified_array_size_fragment | syntax error: unexpected ']', expected an expression
+
+# functions: a function_definition is an external_declaration only (Chapter 9)
+functions.invalid.local_function_definition_vertex | syntax error: unexpected '{', expected ';'
+functions.invalid.local_function_definition_fragment | syntax error: unexpected '{', expected ';'
+
+# functions: the struct specifier lacks its ';', so 'float' follows where a declarator is needed (Chapter 9)
+functions.invalid.name_type_conflict_vertex | syntax error: unexpected 'float', expected an identifier or ';'
+functions.invalid.name_type_conflict_fragment | syntax error: unexpected 'float', expected an identifier or ';'
+
+# functions: a function header needs a fully_specified_type before its name (Chapter 9 function_header); write_const_arg and write_const_array_arg also omit it
+functions.invalid.missing_return_type_vertex | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.missing_return_type_fragment | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.main_missing_return_type_vertex | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.main_missing_return_type_fragment | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.write_const_arg_vertex | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.write_const_arg_fragment | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.write_const_array_arg_vertex | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.write_const_array_arg_fragment | syntax error: unexpected '(', expected an identifier or ';'
+
+# invalid_constant_expressions: a constructor takes no precision qualifier (Chapter 9 function_identifier)
+invalid_constant_expressions.precision_specifier | syntax error: unexpected 'mediump', expected an expression
+
+# qualification_order: the order is [invariant] storage, then precision, then type (Chapter 9 fully_specified_type; §4.7)
+qualification_order.variables.invalid.invariant_precision_storage | syntax error: unexpected 'lowp', expected 'varying' after 'invariant'
+qualification_order.variables.invalid.storage_invariant_precision | syntax error: unexpected 'invariant', expected a type
+qualification_order.variables.invalid.storage_precision_invariant | syntax error: unexpected 'invariant', expected a type
+qualification_order.variables.invalid.precision_invariant_storage | syntax error: unexpected 'invariant', expected a type
+qualification_order.variables.invalid.precision_storage_invariant | syntax error: unexpected 'varying', expected a type
+qualification_order.variables.invalid.precision_storage | syntax error: unexpected 'varying', expected a type
+qualification_order.variables.invalid.storage_invariant | syntax error: unexpected 'invariant', expected a type
+
+# qualification_order: a parameter's order is [const] [in|out|inout] [precision] type (Chapter 9 parameter_declaration; §4.7)
+qualification_order.parameters.invalid.storage_precision_parameter_vertex | syntax error: unexpected 'in', expected a type
+qualification_order.parameters.invalid.storage_precision_parameter_fragment | syntax error: unexpected 'in', expected a type
+qualification_order.parameters.invalid.parameter_storage_precision_vertex | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.parameter_storage_precision_fragment | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.parameter_precision_storage_vertex | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.parameter_precision_storage_fragment | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.precision_storage_parameter_vertex | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.precision_storage_parameter_fragment | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.precision_parameter_storage_vertex | syntax error: unexpected 'in', expected a type
+qualification_order.parameters.invalid.precision_parameter_storage_fragment | syntax error: unexpected 'in', expected a type
+qualification_order.parameters.invalid.parameter_storage_vertex | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.parameter_storage_fragment | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.precision_storage_vertex | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.precision_storage_fragment | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.precision_parameter_vertex | syntax error: unexpected 'in', expected a type
+qualification_order.parameters.invalid.precision_parameter_fragment | syntax error: unexpected 'in', expected a type

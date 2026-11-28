@@ -157,6 +157,9 @@ pub fn preprocess(
     if pp.diags.has_errors() {
         return None;
     }
+    // The vector's doubling can leave up to half of it unused; the tokens
+    // stay alive through parsing, so return the slack first.
+    pp.out.shrink_to_fit();
     Some(Preprocessed {
         tokens: pp.out,
         symbols: pp.symbols,

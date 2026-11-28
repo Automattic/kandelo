@@ -68,13 +68,22 @@ fn distinct_identifiers() -> String {
     s
 }
 
+/// `head`, then `item` repeated to make about 1 MiB, then `tail`.
+fn sized(head: &str, item: &str, tail: &str) -> String {
+    let n = (MIB - head.len() - tail.len()) / item.len();
+    format!("{head}{}{tail}", item.repeat(n))
+}
+
 #[test]
 fn hostile_sources_have_bounded_heap() {
     // Each 1 MiB shape and the bound on its peak heap, as a multiple of
     // its size. A token is 16 bytes, and a source of one-byte tokens makes
-    // one token per byte; the output vector's growth can briefly hold its
-    // old and new buffers (3x), and the later phases add their own
-    // structures. The multiple is a regression guard, not a target.
+    // one token per byte; a vector's growth can briefly hold its old and
+    // new buffers (3x its contents). The parser keeps the tokens while it
+    // builds the tree: `{}` repeated is a token per byte plus a 56-byte
+    // statement per two bytes, which peaks at 58x when the statement
+    // vector last grows (measured 2026-11-28). The multiple is a
+    // regression guard, not a target.
     let shapes: Vec<(&str, String)> = vec![
         ("one-byte tokens", ";".repeat(MIB)),
         ("identifiers and spaces", "x ".repeat(MIB / 2)),
@@ -86,6 +95,12 @@ fn hostile_sources_have_bounded_heap() {
             "nested parentheses",
             format!("{}1{}", "(".repeat(MIB / 2), ")".repeat(MIB / 2)),
         ),
+        // Valid syntax, so the parser builds a tree for all of it (the
+        // semantic phase would reject the undeclared names later).
+        ("many statements", sized("void main() {", "x=y;", "}")),
+        ("many declarations", sized("", "float a;", "")),
+        ("one wide call", sized("float a = f(b", ",b", ");")),
+        ("many blocks", sized("void main() {", "{}", "}")),
     ];
     let mut report = String::new();
     let mut over = Vec::new();
