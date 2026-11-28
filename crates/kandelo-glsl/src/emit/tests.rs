@@ -179,13 +179,20 @@ fn fragdata_dynamic_index_via_temp() {
         "void main() {\n  _kmain();\n  _gFragOut = _gFragData[0];\n}",
     );
     // The dynamic store is guarded: an out-of-range index writes nothing.
-    has(t, "highp int _gt0;");
-    has(t, "(_gt0 = _ki, ");
-    has(
-        t,
-        "((_gt0 >= 0 && _gt0 < 1) ? (_gFragData[_gt0] = _gt1) : _gFragData[clamp(_gt0, 0, 0)])",
+    assert_eq!(
+        lines_between(t, "void _kmain() {", "(_gFragData[0] += vec4(0.5));"),
+        [
+            "void _kmain() {",
+            "highp int _gt0;",
+            "highp vec4 _gt1;",
+            "(_gt0 = _ki, _gt1 = vec4(1.0), \
+             ((_gt0 >= 0 && _gt0 < 1) ? (_gFragData[_gt0] = _gt1) : _gFragData[clamp(_gt0, 0, 0)]));",
+            "if ((_ki > 2)) {",
+            "return;",
+            "}",
+            "(_gFragData[0] += vec4(0.5));",
+        ]
     );
-    has(t, "_gFragData[0] += ");
 }
 
 #[test]
@@ -226,26 +233,33 @@ fn dynamic_index_clamped() {
              float t[5]; t[i] = x; v[i] += 1.0; t[i]++; t[2] = t[i + 1]; \
              gl_Position = p + v + vec4(t[0]); }\n";
     let e = emitted(v, FS);
-    let t = &e.vertex;
-    has(t, "_ka[clamp(_ki, 0, 3)]");
-    has(t, "_kv[clamp(_ki, 0, 3)]");
-    has(t, "_km[clamp(_ki, 0, 2)][clamp(_ki, 0, 2)]");
-    has(t, "_kt[clamp((_ki + 1), 0, 4)]");
-    // Stores: guarded, and the index evaluated once.
-    has(
-        t,
-        "((_gt0 >= 0 && _gt0 < 5) ? (_kt[_gt0] = _gt1) : _kt[clamp(_gt0, 0, 4)])",
+    assert_eq!(
+        lines_between(&e.vertex, "void main() {", "}"),
+        [
+            "void main() {",
+            // Reads are clamped to the array, vector or matrix.
+            "highp vec4 _kv = _ka[clamp(_ki, 0, 3)];",
+            "highp float _kx = (_kv[clamp(_ki, 0, 3)] + _km[clamp(_ki, 0, 2)].y \
+             + _km[clamp(_ki, 0, 2)][clamp(_ki, 0, 2)]);",
+            "highp float _kt[5];",
+            // Stores: the index, then the value, each evaluated once; the
+            // store only in range, else the clamped element's value.
+            "highp int _gt0;",
+            "highp float _gt1;",
+            "(_gt0 = _ki, _gt1 = _kx, \
+             ((_gt0 >= 0 && _gt0 < 5) ? (_kt[_gt0] = _gt1) : _kt[clamp(_gt0, 0, 4)]));",
+            "highp int _gt2;",
+            "highp float _gt3;",
+            "(_gt2 = _ki, _gt3 = 1.0, \
+             ((_gt2 >= 0 && _gt2 < 4) ? (_kv[_gt2] += _gt3) : _kv[clamp(_gt2, 0, 3)]));",
+            "highp int _gt4;",
+            "(_gt4 = _ki, ((_gt4 >= 0 && _gt4 < 5) ? (_kt[_gt4]++) : _kt[clamp(_gt4, 0, 4)]));",
+            // A constant index is written as its value.
+            "(_kt[2] = _kt[clamp((_ki + 1), 0, 4)]);",
+            "(gl_Position = (_kp + _kv + vec4(_kt[0])));",
+            "}",
+        ]
     );
-    has(
-        t,
-        "((_gt2 >= 0 && _gt2 < 4) ? (_kv[_gt2] += _gt3) : _kv[clamp(_gt2, 0, 3)])",
-    );
-    has(
-        t,
-        "((_gt4 >= 0 && _gt4 < 5) ? (_kt[_gt4]++) : _kt[clamp(_gt4, 0, 4)])",
-    );
-    // A constant index is written as its value.
-    has(t, "(_kt[2] = ");
 }
 
 #[test]
@@ -460,14 +474,42 @@ fn out_arguments_with_dynamic_indices_are_guarded() {
              gl_Position = vec4(t[0], u[0], 0.0); }\n";
     let e = emitted(v, FS);
     let t = &e.vertex;
-    // Every argument is evaluated once, in order, into a temporary; the
-    // out values are stored back only in range.
-    has(t, "_kset(_gp");
-    has(t, "_kt[_gt");
-    has(t, "_ku[_gt");
-    has(t, ">= 0 && _gt");
-    has(t, "< 3)");
-    has(t, "< 2)");
+    assert_eq!(
+        lines_between(t, "void main() {", "}"),
+        [
+            "void main() {",
+            "highp float _kt[3];",
+            "highp vec2 _ku[2];",
+            "highp float _gp0;",
+            "highp int _gt1;",
+            "highp vec2 _gp2;",
+            "highp int _gt3;",
+            "highp float _gp4;",
+            // Every argument once, in order: the out argument's index, the
+            // inout argument's index and its value read clamped, the in
+            // argument. Then the call (void, so through a forwarder that
+            // is an operand of ','), and then each out value stored back,
+            // in argument order, only where its index is in range.
+            "(_gt1 = _ki, _gt3 = _ki, _gp2 = _ku[clamp(_gt3, 0, 1)], _gp4 = 1.0, \
+             _gw0(_gp0, _gp2, _gp4), ((_gt1 >= 0 && _gt1 < 3) ? (_kt[_gt1] = _gp0) : _gp0), \
+             ((_gt3 >= 0 && _gt3 < 2) ? (_ku[_gt3] = _gp2) : _gp2));",
+            "(gl_Position = vec4(_kt[0], _ku[0], 0.0));",
+            "}",
+        ]
+    );
+    assert_eq!(
+        lines_between(
+            t,
+            "lowp int _gw0(out highp float _gp0, inout highp vec2 _gp1, highp float _gp2) {",
+            "}"
+        ),
+        [
+            "lowp int _gw0(out highp float _gp0, inout highp vec2 _gp1, highp float _gp2) {",
+            "_kset(_gp0, _gp1, _gp2);",
+            "return 0;",
+            "}",
+        ]
+    );
 }
 
 #[test]
@@ -834,7 +876,9 @@ fn float_literals_round_trip() {
     }
     let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
     for _ in 0..200_000 {
-        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         bits.push((x >> 32) as u32);
     }
     for b in bits {

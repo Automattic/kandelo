@@ -9,6 +9,11 @@
 //!   its stage by its extension, as `-S vert`/`-S frag` would);
 //! - link with glslang's linker, both stages in one program (`-l`), which
 //!   checks the interface between them;
+//! - reflect as the driver's map says (`-q`): every `Emitted::uniforms`
+//!   path and `Emitted::attributes` name active, each input at its
+//!   location, and every active uniform and input in the map. The names
+//!   the driver counts active by static use but the emitted program
+//!   never reads are listed, exactly, in [`INACTIVE`];
 //! - keep WebGL 2's identifier rules: no `webgl_` or `_webgl_` prefix,
 //!   no identifier longer than 1024 characters;
 //! - keep WebGL 2's operator rules (WebGL 2.0, "Disallowed variants of
@@ -298,6 +303,15 @@ const TARGETED: &[(&str, &str, &str, &[(&str, u32)])] = &[
         &[],
     ),
     (
+        "names used only where main does not reach",
+        "attribute vec4 p;\nattribute vec4 dead_a;\nuniform float dead_u;\n\
+         struct S { float x; vec2 y; };\nuniform S s;\nvarying vec4 o;\n\
+         vec4 dead() { return dead_a * dead_u; }\n\
+         void main() { o = p * s.x; gl_Position = p; }\n",
+        PLAIN_FS,
+        &[],
+    ),
+    (
         "depth range and built-ins",
         vs!(
             "",
@@ -310,6 +324,43 @@ const TARGETED: &[(&str, &str, &str, &[(&str, u32)])] = &[
              * (gl_FrontFacing ? 1.0 : 0.5); if (o.x < 0.0) discard;"
         ),
         &[],
+    ),
+];
+
+/// The names the driver's map reports that glslang finds inactive in the
+/// emitted program, each listed with why: (case, names, why). The driver
+/// counts static use as active, which OpenGL ES 2.0.25 §2.10.4 allows;
+/// glslang, like WebGL's engines, counts only what the program reads.
+/// WebGL's `getUniformLocation` returns null and `getAttribLocation` -1
+/// for these names, so the driver (slice 4b Tasks 2 and 3) must treat
+/// such a location as one with nothing to upload, its model still
+/// keeping the value. Each entry must match the names found exactly.
+const INACTIVE: &[(&str, &[&str], &str)] = &[
+    (
+        "linkage.uniform_struct_use_case_rip",
+        &[
+            "_kval._kcolor",
+            "_kval._kdirection",
+            "_kval._klinearAttenuation",
+            "_kval._kposition",
+        ],
+        "fields of a used structure uniform that no stage reads",
+    ),
+    (
+        "linkage.uniform_struct_use_case_rip_sans_highp",
+        &[
+            "_kval._kcolor",
+            "_kval._kdirection",
+            "_kval._klinearAttenuation",
+            "_kval._kposition",
+        ],
+        "fields of a used structure uniform that no stage reads",
+    ),
+    (
+        "names used only where main does not reach",
+        &["_kdead_a", "_kdead_u", "_ks._ky"],
+        "used only in a function main does not reach, which the emitter leaves out, or a \
+         field of a used structure that no stage reads",
     ),
 ];
 
@@ -367,6 +418,9 @@ struct Program {
     case: String,
     vertex: PathBuf,
     fragment: PathBuf,
+    /// `Emitted::uniforms` and `Emitted::attributes`.
+    uniforms: Vec<(i32, String)>,
+    attributes: Vec<(u32, String)>,
 }
 
 /// glslang's output for each file, compiled with `flags` (`-i` adds the
@@ -525,17 +579,131 @@ fn webgl_operator_errors(ast: &str) -> Vec<String> {
     errors
 }
 
-/// glslang's link of one program: `None` when it links.
-fn link_error(tool: &str, conf: &Path, p: &Program) -> Option<String> {
+/// glslang's link of one program, with its reflection (`-q`) and the
+/// linked syntax tree (`-i`, for the declared input locations): `Err`
+/// with the output when it does not link.
+fn glslang_link(tool: &str, conf: &Path, p: &Program) -> Result<String, String> {
     let out = Command::new(tool)
-        .arg("-l")
+        .args(["-l", "-q", "-i", "--reflect-basic-array-suffix"])
         .arg(conf)
         .arg(&p.vertex)
         .arg(&p.fragment)
         .output()
         .expect("run glslangValidator -l");
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    (!out.status.success() || text.contains("ERROR: ")).then_some(text)
+    // A link writes the syntax tree to stderr and the reflection to
+    // stdout.
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() || text.contains("ERROR: ") {
+        Err(text)
+    } else {
+        Ok(text)
+    }
+}
+
+/// glslang's reflection of a linked program: its active uniforms (each
+/// array element its own path), its active vertex inputs and the
+/// locations the vertex shader declares for its inputs.
+#[derive(Default)]
+struct Reflection {
+    uniforms: BTreeSet<String>,
+    inputs: BTreeSet<String>,
+    locations: BTreeSet<(String, u32)>,
+}
+
+fn reflection(output: &str) -> Reflection {
+    let mut r = Reflection::default();
+    let mut section = "";
+    for line in output.lines() {
+        if line.ends_with(" reflection:") {
+            section = line;
+            continue;
+        }
+        // `'<name>' (layout( location=<n>) in ...)` in the linker objects.
+        if let Some(rest) = line.split_once("'").map(|(_, r)| r) {
+            if let Some((name, ty)) = rest.split_once("' (layout( location=") {
+                if let Some((at, decl)) = ty.split_once(')') {
+                    if decl.starts_with(" in ") {
+                        r.locations.insert((name.to_string(), at.parse().unwrap()));
+                    }
+                }
+            }
+            continue;
+        }
+        let Some((name, fields)) = line.split_once(": offset ") else {
+            continue;
+        };
+        match section {
+            "Uniform reflection:" => {
+                let size: u32 = fields
+                    .split(", ")
+                    .find_map(|f| f.strip_prefix("size "))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1);
+                match name.strip_suffix("[0]") {
+                    Some(base) => {
+                        for e in 0..size {
+                            r.uniforms.insert(format!("{base}[{e}]"));
+                        }
+                    }
+                    None => {
+                        r.uniforms.insert(name.to_string());
+                    }
+                }
+            }
+            "Pipeline input reflection:" => {
+                r.inputs.insert(name.to_string());
+            }
+            _ => {}
+        }
+    }
+    r
+}
+
+/// How the emitted program's reflection departs from the driver's map:
+/// a uniform path or vertex input the map names that is not active in
+/// the emitted program and not listed in [`INACTIVE`], an active one the
+/// map does not name, or an input at another location.
+fn reflection_errors(p: &Program, r: &Reflection) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut inactive = BTreeSet::new();
+    let paths: BTreeSet<&str> = p.uniforms.iter().map(|(_, n)| n.as_str()).collect();
+    for (_, path) in &p.uniforms {
+        if !r.uniforms.contains(path) {
+            inactive.insert(path.as_str());
+        }
+    }
+    for u in &r.uniforms {
+        if !u.starts_with("gl_") && !paths.contains(u.as_str()) {
+            errors.push(format!("active uniform {u} has no driver location"));
+        }
+    }
+    let names: BTreeSet<&str> = p.attributes.iter().map(|(_, n)| n.as_str()).collect();
+    for (location, name) in &p.attributes {
+        if !r.locations.contains(&(name.clone(), *location)) {
+            errors.push(format!(
+                "input {name} is not declared at location {location}"
+            ));
+        } else if !r.inputs.contains(name) {
+            inactive.insert(name.as_str());
+        }
+    }
+    let listed: BTreeSet<&str> = INACTIVE
+        .iter()
+        .filter(|(case, ..)| *case == p.case)
+        .flat_map(|(_, names, _)| names.iter().copied())
+        .collect();
+    if inactive != listed {
+        errors.push(format!(
+            "inactive in the emitted program: {inactive:?}; listed in INACTIVE: {listed:?}"
+        ));
+    }
+    for i in &r.inputs {
+        if !i.starts_with("gl_") && !names.contains(i.as_str()) {
+            errors.push(format!("active input {i} has no driver location"));
+        }
+    }
+    errors
 }
 
 /// WebGL 2's identifier rules (WebGL 2.0 §5, WebGL 1.0 §6.20): the
@@ -609,6 +777,8 @@ fn add_program(
         case: String::from(name),
         vertex: dir.join(format!("p{n}.vert")),
         fragment: dir.join(format!("p{n}.frag")),
+        uniforms: e.uniforms.clone(),
+        attributes: e.attributes.clone(),
     };
     std::fs::write(&p.vertex, &e.vertex).unwrap();
     std::fs::write(&p.fragment, &e.fragment).unwrap();
@@ -671,12 +841,54 @@ fn oracle_reports_failures() {
         case: String::new(),
         vertex: good.clone(),
         fragment: fragment.to_path_buf(),
+        uniforms: Vec::new(),
+        attributes: Vec::new(),
     };
     assert!(
-        link_error(&tool, &conf, &pair(&other)).is_some(),
+        glslang_link(&tool, &conf, &pair(&other)).is_err(),
         "a type mismatch links"
     );
     assert!(webgl_identifier_errors("webgl_x _webgl_y ok").len() == 2);
+
+    // The reflection check sees a path that is not active, an active
+    // uniform with no driver location, and an input at another location.
+    let rv = dir.join("refl.vert");
+    let rf = dir.join("refl.frag");
+    std::fs::write(
+        &rv,
+        "#version 300 es\nlayout(location=2) in highp vec4 a;\nuniform highp float u;\n\
+         uniform highp float v[2];\nvoid main() { gl_Position = a * u * v[1]; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &rf,
+        "#version 300 es\nlayout(location=0) out highp vec4 c;\nvoid main() { c = vec4(1.0); }\n",
+    )
+    .unwrap();
+    let mut p = Program {
+        case: String::from("control"),
+        vertex: rv,
+        fragment: rf,
+        uniforms: vec![
+            (0, String::from("u")),
+            (1, String::from("v[0]")),
+            (2, String::from("v[1]")),
+        ],
+        attributes: vec![(2, String::from("a"))],
+    };
+    let r = reflection(&glslang_link(&tool, &conf, &p).expect("the control links"));
+    assert_eq!(reflection_errors(&p, &r), Vec::<String>::new());
+    p.uniforms = vec![(0, String::from("w")), (1, String::from("v[0]"))];
+    p.attributes = vec![(3, String::from("a"))];
+    let errors = reflection_errors(&p, &r).join("\n");
+    for expected in [
+        "active uniform u has no driver location",
+        "active uniform v[1] has no driver location",
+        "input a is not declared at location 3",
+        "inactive in the emitted program: {\"w\"}",
+    ] {
+        assert!(errors.contains(expected), "{expected:?} not in:\n{errors}");
+    }
 
     // The operator lint sees each shape WebGL 2 refuses, and only those.
     let ops = dir.join("ops.vert");
@@ -801,9 +1013,11 @@ fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
     // Every file was reported, and each that compiled was linted.
     assert_eq!(linted + refused_files, files.len(), "glslang skipped files");
 
-    // Both stages linked, in parallel.
+    // Both stages linked, in parallel, and their reflection compared with
+    // the driver's map.
     let next = Mutex::new(0usize);
     let link_failures = Mutex::new(Vec::new());
+    let reflected = Mutex::new(Vec::new());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
     std::thread::scope(|s| {
         for _ in 0..workers {
@@ -819,13 +1033,43 @@ fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
                     if compile_failed.contains(&p.case) {
                         continue;
                     }
-                    if let Some(text) = link_error(&tool, &conf, p) {
-                        link_failures.lock().unwrap().push((i, text));
+                    match glslang_link(&tool, &conf, p) {
+                        Ok(text) => {
+                            let errors = reflection_errors(p, &reflection(&text));
+                            reflected.lock().unwrap().push((i, errors));
+                        }
+                        Err(text) => link_failures.lock().unwrap().push((i, text)),
                     }
                 }
             });
         }
     });
+    let mut reflected = reflected.into_inner().unwrap();
+    reflected.sort();
+    let mut reflection_failures = 0;
+    for (i, errors) in &reflected {
+        let p = &programs[*i];
+        if errors.is_empty() {
+            continue;
+        }
+        reflection_failures += 1;
+        let _ = writeln!(
+            failures,
+            "  {} ({}) reflects differently from the driver's map: {errors:?}",
+            p.case,
+            p.vertex.display()
+        );
+    }
+    for (case, ..) in INACTIVE {
+        if !programs.iter().any(|p| p.case == *case) {
+            let _ = writeln!(failures, "  INACTIVE lists {case}, which is not emitted");
+        }
+    }
+    println!(
+        "reflection: {} programs checked, {reflection_failures} differ, {} listed inactive",
+        reflected.len(),
+        INACTIVE.len()
+    );
     let mut link_failures = link_failures.into_inner().unwrap();
     link_failures.sort();
     for (i, text) in link_failures {
