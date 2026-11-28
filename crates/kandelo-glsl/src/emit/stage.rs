@@ -899,8 +899,9 @@ impl Emitter<'_> {
 }
 
 /// One component as a GLSL ES 3.00 literal. Negative values are
-/// parenthesized; non-finite floats are `intBitsToFloat` of their bits,
-/// which GLSL ES 3.00 folds as a constant expression.
+/// parenthesized; floats a decimal literal could not carry unchanged are
+/// `intBitsToFloat` of their bits ([`float_literal`]), which GLSL ES 3.00
+/// folds as a constant expression (§4.3.3).
 pub(super) fn literal(v: Value, out: &mut String) {
     match v {
         Value::Bool(b) => out.push_str(if b { "true" } else { "false" }),
@@ -919,9 +920,20 @@ pub(super) fn int_literal(i: i32, out: &mut String) {
     }
 }
 
+/// A float as a GLSL ES 3.00 literal: its shortest decimal that reads
+/// back to the same value, or `intBitsToFloat(<bits>)`. The bits are
+/// written for values a decimal cannot carry (infinities and NaNs) and
+/// for those near the ends of the range, where a compiler that parses
+/// decimals with range checks, through doubles, or with denormals
+/// flushed could refuse or change them: |f| >= 1e38 (`FLT_MAX`'s
+/// shortest decimal, 3.4028235e38, is above `FLT_MAX`) and 0 < |f| <
+/// 1e-37 (denormals, and `FLT_MIN`). Zero and -0.0 stay decimal.
 pub(super) fn float_literal(f: f32, out: &mut String) {
-    if !f.is_finite() {
-        let _ = write!(out, "intBitsToFloat({})", f.to_bits() as i32);
+    let a = f.abs();
+    if !f.is_finite() || a >= 1e38 || (a != 0.0 && a < 1e-37) {
+        out.push_str("intBitsToFloat(");
+        int_literal(f.to_bits() as i32, out);
+        out.push(')');
     } else if f.is_sign_negative() {
         let _ = write!(out, "(-{:?})", -f);
     } else {

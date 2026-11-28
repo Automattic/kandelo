@@ -205,10 +205,12 @@ const TARGETED: &[(&str, &str, &str, &[(&str, u32)])] = &[
              const int big = 2147483647;\nconst int low = -2147483647 - 1;\n\
              struct K { float a; vec2 b; ivec2 c; bvec2 d; mat2 e; };\n\
              const K k = K(1.5, vec2(-2.0, 3.25e-9), ivec2(-4, 5), bvec2(true, false), mat2(1.0));\n\
-             const float seq = (1.0, 2.0);\nfloat g = seq * 2.0;",
+             const float seq = (1.0, 2.0);\nfloat g = seq * 2.0;\n\
+             const float fmax = 3.4028234e38;\nconst float fmin = -1.1754944e-38;\n\
+             const float den = 1.0e-45;\nconst float edge = 1.0e-37;",
             "o = vec4(inf, nz, float(big + low), k.b.x) + vec4(float(gl_MaxVertexAttribs \
              + gl_MaxDrawBuffers + gl_MaxTextureImageUnits + gl_MaxVaryingVectors), g, k.e[1]) \
-             + vec4(float(k.c.x), float(k.d.y), nan_ish, 0.0);"
+             + vec4(float(k.c.x), float(k.d.y), nan_ish, 0.0) + vec4(fmax, fmin, den, edge);"
         ),
         PLAIN_FS,
         &[],

@@ -763,3 +763,92 @@ fn guarded_calls_keep_webgl_operands() {
         ]
     );
 }
+
+fn float_text(f: f32) -> String {
+    let mut t = String::new();
+    super::stage::float_literal(f, &mut t);
+    t
+}
+
+#[test]
+fn float_literals_at_the_edges_are_bits() {
+    // Values a range-checked or denormal-flushing decimal parser could
+    // refuse or change (|f| >= 1e38, 0 < |f| < 1e-37) are their bits.
+    let cases: &[(f32, &str)] = &[
+        (0.0, "0.0"),
+        (-0.0, "(-0.0)"),
+        (1.5, "1.5"),
+        (-2.5, "(-2.5)"),
+        (f32::from_bits(1), "intBitsToFloat(1)"),
+        (-f32::from_bits(1), "intBitsToFloat((-2147483647))"),
+        (f32::from_bits(0x007f_ffff), "intBitsToFloat(8388607)"),
+        (f32::MIN_POSITIVE, "intBitsToFloat(8388608)"),
+        (f32::MAX, "intBitsToFloat(2139095039)"),
+        (f32::MIN, "intBitsToFloat((-8388609))"),
+        (f32::INFINITY, "intBitsToFloat(2139095040)"),
+        (f32::NEG_INFINITY, "intBitsToFloat((-8388608))"),
+        // Across Rust's switch to exponent form (at 1e16 and 1e-5).
+        (1e15, "1000000000000000.0"),
+        (1e16, "1e16"),
+        (1e-4, "0.0001"),
+        (1e-5, "1e-5"),
+        (-1e-5, "(-1e-5)"),
+        (1e37, "1e37"),
+        (9.999999e37, "9.999999e37"),
+        (1e38, "intBitsToFloat(2123789977)"),
+        (1e-37, "1e-37"),
+        (9.999999e-38, "intBitsToFloat(34086121)"),
+        (1e-38, "intBitsToFloat(7136238)"),
+    ];
+    for &(f, text) in cases {
+        assert_eq!(float_text(f), text, "{f:e}");
+    }
+}
+
+/// `text` as `float_literal` writes it, read back.
+fn parse_float_text(text: &str) -> f32 {
+    if let Some(bits) = text
+        .strip_prefix("intBitsToFloat(")
+        .and_then(|t| t.strip_suffix(')'))
+    {
+        let bits = bits.trim_start_matches('(').trim_end_matches(')');
+        return f32::from_bits(bits.parse::<i32>().unwrap() as u32);
+    }
+    match text.strip_prefix("(-").and_then(|t| t.strip_suffix(')')) {
+        Some(t) => -t.parse::<f32>().unwrap(),
+        None => text.parse::<f32>().unwrap(),
+    }
+}
+
+#[test]
+fn float_literals_round_trip() {
+    // Every exponent with mantissas at both ends and between, both signs,
+    // then a pseudo-random sweep of bit patterns.
+    let mut bits: Vec<u32> = Vec::new();
+    for exponent in 0..=255u32 {
+        for mantissa in [0, 1, 2, 0x40_0000, 0x55_5555, 0x7f_fffe, 0x7f_ffff] {
+            let b = (exponent << 23) | mantissa;
+            bits.push(b);
+            bits.push(b | 0x8000_0000);
+        }
+    }
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    for _ in 0..200_000 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        bits.push((x >> 32) as u32);
+    }
+    for b in bits {
+        let f = f32::from_bits(b);
+        let text = float_text(f);
+        let back = parse_float_text(&text);
+        assert_eq!(back.to_bits(), b, "{text} for {b:#010x}");
+        let decimal = !text.starts_with("intBitsToFloat");
+        if decimal {
+            // A decimal literal of GLSL ES: digits with a point or an
+            // exponent, in the range read unchanged.
+            let t = text.trim_start_matches("(-").trim_end_matches(')');
+            assert!(t.contains('.') || t.contains('e'), "{text}");
+            assert!(f == 0.0 || (1e-37..1e38).contains(&f.abs()), "{text}");
+        }
+    }
+}
