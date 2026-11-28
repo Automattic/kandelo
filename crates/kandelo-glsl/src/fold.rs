@@ -465,7 +465,7 @@ impl Checker<'_> {
                 return self.vars[id.0 as usize].value.clone();
             }
             ExprKind::Identifier(..) => return None,
-            ExprKind::Index(base, index) => {
+            ExprKind::Index(base, index, _) => {
                 let bt = self.type_of(base);
                 let i = self.constant(index)?.first()?.as_int()?;
                 let v = self.constant(base)?;

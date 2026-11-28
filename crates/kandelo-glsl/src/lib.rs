@@ -25,7 +25,10 @@
 //! 4. [`link`]: a vertex and a fragment shader to a [`LinkedProgram`]:
 //!    the link status and log, and the reflection `glGetActive*` and
 //!    `glGet*Location` answer from ([`reflect`]), with uniforms and
-//!    varyings packed by Appendix A §7 ([`pack`]).
+//!    varyings packed by Appendix A §7 ([`pack`]). A program that links
+//!    is also emitted as the GLSL ES 3.00 that WebGL 2 compiles
+//!    ([`emit`]), with the map from the driver's attribute and uniform
+//!    locations to the emitted names.
 //!
 //! The crate is `no_std` + `alloc` so it builds for the Kandelo guest
 //! target inside `libkandelo_gl.a`; native `cargo test` runs it over dEQP's
@@ -37,6 +40,7 @@ extern crate alloc;
 pub mod ast;
 pub mod builtins;
 pub mod check;
+pub mod emit;
 mod expr;
 pub mod fold;
 pub mod lex;
@@ -52,6 +56,7 @@ pub mod source;
 pub mod symbol;
 pub mod types;
 
+pub use emit::{Emitted, emit};
 pub use link::{LinkInput, LinkedProgram, LinkedVarying, SpecialUses, link};
 pub use log::{Diagnostic, Diagnostics, Severity};
 pub use parse::{MAX_NESTING, parse};
@@ -137,14 +142,16 @@ pub fn compile(stage: Stage, sources: &[&str]) -> CompiledShader {
         None => Some(Phase::Preprocess),
         Some(pp) => match parse(stage, pp.tokens, pp.symbols, &mut diagnostics) {
             None => Some(Phase::Parse),
-            Some(mut tu) => match check::check(&mut tu, &pp.pragmas, &mut diagnostics) {
-                None => Some(Phase::Semantic),
-                Some(c) => {
-                    unit = Some(tu);
-                    checked = Some(c);
-                    None
+            Some(mut tu) => {
+                match check::check(&mut tu, &pp.pragmas, &pp.extensions, &mut diagnostics) {
+                    None => Some(Phase::Semantic),
+                    Some(c) => {
+                        unit = Some(tu);
+                        checked = Some(c);
+                        None
+                    }
                 }
-            },
+            }
         },
     };
     CompiledShader {

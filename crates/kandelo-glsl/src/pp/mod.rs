@@ -68,6 +68,14 @@ pub const MAX_CONDITIONAL_NESTING: usize = 64;
 /// The only language version (§3.4 `#version`).
 const VERSION: i32 = 100;
 
+/// `GL_OES_standard_derivatives`, the shader extension this front end
+/// supports (plan ruling F4): `dFdx`, `dFdy` and `fwidth` in fragment
+/// shaders.
+pub const STANDARD_DERIVATIVES: &str = "GL_OES_standard_derivatives";
+
+/// The extensions `#extension` accepts by name.
+const SUPPORTED_EXTENSIONS: &[&str] = &[STANDARD_DERIVATIVES];
+
 /// What preprocessing one compilation unit produced.
 #[derive(Clone, Debug)]
 pub struct Preprocessed {
@@ -124,13 +132,32 @@ pub enum ExtensionBehavior {
     Disable,
 }
 
+/// The behavior the directives give extension `name` (§3.4): that of the
+/// last directive naming it or `all`, and `disable` without one. Every
+/// directive precedes the shader's text, so one behavior holds for the
+/// whole shader.
+pub fn extension_behavior(
+    directives: &[ExtensionDirective],
+    symbols: &Symbols,
+    name: &str,
+) -> ExtensionBehavior {
+    directives
+        .iter()
+        .rev()
+        .find(|d| matches!(&symbols[d.name], n if n == name || n == "all"))
+        .map_or(ExtensionBehavior::Disable, |d| d.behavior)
+}
+
 /// Preprocesses one compilation unit. Returns its tokens and directive
 /// state for the parser, or `None` when an error was reported to `diags`.
 ///
 /// `GL_FRAGMENT_PRECISION_HIGH` is defined in both stages: the driver
 /// supports `highp` in fragment shaders, and §4.5.4 makes the macro
-/// "available in both the vertex and fragment languages" when it is. No
-/// shader extension is exposed, so no extension macro is defined.
+/// "available in both the vertex and fragment languages" when it is.
+/// The one shader extension exposed, [`STANDARD_DERIVATIVES`] (plan
+/// ruling F4), defines its macro to 1 in both stages, as its
+/// specification's "#define GL_OES_standard_derivatives 1" does; its
+/// functions exist only in the fragment language.
 pub fn preprocess(
     _stage: Stage,
     sources: &[&str],
@@ -347,6 +374,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         predefine("__VERSION__", vec![v100], None);
         predefine("GL_ES", vec![one], None);
         predefine("GL_FRAGMENT_PRECISION_HIGH", vec![one], None);
+        predefine(STANDARD_DERIVATIVES, vec![one], None);
         Self {
             lexer: Lexer::new(sources),
             diags,
@@ -766,8 +794,8 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         self.macros.remove(&name_tok.sym);
     }
 
-    /// `#extension name : behavior`, not macro expanded (§3.4). No
-    /// extension is supported yet.
+    /// `#extension name : behavior`, not macro expanded (§3.4). Of the
+    /// named extensions only [`SUPPORTED_EXTENSIONS`] are supported.
     fn directive_extension(&mut self, loc: SourceLoc, args: &[Token]) {
         let (name, behavior) = match args {
             [name, colon, behavior]
@@ -832,12 +860,14 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             return;
         }
         let is_all = self.text(name) == "all";
+        let supported = SUPPORTED_EXTENSIONS.contains(&self.text(name));
         if is_all {
             if matches!(b, ExtensionBehavior::Require | ExtensionBehavior::Enable) {
                 let message = format!("#extension all : {} is not allowed", self.text(behavior));
                 self.error(behavior.loc, message);
                 return;
             }
+        } else if supported {
         } else if b == ExtensionBehavior::Require {
             let message = format!("extension '{}' is not supported", self.quoted(name));
             self.error(name.loc, message);

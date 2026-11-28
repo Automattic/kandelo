@@ -45,7 +45,8 @@
 //! [`crate::types::StructFacts`] (saturating) before any leaf is listed,
 //! and the names listed are capped at [`MAX_REFLECTED_NAME_BYTES`].
 //!
-//! A failed link reports no reflection.
+//! A failed link reports no reflection. A successful one is emitted as
+//! GLSL ES 3.00 ([`crate::emit`]) before it is returned.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -124,6 +125,8 @@ pub struct LinkedProgram {
     pub varyings: Vec<LinkedVarying>,
     pub uses: SpecialUses,
     names: UniformNames,
+    /// The program as GLSL ES 3.00 ([`crate::emit`]), made at link.
+    pub(crate) emitted: crate::emit::Emitted,
 }
 
 impl LinkedProgram {
@@ -178,7 +181,11 @@ pub fn link(input: LinkInput) -> LinkedProgram {
         point_coord: f.used("gl_PointCoord"),
         front_facing: f.used("gl_FrontFacing"),
     };
-    l.finish()
+    let mut program = l.finish();
+    if program.ok() {
+        program.emitted = crate::emit::program(input.vertex, input.fragment, &program);
+    }
+    program
 }
 
 /// One compiled shader's tables.

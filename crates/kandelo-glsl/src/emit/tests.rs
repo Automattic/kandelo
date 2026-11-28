@@ -1,0 +1,566 @@
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use super::*;
+use crate::{LinkInput, Stage, compile, link};
+
+#[track_caller]
+fn shader(stage: Stage, src: &str) -> CompiledShader {
+    let c = compile(stage, &[src]);
+    assert!(c.ok(), "expected {src:?} to compile:\n{}", c.log());
+    c
+}
+
+#[track_caller]
+fn emitted_with(v: &str, f: &str, bindings: &[(&str, u32)]) -> Emitted {
+    let vs = shader(Stage::Vertex, v);
+    let fs = shader(Stage::Fragment, f);
+    let bindings: Vec<(String, u32)> = bindings.iter().map(|(n, i)| (n.to_string(), *i)).collect();
+    let p = link(LinkInput {
+        vertex: &vs,
+        fragment: &fs,
+        attrib_bindings: &bindings,
+    });
+    assert!(p.ok(), "expected to link:\n{v}\n{f}\n{}", p.log());
+    emit(&p)
+}
+
+#[track_caller]
+fn emitted(v: &str, f: &str) -> Emitted {
+    emitted_with(v, f, &[])
+}
+
+const VS: &str = "void main() { gl_Position = vec4(0.0); }\n";
+const FS: &str = "precision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+
+#[track_caller]
+fn has(text: &str, needle: &str) {
+    assert!(
+        text.contains(needle),
+        "expected {needle:?} in the emitted shader:\n{text}"
+    );
+}
+
+#[track_caller]
+fn lacks(text: &str, needle: &str) {
+    assert!(
+        !text.contains(needle),
+        "expected no {needle:?} in the emitted shader:\n{text}"
+    );
+}
+
+/// The identifier-like words of `text`, in order.
+fn words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+#[test]
+fn emits_version_300_es_first() {
+    let v = "#define SCALE 2.0\nattribute vec4 pos;\nvarying vec4 v;\nvoid main() { v = pos * SCALE; \
+             gl_Position = pos; }\n";
+    let f = "precision mediump float;\nvarying vec4 v;\n#ifdef GL_ES\nvoid main() { gl_FragColor = v; }\n#endif\n";
+    let e = emitted(v, f);
+    for text in [&e.vertex, &e.fragment] {
+        assert!(text.starts_with("#version 300 es\n"), "{text}");
+        // Fully macro-expanded: no directive but the version.
+        assert_eq!(text.matches('#').count(), 1, "{text}");
+        for old in ["attribute", "varying", "gl_FragColor", "SCALE", "GL_ES"] {
+            assert!(!words(text).contains(&old), "{old} in:\n{text}");
+        }
+    }
+    has(&e.vertex, "2.0");
+    has(&e.vertex, "layout(location=0) in highp vec4 _kpos;");
+    has(&e.vertex, "out highp vec4 _kv;");
+    has(&e.fragment, "in mediump vec4 _kv;");
+    has(
+        &e.fragment,
+        "layout(location=0) out highp vec4 _gFragColor;",
+    );
+    assert_eq!(e.attributes, Vec::from([(0, String::from("_kpos"))]));
+}
+
+#[test]
+fn renames_reserved_es3_identifiers() {
+    // Identifiers of GLSL ES 1.00 that GLSL ES 3.00 reserves as keywords
+    // or defines as built-in functions.
+    let v = "attribute vec4 centroid;\nuniform float layout;\nvarying float smooth;\n\
+             float uint(float x) { return x; }\nfloat texture(float x) { return x; }\n\
+             float round(float x) { return x; }\n\
+             void main() { float sample = uint(layout); smooth = texture(sample) + round(1.0); \
+             gl_Position = centroid; }\n";
+    let f = "precision mediump float;\nvarying float smooth;\nvoid main() { \
+             gl_FragColor = vec4(smooth); }\n";
+    let e = emitted(v, f);
+    for name in [
+        "centroid", "layout", "smooth", "uint", "texture", "round", "sample",
+    ] {
+        let renamed = format!("_k{name}");
+        has(&e.vertex, &renamed);
+        // `layout` stays only as the qualifier the emitter writes.
+        let own = e.vertex.matches("layout(location=").count();
+        let count = words(&e.vertex).iter().filter(|w| **w == name).count();
+        let expected = if name == "layout" { own } else { 0 };
+        assert_eq!(count, expected, "{name} is not renamed:\n{}", e.vertex);
+    }
+    assert_eq!(e.uniforms, Vec::from([(0, String::from("_klayout"))]));
+    assert_eq!(e.attributes, Vec::from([(0, String::from("_kcentroid"))]));
+}
+
+#[test]
+fn texture_function_mapping() {
+    let v = "uniform sampler2D s;\nuniform samplerCube c;\nattribute vec4 p;\nvarying vec4 o;\n\
+             void main() { o = texture2D(s, p.xy) + texture2DLod(s, p.xy, 1.0) \
+             + texture2DProj(s, p.xyz) + texture2DProj(s, p) + texture2DProjLod(s, p.xyz, 1.0) \
+             + texture2DProjLod(s, p, 1.0) + textureCube(c, p.xyz) + textureCubeLod(c, p.xyz, 1.0); \
+             gl_Position = p; }\n";
+    let f = "precision mediump float;\nuniform sampler2D t;\nuniform samplerCube d;\nvarying vec4 o;\n\
+             void main() { gl_FragColor = o + texture2D(t, o.xy) + texture2D(t, o.xy, 0.5) \
+             + texture2DProj(t, o.xyz, 0.5) + texture2DProj(t, o, 0.5) + textureCube(d, o.xyz) \
+             + textureCube(d, o.xyz, 0.5); }\n";
+    let e = emitted(v, f);
+    for text in [&e.vertex, &e.fragment] {
+        for old in [
+            "texture2D",
+            "texture2DLod",
+            "texture2DProj",
+            "texture2DProjLod",
+            "textureCube",
+            "textureCubeLod",
+        ] {
+            assert!(!words(text).contains(&old), "{old} in:\n{text}");
+        }
+    }
+    has(&e.vertex, "texture(_ks, ");
+    has(&e.vertex, "textureLod(_ks, ");
+    has(&e.vertex, "textureProj(_ks, ");
+    has(&e.vertex, "textureProjLod(_ks, ");
+    has(&e.vertex, "texture(_kc, ");
+    has(&e.vertex, "textureLod(_kc, ");
+    has(&e.fragment, "texture(_kt, ");
+    has(&e.fragment, "textureProj(_kt, ");
+    has(&e.fragment, "texture(_kd, ");
+    assert_eq!(
+        words(&e.vertex).iter().filter(|w| **w == "texture").count(),
+        2
+    );
+    assert_eq!(
+        words(&e.vertex)
+            .iter()
+            .filter(|w| **w == "textureProjLod")
+            .count(),
+        2
+    );
+    assert_eq!(
+        words(&e.fragment)
+            .iter()
+            .filter(|w| **w == "texture")
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn fragdata_dynamic_index_via_temp() {
+    let f = "precision mediump float;\nuniform int i;\nvoid main() { gl_FragData[i] = vec4(1.0); \
+             if (i > 2) return; gl_FragData[0] += vec4(0.5); }\n";
+    let e = emitted(VS, f);
+    let t = &e.fragment;
+    has(t, "highp vec4 _gFragData[1];");
+    has(t, "layout(location=0) out highp vec4 _gFragOut;");
+    lacks(t, "gl_FragData");
+    // The user's main runs from a wrapper that copies the temporary out at
+    // the end, after any return.
+    has(t, "void _kmain() {");
+    has(
+        t,
+        "void main() {\n  _kmain();\n  _gFragOut = _gFragData[0];\n}",
+    );
+    // The dynamic store is guarded: an out-of-range index writes nothing.
+    has(t, "highp int _gt0;");
+    has(t, "(_gt0 = _ki, ");
+    has(
+        t,
+        "((_gt0 >= 0 && _gt0 < 1) ? (_gFragData[_gt0] = _gt1) : _gFragData[clamp(_gt0, 0, 0)])",
+    );
+    has(t, "_gFragData[0] += ");
+}
+
+#[test]
+fn sampler_loop_index_select_chain() {
+    let f = "precision mediump float;\nuniform sampler2D s[3];\nvarying vec4 o;\n\
+             void main() { vec4 c = vec4(0.0); \
+             for (int i = 0; i < 3; i++) { c += texture2D(s[i], o.xy); } gl_FragColor = c; }\n";
+    let v = "attribute vec4 p;\nvarying vec4 o;\nvoid main() { o = p; gl_Position = p; }\n";
+    let e = emitted(v, f);
+    let t = &e.fragment;
+    // The call becomes a helper that selects among the constant indices;
+    // an index past the end selects the last element.
+    has(
+        t,
+        "highp vec4 _gh0(highp sampler2D _gr0[3], highp int _gi0_0, highp vec2 _gp1) {",
+    );
+    has(
+        t,
+        "return (_gi0_0 <= 0 ? texture(_gr0[0], _gp1) : _gi0_0 == 1 ? texture(_gr0[1], _gp1) : \
+         texture(_gr0[2], _gp1));",
+    );
+    has(t, "_gh0(_ks, _ki, ");
+    // No sampler array is indexed with anything but a literal.
+    for array in ["_gr0[", "_ks["] {
+        for (i, _) in t.match_indices(array) {
+            let next = t.as_bytes()[i + array.len()];
+            assert!(next.is_ascii_digit(), "{t}");
+        }
+    }
+    // The helper comes before the function that calls it.
+    assert!(t.find("_gh0(highp").unwrap() < t.find("void main()").unwrap());
+}
+
+#[test]
+fn dynamic_index_clamped() {
+    let v = "uniform vec4 a[4];\nuniform mat3 m;\nuniform int i;\nattribute vec4 p;\n\
+             void main() { vec4 v = a[i]; float x = v[i] + m[i].y + m[i][i]; \
+             float t[5]; t[i] = x; v[i] += 1.0; t[i]++; t[2] = t[i + 1]; \
+             gl_Position = p + v + vec4(t[0]); }\n";
+    let e = emitted(v, FS);
+    let t = &e.vertex;
+    has(t, "_ka[clamp(_ki, 0, 3)]");
+    has(t, "_kv[clamp(_ki, 0, 3)]");
+    has(t, "_km[clamp(_ki, 0, 2)][clamp(_ki, 0, 2)]");
+    has(t, "_kt[clamp((_ki + 1), 0, 4)]");
+    // Stores: guarded, and the index evaluated once.
+    has(
+        t,
+        "((_gt0 >= 0 && _gt0 < 5) ? (_kt[_gt0] = _gt1) : _kt[clamp(_gt0, 0, 4)])",
+    );
+    has(
+        t,
+        "((_gt2 >= 0 && _gt2 < 4) ? (_kv[_gt2] += _gt3) : _kv[clamp(_gt2, 0, 3)])",
+    );
+    has(
+        t,
+        "((_gt4 >= 0 && _gt4 < 5) ? (_kt[_gt4]++) : _kt[clamp(_gt4, 0, 4)])",
+    );
+    // A constant index is written as its value.
+    has(t, "(_kt[2] = ");
+}
+
+#[test]
+fn aliased_attributes_share_one_input() {
+    let v = "attribute vec2 a;\nattribute vec4 b;\nattribute mat2 m;\nattribute vec3 c;\n\
+             attribute float d;\nvarying vec4 o;\n\
+             void main() { o = vec4(a, 0.0, 1.0) + b + vec4(m[1], c.xy) + vec4(d); \
+             gl_Position = b; }\n";
+    let f = "precision mediump float;\nvarying vec4 o;\nvoid main() { gl_FragColor = o; }\n";
+    let e = emitted_with(v, f, &[("a", 3), ("b", 3), ("m", 5), ("c", 6), ("d", 0)]);
+    let t = &e.vertex;
+    // Location 3 holds a and b, 5-6 hold m's columns and c: one vec4
+    // input per shared location, each name a view of it.
+    has(t, "layout(location=3) in highp vec4 _ga3;");
+    has(t, "layout(location=5) in highp vec4 _ga5;");
+    has(t, "layout(location=6) in highp vec4 _ga6;");
+    assert_eq!(t.matches("location=3").count(), 1, "{t}");
+    has(t, "layout(location=0) in highp float _kd;");
+    for name in ["_ka", "_kb", "_km", "_kc"] {
+        assert!(!words(t).contains(&name), "{name} declared:\n{t}");
+    }
+    has(t, "(_ga3.xy)");
+    has(t, "(_ga3)");
+    has(t, "(mat2(_ga5.xy, _ga6.xy))");
+    has(t, "(_ga6.xyz)");
+    assert_eq!(
+        e.attributes,
+        Vec::from([
+            (0, String::from("_kd")),
+            (3, String::from("_ga3")),
+            (5, String::from("_ga5")),
+            (6, String::from("_ga6")),
+        ])
+    );
+}
+
+#[test]
+fn invariance_only_on_outputs() {
+    let v = "invariant varying vec4 v;\nvarying vec4 w;\ninvariant w;\ninvariant gl_Position;\n\
+             attribute vec4 p;\nvoid main() { v = p; w = p; gl_Position = p; gl_PointSize = 1.0; }\n";
+    let f = "precision mediump float;\ninvariant varying vec4 v;\ninvariant varying vec4 w;\n\
+             invariant gl_FragCoord;\nvoid main() { gl_FragColor = v + w + gl_FragCoord; }\n";
+    let e = emitted(v, f);
+    has(&e.vertex, "invariant gl_Position;");
+    lacks(&e.vertex, "invariant gl_PointSize;");
+    has(&e.vertex, "invariant out highp vec4 _kv;");
+    has(&e.vertex, "invariant out highp vec4 _kw;");
+    assert!(!words(&e.fragment).contains(&"invariant"), "{}", e.fragment);
+    has(&e.fragment, "in mediump vec4 _kv;");
+
+    // `#pragma STDGL invariant(all)` reaches the vertex outputs.
+    let v = "#pragma STDGL invariant(all)\nattribute vec4 p;\nvarying vec4 v;\n\
+             void main() { v = p; gl_Position = p; }\n";
+    let f =
+        "precision mediump float;\ninvariant varying vec4 v;\nvoid main() { gl_FragColor = v; }\n";
+    let e = emitted(v, f);
+    has(&e.vertex, "invariant gl_Position;");
+    has(&e.vertex, "invariant gl_PointSize;");
+    has(&e.vertex, "invariant out highp vec4 _kv;");
+    lacks(&e.vertex, "#pragma");
+    assert!(!words(&e.fragment).contains(&"invariant"), "{}", e.fragment);
+}
+
+/// Every declaration of a float-, int- or sampler-based type in `text`
+/// names its precision: such a type keyword followed by a name has a
+/// precision qualifier before it.
+#[track_caller]
+fn precision_on_every_declaration(text: &str) {
+    let w = words(text);
+    let typed = |s: &str| {
+        matches!(
+            s,
+            "float"
+                | "int"
+                | "vec2"
+                | "vec3"
+                | "vec4"
+                | "ivec2"
+                | "ivec3"
+                | "ivec4"
+                | "mat2"
+                | "mat3"
+                | "mat4"
+                | "sampler2D"
+                | "samplerCube"
+        )
+    };
+    let mut checked = 0;
+    for (i, &word) in w.iter().enumerate() {
+        if !typed(word) {
+            continue;
+        }
+        // A declaration: the type is followed by a name, not '(' or ';'.
+        let next = w.get(i + 1).copied().unwrap_or("");
+        let is_decl = next.starts_with("_k") || next.starts_with("_g") || next.starts_with("_l");
+        let pos = nth_word_offset(text, i);
+        let after = &text[pos + word.len()..];
+        if !is_decl || after.starts_with('(') {
+            continue;
+        }
+        let prev = if i == 0 { "" } else { w[i - 1] };
+        assert!(
+            matches!(prev, "lowp" | "mediump" | "highp") && prev != "precision",
+            "{word} {next} has no precision qualifier:\n{text}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "no declarations checked:\n{text}");
+}
+
+/// The byte offset of the `n`th word of `text` (as [`words`] splits it).
+fn nth_word_offset(text: &str, n: usize) -> usize {
+    let mut count = 0;
+    let mut in_word = false;
+    for (i, c) in text.char_indices() {
+        let w = c.is_ascii_alphanumeric() || c == '_';
+        if w && !in_word {
+            if count == n {
+                return i;
+            }
+            count += 1;
+        }
+        in_word = w;
+    }
+    text.len()
+}
+
+#[test]
+fn precision_explicit_everywhere() {
+    let v = "struct S { float x; vec3 v[2]; int n; };\nuniform S s;\nuniform sampler2D tex;\n\
+             attribute vec4 p;\nvarying vec2 uv;\n\
+             float f(float a, out vec2 b, int c) { b = vec2(a); return a * float(c); }\n\
+             void main() { vec2 q; float r = f(s.x, q, s.n); int k = 2; mat2 m = mat2(1.0); \
+             uv = q * r * m + texture2D(tex, q).xy + float(k); gl_Position = p; }\n";
+    let f = "precision mediump float;\nprecision lowp int;\nstruct T { float y; };\n\
+             uniform samplerCube cube;\nvarying vec2 uv;\nuniform T t;\n\
+             vec4 g(T u, samplerCube c) { int n = 1; return textureCube(c, vec3(uv, u.y)) * float(n); }\n\
+             void main() { highp float h = 1.0; gl_FragColor = g(t, cube) * h; }\n";
+    let e = emitted(v, f);
+    precision_on_every_declaration(&e.vertex);
+    precision_on_every_declaration(&e.fragment);
+    // The resolved precisions: the vertex defaults are highp, the
+    // fragment ones those the shader states.
+    has(&e.vertex, "highp float _kx;");
+    has(&e.vertex, "highp vec3 _kv[2];");
+    has(&e.vertex, "uniform lowp sampler2D _ktex;");
+    has(
+        &e.vertex,
+        "highp float _kf(highp float _ka, out highp vec2 _kb, highp int _kc)",
+    );
+    has(&e.fragment, "mediump float _ky;");
+    has(&e.fragment, "uniform lowp samplerCube _kcube;");
+    has(
+        &e.fragment,
+        "mediump vec4 _kg(_gsT _ku, lowp samplerCube _kc)",
+    );
+    has(&e.fragment, "lowp int _kn = 1;");
+    has(&e.fragment, "highp float _kh = 1.0;");
+    // The shader's own default precision statements are kept.
+    has(&e.fragment, "precision mediump float;");
+    has(&e.fragment, "precision lowp int;");
+}
+
+#[test]
+fn constants_are_literals() {
+    let v = "const float c = 2.0 * 3.0;\nconst vec2 w = vec2(c, -1.0);\nfloat g = c + 1.0;\n\
+             struct S { float a; vec2 b; };\nconst S k = S(0.5, w);\n\
+             void main() { gl_PointSize = float(gl_MaxDrawBuffers + gl_MaxVertexAttribs) + g + k.a; \
+             gl_Position = vec4(w, c, k.b.x); }\n";
+    let e = emitted(v, FS);
+    let t = &e.vertex;
+    has(t, "const highp float _kc = 6.0;");
+    has(t, "const highp vec2 _kw = vec2(6.0, (-1.0));");
+    has(t, "highp float _kg = 7.0;");
+    has(t, "const _gsS _kk = _gsS(0.5, vec2(6.0, (-1.0)));");
+    has(t, "(1 + 16)");
+    lacks(t, "gl_Max");
+}
+
+#[test]
+fn locals_hiding_parameters_are_renamed() {
+    // GLSL ES 3.00 puts a function's parameters and body in one scope;
+    // GLSL ES 1.00 nests the body (dEQP's
+    // local_variable_hides_function_parameter).
+    let v = "float f(float x) { float x = 2.0; { float x = 3.0; } return x; }\n\
+             void main() { gl_Position = vec4(f(1.0)); }\n";
+    let e = emitted(v, FS);
+    let t = &e.vertex;
+    has(t, "highp float _kf(highp float _kx) {");
+    let local = t
+        .lines()
+        .find(|l| l.contains("= 2.0;"))
+        .expect("the hiding local");
+    assert!(local.contains("_gn"), "{t}");
+    has(t, "highp float _kx = 3.0;");
+}
+
+#[test]
+fn unreachable_functions_are_not_emitted() {
+    let v = "float unused(float x) { return x; }\nfloat used(float x) { return x; }\n\
+             float later(float x);\nvoid main() { gl_Position = vec4(used(1.0)); }\n";
+    let e = emitted(v, FS);
+    has(&e.vertex, "_kused(");
+    lacks(&e.vertex, "_kunused");
+    lacks(&e.vertex, "_klater");
+}
+
+#[test]
+fn out_arguments_with_dynamic_indices_are_guarded() {
+    let v = "uniform int i;\nvoid set(out float x, inout vec2 y, float z) { x = z; y += vec2(z); }\n\
+             void main() { float t[3]; vec2 u[2]; set(t[i], u[i], 1.0); \
+             gl_Position = vec4(t[0], u[0], 0.0); }\n";
+    let e = emitted(v, FS);
+    let t = &e.vertex;
+    // Every argument is evaluated once, in order, into a temporary; the
+    // out values are stored back only in range.
+    has(t, "_kset(_gp");
+    has(t, "_kt[_gt");
+    has(t, "_ku[_gt");
+    has(t, ">= 0 && _gt");
+    has(t, "< 3)");
+    has(t, "< 2)");
+}
+
+#[test]
+fn uniforms_map_driver_locations_to_emitted_paths() {
+    let v = "struct L { vec3 k[2]; float w; };\nuniform L lights[2];\nuniform vec4 a[3];\n\
+             uniform float b;\nvoid main() { gl_Position = vec4(lights[1].k[0], lights[0].w) + a[2] \
+             + vec4(b + gl_DepthRange.near); }\n";
+    let f = "precision mediump float;\nuniform highp float b;\nuniform sampler2D s;\n\
+             void main() { gl_FragColor = vec4(b) + texture2D(s, vec2(0.0)); }\n";
+    let e = emitted(v, f);
+    let paths: Vec<&str> = e.uniforms.iter().map(|(_, p)| p.as_str()).collect();
+    let locations: Vec<i32> = e.uniforms.iter().map(|(l, _)| *l).collect();
+    assert_eq!(
+        paths,
+        [
+            "_klights[0]._kk[0]",
+            "_klights[0]._kk[1]",
+            "_klights[0]._kw",
+            "_klights[1]._kk[0]",
+            "_klights[1]._kk[1]",
+            "_klights[1]._kw",
+            "_ka[0]",
+            "_ka[1]",
+            "_ka[2]",
+            "_kb",
+            "_ks",
+        ]
+    );
+    assert_eq!(locations, (0..11).collect::<Vec<i32>>());
+    has(&e.vertex, "gl_DepthRange.near");
+}
+
+#[test]
+fn standard_derivatives_extension() {
+    let fs = |head: &str, body: &str| {
+        format!("{head}precision mediump float;\nvarying vec2 v;\nvoid main() {{ {body} }}\n")
+    };
+    let use_them = "gl_FragColor = vec4(dFdx(v.x), dFdy(v), fwidth(v.y));";
+    // Without the extension the functions do not exist, and a shader may
+    // declare its own.
+    assert!(!compile(Stage::Fragment, &[&fs("", use_them)]).ok());
+    let own = "precision mediump float;\nfloat dFdx(float x) { return x; }\nvarying vec2 v;\n\
+               void main() { gl_FragColor = vec4(dFdx(v.x)); }\n";
+    assert!(compile(Stage::Fragment, &[own]).ok());
+    for behavior in ["enable", "require"] {
+        let head = format!("#extension GL_OES_standard_derivatives : {behavior}\n");
+        let c = compile(Stage::Fragment, &[&fs(&head, use_them)]);
+        assert!(c.ok(), "{behavior}: {}", c.log());
+        assert!(c.log().is_empty(), "{behavior}: {}", c.log());
+    }
+    let warn = "#extension GL_OES_standard_derivatives : warn\n";
+    let c = compile(Stage::Fragment, &[&fs(warn, use_them)]);
+    assert!(c.ok(), "{}", c.log());
+    assert!(c.log().contains("WARNING"), "{}", c.log());
+    let off = "#extension GL_OES_standard_derivatives : enable\n#extension all : disable\n";
+    assert!(!compile(Stage::Fragment, &[&fs(off, use_them)]).ok());
+    // The macro is defined in both stages; the functions are fragment-only.
+    let macro_check = "#if GL_OES_standard_derivatives != 1\n#error\n#endif\n";
+    assert!(compile(Stage::Fragment, &[&fs(macro_check, "")]).ok());
+    let vs = format!(
+        "#extension GL_OES_standard_derivatives : enable\n{macro_check}\
+         void main() {{ gl_Position = vec4(0.0); }}\n"
+    );
+    assert!(compile(Stage::Vertex, &[&vs]).ok());
+    let vs_use = "#extension GL_OES_standard_derivatives : enable\nattribute float a;\n\
+                  void main() { gl_Position = vec4(dFdx(a)); }\n";
+    assert!(!compile(Stage::Vertex, &[vs_use]).ok());
+    // GLSL ES 3.00 has them in its core: no directive is emitted.
+    let head = "#extension GL_OES_standard_derivatives : enable\n";
+    let v = "attribute vec2 p;\nvarying vec2 v;\nvoid main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }\n";
+    let e = emitted(v, &fs(head, use_them));
+    has(&e.fragment, "dFdx(");
+    has(&e.fragment, "dFdy(");
+    has(&e.fragment, "fwidth(");
+    lacks(&e.fragment, "#extension");
+}
+
+#[test]
+fn emission_is_bounded_on_a_small_stack() {
+    // Close to the deepest nesting the parser allows (each level is a
+    // parenthesis and a unary operator), emitted on a 256 KiB stack.
+    let depth = crate::MAX_NESTING / 2 - 2;
+    let mut e = String::from("p.x");
+    for _ in 0..depth {
+        e = format!("(-{e})");
+    }
+    let v = format!("attribute vec4 p;\nvoid main() {{ float x = {e}; gl_Position = vec4(x); }}\n");
+    let handle = std::thread::Builder::new()
+        .stack_size(256 << 10)
+        .spawn(move || {
+            let e = emitted(&v, FS);
+            e.vertex.len()
+        })
+        .unwrap();
+    assert!(handle.join().unwrap() > 0);
+}

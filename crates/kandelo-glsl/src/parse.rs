@@ -361,7 +361,7 @@ impl Parser<'_, '_> {
             | ExprKind::IntConstant(_)
             | ExprKind::FloatConstant(_)
             | ExprKind::BoolConstant(_) => 0,
-            ExprKind::Index(a, b) | ExprKind::Assign(_, a, b) => depth(a).max(depth(b)),
+            ExprKind::Index(a, b, _) | ExprKind::Assign(_, a, b) => depth(a).max(depth(b)),
             // A chain or a sequence is no level of its own.
             ExprKind::Binary(c) => {
                 let d = c.rest.iter().map(|l| depth(&l.operand)).max();
@@ -486,6 +486,8 @@ impl Parser<'_, '_> {
                 name,
                 array_size: None,
                 initializer: None,
+                var: VarId::NONE,
+                value: None,
             });
             if self.is_punct(Punct::LeftBracket) || self.is_punct(Punct::Equal) {
                 let at = self.loc();
@@ -532,6 +534,8 @@ impl Parser<'_, '_> {
             name,
             array_size: None,
             initializer: None,
+            var: VarId::NONE,
+            value: None,
         };
         if self.is_punct(Punct::LeftBracket) {
             d.array_size = Some(Box::new(self.array_size()?));
@@ -573,6 +577,7 @@ impl Parser<'_, '_> {
             name,
             params,
             loc,
+            func: None,
         })
     }
 
@@ -607,6 +612,7 @@ impl Parser<'_, '_> {
             name,
             array_size,
             loc,
+            var: VarId::NONE,
         })
     }
 
@@ -714,7 +720,12 @@ impl Parser<'_, '_> {
                 break;
             }
         }
-        Ok(StructSpecifier { name, fields, loc })
+        Ok(StructSpecifier {
+            name,
+            fields,
+            loc,
+            id: None,
+        })
     }
 
     // ---- Statements -----------------------------------------------------
@@ -918,6 +929,7 @@ impl Parser<'_, '_> {
             ty,
             name,
             initializer,
+            var: VarId::NONE,
         })
     }
 
@@ -1060,7 +1072,7 @@ impl Parser<'_, '_> {
                     self.bump();
                     let index = self.descend(|p| p.expression())?;
                     self.expect_punct(Punct::RightBracket)?;
-                    ExprKind::Index(Box::new(e), Box::new(index))
+                    ExprKind::Index(Box::new(e), Box::new(index), IndexKind::Unchecked)
                 }
                 Some(Lexeme::Punct(Punct::Dot)) => {
                     self.bump();

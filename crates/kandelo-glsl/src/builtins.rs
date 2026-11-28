@@ -12,9 +12,9 @@
 //! the forms with `bias` exist only in the fragment language, and the
 //! `Lod` forms only in the vertex language.
 //!
-//! No shader extension is exposed (plan, "Exposed shader extensions in
-//! 4a: none"), so the derivative functions of `GL_OES_standard_derivatives`
-//! are not built in.
+//! The derivative functions of `GL_OES_standard_derivatives` (plan
+//! ruling F4) are fragment-only templates that exist only while the
+//! shader enables the extension ([`resolve_with`]).
 
 use crate::Stage;
 use crate::types::{Base, Scalar, Type};
@@ -47,6 +47,8 @@ pub struct Template {
     pub params: &'static [P],
     /// The only stage that has it, for §8.7's restricted forms.
     pub stage: Option<Stage>,
+    /// It belongs to `GL_OES_standard_derivatives`.
+    pub derivatives: bool,
 }
 
 /// One instantiation: `template * 8 + size`.
@@ -75,6 +77,7 @@ const fn t(name: &'static str, ret: P, params: &'static [P]) -> Template {
         ret,
         params,
         stage: None,
+        derivatives: false,
     }
 }
 
@@ -84,6 +87,18 @@ const fn only(stage: Stage, name: &'static str, ret: P, params: &'static [P]) ->
         ret,
         params,
         stage: Some(stage),
+        derivatives: false,
+    }
+}
+
+/// A function of `GL_OES_standard_derivatives`: fragment-only.
+const fn derivative(name: &'static str) -> Template {
+    Template {
+        name,
+        ret: Gen,
+        params: &[Gen],
+        stage: Some(Stage::Fragment),
+        derivatives: true,
     }
 }
 
@@ -173,6 +188,10 @@ pub static BUILTINS: &[Template] = &[
     t("textureCube", Vec4, &[SamplerCube, Vec3]),
     only(F, "textureCube", Vec4, &[SamplerCube, Vec3, Float]),
     only(V, "textureCubeLod", Vec4, &[SamplerCube, Vec3, Float]),
+    // GL_OES_standard_derivatives.
+    derivative("dFdx"),
+    derivative("dFdy"),
+    derivative("fwidth"),
 ];
 
 /// The concrete type of `p` at `size`.
@@ -222,12 +241,21 @@ pub enum Lookup {
     NoName,
 }
 
-/// The built-in `name(args)` resolves to in `stage`.
+/// The built-in `name(args)` resolves to in `stage`, with no extension
+/// enabled.
 pub fn resolve(stage: Stage, name: &str, args: &[Type]) -> Lookup {
+    resolve_with(stage, false, name, args)
+}
+
+/// The built-in `name(args)` resolves to in `stage`; `derivatives` says
+/// whether the shader enables `GL_OES_standard_derivatives`. Without it
+/// the extension's functions do not exist, so a shader may declare its
+/// own of their names.
+pub fn resolve_with(stage: Stage, derivatives: bool, name: &str, args: &[Type]) -> Lookup {
     let mut named = false;
     let mut other_stage = None;
     for (i, t) in BUILTINS.iter().enumerate() {
-        if t.name != name {
+        if t.name != name || (t.derivatives && !derivatives) {
             continue;
         }
         named = true;

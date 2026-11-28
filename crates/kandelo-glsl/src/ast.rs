@@ -26,8 +26,10 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::Stage;
+use crate::fold::Values;
 use crate::source::SourceLoc;
 use crate::symbol::{Symbol, Symbols};
+use crate::types::StructId;
 
 /// A variable of the checked unit: an index into its variable table
 /// (`crate::check::Checked::variables`). The parser leaves
@@ -136,6 +138,13 @@ pub struct Declarator {
     pub name: Name,
     pub array_size: Option<Box<Expr>>,
     pub initializer: Option<Box<Expr>>,
+    /// The variable it declares; set by the semantic phase, [`VarId::NONE`]
+    /// when the declaration was refused (or names an `invariant` target).
+    pub var: VarId,
+    /// The folded value of the initializer of a `const` or global
+    /// variable, whose initializer is a constant expression (§4.3, §4.3.2);
+    /// set by the semantic phase. The emitter writes it as literals.
+    pub value: Option<Values>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -215,6 +224,8 @@ pub struct StructSpecifier {
     pub name: Option<Name>,
     pub fields: Vec<StructField>,
     pub loc: SourceLoc,
+    /// The structure it declares; set by the semantic phase.
+    pub id: Option<StructId>,
 }
 
 /// `struct_declaration`: a type and its field names.
@@ -239,6 +250,10 @@ pub struct FunctionPrototype {
     /// it; the semantic phase reads it as an empty list.
     pub params: Vec<Parameter>,
     pub loc: SourceLoc,
+    /// The function signature it declares
+    /// (`crate::check::Checked::functions`); set by the semantic phase,
+    /// `None` when the declaration was refused.
+    pub func: Option<u32>,
 }
 
 /// `parameter_declaration`.
@@ -251,6 +266,9 @@ pub struct Parameter {
     pub name: Option<Name>,
     pub array_size: Option<Box<Expr>>,
     pub loc: SourceLoc,
+    /// The parameter's variable in a function definition; set by the
+    /// semantic phase, [`VarId::NONE`] in a prototype.
+    pub var: VarId,
 }
 
 /// `parameter_qualifier`.
@@ -340,6 +358,8 @@ pub enum Condition {
         ty: FullySpecifiedType,
         name: Name,
         initializer: Expr,
+        /// The variable it declares; set by the semantic phase.
+        var: VarId,
     },
 }
 
@@ -368,8 +388,9 @@ pub enum ExprKind {
     /// The literal rounded to the nearest `f32` (§4.1.4).
     FloatConstant(f32),
     BoolConstant(bool),
-    /// `postfix_expression [ integer_expression ]`.
-    Index(Box<Expr>, Box<Expr>),
+    /// `postfix_expression [ integer_expression ]`, and what the semantic
+    /// phase found the index to be.
+    Index(Box<Expr>, Box<Expr>, IndexKind),
     /// `postfix_expression . FIELD_SELECTION`: a structure field or a
     /// swizzle.
     Field(Box<Expr>, Name),
@@ -383,6 +404,20 @@ pub enum ExprKind {
     /// `expression , assignment_expression`, flattened: the operands of a
     /// sequence, at least two, evaluated left to right.
     Comma(Vec<Expr>),
+}
+
+/// Whether a subscript's index is a constant expression (§5.10), as the
+/// semantic phase decided it. The emitter writes a constant index as its
+/// value and bounds a dynamic one (plan ruling F2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IndexKind {
+    /// Not checked yet.
+    #[default]
+    Unchecked,
+    /// A constant expression of this value, in range.
+    Constant(i32),
+    /// Not a constant expression.
+    Dynamic,
 }
 
 /// `a op b op c ...`: operators of one precedence level (§5.1), applied

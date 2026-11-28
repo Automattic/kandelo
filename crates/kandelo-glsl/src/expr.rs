@@ -86,7 +86,7 @@ impl Checker<'_> {
             ExprKind::IntConstant(_) => Type::INT,
             ExprKind::FloatConstant(_) => Type::FLOAT,
             ExprKind::BoolConstant(_) => Type::BOOL,
-            ExprKind::Index(base, index) => self.index(base, index),
+            ExprKind::Index(base, index, kind) => self.index(base, index, kind),
             ExprKind::Field(base, name) => {
                 let name = *name;
                 self.field(base, name)
@@ -148,7 +148,7 @@ impl Checker<'_> {
 
     // ---- Subscripts and fields (§5.2, §5.5–§5.7) -------------------------
 
-    fn index(&mut self, base: &mut Expr, index: &mut Expr) -> Type {
+    fn index(&mut self, base: &mut Expr, index: &mut Expr, kind: &mut IndexKind) -> Type {
         let base_ty = self.expr(base);
         let index_ty = self.expr(index);
         if base_ty.is_error() || index_ty.is_error() {
@@ -178,10 +178,12 @@ impl Checker<'_> {
         // A constant index must be in range (§4.1.9, §5.5, §5.6).
         let value = self.constant(index);
         if value.is_none() {
+            *kind = IndexKind::Dynamic;
             self.dynamic_index(base, index);
         }
         if let Some([v]) = value.as_deref() {
             if let Some(i) = v.as_int() {
+                *kind = IndexKind::Constant(i);
                 if i < 0 || i as u32 >= len {
                     let message = format!(
                         "index {i} is out of range for {} (§4.1.9, §5.5, §5.6)",
@@ -540,7 +542,7 @@ impl Checker<'_> {
                     }
                     return Ok(Some(*id));
                 }
-                ExprKind::Index(base, _) => e = base,
+                ExprKind::Index(base, _, _) => e = base,
                 ExprKind::Field(base, name) => {
                     if self.type_of(base).is_vector() {
                         if let Ok((_, true)) = swizzle(&self.symbols[name.sym]) {
@@ -619,10 +621,19 @@ impl Checker<'_> {
             return self.funcs[index as usize].ret;
         }
         let text = &self.symbols[name.sym];
-        match builtins::resolve(self.stage, text, args) {
+        match builtins::resolve_with(self.stage, self.derivatives.is_some(), text, args) {
             Lookup::Found(id) => {
                 call.target = Target::Builtin(id.0);
                 self.builtins_used.insert(id.0);
+                if id.template().derivatives && self.derivatives == Some(true) {
+                    let message = format!(
+                        "{} is a function of {} (#extension {} : warn)",
+                        self.quote(name.sym),
+                        crate::pp::STANDARD_DERIVATIVES,
+                        crate::pp::STANDARD_DERIVATIVES
+                    );
+                    self.diags.warning(name.loc, message);
+                }
                 id.ret()
             }
             Lookup::WrongStage(_, stage) => {
@@ -672,10 +683,11 @@ impl Checker<'_> {
     /// issue 10.10 forbid (overloading one is allowed).
     pub(crate) fn redeclares_builtin(&mut self, name: Name, params: &[Type]) -> bool {
         let text = &self.symbols[name.sym];
-        let clash = match builtins::resolve(self.stage, text, params) {
-            Lookup::Found(_) => true,
-            Lookup::WrongStage(..) | Lookup::NoMatch | Lookup::NoName => false,
-        };
+        let clash =
+            match builtins::resolve_with(self.stage, self.derivatives.is_some(), text, params) {
+                Lookup::Found(_) => true,
+                Lookup::WrongStage(..) | Lookup::NoMatch | Lookup::NoName => false,
+            };
         if clash {
             let message = format!(
                 "{} redeclares a built-in function: built-in functions can be overloaded \

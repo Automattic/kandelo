@@ -160,9 +160,14 @@ fn predefined_macros() {
         ),
         "yes"
     );
-    // No shader extension is exposed, so no extension macro is defined.
+    // The one extension exposed (plan ruling F4) defines its macro to 1;
+    // no other extension macro is defined.
     assert_eq!(
-        ok("#ifdef GL_OES_standard_derivatives\nyes\n#endif\nend"),
+        ok("#if GL_OES_standard_derivatives == 1\nyes\n#endif\nend"),
+        "yes end"
+    );
+    assert_eq!(
+        ok("#ifdef GL_EXT_shader_texture_lod\nyes\n#endif\nend"),
         "end"
     );
 }
@@ -412,12 +417,17 @@ fn expansion_limits_are_errors() {
 
 #[test]
 fn extension_require_fails_enable_warns() {
-    // No shader extension is exposed in slice 4a (plan: global constraints).
-    let ext = "GL_OES_standard_derivatives";
+    // An extension not supported: require fails, the others warn.
+    let ext = "GL_EXT_shader_texture_lod";
     fails(&format!("#extension {ext} : require\n"));
     assert_eq!(warnings(&format!("#extension {ext} : enable\n")), 1);
     assert_eq!(warnings(&format!("#extension {ext} : warn\n")), 1);
     assert_eq!(warnings(&format!("#extension {ext} : disable\n")), 1);
+    // The supported one (plan ruling F4) takes every behavior silently.
+    for behavior in ["require", "enable", "warn", "disable"] {
+        let directive = format!("#extension GL_OES_standard_derivatives : {behavior}\n");
+        assert_eq!(warnings(&directive), 0, "{behavior}");
+    }
     fails("#extension all : require\n");
     fails("#extension all : enable\n");
     assert_eq!(

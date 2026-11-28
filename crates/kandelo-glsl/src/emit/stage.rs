@@ -1,0 +1,906 @@
+//! One shader's emission: its header, declarations, functions and
+//! statements. Expressions are in [`super::expr`].
+
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+use super::Attributes;
+use super::names::LongNames;
+use crate::Stage;
+use crate::ast::*;
+use crate::check::Checked;
+use crate::fold::Value;
+use crate::scope::{Storage, Variable};
+use crate::types::{Base, Scalar, StructId, Type};
+
+/// How the fragment shader's output is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FragOut {
+    None,
+    /// `gl_FragColor` is the output `_gFragColor`.
+    Color,
+    /// `gl_FragData` is the temporary `_gFragData`, copied to the output
+    /// `_gFragOut` by the wrapper `main`.
+    Data,
+}
+
+pub(super) struct Emitter<'a> {
+    pub(super) stage: Stage,
+    pub(super) unit: &'a TranslationUnit,
+    pub(super) c: &'a Checked,
+    pub(super) long: &'a LongNames,
+    pub(super) attributes: &'a Attributes,
+    /// Names of variables that are not `_k` + their name, by increasing
+    /// variable.
+    var_names: Vec<(VarId, String)>,
+    /// Each structure's emitted name.
+    struct_names: Vec<String>,
+    /// The functions `main` reaches.
+    reachable: Vec<bool>,
+    frag: FragOut,
+    /// Temporaries made so far (`_gt<n>`, `_gp<n>`).
+    temps: u32,
+    /// Helper functions made so far (`_gh<n>`).
+    pub(super) helpers: u32,
+    /// Declarations the statement being emitted needs before it: the
+    /// temporaries its expressions use, and structures its declarations
+    /// define.
+    pub(super) pre: String,
+    /// Helper functions the function being emitted calls, written before
+    /// it.
+    pub(super) helper_text: String,
+    indent: usize,
+}
+
+/// Emits one shader.
+pub(super) fn emit(
+    stage: Stage,
+    unit: &TranslationUnit,
+    c: &Checked,
+    long: &LongNames,
+    attributes: &Attributes,
+) -> String {
+    let mut e = Emitter {
+        stage,
+        unit,
+        c,
+        long,
+        attributes,
+        var_names: Vec::new(),
+        struct_names: Vec::new(),
+        reachable: Vec::new(),
+        frag: FragOut::None,
+        temps: 0,
+        helpers: 0,
+        pre: String::new(),
+        helper_text: String::new(),
+        indent: 0,
+    };
+    e.plan();
+    let mut out = String::from("#version 300 es\n");
+    e.header(&mut out);
+    for d in &unit.decls {
+        match d {
+            ExternalDeclaration::Function(f) => e.function(f, &mut out),
+            ExternalDeclaration::Declaration(d) => e.global(d, &mut out),
+        }
+    }
+    if e.frag == FragOut::Data {
+        out.push_str("void main() {\n  _kmain();\n  _gFragOut = _gFragData[0];\n}\n");
+    }
+    out
+}
+
+/// The FNV-1a hash of `s`, 64 bits.
+fn hash64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+pub(super) fn precision_text(p: Precision) -> &'static str {
+    match p {
+        Precision::Low => "lowp",
+        Precision::Medium => "mediump",
+        Precision::High => "highp",
+    }
+}
+
+impl Emitter<'_> {
+    // ---- Planning ---------------------------------------------------------
+
+    fn sym(&self, s: crate::symbol::Symbol) -> &str {
+        &self.unit.symbols[s]
+    }
+
+    pub(super) fn var(&self, id: VarId) -> &Variable {
+        &self.c.variables[id.0 as usize]
+    }
+
+    /// Names, reachability and the fragment output mode.
+    fn plan(&mut self) {
+        // Structures declared at global scope: in a global declaration's
+        // type (a function's parameters and return type cannot define
+        // one).
+        let mut global_structs = alloc::vec![false; self.c.types.structs.len()];
+        for d in &self.unit.decls {
+            if let ExternalDeclaration::Declaration(Declaration {
+                kind: DeclarationKind::Variables(v),
+                ..
+            }) = d
+            {
+                if let DeclarationHead::Type(t) = &v.head {
+                    if let TypeKind::Struct(s) = &t.ty.kind {
+                        if let Some(id) = s.id {
+                            global_structs[id.0 as usize] = true;
+                        }
+                    }
+                }
+            }
+        }
+        let mut used: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, def) in self.c.types.structs.iter().enumerate() {
+            let global = global_structs[i];
+            let mut name = String::new();
+            match def.name {
+                Some(n) if self.sym(n).starts_with("gl_") => name.push_str(self.sym(n)),
+                Some(n) if global => self.long.structure(&mut name, self.sym(n)),
+                None if global => {
+                    // A global anonymous structure is named by its fields, so
+                    // a uniform of that type in both stages has one type.
+                    let mut signature = String::new();
+                    for f in &def.fields {
+                        self.long.user(&mut signature, self.sym(f.name));
+                        signature.push(' ');
+                        self.type_name(f.ty, &mut signature);
+                        let _ = write!(signature, " {}", f.ty.array.unwrap_or(0));
+                        if let Some(p) = f.precision {
+                            signature.push(' ');
+                            signature.push_str(precision_text(p));
+                        }
+                        signature.push(';');
+                    }
+                    let _ = write!(name, "_gs0x{:016x}", hash64(&signature));
+                    let base = name.clone();
+                    let mut k = 1;
+                    while used.contains_key(&name) {
+                        name = format!("{base}_{k}");
+                        k += 1;
+                    }
+                }
+                _ => {
+                    let _ = write!(name, "_gs{i}");
+                }
+            }
+            used.insert(name.clone(), i);
+            self.struct_names.push(name);
+        }
+
+        // Functions main reaches (§6.1: the static call graph).
+        let funcs = &self.c.functions;
+        self.reachable = alloc::vec![false; funcs.len()];
+        let mut stack: Vec<usize> = funcs
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| self.sym(f.name) == "main" && f.defined)
+            .map(|(i, _)| i)
+            .collect();
+        while let Some(i) = stack.pop() {
+            if core::mem::replace(&mut self.reachable[i], true) {
+                continue;
+            }
+            stack.extend(funcs[i].calls.iter().map(|&c| c as usize));
+        }
+
+        // A local of a function body's outer block that hides a parameter.
+        for d in &self.unit.decls {
+            let ExternalDeclaration::Function(f) = d else {
+                continue;
+            };
+            let params: BTreeSet<_> = f
+                .prototype
+                .params
+                .iter()
+                .filter_map(|p| p.name)
+                .map(|n| n.sym)
+                .collect();
+            for s in &f.body.stmts {
+                let StmtKind::Declaration(d) = &s.kind else {
+                    continue;
+                };
+                let DeclarationKind::Variables(v) = &d.kind else {
+                    continue;
+                };
+                for d in &v.declarators {
+                    if d.var != VarId::NONE && params.contains(&d.name.sym) {
+                        self.var_names.push((d.var, format!("_gn{}", d.var.0)));
+                    }
+                }
+            }
+        }
+
+        if self.stage == Stage::Fragment {
+            let builtin = |n: &str| {
+                self.c
+                    .variables
+                    .iter()
+                    .find(|v| v.builtin && self.sym(v.name) == n)
+            };
+            let data = builtin("gl_FragData");
+            let color = builtin("gl_FragColor");
+            self.frag = if data.is_some_and(|v| v.written) {
+                FragOut::Data
+            } else if color.is_some_and(|v| v.used) {
+                FragOut::Color
+            } else if data.is_some_and(|v| v.used) {
+                FragOut::Data
+            } else {
+                FragOut::None
+            };
+        }
+    }
+
+    /// What the shader declares before its own text.
+    fn header(&mut self, out: &mut String) {
+        match self.stage {
+            Stage::Vertex => {
+                for v in self.c.variables.iter().filter(|v| v.builtin && v.invariant) {
+                    let _ = writeln!(out, "invariant {};", self.sym(v.name));
+                }
+                for l in self.attributes.aliased() {
+                    let _ = writeln!(out, "layout(location={l}) in highp vec4 _ga{l};");
+                }
+            }
+            Stage::Fragment => {
+                let color_used = self
+                    .c
+                    .variables
+                    .iter()
+                    .any(|v| v.builtin && v.used && self.sym(v.name) == "gl_FragColor");
+                match self.frag {
+                    FragOut::None => {}
+                    FragOut::Color => {
+                        out.push_str("layout(location=0) out highp vec4 _gFragColor;\n");
+                    }
+                    FragOut::Data => {
+                        out.push_str("highp vec4 _gFragData[1];\n");
+                        out.push_str("layout(location=0) out highp vec4 _gFragOut;\n");
+                        if color_used {
+                            // Read, never written: a plain variable.
+                            out.push_str("highp vec4 _gFragColor;\n");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Names and types --------------------------------------------------
+
+    /// The name a variable is declared with.
+    pub(super) fn var_name(&self, id: VarId, out: &mut String) {
+        if let Ok(i) = self.var_names.binary_search_by_key(&id, |(v, _)| *v) {
+            out.push_str(&self.var_names[i].1);
+            return;
+        }
+        let v = self.var(id);
+        let name = self.sym(v.name);
+        if v.builtin {
+            out.push_str(match name {
+                "gl_FragColor" => "_gFragColor",
+                "gl_FragData" => "_gFragData",
+                other => other,
+            });
+        } else {
+            self.long.user(out, name);
+        }
+    }
+
+    /// A structure field's name.
+    pub(super) fn field_name(&self, sym: crate::symbol::Symbol, out: &mut String) {
+        self.long.user(out, self.sym(sym));
+    }
+
+    /// The name of field `sym` of structure `id`: renamed, except in the
+    /// built-in `gl_DepthRangeParameters` (§7.5), which GLSL ES 3.00 has
+    /// too.
+    pub(super) fn member_name(&self, id: StructId, sym: crate::symbol::Symbol, out: &mut String) {
+        if self.struct_names[id.0 as usize].starts_with("gl_") {
+            out.push_str(self.sym(sym));
+        } else {
+            self.field_name(sym, out);
+        }
+    }
+
+    /// A function's name.
+    fn function_name(&self, sym: crate::symbol::Symbol, out: &mut String) {
+        match self.sym(sym) {
+            "main" if self.frag == FragOut::Data => out.push_str("_kmain"),
+            "main" => out.push_str("main"),
+            name => self.long.user(out, name),
+        }
+    }
+
+    /// A type's name without precision or array size.
+    pub(super) fn type_name(&self, ty: Type, out: &mut String) {
+        match ty.base {
+            Base::Void => out.push_str("void"),
+            Base::Error => out.push_str("<error>"),
+            Base::Scalar(Scalar::Float) => out.push_str("float"),
+            Base::Scalar(Scalar::Int) => out.push_str("int"),
+            Base::Scalar(Scalar::Bool) => out.push_str("bool"),
+            Base::Vector(s, n) => {
+                let p = match s {
+                    Scalar::Float => "",
+                    Scalar::Int => "i",
+                    Scalar::Bool => "b",
+                };
+                let _ = write!(out, "{p}vec{n}");
+            }
+            Base::Matrix(n) => {
+                let _ = write!(out, "mat{n}");
+            }
+            Base::Sampler2D => out.push_str("sampler2D"),
+            Base::SamplerCube => out.push_str("samplerCube"),
+            Base::Struct(id) => out.push_str(&self.struct_names[id.0 as usize]),
+        }
+    }
+
+    /// `<precision> <type> <name>[<size>]`. A type without precision
+    /// takes none.
+    pub(super) fn declaration(
+        &self,
+        ty: Type,
+        precision: Option<Precision>,
+        name: &str,
+        out: &mut String,
+    ) {
+        if let (Some(p), Some(_)) = (precision, ty.precision_class()) {
+            out.push_str(precision_text(p));
+            out.push(' ');
+        }
+        self.type_name(ty, out);
+        out.push(' ');
+        out.push_str(name);
+        if let Some(n) = ty.array {
+            let _ = write!(out, "[{n}]");
+        }
+    }
+
+    /// A temporary of type `ty`, highp, declared before the statement.
+    pub(super) fn temp(&mut self, prefix: &str, ty: Type) -> String {
+        let name = format!("{prefix}{}", self.temps);
+        self.temps += 1;
+        let mut decl = String::new();
+        self.declaration(ty, Some(Precision::High), &name, &mut decl);
+        self.pre.push_str(&decl);
+        self.pre.push_str(";\n");
+        name
+    }
+
+    // ---- Constants --------------------------------------------------------
+
+    /// A folded value of type `ty` as GLSL ES 3.00 text: literals and
+    /// constructors, structures walked with an explicit stack.
+    pub(super) fn value(&self, ty: Type, values: &[Value], out: &mut String) {
+        let mut it = values.iter().copied();
+        let mut stack: Vec<(StructId, usize)> = Vec::new();
+        let mut next = Some(ty);
+        loop {
+            if let Some(t) = next.take() {
+                match t.base {
+                    Base::Struct(id) => {
+                        out.push_str(&self.struct_names[id.0 as usize]);
+                        out.push('(');
+                        stack.push((id, 0));
+                    }
+                    _ => {
+                        let n = t.components().unwrap_or(1);
+                        if n > 1 {
+                            self.type_name(t, out);
+                            out.push('(');
+                        }
+                        for i in 0..n {
+                            if i > 0 {
+                                out.push_str(", ");
+                            }
+                            match it.next() {
+                                Some(v) => literal(v, out),
+                                None => out.push('0'),
+                            }
+                        }
+                        if n > 1 {
+                            out.push(')');
+                        }
+                    }
+                }
+            }
+            let Some(top) = stack.last_mut() else {
+                break;
+            };
+            let fields = &self.c.types.get_struct(top.0).fields;
+            if top.1 < fields.len() {
+                if top.1 > 0 {
+                    out.push_str(", ");
+                }
+                next = Some(fields[top.1].ty);
+                top.1 += 1;
+            } else {
+                out.push(')');
+                stack.pop();
+            }
+        }
+    }
+
+    // ---- Global declarations ----------------------------------------------
+
+    fn line(&self, out: &mut String) {
+        for _ in 0..self.indent {
+            out.push_str("  ");
+        }
+    }
+
+    /// Writes the pending declarations before a statement.
+    fn flush_pre(&mut self, out: &mut String) {
+        if self.pre.is_empty() {
+            return;
+        }
+        let pre = core::mem::take(&mut self.pre);
+        for l in pre.lines() {
+            self.line(out);
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+
+    /// `struct <name> { <fields> };` for a structure a declaration defines.
+    fn struct_definition(&self, ty: &TypeSpecifier, out: &mut String) {
+        let TypeKind::Struct(s) = &ty.kind else {
+            return;
+        };
+        let Some(id) = s.id else {
+            return;
+        };
+        let _ = writeln!(out, "struct {} {{", self.struct_names[id.0 as usize]);
+        for f in &self.c.types.get_struct(id).fields {
+            let mut name = String::new();
+            self.field_name(f.name, &mut name);
+            out.push_str("  ");
+            self.declaration(f.ty, f.precision, &name, out);
+            out.push_str(";\n");
+        }
+        out.push_str("};\n");
+    }
+
+    fn global(&mut self, d: &Declaration, out: &mut String) {
+        match &d.kind {
+            DeclarationKind::Precision { precision, ty, .. } => {
+                if let TypeKind::Basic(b) = ty {
+                    let mut name = String::new();
+                    self.type_name(Type::basic(*b), &mut name);
+                    let _ = writeln!(out, "precision {} {name};", precision_text(*precision));
+                }
+            }
+            DeclarationKind::Prototype(p) => {
+                if p.func.is_some_and(|f| self.reachable[f as usize]) {
+                    self.prototype(p, out);
+                    out.push_str(";\n");
+                }
+            }
+            DeclarationKind::Variables(v) => {
+                let DeclarationHead::Type(t) = &v.head else {
+                    // `invariant v;`: written on the declaration itself.
+                    return;
+                };
+                self.struct_definition(&t.ty, out);
+                for d in &v.declarators {
+                    if d.var != VarId::NONE {
+                        self.global_variable(d, out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// One global variable, in its own declaration.
+    fn global_variable(&mut self, d: &Declarator, out: &mut String) {
+        let v = self.var(d.var);
+        let mut name = String::new();
+        self.var_name(d.var, &mut name);
+        let mut decl = String::new();
+        self.declaration(v.ty, v.precision, &name, &mut decl);
+        match v.storage {
+            Storage::Attribute => {
+                if !v.used {
+                    return;
+                }
+                match self.attributes.get(self.sym(v.name)) {
+                    Some((_, true)) => {}
+                    Some((at, false)) => {
+                        let _ = writeln!(out, "layout(location={at}) in {decl};");
+                    }
+                    None => {
+                        let _ = writeln!(out, "in {decl};");
+                    }
+                }
+            }
+            Storage::Varying => match self.stage {
+                Stage::Vertex if v.invariant => {
+                    let _ = writeln!(out, "invariant out {decl};");
+                }
+                Stage::Vertex => {
+                    let _ = writeln!(out, "out {decl};");
+                }
+                Stage::Fragment if v.used => {
+                    let _ = writeln!(out, "in {decl};");
+                }
+                Stage::Fragment => {}
+            },
+            Storage::Uniform => {
+                if v.used {
+                    let _ = writeln!(out, "uniform {decl};");
+                }
+            }
+            Storage::Const => {
+                let mut value = String::new();
+                if let Some(x) = &v.value {
+                    self.value(v.ty, x, &mut value);
+                }
+                let _ = writeln!(out, "const {decl} = {value};");
+            }
+            _ => {
+                out.push_str(&decl);
+                if let Some(x) = &d.value {
+                    out.push_str(" = ");
+                    self.value(v.ty, x, out);
+                }
+                out.push_str(";\n");
+            }
+        }
+    }
+
+    // ---- Functions --------------------------------------------------------
+
+    /// `<return type> <name>(<parameters>)`.
+    fn prototype(&self, p: &FunctionPrototype, out: &mut String) {
+        let Some(index) = p.func else {
+            return;
+        };
+        let f = &self.c.functions[index as usize];
+        let mut name = String::new();
+        self.function_name(f.name, &mut name);
+        if let (Some(prec), Some(_)) = (f.ret_precision, f.ret.precision_class()) {
+            out.push_str(precision_text(prec));
+            out.push(' ');
+        }
+        self.type_name(f.ret, out);
+        let _ = write!(out, " {name}(");
+        for (i, param) in f.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            if param.is_const {
+                out.push_str("const ");
+            }
+            match param.direction {
+                ParameterDirection::In => {}
+                ParameterDirection::Out => out.push_str("out "),
+                ParameterDirection::InOut => out.push_str("inout "),
+            }
+            let mut pname = String::new();
+            if let Some(n) = p.params.get(i).and_then(|q| q.name) {
+                self.long.user(&mut pname, self.sym(n.sym));
+            }
+            if pname.is_empty() {
+                // An unnamed parameter of a prototype.
+                let mut t = String::new();
+                self.declaration(param.ty, param.precision, "", &mut t);
+                out.push_str(t.trim_end());
+            } else {
+                self.declaration(param.ty, param.precision, &pname, out);
+            }
+        }
+        out.push(')');
+    }
+
+    fn function(&mut self, f: &FunctionDefinition, out: &mut String) {
+        if !f.prototype.func.is_some_and(|i| self.reachable[i as usize]) {
+            return;
+        }
+        let mut text = String::new();
+        self.prototype(&f.prototype, &mut text);
+        text.push(' ');
+        self.indent = 0;
+        self.block(&f.body, &mut text);
+        text.push('\n');
+        out.push_str(&core::mem::take(&mut self.helper_text));
+        out.push_str(&text);
+    }
+
+    // ---- Statements -------------------------------------------------------
+
+    /// `{ <statements> }`, the brace on the current line.
+    fn block(&mut self, b: &Block, out: &mut String) {
+        out.push_str("{\n");
+        self.indent += 1;
+        for s in &b.stmts {
+            self.statement(s, out);
+        }
+        self.indent -= 1;
+        self.line(out);
+        out.push('}');
+    }
+
+    /// A statement that is a branch or a loop body, as a block.
+    fn body(&mut self, s: &Stmt, out: &mut String) {
+        match &s.kind {
+            StmtKind::Compound(b) => self.block(b, out),
+            _ => {
+                out.push_str("{\n");
+                self.indent += 1;
+                self.statement(s, out);
+                self.indent -= 1;
+                self.line(out);
+                out.push('}');
+            }
+        }
+    }
+
+    fn expr_text(&mut self, e: &Expr) -> String {
+        let mut t = String::new();
+        self.expr(e, &mut t);
+        t
+    }
+
+    /// A local declaration's text, ending in `;`, with any structure it
+    /// defines added to the pending declarations.
+    fn local_declaration(&mut self, d: &Declaration) -> String {
+        let mut text = String::new();
+        match &d.kind {
+            DeclarationKind::Precision { precision, ty, .. } => {
+                if let TypeKind::Basic(b) = ty {
+                    text.push_str("precision ");
+                    text.push_str(precision_text(*precision));
+                    text.push(' ');
+                    self.type_name(Type::basic(*b), &mut text);
+                }
+                text.push(';');
+            }
+            DeclarationKind::Prototype(_) => text.push(';'),
+            DeclarationKind::Variables(v) => {
+                let DeclarationHead::Type(t) = &v.head else {
+                    text.push(';');
+                    return text;
+                };
+                let mut def = String::new();
+                self.struct_definition(&t.ty, &mut def);
+                self.pre.push_str(&def);
+                let vars: Vec<&Declarator> = v
+                    .declarators
+                    .iter()
+                    .filter(|d| d.var != VarId::NONE)
+                    .collect();
+                let Some(first) = vars.first() else {
+                    // `struct S { ... };`: the definition alone.
+                    return text;
+                };
+                let first = self.var(first.var);
+                let (ty, precision, is_const) = (
+                    first.ty.element(),
+                    first.precision,
+                    first.storage == Storage::Const,
+                );
+                if is_const {
+                    text.push_str("const ");
+                }
+                if let (Some(p), Some(_)) = (precision, ty.precision_class()) {
+                    text.push_str(precision_text(p));
+                    text.push(' ');
+                }
+                self.type_name(ty, &mut text);
+                for (i, d) in vars.iter().enumerate() {
+                    text.push_str(if i == 0 { " " } else { ", " });
+                    self.var_name(d.var, &mut text);
+                    let v = self.var(d.var);
+                    if let Some(n) = v.ty.array {
+                        let _ = write!(text, "[{n}]");
+                    }
+                    if is_const {
+                        if let Some(x) = &v.value {
+                            text.push_str(" = ");
+                            let x = x.clone();
+                            self.value(v.ty, &x, &mut text);
+                        }
+                    } else if let Some(init) = &d.initializer {
+                        text.push_str(" = ");
+                        self.expr(init, &mut text);
+                    }
+                }
+                text.push(';');
+            }
+        }
+        text
+    }
+
+    /// A loop condition: an expression or an initialized declaration.
+    fn condition(&mut self, c: &Condition) -> String {
+        match c {
+            Condition::Expr(e) => self.expr_text(e),
+            Condition::Declaration {
+                initializer, var, ..
+            } => {
+                let mut t = String::new();
+                if *var != VarId::NONE {
+                    let v = self.var(*var);
+                    let mut name = String::new();
+                    self.var_name(*var, &mut name);
+                    self.declaration(v.ty, v.precision, &name, &mut t);
+                }
+                t.push_str(" = ");
+                self.expr(initializer, &mut t);
+                t
+            }
+        }
+    }
+
+    fn statement(&mut self, s: &Stmt, out: &mut String) {
+        match &s.kind {
+            StmtKind::Compound(b) => {
+                self.line(out);
+                self.block(b, out);
+                out.push('\n');
+            }
+            StmtKind::Declaration(d) => {
+                let text = self.local_declaration(d);
+                self.flush_pre(out);
+                if !text.is_empty() {
+                    self.line(out);
+                    out.push_str(&text);
+                    out.push('\n');
+                }
+            }
+            StmtKind::Expr(e) => {
+                let text = self.expr_text(e);
+                self.flush_pre(out);
+                self.line(out);
+                out.push_str(&text);
+                out.push_str(";\n");
+            }
+            StmtKind::Empty => {
+                self.line(out);
+                out.push_str(";\n");
+            }
+            StmtKind::If {
+                branches,
+                else_branch,
+            } => {
+                let conditions: Vec<String> = branches
+                    .iter()
+                    .map(|b| self.expr_text(&b.condition))
+                    .collect();
+                self.flush_pre(out);
+                self.line(out);
+                for (i, (b, c)) in branches.iter().zip(&conditions).enumerate() {
+                    if i > 0 {
+                        out.push_str(" else ");
+                    }
+                    let _ = write!(out, "if ({c}) ");
+                    self.body(&b.body, out);
+                }
+                if let Some(e) = else_branch {
+                    out.push_str(" else ");
+                    self.body(e, out);
+                }
+                out.push('\n');
+            }
+            StmtKind::While { condition, body } => {
+                let c = self.condition(condition);
+                self.flush_pre(out);
+                self.line(out);
+                let _ = write!(out, "while ({c}) ");
+                self.body(body, out);
+                out.push('\n');
+            }
+            StmtKind::DoWhile { body, condition } => {
+                let c = self.expr_text(condition);
+                self.flush_pre(out);
+                self.line(out);
+                out.push_str("do ");
+                self.body(body, out);
+                let _ = writeln!(out, " while ({c});");
+            }
+            StmtKind::For {
+                init,
+                condition,
+                step,
+                body,
+            } => {
+                let init = match &init.kind {
+                    StmtKind::Declaration(d) => {
+                        let mut t = self.local_declaration(d);
+                        if t.is_empty() {
+                            t.push(';');
+                        }
+                        t
+                    }
+                    StmtKind::Expr(e) => {
+                        let mut t = self.expr_text(e);
+                        t.push(';');
+                        t
+                    }
+                    _ => String::from(";"),
+                };
+                let c = condition
+                    .as_ref()
+                    .map(|c| self.condition(c))
+                    .unwrap_or_default();
+                let st = step.as_ref().map(|e| self.expr_text(e)).unwrap_or_default();
+                self.flush_pre(out);
+                self.line(out);
+                let _ = write!(out, "for ({init} {c}; {st}) ");
+                self.body(body, out);
+                out.push('\n');
+            }
+            StmtKind::Continue => {
+                self.line(out);
+                out.push_str("continue;\n");
+            }
+            StmtKind::Break => {
+                self.line(out);
+                out.push_str("break;\n");
+            }
+            StmtKind::Discard => {
+                self.line(out);
+                out.push_str("discard;\n");
+            }
+            StmtKind::Return(value) => {
+                let text = value.as_ref().map(|e| self.expr_text(e));
+                self.flush_pre(out);
+                self.line(out);
+                match text {
+                    Some(t) => {
+                        let _ = writeln!(out, "return {t};");
+                    }
+                    None => out.push_str("return;\n"),
+                }
+            }
+        }
+    }
+}
+
+/// One component as a GLSL ES 3.00 literal. Negative values are
+/// parenthesized; non-finite floats are `intBitsToFloat` of their bits,
+/// which GLSL ES 3.00 folds as a constant expression.
+pub(super) fn literal(v: Value, out: &mut String) {
+    match v {
+        Value::Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        Value::Int(i) => int_literal(i, out),
+        Value::Float(f) => float_literal(f, out),
+    }
+}
+
+pub(super) fn int_literal(i: i32, out: &mut String) {
+    if i == i32::MIN {
+        out.push_str("(-2147483647 - 1)");
+    } else if i < 0 {
+        let _ = write!(out, "(-{})", -i);
+    } else {
+        let _ = write!(out, "{i}");
+    }
+}
+
+pub(super) fn float_literal(f: f32, out: &mut String) {
+    if !f.is_finite() {
+        let _ = write!(out, "intBitsToFloat({})", f.to_bits() as i32);
+    } else if f.is_sign_negative() {
+        let _ = write!(out, "(-{:?})", -f);
+    } else {
+        let _ = write!(out, "{f:?}");
+    }
+}

@@ -136,6 +136,11 @@ impl Symbols {
         &self.text[start..end]
     }
 
+    /// Every spelling, in symbol order.
+    pub fn spellings(&self) -> impl Iterator<Item = &str> {
+        (0..self.len()).map(|i| self.get(Symbol(i as u32)))
+    }
+
     /// The symbol of `s`, if it has been interned.
     pub fn lookup(&self, s: &str) -> Option<Symbol> {
         let mask = self.slots.len() - 1;

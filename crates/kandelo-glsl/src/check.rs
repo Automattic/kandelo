@@ -30,7 +30,10 @@ use crate::Stage;
 use crate::ast::*;
 use crate::fold::{MAX_CONSTANT_COMPONENTS, Value, Values};
 use crate::log::{Diagnostics, Quoted};
-use crate::pp::{Pragma, PragmaKind};
+use crate::pp::{
+    ExtensionBehavior, ExtensionDirective, Pragma, PragmaKind, STANDARD_DERIVATIVES,
+    extension_behavior,
+};
 use crate::scope::{
     BUILTIN_SCOPE, Entry, Function, GLOBAL_SCOPE, Param, Scopes, Storage, Variable,
 };
@@ -113,12 +116,17 @@ pub(crate) struct Checker<'a> {
     pub(crate) builtin_writes: Vec<(VarId, SourceLoc)>,
     specials: Vec<(VarId, Special)>,
     main: Symbol,
+    /// `GL_OES_standard_derivatives` is enabled (plan ruling F4):
+    /// `Some(true)` when its behavior is `warn`, so each use warns.
+    pub(crate) derivatives: Option<bool>,
 }
 
-/// Checks `unit`. Returns `None` when an error was reported.
+/// Checks `unit`, whose preprocessing gave `pragmas` and the extension
+/// `directives`. Returns `None` when an error was reported.
 pub fn check(
     unit: &mut TranslationUnit,
     pragmas: &[Pragma],
+    directives: &[ExtensionDirective],
     diags: &mut Diagnostics,
 ) -> Option<Checked> {
     let errors = diags.error_count();
@@ -128,6 +136,11 @@ pub fn check(
         symbols,
     } = unit;
     let main = symbols.intern("main");
+    let derivatives = match extension_behavior(directives, symbols, STANDARD_DERIVATIVES) {
+        ExtensionBehavior::Disable => None,
+        ExtensionBehavior::Warn => Some(true),
+        ExtensionBehavior::Enable | ExtensionBehavior::Require => Some(false),
+    };
     let mut c = Checker {
         stage: *stage,
         symbols,
@@ -146,6 +159,7 @@ pub fn check(
         builtin_writes: Vec::new(),
         specials: Vec::new(),
         main,
+        derivatives,
     };
     c.declare_builtins();
     let mut end = SourceLoc::default();
@@ -396,6 +410,7 @@ impl Checker<'_> {
             fields,
             loc: s.loc,
         });
+        s.id = Some(id);
         // The name is visible from the end of the specifier (§4.2.2).
         if let Some(name) = s.name {
             self.declare_name(name, Entry::Struct(id));
@@ -530,7 +545,7 @@ impl Checker<'_> {
                     );
                     return;
                 }
-                self.function_prototype(p, false);
+                p.func = self.function_prototype(p, false);
             }
             DeclarationKind::Variables(v) => match &mut v.head {
                 DeclarationHead::Invariant(loc) => {
@@ -685,6 +700,7 @@ impl Checker<'_> {
                 continue;
             }
             let mut value = None;
+            let mut folded = None;
             match &mut d.initializer {
                 Some(init) => {
                     if let Some(message) = match storage {
@@ -696,7 +712,10 @@ impl Checker<'_> {
                         self.error(init.loc, format!("{message} (§4.3)"));
                         continue;
                     }
-                    value = self.initializer(ty, init, storage, global);
+                    folded = self.initializer(ty, init, storage, global);
+                    if storage == Storage::Const {
+                        value = folded.clone();
+                    }
                 }
                 None if storage == Storage::Const => {
                     let message = format!(
@@ -721,6 +740,8 @@ impl Checker<'_> {
             let id = VarId(self.vars.len() as u32);
             if self.declare_name(d.name, Entry::Variable(id)) {
                 self.vars.push(v);
+                d.var = id;
+                d.value = folded;
             }
         }
     }
@@ -756,7 +777,8 @@ impl Checker<'_> {
     }
 
     /// Checks a variable's initializer against its type. Returns the
-    /// constant value a const variable takes.
+    /// constant value of a const or global variable's initializer, which
+    /// must be a constant expression.
     fn initializer(
         &mut self,
         ty: Type,
@@ -798,9 +820,7 @@ impl Checker<'_> {
                 };
                 self.error(init.loc, message);
             }
-            if storage == Storage::Const {
-                return value;
-            }
+            return value;
         }
         None
     }
@@ -997,11 +1017,12 @@ impl Checker<'_> {
 
     fn function_definition(&mut self, f: &mut FunctionDefinition) {
         let index = self.function_prototype(&mut f.prototype, true);
+        f.prototype.func = index;
         // The parameters' scope (§4.2.2).
         self.scopes.push();
         if let Some(index) = index {
             let params = self.funcs[index as usize].params.clone();
-            for (param, decl) in params.iter().zip(&f.prototype.params) {
+            for (param, decl) in params.iter().zip(&mut f.prototype.params) {
                 let (Some(sym), Some(name)) = (param.name, decl.name) else {
                     continue;
                 };
@@ -1016,6 +1037,7 @@ impl Checker<'_> {
                 let id = VarId(self.vars.len() as u32);
                 if self.declare_name(name, Entry::Variable(id)) {
                     self.vars.push(v);
+                    decl.var = id;
                 }
             }
         }
@@ -1155,9 +1177,12 @@ impl Checker<'_> {
                 ty,
                 name,
                 initializer,
+                var,
             } => {
                 let mut declarators = [Declarator {
                     name: *name,
+                    var: VarId::NONE,
+                    value: None,
                     array_size: None,
                     initializer: Some(alloc::boxed::Box::new(core::mem::replace(
                         initializer,
@@ -1172,6 +1197,7 @@ impl Checker<'_> {
                 let loc = ty.ty.loc;
                 self.variables(ty, &mut declarators, false, loc);
                 let [d] = declarators;
+                *var = d.var;
                 *initializer = *d.initializer.unwrap();
                 let declared = matches!(
                     self.scopes.in_current(name.sym),

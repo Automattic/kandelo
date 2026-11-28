@@ -12,8 +12,9 @@
 //! constant-index expressions: GLSL ES 3.00, the emitter's target, cannot
 //! index samplers dynamically. A loop index (§A.4) counts as constant
 //! there, since such a loop can be unrolled, unless the body modifies it.
-//! Out-of-range dynamic indices are left to the emitter (slice 4b) to
-//! define.
+//! The emitter ([`crate::emit`]) defines out-of-range dynamic indices
+//! (slice 4b ruling F2) and selects loop-indexed sampler-array elements
+//! among constant indices (ruling F1).
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -228,7 +229,9 @@ impl Checker<'_> {
                     None => false,
                 }
             }
-            ExprKind::Index(a, b) => self.constant_index(a, loops) && self.constant_index(b, loops),
+            ExprKind::Index(a, b, _) => {
+                self.constant_index(a, loops) && self.constant_index(b, loops)
+            }
             ExprKind::Field(a, _) => self.constant_index(a, loops),
             ExprKind::Unary(op, a) => {
                 matches!(op, UnaryOp::Plus | UnaryOp::Minus | UnaryOp::Not)

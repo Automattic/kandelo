@@ -1,0 +1,665 @@
+//! glslang as the validation oracle of the GLSL ES 3.00 emitter (slice
+//! 4b plan, Task 1).
+//!
+//! Every program the staged dEQP corpus expects to build (its `pass` and
+//! `build_successful` cases; see `tests/deqp_corpus.rs`) is compiled,
+//! linked and emitted by `kandelo_glsl`. Each emitted pair must then
+//!
+//! - compile with `glslangValidator` as GLSL ES 3.00 (each file names
+//!   its stage by its extension, as `-S vert`/`-S frag` would);
+//! - link with glslang's linker, both stages in one program (`-l`), which
+//!   checks the interface between them;
+//! - keep WebGL 2's identifier rules: no `webgl_` or `_webgl_` prefix,
+//!   no identifier longer than 1024 characters.
+//!
+//! The corpus calls no texture function, writes no `gl_FragData` and
+//! indexes nothing dynamically, so [`TARGETED`] adds programs that
+//! exercise each rewrite of the emitter (rulings F1–F4 among them) under
+//! the same checks.
+//!
+//! glslang's resource limits are set to the WebGL 2 minimums. There are
+//! no exceptions: any failure is an emitter defect. A missing
+//! `glslangValidator` fails the test; it is never skipped, and
+//! `oracle_reports_failures` checks that the harness sees glslang's
+//! errors at all.
+
+mod shader_library;
+mod staged_corpus;
+
+use std::collections::BTreeSet;
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+
+use kandelo_glsl::{CompiledShader, LinkInput, Stage, compile, emit, link};
+use shader_library::Expect;
+
+/// glslang's configuration: its defaults, with these replaced by the
+/// minimums WebGL 2 guarantees (OpenGL ES 3.0 Table 6.32 and 6.33).
+const OVERRIDES: &[(&str, i64)] = &[
+    ("MaxVertexAttribs", 16),
+    ("MaxVertexUniformVectors", 256),
+    ("MaxVertexOutputVectors", 16),
+    ("MaxFragmentInputVectors", 15),
+    ("MaxVertexTextureImageUnits", 16),
+    ("MaxCombinedTextureImageUnits", 32),
+    ("MaxTextureImageUnits", 16),
+    ("MaxFragmentUniformVectors", 224),
+    ("MaxDrawBuffers", 4),
+];
+
+/// A vertex shader with `decls` and `body`.
+macro_rules! vs {
+    ($decls:expr, $body:expr) => {
+        concat!(
+            "attribute vec4 p;\nvarying vec4 o;\n",
+            $decls,
+            "\nvoid main() {\n",
+            $body,
+            "\no += p; gl_Position = p;\n}\n"
+        )
+    };
+}
+
+/// A fragment shader with `decls` and `body`.
+macro_rules! fs {
+    ($decls:expr, $body:expr) => {
+        concat!(
+            "precision mediump float;\nvarying vec4 o;\n",
+            $decls,
+            "\nvoid main() {\n",
+            $body,
+            "\n}\n"
+        )
+    };
+}
+
+const PLAIN_VS: &str = vs!("", "o = vec4(0.0);");
+const PLAIN_FS: &str = fs!("", "gl_FragColor = o;");
+
+/// Programs that exercise the emitter's rewrites: (name, vertex,
+/// fragment, attribute bindings).
+const TARGETED: &[(&str, &str, &str, &[(&str, u32)])] = &[
+    (
+        "texture functions",
+        vs!(
+            "uniform sampler2D s;\nuniform samplerCube c;",
+            "o = texture2D(s, p.xy) + texture2DLod(s, p.xy, 1.0) + texture2DProj(s, p.xyz) \
+             + texture2DProj(s, p) + texture2DProjLod(s, p.xyz, 1.0) + texture2DProjLod(s, p, 1.0) \
+             + textureCube(c, p.xyz) + textureCubeLod(c, p.xyz, 1.0);"
+        ),
+        fs!(
+            "uniform sampler2D t;\nuniform samplerCube d;",
+            "gl_FragColor = texture2D(t, o.xy) + texture2D(t, o.xy, 0.5) + texture2DProj(t, o.xyz) \
+             + texture2DProj(t, o.xyz, 0.5) + texture2DProj(t, o) + texture2DProj(t, o, 0.5) \
+             + textureCube(d, o.xyz) + textureCube(d, o.xyz, 0.5);"
+        ),
+        &[],
+    ),
+    (
+        "gl_FragData through a temporary",
+        PLAIN_VS,
+        fs!(
+            "uniform int i;",
+            "gl_FragData[i] = o; if (o.x > 0.5) { gl_FragData[0] += o; return; } \
+             gl_FragData[i - 1]++; gl_FragData[0].y = gl_FragData[i].x;"
+        ),
+        &[],
+    ),
+    (
+        "gl_FragData written, gl_FragColor read",
+        PLAIN_VS,
+        fs!("", "gl_FragData[0] = o + gl_FragColor * 0.0;"),
+        &[],
+    ),
+    (
+        "sampler array by loop index",
+        vs!(
+            "uniform sampler2D vs[4];",
+            "for (int i = 0; i < 4; i++) { o += texture2DLod(vs[i], p.xy, 0.0); }"
+        ),
+        fs!(
+            "uniform sampler2D s[3];\nuniform samplerCube c[2];",
+            "vec4 r = vec4(0.0); for (int i = 0; i < 3; i++) { r += texture2D(s[i], o.xy) \
+             + texture2D(s[2 - i], o.xy, float(i)); } \
+             for (int j = 1; j >= 0; j--) { r += textureCube(c[j], o.xyz); } gl_FragColor = r;"
+        ),
+        &[],
+    ),
+    (
+        "samplers in structures and parameters",
+        PLAIN_VS,
+        fs!(
+            "struct S { sampler2D s; float f; };\nstruct T { sampler2D ss[2]; vec2 off; };\n\
+             uniform S ts[3];\nuniform T tt[2];\nuniform sampler2D arr[2];\n\
+             vec4 one(S x) { return texture2D(x.s, o.xy) * x.f; }\n\
+             vec4 two(sampler2D a, sampler2D b, out float w) { w = 1.0; return texture2D(a, o.xy) \
+             + texture2D(b, o.xy); }\n\
+             void three(sampler2D a, inout vec4 acc) { acc += texture2D(a, o.xy); }\n\
+             vec4 four(sampler2D a[2], int k) { vec4 r = vec4(0.0); \
+             for (int i = 0; i < 2; i++) { r += texture2D(a[i], o.xy); } return r * float(k); }",
+            "vec4 r = vec4(0.0); float w; for (int i = 0; i < 3; i++) { r += one(ts[i]) \
+             + texture2D(ts[i].s, o.xy) * ts[i].f; } \
+             for (int i = 0; i < 2; i++) { for (int j = 0; j < 2; j++) { \
+             r += texture2D(tt[i].ss[j], o.xy + tt[i].off); r += two(arr[i], tt[j].ss[i], w) * w; \
+             three(tt[1 - i].ss[j], r); } } r += four(arr, 2); gl_FragColor = r;"
+        ),
+        &[],
+    ),
+    (
+        "dynamic indices clamped, stores guarded",
+        vs!(
+            "uniform vec4 a[4];\nuniform mat3 m;\nuniform int i;\n\
+             void set(out float x, inout vec2 y, float z) { x = z; y += vec2(z); }\n\
+             float get(inout float x, float z) { x += z; return x; }",
+            "vec4 v = a[i]; float x = v[i] + m[i].y + m[i][i]; float t[5]; vec2 u[2]; \
+             t[i] = x; v[i] += 1.0; t[i]++; --t[i]; t[2] = t[i + 1]; mat2 n = mat2(1.0); \
+             n[i][i - 1] = 2.0; n[i] = vec2(t[i] = 3.0); set(t[i], u[i], 1.0); \
+             x += get(t[i], 2.0) + get(t[0], t[i]); set(t[1], u[0], x); \
+             for (int k = 0; k < 2; k++) { u[k].x = t[k]; } \
+             o = v + vec4(t[0], u[0], n[0][1]);"
+        ),
+        fs!(
+            "uniform int j;\nuniform vec4 f[2];",
+            "vec4 c = f[j]; c[j] = 1.0; float q[2]; q[j] = c.x; \
+             gl_FragColor = c + vec4(q[0]) + o;"
+        ),
+        &[],
+    ),
+    (
+        "aliased attributes",
+        "attribute vec2 a;\nattribute vec4 b;\nattribute mat2 m;\nattribute vec3 c;\n\
+         attribute float d;\nattribute mat4 e;\nattribute vec4 g;\nvarying vec4 o;\n\
+         void main() { o = vec4(a, 0.0, 1.0) + b + vec4(m[1], c.xy) + vec4(d) + e[2] + g; \
+         gl_Position = b * e; }\n",
+        PLAIN_FS,
+        &[
+            ("a", 3),
+            ("b", 3),
+            ("m", 5),
+            ("c", 6),
+            ("d", 0),
+            ("e", 8),
+            ("g", 10),
+        ],
+    ),
+    (
+        "invariance",
+        "#pragma STDGL invariant(all)\nattribute vec4 p;\nvarying vec4 o;\nvarying vec2 w;\n\
+         void main() { o = p; w = p.xy; gl_PointSize = 1.0; gl_Position = p; }\n",
+        "precision mediump float;\ninvariant varying vec4 o;\ninvariant varying vec2 w;\n\
+         invariant gl_FragCoord;\ninvariant gl_PointCoord;\n\
+         void main() { gl_FragColor = o + vec4(w, gl_PointCoord) + gl_FragCoord; }\n",
+        &[],
+    ),
+    (
+        "constants",
+        vs!(
+            "const float inf = 1e40;\nconst float nan_ish = 0.0 / 0.0;\nconst float nz = -0.0;\n\
+             const int big = 2147483647;\nconst int low = -2147483647 - 1;\n\
+             struct K { float a; vec2 b; ivec2 c; bvec2 d; mat2 e; };\n\
+             const K k = K(1.5, vec2(-2.0, 3.25e-9), ivec2(-4, 5), bvec2(true, false), mat2(1.0));\n\
+             const float seq = (1.0, 2.0);\nfloat g = seq * 2.0;",
+            "o = vec4(inf, nz, float(big + low), k.b.x) + vec4(float(gl_MaxVertexAttribs \
+             + gl_MaxDrawBuffers + gl_MaxTextureImageUnits + gl_MaxVaryingVectors), g, k.e[1]) \
+             + vec4(float(k.c.x), float(k.d.y), nan_ish, 0.0);"
+        ),
+        PLAIN_FS,
+        &[],
+    ),
+    (
+        "anonymous structures across stages",
+        vs!(
+            "uniform struct { float a; vec3 b; } u;\nuniform struct { vec4 x; } v1, v2;\n\
+             struct { float q; } local;",
+            "local.q = u.a; o = vec4(u.b, local.q) + v1.x + v2.x;"
+        ),
+        fs!(
+            "uniform struct { highp float a; highp vec3 b; } u;",
+            "gl_FragColor = o + vec4(u.b, u.a);"
+        ),
+        &[],
+    ),
+    (
+        "scopes and statements",
+        vs!(
+            "struct S { float x; };\nfloat f(float x) { float x = 2.0; { float x = 3.0; } return x; }\n\
+             float g(S s) { struct S { vec2 y; }; S t = S(vec2(s.x)); return t.y.x; }\n\
+             uniform int n;",
+            "float acc = 0.0; S s = S(1.0); \
+             for (int i = 0, j = 2; i < j; i++) { acc += f(float(i)); } \
+             int k = 0; while (bool b = k < 3) { k++; acc += float(b); } \
+             float t[3]; do { t[n] = acc; k--; } while (k > 0 && t[n] > 0.0); \
+             if (acc > 1.0) acc += g(s); else if (acc < 0.0) acc -= 1.0; else { acc = 0.0; } \
+             for (;;) { break; } o = vec4(acc, t[0], 0.0, 0.0);"
+        ),
+        PLAIN_FS,
+        &[],
+    ),
+    (
+        "names GLSL ES 3.00 reserves",
+        vs!(
+            "uniform float layout;\nvarying float smooth;\nfloat uint(float x) { return x; }\n\
+             float texture(float x) { return x; }\nfloat round(float x) { return x; }\n\
+             struct centroid { float sample; };\nfloat main_(float x) { return x; }",
+            "centroid c = centroid(uint(layout)); smooth = texture(c.sample) + round(main_(1.0));"
+        ),
+        fs!("varying float smooth;", "gl_FragColor = o + vec4(smooth);"),
+        &[],
+    ),
+    (
+        "derivatives",
+        PLAIN_VS,
+        "#extension GL_OES_standard_derivatives : enable\nprecision mediump float;\n\
+         varying vec4 o;\n#ifdef GL_OES_standard_derivatives\n\
+         void main() { gl_FragColor = vec4(dFdx(o.x), dFdy(o.xy), fwidth(o.w)); }\n#endif\n",
+        &[],
+    ),
+    (
+        "depth range and built-ins",
+        vs!(
+            "",
+            "gl_DepthRangeParameters r = gl_DepthRange; o = vec4(r.near, r.far, \
+             gl_DepthRange.diff, 0.0); gl_PointSize = 2.0;"
+        ),
+        fs!(
+            "",
+            "gl_FragColor = o + vec4(gl_DepthRange.near, gl_FragCoord.x, gl_PointCoord) \
+             * (gl_FrontFacing ? 1.0 : 0.5); if (o.x < 0.0) discard;"
+        ),
+        &[],
+    ),
+];
+
+/// Files per compile-only glslangValidator run.
+const BATCH: usize = 400;
+
+fn glslang() -> String {
+    let tool = "glslangValidator";
+    match Command::new(tool).arg("--version").output() {
+        Ok(out) if out.status.success() => tool.to_string(),
+        _ => panic!(
+            "{tool} is not on PATH. It comes from flake.nix (pkgs.glslang): run this test \
+             through scripts/dev-shell.sh"
+        ),
+    }
+}
+
+fn config(tool: &str, dir: &Path) -> PathBuf {
+    let out = Command::new(tool)
+        .arg("-c")
+        .output()
+        .expect("glslangValidator -c");
+    assert!(out.status.success(), "glslangValidator -c failed");
+    let defaults = String::from_utf8(out.stdout).expect("UTF-8 configuration");
+    let mut seen = BTreeSet::new();
+    let mut text = String::new();
+    for line in defaults.lines() {
+        let key = line.split_whitespace().next().unwrap_or("");
+        match OVERRIDES.iter().find(|(k, _)| *k == key) {
+            Some((k, v)) => {
+                seen.insert(*k);
+                let _ = writeln!(text, "{k} {v}");
+            }
+            None => {
+                let _ = writeln!(text, "{line}");
+            }
+        }
+    }
+    let missing: Vec<_> = OVERRIDES
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| !seen.contains(k))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "glslang's configuration has no {missing:?}"
+    );
+    let path = dir.join("webgl2.conf");
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+/// One emitted program.
+struct Program {
+    case: String,
+    vertex: PathBuf,
+    fragment: PathBuf,
+}
+
+/// glslang's messages for each file it reports with errors.
+fn compile_errors(
+    tool: &str,
+    conf: &Path,
+    dir: &Path,
+    files: &[PathBuf],
+) -> Vec<(PathBuf, String)> {
+    let mut failed = Vec::new();
+    for batch in files.chunks(BATCH) {
+        let out = Command::new(tool)
+            .current_dir(dir)
+            .arg(conf)
+            .args(batch)
+            .output()
+            .expect("run glslangValidator");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut current: Option<&PathBuf> = None;
+        let mut messages = String::new();
+        let mut flush = |file: Option<&PathBuf>, messages: &mut String| {
+            if let Some(f) = file {
+                if messages.contains("ERROR: ") {
+                    failed.push((f.clone(), std::mem::take(messages)));
+                }
+            }
+            messages.clear();
+        };
+        for line in text.lines() {
+            if let Some(f) = batch.iter().find(|f| f.to_str() == Some(line.trim())) {
+                flush(current, &mut messages);
+                current = Some(f);
+            } else {
+                messages.push_str(line);
+                messages.push('\n');
+            }
+        }
+        flush(current, &mut messages);
+        assert!(
+            out.status.success() || !failed.is_empty(),
+            "glslangValidator failed without reporting a file error:\n{text}"
+        );
+    }
+    failed
+}
+
+/// glslang's link of one program: `None` when it links.
+fn link_error(tool: &str, conf: &Path, p: &Program) -> Option<String> {
+    let out = Command::new(tool)
+        .arg("-l")
+        .arg(conf)
+        .arg(&p.vertex)
+        .arg(&p.fragment)
+        .output()
+        .expect("run glslangValidator -l");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    (!out.status.success() || text.contains("ERROR: ")).then_some(text)
+}
+
+/// WebGL 2's identifier rules (WebGL 2.0 §5, WebGL 1.0 §6.20): the
+/// offending identifiers of `text`.
+fn webgl_identifier_errors(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| w.starts_with("webgl_") || w.starts_with("_webgl_") || w.len() > 1024)
+        .map(|w| w.chars().take(64).collect())
+        .collect()
+}
+
+/// Compiles, links and emits one program into `dir` as the next of
+/// `programs`, or records why it could not.
+fn add_program(
+    dir: &Path,
+    name: &str,
+    shaders: &[(Stage, &str)],
+    bindings: &[(&str, u32)],
+    programs: &mut Vec<Program>,
+    failures: &mut String,
+) {
+    let compiled: Vec<CompiledShader> = shaders
+        .iter()
+        .map(|(stage, source)| compile(*stage, &[source]))
+        .collect();
+    for c in compiled.iter().filter(|c| !c.ok()) {
+        let _ = writeln!(
+            failures,
+            "  {name} ({:?}) does not compile:\n{}",
+            c.stage,
+            c.log()
+        );
+        return;
+    }
+    let of = |stage| {
+        let mut it = compiled.iter().filter(move |c| c.stage == stage);
+        match (it.next(), it.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    };
+    let (Some(vertex), Some(fragment)) = (of(Stage::Vertex), of(Stage::Fragment)) else {
+        let _ = writeln!(failures, "  {name}: no single vertex and fragment shader");
+        return;
+    };
+    let bindings: Vec<(String, u32)> = bindings.iter().map(|(n, l)| (n.to_string(), *l)).collect();
+    let program = link(LinkInput {
+        vertex,
+        fragment,
+        attrib_bindings: &bindings,
+    });
+    if !program.ok() {
+        let _ = writeln!(failures, "  {name} does not link:\n{}", program.log());
+        return;
+    }
+    let e = emit(&program);
+    for (what, text) in [("vertex", &e.vertex), ("fragment", &e.fragment)] {
+        if !text.starts_with("#version 300 es\n") {
+            let _ = writeln!(failures, "  {name} {what}: no '#version 300 es' first");
+        }
+        let bad = webgl_identifier_errors(text);
+        if !bad.is_empty() {
+            let _ = writeln!(
+                failures,
+                "  {name} {what}: identifiers WebGL refuses: {bad:?}"
+            );
+        }
+    }
+    let n = programs.len();
+    let p = Program {
+        case: String::from(name),
+        vertex: dir.join(format!("p{n}.vert")),
+        fragment: dir.join(format!("p{n}.frag")),
+    };
+    std::fs::write(&p.vertex, &e.vertex).unwrap();
+    std::fs::write(&p.fragment, &e.fragment).unwrap();
+    programs.push(p);
+}
+
+/// A program whose names pass WebGL's 1024-character limit: a varying,
+/// a uniform, a structure, its field and a function.
+fn long_names_program() -> (String, String) {
+    let long = |c: char| -> String { std::iter::repeat_n(c, 1100).collect() };
+    let (v, u, s, f, g) = (long('v'), long('u'), long('S'), long('f'), long('g'));
+    let vs = format!(
+        "struct {s} {{ float {f}; }};\nuniform {s} {u};\nvarying vec4 {v};\n\
+         float {g}(float x) {{ return x; }}\nattribute vec4 p;\n\
+         void main() {{ {v} = p * {g}({u}.{f}); gl_Position = p; }}\n"
+    );
+    let fs = format!(
+        "precision mediump float;\nstruct {s} {{ highp float {f}; }};\nuniform {s} {u};\n\
+         varying vec4 {v};\nvoid main() {{ gl_FragColor = {v} * {u}.{f}; }}\n"
+    );
+    (vs, fs)
+}
+
+#[test]
+fn oracle_reports_failures() {
+    let tool = glslang();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("emit-oracle-control");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let conf = config(&tool, &dir);
+    let good = dir.join("good.vert");
+    let bad = dir.join("bad.frag");
+    let other = dir.join("other.frag");
+    std::fs::write(
+        &good,
+        "#version 300 es\nout highp vec4 v;\nvoid main() { v = vec4(0.0); gl_Position = v; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &bad,
+        "#version 300 es\nvoid main() { gl_FragColor = texture2D(s, vec2(0.0)); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &other,
+        "#version 300 es\nin highp vec3 v;\nout highp vec4 c;\nvoid main() { c = v.xyzz; }\n",
+    )
+    .unwrap();
+    let errors = compile_errors(
+        &tool,
+        &conf,
+        &dir,
+        &[good.clone(), bad.clone(), other.clone()],
+    );
+    assert_eq!(
+        errors.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(),
+        [bad.clone()]
+    );
+    let pair = |fragment: &Path| Program {
+        case: String::new(),
+        vertex: good.clone(),
+        fragment: fragment.to_path_buf(),
+    };
+    assert!(
+        link_error(&tool, &conf, &pair(&other)).is_some(),
+        "a type mismatch links"
+    );
+    assert!(webgl_identifier_errors("webgl_x _webgl_y ok").len() == 2);
+}
+
+#[test]
+fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
+    let tool = glslang();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("emit-oracle");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let conf = config(&tool, &dir);
+
+    let corpus = staged_corpus::corpus();
+    assert_eq!(
+        (
+            corpus.len(),
+            corpus.iter().map(|(_, cases)| cases.len()).sum::<usize>()
+        ),
+        (staged_corpus::CORPUS_FILES, staged_corpus::CORPUS_CASES),
+        "the staged corpus is not the pinned one. Restage: {}",
+        staged_corpus::stage_command()
+    );
+
+    let mut failures = String::new();
+    let mut programs = Vec::new();
+    let mut counts = (0, 0);
+    for (_, cases) in corpus {
+        for case in cases {
+            match case.expect {
+                Expect::Pass => counts.0 += 1,
+                Expect::BuildSuccessful => counts.1 += 1,
+                _ => continue,
+            }
+            let shaders: Vec<(Stage, &str)> = case
+                .shaders
+                .iter()
+                .map(|(st, src)| (*st, src.as_str()))
+                .collect();
+            add_program(
+                &dir,
+                &case.name,
+                &shaders,
+                &[],
+                &mut programs,
+                &mut failures,
+            );
+        }
+    }
+    assert_eq!(counts, (1774, 4), "pass and build_successful cases");
+    let corpus_programs = programs.len();
+    for (name, vs, fs, bindings) in TARGETED {
+        let shaders = [(Stage::Vertex, *vs), (Stage::Fragment, *fs)];
+        add_program(&dir, name, &shaders, bindings, &mut programs, &mut failures);
+    }
+    let (vs, fs) = long_names_program();
+    let shaders = [(Stage::Vertex, vs.as_str()), (Stage::Fragment, fs.as_str())];
+    add_program(
+        &dir,
+        "long names",
+        &shaders,
+        &[],
+        &mut programs,
+        &mut failures,
+    );
+    assert_eq!(
+        programs.len() - corpus_programs,
+        TARGETED.len() + 1,
+        "{failures}"
+    );
+
+    // Each stage on its own.
+    let files: Vec<PathBuf> = programs
+        .iter()
+        .flat_map(|p| [p.vertex.clone(), p.fragment.clone()])
+        .collect();
+    let mut compile_failed = BTreeSet::new();
+    for (file, messages) in compile_errors(&tool, &conf, &dir, &files) {
+        let p = programs
+            .iter()
+            .find(|p| p.vertex == file || p.fragment == file)
+            .unwrap();
+        compile_failed.insert(p.case.clone());
+        let source = std::fs::read_to_string(&file).unwrap_or_default();
+        let _ = writeln!(
+            failures,
+            "  {} ({}) does not compile as GLSL ES 3.00:\n{messages}{source}",
+            p.case,
+            file.display()
+        );
+    }
+
+    // Both stages linked, in parallel.
+    let next = Mutex::new(0usize);
+    let link_failures = Mutex::new(Vec::new());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get().min(16));
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = {
+                        let mut n = next.lock().unwrap();
+                        let i = *n;
+                        *n += 1;
+                        i
+                    };
+                    let Some(p) = programs.get(i) else { break };
+                    if compile_failed.contains(&p.case) {
+                        continue;
+                    }
+                    if let Some(text) = link_error(&tool, &conf, p) {
+                        link_failures.lock().unwrap().push((i, text));
+                    }
+                }
+            });
+        }
+    });
+    let mut link_failures = link_failures.into_inner().unwrap();
+    link_failures.sort();
+    for (i, text) in link_failures {
+        let p = &programs[i];
+        let vs = std::fs::read_to_string(&p.vertex).unwrap_or_default();
+        let fs = std::fs::read_to_string(&p.fragment).unwrap_or_default();
+        let _ = writeln!(
+            failures,
+            "  {} does not link as GLSL ES 3.00:\n{text}--- vertex\n{vs}--- fragment\n{fs}",
+            p.case
+        );
+    }
+    println!(
+        "glslang validated and linked {} emitted programs: {corpus_programs} from the corpus \
+         ({} pass, {} build_successful) and {} targeted",
+        programs.len(),
+        counts.0,
+        counts.1,
+        programs.len() - corpus_programs
+    );
+    assert!(
+        failures.is_empty(),
+        "emitted programs glslang refuses:\n{failures}"
+    );
+}

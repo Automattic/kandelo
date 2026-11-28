@@ -1,0 +1,250 @@
+//! The GLSL ES 3.00 emitter: a linked GLSL ES 1.00 program as the
+//! GLSL ES 3.00 that WebGL 2 compiles (slice 4b plan, Task 1 and rulings
+//! F1–F4; GLSL ES 3.00.6; WebGL 2.0 §5).
+//!
+//! [`crate::link`] runs it over the checked IR of both shaders when the
+//! link succeeds, and keeps the result in the [`LinkedProgram`];
+//! [`emit`] returns it. The emitter writes from the typed tree, so the
+//! text is fully macro-expanded and carries no directive but
+//! `#version 300 es`, first. What it changes, and why:
+//!
+//! - **Names.** Every user identifier is `_k` + its name (variables,
+//!   functions, structure fields), so no GLSL ES 3.00 keyword or built-in
+//!   function (`layout`, `uint`, `texture`, ...) can collide with one.
+//!   Names the emitter makes start with `_g`, which no renamed name does:
+//!   structures are `_gs` + their name, so neither a variable nor a
+//!   function can hide one. A name too long for WebGL's 1024-character
+//!   limit becomes `_l<n>`, numbered over both shaders so the two
+//!   stages agree (`names`). `main` stays `main`.
+//! - **Scopes.** GLSL ES 3.00 puts a function's parameters and its body
+//!   in one scope, where GLSL ES 1.00 nests the body; a local of the
+//!   body's outer block that hides a parameter is renamed `_gn<id>`.
+//! - **Storage.** `attribute` becomes `layout(location=N) in`, with the
+//!   location the linker assigned. `varying` becomes `out` in the vertex
+//!   shader and `in` in the fragment shader. Attributes sharing a
+//!   location (ruling F3) become one `highp vec4` input per location,
+//!   `_ga<N>`, and each name reads a view of it (`_ga3.xy`, or a matrix
+//!   built from its columns). Declarations nothing uses are left out
+//!   (inputs, uniforms and fragment varyings), and so are functions
+//!   `main` does not reach.
+//! - **Fragment outputs.** `gl_FragColor` becomes `layout(location=0)
+//!   out highp vec4 _gFragColor`. `gl_FragData` becomes a temporary array
+//!   `_gFragData[1]`, which GLSL ES 3.00 may index dynamically and an
+//!   output array may not; the user's `main` becomes `_kmain`, and a new
+//!   `main` calls it and copies the array to the output at the end.
+//! - **Constants.** Built-in constants (`gl_MaxDrawBuffers`, ...) and the
+//!   initializers of `const` and global variables are written as the
+//!   values the front end folded, so GLSL ES 3.00's narrower constant
+//!   expressions (no sequence operator) never matter. Non-finite floats
+//!   are `intBitsToFloat` of their bits.
+//! - **Texture functions** take their GLSL ES 3.00 names: `texture2D` and
+//!   `textureCube` → `texture`, `*Proj` → `textureProj`, `*Lod` →
+//!   `textureLod`, `*ProjLod` → `textureProjLod`.
+//! - **Precision.** Every declaration states its resolved precision; the
+//!   shader's own default precision statements are kept, for the
+//!   expressions whose precision comes from them (§4.5.2).
+//! - **Invariance** is written on vertex outputs only (GLSL ES 3.00.6
+//!   §4.6.1 refuses `invariant` on inputs); the fragment side's matched
+//!   declaration has no meaning there.
+//! - **Sampler arrays** (ruling F1). GLSL ES 3.00 indexes a sampler array
+//!   only with a constant; GLSL ES 1.00 also allows a loop index. A call
+//!   whose argument is such a sampler (or a structure holding one) calls
+//!   a helper, `_gh<n>`, that selects among the constant indices: index
+//!   0 or below takes element 0, `1` element 1, and so on, the last taking
+//!   any larger index. Each helper resolves one argument and passes the
+//!   others through as parameters, so no argument's text is repeated.
+//! - **Dynamic indices** (ruling F2) are clamped: `a[clamp(i, 0, n-1)]`.
+//!   A store through one is guarded so an out-of-range index writes
+//!   nothing: the indices and the value are evaluated once, in order,
+//!   into temporaries (`_gt<n>`, declared before the statement), and the
+//!   store happens only in range. An `out` or `inout` argument through a
+//!   dynamic index evaluates every argument into a temporary (`_gp<n>`)
+//!   and stores the results back after the call, guarded alike.
+//!
+//! The emitter is a pure function of the IR. Its output is linear in the
+//! input, apart from the select chains, which repeat a call of
+//! parameter names once per element: at most 16, since each array
+//! holds active samplers the linker counted against the 16 units of a
+//! stage. Every walk over a structure is iterative; expressions and
+//! statements recurse as deep as the parser's nesting bound.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::reflect::gl;
+use crate::{CompiledShader, LinkedProgram, Stage};
+
+mod expr;
+mod names;
+mod stage;
+
+use names::LongNames;
+
+/// A linked program as GLSL ES 3.00 for WebGL 2, and how the driver's
+/// names and locations map onto it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Emitted {
+    pub vertex: String,
+    pub fragment: String,
+    /// Each vertex input the vertex shader declares: its location and
+    /// emitted name, by location. A matrix takes its location and the
+    /// following ones.
+    pub attributes: Vec<(u32, String)>,
+    /// Each uniform location the driver reports (one per array element),
+    /// and the path that names it in the emitted program (for
+    /// `getUniformLocation`).
+    pub uniforms: Vec<(i32, String)>,
+}
+
+/// The GLSL ES 3.00 form of a linked program. Empty when the program did
+/// not link.
+pub fn emit(program: &LinkedProgram) -> Emitted {
+    program.emitted.clone()
+}
+
+/// The attribute locations the vertex shader declares (ruling F3).
+pub(crate) struct Attributes {
+    /// Each active attribute's name and location, and whether it shares
+    /// one. At most 32 attributes are active (16 locations, bound in
+    /// pairs at most when aliased), so a scan is cheap.
+    active: Vec<(String, u32, bool)>,
+    /// Bit `l` is set for each location an aliased attribute covers
+    /// (locations are below `MAX_VERTEX_ATTRIBS`, 16).
+    aliased: u32,
+}
+
+impl Attributes {
+    fn plan(p: &LinkedProgram) -> Self {
+        let columns = |ty: u32| match ty {
+            gl::FLOAT_MAT2 => 2,
+            gl::FLOAT_MAT3 => 3,
+            gl::FLOAT_MAT4 => 4,
+            _ => 1,
+        };
+        let bits = |at: u32, n: u32| ((1u64 << n) - 1) << at;
+        let shared = p.aliases.iter().fold(0u64, |m, a| m | bits(a.location, 1));
+        let mut active = Vec::with_capacity(p.attributes.len());
+        let mut aliased = 0u64;
+        for a in &p.attributes {
+            let Ok(at) = u32::try_from(a.location) else {
+                continue;
+            };
+            let span = bits(at, columns(a.ty));
+            let is_aliased = span & shared != 0;
+            if is_aliased {
+                aliased |= span;
+            }
+            active.push((a.name.clone(), at, is_aliased));
+        }
+        Attributes {
+            active,
+            aliased: aliased as u32,
+        }
+    }
+
+    /// The location of active attribute `name`, and whether it is a view
+    /// of shared inputs.
+    pub(crate) fn get(&self, name: &str) -> Option<(u32, bool)> {
+        self.active
+            .iter()
+            .find(|(n, ..)| n == name)
+            .map(|&(_, at, aliased)| (at, aliased))
+    }
+
+    /// The shared inputs' locations, in order.
+    pub(crate) fn aliased(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..32).filter(|l| self.aliased & (1 << l) != 0)
+    }
+
+    /// Each declared input, by location.
+    fn list(&self, long: &LongNames) -> Vec<(u32, String)> {
+        let mut out: Vec<(u32, String)> = Vec::new();
+        for l in 0..32 {
+            if self.aliased & (1 << l) != 0 {
+                out.push((l, format!("_ga{l}")));
+            }
+            for (name, at, aliased) in &self.active {
+                if *at == l && !aliased {
+                    let mut n = String::new();
+                    long.user(&mut n, name);
+                    out.push((l, n));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Emits a linked program from its two compiled shaders.
+pub(crate) fn program(v: &CompiledShader, f: &CompiledShader, p: &LinkedProgram) -> Emitted {
+    let (Some(vu), Some(vc), Some(fu), Some(fc)) = (&v.unit, &v.checked, &f.unit, &f.checked)
+    else {
+        return Emitted::default();
+    };
+    let long = LongNames::new(&[&vu.symbols, &fu.symbols]);
+    let attributes = Attributes::plan(p);
+    let vertex = stage::emit(Stage::Vertex, vu, vc, &long, &attributes);
+    let fragment = stage::emit(Stage::Fragment, fu, fc, &long, &attributes);
+    Emitted {
+        vertex,
+        fragment,
+        attributes: attributes.list(&long),
+        uniforms: uniform_paths(p, &long),
+    }
+}
+
+/// Each uniform location and the emitted path naming it: the reflected
+/// name with every identifier renamed, one entry per array element.
+fn uniform_paths(p: &LinkedProgram, long: &LongNames) -> Vec<(i32, String)> {
+    let mut out = Vec::new();
+    for u in &p.uniforms {
+        if u.location_base < 0 {
+            continue;
+        }
+        let name = match u.name.strip_suffix("[0]") {
+            Some(base) if u.is_array => base,
+            _ => u.name.as_str(),
+        };
+        let mut path = String::new();
+        let mut word = String::new();
+        let flush = |word: &mut String, path: &mut String| {
+            if !word.is_empty() {
+                long.user(path, word);
+                word.clear();
+            }
+        };
+        let mut in_index = false;
+        for c in name.chars() {
+            match c {
+                '[' => {
+                    flush(&mut word, &mut path);
+                    in_index = true;
+                    path.push(c);
+                }
+                ']' => {
+                    in_index = false;
+                    path.push(c);
+                }
+                '.' => {
+                    flush(&mut word, &mut path);
+                    path.push(c);
+                }
+                _ if in_index => path.push(c),
+                _ => word.push(c),
+            }
+        }
+        flush(&mut word, &mut path);
+        if u.is_array {
+            for e in 0..u.size {
+                out.push((u.location_base + e, format!("{path}[{e}]")));
+            }
+        } else {
+            out.push((u.location_base, path));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

@@ -711,7 +711,7 @@ fn expression_precedence_and_associativity() {
             ExprKind::IntConstant(v) => format!("{v}"),
             ExprKind::FloatConstant(v) => format!("{v:?}"),
             ExprKind::BoolConstant(v) => format!("{v}"),
-            ExprKind::Index(a, i) => format!("{}[{}]", sub(a), sub(i)),
+            ExprKind::Index(a, i, _) => format!("{}[{}]", sub(a), sub(i)),
             ExprKind::Field(a, n) => format!("{}.{}", sub(a), &tu.symbols[n.sym]),
             ExprKind::Call(c) => {
                 let name = match c.callee {
