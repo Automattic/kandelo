@@ -1436,7 +1436,11 @@ fn texture_regions_and_copies_past_the_limits_fault() {
         width, height,
     };
     let copy_sub = |level, xoffset, yoffset, width, height| TextureCopySub {
-        texture: 1, face: tex::TEXTURE_2D, level, xoffset, yoffset, x: 0, y: 0, width, height,
+        texture: 1, face: tex::TEXTURE_2D, level, xoffset, yoffset, x: 0, y: 0, width, height, format: tex::RGBA,
+        type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE,
+    };
+    let pairs = |format, type_, source_format, source_type| TextureCopySub {
+        format, type_, source_format, source_type, ..copy_sub(0, 0, 0, 1, 1)
     };
     let faulted = (completion(CompletionKind::ContextLost, 7, 1, EINVAL), 2);
     let cases: Vec<(&str, Box<dyn Fn(&mut Encoder<'_>)>)> = vec![
@@ -1458,6 +1462,15 @@ fn texture_regions_and_copies_past_the_limits_fault() {
         ("copy-sub negative yoffset", Box::new(move |e| e.texture_copy_sub(&copy_sub(0, 0, -1, 1, 1)).unwrap())),
         ("copy-sub negative width", Box::new(move |e| e.texture_copy_sub(&copy_sub(0, 0, 0, -1, 1)).unwrap())),
         ("copy-sub negative height", Box::new(move |e| e.texture_copy_sub(&copy_sub(0, 0, 0, 1, -1)).unwrap())),
+        ("copy-sub into a bad pair", Box::new(move |e| {
+            e.texture_copy_sub(&pairs(tex::RGB, tex::UNSIGNED_SHORT_4_4_4_4, tex::RGBA, tex::UNSIGNED_BYTE)).unwrap()
+        })),
+        ("copy-sub from a bad pair", Box::new(move |e| {
+            e.texture_copy_sub(&pairs(tex::RGBA, tex::UNSIGNED_BYTE, tex::RGBA, tex::UNSIGNED_SHORT_5_6_5)).unwrap()
+        })),
+        ("copy-sub from a luminance buffer", Box::new(move |e| {
+            e.texture_copy_sub(&pairs(tex::LUMINANCE, tex::UNSIGNED_BYTE, tex::LUMINANCE, tex::UNSIGNED_BYTE)).unwrap()
+        })),
     ];
     for (what, last) in &cases {
         assert_eq!(outcome(last.as_ref()), faulted, "{what}: faults before anything runs");
@@ -1794,4 +1807,158 @@ fn a_refused_framebuffer_clear_faults_its_stream() {
     let s = encode(&[Command::FramebufferCreate { framebuffer: 1 }, Command::FramebufferBind { framebuffer: 1 },
         Command::Clear { mask: CLEAR_COLOR_BIT }]);
     assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EIO));
+}
+
+/// A stream that makes 2D texture 1 with a `w`x`h` image of `format` /
+/// `type_` on a 64x64 surface, then sub-copies `copy` into it.
+fn copy_sub_stream(format: u32, type_: u32, w: i32, h: i32, copy: TextureCopySub) -> Vec<u8> {
+    stream(7, |e| {
+        e.surface_create(SURFACE, 64, 64, 0, 0).unwrap();
+        e.surface_bind(SURFACE).unwrap();
+        e.texture_create(1, tex::TEXTURE_2D).unwrap();
+        e.texture_image(&image_of(1, format, type_, w, h)).unwrap();
+        e.texture_copy_sub(&copy).unwrap();
+    })
+}
+
+fn image_of(texture: u32, format: u32, type_: u32, width: i32, height: i32) -> TextureImage {
+    TextureImage {
+        texture, face: tex::TEXTURE_2D, level: 0, internalformat: format, width, height, format, type_,
+        buffer: tex::NO_BUFFER,
+    }
+}
+
+fn sub_copy(format: u32, type_: u32, source: (u32, u32), width: i32, height: i32) -> TextureCopySub {
+    TextureCopySub {
+        texture: 1, face: tex::TEXTURE_2D, level: 0, xoffset: 1, yoffset: 2, x: 3, y: 4, width, height, format, type_,
+        source_format: source.0, source_type: source.1,
+    }
+}
+
+/// The backend calls after the stream's setup (context, surface, texture).
+fn copy_calls(exec: &Executor<RecordingBackend>) -> &[Call] {
+    &exec.backend().calls[5..]
+}
+
+#[test]
+fn equal_component_sizes_copy_in_one_platform_call() {
+    let surface = (tex::RGBA, tex::UNSIGNED_BYTE);
+    for (format, type_) in [(tex::RGBA, tex::UNSIGNED_BYTE), (tex::RGB, tex::UNSIGNED_BYTE), (tex::LUMINANCE, tex::UNSIGNED_BYTE)] {
+        let copy = sub_copy(format, type_, surface, 2, 2);
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let s = copy_sub_stream(format, type_, 8, 8, copy);
+        assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+        assert_eq!(copy_calls(&exec), [Call::TextureCopySub { context: 7, copy }], "{format:#x}");
+    }
+}
+
+#[test]
+fn a_color_copy_between_component_sizes_blits() {
+    // Task 6 review: the RGBA8 surface into 4444 and 565 images, and a 4444
+    // buffer into an RGBA8 one; WebGL 2 refuses each as one copy.
+    let cases = [
+        ((tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4), (tex::RGBA, tex::UNSIGNED_BYTE)),
+        ((tex::RGB, tex::UNSIGNED_SHORT_5_6_5), (tex::RGBA, tex::UNSIGNED_BYTE)),
+        ((tex::RGBA, tex::UNSIGNED_BYTE), (tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4)),
+        ((tex::RGB, tex::UNSIGNED_SHORT_5_6_5), (tex::RGBA, tex::UNSIGNED_SHORT_5_5_5_1)),
+    ];
+    for ((format, type_), source) in cases {
+        let copy = sub_copy(format, type_, source, 2, 2);
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let s = copy_sub_stream(format, type_, 8, 8, copy);
+        assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+        assert_eq!(copy_calls(&exec), [Call::TextureBlitSub { context: 7, copy }], "{format:#x}/{type_:#x}");
+    }
+    // A blit the platform refuses for another reason faults the context.
+    let copy = sub_copy(tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4, (tex::RGBA, tex::UNSIGNED_BYTE), 2, 2);
+    let mut exec = recording();
+    exec.backend_mut().blit_result = Err(EIO);
+    create(&mut exec, 7);
+    let s = copy_sub_stream(tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4, 8, 8, copy);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EIO));
+}
+
+#[test]
+fn an_image_that_cannot_take_a_blit_is_copied_through_memory() {
+    let copy = sub_copy(tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4, (tex::RGBA, tex::UNSIGNED_BYTE), 2, 1);
+    let mut exec = recording();
+    exec.backend_mut().blit_result = Err(ENOTSUP);
+    exec.backend_mut().read_pixel = |x, _| if x == 3 { [255, 0, 0, 255] } else { [51, 102, 153, 255] };
+    create(&mut exec, 7);
+    let s = copy_sub_stream(tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4, 8, 8, copy);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let sub = TextureSubImage {
+        texture: 1, face: tex::TEXTURE_2D, level: 0, x: 1, y: 2, width: 2, height: 1, format: tex::RGBA,
+        type_: tex::UNSIGNED_SHORT_4_4_4_4, buffer: 0,
+    };
+    assert_eq!(
+        copy_calls(&exec),
+        [
+            Call::TextureBlitSub { context: 7, copy },
+            Call::ReadRgba8 { context: 7, x: 3, y: 4, w: 2, h: 1 },
+            // Red, then (3, 6, 9, 15) of 15, as little-endian 4444.
+            Call::TextureSubImageBytes { context: 7, image: sub, src: vec![0x0f, 0xf0, 0x9f, 0x36] },
+        ]
+    );
+}
+
+#[test]
+fn alpha_and_luminance_copies_convert_in_row_chunks() {
+    // ALPHA, LUMINANCE and LUMINANCE_ALPHA images cannot be blit targets
+    // in WebGL 2: read as RGBA8, converted per Table 3.9, uploaded.
+    let source = (tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4);
+    for (format, want) in [
+        (tex::LUMINANCE_ALPHA, vec![3u8, 0xff]),
+        (tex::LUMINANCE, vec![3]),
+        (tex::ALPHA, vec![0xff]),
+    ] {
+        let copy = sub_copy(format, tex::UNSIGNED_BYTE, source, 2, 2);
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let s = copy_sub_stream(format, tex::UNSIGNED_BYTE, 8, 8, copy);
+        assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+        // The default pixel at (x, y) is (x, y, 0x40, 0xff): luminance
+        // takes red.
+        let px = |x: u8| -> Vec<u8> {
+            match format {
+                tex::LUMINANCE_ALPHA => vec![x, 0xff],
+                tex::LUMINANCE => vec![x],
+                _ => vec![0xff],
+            }
+        };
+        let src: Vec<u8> = [px(3), px(4), px(3), px(4)].concat();
+        assert_eq!(&src[..want.len()], &want[..], "{format:#x}");
+        let sub = TextureSubImage {
+            texture: 1, face: tex::TEXTURE_2D, level: 0, x: 1, y: 2, width: 2, height: 2, format,
+            type_: tex::UNSIGNED_BYTE, buffer: 0,
+        };
+        assert_eq!(
+            copy_calls(&exec),
+            [
+                Call::ReadRgba8 { context: 7, x: 3, y: 4, w: 2, h: 2 },
+                Call::TextureSubImageBytes { context: 7, image: sub, src },
+            ],
+            "{format:#x}"
+        );
+    }
+    // The widest copy reads 16 rows at a time: COPY_CHUNK_BYTES of RGBA8.
+    let max = kgpu_stream::limits::MAX_TEXTURE_SIZE;
+    let copy = TextureCopySub { xoffset: 0, yoffset: 0, x: 0, y: 0, ..sub_copy(tex::LUMINANCE_ALPHA, tex::UNSIGNED_BYTE, source, max, 40) };
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = copy_sub_stream(tex::LUMINANCE_ALPHA, tex::UNSIGNED_BYTE, max, 40, copy);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let reads: Vec<(i32, i32)> = copy_calls(&exec)
+        .iter()
+        .filter_map(|c| match *c { Call::ReadRgba8 { y, h, w, .. } => { assert_eq!(w, max); Some((y, h)) } _ => None })
+        .collect();
+    assert_eq!(reads, [(0, 16), (16, 16), (32, 8)]);
+    assert_eq!(COPY_CHUNK_BYTES, 16 * max as usize * 4);
+    let uploads: Vec<(i32, i32, usize)> = copy_calls(&exec)
+        .iter()
+        .filter_map(|c| match c { Call::TextureSubImageBytes { image, src, .. } => Some((image.y, image.height, src.len())), _ => None })
+        .collect();
+    assert_eq!(uploads, [(0, 16, 16 * max as usize * 2), (16, 16, 16 * max as usize * 2), (32, 8, 8 * max as usize * 2)]);
 }

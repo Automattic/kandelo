@@ -112,7 +112,25 @@ pub trait Backend {
     /// framebuffer object or a surface is bound).
     fn texture_copy(&mut self, context: u32, copy: &TextureCopy) -> Result<(), i32>;
     /// Replace a region of an image from the bound target's color buffer.
+    /// The executor calls it only when no component changes size
+    /// (`kgpu_stream::tex::copy_converts`), which WebGL 2 copies as one.
     fn texture_copy_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32>;
+    /// Replace a region of an RGB or RGBA image from the bound target's
+    /// color buffer whose component sizes differ from the image's: blit
+    /// the rectangle into the image, converting each component, with no
+    /// scissor, mask or dither applied. `Err(ENOTSUP)` means the platform
+    /// cannot make that image a blit target, and nothing was written; the
+    /// executor then copies through its memory. Any other failure is a
+    /// negative errno.
+    fn texture_blit_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32>;
+    /// Read `w*h` RGBA8 pixels of the bound target into `out` (exactly
+    /// `w*h*4` bytes of executor memory, rows bottom to top). Pixels outside
+    /// the target leave their bytes as they were.
+    fn read_rgba8(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32, out: &mut [u8]) -> Result<(), i32>;
+    /// Replace a region of an image from tight-row `src` in executor
+    /// memory (`image.buffer` is unused), as `texture_sub_image` does from
+    /// guest memory.
+    fn texture_sub_image_bytes(&mut self, context: u32, image: &TextureSubImage, src: &[u8]) -> Result<(), i32>;
     /// Set one of `tex::PARAMS` to a value `tex::param_valid` accepts.
     /// Failure (the platform refused it) is a negative errno.
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32>;
@@ -228,6 +246,15 @@ impl Backend for NullBackend {
         Err(ENODEV)
     }
     fn texture_copy_sub(&mut self, _: u32, _: &TextureCopySub) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn texture_blit_sub(&mut self, _: u32, _: &TextureCopySub) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn read_rgba8(&mut self, _: u32, _: i32, _: i32, _: i32, _: i32, _: &mut [u8]) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn texture_sub_image_bytes(&mut self, _: u32, _: &TextureSubImage, _: &[u8]) -> Result<(), i32> {
         Err(ENODEV)
     }
     fn texture_param(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
@@ -377,6 +404,22 @@ pub enum Call {
         context: u32,
         copy: TextureCopySub,
     },
+    TextureBlitSub {
+        context: u32,
+        copy: TextureCopySub,
+    },
+    ReadRgba8 {
+        context: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
+    TextureSubImageBytes {
+        context: u32,
+        image: TextureSubImage,
+        src: Vec<u8>,
+    },
     TextureParam {
         context: u32,
         texture: u32,
@@ -443,10 +486,12 @@ pub enum Call {
 
 /// Records every call so native tests can assert the exact sequence the
 /// executor issues. `lost`, `create_context_result`,
-/// `create_surface_result`, `texture_param_result`, `buffer_data_result`
-/// and `clear_result` let a test model a lost device, a refused context, a
-/// failing allocation, a refused parameter, a refused upload and a refused
-/// clear. Its renderer meets every required
+/// `create_surface_result`, `texture_param_result`, `buffer_data_result`,
+/// `clear_result` and `blit_result` let a test model a lost device, a
+/// refused context, a failing allocation, a refused parameter, a refused
+/// upload, a refused clear and an image that cannot be a blit target.
+/// `read_rgba8` writes the pixel `read_pixel(x, y)` at each target
+/// position. Its renderer meets every required
 /// limit exactly unless `parameters` overrides a value; parameter queries
 /// are counted, not recorded as calls.
 #[derive(Debug)]
@@ -458,6 +503,8 @@ pub struct RecordingBackend {
     pub texture_param_result: Result<(), i32>,
     pub buffer_data_result: Result<(), i32>,
     pub clear_result: Result<(), i32>,
+    pub blit_result: Result<(), i32>,
+    pub read_pixel: fn(i32, i32) -> [u8; 4],
     /// `((pname, index), value)` answers that replace the default.
     pub parameters: Vec<((u32, u32), f64)>,
     pub parameter_queries: usize,
@@ -473,6 +520,8 @@ impl RecordingBackend {
             texture_param_result: Ok(()),
             buffer_data_result: Ok(()),
             clear_result: Ok(()),
+            blit_result: Ok(()),
+            read_pixel: |x, y| [x as u8, y as u8, 0x40, 0xff],
             parameters: Vec::new(),
             parameter_queries: 0,
         }
@@ -605,6 +654,23 @@ impl Backend for RecordingBackend {
     }
     fn texture_copy_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32> {
         self.calls.push(Call::TextureCopySub { context, copy: *copy });
+        Ok(())
+    }
+    fn texture_blit_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32> {
+        self.calls.push(Call::TextureBlitSub { context, copy: *copy });
+        self.blit_result
+    }
+    fn read_rgba8(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32, out: &mut [u8]) -> Result<(), i32> {
+        self.calls.push(Call::ReadRgba8 { context, x, y, w, h });
+        assert_eq!(out.len(), w as usize * h as usize * 4, "the executor hands exactly the read's bytes");
+        for (i, px) in out.chunks_exact_mut(4).enumerate() {
+            let (col, row) = ((i % w as usize) as i32, (i / w as usize) as i32);
+            px.copy_from_slice(&(self.read_pixel)(x + col, y + row));
+        }
+        Ok(())
+    }
+    fn texture_sub_image_bytes(&mut self, context: u32, image: &TextureSubImage, src: &[u8]) -> Result<(), i32> {
+        self.calls.push(Call::TextureSubImageBytes { context, image: *image, src: src.to_vec() });
         Ok(())
     }
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32> {

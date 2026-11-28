@@ -299,6 +299,7 @@ fn texture_streams_are_lowered_and_lazy() {
         Command::TextureParam { texture: 1, pname: tex::TEXTURE_WRAP_T, value: tex::MIRRORED_REPEAT },
         Command::TextureCopySub(kgpu_stream::TextureCopySub {
             texture: 1, face: tex::TEXTURE_2D, level: 0, xoffset: 1, yoffset: 0, x: 2, y: 3, width: 1, height: 1,
+            format: tex::RGB, type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE,
         }),
         Command::GenerateMipmap { texture: 1 },
     ]);

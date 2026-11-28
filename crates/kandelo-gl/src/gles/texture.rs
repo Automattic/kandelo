@@ -36,6 +36,13 @@
 //!   undefined texels), which WebGL 2 refuses: CopyTexImage2D then
 //!   re-specifies the image without contents, and CopyTexSubImage2D
 //!   leaves it.
+//! - A sub-copy carries the image's pair and the color buffer's, so the
+//!   executor can make one between component sizes, which WebGL 2 refuses
+//!   as a single copy, in steps it accepts (Ruling S17). Its rectangle is
+//!   clipped to the color buffer first: texels whose source lies outside
+//!   are undefined (§4.3.1), and they are left as they were, which is
+//!   what WebGL 2's own copy does and what every step of the executor's
+//!   does too.
 //!
 //! The default textures (name 0) are two objects of the context shared by
 //! every unit (§3.7.13); named textures live in `State` by GL name.
@@ -538,21 +545,34 @@ pub fn copy_tex_sub_image_2d(
         copy_allowed(source.0, image.format)?;
         // A copy from itself leaves undefined texels (§4.4.4): it is left.
         let feedback = level == 0 && c.gl.color_attachment_is(c.gl.texture_binding(object), target);
-        if width == 0 || height == 0 || feedback {
+        // Source texels outside the color buffer are undefined (§4.3.1)
+        // and stay as they are (module docs).
+        let (source_w, source_h) = c.gl.target_size().expect("a complete framebuffer has a size");
+        let x0 = i64::from(x).max(0);
+        let y0 = i64::from(y).max(0);
+        let x1 = (i64::from(x) + i64::from(width)).min(i64::from(source_w));
+        let y1 = (i64::from(y) + i64::from(height)).min(i64::from(source_h));
+        if x0 >= x1 || y0 >= y1 || feedback {
             return Ok(());
         }
         let exec = c.gl.bound_texture(object).exec.expect("an image with an area has an executor texture");
         let mut commands = c.gl.sync_target()?;
+        // Each clipped value lies between the call's and the buffer's, so
+        // it fits an i32.
         commands.push(Command::TextureCopySub(TextureCopySub {
             texture: exec,
             face: target,
             level,
-            xoffset,
-            yoffset,
-            x,
-            y,
-            width,
-            height,
+            xoffset: (i64::from(xoffset) + x0 - i64::from(x)) as i32,
+            yoffset: (i64::from(yoffset) + y0 - i64::from(y)) as i32,
+            x: x0 as i32,
+            y: y0 as i32,
+            width: (x1 - x0) as i32,
+            height: (y1 - y0) as i32,
+            format: image.format,
+            type_: image.type_,
+            source_format: source.0,
+            source_type: source.1,
         }));
         push_all(c, dev, CALL, commands);
         Ok(())

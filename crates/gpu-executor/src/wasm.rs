@@ -148,6 +148,38 @@ unsafe extern "C" {
         width: i32,
         height: i32,
     ) -> i32;
+    #[link_name = "texture_blit_sub"]
+    fn import_texture_blit_sub(
+        context: u32,
+        texture: u32,
+        face: u32,
+        level: i32,
+        xoffset: i32,
+        yoffset: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
+    /// Reads into `[ptr, ptr+len)` of executor memory.
+    #[link_name = "read_rgba8"]
+    fn import_read_rgba8(context: u32, x: i32, y: i32, w: i32, h: i32, ptr: u32, len: u32) -> i32;
+    /// Uploads `[ptr, ptr+len)` of executor memory.
+    #[link_name = "texture_sub_image_bytes"]
+    fn import_texture_sub_image_bytes(
+        context: u32,
+        texture: u32,
+        face: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        format: u32,
+        type_: u32,
+        ptr: u32,
+        len: u32,
+    ) -> i32;
     #[link_name = "texture_param"]
     fn import_texture_param(context: u32, texture: u32, pname: u32, value: u32) -> i32;
     #[link_name = "generate_mipmap"]
@@ -338,6 +370,34 @@ impl Backend for ImportBackend {
             import_texture_copy_sub(
                 context, t.texture, t.face, t.level, t.xoffset, t.yoffset, t.x, t.y, t.width,
                 t.height,
+            )
+        })
+    }
+    fn texture_blit_sub(&mut self, context: u32, t: &TextureCopySub) -> Result<(), i32> {
+        status(unsafe {
+            import_texture_blit_sub(
+                context, t.texture, t.face, t.level, t.xoffset, t.yoffset, t.x, t.y, t.width, t.height,
+            )
+        })
+    }
+    fn read_rgba8(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32, out: &mut [u8]) -> Result<(), i32> {
+        status(unsafe { import_read_rgba8(context, x, y, w, h, out.as_mut_ptr() as u32, out.len() as u32) })
+    }
+    fn texture_sub_image_bytes(&mut self, context: u32, t: &TextureSubImage, src: &[u8]) -> Result<(), i32> {
+        status(unsafe {
+            import_texture_sub_image_bytes(
+                context,
+                t.texture,
+                t.face,
+                t.level,
+                t.x,
+                t.y,
+                t.width,
+                t.height,
+                t.format,
+                t.type_,
+                src.as_ptr() as u32,
+                src.len() as u32,
             )
         })
     }

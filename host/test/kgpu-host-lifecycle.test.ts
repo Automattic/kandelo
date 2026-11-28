@@ -382,6 +382,39 @@ describe("WebGL 2 backend", () => {
     expect(textures[0]!.deleted).toBe(true);
   });
 
+  it("blits copies between component sizes, which the double refuses as one copy (Ruling S17)", () => {
+    const { context, textures } = textureDouble();
+    const backend = createWebgl2Backend(context);
+    const US_4444 = 0x8033, LUMINANCE_ALPHA = 0x190a, ENOTSUP = 95;
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createSurface(1, 1, 2, 2, 0, 0)).toBe(0);
+    backend.bindSurface(1, 1);
+    backend.clearColor(1, 0.2, 0.4, 0.6, 1);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    // The RGBA8 surface into a 4444 image: ES 3.0.6 §3.8.5 refuses one copy.
+    expect(backend.createTexture(1, 3, TEXTURE_2D)).toBe(0);
+    expect(backend.textureImage(1, 3, TEXTURE_2D, 0, RGBA, 2, 2, RGBA, US_4444, null)).toBe(0);
+    expect(backend.textureCopySub(1, 3, TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)).toBe(-EIO);
+    // A blit converts it: (3, 6, 9, 15) of 15 is 0x369f, little-endian. The
+    // context's scissor (here a 0x0 box, on) does not apply.
+    backend.scissor(1, 0, 0, 0, 0);
+    backend.setEnabled(1, 0x0c11, 1);
+    expect(backend.textureBlitSub(1, 3, TEXTURE_2D, 0, 1, 0, 0, 0, 1, 2)).toBe(0);
+    const image = textures[0]!.images.get(`${TEXTURE_2D}:0`)!;
+    expect(Array.from(image.data)).toEqual([0, 0, 0x9f, 0x36, 0, 0, 0x9f, 0x36]);
+    // A luminance-alpha image cannot be a blit target: nothing is written,
+    // the GL error state stays clean, and the executor copies another way.
+    expect(backend.createTexture(1, 4, TEXTURE_2D)).toBe(0);
+    expect(backend.textureImage(1, 4, TEXTURE_2D, 0, LUMINANCE_ALPHA, 2, 2, LUMINANCE_ALPHA, UNSIGNED_BYTE, null)).toBe(0);
+    expect(backend.textureBlitSub(1, 4, TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)).toBe(-ENOTSUP);
+    expect(Array.from(textures[1]!.images.get(`${TEXTURE_2D}:0`)!.data)).toEqual(new Array(8).fill(0));
+    expect(backend.textureSubImage(1, 4, TEXTURE_2D, 0, 0, 0, 1, 1, LUMINANCE_ALPHA, UNSIGNED_BYTE, Uint8Array.of(3, 255))).toBe(0);
+    // A copy that keeps every size is one copy.
+    expect(backend.textureCopySub(1, 4, TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1)).toBe(0);
+    expect(Array.from(textures[1]!.images.get(`${TEXTURE_2D}:0`)!.data.subarray(0, 2))).toEqual([51, 255]);
+    backend.destroyContext(1);
+  });
+
   it("clears, reads and copies through framebuffer objects, and detaches what dies", () => {
     const { context, textures } = textureDouble();
     const backend = createWebgl2Backend(context);

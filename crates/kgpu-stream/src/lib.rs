@@ -18,7 +18,13 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
-//! Version 7 adds the `GL_OES_rgb8_rgba8` renderbuffer formats `fb::RGB8`
+//! Version 8 gives `TextureCopySub` the destination image's pixel pair and
+//! the bound color buffer's (`format`, `type_`, `source_format`,
+//! `source_type`), so the executor can make a copy between component sizes
+//! in steps WebGL 2 accepts (`tex::copy_converts`). Version 7 streams are
+//! refused: their `TextureCopySub` payload is 16 bytes shorter.
+//!
+//! Version 7 added the `GL_OES_rgb8_rgba8` renderbuffer formats `fb::RGB8`
 //! and `fb::RGBA8` to `fb::RENDERBUFFER_FORMATS`. Version 6 streams are
 //! refused, since their executor refused those formats.
 //!
@@ -60,7 +66,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 7;
+pub const KGPU_STREAM_VERSION: u16 = 8;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -84,7 +90,7 @@ pub const TEXTURE_DESTROY_PAYLOAD_SIZE: u32 = 4;
 pub const TEXTURE_IMAGE_PAYLOAD_SIZE: u32 = 36;
 pub const TEXTURE_SUB_IMAGE_PAYLOAD_SIZE: u32 = 40;
 pub const TEXTURE_COPY_PAYLOAD_SIZE: u32 = 32;
-pub const TEXTURE_COPY_SUB_PAYLOAD_SIZE: u32 = 36;
+pub const TEXTURE_COPY_SUB_PAYLOAD_SIZE: u32 = 52;
 pub const TEXTURE_PARAM_PAYLOAD_SIZE: u32 = 12;
 pub const GENERATE_MIPMAP_PAYLOAD_SIZE: u32 = 4;
 pub const BUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
@@ -98,8 +104,9 @@ pub const FRAMEBUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
 pub const FRAMEBUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
 pub const FRAMEBUFFER_ATTACH_PAYLOAD_SIZE: u32 = 24;
 pub const FRAMEBUFFER_BIND_PAYLOAD_SIZE: u32 = 4;
-/// The largest payload of any op (`SetState`).
-pub const MAX_PAYLOAD_SIZE: u32 = SET_STATE_PAYLOAD_SIZE;
+/// The largest payload of any op (`TextureCopySub`).
+pub const MAX_PAYLOAD_SIZE: u32 = TEXTURE_COPY_SUB_PAYLOAD_SIZE;
+const _: () = assert!(SET_STATE_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 
 /// `SetState` presence bits: which fields of the block the record sets.
 pub const STATE_SCISSOR_BOX: u32 = 1 << 0;
@@ -362,6 +369,77 @@ pub mod tex {
     /// Bytes per pixel of a valid pair, `None` for any other.
     pub fn bytes_per_pixel(format: u32, type_: u32) -> Option<u32> {
         PIXEL_FORMATS.iter().find(|&&(f, t, _)| (f, t) == (format, type_)).map(|&(_, _, b)| b)
+    }
+
+    /// The red, green, blue and alpha bits of a valid pair's image, as
+    /// WebGL 2 stores it: ES 3.0.6 Table 3.12's effective internal format
+    /// of the unsized pair, with luminance counted as red (ES 3.0.6 §3.8.5:
+    /// "a luminance component is considered to match with a red
+    /// component"). `None` for any other pair.
+    pub fn component_bits(format: u32, type_: u32) -> Option<[u8; 4]> {
+        Some(match (format, type_) {
+            (RGBA, UNSIGNED_BYTE) => [8, 8, 8, 8],
+            (RGB, UNSIGNED_BYTE) => [8, 8, 8, 0],
+            (RGBA, UNSIGNED_SHORT_4_4_4_4) => [4, 4, 4, 4],
+            (RGBA, UNSIGNED_SHORT_5_5_5_1) => [5, 5, 5, 1],
+            (RGB, UNSIGNED_SHORT_5_6_5) => [5, 6, 5, 0],
+            (LUMINANCE_ALPHA, UNSIGNED_BYTE) => [8, 0, 0, 8],
+            (LUMINANCE, UNSIGNED_BYTE) => [8, 0, 0, 0],
+            (ALPHA, UNSIGNED_BYTE) => [0, 0, 0, 8],
+            _ => return None,
+        })
+    }
+
+    /// Whether a copy from a color buffer of the `source` pair into an
+    /// image of the `dest` pair changes a component's size. GLES 2.0 allows
+    /// any such copy that Table 3.9 allows (§3.7.2); WebGL 2 refuses one as
+    /// a single CopyTexSubImage2D, since ES 3.0.6 §3.8.5 makes a sized
+    /// destination's component sizes "exactly match the corresponding
+    /// component sizes of the source buffer's effective internal format",
+    /// and WebGL 2 holds every GLES 2.0 image at its sized effective
+    /// format. The executor then copies in steps WebGL 2 accepts. A
+    /// component the destination lacks is not compared; invalid pairs
+    /// compare as converting.
+    pub fn copy_converts(source: (u32, u32), dest: (u32, u32)) -> bool {
+        let (Some(from), Some(to)) = (component_bits(source.0, source.1), component_bits(dest.0, dest.1)) else {
+            return true;
+        };
+        from.iter().zip(&to).any(|(&f, &t)| t != 0 && f != t)
+    }
+
+    /// Writes one RGBA8 pixel into `out` as one pixel of a valid pair: each
+    /// component converted to the type's bits by round to nearest (ES 2.0
+    /// Table 4.4, `c = (2^N - 1) f`), and the image's components taken as
+    /// ES 2.0 §3.7.2's Table 3.9 conversion takes them (luminance from red).
+    /// A packed type's first component is in its most significant bits
+    /// (Table 3.6), stored little-endian. `out` holds `bytes_per_pixel`
+    /// bytes; an invalid pair writes nothing.
+    pub fn pack_rgba8(rgba: &[u8; 4], format: u32, type_: u32, out: &mut [u8]) {
+        let fields: &[u32] = match type_ {
+            UNSIGNED_SHORT_5_6_5 => &[5, 6, 5],
+            UNSIGNED_SHORT_4_4_4_4 => &[4, 4, 4, 4],
+            UNSIGNED_SHORT_5_5_5_1 => &[5, 5, 5, 1],
+            _ => {
+                let [r, g, b, a] = *rgba;
+                match format {
+                    RGBA => out[..4].copy_from_slice(&[r, g, b, a]),
+                    RGB => out[..3].copy_from_slice(&[r, g, b]),
+                    LUMINANCE_ALPHA => out[..2].copy_from_slice(&[r, a]),
+                    LUMINANCE => out[0] = r,
+                    ALPHA => out[0] = a,
+                    _ => {}
+                }
+                return;
+            }
+        };
+        let mut packed = 0u32;
+        let mut shift = 16;
+        for (&v, &bits) in rgba.iter().zip(fields) {
+            shift -= bits;
+            let max = (1u32 << bits) - 1;
+            packed |= ((u32::from(v) * max * 2 + 255) / 510) << shift;
+        }
+        out[..2].copy_from_slice(&(packed as u16).to_le_bytes());
     }
 
     /// The bytes of a `width`x`height` image of a valid pair in tight rows,
@@ -809,7 +887,12 @@ pub struct TextureCopy {
     pub height: i32,
 }
 
-/// `TextureCopySub`'s payload: nine words in this order.
+/// `TextureCopySub`'s payload: thirteen words in this order. `format` and
+/// `type_` are the destination image's pair; `source_format` and
+/// `source_type` the bound color buffer's, as the guest driver models them
+/// (an RGBA8 surface is RGBA/UNSIGNED_BYTE). Both are `tex::PIXEL_FORMATS`
+/// pairs, the source's of RGB or RGBA. The rectangle lies inside the
+/// bound color buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureCopySub {
     pub texture: u32,
@@ -821,6 +904,10 @@ pub struct TextureCopySub {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    pub format: u32,
+    pub type_: u32,
+    pub source_format: u32,
+    pub source_type: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -980,7 +1067,7 @@ impl<'a> Encoder<'a> {
     pub fn texture_copy_sub(&mut self, t: &TextureCopySub) -> Result<(), StreamError> {
         let w = [
             t.texture, t.face, t.level as u32, t.xoffset as u32, t.yoffset as u32, t.x as u32, t.y as u32,
-            t.width as u32, t.height as u32,
+            t.width as u32, t.height as u32, t.format, t.type_, t.source_format, t.source_type,
         ];
         self.words(Op::TextureCopySub, &w)
     }
@@ -1223,6 +1310,10 @@ impl<'a> RecordIter<'a> {
                 y: i32_at(p, 24),
                 width: i32_at(p, 28),
                 height: i32_at(p, 32),
+                format: u32_at(p, 36),
+                type_: u32_at(p, 40),
+                source_format: u32_at(p, 44),
+                source_type: u32_at(p, 48),
             }),
             Op::TextureParam => {
                 Command::TextureParam { texture: u32_at(p, 0), pname: u32_at(p, 4), value: u32_at(p, 8) }
@@ -1507,6 +1598,8 @@ mod tests {
         };
         let copy_sub = TextureCopySub {
             texture: 4, face: tex::TEXTURE_2D, level: 0, xoffset: 1, yoffset: 1, x: 7, y: 8, width: 2, height: 2,
+            format: tex::LUMINANCE_ALPHA, type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA,
+            source_type: tex::UNSIGNED_SHORT_4_4_4_4,
         };
         let commands = [
             Command::TextureCreate { texture: 3, target: tex::TEXTURE_CUBE_MAP },
@@ -1526,7 +1619,7 @@ mod tests {
         let n = e.finish().unwrap();
         let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
         assert_eq!(decoded, commands);
-        let payloads: u32 = [8, 36, 40, 32, 36, 12, 4, 4].iter().sum();
+        let payloads: u32 = [8, 36, 40, 32, 52, 12, 4, 4].iter().sum();
         assert_eq!(n, STREAM_HEADER_SIZE + commands.len() * RECORD_HEADER_SIZE + payloads as usize);
     }
 
@@ -1645,12 +1738,66 @@ mod tests {
     }
 
     #[test]
-    fn rejects_version_6_stream() {
+    fn rejects_version_7_stream() {
         let mut buf = [0u8; 256];
         let n = sample(&mut buf);
-        let mut v6 = buf[..n].to_vec();
-        v6[4..6].copy_from_slice(&6u16.to_le_bytes());
-        assert_eq!(decode(&v6).err(), Some(StreamError::BadVersion));
+        let mut v7 = buf[..n].to_vec();
+        v7[4..6].copy_from_slice(&7u16.to_le_bytes());
+        assert_eq!(decode(&v7).err(), Some(StreamError::BadVersion));
+    }
+
+    #[test]
+    fn copies_convert_when_a_destination_component_size_differs() {
+        use tex::*;
+        let surface = (RGBA, UNSIGNED_BYTE);
+        let rgba4 = (RGBA, UNSIGNED_SHORT_4_4_4_4);
+        // Same sizes, or components the destination lacks: one WebGL copy.
+        assert!(!copy_converts(surface, surface));
+        assert!(!copy_converts(surface, (RGB, UNSIGNED_BYTE)));
+        assert!(!copy_converts(surface, (LUMINANCE_ALPHA, UNSIGNED_BYTE)));
+        assert!(!copy_converts(surface, (ALPHA, UNSIGNED_BYTE)));
+        assert!(!copy_converts(rgba4, rgba4));
+        assert!(!copy_converts((RGB, UNSIGNED_SHORT_5_6_5), (RGB, UNSIGNED_SHORT_5_6_5)));
+        // Task 6 review's four, and their neighbours.
+        assert!(copy_converts(rgba4, surface));
+        assert!(copy_converts(surface, rgba4));
+        assert!(copy_converts(surface, (RGB, UNSIGNED_SHORT_5_6_5)));
+        assert!(copy_converts(rgba4, (LUMINANCE_ALPHA, UNSIGNED_BYTE)));
+        assert!(copy_converts(rgba4, (LUMINANCE, UNSIGNED_BYTE)));
+        assert!(copy_converts((RGBA, UNSIGNED_SHORT_5_5_5_1), (RGB, UNSIGNED_SHORT_5_6_5)));
+        assert!(copy_converts((RGBA, UNSIGNED_SHORT_5_5_5_1), (ALPHA, UNSIGNED_BYTE)));
+        assert!(copy_converts(surface, (RGBA, 0x1234)));
+    }
+
+    #[test]
+    fn rgba8_packs_into_every_pair() {
+        use tex::*;
+        let mut out = [0u8; 4];
+        let px = [255, 0, 255, 128];
+        pack_rgba8(&px, RGB, UNSIGNED_SHORT_5_6_5, &mut out);
+        assert_eq!(u16::from_le_bytes([out[0], out[1]]), 0xF81F);
+        pack_rgba8(&[51, 102, 153, 255], RGBA, UNSIGNED_SHORT_4_4_4_4, &mut out);
+        assert_eq!(u16::from_le_bytes([out[0], out[1]]), 0x369F);
+        pack_rgba8(&[255, 255, 0, 127], RGBA, UNSIGNED_SHORT_5_5_5_1, &mut out);
+        assert_eq!(u16::from_le_bytes([out[0], out[1]]), 0xFFC0);
+        for (format, want) in [
+            (RGBA, &[1u8, 2, 3, 4][..]),
+            (RGB, &[1, 2, 3][..]),
+            (LUMINANCE_ALPHA, &[1, 4][..]),
+            (LUMINANCE, &[1][..]),
+            (ALPHA, &[4][..]),
+        ] {
+            let mut out = [0xeeu8; 4];
+            pack_rgba8(&[1, 2, 3, 4], format, UNSIGNED_BYTE, &mut out);
+            assert_eq!(&out[..want.len()], want, "{format:#x}");
+            assert!(out[want.len()..].iter().all(|&b| b == 0xee));
+        }
+        // Every 4-bit value expanded to bytes packs back to itself.
+        for v in 0..16u16 {
+            let b = v as u8 * 17;
+            pack_rgba8(&[b; 4], RGBA, UNSIGNED_SHORT_4_4_4_4, &mut out);
+            assert_eq!(u16::from_le_bytes([out[0], out[1]]), v << 12 | v << 8 | v << 4 | v);
+        }
     }
 
     #[test]

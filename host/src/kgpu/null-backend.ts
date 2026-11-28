@@ -34,6 +34,7 @@ export function createNullBackend(): KgpuBackend {
     textureSubImage: () => -ENODEV,
     textureCopy: () => -ENODEV,
     textureCopySub: () => -ENODEV,
+    textureBlitSub: () => -ENODEV,
     textureParam: () => -ENODEV,
     generateMipmap: () => -ENODEV,
     createBuffer: () => -ENODEV,

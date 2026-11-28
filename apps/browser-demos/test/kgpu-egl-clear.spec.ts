@@ -32,6 +32,10 @@ const expected = [...[0, 63, 127].map(i => `pixel ${i} 51 102 153 255`), 'egl ok
 const fboExpected = [
     'texture 51 102 153 255', 'texture pair 0x1908 0x8033 0x369f', 'copy 51 102 153 255',
     'renderbuffer 255 0 255 255', 'renderbuffer 565 0xf81f pad 0xeeee row2 0xf81f', 'default 51 102 153 255',
+    // Step 5: copies between component sizes, which WebGL 2 makes in more
+    // than one step (ES 3.0 §3.8.5, Ruling S17).
+    'surface to 4444 51 102 153 255', 'surface to 565 255 0 255 255', '4444 to rgba8 51 102 153 255',
+    '4444 to luminance_alpha 51 102 153 255', 'copies from 4444 51 102 153 255',
     'fbo ok', '',
 ].join('\n');
 let out: string;

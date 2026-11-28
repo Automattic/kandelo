@@ -12,7 +12,9 @@
  * and are made with UNPACK_ALIGNMENT 1. Each kgpu renderbuffer and
  * framebuffer object is a WebGL one; with a framebuffer object bound it is
  * the target of the context's clears, reads and copies, and otherwise the
- * bound surface is. The 1x1 canvas is never drawn to.
+ * bound surface is. The 1x1 canvas is never drawn to. A copy between
+ * component sizes into an RGB or RGBA image is a blit into that image,
+ * attached to one scratch framebuffer for the call (`textureBlitSub`).
  *
  * WHY per-context state is kept here: all kgpu contexts share one GL
  * context, whose clear values, viewport, scissor, write masks, dither and
@@ -29,12 +31,16 @@
  * the device (every context lost, no renderer until a restart) instead of
  * leaving a device that claims a renderer it no longer has.
  */
-import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM, type KgpuBackend } from "./backend.ts";
+import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOTSUP, type KgpuBackend } from "./backend.ts";
 
 // WebGL 2 enumerants (the WebGL 2 specification's values), named here so the
 // backend does not depend on the context object exposing them.
 const GL = {
   FRAMEBUFFER: 0x8d40,
+  READ_FRAMEBUFFER: 0x8ca8,
+  DRAW_FRAMEBUFFER: 0x8ca9,
+  COLOR_BUFFER_BIT: 0x4000,
+  NEAREST: 0x2600,
   RENDERBUFFER: 0x8d41,
   RGBA8: 0x8058,
   COLOR_ATTACHMENT0: 0x8ce0,
@@ -73,6 +79,8 @@ export interface KgpuGl {
   framebufferRenderbuffer(target: number, attachment: number, renderbufferTarget: number, renderbuffer: unknown): void;
   framebufferTexture2D(target: number, attachment: number, textarget: number, texture: unknown, level: number): void;
   checkFramebufferStatus(target: number): number;
+  blitFramebuffer(srcX0: number, srcY0: number, srcX1: number, srcY1: number, dstX0: number, dstY0: number,
+    dstX1: number, dstY1: number, mask: number, filter: number): void;
   viewport(x: number, y: number, w: number, h: number): void;
   enable(capability: number): void;
   disable(capability: number): void;
@@ -192,6 +200,9 @@ export function createOffscreenWebgl2(): KgpuWebgl2Context | null {
 export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: () => void): KgpuBackend {
   const contexts = new Map<number, Context>();
   let lost = false;
+  /** The framebuffer a blit draws into: one per GL context, holding the
+   * destination image only for the length of a `textureBlitSub`. */
+  let blitTarget: unknown = null;
   canvas?.addEventListener("webglcontextlost", (event) => {
     // Without preventDefault the browser never offers a restore; slice 1
     // does not restore either, but the loss must stay observable.
@@ -405,6 +416,31 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (!texture || !target(context)) return -ENOENT;
       gl.copyTexSubImage2D(face, level, xoffset, yoffset, x, y, width, height);
       return status();
+    },
+    textureBlitSub(context, name, face, level, xoffset, yoffset, x, y, width, height) {
+      const texture = contexts.get(context)?.textures.get(name);
+      if (!texture || !target(context)) return -ENOENT;
+      blitTarget ??= gl.createFramebuffer();
+      if (!blitTarget) return -ENOMEM;
+      gl.bindFramebuffer(GL.DRAW_FRAMEBUFFER, blitTarget);
+      gl.framebufferTexture2D(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, face, texture.texture, level);
+      let result: number;
+      if (gl.checkFramebufferStatus(GL.DRAW_FRAMEBUFFER) === GL.FRAMEBUFFER_COMPLETE) {
+        // Of the fragment operations only the scissor test affects a blit
+        // (ES 3.0.6 §4.3.3), and a copy obeys none; clears apply each
+        // context's own scissor again.
+        gl.disable(GL.SCISSOR_TEST);
+        gl.blitFramebuffer(x, y, x + width, y + height, xoffset, yoffset, xoffset + width, yoffset + height,
+          GL.COLOR_BUFFER_BIT, GL.NEAREST);
+        result = status();
+      } else {
+        // An image WebGL 2 cannot attach here (a level past its texture's
+        // mipmap range, say) is copied by the executor another way.
+        result = gl.getError() === GL.NO_ERROR && !isLost() ? -ENOTSUP : -EIO;
+      }
+      gl.framebufferTexture2D(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, null, 0);
+      gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+      return result;
     },
     textureParam(context, name, pname, value) {
       const texture = bindTexture(context, name);

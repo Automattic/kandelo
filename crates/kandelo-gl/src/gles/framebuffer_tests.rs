@@ -800,3 +800,41 @@ fn oes_rgb8_rgba8_formats_render_read_and_report_their_bits() {
         assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_TYPE), [GL_UNSIGNED_BYTE as i32]);
     }
 }
+
+#[test]
+fn sub_copies_carry_both_pairs_and_clip_to_the_source() {
+    // Ruling S17: the executor needs the image's pair and the color
+    // buffer's to copy between component sizes; texels whose source lies
+    // outside the buffer are left (§4.3.1 leaves them undefined).
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let t = texture(&mut g, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, 8, 8);
+    let f = fbo(&mut g);
+    let src = texture(&mut g, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, 4, 2);
+    attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src);
+    assert_eq!(status(&mut g), GL_FRAMEBUFFER_COMPLETE);
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, t)).unwrap();
+    let from = g.dev.log().len();
+    // From (-1, 1), 6x3 at (2, 3): only x 0..4, y 1..2 of the 4x2 source.
+    copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 2, 3, -1, 1, 6, 3);
+    // Wholly outside: nothing to copy.
+    copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 4, 0, 2, 2);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let copies: Vec<_> = commands_since(&g, from)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::TextureCopySub(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let exec = state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).exec()).unwrap().unwrap();
+    assert_eq!(
+        copies,
+        [kgpu_stream::TextureCopySub {
+            texture: exec, face: GL_TEXTURE_2D, level: 0, xoffset: 3, yoffset: 3, x: 0, y: 1, width: 4, height: 1,
+            format: GL_LUMINANCE_ALPHA, type_: GL_UNSIGNED_BYTE, source_format: GL_RGBA,
+            source_type: GL_UNSIGNED_SHORT_4_4_4_4,
+        }]
+    );
+    unsafe { delete_framebuffers(&mut g, 1, &f) };
+}

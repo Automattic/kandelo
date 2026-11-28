@@ -145,27 +145,11 @@ pub fn convert(tight: &[u8], format: GLenum, from: GLenum, to: GLenum) -> Option
 }
 
 /// Packs one RGBA8 pixel, as the executor reads every color buffer, into
-/// `out` as `format`/`type_`: one of the pairs ReadPixels accepts (RGBA
-/// bytes, RGBA 4444 or 5551, RGB 565). Each component is converted to the
-/// type's bits by round to nearest (Table 4.4, `c = (2^N - 1) f`).
+/// `out` as `format`/`type_`: one of the pairs ReadPixels accepts (RGBA or
+/// RGB bytes, RGBA 4444 or 5551, RGB 565). The rule is the executor's too
+/// (`kgpu_stream::tex::pack_rgba8`): round to nearest (Table 4.4).
 pub fn pack_rgba8(rgba: &[u8], format: GLenum, type_: GLenum, out: &mut [u8]) {
-    let fields: &[u32] = match type_ {
-        GL_UNSIGNED_SHORT_5_6_5 => &[5, 6, 5],
-        GL_UNSIGNED_SHORT_4_4_4_4 => &[4, 4, 4, 4],
-        GL_UNSIGNED_SHORT_5_5_5_1 => &[5, 5, 5, 1],
-        _ => {
-            let n = if format == GL_RGBA { 4 } else { 3 };
-            out[..n].copy_from_slice(&rgba[..n]);
-            return;
-        }
-    };
-    let mut packed = 0u32;
-    let mut shift = 16;
-    for (&v, &bits) in rgba.iter().zip(fields) {
-        shift -= bits;
-        packed |= rescale(u32::from(v), 8, bits) << shift;
-    }
-    out[..2].copy_from_slice(&(packed as u16).to_le_bytes());
+    tex::pack_rgba8(&[rgba[0], rgba[1], rgba[2], rgba[3]], format, type_, out);
 }
 
 #[cfg(test)]

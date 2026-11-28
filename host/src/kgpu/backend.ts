@@ -60,8 +60,17 @@ export interface KgpuBackend {
   /** Specify an image from the bound target's color buffer. */
   textureCopy(context: number, texture: number, face: number, level: number, internalformat: number,
     x: number, y: number, width: number, height: number): number;
-  /** Replace a region of an image from the bound target's color buffer. */
+  /** Replace a region of an image from the bound target's color buffer.
+   * The executor calls it only when no component changes size, which
+   * WebGL 2 copies as one. */
   textureCopySub(context: number, texture: number, face: number, level: number, xoffset: number, yoffset: number,
+    x: number, y: number, width: number, height: number): number;
+  /** Replace a region of an RGB or RGBA image from the bound target's color
+   * buffer whose component sizes differ from the image's, by a blit into
+   * the image (no scissor, mask or dither applies). -ENOTSUP: the image
+   * cannot be a blit target and nothing was written; the executor then
+   * copies through its own memory (`readPixels`, `textureSubImage`). */
+  textureBlitSub(context: number, texture: number, face: number, level: number, xoffset: number, yoffset: number,
     x: number, y: number, width: number, height: number): number;
   /** Set MIN_FILTER, MAG_FILTER, WRAP_S or WRAP_T to a legal value. */
   textureParam(context: number, texture: number, pname: number, value: number): number;
@@ -105,3 +114,6 @@ export interface KgpuBackend {
 
 // Errno values come from the generated ABI, as the executor's do.
 export const { ENODEV, EIO, EEXIST, ENOENT, EINVAL, EFAULT, ENOMEM } = ERRNO;
+/** The executor's ENOTSUP, which Linux and the generated ABI spell
+ * EOPNOTSUPP (95). */
+export const ENOTSUP = ERRNO.EOPNOTSUPP;

@@ -228,6 +228,10 @@ describe('kandelo-gl on the kgpu host', () => {
   const fboExpected = [
     'texture 51 102 153 255', 'texture pair 0x1908 0x8033 0x369f', 'copy 51 102 153 255',
     'renderbuffer 255 0 255 255', 'renderbuffer 565 0xf81f pad 0xeeee row2 0xf81f', 'default 51 102 153 255',
+    // Step 5: copies between component sizes, which WebGL 2 makes in more
+    // than one step (ES 3.0 §3.8.5, Ruling S17).
+    'surface to 4444 51 102 153 255', 'surface to 565 255 0 255 255', '4444 to rgba8 51 102 153 255',
+    '4444 to luminance_alpha 51 102 153 255', 'copies from 4444 51 102 153 255',
     'fbo ok', '',
   ].join('\n');
 
@@ -369,7 +373,7 @@ describe('kgpu record assembly', () => {
 // does with an upload's extents (`#gather`) and a readback's size.
 describe('GPU worker uploads', () => {
   /** kgpu-stream's KGPU_STREAM_VERSION. */
-  const STREAM_VERSION = 7;
+  const STREAM_VERSION = 8;
   const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
   const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
   const EFAULT = 14, ENOMEM = 12;

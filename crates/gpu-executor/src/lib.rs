@@ -48,8 +48,10 @@
 //!   a `tex::PIXEL_FORMATS` pair with the internal format equal to the
 //!   format; offsets and sizes are non-negative; a parameter value must be
 //!   legal (`tex::param_valid`); upload data must be a READ buffer holding
-//!   at least the image's tight bytes; and a copy needs a bound surface.
-//!   Each violation is `EINVAL`. Whether a region fits an image the
+//!   at least the image's tight bytes; a copy needs a bound surface; and a
+//!   sub-copy names its destination image's pair and a color buffer's
+//!   (RGB or RGBA) as `tex::PIXEL_FORMATS` pairs. Each violation is
+//!   `EINVAL`. Whether a region fits an image the
 //!   executor does not track: the guest driver models image sizes, and a
 //!   platform refusal faults the context (`EIO`).
 //! - Buffer commands keep the context's buffer table (name -> store size)
@@ -82,6 +84,20 @@
 //!   decide: the guest driver models completeness, and a platform refusal
 //!   faults the context (`EIO`).
 //!
+//! A sub-copy whose source and destination component sizes differ
+//! (`tex::copy_converts`) is legal GLES 2.0 that WebGL 2 refuses as one
+//! CopyTexSubImage2D (ES 3.0.6 §3.8.5), so the executor makes it in steps
+//! WebGL 2 accepts (Ruling S17), with no guest wait:
+//!
+//! - into an RGB or RGBA image, a blit from the bound color buffer into
+//!   the image (`Backend::texture_blit_sub`), which converts between
+//!   fixed-point formats (ES 3.0.6 §4.3.3);
+//! - into an ALPHA, LUMINANCE or LUMINANCE_ALPHA image, which no WebGL 2
+//!   framebuffer can hold, or one the backend cannot attach for a blit:
+//!   the source rows are read as RGBA8 into executor memory, converted
+//!   (`tex::pack_rgba8`) and uploaded, `COPY_CHUNK_BYTES` of RGBA8 at a
+//!   time so a 4096-wide copy holds 16 rows, not the whole image.
+//!
 //! A context is accepted only if the renderer meets every limit behind the
 //! guest driver's fixed implementation values
 //! (`kgpu_stream::REQUIRED_LIMITS`): otherwise the driver would report a
@@ -111,7 +127,8 @@ use alloc::vec::Vec;
 use backend::Backend;
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
-    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, buf, fb, tex,
+    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
+    TextureSubImage, buf, fb, tex,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -152,6 +169,11 @@ const ENOMEM: i32 = neg(Errno::ENOMEM);
 const ENOSPC: i32 = neg(Errno::ENOSPC);
 const ENOTSUP: i32 = neg(Errno::ENOTSUP);
 
+/// The most RGBA8 bytes a sub-copy through executor memory reads at once
+/// (module docs). The executor's memory is at most 16 MiB, of which the
+/// shell's transport buffers take about 6; 256 KiB is 16 rows of the
+/// widest image, and the converted rows take at most as much again.
+pub const COPY_CHUNK_BYTES: usize = 256 << 10;
 /// A context's surface names and which one is bound, in a fixed array so
 /// validating a stream against a scratch copy never allocates.
 #[derive(Clone, Copy, Debug)]
@@ -327,6 +349,9 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
             if !non_negative(&[t.xoffset, t.yoffset, t.width, t.height])
                 || i64::from(t.xoffset) + i64::from(t.width) > i64::from(max)
                 || i64::from(t.yoffset) + i64::from(t.height) > i64::from(max)
+                || tex::bytes_per_pixel(t.format, t.type_).is_none()
+                || tex::bytes_per_pixel(t.source_format, t.source_type).is_none()
+                || !matches!(t.source_format, tex::RGB | tex::RGBA)
             {
                 return Err(EINVAL);
             }
@@ -765,9 +790,7 @@ impl<B: Backend> Executor<B> {
                 Command::TextureCopy(t) => {
                     self.backend.texture_copy(context, &t).map_err(errno)?
                 }
-                Command::TextureCopySub(t) => {
-                    self.backend.texture_copy_sub(context, &t).map_err(errno)?
-                }
+                Command::TextureCopySub(t) => self.copy_sub(context, &t)?,
                 Command::TextureParam {
                     texture,
                     pname,
@@ -842,6 +865,68 @@ impl<B: Backend> Executor<B> {
                     self.backend.bind_framebuffer(context, framebuffer)
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// A sub-copy: one platform copy when no component changes size, else
+    /// a blit or a copy through executor memory (module docs).
+    fn copy_sub(&mut self, context: u32, t: &TextureCopySub) -> Result<(), i32> {
+        if !tex::copy_converts((t.source_format, t.source_type), (t.format, t.type_)) {
+            return self.backend.texture_copy_sub(context, t).map_err(errno);
+        }
+        if matches!(t.format, tex::RGB | tex::RGBA) {
+            match self.backend.texture_blit_sub(context, t) {
+                Ok(()) => return Ok(()),
+                // The image cannot be a blit target; nothing was written.
+                Err(ENOTSUP) => {}
+                Err(status) => return Err(errno(status)),
+            }
+        }
+        self.copy_sub_through_memory(context, t)
+    }
+
+    /// Reads the copy's source rows as RGBA8 into executor memory, converts
+    /// them to the image's pair and uploads them, `COPY_CHUNK_BYTES` of
+    /// RGBA8 at a time. Rows run bottom to top, as GL reads and uploads.
+    fn copy_sub_through_memory(&mut self, context: u32, t: &TextureCopySub) -> Result<(), i32> {
+        let bpp = tex::bytes_per_pixel(t.format, t.type_).ok_or(EINVAL)? as usize;
+        let (width, height) = (t.width as usize, t.height as usize);
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let rows_per_chunk = (COPY_CHUNK_BYTES / (width * 4)).clamp(1, height);
+        let mut rgba = Vec::new();
+        let mut out = Vec::new();
+        rgba.try_reserve_exact(rows_per_chunk * width * 4).map_err(|_| ENOMEM)?;
+        out.try_reserve_exact(rows_per_chunk * width * bpp).map_err(|_| ENOMEM)?;
+        rgba.resize(rows_per_chunk * width * 4, 0);
+        out.resize(rows_per_chunk * width * bpp, 0);
+        let mut row = 0;
+        while row < height {
+            let rows = rows_per_chunk.min(height - row);
+            // `row` is below `height`, an i32, so these fit.
+            let (y, yoffset, n) = (t.y + row as i32, t.yoffset + row as i32, rows as i32);
+            let src = &mut rgba[..rows * width * 4];
+            self.backend.read_rgba8(context, t.x, y, t.width, n, src).map_err(errno)?;
+            let dst = &mut out[..rows * width * bpp];
+            for (px, o) in src.chunks_exact(4).zip(dst.chunks_exact_mut(bpp)) {
+                tex::pack_rgba8(&[px[0], px[1], px[2], px[3]], t.format, t.type_, o);
+            }
+            let sub = TextureSubImage {
+                texture: t.texture,
+                face: t.face,
+                level: t.level,
+                x: t.xoffset,
+                y: yoffset,
+                width: t.width,
+                height: n,
+                format: t.format,
+                type_: t.type_,
+                buffer: 0,
+            };
+            self.backend.texture_sub_image_bytes(context, &sub, dst).map_err(errno)?;
+            row += rows;
         }
         Ok(())
     }

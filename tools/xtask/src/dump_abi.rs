@@ -6198,9 +6198,12 @@ fn render_kgpu_stream_header() -> String {
          \tuint32_t internalformat;\n\
          \tint32_t x, y, width, height;\n\
          };\n\
+         /* format/type: the image's pair; source_format/source_type: the\n\
+         \x20* bound color buffer's (stream version 8). */\n\
          struct __attribute__((packed)) kgpu_texture_copy_sub {\n\
          \tuint32_t texture, face;\n\
          \tint32_t level, xoffset, yoffset, x, y, width, height;\n\
+         \tuint32_t format, type, source_format, source_type;\n\
          };\n\
          struct __attribute__((packed)) kgpu_texture_param { uint32_t texture, pname, value; };\n\
          struct __attribute__((packed)) kgpu_generate_mipmap { uint32_t texture; };\n\

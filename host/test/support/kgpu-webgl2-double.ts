@@ -16,7 +16,13 @@
 // take renderbuffers of the ES 2 formats (stored as RGBA8 quantized to the
 // format's bits, or depth and stencil values) and texture images at level 0,
 // with WebGL 2's completeness: renderable formats, equal sizes, and depth
-// and stencil as different images unsupported. And it models buffers:
+// and stencil as different images unsupported. It keeps WebGL 2's separate
+// read and draw framebuffer bindings, refuses a sub-copy between component
+// sizes as ES 3.0.6 §3.8.5 makes WebGL 2 do (an ES 2 image's type checks
+// use its sized effective format, whose sizes must equal the source's), and
+// blits color, unscaled, between framebuffers. Firefox 155, Chromium 153
+// and WebKit accept such copies; the double is strict so the driver never
+// relies on that. And it models buffers:
 // stores, usages, sub-data bounds and WebGL 2's buffer type (WebGL 2.0
 // §5.1): the first bind of an undefined-type buffer fixes it, to element
 // data at ELEMENT_ARRAY_BUFFER and to other data at any other target,
@@ -30,6 +36,7 @@
 // Node's native TypeScript stripping loads this file in the GPU worker, so
 // it uses only erasable syntax.
 
+const READ_FRAMEBUFFER = 0x8ca8, DRAW_FRAMEBUFFER = 0x8ca9, NEAREST = 0x2600;
 const FRAMEBUFFER = 0x8d40, RENDERBUFFER = 0x8d41, RGBA8 = 0x8058, COLOR_ATTACHMENT0 = 0x8ce0;
 const DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0, DEPTH_ATTACHMENT = 0x8d00, DEPTH_STENCIL_ATTACHMENT = 0x821a;
 const STENCIL_ATTACHMENT = 0x8d20, RGBA4 = 0x8056, RGB5_A1 = 0x8057, RGB565 = 0x8d62, RGB8 = 0x8051;
@@ -83,8 +90,8 @@ export interface DoubleRenderbuffer {
   pixels: Uint8Array | null; depth: Float32Array | null; stencil: Uint8Array | null; deleted: boolean;
 }
 type Renderbuffer = DoubleRenderbuffer;
-/** A texture image attached at level 0 of `face`. */
-interface TextureImageRef { texture: DoubleTexture; face: number }
+/** A texture image attached: `level` of `face`. */
+interface TextureImageRef { texture: DoubleTexture; face: number; level: number }
 type Attached = Renderbuffer | TextureImageRef;
 interface Framebuffer { color: Attached | null; depth: Attached | null; stencil: Attached | null; deleted: boolean }
 const isImageRef = (a: Attached | null): a is TextureImageRef => !!a && 'texture' in a;
@@ -134,6 +141,16 @@ function unpackPixel(bytes: Uint8Array, format: number, type: number): number[] 
 
 /** The texture formats WebGL 2 renders color to (ES 3.0's color-renderable
  * effective formats of the ES 2 pairs). */
+/** The red, green, blue and alpha bits of each ES 2 pair's sized effective
+ * format (ES 3.0.6 Table 3.12; luminance matches red, §3.8.5): what a copy
+ * into an image compares, and a color buffer's bits as a copy source. */
+const COPY_BITS: Record<string, number[]> = {
+  [`${RGBA}/${UNSIGNED_BYTE}`]: [8, 8, 8, 8], [`${RGB}/${UNSIGNED_BYTE}`]: [8, 8, 8, 0],
+  [`${RGBA}/${US_4444}`]: [4, 4, 4, 4], [`${RGBA}/${US_5551}`]: [5, 5, 5, 1], [`${RGB}/${US_565}`]: [5, 6, 5, 0],
+  [`${LUMINANCE_ALPHA}/${UNSIGNED_BYTE}`]: [8, 0, 0, 8], [`${LUMINANCE}/${UNSIGNED_BYTE}`]: [8, 0, 0, 0],
+  [`${ALPHA}/${UNSIGNED_BYTE}`]: [0, 0, 0, 8],
+};
+
 const RENDERABLE_TEXTURE = new Set([`${RGBA}/${UNSIGNED_BYTE}`, `${RGB}/${UNSIGNED_BYTE}`, `${RGBA}/${US_4444}`,
   `${RGBA}/${US_5551}`, `${RGB}/${US_565}`]);
 
@@ -164,7 +181,12 @@ const LIMITS: Record<number, number | number[]> = {
 export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   const canvas = new EventTarget();
   let clears = 0;
-  let framebuffer: Framebuffer | null = null;
+  // FRAMEBUFFER binds both; READ_FRAMEBUFFER and DRAW_FRAMEBUFFER one each.
+  let readFramebuffer: Framebuffer | null = null;
+  let drawFramebuffer: Framebuffer | null = null;
+  /** The framebuffer a framebuffer target names. */
+  const boundTo = (target: number): Framebuffer | null | undefined =>
+    target === READ_FRAMEBUFFER ? readFramebuffer : target === FRAMEBUFFER || target === DRAW_FRAMEBUFFER ? drawFramebuffer : undefined;
   let renderbuffer: Renderbuffer | null = null;
   let clear: [number, number, number, number] = [0, 0, 0, 0];
   let clearDepth = 1, clearStencil = 0;
@@ -190,14 +212,19 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     createFramebuffer: (): Framebuffer => ({ color: null, depth: null, stencil: null, deleted: false }),
     createRenderbuffer: (): Renderbuffer =>
       ({ width: 0, height: 0, format: 0, pixels: null, depth: null, stencil: null, deleted: false }),
-    deleteFramebuffer(fb: Framebuffer | null) { if (fb) fb.deleted = true; if (framebuffer === fb) framebuffer = null; },
+    deleteFramebuffer(fb: Framebuffer | null) {
+      if (fb) fb.deleted = true;
+      if (readFramebuffer === fb) readFramebuffer = null;
+      if (drawFramebuffer === fb) drawFramebuffer = null;
+    },
     deleteRenderbuffer(rb: Renderbuffer | null) {
       if (rb) { rb.deleted = true; rb.pixels = rb.depth = rb.stencil = null; }
       if (renderbuffer === rb) renderbuffer = null;
     },
     bindFramebuffer(target: number, fb: Framebuffer | null) {
-      if (target !== FRAMEBUFFER || fb?.deleted) return fail(INVALID_OPERATION);
-      framebuffer = fb;
+      if (boundTo(target) === undefined || fb?.deleted) return fail(INVALID_OPERATION);
+      if (target !== DRAW_FRAMEBUFFER) readFramebuffer = fb;
+      if (target !== READ_FRAMEBUFFER) drawFramebuffer = fb;
     },
     bindRenderbuffer(target: number, rb: Renderbuffer | null) {
       if (target !== RENDERBUFFER || rb?.deleted) return fail(INVALID_OPERATION);
@@ -215,23 +242,25 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (format === DEPTH24_STENCIL8 || format === STENCIL_INDEX8) renderbuffer.stencil = new Uint8Array(width * height);
     },
     framebufferRenderbuffer(target: number, attachment: number, rbTarget: number, rb: Renderbuffer | null) {
-      if (target !== FRAMEBUFFER || rbTarget !== RENDERBUFFER || !framebuffer) return fail(INVALID_OPERATION);
+      const fb = boundTo(target);
+      if (!fb || rbTarget !== RENDERBUFFER) return fail(INVALID_OPERATION);
       if (rb?.deleted) return fail(INVALID_OPERATION);
-      gl.attachTo(attachment, rb);
+      gl.attachTo(fb, attachment, rb);
     },
     framebufferTexture2D(target: number, attachment: number, textarget: number, texture: DoubleTexture | null, level: number) {
-      if (target !== FRAMEBUFFER || !framebuffer) return fail(INVALID_OPERATION);
+      const fb = boundTo(target);
+      if (!fb) return fail(INVALID_OPERATION);
       if (texture?.deleted) return fail(INVALID_OPERATION);
       if (texture) {
         const cube = textarget >= CUBE_POSITIVE_X && textarget <= CUBE_NEGATIVE_Z;
         if (texture.target !== (cube ? TEXTURE_CUBE_MAP : textarget === TEXTURE_2D ? TEXTURE_2D : -1)) return fail(INVALID_OPERATION);
-        // The backend attaches level 0 only, as GLES 2.0 does.
-        if (level !== 0) return fail(INVALID_VALUE);
+        // WebGL 2 attaches any level; GLES 2.0 programs attach level 0, and
+        // the backend's blits attach the level they write.
+        if (level < 0 || level > 13) return fail(INVALID_VALUE);
       }
-      gl.attachTo(attachment, texture ? { texture, face: textarget } : null);
+      gl.attachTo(fb, attachment, texture ? { texture, face: textarget, level } : null);
     },
-    attachTo(attachment: number, image: Attached | null) {
-      const fb = framebuffer!;
+    attachTo(fb: Framebuffer, attachment: number, image: Attached | null) {
       if (attachment === COLOR_ATTACHMENT0) fb.color = image;
       else if (attachment === DEPTH_ATTACHMENT) fb.depth = image;
       else if (attachment === STENCIL_ATTACHMENT) fb.stencil = image;
@@ -241,7 +270,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     /** An attached image's size, and whether it holds what `point` needs. */
     imageOf(a: Attached, point: 'color' | 'depth' | 'stencil'): { width: number; height: number; ok: boolean } {
       if (isImageRef(a)) {
-        const image = a.texture.images.get(`${a.face}:0`);
+        const image = a.texture.images.get(`${a.face}:${a.level}`);
         if (!image || a.texture.deleted) return { width: 0, height: 0, ok: false };
         return { width: image.width, height: image.height, ok: point === 'color' && RENDERABLE_TEXTURE.has(`${image.format}/${image.type}`) };
       }
@@ -249,22 +278,24 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       return { width: a.width, height: a.height, ok: ok && !a.deleted };
     },
     checkFramebufferStatus(target: number): number {
-      if (target !== FRAMEBUFFER || !framebuffer) return FRAMEBUFFER_COMPLETE; // the default framebuffer
-      const points = (['color', 'depth', 'stencil'] as const).filter(p => framebuffer![p]);
+      const framebuffer = boundTo(target);
+      if (!framebuffer) return FRAMEBUFFER_COMPLETE; // the default framebuffer
+      const points = (['color', 'depth', 'stencil'] as const).filter(p => framebuffer[p]);
       if (points.length === 0) return FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
-      const images = points.map(p => gl.imageOf(framebuffer![p]!, p));
+      const images = points.map(p => gl.imageOf(framebuffer[p]!, p));
       if (images.some(i => !i.ok || i.width === 0 || i.height === 0)) return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
       if (images.some(i => i.width !== images[0]!.width || i.height !== images[0]!.height)) return FRAMEBUFFER_INCOMPLETE_DIMENSIONS;
       // WebGL 2: depth and stencil attachments must be the same image.
       if (framebuffer.depth && framebuffer.stencil && framebuffer.depth !== framebuffer.stencil) return FRAMEBUFFER_UNSUPPORTED;
       return FRAMEBUFFER_COMPLETE;
     },
-    /** The bound framebuffer's color buffer, read and written as RGBA8. */
-    colorTarget(): { width: number; height: number; get(x: number, y: number): number[]; set(x: number, y: number, rgba: number[], mask: boolean[]): void } | null {
-      const color = framebuffer?.color;
+    /** A framebuffer's color buffer (the read framebuffer's by default),
+     * read and written as RGBA8. */
+    colorTarget(fb: Framebuffer | null = readFramebuffer): { width: number; height: number; get(x: number, y: number): number[]; set(x: number, y: number, rgba: number[], mask: boolean[]): void } | null {
+      const color = fb?.color;
       if (!color) return null;
       if (isImageRef(color)) {
-        const image = color.texture.images.get(`${color.face}:0`);
+        const image = color.texture.images.get(`${color.face}:${color.level}`);
         if (!image) return null;
         const bpp = PIXEL_FORMATS[`${image.format}/${image.type}`]!;
         const at = (x: number, y: number) => (y * image.width + x) * bpp;
@@ -421,11 +452,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     /** The type WebGL 2 gives an image copied as unsized `format` from the
      * bound color buffer (ES 3.0's effective internal format). */
     copyType(format: number): number {
-      const color = framebuffer?.color;
+      const color = readFramebuffer?.color;
       let type = UNSIGNED_BYTE;
       if (isImageRef(color ?? null)) {
         const ref = color as TextureImageRef;
-        type = ref.texture.images.get(`${ref.face}:0`)?.type ?? UNSIGNED_BYTE;
+        type = ref.texture.images.get(`${ref.face}:${ref.level}`)?.type ?? UNSIGNED_BYTE;
       } else if (color) {
         type = { [RGBA4]: US_4444, [RGB5_A1]: US_5551, [RGB565]: US_565 }[(color as Renderbuffer).format] ?? UNSIGNED_BYTE;
       }
@@ -435,11 +466,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     copyTexImage2D(target: number, level: number, internalformat: number, x: number, y: number, width: number,
       height: number, border: number) {
       const [texture, face] = boundFor(target);
-      if (gl.checkFramebufferStatus(FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
+      if (gl.checkFramebufferStatus(READ_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
       const type = gl.copyType(internalformat);
       const bpp = PIXEL_FORMATS[`${internalformat}/${type}`];
       if (!texture || bpp === undefined || !gl.colorTarget()) return fail(INVALID_OPERATION);
-      if (isImageRef(framebuffer?.color ?? null) && (framebuffer!.color as TextureImageRef).texture === texture) {
+      if (isImageRef(readFramebuffer?.color ?? null) && (readFramebuffer!.color as TextureImageRef).texture === texture) {
         return fail(INVALID_OPERATION); // WebGL 2 refuses the feedback loop.
       }
       if (width < 0 || height < 0 || border !== 0) return fail(INVALID_VALUE);
@@ -453,15 +484,52 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       width: number, height: number) {
       const [texture, face] = boundFor(target);
       const image = texture?.images.get(`${face}:${level}`);
-      if (gl.checkFramebufferStatus(FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
+      if (gl.checkFramebufferStatus(READ_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
       if (!texture || !image || !gl.colorTarget()) return fail(INVALID_OPERATION);
-      if (isImageRef(framebuffer?.color ?? null) && (framebuffer!.color as TextureImageRef).texture === texture) {
+      if (isImageRef(readFramebuffer?.color ?? null) && (readFramebuffer!.color as TextureImageRef).texture === texture) {
         return fail(INVALID_OPERATION); // WebGL 2 refuses the feedback loop.
       }
+      // ES 3.0.6 §3.8.5: a copy may not change the size of any component
+      // the image's sized effective format has.
+      const want = COPY_BITS[`${image.format}/${image.type}`]!, have = gl.sourceBits();
+      if (want.some((bits, c) => bits !== 0 && bits !== have[c])) return fail(INVALID_OPERATION);
       if (xoffset < 0 || yoffset < 0 || xoffset + width > image.width || yoffset + height > image.height) return fail(INVALID_VALUE);
       const bpp = PIXEL_FORMATS[`${image.format}/${image.type}`]!;
       for (let r = 0; r < height; r++) for (let c = 0; c < width; c++) {
         image.data.set(packPixel(gl.sourcePixel(x + c, y + r), image.format, image.type), ((yoffset + r) * image.width + xoffset + c) * bpp);
+      }
+    },
+    /** The read color buffer's red, green, blue and alpha bits. */
+    sourceBits(): number[] {
+      const color = readFramebuffer?.color;
+      if (!color) return [0, 0, 0, 0];
+      if (isImageRef(color)) {
+        const image = color.texture.images.get(`${color.face}:${color.level}`)!;
+        return COPY_BITS[`${image.format}/${image.type}`]!;
+      }
+      return COLOR_BITS[color.format] ?? [0, 0, 0, 0];
+    },
+    /** An unscaled color blit (all the backend makes), through the scissor
+     * test only: masks and dither do not apply (ES 3.0.6 §4.3.3). */
+    blitFramebuffer(sx0: number, sy0: number, sx1: number, sy1: number, dx0: number, dy0: number, dx1: number,
+      dy1: number, mask: number, filter: number) {
+      if (mask !== COLOR_BUFFER_BIT || filter !== NEAREST || sx1 - sx0 !== dx1 - dx0 || sy1 - sy0 !== dy1 - dy0) {
+        throw new Error('kgpu WebGL 2 double models only unscaled color blits');
+      }
+      if (gl.checkFramebufferStatus(READ_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE
+        || gl.checkFramebufferStatus(DRAW_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
+      const src = gl.colorTarget(readFramebuffer), dst = gl.colorTarget(drawFramebuffer);
+      if (!src || !dst) return;
+      const a = readFramebuffer?.color, b = drawFramebuffer?.color;
+      if (a === b || (isImageRef(a ?? null) && isImageRef(b ?? null) && (a as TextureImageRef).texture === (b as TextureImageRef).texture
+        && (a as TextureImageRef).face === (b as TextureImageRef).face && (a as TextureImageRef).level === (b as TextureImageRef).level)) {
+        return fail(INVALID_OPERATION); // The same image.
+      }
+      for (let y = Math.max(0, dy0); y < Math.min(dst.height, dy1); y++) for (let x = Math.max(0, dx0); x < Math.min(dst.width, dx1); x++) {
+        if (scissorTest && (x < scissor[0] || y < scissor[1] || x >= scissor[0] + scissor[2] || y >= scissor[1] + scissor[3])) continue;
+        const sx = sx0 + x - dx0, sy = sy0 + y - dy0;
+        if (sx < 0 || sy < 0 || sx >= src.width || sy >= src.height) continue;
+        dst.set(x, y, src.get(sx, sy), [true, true, true, true]);
       }
     },
     texParameteri(target: number, pname: number, value: number) {
@@ -491,11 +559,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     clear(mask: number) {
       if (loseOnFirstClear && clears++ === 0) canvas.dispatchEvent(new Event('kgpu-test-lose'));
       if (lost) return;
-      const fb = framebuffer;
+      const fb = drawFramebuffer;
       if (!fb) return fail(INVALID_OPERATION);
-      if (gl.checkFramebufferStatus(FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
+      if (gl.checkFramebufferStatus(DRAW_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
       void dither; // Dithering a constant clear color changes no RGBA8 value here.
-      const color = gl.colorTarget();
+      const color = gl.colorTarget(fb);
       const size = color ?? gl.imageOf((fb.depth ?? fb.stencil)!, fb.depth ? 'depth' : 'stencil');
       // The rectangle a clear writes: the scissor box when the test is on.
       const [x0, y0, x1, y1] = scissorTest
@@ -527,7 +595,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       return name === 0x0d3a ? new Int32Array(value) : new Float32Array(value);
     },
     readPixels(x: number, y: number, w: number, h: number, format: number, type: number, out: Uint8Array) {
-      if (gl.checkFramebufferStatus(FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
+      if (gl.checkFramebufferStatus(READ_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
       const color = gl.colorTarget();
       if (!color || format !== RGBA || type !== UNSIGNED_BYTE) return fail(INVALID_OPERATION);
       if (w < 0 || h < 0 || out.byteLength < w * h * 4) return fail(INVALID_VALUE);

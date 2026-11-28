@@ -14,7 +14,17 @@
  *  3. clears an RGB565 renderbuffer with a DEPTH_COMPONENT16 one to
  *     (1, 0, 1, 0) and reads 3x2 pixels as RGB/UNSIGNED_SHORT_5_6_5 at
  *     PACK_ALIGNMENT 8, so each 6-byte row is padded to 8;
- *  4. binds the default framebuffer again and reads the pbuffer.
+ *  4. binds the default framebuffer again and reads the pbuffer;
+ *  5. copies between color buffers whose component sizes differ, which
+ *     GLES 2.0 allows and WebGL 2 refuses as one copy (ES 3.0 §3.8.5):
+ *     the RGBA8 pbuffer into the 4444 texture and into an RGB565 texture,
+ *     the 4444 framebuffer into an RGBA/UNSIGNED_BYTE texture and into a
+ *     LUMINANCE_ALPHA texture (CopyTexSubImage2D), and the 4444
+ *     framebuffer into new LUMINANCE_ALPHA and RGB images
+ *     (CopyTexImage2D). Each color copy is read back through a
+ *     framebuffer object; a luminance-alpha texture cannot be read in
+ *     GLES 2.0, so a read of the source after it shows the context
+ *     survived.
  *
  * It prints one line per step and `fbo ok`. Every value printed is exact
  * in the formats used, so the lines are the same on every renderer.
@@ -100,9 +110,9 @@ int main(void) {
   if (!eglMakeCurrent(dpy, surface, surface, context)) return egl_fail("eglMakeCurrent");
 
   /* 1. A texture-backed framebuffer object. */
-  GLuint textures[2], framebuffers[3], renderbuffers[2];
-  glGenTextures(2, textures);
-  glGenFramebuffers(3, framebuffers);
+  GLuint textures[7], framebuffers[5], renderbuffers[2];
+  glGenTextures(7, textures);
+  glGenFramebuffers(5, framebuffers);
   glGenRenderbuffers(2, renderbuffers);
   glBindTexture(GL_TEXTURE_2D, textures[0]);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, WIDTH, HEIGHT, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, NULL);
@@ -157,9 +167,64 @@ int main(void) {
   glClear(GL_COLOR_BUFFER_BIT);
   if (read_uniform("default")) return 1;
 
-  glDeleteFramebuffers(3, framebuffers);
+  /* 5. Sub-copies between sizes. The pbuffer holds (0.2, 0.4, 0.6, 1.0),
+   * exact in both 8 and 4 bits. First the 4444 texture of step 1 is
+   * cleared to red, so the copy is what puts the color back. */
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[0]);
+  glClearColor(1.0f, 0.0f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glBindTexture(GL_TEXTURE_2D, textures[0]);
+  glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, WIDTH, HEIGHT);
+  if (gl_check("glCopyTexSubImage2D surface to 4444")) return 1;
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[0]);
+  if (read_uniform("surface to 4444")) return 1;
+
+  /* The pbuffer, cleared to magenta (exact in 565), into an RGB565
+   * texture. */
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glClearColor(1.0f, 0.0f, 1.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glBindTexture(GL_TEXTURE_2D, textures[2]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, WIDTH, HEIGHT, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, NULL);
+  glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, WIDTH, HEIGHT);
+  if (gl_check("glCopyTexSubImage2D surface to 565")) return 1;
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[3]);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[2], 0);
+  if (status_check("565") || read_uniform("surface to 565")) return 1;
+
+  /* The 4444 framebuffer (0.2, 0.4, 0.6, 1.0 again) into an RGBA texture
+   * of bytes, which GL_OES_rgb8_rgba8 makes renderable. */
+  glBindTexture(GL_TEXTURE_2D, textures[3]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, WIDTH, HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[0]);
+  glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, WIDTH, HEIGHT);
+  if (gl_check("glCopyTexSubImage2D 4444 to rgba8")) return 1;
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[4]);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[3], 0);
+  if (status_check("rgba8") || read_uniform("4444 to rgba8")) return 1;
+
+  /* The 4444 framebuffer into a LUMINANCE_ALPHA texture of bytes. */
+  glBindTexture(GL_TEXTURE_2D, textures[4]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, WIDTH, HEIGHT, 0, GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, NULL);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[0]);
+  glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, WIDTH, HEIGHT);
+  if (gl_check("glCopyTexSubImage2D 4444 to luminance_alpha")) return 1;
+  if (read_uniform("4444 to luminance_alpha")) return 1;
+
+  /* New images copied from the 4444 framebuffer: LUMINANCE_ALPHA, and RGB
+   * (RGB565 in WebGL 2's terms, from 4-bit components). */
+  glBindTexture(GL_TEXTURE_2D, textures[5]);
+  glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE_ALPHA, 0, 0, WIDTH, HEIGHT, 0);
+  if (gl_check("glCopyTexImage2D 4444 to luminance_alpha")) return 1;
+  glBindTexture(GL_TEXTURE_2D, textures[6]);
+  glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, WIDTH, HEIGHT, 0);
+  if (gl_check("glCopyTexImage2D 4444 to rgb")) return 1;
+  if (read_uniform("copies from 4444")) return 1;
+
+  glDeleteFramebuffers(5, framebuffers);
   glDeleteRenderbuffers(2, renderbuffers);
-  glDeleteTextures(2, textures);
+  glDeleteTextures(7, textures);
   if (gl_check("glDelete*")) return 1;
   if (!eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)) return egl_fail("eglMakeCurrent");
   if (!eglDestroyContext(dpy, context)) return egl_fail("eglDestroyContext");

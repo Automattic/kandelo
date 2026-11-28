@@ -224,6 +224,20 @@ class GpuShell {
       texture_copy_sub: (context: number, texture: number, face: number, level: number, xoffset: number,
         yoffset: number, x: number, y: number, width: number, height: number) =>
         b.textureCopySub(context >>> 0, texture >>> 0, face >>> 0, level, xoffset, yoffset, x, y, width, height),
+      texture_blit_sub: (context: number, texture: number, face: number, level: number, xoffset: number,
+        yoffset: number, x: number, y: number, width: number, height: number) =>
+        b.textureBlitSub(context >>> 0, texture >>> 0, face >>> 0, level, xoffset, yoffset, x, y, width, height),
+      read_rgba8: (context: number, x: number, y: number, w: number, h: number, ptr: number, len: number) =>
+        this.#readIntoExecutor(context >>> 0, x, y, w, h, ptr >>> 0, len >>> 0),
+      texture_sub_image_bytes: (context: number, texture: number, face: number, level: number, x: number, y: number,
+        width: number, height: number, format: number, type: number, ptr: number, len: number) => {
+        const src = this.#executorBytes(ptr >>> 0, len >>> 0);
+        if (typeof src === "number") return src;
+        // A copy of its own, as for guest uploads: the renderer takes it
+        // at offset 0, which 16-bit pixel views need.
+        return b.textureSubImage(context >>> 0, texture >>> 0, face >>> 0, level, x, y, width, height, format >>> 0,
+          type >>> 0, src.slice());
+      },
       texture_param: (context: number, texture: number, pname: number, value: number) =>
         b.textureParam(context >>> 0, texture >>> 0, pname >>> 0, value >>> 0),
       generate_mipmap: (context: number, texture: number) => b.generateMipmap(context >>> 0, texture >>> 0),
@@ -316,6 +330,24 @@ class GpuShell {
       at += length;
     }
     return 0;
+  }
+
+  /** `[ptr, ptr+len)` of executor memory, which the executor passes for a
+   * copy through its own memory, or -EFAULT outside it. The view is used
+   * at once: executor memory cannot grow inside an import. */
+  #executorBytes(ptr: number, len: number): Uint8Array | number {
+    if (len > MAX_READBACK_BYTES) return -ENOMEM;
+    if (ptr + len > this.memory.buffer.byteLength) return -EFAULT;
+    return new Uint8Array(this.memory.buffer, ptr, len);
+  }
+
+  /** Read RGBA8 pixels of the bound target straight into executor memory
+   * (exactly `w*h*4` bytes). */
+  #readIntoExecutor(context: number, x: number, y: number, w: number, h: number, ptr: number, len: number): number {
+    if (w < 0 || h < 0 || len !== w * h * 4) return -EINVAL;
+    const out = this.#executorBytes(ptr, len);
+    if (typeof out === "number") return out;
+    return this.backend.readPixels(context, x, y, w, h, out);
   }
 
   /** The backend lost its renderer. Every context on it is gone, which only

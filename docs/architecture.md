@@ -7846,6 +7846,30 @@ copies from the context's bound surface, and checks `getError` after each
 image, copy, parameter and mipmap call. Destroying a context deletes its
 textures.
 
+A `TextureCopySub` (stream version 8) also names the destination image's
+format and type and the bound color buffer's, as the driver models them
+(an RGBA8 surface is `RGBA`/`UNSIGNED_BYTE`), and its rectangle lies
+inside that buffer. GLES 2.0 allows a sub-copy that changes a component's
+size, such as the RGBA8 surface into an `UNSIGNED_SHORT_4_4_4_4` image or
+a 4444 buffer into a `LUMINANCE_ALPHA` one (§3.7.2). ES 3.0.6 §3.8.5,
+which WebGL 2 follows, refuses one: an unsized image's type checks use its
+sized effective format (Table 3.12), whose component sizes must exactly
+match the source's, luminance counted as red. Firefox 155, Chromium 153
+and WebKit accept these copies anyway, but the executor does not rely on
+that (Ruling S17). When `kgpu_stream::tex::copy_converts` finds a size
+that differs, it makes the copy in steps every conformant WebGL 2 takes,
+with no guest wait: into an `RGB` or `RGBA` image, a blit of the
+rectangle from the bound color buffer into the image, attached for the
+call to a scratch framebuffer (`texture_blit_sub`; only the scissor test
+would apply, and it is disabled); into an `ALPHA`, `LUMINANCE` or
+`LUMINANCE_ALPHA` image, which no WebGL 2 framebuffer holds, or an image
+the backend cannot attach (`ENOTSUP`), the rows are read as RGBA8 into
+executor memory (`read_rgba8`), converted with `tex::pack_rgba8` (Table
+3.9's components, round to nearest) and uploaded (`texture_sub_image_bytes`),
+256 KiB of RGBA8 (`COPY_CHUNK_BYTES`, 16 rows of a 4096-wide copy) at a
+time. The GPU worker reads into and uploads from executor memory after
+checking the range lies inside it, as it does for guest extents.
+
 Buffers (stream version 5) are named the same way: `BufferCreate` makes a
 buffer with an empty store, `BufferData` replaces its store with `size`
 bytes and a GLES 2.0 usage, from a READ entry of the buffer table or
@@ -8067,7 +8091,10 @@ RGBA8, and `RGBA` keeps the source's type (4444, 5551 or bytes). A copy
 into the image the bound framebuffer has attached would read itself, which
 §4.4.4 leaves undefined and WebGL 2 refuses: `glCopyTexImage2D` then
 re-specifies the image without contents and `glCopyTexSubImage2D` leaves
-it. There are no compressed formats, so both
+it. `glCopyTexSubImage2D` clips its rectangle to the color buffer: texels
+whose source lies outside are undefined (§4.3.1) and are left as they
+were, which WebGL 2's copy does and every step the executor takes for a
+copy between component sizes does too. There are no compressed formats, so both
 compressed calls are `GL_INVALID_ENUM`. `glGenerateMipmap` is
 `GL_INVALID_OPERATION` for a cube map that is not cube complete, and for a
 level 0 that is missing, empty or not a power of two in both dimensions;

@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x7u)
+#define KGPU_STREAM_VERSION (0x8u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -122,9 +122,12 @@ struct __attribute__((packed)) kgpu_texture_copy {
 	uint32_t internalformat;
 	int32_t x, y, width, height;
 };
+/* format/type: the image's pair; source_format/source_type: the
+ * bound color buffer's (stream version 8). */
 struct __attribute__((packed)) kgpu_texture_copy_sub {
 	uint32_t texture, face;
 	int32_t level, xoffset, yoffset, x, y, width, height;
+	uint32_t format, type, source_format, source_type;
 };
 struct __attribute__((packed)) kgpu_texture_param { uint32_t texture, pname, value; };
 struct __attribute__((packed)) kgpu_generate_mipmap { uint32_t texture; };
@@ -164,7 +167,7 @@ _Static_assert(sizeof(struct kgpu_texture_destroy) == 4, "kgpu_texture_destroy A
 _Static_assert(sizeof(struct kgpu_texture_image) == 36, "kgpu_texture_image ABI size");
 _Static_assert(sizeof(struct kgpu_texture_sub_image) == 40, "kgpu_texture_sub_image ABI size");
 _Static_assert(sizeof(struct kgpu_texture_copy) == 32, "kgpu_texture_copy ABI size");
-_Static_assert(sizeof(struct kgpu_texture_copy_sub) == 36, "kgpu_texture_copy_sub ABI size");
+_Static_assert(sizeof(struct kgpu_texture_copy_sub) == 52, "kgpu_texture_copy_sub ABI size");
 _Static_assert(sizeof(struct kgpu_texture_param) == 12, "kgpu_texture_param ABI size");
 _Static_assert(sizeof(struct kgpu_generate_mipmap) == 4, "kgpu_generate_mipmap ABI size");
 _Static_assert(sizeof(struct kgpu_buffer_create) == 4, "kgpu_buffer_create ABI size");
