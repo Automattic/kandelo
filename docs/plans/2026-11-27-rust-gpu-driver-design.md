@@ -343,6 +343,53 @@ reviewed series.
    data call updates all of them, and the element twin is filled through
    `ELEMENT_ARRAY_BUFFER` under an upload vertex array of its own.
 4. **GLSL ES 1.00 front end,** link rules, reflection and GLSL ES 3.00 output.
+   *As built so far (2026-11-28):* slice 4a, the front end, link rules,
+   reflection and the GLES2 shader and program API
+   ([slice 4a plan](2026-11-28-rust-gpu-slice4a-plan.md);
+   [architecture](../architecture.md), userspace driver). Two decisions
+   (rulings E1 and E2 there):
+   - **E1: slice 4 splits into 4a and 4b.** The front end is about 11k to
+     17k lines on its own (ANGLE, Mesa and glslang component sizes), and
+     its compile and link status, logs and reflection can be checked
+     natively against dEQP's shader corpus without rendering. So 4a ends
+     at the model: every shader and program call answers from it, with no
+     kgpu call. 4b covers the GLSL ES 3.00 emitter, executor program
+     objects, uniforms, vertex arrays with Ruling S15's buffer twins,
+     draws and draw state, and the rendering families.
+   - **E2: Kandelo writes its own front end** (`crates/kandelo-glsl`).
+     naga's GLSL front end refuses `#version 100` and drops GL uniform
+     names and precision; glsl-lang and glsl are parsers only, not
+     version-aware for ES 1.00 and need std; glslang is C++, emits no
+     GLSL and would add 0.5 to 0.9 MB to every program. glslang serves
+     instead as a native differential oracle for compile status.
+
+   Slice 4b owes, besides the scope above:
+   - **Uniform state belongs to the executable.** Uniform values,
+     sampler units included, live with the executable in use (the linked
+     program and its storage), not with the program object, so a failed
+     relink keeps "the existing executable and associated state"
+     (ES 2.0.25 §2.10.3). Units are 0 after each link until `glUniform1i`.
+   - **Sampler-array indexing.** The front end accepts a sampler array
+     indexed by the loop index of an unmodified Appendix A §A.4 `for`
+     loop, as ES 2.0 requires; GLSL ES 3.00 needs a constant there, so the
+     emitter unrolls such loops (or otherwise makes the index constant).
+     A loop bound past the array then becomes a constant out-of-range
+     index and must be rejected or defined. Arrays of structures holding
+     samplers count as sampler arrays today and may be lowered.
+   - **Out-of-range dynamic indices** of uniforms, attributes, varyings,
+     temporaries, vectors and matrices, which the full language of ruling
+     E8 allows, get defined behavior at emission.
+   - **Attribute aliasing** is recorded in the reflection and reachable
+     with more than 16 active attributes (ruling E12); vertex arrays and the
+     emitted shader must act on it.
+   - **Precision.** The emitter keeps precision qualifiers, which
+     `glGetShaderPrecisionFormat`'s GLSL ES 3.00 minimums rely on.
+   - **Shader extensions** such as `GL_OES_standard_derivatives` are 4b
+     decisions; 4a exposes none.
+
+   Slice 7's bring-up should watch for applications that the strict
+   invariance and uniform-precision link rules (rulings E10 and E11)
+   refuse where native drivers only warn.
 5. **Presentation and KMS** in the GPU worker; fences from completions;
    EGL on GBM and Wayland (moved from slice 2).
 6. **Programs into the group:** demos and conformance runner.

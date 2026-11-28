@@ -8239,6 +8239,91 @@ highp float 127/127/23, mediump 14/14/10, lowp 1/1/8, and ints 31/30,
 `glShaderBinary` is always `GL_INVALID_ENUM`. The `glUniform*` and
 `glGetUniform*` calls and the draws remain stubs until slice 4b.
 
+**The GLSL ES 1.00 front end.** `crates/kandelo-glsl` is a pure no_std +
+alloc library with no GL or device dependency, written for Kandelo (slice
+4a plan, ruling E2: naga's GLSL front end refuses `#version 100` and drops
+GL uniform names and precision, the Rust GLSL parsers are not ES
+1.00-aware and need std, and glslang would add 0.5 to 0.9 MB of C++ to
+every program). It runs the phases of GLSL ES 1.00.17 §3.3 in order:
+`pp/` preprocesses the source strings (§3.1-§3.5), `lex.rs` and
+`parse.rs` build the syntax tree by Chapter 9's grammar, `check.rs` with
+`expr.rs`, `fold.rs`, `builtins.rs`, `scope.rs` and `types.rs` applies
+Chapters 4-8 and folds constant expressions, and `link.rs` with `pack.rs`
+and `reflect.rs` applies the link rules and produces the reflection.
+`kandelo-gl` owns the GL objects and their errors and calls only
+`compile` and `link`; every compile and link verdict, every info-log
+line and every `glGetActive*` and `glGet*Location` answer comes from the
+crate. Each log error line starts `ERROR: <string>:<line>: `, and a
+failed compile always has a non-empty log. These are the decisions it
+makes as product behavior. Rulings E1-E5 are in the
+[slice 4a plan](plans/2026-11-28-rust-gpu-slice4a-plan.md)'s header;
+E6-E12 were made while it was carried out and are recorded here.
+
+- **The whole language** (ruling E8). Appendix A's loop and index
+  restrictions are not enforced: `while`, `do`-`while` and general `for`
+  loops compile, and so does dynamic indexing of uniforms, attributes,
+  varyings, temporaries, vectors and matrices, as Mesa and native drivers
+  allow and as applications such as ScummVM and Freeciv need. Dynamic
+  indexing of a sampler array (or of an array of structures holding
+  samplers) stays a compile error, since GLSL ES 3.00, which slice 4b
+  emits, cannot express it; a loop index of an unmodified Appendix A §A.4
+  `for` loop counts as constant there, as ES 2.0 requires.
+- **Strict link rules.** A varying's invariance must match in both stages
+  (§4.6.4, ruling E10): a vertex-only `#pragma STDGL invariant(all)` fails
+  the link unless the fragment shader declares the varyings invariant. A
+  uniform declared in both stages must have the same type and precision
+  whether or not either stage uses it (§4.2.4, ruling E11). dEQP expects
+  both; drivers that only warn would accept such programs.
+- **Attribute locations** (ruling E12). The link fails when the active
+  attributes need more than `GL_MAX_VERTEX_ATTRIBS` (16) generic attribute
+  locations, with aliased `glBindAttribLocation` bindings counting their
+  shared location once (§2.10.4 allows aliasing). Aliasing is recorded
+  for slice 4b. Uniforms and varyings are packed by Appendix A §7 against
+  the limits slice 3 reports, which the `gl_Max*` constants equal.
+- **No shader extensions** in slice 4a: `#extension` with `require` fails
+  the compile, and `enable` or `warn` warns. `GL_EXTENSIONS` is
+  unchanged.
+- **Bounded on hostile input.** Real nesting (parentheses, blocks, calls,
+  constructors, and assignments and unary operators toward the same count;
+  rulings E7 and E9) stops at 64 levels with a compile error. Operator and
+  `else if` chains parse iteratively, with no length limit beyond the
+  input. Macro expansion stops at 64 levels and 1,000,000 tokens, `#if`
+  nesting at 64 and the log at 100 messages; constant values, structure
+  facts and reflected names have size caps; and the preprocessor charges
+  expansion work before it allocates it. The preprocessor keeps pragma
+  and extension state for the later phases, and tokens hold interned
+  spellings rather than heap strings (ruling E6). `host/test/fixtures/kgpu-gl-stack.c` compiles the
+  worst cases on a pthread with musl's default 128 KiB stack: the deepest
+  used 63,137 bytes on Node.
+
+The front end is checked natively, in seconds, by two tests in the crate
+(rulings E3 and E4). `tests/deqp_corpus.rs` runs every case of dEQP's
+`data/gles2/shaders/*.test` corpus (19 files, 2,793 cases) through
+compile and link and checks each expected status, `compile_fail`,
+`link_fail` or success; all 2,793 agree. The corpus is derived at test
+time from the pinned VK-GL-CTS archive, the same URL and sha256 as the
+`graphics-cts` package, by `xtask deqp-glsl-corpus` through the
+sha256-checked source cache, and is never committed. The test fails when
+`KANDELO_DEQP_GLSL_CORPUS` names no staged corpus; the `cargo-workspace`
+CI suite stages it first. `tests/glslang_oracle.rs` compiles the same
+5,586 shaders with `glslangValidator` from the dev shell (nixpkgs glslang
+16.6.0), configured with the same limits and with Appendix A's
+restrictions off except sampler indexing, and requires the compile status
+to agree except for the 9 shaders `tests/glslang-disagreements.txt` lists,
+each with the GLSL ES 1.00.17 rule or dEQP expectation that decides it.
+In all 9 the spec and dEQP side with kandelo-glsl. The oracle compares
+compile status only, not link status or reflection.
+`tests/memory_bound.rs` measures the peak heap of `check_shader` on
+hostile 1 MiB sources and macro bombs, and bounds their time.
+
+The front end and the program API cost about 0.5 MB of archive. With
+them, `libkandelo_gl.a` grew from 947,654 to 1,467,482 bytes, and its
+code and data (`llvm-size -t`) from 255,230 to 587,405 bytes. Before
+`kandelo-gl` called it, a probe static library of the front end alone
+measured about 290 KB. The plan's budget was 500 KB of archive (ruling
+E5): the file is 3.9% over it, and its code and data are within it
+(ruling E5b).
+
 Only the state a clear obeys is encoded, as one `SetState` before a clear
 that follows a change; the scissor box is sent only while the scissor test
 is on. Draw-only state is modeled and queryable, not encoded, until draws
@@ -8390,6 +8475,16 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   uniforms (`glUniform*`, `glGetUniform*`) and draws are slice 4b: each of
   those entry points writes `kandelo-gl: <function> not implemented` and
   aborts, and dEQP records that case as a crash.
+- **GLSL front-end limits.** Dynamic indexing of sampler arrays is a
+  compile error until slice 4b lowers it. No shader extension is exposed,
+  so shaders that require `GL_OES_standard_derivatives` or similar fail to
+  compile. The strict invariance and uniform-precision link rules (rulings
+  E10 and E11) may refuse programs that permissive native drivers accept
+  with a warning; slice 7's application bring-up will show whether that
+  matters. `glGetShaderPrecisionFormat` answers the guaranteed minimums,
+  not what the engine provides. The worst-case compiles' linear-memory
+  stack was measured on Node only; the engines' own call stacks in browser
+  workers were not.
 - **Lost-context status.** The executor's errno for a lost context is not
   passed on. A wait reports only `-5`.
 - **Bounds not yet tightened.** Context ids are never reused, so 2^32

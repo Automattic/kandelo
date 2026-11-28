@@ -24,33 +24,58 @@ attempts (default 8).
 
 ## Current results
 
-### Shaders and programs (slice 4a)
+### Slice 4a acceptance
 
-Run 2026-11-28 at commit `646fb3f215` (slice 4a Task 5: the GLES2 shader
-and program API on the driver's own GLSL ES 1.00 front end), on Firefox
-155.0 only (Playwright 1.63.0 headless). Artifacts: `deqp-gles2`
-`bedeae66…` (16,717,198 B), data `fdfc40b9…`. Every run used 25-case
-chunks with `KANDELO_CTS_MAX_ATTEMPTS=60`, so a family that crashes case
-by case finishes.
+Slice 4a's acceptance run, 2026-11-28 at commit `7f8c56a00b` (slice 4a:
+the GLES2 shader and program API on the driver's own GLSL ES 1.00 front
+end, with the Task 5 review's fixes), on Playwright 1.63.0 headless:
+Firefox 155.0, WebKit 26.6 (`webkit-2359`) and Chromium 153.0.8010.12,
+one engine at a time. Artifacts: `deqp-gles2` `61b1e75e…` (16,717,198 B;
+`af73017d…` as converted for the memory group), kernel `d409c084…`, GPU
+executor `045821a5…`, data `fdfc40b9…`, `libkandelo_gl.a` `5dc3ff31…`
+(1,467,482 B). `KANDELO_CTS_MAX_ATTEMPTS=60` throughout; the first six
+rows used 25-case chunks, so that families crashing case by case finish,
+and the rest slice 3's default 100-case chunks. The selection is slice
+4a's families plus all of slice 3's, as a regression check: 1,321 cases.
 
-| Family | Cases | Pass | Fail | NS | Crash |
-|---|---:|---:|---:|---:|---:|
-| `functional.shader_api` | 38 | 38 | 0 | 0 | 0 |
-| `functional.negative_api.shader` | 36 | 17 | 0 | 0 | 19 |
-| `functional.attribute_location` | 57 | 57 | 0 | 0 | 0 |
-| `functional.uniform_api.info_query` | 159 | 159 | 0 | 0 | 0 |
-| `functional.state_query.shader` | 39 | 33 | 0 | 0 | 6 |
-| `functional.state_query` (all nine groups) | 396 | 390 | 0 | 0 | 6 |
-| `functional.negative_api.state` | 31 | 29 | 0 | 0 | 2 |
+| Family | Cases | Firefox P / F / NS / C | WebKit P / F / NS / C | Chromium P / F / NS / C |
+|---|---:|---|---|---|
+| `functional.shader_api` | 38 | 38 / 0 / 0 / 0 | 38 / 0 / 0 / 0 | 38 / 0 / 0 / 0 |
+| `functional.negative_api.shader` | 36 | 17 / 0 / 0 / 19 | 17 / 0 / 0 / 19 | 17 / 0 / 0 / 19 |
+| `functional.attribute_location` | 57 | 57 / 0 / 0 / 0 | 57 / 0 / 0 / 0 | 57 / 0 / 0 / 0 |
+| `functional.uniform_api.info_query` | 159 | 159 / 0 / 0 / 0 | 159 / 0 / 0 / 0 | 159 / 0 / 0 / 0 |
+| `functional.state_query` (all nine groups) | 396 | 390 / 0 / 0 / 6 | 390 / 0 / 0 / 6 | 390 / 0 / 0 / 6 |
+| `functional.negative_api.state` | 31 | 29 / 0 / 0 / 2 | 29 / 0 / 0 / 2 | 29 / 0 / 0 / 2 |
+| `info` | 6 | 6 / 0 / 0 / 0 | 6 / 0 / 0 / 0 | 6 / 0 / 0 / 0 |
+| `functional.prerequisite` | 3 | 3 / 0 / 0 / 0 | 3 / 0 / 0 / 0 | 3 / 0 / 0 / 0 |
+| `functional.implementation_limits` | 16 | 16 / 0 / 0 / 0 | 16 / 0 / 0 / 0 | 16 / 0 / 0 / 0 |
+| `functional.color_clear` | 19 | 19 / 0 / 0 / 0 | **12 / 7** / 0 / 0 | 19 / 0 / 0 / 0 |
+| `functional.negative_api.buffer` | 19 | 19 / 0 / 0 / 0 | 19 / 0 / 0 / 0 | 19 / 0 / 0 / 0 |
+| `functional.negative_api.texture` | 134 | 125 / 0 / 9 / 0 | 125 / 0 / 9 / 0 | 125 / 0 / 9 / 0 |
+| `functional.negative_api.fragment` | 15 | 15 / 0 / 0 / 0 | 15 / 0 / 0 / 0 | 15 / 0 / 0 / 0 |
+| `functional.fbo.api` | 20 | 20 / 0 / 0 / 0 | 20 / 0 / 0 / 0 | 20 / 0 / 0 / 0 |
+| `functional.fbo.completeness` | 372 | 303 / 0 / 69 / 0 | 303 / 0 / 69 / 0 | 303 / 0 / 69 / 0 |
+| **Total** | 1,321 | 1,216 / 0 / 78 / 27 | 1,209 / 7 / 78 / 27 | 1,216 / 0 / 78 / 27 |
 
-No case failed, timed out or went missing. `functional.state_query` by
-group: boolean 48/48, floats 27/27, integers 252/252, string 5/5, texture
-16/16, buffer_object 2/2, fbo 3/3, rbo 4/4, shader 33/39; its six crashes
-are `state_query.shader`'s. The `negative_api` and `state_query.shader`
-rows are those groups' cases selected by name from the inventory.
+P is Pass, F Fail, NS NotSupported and C Crash. No case timed out or went
+missing on any engine. `functional.state_query` by group, the same on all
+three: boolean 48/48, floats 27/27, integers 252/252, string 5/5, texture
+16/16, buffer_object 2/2, fbo 3/3, rbo 4/4, shader 33/39; so
+`functional.state_query.shader` is 33 Pass and 6 Crash. The
+`negative_api` and `fbo` rows are those groups' cases selected by name
+from the inventory, since the runner's families are one level up.
 
-**Every crash is a slice 4b stub.** Each is the driver's loud abort in a
-uniform function (decision D3):
+Against slice 3's acceptance (below), every slice 3 family keeps its
+counts, except that the shader and program crashes are gone:
+`state_query` goes from 364 Pass and 32 Crash to 390 and 6 (integers
+249 to 252, shader 10 to 33), and `negative_api.state` from 20 Pass and
+11 Crash to 29 and 2. The NotSupported cases are the same 78 with the
+same reasons: 9 `compressedtexsubimage2d_*` "No suitable compressed
+formats found", and 69 `fbo.completeness.attachment_combinations` (54
+"Multiple attachments not supported", 15 "Unsupported attachment kind").
+
+**Every crash is a slice 4b stub**, identical on all three engines. Each
+is the driver's loud abort in a uniform function (decision D3):
 
 | Function not implemented yet | `negative_api.shader` | `state_query.shader` | `negative_api.state` |
 |---|---:|---:|---:|
@@ -66,28 +91,53 @@ The crashing cases are `negative_api.shader.uniform*` (19),
 `state_query.shader.uniform_value_*` (6) and
 `negative_api.state.get_uniform{f,i}v`. The shader and program crashes
 of slice 3's run (`glCreateShader`, `glCreateProgram`, `glIsProgram`,
-`glGetShaderPrecisionFormat`) are gone.
+`glGetShaderPrecisionFormat`) are gone. No case reached a draw stub.
+
+**WebKit `color_clear`: the same 7 failures, the confirmed JavaScriptCore
+defect.** The failing cases are exactly slice 3's seven (`masked_rgb`,
+`masked_rgba`, `masked_scissored_rgb`, `masked_scissored_rgba`,
+`scissored_rgb`, `scissored_rgba`, `short_scissored_rgb`), each an image
+comparison failure whose 512x512 result is one color, the last clear's,
+as in slice 3. `State::sync_clear_state`, the function the defect
+miscompiles, is unchanged since slice 3, and the registry's standalone
+reproduction still reproduces on this WebKit build
+([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
+The streams and driver state were not decoded again for this run, so the
+attribution rests on those three facts. No other case is WebKit-only.
 
 **`attribute_location` checks queries only.** The GLES2 variant of these
 cases links and checks `glGetActiveAttrib` and `glGetAttribLocation`; it
-does not draw, so it needs no slice 4b function. A first run at
+does not draw, so it needs no slice 4b function. A first Firefox run at
 `0c65f675dd` failed the eight `bind_aliasing.max_cond_*` and
 `max_inactive_*` cases for `float` and `vec2`-`vec4`: they bind 32
 attributes in aliased pairs to 16 locations and expect the link to
 succeed, and the linker refused more than 16 active attributes.
-`646fb3f215` counts the generic attributes the active ones take instead,
-aliased bindings sharing theirs (§2.10.4); all 57 pass. The other 49
-passed in both runs.
+`646fb3f215` counts the generic attribute locations the active ones take
+instead, aliased bindings sharing theirs (§2.10.4, ruling E12). A Firefox
+run of the slice 4a families at `646fb3f215` gave the counts above.
 
-Not run for slice 4a: WebKit and Chromium, and the rendering families
-(slice 4b). Evidence: `.context/s4at5-kgpu-cts/` of the producing
-worktree holds `runs.sh`, the selectors, each final run's `summary.json`,
-`cases.tsv` and log, and the first run's, with the QPA log of
-`max_inactive_float`'s failure.
+**The shader corpus agrees natively.** Beside these browser runs,
+`kandelo-glsl`'s native tests check the front end against dEQP's own
+shader corpus, `data/gles2/shaders/*.test` of the same pinned VK-GL-CTS
+([architecture](../architecture.md), userspace driver). At `7f8c56a00b`
+all 2,793 cases of the 19 files agree with their expected compile and
+link status, with no disagreement and none unchecked, and glslang 16.6.0
+agrees on the compile status of 5,577 of the 5,586 shaders; the 9 listed
+in `crates/kandelo-glsl/tests/glslang-disagreements.txt` are decided by
+GLSL ES 1.00.17 or dEQP in kandelo-glsl's favor. dEQP-GLES2's `shaders.*`
+families render, so they run in browsers only with slice 4b.
+
+Not run for slice 4a: the rendering families (slice 4b). Evidence:
+`.context/s4at6-kgpu-cts/` of the producing worktree holds `runs.sh`, the
+selectors, `summarize.py`, each engine's `summary.json`, `cases.tsv` and
+log per family, the WebKit `color_clear` QPA log with `qpa_colors.py`, and
+the native test logs; `.context/s4at5-kgpu-cts/` holds the first and
+second Firefox runs, with the QPA log of `max_inactive_float`'s failure.
 
 ### Slice 3 acceptance
 
-Slice 3's acceptance run, 2026-11-28 at commit `f2f0e5e5a9` (all of
+Superseded by slice 4a's run above, which repeats this selection; kept
+for its notes. Slice 3's acceptance run, 2026-11-28 at commit `f2f0e5e5a9` (all of
 slice 3: the state model, buffers, textures, framebuffers,
 `GL_OES_rgb8_rgba8` and copies between component sizes), on Playwright
 1.63.0 headless: Firefox 155.0, WebKit 26.6 and Chromium 153.0.8010.12,

@@ -4857,6 +4857,29 @@ Other host code still constructs decoders per call. A recurrence elsewhere
 would be evidence for the hypothesis and a reason to build the standalone
 reduction, not a reason to avoid `TextDecoder` as a rule.
 
+### JavaScriptCore OMG drops OR operands on ARM64
+
+This is a confirmed JavaScriptCore code-generation defect, recorded in the
+runtime workaround registry as
+[`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)
+with a standalone, self-judging reproduction. On ARM64, JavaScriptCore's
+optimizing WebAssembly tier (OMG) compiles a branch on "this OR of plain
+values and comparisons is zero" to a chain of conditional compares that
+leaves some OR operands out, so the branch is taken when they are not
+zero. It reproduces on Playwright WebKit 26.6 (JavaScriptCore 626.1.6+).
+The released JavaScriptCore of macOS 27.2.1, the Safari 27.2 build,
+compiles the same module correctly. Chromium and Firefox are correct.
+
+Kandelo meets it in the kgpu GL driver (`crates/kandelo-gl`): after about
+36,000 calls, `glClear` treats a changed scissor box or color mask as
+unchanged and sends no state update, so seven dEQP
+`functional.color_clear` cases fail on WebKit only
+([kgpu conformance](graphics/kgpu-conformance.md)). The shape is ordinary
+compiler output, so any guest WebAssembly can produce it, and WebKit-only
+misbehavior that appears only after a long run may share the cause. There
+is no workaround in the tree; the registry entry lists the platform-level
+mitigations and their costs.
+
 ### Chromium texture respecification after a copy
 
 On Playwright Chromium 153.0.8010.12 on macOS, using the `chromium` channel,

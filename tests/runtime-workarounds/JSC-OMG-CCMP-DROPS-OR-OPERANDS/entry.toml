@@ -27,6 +27,10 @@ note = "Prose: the WebKit functional.color_clear failures, their cause in the gu
 path = "docs/architecture.md"
 note = "Prose: the kgpu known-gap entry for the WebKit color_clear failures; links the conformance record. No workaround is implemented."
 
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Prose: the WebKit known-limitation section for this defect; links this entry and the conformance record. No workaround is implemented."
+
 [[observed]]
 runtime = "webkit"
 version = "26.6"
