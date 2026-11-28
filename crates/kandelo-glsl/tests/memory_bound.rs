@@ -165,6 +165,53 @@ fn hostile_sources_have_bounded_heap() {
             over.push(*name);
         }
     }
+
+    // Uncharged-work shapes (Task 2 review): under 1 MiB each, they cost
+    // quadratic time if a name without '(' copies its macro, or an empty
+    // argument is free. Each must end, compiled or failed, within the
+    // time bound, measured here in the unoptimized build.
+    let work: Vec<(&str, String)> = vec![
+        (
+            "function-like names without '('",
+            format!(
+                "#define F() {}\n{}\n",
+                "x ".repeat(250_000),
+                "F ".repeat(250_000)
+            ),
+        ),
+        (
+            "empty arguments",
+            format!(
+                "#define F(x) {}\n{}\n",
+                "x ".repeat(250_000),
+                "F()".repeat(80_000)
+            ),
+        ),
+    ];
+    for (name, src) in work {
+        // On a thread, so a regression fails at the bound rather than
+        // running for hours (the stray thread ends with the process).
+        let len = src.len();
+        let (send, receive) = std::sync::mpsc::channel();
+        let start = std::time::Instant::now();
+        std::thread::spawn(move || send.send(peak_during(&src).0));
+        match receive.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(peak) => {
+                report.push_str(&format!(
+                    "  {name}: {peak} bytes peak, {:?} from {len} bytes of source\n",
+                    start.elapsed()
+                ));
+                if peak > budget + 64 * len {
+                    over.push(name);
+                }
+            }
+            Err(_) => {
+                report.push_str(&format!("  {name}: still running after 10 s\n"));
+                over.push(name);
+                break;
+            }
+        }
+    }
     println!("heap peaks:\n{report}");
     assert!(over.is_empty(), "over the bound: {over:?}\n{report}");
 }

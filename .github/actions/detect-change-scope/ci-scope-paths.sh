@@ -88,6 +88,8 @@ kernel_runtime_changed_files() {
     -e '^apps/browser-demos/pages/kandelo/kernel-host/pages-vfs-(products\.(toml|generated\.json)|product-gallery\.json)$' \
     -e '^tests/vfs-products\.(toml|generated\.json)$' \
     -e '^tools/xtask/src/abi_staging/' \
+    -e '^tools/xtask/src/deqp_glsl_corpus\.rs$' \
+    -e '^packages/registry/graphics-cts/package\.toml$' \
     -e '^(Cargo\.(lock|toml)|flake\.(nix|lock)|rust-toolchain\.toml|\.gitmodules)$' \
     -e '^scripts/browser-memory64-example-fixtures\.(sh|txt)$' \
     -e '^scripts/check-browser-memory64-example-fixtures\.ts$' \

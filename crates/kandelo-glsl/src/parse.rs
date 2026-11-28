@@ -428,13 +428,7 @@ impl Parser<'_, '_> {
             // `invariant IDENTIFIER` redeclares a built-in or a varying:
             // the name is not a new declaration, so gl_ is allowed.
             self.bump();
-            let name = self.identifier("an identifier")?;
-            let first = Declarator {
-                name,
-                array_size: None,
-                initializer: None,
-            };
-            let v = self.declarator_list(DeclarationHead::Invariant(loc), first)?;
+            let v = self.invariant_list(loc)?;
             return Ok(Self::variables(v, loc));
         }
         let ty = self.fully_specified_type()?;
@@ -473,6 +467,40 @@ impl Parser<'_, '_> {
         ExternalDeclaration::Declaration(Declaration {
             kind: DeclarationKind::Variables(v),
             loc,
+        })
+    }
+
+    /// After `invariant`: `IDENTIFIER ( , IDENTIFIER )* ;`. Chapter 9
+    /// lets the list continue as any declarator list does, but the names
+    /// are existing variables (§4.6.1), so each is a bare name, `gl_`
+    /// included, and an array size or initializer is an error.
+    fn invariant_list(&mut self, loc: SourceLoc) -> PResult<VariableDeclaration> {
+        let mut declarators = Vec::new();
+        loop {
+            let name = self.identifier("an identifier")?;
+            declarators.push(Declarator {
+                name,
+                array_size: None,
+                initializer: None,
+            });
+            if self.is_punct(Punct::LeftBracket) || self.is_punct(Punct::Equal) {
+                let at = self.loc();
+                return Err(self.error(
+                    at,
+                    "'invariant' names existing variables: an array size or initializer \
+                     has no meaning here (§4.6.1)",
+                ));
+            }
+            if !self.eat_punct(Punct::Comma) {
+                break;
+            }
+        }
+        if !self.eat_punct(Punct::Semicolon) {
+            return Err(self.unexpected("',' or ';'"));
+        }
+        Ok(VariableDeclaration {
+            head: DeclarationHead::Invariant(loc),
+            declarators,
         })
     }
 

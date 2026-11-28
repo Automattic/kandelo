@@ -774,100 +774,230 @@ fn expression_precedence_and_associativity() {
 
 #[test]
 fn syntax_errors() {
-    for src in [
+    // Each invalid shader and a fragment of its first error.
+    for (src, fragment) in [
         // Declarations.
-        "float",
-        "float a",
-        "float a b;",
-        "float a[];",
-        "float a[2;",
+        (
+            "float",
+            "unexpected end of input, expected an identifier or ';'",
+        ),
+        ("float a", "unexpected end of input, expected ',' or ';'"),
+        ("float a b;", "unexpected 'b', expected ',' or ';'"),
+        ("float a[];", "unexpected ']', expected an expression"),
+        ("float a[2;", "unexpected ';', expected ']'"),
         // GLSL ES 1.00 has no array initializers.
-        "float a[2] = 1.0;",
-        "float b, a[2] = 1.0;",
-        "float a = ;",
-        "float a, ;",
-        "float a = 1.0,;",
-        "const;",
-        "lowp const float a;",
-        "varying invariant vec4 v;",
-        "invariant uniform vec4 v;",
-        "invariant;",
-        "invariant 1;",
-        "uniform uniform float a;",
-        "highp lowp float a;",
-        "precision float;",
-        "precision highp;",
-        "precision highp float",
-        "precision highp float a;",
-        "struct;",
-        "struct S;",
-        "struct S {};",
-        "struct S { float; };",
-        "struct S { float a };",
-        "struct S { float a = 1.0; };",
-        "struct S { float a; }",
-        "struct S { const float a; };",
-        "struct { float a; } s",
+        ("float a[2] = 1.0;", "unexpected '=', expected ',' or ';'"),
+        (
+            "float b, a[2] = 1.0;",
+            "unexpected '=', expected ',' or ';'",
+        ),
+        ("float a = ;", "unexpected ';', expected an expression"),
+        ("float a, ;", "unexpected ';', expected an identifier"),
+        ("float a = 1.0,;", "unexpected ';', expected an identifier"),
+        ("const;", "unexpected ';', expected a type"),
+        ("lowp const float a;", "unexpected 'const', expected a type"),
+        (
+            "varying invariant vec4 v;",
+            "unexpected 'invariant', expected a type",
+        ),
+        (
+            "invariant uniform vec4 v;",
+            "unexpected 'uniform', expected 'varying' after 'invariant'",
+        ),
+        (
+            "invariant;",
+            "unexpected ';', expected 'varying' after 'invariant'",
+        ),
+        (
+            "invariant 1;",
+            "unexpected '1', expected 'varying' after 'invariant'",
+        ),
+        (
+            "uniform uniform float a;",
+            "unexpected 'uniform', expected a type",
+        ),
+        ("highp lowp float a;", "unexpected 'lowp', expected a type"),
+        (
+            "precision float;",
+            "unexpected 'float', expected a precision qualifier ('lowp', 'mediump' or 'highp')",
+        ),
+        ("precision highp;", "unexpected ';', expected a type"),
+        (
+            "precision highp float",
+            "unexpected end of input, expected ';'",
+        ),
+        ("precision highp float a;", "unexpected 'a', expected ';'"),
+        ("struct;", "unexpected ';', expected '{'"),
+        ("struct S;", "unexpected ';', expected '{'"),
+        ("struct S {};", "unexpected '}', expected a type"),
+        (
+            "struct S { float; };",
+            "unexpected ';', expected a field name",
+        ),
+        (
+            "struct S { float a };",
+            "unexpected '}', expected ',' or ';'",
+        ),
+        (
+            "struct S { float a = 1.0; };",
+            "unexpected '=', expected ',' or ';'",
+        ),
+        (
+            "struct S { float a; }",
+            "unexpected end of input, expected an identifier or ';'",
+        ),
+        (
+            "struct S { const float a; };",
+            "unexpected 'const', expected a type",
+        ),
+        (
+            "struct { float a; } s",
+            "unexpected end of input, expected ',' or ';'",
+        ),
         // Functions.
-        "void f(;",
-        "void f(float a,) {}",
-        "void f(float a float b) {}",
-        "void f() {",
-        "void f() }",
-        "void f()",
-        "void f(in in float a);",
-        "void f(in const float a);",
-        "void f(float a[]);",
-        "void f() {} ;",
-        "void main() { void f() {} }",
+        ("void f(;", "unexpected ';', expected a type"),
+        ("void f(float a,) {}", "unexpected ')', expected a type"),
+        (
+            "void f(float a float b) {}",
+            "unexpected 'float', expected ',' or ')'",
+        ),
+        ("void f() {", "unexpected end of input, expected '}'"),
+        ("void f() }", "unexpected '}', expected '{' or ';'"),
+        ("void f()", "unexpected end of input, expected '{' or ';'"),
+        ("void f(in in float a);", "unexpected 'in', expected a type"),
+        (
+            "void f(in const float a);",
+            "unexpected 'const', expected a type",
+        ),
+        (
+            "void f(float a[]);",
+            "unexpected ']', expected an expression",
+        ),
+        ("void f() {} ;", "unexpected ';', expected a type"),
+        (
+            "void main() { void f() {} }",
+            "unexpected '{', expected ';'",
+        ),
         // Statements and expressions.
-        "void main() { x }",
-        "void main() { x = ; }",
-        "void main() { = x; }",
-        "void main() { a + b = c; }",
-        "void main() { f(a,); }",
-        "void main() { f(,a); }",
-        "void main() { f(void, a); }",
-        "void main() { (a).f(); }",
-        "void main() { a.f(); }",
-        "void main() { a.1; }",
-        "void main() { a.float; }",
-        "void main() { a[]; }",
-        "void main() { a[1; }",
-        "void main() { (a; }",
-        "void main() { a); }",
-        "void main() { float(1.0; }",
-        "void main() { float; x; float x = float; }",
-        "void main() { a ? b; }",
-        "void main() { if a; }",
-        "void main() { if (a) }",
-        "void main() { if (a) else b; }",
-        "void main() { else b; }",
-        "void main() { while a; }",
-        "void main() { while (a) }",
-        "void main() { do a; while (b) }",
-        "void main() { do a; }",
-        "void main() { for (;) ; }",
-        "void main() { for (a; b) ; }",
-        "void main() { for (; ; ; ) ; }",
-        "void main() { for (int i = 0; i < 1; i++ ; }",
-        "void main() { while (bool c) ; }",
-        "void main() { return }",
-        "void main() { break }",
-        "void main() { continue }",
-        "void main() { discard }",
-        "void main() { a++ ++ b; }",
-        "void main() { } }",
-        "void main() { x = .; }",
-        "void main() { :; }",
-        "void main() { {; }",
-        "x = 1.0;",
-        "1.0;",
-        "{}",
-        ";",
-        "*/",
+        ("void main() { x }", "unexpected '}', expected ';'"),
+        (
+            "void main() { x = ; }",
+            "unexpected ';', expected an expression",
+        ),
+        (
+            "void main() { = x; }",
+            "unexpected '=', expected an expression",
+        ),
+        ("void main() { a + b = c; }", "unexpected '=', expected ';'"),
+        (
+            "void main() { f(a,); }",
+            "unexpected ')', expected an expression",
+        ),
+        (
+            "void main() { f(,a); }",
+            "unexpected ',', expected an expression",
+        ),
+        (
+            "void main() { f(void, a); }",
+            "unexpected 'void', expected an expression",
+        ),
+        ("void main() { (a).f(); }", "unexpected '(', expected ';'"),
+        ("void main() { a.f(); }", "unexpected '(', expected ';'"),
+        ("void main() { a.1; }", "unexpected '.1', expected ';'"),
+        (
+            "void main() { a.float; }",
+            "unexpected 'float', expected a field or swizzle name after '.'",
+        ),
+        (
+            "void main() { a[]; }",
+            "unexpected ']', expected an expression",
+        ),
+        ("void main() { a[1; }", "unexpected ';', expected ']'"),
+        ("void main() { (a; }", "unexpected ';', expected ')'"),
+        ("void main() { a); }", "unexpected ')', expected ';'"),
+        ("void main() { float(1.0; }", "unexpected ';', expected ')'"),
+        (
+            "void main() { float; x; float x = float; }",
+            "unexpected ';', expected '(' after a constructor's type",
+        ),
+        ("void main() { a ? b; }", "unexpected ';', expected ':'"),
+        ("void main() { if a; }", "unexpected 'a', expected '('"),
+        (
+            "void main() { if (a) }",
+            "unexpected '}', expected an expression",
+        ),
+        (
+            "void main() { if (a) else b; }",
+            "unexpected 'else', expected an expression",
+        ),
+        (
+            "void main() { else b; }",
+            "unexpected 'else', expected an expression",
+        ),
+        ("void main() { while a; }", "unexpected 'a', expected '('"),
+        (
+            "void main() { while (a) }",
+            "unexpected '}', expected an expression",
+        ),
+        (
+            "void main() { do a; while (b) }",
+            "unexpected '}', expected ';'",
+        ),
+        ("void main() { do a; }", "unexpected '}', expected 'while'"),
+        (
+            "void main() { for (;) ; }",
+            "unexpected ')', expected an expression",
+        ),
+        (
+            "void main() { for (a; b) ; }",
+            "unexpected ')', expected ';'",
+        ),
+        (
+            "void main() { for (; ; ; ) ; }",
+            "unexpected ';', expected an expression",
+        ),
+        (
+            "void main() { for (int i = 0; i < 1; i++ ; }",
+            "unexpected ';', expected ')'",
+        ),
+        (
+            "void main() { while (bool c) ; }",
+            "unexpected ')', expected '='",
+        ),
+        (
+            "void main() { while (bool c) ; }",
+            "unexpected ')', expected '='",
+        ),
+        (
+            "void main() { return }",
+            "unexpected '}', expected an expression",
+        ),
+        ("void main() { break }", "unexpected '}', expected ';'"),
+        ("void main() { continue }", "unexpected '}', expected ';'"),
+        ("void main() { discard }", "unexpected '}', expected ';'"),
+        ("void main() { a++ ++ b; }", "unexpected 'b', expected ';'"),
+        ("void main() { } }", "unexpected '}', expected a type"),
+        (
+            "void main() { x = .; }",
+            "unexpected '.', expected an expression",
+        ),
+        (
+            "void main() { :; }",
+            "unexpected ':', expected an expression",
+        ),
+        (
+            "void main() { {; }",
+            "unexpected end of input, expected '}'",
+        ),
+        ("x = 1.0;", "unexpected '=', expected an identifier or ';'"),
+        ("1.0;", "unexpected '1.0', expected a type"),
+        ("{}", "unexpected '{', expected a type"),
+        (";", "unexpected ';', expected a type"),
+        ("*/", "unexpected '*', expected a type"),
     ] {
-        fails(src);
+        let log = fails(src);
+        let first = log.lines().next().unwrap();
+        assert!(first.contains(fragment), "{src:?}: {first}");
     }
     // An empty shader parses (the semantic phase requires main).
     ok("");
@@ -877,6 +1007,41 @@ fn syntax_errors() {
     assert!(log.contains("'a'"), "{log}");
     let log = fails("void main() {\n");
     assert!(log.contains("end of"), "{log}");
+}
+
+/// Chapter 9 lets `invariant` take a list (Task 2 review); the names are
+/// existing variables (§4.6.1), built-ins included.
+#[test]
+fn invariant_lists() {
+    let tu = ok_in(Stage::Vertex, "invariant gl_Position, gl_PointSize, v;");
+    let ExternalDeclaration::Declaration(Declaration {
+        kind: DeclarationKind::Variables(v),
+        ..
+    }) = &tu.decls[0]
+    else {
+        panic!()
+    };
+    assert!(matches!(v.head, DeclarationHead::Invariant(_)));
+    let names: Vec<&str> = v
+        .declarators
+        .iter()
+        .map(|d| &tu.symbols[d.name.sym])
+        .collect();
+    assert_eq!(names, ["gl_Position", "gl_PointSize", "v"]);
+    for src in [
+        "invariant a[2];",
+        "invariant a, b[2];",
+        "invariant a = 1.0;",
+        "invariant a, b = 1.0;",
+    ] {
+        let log = fails(src);
+        assert!(log.contains("§4.6.1"), "{src}: {log}");
+        assert_eq!(log.lines().count(), 1, "{log}");
+    }
+    let log = fails("invariant a, ;");
+    assert!(log.contains("expected an identifier"), "{log}");
+    let log = fails("invariant a b;");
+    assert!(log.contains("expected ',' or ';'"), "{log}");
 }
 
 #[test]

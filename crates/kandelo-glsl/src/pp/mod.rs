@@ -35,8 +35,9 @@
 //! `#extension` directives it executed ([`Preprocessed`]), for the
 //! semantic phase (plan ruling E6).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -178,7 +179,12 @@ enum Dynamic {
 struct Macro {
     /// `Some` for a function-like macro.
     params: Option<Vec<Symbol>>,
-    body: Vec<Token>,
+    /// Shared, so an invocation reads it without copying it.
+    body: Rc<[Token]>,
+    /// For each body token of a function-like macro, the index of the
+    /// parameter it names, found once at `#define` rather than by a scan
+    /// of the parameters at every invocation.
+    slots: Rc<[Option<u32>]>,
     /// `__LINE__`, `__FILE__`, `__VERSION__`, `GL_ES` and
     /// `GL_FRAGMENT_PRECISION_HIGH`: they may not be redefined or undefined.
     predefined: bool,
@@ -194,7 +200,7 @@ impl Macro {
             && self
                 .body
                 .iter()
-                .zip(&other.body)
+                .zip(other.body.iter())
                 .enumerate()
                 .all(|(i, (a, b))| {
                     a.kind == b.kind
@@ -329,7 +335,8 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
                 symbols.intern(name),
                 Macro {
                     params: None,
-                    body,
+                    body: body.into(),
+                    slots: Rc::from([]),
                     predefined: true,
                     dynamic,
                 },
@@ -673,6 +680,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             .filter(|t| t.is_punct(Punct::LeftParen) && !t.leading_space)
         {
             let mut list: Vec<Symbol> = Vec::new();
+            let mut seen = BTreeSet::new();
             let mut i = 1;
             let mut expect_param = true;
             loop {
@@ -688,7 +696,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
                         break;
                     }
                     (TokenKind::Identifier, true) => {
-                        if list.contains(&t.sym) {
+                        if !seen.insert(t.sym) {
                             let message = format!("duplicate macro parameter '{}'", self.quoted(t));
                             self.error(t.loc, message);
                             return;
@@ -708,9 +716,27 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             params = Some(list);
             rest = &rest[i..];
         }
+        let slots: Rc<[Option<u32>]> = match &params {
+            Some(list) => {
+                let index: BTreeMap<Symbol, u32> = list
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (*p, i as u32))
+                    .collect();
+                rest.iter()
+                    .map(|b| {
+                        b.is_identifier()
+                            .then(|| index.get(&b.sym).copied())
+                            .flatten()
+                    })
+                    .collect()
+            }
+            None => Rc::from([]),
+        };
         let new = Macro {
             params,
-            body: rest.to_vec(),
+            body: rest.into(),
+            slots,
             predefined: false,
             dynamic: None,
         };
@@ -1012,8 +1038,11 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         number(&mut self.symbols, if v { "1" } else { "0" }, op.loc)
     }
 
+    /// Adds `n` to the tokens produced so far. The sum saturates: on the
+    /// 32-bit guest `usize` is 32 bits, and a wrapped total would pass the
+    /// check (Task 2 review).
     fn count_expanded(&mut self, n: usize, loc: SourceLoc) -> bool {
-        self.expanded_tokens += n;
+        self.expanded_tokens = self.expanded_tokens.saturating_add(n);
         if self.expanded_tokens > MAX_EXPANDED_TOKENS {
             self.limit(
                 loc,
@@ -1051,15 +1080,15 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             Some(Dynamic::File) => Some(t.loc.string),
             None => None,
         };
-        let (params, n) = (m.params.clone(), m.body.len());
+        let (arity, n) = (m.params.as_ref().map(Vec::len), m.body.len());
         if let Some(n) = dynamic {
             return Some(number(&mut self.symbols, &n.to_string(), t.loc));
         }
-        let Some(params) = params else {
+        let Some(arity) = arity else {
             if !self.charge(n, t.loc) {
                 return None;
             }
-            let mut body = self.macros[&t.sym].body.clone();
+            let mut body = self.macros[&t.sym].body.to_vec();
             for (i, b) in body.iter_mut().enumerate() {
                 b.loc = t.loc;
                 if i == 0 {
@@ -1069,9 +1098,10 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             self.push_replacement(t.sym, body);
             return None;
         };
-        let body = self.macros[&t.sym].body.clone();
 
-        // A function-like macro is invoked only when '(' follows.
+        // A function-like macro is invoked only when '(' follows. Nothing
+        // is copied before that is known: a name alone costs nothing
+        // (Task 2 review).
         match self.next_raw() {
             Some(open) if open.is_punct(Punct::LeftParen) => {}
             Some(other) => {
@@ -1080,6 +1110,10 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             }
             None => return Some(t),
         }
+        // Shared handles, so a directive met while the arguments are read
+        // cannot change the definition being substituted.
+        let m = &self.macros[&t.sym];
+        let (body, slots) = (Rc::clone(&m.body), Rc::clone(&m.slots));
         let mut args: Vec<Vec<Token>> = vec![Vec::new()];
         let mut nesting = 0usize;
         let close = loop {
@@ -1102,16 +1136,16 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             }
             args.last_mut().unwrap().push(a);
         };
-        let arity_ok = if params.is_empty() {
+        let arity_ok = if arity == 0 {
             args.len() == 1 && args[0].is_empty()
         } else {
-            args.len() == params.len()
+            args.len() == arity
         };
         if !arity_ok {
             let message = format!(
                 "macro '{}' takes {} argument(s), {} given",
                 self.quoted(&t),
-                params.len(),
+                arity,
                 args.len()
             );
             self.error(t.loc, message);
@@ -1127,26 +1161,23 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
                 return None;
             }
         }
-        let param_of = |b: &Token| {
-            b.is_identifier()
-                .then(|| params.iter().position(|p| *p == b.sym))
-                .flatten()
-        };
         // Charge the substituted length before building it: a parameter
-        // used many times multiplies its argument (Task 1 review).
-        let len = body.iter().fold(0usize, |n, b| {
-            n.saturating_add(param_of(b).map_or(1, |i| expanded[i].len()))
+        // used many times multiplies its argument (Task 1 review). Every
+        // body token costs at least one, an empty argument included, so
+        // the budget bounds the work as well as the memory (Task 2
+        // review).
+        let len = slots.iter().fold(0usize, |n, slot| {
+            n.saturating_add(slot.map_or(1, |i| expanded[i as usize].len().max(1)))
         });
         if !self.charge(len, t.loc) {
             return None;
         }
         let mut out = Vec::with_capacity(len);
-        for b in &body {
-            let param = param_of(b);
-            match param {
+        for (b, slot) in body.iter().zip(slots.iter()) {
+            match *slot {
                 Some(i) => {
                     let start = out.len();
-                    out.extend(expanded[i].iter().cloned());
+                    out.extend(expanded[i as usize].iter().cloned());
                     if let Some(first) = out.get_mut(start) {
                         first.leading_space = b.leading_space;
                     }

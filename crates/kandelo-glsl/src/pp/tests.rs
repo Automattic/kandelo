@@ -712,3 +712,54 @@ fn token_storage_is_bounded() {
         );
     }
 }
+
+/// Task 2 review: the expansion budget saturates. On the 32-bit guest a
+/// substituted length can reach `u32::MAX`, and adding it after an
+/// earlier charge must not wrap past the check.
+#[test]
+fn expansion_budget_saturates() {
+    let mut diags = Diagnostics::new();
+    let sources = [""];
+    let mut pp = Preprocessor::new(&sources, &mut diags);
+    let loc = SourceLoc::default();
+    assert!(pp.count_expanded(5, loc));
+    assert!(!pp.count_expanded(usize::MAX, loc));
+    assert!(!pp.count_expanded(usize::MAX, loc));
+    drop(pp);
+    assert!(diags.has_errors());
+    assert!(diags.log().contains("macro expansion produced more than"));
+}
+
+/// Task 2 review: every body token of an invocation is charged, an empty
+/// argument's references included, so many invocations of a long macro
+/// with empty arguments exhaust the budget instead of costing quadratic
+/// time.
+#[test]
+fn empty_arguments_are_charged() {
+    let body = "x ".repeat(1000);
+    let log = fails(&format!(
+        "#define F(x) {body}\n{}\n",
+        "F() ".repeat(MAX_EXPANDED_TOKENS / 1000 + 1)
+    ));
+    assert!(log.contains("macro expansion produced more than"), "{log}");
+    // Below the budget the same shape expands to nothing.
+    assert_eq!(ok(&format!("#define F(x) {body}\nF() F()\n")), "");
+}
+
+/// Task 2 review: `#define` finds each parameter once, so a macro with
+/// many parameters and a long body is linear to define and invoke.
+#[test]
+fn many_parameters_are_linear() {
+    let n = 60_000;
+    let params: Vec<String> = (0..n).map(|i| format!("p{i}")).collect();
+    let src = format!(
+        "#define F({}) {}\nF({})\n",
+        params.join(","),
+        params.join(" "),
+        (0..n).map(|_| "1").collect::<Vec<_>>().join(",")
+    );
+    let start = std::time::Instant::now();
+    let out = ok(&src);
+    assert_eq!(out.split(' ').count(), n);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}

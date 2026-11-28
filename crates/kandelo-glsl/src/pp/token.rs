@@ -57,6 +57,20 @@ pub enum Punct {
     Hash,
 }
 
+// Checked when the crate compiles (Task 2 review): `ALL` holds
+// `COUNT` punctuators, each at its own index, ending with the last
+// variant, and `BY_LENGTH` holds as many.
+const _: () = {
+    assert!(Punct::ALL.len() == Punct::COUNT);
+    assert!(Punct::BY_LENGTH.len() == Punct::COUNT);
+    assert!(Punct::Hash as usize == Punct::COUNT - 1);
+    let mut i = 0;
+    while i < Punct::COUNT {
+        assert!(Punct::ALL[i] as usize == i);
+        i += 1;
+    }
+};
+
 impl Punct {
     pub(crate) const COUNT: usize = 46;
 
