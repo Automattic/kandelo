@@ -5,6 +5,7 @@ use super::*;
 use crate::egl::{self, DISPLAY, EGLint, NO_HANDLE};
 use crate::kgpu::{Call, FakeDevice, FakeOp, KGPU_MAX_STREAM};
 use kgpu_stream::{RECORD_HEADER_SIZE, STREAM_HEADER_SIZE};
+use core::ffi::c_void;
 use std::sync::Mutex;
 use std::vec::Vec;
 
@@ -116,17 +117,17 @@ impl Gl {
 }
 
 fn ints(g: &mut impl Gpu, pname: GLenum) -> Vec<i32> {
-    let (v, n) = get(g, "glGetIntegerv", pname).expect("a value").integers();
+    let (v, n) = get(g, pname).expect("a value").integers();
     v[..n].to_vec()
 }
 
 fn floats(g: &mut impl Gpu, pname: GLenum) -> Vec<f32> {
-    let (v, n) = get(g, "glGetFloatv", pname).expect("a value").floats();
+    let (v, n) = get(g, pname).expect("a value").floats();
     v[..n].to_vec()
 }
 
 fn booleans(g: &mut impl Gpu, pname: GLenum) -> Vec<GLboolean> {
-    let (v, n) = get(g, "glGetBooleanv", pname).expect("a value").booleans();
+    let (v, n) = get(g, pname).expect("a value").booleans();
     v[..n].to_vec()
 }
 
@@ -259,7 +260,7 @@ fn modeled_values_and_conversions() {
     assert_eq!(floats(&mut g, GL_VIEWPORT), [-3.0, 0.0, 5.0, 7.0]);
     assert_eq!(booleans(&mut g, GL_VIEWPORT), [GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE]);
     // An invalid pname: GL_INVALID_ENUM, nothing written.
-    assert!(get(&mut g, "glGetIntegerv", 0x1234).is_none());
+    assert!(get(&mut g, 0x1234).is_none());
     assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
@@ -457,8 +458,8 @@ fn no_current_context_is_noop() {
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     assert_eq!(get_string(&mut g, GL_VENDOR), None);
     assert_eq!(get_string(&mut g, 0x1234), None);
-    assert!(get(&mut g, "glGetIntegerv", GL_VIEWPORT).is_none());
-    assert!(get(&mut g, "glGetIntegerv", GL_DEPTH_RANGE).is_none(), "no abort without a context");
+    assert!(get(&mut g, GL_VIEWPORT).is_none());
+    assert!(get(&mut g, GL_DEPTH_RANGE).is_none(), "no abort without a context");
     viewport(&mut g, 0, 0, -1, -1);
     clear_color(&mut g, 1.0, 1.0, 1.0, 1.0);
     clear(&mut g, 0xFFFF_FFFF);
@@ -1062,7 +1063,7 @@ fn every_state_table_pname_is_queryable() {
     }
     // Anything else is not a pname: GL_INVALID_ENUM, nothing written.
     for bad in [0x1234, GL_TEXTURE_2D, GL_ARRAY_BUFFER, GL_VERTEX_ATTRIB_ARRAY_ENABLED, GL_BLEND_EQUATION + 1] {
-        assert!(get(&mut g, "glGetIntegerv", bad).is_none(), "{bad:#x}");
+        assert!(get(&mut g, bad).is_none(), "{bad:#x}");
         assert_eq!(get_error(&mut g), GL_INVALID_ENUM, "{bad:#x}");
     }
     assert!(diags().is_empty());
@@ -1144,15 +1145,42 @@ fn enable_disable_isenabled_all_caps() {
     }
 }
 
+/// Every `glGetVertexAttrib{fi}v` pname.
+const ATTRIB_PNAMES: [GLenum; 7] = [
+    GL_VERTEX_ATTRIB_ARRAY_ENABLED,
+    GL_VERTEX_ATTRIB_ARRAY_SIZE,
+    GL_VERTEX_ATTRIB_ARRAY_STRIDE,
+    GL_VERTEX_ATTRIB_ARRAY_TYPE,
+    GL_VERTEX_ATTRIB_ARRAY_NORMALIZED,
+    GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING,
+    GL_CURRENT_VERTEX_ATTRIB,
+];
+
 #[test]
 fn invalid_enums_and_values() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
+    // Every table value, as integers and as floats (so a change below the
+    // integer rounding shows), and every attribute's state.
+    let snapshot = |g: &mut Gl| -> (Vec<Vec<i32>>, Vec<Vec<f32>>, Vec<Vec<f32>>) {
+        let ints_ = TABLE.iter().map(|&(_, p, _)| ints(g, p)).collect();
+        let floats_ = TABLE.iter().map(|&(_, p, _)| floats(g, p)).collect();
+        let attribs = (0..state::MAX_VERTEX_ATTRIBS as GLuint)
+            .flat_map(|i| ATTRIB_PNAMES.iter().map(move |&p| (i, p)))
+            .map(|(i, p)| {
+                let (v, n) = gl(g, |s| s.vertex_attrib_query(i, p)).expect("a value").floats();
+                let pointer = gl(g, |s| s.vertex_attrib_pointer_query(i, GL_VERTEX_ATTRIB_ARRAY_POINTER)).unwrap();
+                let mut all = v[..n].to_vec();
+                all.push(pointer as f32);
+                all
+            })
+            .collect();
+        (ints_, floats_, attribs)
+    };
     let check = |g: &mut Gl, what: &str, f: &dyn Fn(&mut State), error: GLenum| {
-        let before: Vec<Vec<i32>> = TABLE.iter().map(|&(_, p, _)| ints(g, p)).collect();
+        let before = snapshot(g);
         gl(g, |s| f(s));
         assert_eq!(get_error(g), error, "{what}");
-        let after: Vec<Vec<i32>> = TABLE.iter().map(|&(_, p, _)| ints(g, p)).collect();
-        assert_eq!(before, after, "{what}: a refused call changes nothing");
+        assert!(before == snapshot(g), "{what}: a refused call changes nothing");
     };
     use GL_INVALID_ENUM as E;
     use GL_INVALID_VALUE as V;
@@ -1541,4 +1569,188 @@ fn state_queries_make_no_device_calls() {
         let _ = get_error(&mut g);
     }
     assert_eq!(g.dev.calls(), calls, "no kgpu trip for any query or setter");
+}
+
+
+#[test]
+fn binding_names_clamp_like_masks() {
+    // §6.1.2: a name above i32::MAX reads back from GetIntegerv as the
+    // nearest representable value, and exactly from GetFloatv.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let big = u32::MAX - 1;
+    gl(&mut g, |s| {
+        s.bind_buffer(GL_ARRAY_BUFFER, big);
+        s.bind_renderbuffer(GL_RENDERBUFFER, big);
+        s.bind_texture(GL_TEXTURE_2D, big);
+        s.vertex_attrib_pointer(3, 4, GL_FLOAT, false, 0, 0);
+    });
+    for pname in [GL_ARRAY_BUFFER_BINDING, GL_RENDERBUFFER_BINDING, GL_TEXTURE_BINDING_2D] {
+        assert_eq!(ints(&mut g, pname), [i32::MAX], "{pname:#x}");
+        assert_eq!(floats(&mut g, pname), [big as f32], "{pname:#x}");
+    }
+    let (v, n) = gl(&mut g, |s| s.vertex_attrib_query(3, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING)).unwrap().integers();
+    assert_eq!(&v[..n], [i32::MAX]);
+}
+
+/// The exported entry points, called as a C program calls them, over the
+/// process's driver with a context made current through a fake device:
+/// each must hand its arguments to the model in the order and with the
+/// meaning `gl2.h` gives them. Only state calls are covered: they make no
+/// kgpu call, so the real device behind `Global` is never reached.
+#[test]
+fn entry_points_map_their_arguments() {
+    let mut dev = FakeDevice::new();
+    let (surface, context) = egl::with_driver(|drv, _| {
+        assert_eq!(drv.initialize(&mut dev, DISPLAY, None, None), 1);
+        let (mut configs, mut n) = ([0usize; 1], 0);
+        assert_eq!(drv.choose_config(DISPLAY, &PBUFFER_ES2, Some(&mut configs), Some(&mut n)), 1);
+        let attribs = [egl::EGL_WIDTH, 4, egl::EGL_HEIGHT, 4, egl::EGL_NONE];
+        let surface = drv.create_pbuffer_surface(DISPLAY, configs[0], &attribs);
+        let context = drv.create_context(&mut dev, DISPLAY, configs[0], NO_HANDLE, &ES2);
+        assert_eq!(drv.make_current(&mut dev, DISPLAY, surface, surface, context), 1);
+        (surface, context)
+    });
+    let int = |pname: GLenum| -> Vec<i32> {
+        let mut v = [-7i32; 4];
+        unsafe { glGetIntegerv(pname, v.as_mut_ptr()) };
+        let (_, n) = get(&mut Global, pname).unwrap().integers();
+        v[..n].to_vec()
+    };
+    let float = |pname: GLenum| -> Vec<f32> {
+        let mut v = [-7.0f32; 4];
+        unsafe { glGetFloatv(pname, v.as_mut_ptr()) };
+        let (_, n) = get(&mut Global, pname).unwrap().floats();
+        v[..n].to_vec()
+    };
+    type Case = (&'static str, fn(), &'static [(GLenum, &'static [i32])]);
+    let cases: &[Case] = &[
+        ("glBlendFunc", || glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_DST_COLOR), &[
+            (GL_BLEND_SRC_RGB, &[GL_SRC_ALPHA as i32]),
+            (GL_BLEND_DST_RGB, &[GL_ONE_MINUS_DST_COLOR as i32]),
+            (GL_BLEND_SRC_ALPHA, &[GL_SRC_ALPHA as i32]),
+            (GL_BLEND_DST_ALPHA, &[GL_ONE_MINUS_DST_COLOR as i32]),
+        ]),
+        ("glBlendFuncSeparate", || glBlendFuncSeparate(GL_SRC_COLOR, GL_DST_COLOR, GL_ZERO, GL_DST_ALPHA), &[
+            (GL_BLEND_SRC_RGB, &[GL_SRC_COLOR as i32]),
+            (GL_BLEND_DST_RGB, &[GL_DST_COLOR as i32]),
+            (GL_BLEND_SRC_ALPHA, &[GL_ZERO as i32]),
+            (GL_BLEND_DST_ALPHA, &[GL_DST_ALPHA as i32]),
+        ]),
+        ("glBlendEquation", || glBlendEquation(GL_FUNC_SUBTRACT), &[
+            (GL_BLEND_EQUATION_RGB, &[GL_FUNC_SUBTRACT as i32]),
+            (GL_BLEND_EQUATION_ALPHA, &[GL_FUNC_SUBTRACT as i32]),
+        ]),
+        ("glBlendEquationSeparate", || glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_REVERSE_SUBTRACT), &[
+            (GL_BLEND_EQUATION_RGB, &[GL_FUNC_ADD as i32]),
+            (GL_BLEND_EQUATION_ALPHA, &[GL_FUNC_REVERSE_SUBTRACT as i32]),
+        ]),
+        ("glStencilFunc", || glStencilFunc(GL_LEQUAL, 3, 0x0F), &[
+            (GL_STENCIL_FUNC, &[GL_LEQUAL as i32]),
+            (GL_STENCIL_BACK_FUNC, &[GL_LEQUAL as i32]),
+            (GL_STENCIL_VALUE_MASK, &[0x0F]),
+            (GL_STENCIL_BACK_VALUE_MASK, &[0x0F]),
+        ]),
+        ("glStencilFuncSeparate", || glStencilFuncSeparate(GL_BACK, GL_GREATER, 1, 0x3), &[
+            (GL_STENCIL_FUNC, &[GL_LEQUAL as i32]),
+            (GL_STENCIL_BACK_FUNC, &[GL_GREATER as i32]),
+            (GL_STENCIL_BACK_VALUE_MASK, &[0x3]),
+        ]),
+        ("glStencilOp", || glStencilOp(GL_INCR, GL_DECR, GL_INVERT), &[
+            (GL_STENCIL_FAIL, &[GL_INCR as i32]),
+            (GL_STENCIL_PASS_DEPTH_FAIL, &[GL_DECR as i32]),
+            (GL_STENCIL_PASS_DEPTH_PASS, &[GL_INVERT as i32]),
+            (GL_STENCIL_BACK_FAIL, &[GL_INCR as i32]),
+            (GL_STENCIL_BACK_PASS_DEPTH_FAIL, &[GL_DECR as i32]),
+            (GL_STENCIL_BACK_PASS_DEPTH_PASS, &[GL_INVERT as i32]),
+        ]),
+        ("glStencilOpSeparate", || glStencilOpSeparate(GL_FRONT, GL_ZERO, GL_REPLACE, GL_INCR_WRAP), &[
+            (GL_STENCIL_FAIL, &[GL_ZERO as i32]),
+            (GL_STENCIL_PASS_DEPTH_FAIL, &[GL_REPLACE as i32]),
+            (GL_STENCIL_PASS_DEPTH_PASS, &[GL_INCR_WRAP as i32]),
+            (GL_STENCIL_BACK_FAIL, &[GL_INCR as i32]),
+        ]),
+        ("glStencilMask", || glStencilMask(0x5A), &[(GL_STENCIL_WRITEMASK, &[0x5A]), (GL_STENCIL_BACK_WRITEMASK, &[0x5A])]),
+        ("glStencilMaskSeparate", || glStencilMaskSeparate(GL_FRONT, 0x11), &[
+            (GL_STENCIL_WRITEMASK, &[0x11]),
+            (GL_STENCIL_BACK_WRITEMASK, &[0x5A]),
+        ]),
+        ("glColorMask", || glColorMask(GL_TRUE, GL_FALSE, GL_FALSE, GL_TRUE), &[(GL_COLOR_WRITEMASK, &[1, 0, 0, 1])]),
+        ("glDepthMask", || glDepthMask(GL_FALSE), &[(GL_DEPTH_WRITEMASK, &[0])]),
+        ("glCullFace", || glCullFace(GL_FRONT_AND_BACK), &[(GL_CULL_FACE_MODE, &[GL_FRONT_AND_BACK as i32])]),
+        ("glFrontFace", || glFrontFace(GL_CW), &[(GL_FRONT_FACE, &[GL_CW as i32])]),
+        ("glDepthFunc", || glDepthFunc(GL_GEQUAL), &[(GL_DEPTH_FUNC, &[GL_GEQUAL as i32])]),
+        ("glHint", || glHint(GL_GENERATE_MIPMAP_HINT, GL_FASTEST), &[(GL_GENERATE_MIPMAP_HINT, &[GL_FASTEST as i32])]),
+        ("glPixelStorei pack", || glPixelStorei(GL_PACK_ALIGNMENT, 2), &[(GL_PACK_ALIGNMENT, &[2]), (GL_UNPACK_ALIGNMENT, &[4])]),
+        ("glPixelStorei unpack", || glPixelStorei(GL_UNPACK_ALIGNMENT, 8), &[(GL_UNPACK_ALIGNMENT, &[8])]),
+        ("glScissor", || glScissor(1, 2, 3, 4), &[(GL_SCISSOR_BOX, &[1, 2, 3, 4])]),
+        ("glEnable", || glEnable(GL_BLEND), &[(GL_BLEND, &[1])]),
+        ("glDisable", || glDisable(GL_DITHER), &[(GL_DITHER, &[0])]),
+        ("glActiveTexture", || glActiveTexture(GL_TEXTURE0 + 5), &[(GL_ACTIVE_TEXTURE, &[GL_TEXTURE0 as i32 + 5])]),
+        ("glBindTexture", || glBindTexture(GL_TEXTURE_CUBE_MAP, 9), &[(GL_TEXTURE_BINDING_CUBE_MAP, &[9]), (GL_TEXTURE_BINDING_2D, &[0])]),
+        ("glBindBuffer", || glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 6), &[(GL_ELEMENT_ARRAY_BUFFER_BINDING, &[6]), (GL_ARRAY_BUFFER_BINDING, &[0])]),
+        ("glBindRenderbuffer", || glBindRenderbuffer(GL_RENDERBUFFER, 4), &[(GL_RENDERBUFFER_BINDING, &[4])]),
+        ("glClearStencil", || glClearStencil(-3), &[(GL_STENCIL_CLEAR_VALUE, &[-3])]),
+    ];
+    for &(name, call, expect) in cases {
+        call();
+        assert_eq!(get_error(&mut Global), GL_NO_ERROR, "{name}");
+        for &(pname, want) in expect {
+            assert_eq!(int(pname), want, "{name}: {pname:#x}");
+        }
+    }
+    // The float-valued setters, read back exactly.
+    type FloatCase = (&'static str, fn(), GLenum, &'static [f32]);
+    let float_cases: &[FloatCase] = &[
+        ("glBlendColor", || glBlendColor(0.25, 0.5, 0.75, 1.0), GL_BLEND_COLOR, &[0.25, 0.5, 0.75, 1.0]),
+        ("glClearDepthf", || glClearDepthf(0.125), GL_DEPTH_CLEAR_VALUE, &[0.125]),
+        ("glDepthRangef", || glDepthRangef(0.25, 0.75), GL_DEPTH_RANGE, &[0.25, 0.75]),
+        ("glLineWidth", || glLineWidth(1.5), GL_LINE_WIDTH, &[1.5]),
+        ("glPolygonOffset factor", || glPolygonOffset(2.0, -3.0), GL_POLYGON_OFFSET_FACTOR, &[2.0]),
+        ("glPolygonOffset units", || {}, GL_POLYGON_OFFSET_UNITS, &[-3.0]),
+        ("glSampleCoverage", || glSampleCoverage(0.5, GL_TRUE), GL_SAMPLE_COVERAGE_VALUE, &[0.5]),
+    ];
+    for &(name, call, pname, want) in float_cases {
+        call();
+        assert_eq!(get_error(&mut Global), GL_NO_ERROR, "{name}");
+        assert_eq!(float(pname), want, "{name}");
+    }
+    // The invert flag is a GLboolean: any nonzero value is true.
+    assert_eq!(int(GL_SAMPLE_COVERAGE_INVERT), [1]);
+    glSampleCoverage(1.0, 2);
+    assert_eq!(int(GL_SAMPLE_COVERAGE_INVERT), [1]);
+    glSampleCoverage(1.0, GL_FALSE);
+    assert_eq!(int(GL_SAMPLE_COVERAGE_INVERT), [0]);
+    // Vertex attributes: index first, then the pointer's arguments.
+    glVertexAttribPointer(2, 3, GL_SHORT, GL_TRUE, 12, 0x40 as *const c_void);
+    glEnableVertexAttribArray(2);
+    glVertexAttrib4f(5, 1.0, 2.0, 3.0, 4.0);
+    unsafe { glVertexAttrib2fv(6, [7.0f32, 8.0].as_ptr()) };
+    let attrib = |index: GLuint, pname: GLenum| -> Vec<i32> {
+        let mut v = [-7i32; 4];
+        unsafe { glGetVertexAttribiv(index, pname, v.as_mut_ptr()) };
+        let n = if pname == GL_CURRENT_VERTEX_ATTRIB { 4 } else { 1 };
+        v[..n].to_vec()
+    };
+    assert_eq!(attrib(2, GL_VERTEX_ATTRIB_ARRAY_SIZE), [3]);
+    assert_eq!(attrib(2, GL_VERTEX_ATTRIB_ARRAY_TYPE), [GL_SHORT as i32]);
+    assert_eq!(attrib(2, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED), [1]);
+    assert_eq!(attrib(2, GL_VERTEX_ATTRIB_ARRAY_STRIDE), [12]);
+    assert_eq!(attrib(2, GL_VERTEX_ATTRIB_ARRAY_ENABLED), [1]);
+    assert_eq!(attrib(5, GL_CURRENT_VERTEX_ATTRIB), [1, 2, 3, 4]);
+    assert_eq!(attrib(6, GL_CURRENT_VERTEX_ATTRIB), [7, 8, 0, 1]);
+    let mut pointer = core::ptr::null_mut();
+    unsafe { glGetVertexAttribPointerv(2, GL_VERTEX_ATTRIB_ARRAY_POINTER, &mut pointer) };
+    assert_eq!(pointer as usize, 0x40);
+    glViewport(0, 1, 2, 3);
+    assert_eq!(int(GL_VIEWPORT), [0, 1, 2, 3]);
+    glClearColor(0.5, 0.25, 0.0, 1.0);
+    assert_eq!(float(GL_COLOR_CLEAR_VALUE), [0.5, 0.25, 0.0, 1.0]);
+    assert_eq!(get_error(&mut Global), GL_NO_ERROR);
+    // Release the process's driver for any later use.
+    egl::with_driver(|drv, _| {
+        assert_eq!(drv.make_current(&mut dev, DISPLAY, NO_HANDLE, NO_HANDLE, NO_HANDLE), 1);
+        let _ = (surface, context);
+        assert_eq!(drv.terminate(&mut dev, DISPLAY), 1);
+    });
+    assert!(diags().is_empty());
 }

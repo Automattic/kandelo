@@ -14,9 +14,11 @@
 //! depth and stencil tests, culling, polygon offset, sample coverage,
 //! line width, depth range, vertex arrays, bindings) is modeled and
 //! queryable but not encoded: slice 4 brings draws, and encodes it then.
-//! Slice 4 must also lower two GLES 2.0 behaviours WebGL 2 refuses: blend
-//! factors that combine a constant color with a constant alpha, and
-//! client-memory vertex arrays (WebGL 2 §6.2, §6.13).
+//! Slice 4 must also lower three GLES 2.0 behaviours WebGL 2 refuses:
+//! blend factors that combine a constant color with a constant alpha,
+//! client-memory vertex arrays (WebGL 2 §6.2, §6.13), and `GL_FIXED`
+//! vertex attributes, a type WebGL's `vertexAttribPointer` does not
+//! accept.
 //!
 //! Object names are only bound here. Binding an unused nonzero name
 //! creates the object (§2.9, §3.7.13, §4.4.1, §4.4.3); later tasks give
@@ -178,7 +180,8 @@ const CLEAR_STATE_AT_CREATE: ClearState = ClearState {
 pub enum Value {
     /// `n` integers or enums.
     Ints { n: usize, v: [i32; 4] },
-    /// A Z+ value that can exceed `i32` (a stencil mask).
+    /// A Z+ value that can exceed `i32`: a stencil mask, or an object
+    /// name. GetIntegerv clamps it to `i32::MAX` (§6.1.2).
     Uint(u32),
     /// `n` floats, rounded to the nearest integer for GetIntegerv.
     Floats { n: usize, v: [f32; 4] },
@@ -527,11 +530,6 @@ impl State {
         core::mem::replace(&mut self.error, GL_NO_ERROR)
     }
 
-    /// Records `error` for a refused call, which changes nothing else.
-    fn refuse(&mut self, error: GLenum) {
-        self.set_error(error);
-    }
-
     pub fn viewport(&self) -> [i32; 4] {
         self.viewport
     }
@@ -582,7 +580,7 @@ impl State {
     /// `glViewport`.
     pub fn set_viewport(&mut self, x: i32, y: i32, w: i32, h: i32) {
         if w < 0 || h < 0 {
-            return self.refuse(GL_INVALID_VALUE);
+            return self.set_error(GL_INVALID_VALUE);
         }
         // §2.12.1: clamped to GL_MAX_VIEWPORT_DIMS when specified.
         self.viewport = [x, y, w.min(MAX_VIEWPORT_DIM), h.min(MAX_VIEWPORT_DIM)];
@@ -597,7 +595,7 @@ impl State {
     pub fn enable(&mut self, cap: GLenum, on: bool) {
         match self.capability(cap) {
             Some(flag) => *flag = on,
-            None => self.refuse(GL_INVALID_ENUM),
+            None => self.set_error(GL_INVALID_ENUM),
         }
     }
 
@@ -612,7 +610,7 @@ impl State {
                 }
             }
             None => {
-                self.refuse(GL_INVALID_ENUM);
+                self.set_error(GL_INVALID_ENUM);
                 GL_FALSE
             }
         }
@@ -641,7 +639,7 @@ impl State {
     /// `glBlendEquation` and `glBlendEquationSeparate`.
     pub fn blend_equation_separate(&mut self, rgb: GLenum, alpha: GLenum) {
         if !BLEND_EQUATIONS.contains(&rgb) || !BLEND_EQUATIONS.contains(&alpha) {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         self.blend_equation = [rgb, alpha];
     }
@@ -651,7 +649,7 @@ impl State {
         let src = |f: GLenum| BLEND_FACTORS.contains(&f) || f == GL_SRC_ALPHA_SATURATE;
         let dst = |f: GLenum| BLEND_FACTORS.contains(&f);
         if !src(src_rgb) || !src(src_alpha) || !dst(dst_rgb) || !dst(dst_alpha) {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         self.blend_src = [src_rgb, src_alpha];
         self.blend_dst = [dst_rgb, dst_alpha];
@@ -660,7 +658,7 @@ impl State {
     /// `glCullFace` (§3.5.1).
     pub fn cull_face(&mut self, mode: GLenum) {
         if ![GL_FRONT, GL_BACK, GL_FRONT_AND_BACK].contains(&mode) {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         self.cull_face_mode = mode;
     }
@@ -668,7 +666,7 @@ impl State {
     /// `glFrontFace` (§3.5.1).
     pub fn front_face(&mut self, mode: GLenum) {
         if mode != GL_CW && mode != GL_CCW {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         self.front_face = mode;
     }
@@ -676,7 +674,7 @@ impl State {
     /// `glDepthFunc` (§4.1.5).
     pub fn depth_func(&mut self, func: GLenum) {
         if !COMPARE_FUNCS.contains(&func) {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         self.depth_func = func;
     }
@@ -718,10 +716,10 @@ impl State {
 
     fn for_faces(&mut self, face: GLenum, valid: bool, f: impl Fn(&mut Stencil)) {
         let Some(faces) = Self::faces(face) else {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         };
         if !valid {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         for (stencil, on) in self.stencil.iter_mut().zip(faces) {
             if on {
@@ -761,7 +759,7 @@ impl State {
     pub fn line_width(&mut self, width: f32) {
         // NaN is not greater than zero either.
         if !(width > 0.0) {
-            return self.refuse(GL_INVALID_VALUE);
+            return self.set_error(GL_INVALID_VALUE);
         }
         self.line_width = width;
     }
@@ -780,7 +778,7 @@ impl State {
     /// `glScissor` (§4.1.2).
     pub fn scissor(&mut self, x: i32, y: i32, w: i32, h: i32) {
         if w < 0 || h < 0 {
-            return self.refuse(GL_INVALID_VALUE);
+            return self.set_error(GL_INVALID_VALUE);
         }
         self.scissor_box = [x, y, w, h];
     }
@@ -788,7 +786,7 @@ impl State {
     /// `glHint` (§5.2).
     pub fn hint(&mut self, target: GLenum, mode: GLenum) {
         if target != GL_GENERATE_MIPMAP_HINT || ![GL_FASTEST, GL_NICEST, GL_DONT_CARE].contains(&mode) {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         self.generate_mipmap_hint = mode;
     }
@@ -798,10 +796,10 @@ impl State {
         let slot = match pname {
             GL_PACK_ALIGNMENT => &mut self.pack_alignment,
             GL_UNPACK_ALIGNMENT => &mut self.unpack_alignment,
-            _ => return self.refuse(GL_INVALID_ENUM),
+            _ => return self.set_error(GL_INVALID_ENUM),
         };
         if ![1, 2, 4, 8].contains(&param) {
-            return self.refuse(GL_INVALID_VALUE);
+            return self.set_error(GL_INVALID_VALUE);
         }
         *slot = param;
     }
@@ -811,7 +809,7 @@ impl State {
     pub fn active_texture(&mut self, texture: GLenum) {
         let unit = texture.wrapping_sub(GL_TEXTURE0) as usize;
         if unit >= TEXTURE_UNITS {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         self.active_texture = unit;
     }
@@ -821,7 +819,7 @@ impl State {
         let slot = match target {
             GL_ARRAY_BUFFER => &mut self.array_buffer,
             GL_ELEMENT_ARRAY_BUFFER => &mut self.element_array_buffer,
-            _ => return self.refuse(GL_INVALID_ENUM),
+            _ => return self.set_error(GL_INVALID_ENUM),
         };
         *slot = buffer;
         if buffer != 0 {
@@ -834,11 +832,11 @@ impl State {
     /// `GL_INVALID_OPERATION`.
     pub fn bind_texture(&mut self, target: GLenum, texture: GLuint) {
         if target != GL_TEXTURE_2D && target != GL_TEXTURE_CUBE_MAP {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         if texture != 0 {
             match self.textures.get(&texture) {
-                Some(&t) if t != target => return self.refuse(GL_INVALID_OPERATION),
+                Some(&t) if t != target => return self.set_error(GL_INVALID_OPERATION),
                 Some(_) => {}
                 None => {
                     self.textures.insert(texture, target);
@@ -856,7 +854,7 @@ impl State {
     /// `glBindFramebuffer` (§4.4.1).
     pub fn bind_framebuffer(&mut self, target: GLenum, framebuffer: GLuint) {
         if target != GL_FRAMEBUFFER {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         self.framebuffer = framebuffer;
         if framebuffer != 0 {
@@ -867,7 +865,7 @@ impl State {
     /// `glBindRenderbuffer` (§4.4.3).
     pub fn bind_renderbuffer(&mut self, target: GLenum, renderbuffer: GLuint) {
         if target != GL_RENDERBUFFER {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         self.renderbuffer = renderbuffer;
         if renderbuffer != 0 {
@@ -880,7 +878,7 @@ impl State {
     /// `GL_INVALID_VALUE`.
     pub fn use_program(&mut self, program: GLuint) {
         if program != 0 {
-            return self.refuse(GL_INVALID_VALUE);
+            return self.set_error(GL_INVALID_VALUE);
         }
         self.current_program = 0;
     }
@@ -889,7 +887,7 @@ impl State {
     /// past `GL_MAX_VERTEX_ATTRIBS` (§2.7, §2.8, §6.1.8).
     fn attrib_mut(&mut self, index: GLuint) -> Option<&mut Attrib> {
         if index as usize >= MAX_VERTEX_ATTRIBS {
-            self.refuse(GL_INVALID_VALUE);
+            self.set_error(GL_INVALID_VALUE);
             return None;
         }
         Some(&mut self.attribs[index as usize])
@@ -916,10 +914,10 @@ impl State {
         pointer: usize,
     ) {
         if index as usize >= MAX_VERTEX_ATTRIBS || !(1..=4).contains(&size) || stride < 0 {
-            return self.refuse(GL_INVALID_VALUE);
+            return self.set_error(GL_INVALID_VALUE);
         }
         if !ATTRIB_TYPES.contains(&type_) {
-            return self.refuse(GL_INVALID_ENUM);
+            return self.set_error(GL_INVALID_ENUM);
         }
         let buffer = self.array_buffer;
         let a = &mut self.attribs[index as usize];
@@ -943,10 +941,10 @@ impl State {
             GL_VERTEX_ATTRIB_ARRAY_STRIDE => Value::int(a.stride),
             GL_VERTEX_ATTRIB_ARRAY_TYPE => Value::enumerant(a.type_),
             GL_VERTEX_ATTRIB_ARRAY_NORMALIZED => Value::bool(a.normalized),
-            GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING => Value::int(a.buffer as i32),
+            GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING => Value::Uint(a.buffer),
             GL_CURRENT_VERTEX_ATTRIB => Value::float_array(a.current),
             _ => {
-                self.refuse(GL_INVALID_ENUM);
+                self.set_error(GL_INVALID_ENUM);
                 return None;
             }
         };
@@ -957,7 +955,7 @@ impl State {
     pub fn vertex_attrib_pointer_query(&mut self, index: GLuint, pname: GLenum) -> Option<usize> {
         let a = *self.attrib_mut(index)?;
         if pname != GL_VERTEX_ATTRIB_ARRAY_POINTER {
-            self.refuse(GL_INVALID_ENUM);
+            self.set_error(GL_INVALID_ENUM);
             return None;
         }
         Some(a.pointer)
@@ -1035,8 +1033,8 @@ impl State {
         let [front, back] = &self.stencil;
         let unit = self.active_texture;
         Some(match pname {
-            GL_ARRAY_BUFFER_BINDING => Value::int(self.array_buffer as i32),
-            GL_ELEMENT_ARRAY_BUFFER_BINDING => Value::int(self.element_array_buffer as i32),
+            GL_ARRAY_BUFFER_BINDING => Value::Uint(self.array_buffer),
+            GL_ELEMENT_ARRAY_BUFFER_BINDING => Value::Uint(self.element_array_buffer),
             GL_VIEWPORT => Value::ints(self.viewport),
             GL_DEPTH_RANGE => Value::normalized(self.depth_range),
             GL_LINE_WIDTH => Value::float(self.line_width),
@@ -1050,8 +1048,8 @@ impl State {
             GL_SAMPLE_COVERAGE => Value::bool(self.sample_coverage),
             GL_SAMPLE_COVERAGE_VALUE => Value::float(self.sample_coverage_value),
             GL_SAMPLE_COVERAGE_INVERT => Value::bool(self.sample_coverage_invert),
-            GL_TEXTURE_BINDING_2D => Value::int(self.texture_2d[unit] as i32),
-            GL_TEXTURE_BINDING_CUBE_MAP => Value::int(self.texture_cube_map[unit] as i32),
+            GL_TEXTURE_BINDING_2D => Value::Uint(self.texture_2d[unit]),
+            GL_TEXTURE_BINDING_CUBE_MAP => Value::Uint(self.texture_cube_map[unit]),
             GL_ACTIVE_TEXTURE => Value::enumerant(GL_TEXTURE0 + unit as GLenum),
             GL_SCISSOR_TEST => Value::bool(self.scissor_test),
             GL_SCISSOR_BOX => Value::ints(self.scissor_box),
@@ -1088,7 +1086,7 @@ impl State {
             GL_STENCIL_CLEAR_VALUE => Value::int(self.clear_stencil),
             GL_UNPACK_ALIGNMENT => Value::int(self.unpack_alignment),
             GL_PACK_ALIGNMENT => Value::int(self.pack_alignment),
-            GL_CURRENT_PROGRAM => Value::int(self.current_program as i32),
+            GL_CURRENT_PROGRAM => Value::Uint(self.current_program),
             GL_GENERATE_MIPMAP_HINT => Value::enumerant(self.generate_mipmap_hint),
             GL_SUBPIXEL_BITS => Value::int(limits::SUBPIXEL_BITS),
             GL_MAX_TEXTURE_SIZE => Value::int(limits::MAX_TEXTURE_SIZE),
@@ -1118,8 +1116,8 @@ impl State {
             GL_STENCIL_BITS => Value::int(bits.stencil_bits),
             GL_IMPLEMENTATION_COLOR_READ_FORMAT => Value::enumerant(GL_RGBA),
             GL_IMPLEMENTATION_COLOR_READ_TYPE => Value::enumerant(GL_UNSIGNED_BYTE),
-            GL_RENDERBUFFER_BINDING => Value::int(self.renderbuffer as i32),
-            GL_FRAMEBUFFER_BINDING => Value::int(self.framebuffer as i32),
+            GL_RENDERBUFFER_BINDING => Value::Uint(self.renderbuffer),
+            GL_FRAMEBUFFER_BINDING => Value::Uint(self.framebuffer),
             _ => return None,
         })
     }

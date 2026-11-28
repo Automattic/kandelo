@@ -37,7 +37,7 @@ unsafe fn store<T: Copy>(data: *mut T, values: ([T; 4], usize)) {
 /// `data` is NULL or writable for as many values as `pname` has.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetBooleanv(pname: GLenum, data: *mut GLboolean) {
-    if let Some(v) = get(&mut Global, "glGetBooleanv", pname) {
+    if let Some(v) = get(&mut Global, pname) {
         unsafe { store(data, v.booleans()) }
     }
 }
@@ -46,7 +46,7 @@ pub unsafe extern "C" fn glGetBooleanv(pname: GLenum, data: *mut GLboolean) {
 /// `data` is NULL or writable for as many values as `pname` has.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetIntegerv(pname: GLenum, data: *mut GLint) {
-    if let Some(v) = get(&mut Global, "glGetIntegerv", pname) {
+    if let Some(v) = get(&mut Global, pname) {
         unsafe { store(data, v.integers()) }
     }
 }
@@ -55,7 +55,7 @@ pub unsafe extern "C" fn glGetIntegerv(pname: GLenum, data: *mut GLint) {
 /// `data` is NULL or writable for as many values as `pname` has.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetFloatv(pname: GLenum, data: *mut GLfloat) {
-    if let Some(v) = get(&mut Global, "glGetFloatv", pname) {
+    if let Some(v) = get(&mut Global, pname) {
         unsafe { store(data, v.floats()) }
     }
 }

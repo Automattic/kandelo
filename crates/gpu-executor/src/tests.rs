@@ -1195,3 +1195,25 @@ fn limits_are_checked_once_per_renderer() {
     create(&mut exec, 8);
     assert_eq!(exec.backend().parameter_queries, queried);
 }
+
+#[test]
+fn reserved_payload_bytes_fault_with_eproto() {
+    // A record whose layout reserves a byte the producer set decodes to no
+    // command: the stream is malformed, so the context faults with EPROTO
+    // before anything runs. The two `SurfaceCreate` bytes after the bit
+    // counts, and a `SetState` value byte of a field that is not present.
+    let payload = STREAM_HEADER_SIZE + RECORD_HEADER_SIZE;
+    let mut surface = stream(7, |e| e.surface_create(1, 4, 4, 0, 0).unwrap());
+    surface[payload + 14] = 1;
+    assert_faults_before_running(&surface, EPROTO);
+    let mut state = stream(7, |e| {
+        e.set_state(&StateBlock {
+            dither: Some(true),
+            ..StateBlock::default()
+        })
+        .unwrap()
+    });
+    // The scissor box's first byte; the block sets no scissor box.
+    state[payload + 4] = 1;
+    assert_faults_before_running(&state, EPROTO);
+}

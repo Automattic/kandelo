@@ -312,8 +312,7 @@ pub fn get_string(g: &mut impl Gpu, name: GLenum) -> Option<&'static CStr> {
 
 /// `glGetBooleanv`, `glGetIntegerv` and `glGetFloatv` before conversion:
 /// the value of `pname`, or `None` after recording `GL_INVALID_ENUM`.
-/// `function` names the caller for diagnostics.
-pub fn get(g: &mut impl Gpu, _function: &str, pname: GLenum) -> Option<state::Value> {
+pub fn get(g: &mut impl Gpu, pname: GLenum) -> Option<state::Value> {
     with_context(g, |c, _| {
         let value = c.gl.query(pname);
         if value.is_none() {

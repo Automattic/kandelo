@@ -508,8 +508,8 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
             }
         }
         Command::SetState(block) => {
-            if let Some([_, _, w, h]) = block.scissor_box {
-                pixel_bytes(w, h)?;
+            if block.scissor_box.is_some_and(|[_, _, w, h]| w < 0 || h < 0) {
+                return Err(EINVAL);
             }
             if block.clear_depth.is_some_and(|d| !(0.0..=1.0).contains(&d)) {
                 return Err(EINVAL);
