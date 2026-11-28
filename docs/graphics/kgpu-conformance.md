@@ -24,54 +24,70 @@ attempts (default 8).
 
 ## Current results
 
-Run 2026-11-28 on Firefox 155.0 (Playwright, headless), at the tree of
-commit `c867ca1bb2` plus the runner and package changes committed with this
-record (the commit that adds this file). Artifacts: grouped `deqp-gles2`
-`aeb22f08…`, ordinary `deqp-gles2` `917a6c42…`, kernel `e3ea1982…`, GPU
-executor `dae0a8f4…`, data `fdfc40b9…`. Chromium and WebKit were not run.
+Run 2026-11-28 at commit `ef45488507` (textures and formats), on Firefox
+155.0 and Chromium 153.0.8010.12 (Playwright, headless). Artifacts:
+grouped `deqp-gles2` `334a3168…`, ordinary `deqp-gles2` `661c56d9…`,
+kernel `292bdf72…`, GPU executor `a05c7697…`, data `fdfc40b9…`. Every run
+used `KANDELO_CTS_CHUNK_SIZE=25` and `KANDELO_CTS_MAX_ATTEMPTS=60` (the
+runner gap below), except Chromium's, which used the defaults. WebKit was
+not run.
 
-| Family | Cases | Pass | Fail | NotSupported | Crash | Missing |
-|---|---:|---:|---:|---:|---:|---:|
-| `dEQP-GLES2.info.*` (6 one-case families) | 6 | 0 | 0 | 0 | 6 | 0 |
-| `dEQP-GLES2.functional.prerequisite` | 3 | 0 | 0 | 0 | 3 | 0 |
-| `dEQP-GLES2.functional.implementation_limits` | 16 | 0 | 0 | 0 | 16 | 0 |
+| Family | Engine | Cases | Pass | Fail | NotSupported | Crash | Missing |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `dEQP-GLES2.info.*` (6 one-case families) | Firefox | 6 | 6 | 0 | 0 | 0 | 0 |
+| `dEQP-GLES2.info.*` | Chromium | 6 | 6 | 0 | 0 | 0 | 0 |
+| `functional.prerequisite` | Firefox | 3 | 3 | 0 | 0 | 0 | 0 |
+| `functional.prerequisite` | Chromium | 3 | 3 | 0 | 0 | 0 | 0 |
+| `functional.implementation_limits` | Firefox | 16 | 16 | 0 | 0 | 0 | 0 |
+| `functional.negative_api.texture` | Firefox | 134 | 125 | 0 | 9 | 0 | 0 |
+| `functional.state_query.texture` | Firefox | 16 | 16 | 0 | 0 | 0 | 0 |
+| `functional.negative_api.state` | Firefox | 31 | 15 | 0 | 0 | 16 | 0 |
+| `functional.state_query` (all nine groups) | Firefox | 396 | 345 | 0 | 0 | 51 | 0 |
+| `functional.negative_api.shader.use_program` | Firefox | 1 | 0 | 0 | 0 | 1 | 0 |
 
-`implementation_limits` ran with `KANDELO_CTS_MAX_ATTEMPTS=20`, so each of its
-16 crashes is attributed. With the default 8, eight cases are Missing
-(`not run: resume limit reached`).
+The `negative_api.texture` and `state_query.texture` rows are the
+`negative_api.texture.*` and `state_query.texture.*` cases selected by
+name, since the runner's families are one level up. The nine NotSupported
+cases are `compressedtexsubimage2d_*`, which upstream skips with "No
+suitable compressed formats found": the driver has none
+(`GL_NUM_COMPRESSED_TEXTURE_FORMATS` is 0).
 
-**Every crash has one cause, in a later slice-3 area: textures.** When each
-case ends, upstream's `TestCaseWrapper::deinit` runs `glu::resetState`, which
-calls `glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 0, …, NULL)` and
-`glTexParameteri` on the default 2D and cube-map textures. The driver does
-not model textures until the textures and formats task, so it writes
-`kandelo-gl: glTexImage2D not implemented` and aborts (exit 134, plan
-decision D3). dEQP writes a case's result record only after `deinit`, so no
-verdict survives, however the case's own body went.
+`functional.state_query` by group: boolean 48/48, floats 27/27, integers
+240/252, string 5/5, texture 16/16, shader 9/39, buffer_object 0/2, fbo
+0/3, rbo 0/4.
 
-What each case reached before that abort, from its partial QPA log (these
-are observations, not verdicts):
+**No case fails.** Every crash is the driver's loud abort in a function
+that a later task implements (plan decision D3), and each one names it:
 
-- `info.vendor` logged `Kandelo`, `info.renderer` `kandelo-gl (WebGL 2)`,
-  `info.version` `OpenGL ES 2.0 kandelo-gl` and
-  `info.shading_language_version` `OpenGL ES GLSL ES 1.00`.
-  `info.render_target` logged R/G/B/A 8/8/8/8, depth 24, stencil 8, 0
-  samples, 512x512. `info.extensions` logged an empty extension string.
-- `prerequisite.clear_color` and `prerequisite.read_pixels` logged no
-  failure. `read_pixels` logs its result and reference images only when they
-  differ, and it logged none. `prerequisite.state_reset` calls
-  `glu::resetState` in its own body, so it aborts there.
-- Every `implementation_limits` case logged its value before the abort, and
-  each meets its stated minimum: aliased line width 1..1, aliased point size
-  1..64, combined texture units 32, cube-map size 4096, fragment uniform
-  vectors 224, renderbuffer size 4096, texture units 16, texture size 4096,
-  varying vectors 15, vertex attributes 16, vertex texture units 16, vertex
-  uniform vectors 256, compressed formats 0, shader binary formats 0, shader
-  compiler `GL_TRUE`, subpixel bits 4.
+| Function not implemented yet | Crashed cases | Owner |
+|---|---:|---|
+| `glCreateShader` | 14 (`state_query`), 3 (`negative_api.state`), 1 (`use_program`) | slice 4 |
+| `glCreateProgram`, `glIsProgram` | 6 + 7 | slice 4 |
+| `glGetShaderPrecisionFormat` | 12 + 1 | slice 4 |
+| `glGenBuffers`, `glIsBuffer` | 9 + 2 | buffers task |
+| `glGenRenderbuffers`, `glIsRenderbuffer` | 7 + 2 | framebuffers task |
+| `glFramebufferTexture2D`, `glGetFramebufferAttachmentParameteriv` | 3 + 1 | framebuffers task |
 
-The state-query and negative-API checks of Task 2 choices (the stencil-mask
-conversions, the scissor box set at first make-current, `glUseProgram(n)`
-answering `GL_INVALID_VALUE`) are in other families and were not run.
+The per-case state reset now succeeds: every case ends with upstream's
+`glu::resetState`, and every passing case above passed it. It encodes no
+texture record, since the default textures already hold the reset's 0x0
+images and initial parameters in the executor's view.
+
+The checks of Task 2 choices: the stencil-mask read-backs (`state_query.
+integers.stencil_*writemask*` and `*value_mask*`, all three Get forms)
+and the scissor box at first make-current (`state_query.integers.
+scissor_box_*`) pass. `glUseProgram(n)` answering `GL_INVALID_VALUE` is
+not reached: `negative_api.shader.use_program` aborts first in
+`glCreateShader`. That case also expects `GL_INVALID_OPERATION` for a
+shader name, which slice 4 must give once shader objects exist.
+
+### Earlier results
+
+At commit `c867ca1bb2` (before textures), every `info`,
+`functional.prerequisite` and `functional.implementation_limits` case
+crashed in `glu::resetState`'s `glTexImage2D`, so no verdict survived
+(Firefox 155.0: 6, 3 and 16 crashes). Each case's partial log showed its
+body had run with sane values; that record is in this file's history.
 
 ## Known gaps
 
@@ -90,9 +106,15 @@ These are open limits of the stack or of this record, not results.
   ([`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)),
   and whether repeated attempts fit WebKit's reservation budget is
   untested. Slice 3's last task runs WebKit.
-- **Executor routing on Chromium and WebKit.** The runner serves the GPU
-  executor module through Playwright's `page.route`. Only Firefox runs are
-  recorded below unless an engine is named.
+- **Executor routing on WebKit.** The runner serves the GPU executor
+  module through Playwright's `page.route`. Chromium's `info` and
+  `prerequisite` runs above show it works there; WebKit is not run.
+- **Runner attempt ceiling overflows.** A chunk's deadline is its
+  per-attempt ceiling times `KANDELO_CTS_MAX_ATTEMPTS`. With 100-case
+  chunks and 60 attempts that is 3,607,320,000 ms, past the 2^31 - 1 ms a
+  JavaScript timer holds, so Playwright timed the chunk out at once and
+  counted all its cases Missing. The runs above use 25-case chunks, which
+  keep the product below the limit. The runner should cap or reject it.
 
 ## Defects found and fixed
 
