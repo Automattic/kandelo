@@ -1,0 +1,34 @@
+# Shaders of the dEQP GLES 2 corpus where kandelo-glsl and glslang
+# (glslangValidator from flake.nix, ES 1.00, kandelo-gl's limits, the
+# Appendix A limits on) disagree on compile status. Each line is
+# `<case>:<stage> | <ruling>`: the section of GLSL ES 1.00.17 or the dEQP
+# expectation that decides it, and the side it supports. Where the spec
+# and dEQP agree, they win over glslang (plan decision E4).
+# tests/glslang_oracle.rs fails on any disagreement not listed here, and
+# on a listed shader that no longer disagrees.
+
+# §7.2: "If a shader statically assigns a value to gl_FragColor, it may
+# not assign a value to any element of gl_FragData", whether or not the
+# assignment runs. dEQP expects compile_fail. glslang does not check it.
+# Supports kandelo.
+fragdata.write_fragcolor_and_fragdata_simple:fragment | §7.2 static assignment of both gl_FragColor and gl_FragData; dEQP compile_fail; kandelo
+fragdata.write_fragcolor_and_fragdata_static_if:fragment | §7.2 static assignment of both gl_FragColor and gl_FragData; dEQP compile_fail; kandelo
+fragdata.write_fragcolor_and_fragdata_unused_func:fragment | §7.2 static assignment of both gl_FragColor and gl_FragData; dEQP compile_fail; kandelo
+
+# §3.4: macro names containing "__" are "reserved for future use as
+# predefined macro names", not forbidden; dEQP expects `#define __VALUE__`
+# to compile. glslang refuses the definition. Supports kandelo (warning).
+preprocessor.basic.identifier_with_double_underscore_vertex:vertex | §3.4 "__" macro names are reserved, not errors; dEQP pass; kandelo
+preprocessor.basic.identifier_with_double_underscore_fragment:fragment | §3.4 "__" macro names are reserved, not errors; dEQP pass; kandelo
+
+# §3.4 defines #if as C++ does, and dEQP expects `defined` produced by a
+# macro's replacement to be evaluated. glslang refuses it. Supports
+# kandelo.
+preprocessor.conditional_inclusion.basic_2_vertex:vertex | §3.4 #if with 'defined' from a macro replacement; dEQP pass; kandelo
+preprocessor.conditional_inclusion.basic_2_fragment:fragment | §3.4 #if with 'defined' from a macro replacement; dEQP pass; kandelo
+
+# §3.4: "#extension directives must occur before any non-preprocessor
+# tokens". dEQP expects compile_fail; glslang accepts it. Supports
+# kandelo.
+preprocessor.extensions.after_non_preprocessing_tokens_vertex:vertex | §3.4 #extension after a non-preprocessor token; dEQP compile_fail; kandelo
+preprocessor.extensions.after_non_preprocessing_tokens_fragment:fragment | §3.4 #extension after a non-preprocessor token; dEQP compile_fail; kandelo
