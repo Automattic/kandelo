@@ -25,10 +25,11 @@
 //!    counts, are not: the minimum it sets is met either way); the active
 //!    samplers fit the per-stage and combined unit limits, each array
 //!    element counted, a sampler both stages use counted twice.
-//! 6. Attributes (§2.10.4): at most `MAX_VERTEX_ATTRIBS` active; bindings
-//!    first, then the rest, largest first, at the lowest free locations
-//!    with room for a matrix's columns. Aliased bindings are allowed and
-//!    recorded.
+//! 6. Attributes (§2.10.4): the active ones take at most
+//!    `MAX_VERTEX_ATTRIBS` generic attributes, aliased bindings sharing
+//!    theirs; bindings first, then the rest, largest first, at the lowest
+//!    free locations with room for a matrix's columns. Aliased bindings
+//!    are allowed and recorded.
 //!
 //! "Active" is static use (§2.10.4 lets the linker be conservative). A
 //! uniform array is reported with its declared size; a structure uniform
@@ -605,29 +606,56 @@ impl Linker {
     fn attributes(&mut self, v: &Unit, bindings: &[(String, u32)]) {
         use crate::scope::Storage::Attribute;
         let active: Vec<&Variable> = v.globals(Attribute).filter(|a| a.used).collect();
-        if active.len() > MAX_VERTEX_ATTRIBS as usize {
-            let message = format!(
-                "the vertex shader has {} active attributes, more than {MAX_VERTEX_ATTRIBS} (§2.10.4, L0004)",
-                active.len()
-            );
-            self.error(SourceLoc::default(), message);
-            return;
-        }
         let max = MAX_VERTEX_ATTRIBS as u32;
         let slots = |a: &Variable| match a.ty.base {
             Base::Matrix(n) => u32::from(n),
             _ => 1,
         };
+        let bound = |a: &Variable| {
+            let name = v.name(a);
+            bindings
+                .iter()
+                .rev()
+                .find(|(n, _)| n == name)
+                .map(|(_, at)| *at)
+        };
+        // §2.10.4's limit on active attributes is a limit on the generic
+        // attributes they take: aliased bindings share theirs (ES 2.0
+        // allows aliasing, and dEQP's attribute_location.bind_aliasing
+        // max_cond cases link 32 active attributes bound in pairs to 16
+        // locations). A binding out of range is reported below.
+        let mut taken = 0u32;
+        let mut unbound = 0u64;
+        for a in &active {
+            let n = slots(a);
+            match bound(a) {
+                Some(at) if u64::from(at) + u64::from(n) <= u64::from(max) => {
+                    taken |= ((1u32 << n) - 1) << at;
+                }
+                Some(_) => {}
+                None => unbound += u64::from(n),
+            }
+        }
+        let needed = u64::from(taken.count_ones()) + unbound;
+        if needed > u64::from(max) {
+            let message = format!(
+                "the vertex shader's {} active attributes need {needed} generic attribute \
+                 locations, more than {MAX_VERTEX_ATTRIBS} (§2.10.4, L0004)",
+                active.len()
+            );
+            self.error(SourceLoc::default(), message);
+            return;
+        }
         let mut location: Vec<Option<u32>> = alloc::vec![None; active.len()];
         let mut users: Vec<Vec<usize>> = alloc::vec![Vec::new(); max as usize];
         // Bindings first; the last binding of a name wins.
         for (i, a) in active.iter().enumerate() {
             let name = v.name(a);
-            let Some((_, at)) = bindings.iter().rev().find(|(n, _)| n == name) else {
+            let Some(at) = bound(a) else {
                 continue;
             };
             let n = slots(a);
-            if u64::from(*at) + u64::from(n) > u64::from(max) {
+            if u64::from(at) + u64::from(n) > u64::from(max) {
                 let message = format!(
                     "the attribute '{}' is bound to location {at}, but its {n} location(s) \
                      must be below {max} (§2.10.4)",
@@ -636,8 +664,8 @@ impl Linker {
                 self.error(a.loc, message);
                 continue;
             }
-            location[i] = Some(*at);
-            for s in *at..*at + n {
+            location[i] = Some(at);
+            for s in at..at + n {
                 users[s as usize].push(i);
             }
         }

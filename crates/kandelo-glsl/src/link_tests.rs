@@ -375,16 +375,29 @@ fn too_many_attributes_fails() {
         .map(|i| format!("attribute float a{i};"))
         .collect::<String>();
     let sum = (0..17).map(|i| format!("a{i} + ")).collect::<String>();
-    // 17 active attributes fail even when aliasing would fit them.
-    let bindings: Vec<(String, u32)> = (0..17).map(|i| (format!("a{i}"), 0)).collect();
-    let refs: Vec<(&str, u32)> = bindings.iter().map(|(n, i)| (n.as_str(), *i)).collect();
     let v = vs(&decls, &format!("gl_PointSize = {sum} 0.0;"));
-    fails_with(&v, &f, &refs, "17 active attributes");
-    // The whole log: one error, its message in one piece.
+    // 17 active attributes need 17 locations: the link fails, with one
+    // error, its message in one piece.
     assert_eq!(
-        link_with(&v, &f, &refs).log(),
-        "ERROR: 0:0: the vertex shader has 17 active attributes, more than 16 (§2.10.4, L0004)\n"
+        link_with(&v, &f, &[]).log(),
+        "ERROR: 0:0: the vertex shader's 17 active attributes need 17 generic attribute \
+         locations, more than 16 (§2.10.4, L0004)\n"
     );
+    // The limit is on locations: 17 attributes aliased in pairs (and one
+    // alone) take 9 and link, each active and reported (dEQP's
+    // attribute_location.bind_aliasing.max_cond cases).
+    let bindings: Vec<(String, u32)> = (0..17).map(|i| (format!("a{i}"), i / 2)).collect();
+    let refs: Vec<(&str, u32)> = bindings.iter().map(|(n, i)| (n.as_str(), *i)).collect();
+    let p = link_with(&v, &f, &refs);
+    assert!(p.ok(), "{}", p.log());
+    assert_eq!(p.attributes.len(), 17);
+    assert_eq!(p.aliases.len(), 8);
+    assert_eq!(p.attrib_location("a16"), 8);
+    // Bound ones take their locations, so 16 aliased onto location 0 and
+    // one more unbound attribute still fit.
+    let bindings: Vec<(String, u32)> = (0..16).map(|i| (format!("a{i}"), 0)).collect();
+    let refs: Vec<(&str, u32)> = bindings.iter().map(|(n, i)| (n.as_str(), *i)).collect();
+    assert!(link_with(&v, &f, &refs).ok());
     // Declared but unused ones do not count.
     links(&vs(&decls, "gl_PointSize = a0;"), &f);
 }
