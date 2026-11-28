@@ -247,8 +247,6 @@ pub struct StructFacts {
     /// The basic-typed leaves of one value, each element of an array of
     /// them counted: the uniform locations a uniform of this type takes.
     pub leaves: u64,
-    /// The levels of structure nesting: 1 for fields of basic types.
-    pub depth: u32,
     /// Each field's first component within a value.
     offsets: Vec<u64>,
     /// Each field's index, by name.
@@ -280,11 +278,6 @@ impl TypeTable {
             f.contains_sampler |= self.contains_sampler(field.ty);
             f.components = f.components.saturating_add(self.components(field.ty));
             f.leaves = f.leaves.saturating_add(self.leaves(field.ty));
-            let depth = match field.ty.base {
-                Base::Struct(inner) => self.facts(inner).depth.saturating_add(1),
-                _ => 1,
-            };
-            f.depth = f.depth.max(depth);
         }
         self.structs.push(def);
         self.facts.push(f);

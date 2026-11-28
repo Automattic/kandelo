@@ -557,7 +557,13 @@ impl Checker<'_> {
             let rv = self.constant(&link.operand)?;
             let result = self.chain_result(lt, rt, link.op);
             let v = binary(link.op, lt, &acc, rt, &rv, result)?;
-            self.charge_fold(v.len(), loc)?;
+            // `==` and `!=` make one bool but compare every component of
+            // their operands, so they cost the larger operand's size.
+            let work = match link.op {
+                BinaryOp::Equal | BinaryOp::NotEqual => acc.len().max(rv.len()),
+                _ => v.len(),
+            };
+            self.charge_fold(work, loc)?;
             acc = Rc::from(v);
             lt = result;
         }

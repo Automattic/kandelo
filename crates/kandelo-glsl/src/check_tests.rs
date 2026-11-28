@@ -1194,6 +1194,6 @@ fn constant_size_is_capped() {
             j = k - 1
         ));
     }
-    let v = const_value(&decls.replace("precision mediump float;", ""), "c12");
+    let v = const_value(&decls, "c12");
     assert_eq!(v.len(), 4096);
 }

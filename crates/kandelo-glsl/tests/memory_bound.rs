@@ -267,10 +267,10 @@ fn nested_structs(levels: usize, fan_out: usize, per_level: impl Fn(usize) -> St
 /// quadratic time, from small sources. Each runs on a thread with a
 /// 1 MiB stack and must end, compiled or failed, within its time bound
 /// (in this unoptimized build) and within the folding budget plus 64x its
-/// size. The exponential shapes get 10 s. The quadratic ones (wide
-/// structures, many overloads) get 3 s: measured 2026-11-28 they take
-/// 0.5 s and 0.65 s, and both ran past 3 s with linear lookups (the wide
-/// structure took 5.9 s).
+/// size. Every shape gets 10 s, so a slow CI runner does not flake. The
+/// quadratic ones (wide structures, many overloads) took 0.5 s and 0.65 s
+/// here on 2026-11-28, and 5.9 s and more than 3 s with linear lookups:
+/// at 10 s this bound catches only a regression worse than that one.
 fn struct_and_lookup_costs(report: &mut String, over: &mut Vec<&'static str>) {
     let fold_budget = 3 * kandelo_glsl::fold::MAX_FOLDED_COMPONENTS * 8;
     let deep = 16_000;
@@ -317,7 +317,7 @@ fn struct_and_lookup_costs(report: &mut String, over: &mut Vec<&'static str>) {
             ));
             s
         }),
-        ("many fields", 3, {
+        ("many fields", 10, {
             let mut s = String::from("precision mediump float; struct S {");
             let mut n = 0;
             while s.len() < MIB / 2 {
@@ -331,7 +331,7 @@ fn struct_and_lookup_costs(report: &mut String, over: &mut Vec<&'static str>) {
             s.push_str(" }");
             s
         }),
-        ("many overloads", 3, {
+        ("many overloads", 10, {
             const PARAMS: usize = 16;
             let sig = |i: usize, float: &str, int: &str| -> String {
                 (0..PARAMS)

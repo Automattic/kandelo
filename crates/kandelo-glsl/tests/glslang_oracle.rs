@@ -198,7 +198,18 @@ fn glslang_agrees_on_compile_status() {
     let conf = config(&tool, &dir);
 
     let mut shaders = Vec::new();
-    for (_, cases) in staged_corpus::corpus() {
+    let corpus = staged_corpus::corpus();
+    // The oracle compares the whole pinned corpus, not a part of it.
+    assert_eq!(
+        (
+            corpus.len(),
+            corpus.iter().map(|(_, cases)| cases.len()).sum::<usize>()
+        ),
+        (staged_corpus::CORPUS_FILES, staged_corpus::CORPUS_CASES),
+        "the staged corpus is not the pinned one. Restage: {}",
+        staged_corpus::stage_command()
+    );
+    for (_, cases) in corpus {
         for case in cases {
             for (stage, source) in case.shaders {
                 let stage_name = match stage {

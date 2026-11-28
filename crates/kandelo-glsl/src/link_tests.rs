@@ -378,11 +378,12 @@ fn too_many_attributes_fails() {
     // 17 active attributes fail even when aliasing would fit them.
     let bindings: Vec<(String, u32)> = (0..17).map(|i| (format!("a{i}"), 0)).collect();
     let refs: Vec<(&str, u32)> = bindings.iter().map(|(n, i)| (n.as_str(), *i)).collect();
-    fails_with(
-        &vs(&decls, &format!("gl_PointSize = {sum} 0.0;")),
-        &f,
-        &refs,
-        "17 active attributes",
+    let v = vs(&decls, &format!("gl_PointSize = {sum} 0.0;"));
+    fails_with(&v, &f, &refs, "17 active attributes");
+    // The whole log: one error, its message in one piece.
+    assert_eq!(
+        link_with(&v, &f, &refs).log(),
+        "ERROR: 0:0: the vertex shader has 17 active attributes, more than 16 (§2.10.4, L0004)\n"
     );
     // Declared but unused ones do not count.
     links(&vs(&decls, "gl_PointSize = a0;"), &f);

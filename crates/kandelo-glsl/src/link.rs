@@ -607,7 +607,7 @@ impl Linker {
         let active: Vec<&Variable> = v.globals(Attribute).filter(|a| a.used).collect();
         if active.len() > MAX_VERTEX_ATTRIBS as usize {
             let message = format!(
-                "the vertex shader has {} active attributes, more than                  {MAX_VERTEX_ATTRIBS} (§2.10.4, L0004)",
+                "the vertex shader has {} active attributes, more than {MAX_VERTEX_ATTRIBS} (§2.10.4, L0004)",
                 active.len()
             );
             self.error(SourceLoc::default(), message);

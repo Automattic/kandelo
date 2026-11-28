@@ -47,9 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
 
-use kandelo_glsl::{
-    CompiledShader, LinkInput, Phase, Severity, Stage, check_shader, compile, link,
-};
+use kandelo_glsl::{CompiledShader, LinkInput, Phase, Severity, Stage, compile, link};
 use shader_library::{Case, Expect, Requirement};
 use staged_corpus::{CORPUS_CASES, CORPUS_FILES, corpus, stage_command};
 
@@ -248,6 +246,15 @@ fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
                     ),
                 );
             }
+            if case.expect == Expect::CompileFail && failed == Some(Phase::Link) {
+                return (
+                    Verdict::Disagree,
+                    format!(
+                        "expected a shader to fail to compile, but all compile and the program {}",
+                        fail_text(failed)
+                    ),
+                );
+            }
             match (listed, failed) {
                 (Some(l), Some(f)) if l.phase == f && first_error.contains(&l.fragment) => {
                     (Verdict::Agree, String::new())
@@ -303,17 +310,17 @@ fn every_corpus_case_expected_to_build_links() {
             }
             let mut compiled = Vec::new();
             for (stage, source) in &case.shaders {
-                let check = check_shader(*stage, &[source.as_str()]);
-                if let Some(phase) = check.failed {
+                let shader = compile(*stage, &[source.as_str()]);
+                if let Some(phase) = shader.failed {
                     let _ = writeln!(
                         failures,
                         "  {} ({stage:?}) fails at {}:\n{}",
                         case.name,
                         phase.name(),
-                        check.diagnostics.log()
+                        shader.log()
                     );
                 }
-                compiled.push(compile(*stage, &[source.as_str()]));
+                compiled.push(shader);
             }
             if compiled.iter().all(|c| c.ok()) {
                 match link_case(&compiled) {
