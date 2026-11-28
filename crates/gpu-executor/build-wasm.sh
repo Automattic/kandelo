@@ -43,6 +43,9 @@ const backend = {
   texture_image: "function", texture_sub_image: "function", texture_copy: "function",
   texture_copy_sub: "function", texture_param: "function", generate_mipmap: "function",
   create_buffer: "function", destroy_buffer: "function", buffer_data: "function", buffer_sub_data: "function",
+  create_renderbuffer: "function", destroy_renderbuffer: "function", renderbuffer_storage: "function",
+  create_framebuffer: "function", destroy_framebuffer: "function", framebuffer_attach: "function",
+  bind_framebuffer: "function",
 };
 const imports = WebAssembly.Module.imports(module);
 const seen = new Set();

@@ -6095,6 +6095,13 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_BUFFER_DESTROY", Op::BufferDestroy as u32),
         ("KGPU_OP_BUFFER_DATA", Op::BufferData as u32),
         ("KGPU_OP_BUFFER_SUB_DATA", Op::BufferSubData as u32),
+        ("KGPU_OP_RENDERBUFFER_CREATE", Op::RenderbufferCreate as u32),
+        ("KGPU_OP_RENDERBUFFER_DESTROY", Op::RenderbufferDestroy as u32),
+        ("KGPU_OP_RENDERBUFFER_STORAGE", Op::RenderbufferStorage as u32),
+        ("KGPU_OP_FRAMEBUFFER_CREATE", Op::FramebufferCreate as u32),
+        ("KGPU_OP_FRAMEBUFFER_DESTROY", Op::FramebufferDestroy as u32),
+        ("KGPU_OP_FRAMEBUFFER_ATTACH", Op::FramebufferAttach as u32),
+        ("KGPU_OP_FRAMEBUFFER_BIND", Op::FramebufferBind as u32),
         ("KGPU_MAX_SURFACE_DIM", MAX_SURFACE_DIM),
         ("KGPU_BUFFER_MAX_SIZE", buf::MAX_SIZE),
     ] {
@@ -6205,6 +6212,17 @@ fn render_kgpu_stream_header() -> String {
          struct __attribute__((packed)) kgpu_buffer_destroy { uint32_t buffer; };\n\
          struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src; };\n\
          struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src; };\n\
+         /* Renderbuffers and framebuffer objects: nonzero names unique in the\n\
+         \x20* context; formats, attachment points and kinds are the GLES 2.0\n\
+         \x20* enumerants (kind 0 detaches); level is 0; binding framebuffer 0\n\
+         \x20* targets the bound surface again. */\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_create { uint32_t renderbuffer; };\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_destroy { uint32_t renderbuffer; };\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_storage { uint32_t renderbuffer, internalformat; int32_t width, height; };\n\
+         struct __attribute__((packed)) kgpu_framebuffer_create { uint32_t framebuffer; };\n\
+         struct __attribute__((packed)) kgpu_framebuffer_destroy { uint32_t framebuffer; };\n\
+         struct __attribute__((packed)) kgpu_framebuffer_attach { uint32_t framebuffer, attachment, kind, name, target; int32_t level; };\n\
+         struct __attribute__((packed)) kgpu_framebuffer_bind { uint32_t framebuffer; };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -6231,6 +6249,13 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_buffer_destroy", BUFFER_DESTROY_PAYLOAD_SIZE),
         ("kgpu_buffer_data", BUFFER_DATA_PAYLOAD_SIZE),
         ("kgpu_buffer_sub_data", BUFFER_SUB_DATA_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_create", RENDERBUFFER_CREATE_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_destroy", RENDERBUFFER_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_storage", RENDERBUFFER_STORAGE_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_create", FRAMEBUFFER_CREATE_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_destroy", FRAMEBUFFER_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_attach", FRAMEBUFFER_ATTACH_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_bind", FRAMEBUFFER_BIND_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"

@@ -373,6 +373,10 @@ fn read_pixels_bad_format_invalid_operation() {
         (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4),
         (GL_ALPHA, GL_UNSIGNED_BYTE),
         (GL_RGB, GL_UNSIGNED_SHORT_5_6_5),
+        // Ruling S14: Table 3.4's luminance formats are allowable enums
+        // that ReadPixels never accepts.
+        (GL_LUMINANCE, GL_UNSIGNED_BYTE),
+        (GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE),
     ] {
         read(&mut g, 0, 0, 4, 4, format, type_, &mut pixels);
         assert_eq!(get_error(&mut g), GL_INVALID_OPERATION, "{format:#x} {type_:#x}");
@@ -382,8 +386,6 @@ fn read_pixels_bad_format_invalid_operation() {
         (GL_RGBA, 0x1406),
         (0x1234, GL_UNSIGNED_BYTE),
         (GL_DEPTH_BITS, GL_UNSIGNED_BYTE),
-        (GL_LUMINANCE, GL_UNSIGNED_BYTE),
-        (GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE),
     ] {
         read(&mut g, 0, 0, 4, 4, format, type_, &mut pixels);
         assert_eq!(get_error(&mut g), GL_INVALID_ENUM, "{format:#x} {type_:#x}");

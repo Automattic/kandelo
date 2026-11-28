@@ -74,10 +74,10 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
             s.setUint32(at, 0x4000, true);
             at += 4;
         }
-        // Stream version 5 (crates/kgpu-stream KGPU_STREAM_VERSION).
+        // Stream version 6 (crates/kgpu-stream KGPU_STREAM_VERSION).
         const header = (view: DataView, end: number) => {
             view.setUint32(0, 0x5547_4b4b, true);
-            view.setUint16(4, 5, true);
+            view.setUint16(4, 6, true);
             view.setUint32(8, CONTEXT, true);
             view.setUint32(12, end - 16, true);
         };
@@ -156,6 +156,14 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                     destroy_buffer: () => {},
                     buffer_data: () => -abi.ERRNO.EINVAL,
                     buffer_sub_data: () => -abi.ERRNO.EINVAL,
+                    // Nor renderbuffers or framebuffer objects.
+                    create_renderbuffer: () => -abi.ERRNO.EINVAL,
+                    destroy_renderbuffer: () => {},
+                    renderbuffer_storage: () => -abi.ERRNO.EINVAL,
+                    create_framebuffer: () => -abi.ERRNO.EINVAL,
+                    destroy_framebuffer: () => {},
+                    framebuffer_attach: () => -abi.ERRNO.EINVAL,
+                    bind_framebuffer: () => {},
                     is_lost: () => (backend.isLost() ? 1 : 0),
                 },
             });

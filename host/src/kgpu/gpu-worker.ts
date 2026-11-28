@@ -244,6 +244,16 @@ class GpuShell {
         if (typeof src === "number") return src;
         return b.bufferSubData(context >>> 0, buffer >>> 0, offset >>> 0, src);
       },
+      create_renderbuffer: (context: number, renderbuffer: number) => b.createRenderbuffer(context >>> 0, renderbuffer >>> 0),
+      destroy_renderbuffer: (context: number, renderbuffer: number) => b.destroyRenderbuffer(context >>> 0, renderbuffer >>> 0),
+      renderbuffer_storage: (context: number, renderbuffer: number, internalformat: number, width: number, height: number) =>
+        b.renderbufferStorage(context >>> 0, renderbuffer >>> 0, internalformat >>> 0, width, height),
+      create_framebuffer: (context: number, framebuffer: number) => b.createFramebuffer(context >>> 0, framebuffer >>> 0),
+      destroy_framebuffer: (context: number, framebuffer: number) => b.destroyFramebuffer(context >>> 0, framebuffer >>> 0),
+      framebuffer_attach: (context: number, framebuffer: number, attachment: number, kind: number, name: number,
+        target: number, level: number) =>
+        b.framebufferAttach(context >>> 0, framebuffer >>> 0, attachment >>> 0, kind >>> 0, name >>> 0, target >>> 0, level),
+      bind_framebuffer: (context: number, framebuffer: number) => b.bindFramebuffer(context >>> 0, framebuffer >>> 0),
       is_lost: () => (b.isLost() ? 1 : 0),
     };
   }

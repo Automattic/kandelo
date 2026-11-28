@@ -29,6 +29,10 @@ use crate::gles::{
     glTexParameterf, glTexParameterfv, glTexParameteri, glTexParameteriv, glTexSubImage2D,
 };
 use crate::gles::{glCheckFramebufferStatus, glDeleteFramebuffers, glGenFramebuffers, glIsFramebuffer};
+use crate::gles::{
+    glDeleteRenderbuffers, glFramebufferRenderbuffer, glFramebufferTexture2D, glGenRenderbuffers,
+    glGetFramebufferAttachmentParameteriv, glGetRenderbufferParameteriv, glIsRenderbuffer, glRenderbufferStorage,
+};
 use crate::gles::{glBufferData, glBufferSubData, glDeleteBuffers, glGenBuffers, glGetBufferParameteriv, glIsBuffer};
 use crate::kgpu::KgpuDevice;
 use core::ffi::{CStr, c_char, c_void};
@@ -427,7 +431,9 @@ procs! {
     glCompressedTexSubImage2D, glTexParameteri, glTexParameterf, glTexParameteriv, glTexParameterfv,
     glGetTexParameteriv, glGetTexParameterfv, glGenerateMipmap, glGenFramebuffers, glDeleteFramebuffers,
     glIsFramebuffer, glCheckFramebufferStatus, glGenBuffers, glDeleteBuffers, glIsBuffer, glBufferData,
-    glBufferSubData, glGetBufferParameteriv,
+    glBufferSubData, glGetBufferParameteriv, glGenRenderbuffers, glDeleteRenderbuffers, glIsRenderbuffer,
+    glRenderbufferStorage, glGetRenderbufferParameteriv, glFramebufferRenderbuffer, glFramebufferTexture2D,
+    glGetFramebufferAttachmentParameteriv,
 }
 
 /// `eglGetProcAddress` over a name without its terminator: the address of

@@ -63,7 +63,7 @@ beforeAll(async () => {
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-host', grouped(new URL('./fixtures/kgpu-host.c', import.meta.url), [streamInclude]), 0o755);
-    for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork']) {
+    for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo']) {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }
     fs.writeFile('/bin/kgpu-egl-state', grouped(new URL('./fixtures/kgpu-egl-state.c', import.meta.url), [glArchive]), 0o755);
@@ -223,6 +223,13 @@ describe('kgpu host', () => {
 // that use only the Khronos EGL 1.5 and GLES 2.0 headers.
 describe('kandelo-gl on the kgpu host', () => {
   const cleared = [0, 63, 127].map(i => `pixel ${i} 51 102 153 255`);
+  // programs/kgpu-egl-fbo.c: every value is exact in its format (0.2, 0.4,
+  // 0.6 are 3, 6, 9 of 15; RGBA4444 0x369f; RGB565 magenta 0xf81f).
+  const fboExpected = [
+    'texture 51 102 153 255', 'texture pair 0x1908 0x8033 0x369f', 'copy 51 102 153 255',
+    'renderbuffer 255 0 255 255', 'renderbuffer 565 0xf81f pad 0xeeee row2 0xf81f', 'default 51 102 153 255',
+    'fbo ok', '',
+  ].join('\n');
 
   it('egl_clear_reads_back', async () => {
     const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-clear' });
@@ -233,6 +240,14 @@ describe('kandelo-gl on the kgpu host', () => {
     expect(r.imagesAfter).toBe(0);
     expect(r.status.resets).toBe(0);
     expect(r.status.workersStarted).toBe(1);
+  }, 240_000);
+
+  it('egl_fbo_clears_and_reads_through_framebuffer_objects', async () => {
+    const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-fbo' });
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.stdout).toBe(fboExpected);
+    expect(r.pinnedAfter).toBe(0);
+    expect(r.status.resets).toBe(0);
   }, 240_000);
 
   it('egl_fork_child_reinitializes', async () => {
@@ -354,7 +369,7 @@ describe('kgpu record assembly', () => {
 // does with an upload's extents (`#gather`) and a readback's size.
 describe('GPU worker uploads', () => {
   /** kgpu-stream's KGPU_STREAM_VERSION. */
-  const STREAM_VERSION = 5;
+  const STREAM_VERSION = 6;
   const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
   const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
   const EFAULT = 14, ENOMEM = 12;

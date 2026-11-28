@@ -37,9 +37,11 @@ export interface KgpuBackend {
   stencilMask(context: number, front: number, back: number): void;
   clearDepth(context: number, depth: number): void;
   clearStencil(context: number, stencil: number): void;
-  /** Clear the bound surface's buffers in `mask` under the context's state. */
-  clear(context: number, mask: number): void;
-  /** Read `w`x`h` RGBA8 pixels of the context's bound surface into `out`
+  /** Clear the bound target's buffers in `mask` under the context's state:
+   * the bound framebuffer object, else the bound surface. A refusal (a
+   * framebuffer object WebGL 2 finds incomplete) answers a negative errno. */
+  clear(context: number, mask: number): number;
+  /** Read `w`x`h` RGBA8 pixels of the context's bound target into `out`
    * (`w*h*4` bytes, rows bottom to top as GL reads them). */
   readPixels(context: number, x: number, y: number, w: number, h: number, out: Uint8Array): number;
   /** Create texture `texture` of `target` (TEXTURE_2D 0x0de1 or
@@ -55,10 +57,10 @@ export interface KgpuBackend {
   /** Replace a region of an image from tight-row `pixels`. */
   textureSubImage(context: number, texture: number, face: number, level: number, x: number, y: number,
     width: number, height: number, format: number, type: number, pixels: Uint8Array): number;
-  /** Specify an image from the bound surface's color buffer. */
+  /** Specify an image from the bound target's color buffer. */
   textureCopy(context: number, texture: number, face: number, level: number, internalformat: number,
     x: number, y: number, width: number, height: number): number;
-  /** Replace a region of an image from the bound surface's color buffer. */
+  /** Replace a region of an image from the bound target's color buffer. */
   textureCopySub(context: number, texture: number, face: number, level: number, xoffset: number, yoffset: number,
     x: number, y: number, width: number, height: number): number;
   /** Set MIN_FILTER, MAG_FILTER, WRAP_S or WRAP_T to a legal value. */
@@ -72,6 +74,28 @@ export interface KgpuBackend {
   bufferData(context: number, buffer: number, size: number, usage: number, data: Uint8Array | null): number;
   /** Replace the bytes at `offset` of a buffer's store with `data`. */
   bufferSubData(context: number, buffer: number, offset: number, data: Uint8Array): number;
+  /** Create renderbuffer `renderbuffer` in the context with no storage. */
+  createRenderbuffer(context: number, renderbuffer: number): number;
+  /** Release one renderbuffer; the executor detached it from every
+   * framebuffer object first. */
+  destroyRenderbuffer(context: number, renderbuffer: number): void;
+  /** Give a renderbuffer `width`x`height` storage of `internalformat`:
+   * RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16 or STENCIL_INDEX8. */
+  renderbufferStorage(context: number, renderbuffer: number, internalformat: number, width: number, height: number): number;
+  /** Create framebuffer object `framebuffer` with nothing attached. */
+  createFramebuffer(context: number, framebuffer: number): number;
+  /** Release one framebuffer object; if it is bound, the bound surface is
+   * the target again. */
+  destroyFramebuffer(context: number, framebuffer: number): void;
+  /** Attach renderbuffer `name` (`kind` RENDERBUFFER 0x8d41), texture `name`
+   * at `target` level 0 (`kind` TEXTURE 0x1702), or nothing (`kind` 0) to
+   * `attachment` (COLOR_ATTACHMENT0, DEPTH_ATTACHMENT or STENCIL_ATTACHMENT)
+   * of a framebuffer object. */
+  framebufferAttach(context: number, framebuffer: number, attachment: number, kind: number, name: number,
+    target: number, level: number): number;
+  /** Make a framebuffer object the target of clears, reads and copies; 0
+   * makes the bound surface the target again. */
+  bindFramebuffer(context: number, framebuffer: number): void;
   /** The renderer itself is gone (for WebGL, the context was lost). */
   isLost(): boolean;
   /** Component `index` of the renderer's `getParameter(pname)`, or NaN.

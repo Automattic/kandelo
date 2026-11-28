@@ -144,6 +144,30 @@ pub fn convert(tight: &[u8], format: GLenum, from: GLenum, to: GLenum) -> Option
     Some(out)
 }
 
+/// Packs one RGBA8 pixel, as the executor reads every color buffer, into
+/// `out` as `format`/`type_`: one of the pairs ReadPixels accepts (RGBA
+/// bytes, RGBA 4444 or 5551, RGB 565). Each component is converted to the
+/// type's bits by round to nearest (Table 4.4, `c = (2^N - 1) f`).
+pub fn pack_rgba8(rgba: &[u8], format: GLenum, type_: GLenum, out: &mut [u8]) {
+    let fields: &[u32] = match type_ {
+        GL_UNSIGNED_SHORT_5_6_5 => &[5, 6, 5],
+        GL_UNSIGNED_SHORT_4_4_4_4 => &[4, 4, 4, 4],
+        GL_UNSIGNED_SHORT_5_5_5_1 => &[5, 5, 5, 1],
+        _ => {
+            let n = if format == GL_RGBA { 4 } else { 3 };
+            out[..n].copy_from_slice(&rgba[..n]);
+            return;
+        }
+    };
+    let mut packed = 0u32;
+    let mut shift = 16;
+    for (&v, &bits) in rgba.iter().zip(fields) {
+        shift -= bits;
+        packed |= rescale(u32::from(v), 8, bits) << shift;
+    }
+    out[..2].copy_from_slice(&(packed as u16).to_le_bytes());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +189,19 @@ mod tests {
         assert_eq!([1, 2, 4, 8].map(|a| client_stride(15, a)), [15, 16, 16, 16]);
         // A packed type's 2-byte elements: a 3-wide row is 6 bytes.
         assert_eq!([1, 2, 4, 8].map(|a| client_stride(6, a)), [6, 6, 8, 8]);
+    }
+
+    #[test]
+    fn rgba8_packs_into_each_read_pair() {
+        let mut out = [0u8; 4];
+        pack_rgba8(&[255, 0, 255, 128], GL_RGB, GL_UNSIGNED_SHORT_5_6_5, &mut out);
+        assert_eq!(u16::from_le_bytes([out[0], out[1]]), 0xF81F);
+        pack_rgba8(&[51, 102, 153, 255], GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, &mut out);
+        assert_eq!(u16::from_le_bytes([out[0], out[1]]), 0x369F);
+        pack_rgba8(&[255, 255, 0, 127], GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, &mut out);
+        assert_eq!(u16::from_le_bytes([out[0], out[1]]), 0xFFC0);
+        pack_rgba8(&[1, 2, 3, 4], GL_RGBA, GL_UNSIGNED_BYTE, &mut out);
+        assert_eq!(out, [1, 2, 3, 4]);
     }
 
     #[test]

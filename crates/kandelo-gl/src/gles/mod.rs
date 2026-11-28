@@ -28,6 +28,8 @@ pub mod cmdbuf;
 mod entry;
 pub mod format;
 pub mod framebuffer;
+#[cfg(test)]
+mod framebuffer_tests;
 pub mod state;
 pub mod stubs;
 pub mod texture;
@@ -44,7 +46,11 @@ pub use buffer::{
     buffer_data, buffer_sub_data, delete_buffers, gen_buffers, get_buffer_parameter,
     is_buffer,
 };
-pub use framebuffer::{check_framebuffer_status, delete_framebuffers, gen_framebuffers, is_framebuffer};
+pub use framebuffer::{
+    check_framebuffer_status, delete_framebuffers, delete_renderbuffers, framebuffer_renderbuffer,
+    framebuffer_texture_2d, gen_framebuffers, gen_renderbuffers, get_framebuffer_attachment_parameter,
+    get_renderbuffer_parameter, is_framebuffer, is_renderbuffer, renderbuffer_storage,
+};
 pub use texture::{
     compressed_tex_image_2d, compressed_tex_sub_image_2d, copy_tex_image_2d, copy_tex_sub_image_2d, delete_textures,
     gen_textures, generate_mipmap_target, get_tex_parameter, is_texture, tex_image_2d, tex_parameter_f,
@@ -281,6 +287,34 @@ gl_tokens! {
     GL_REPEAT = 0x2901;
     GL_CLAMP_TO_EDGE = 0x812F;
     GL_MIRRORED_REPEAT = 0x8370;
+    GL_NONE = 0;
+    GL_TEXTURE = 0x1702;
+    GL_RGBA4 = 0x8056;
+    GL_RGB5_A1 = 0x8057;
+    GL_RGB565 = 0x8D62;
+    GL_DEPTH_COMPONENT16 = 0x81A5;
+    GL_STENCIL_INDEX8 = 0x8D48;
+    GL_RENDERBUFFER_WIDTH = 0x8D42;
+    GL_RENDERBUFFER_HEIGHT = 0x8D43;
+    GL_RENDERBUFFER_INTERNAL_FORMAT = 0x8D44;
+    GL_RENDERBUFFER_RED_SIZE = 0x8D50;
+    GL_RENDERBUFFER_GREEN_SIZE = 0x8D51;
+    GL_RENDERBUFFER_BLUE_SIZE = 0x8D52;
+    GL_RENDERBUFFER_ALPHA_SIZE = 0x8D53;
+    GL_RENDERBUFFER_DEPTH_SIZE = 0x8D54;
+    GL_RENDERBUFFER_STENCIL_SIZE = 0x8D55;
+    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE = 0x8CD0;
+    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME = 0x8CD1;
+    GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL = 0x8CD2;
+    GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE = 0x8CD3;
+    GL_COLOR_ATTACHMENT0 = 0x8CE0;
+    GL_DEPTH_ATTACHMENT = 0x8D00;
+    GL_STENCIL_ATTACHMENT = 0x8D20;
+    GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
+    GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT = 0x8CD6;
+    GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT = 0x8CD7;
+    GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS = 0x8CD9;
+    GL_FRAMEBUFFER_UNSUPPORTED = 0x8CDD;
 }
 
 pub const VENDOR: &CStr = c"Kandelo";
@@ -423,14 +457,21 @@ pub fn clear(g: &mut impl Gpu, mask: GLbitfield) {
             return c.gl.set_error(GL_INVALID_VALUE);
         }
         // §4.4.5: a surfaceless context's framebuffer is incomplete
-        // (EGL_KHR_surfaceless_context), as is a framebuffer object until
-        // attachments are modeled, and Clear writes to it.
+        // (EGL_KHR_surfaceless_context), as is an incomplete framebuffer
+        // object, and Clear writes to it.
         if !c.gl.framebuffer_complete() {
             return c.gl.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
         }
+        let target = match c.gl.sync_target() {
+            Ok(target) => target,
+            Err(error) => return c.gl.set_error(error),
+        };
         c.sync_gl(dev, "glClear");
         if let Some(set_state) = c.gl.sync_clear_state() {
             c.push(dev, "glClear", set_state);
+        }
+        for command in target {
+            c.push(dev, "glClear", command);
         }
         c.push(dev, "glClear", Command::Clear { mask });
     });
@@ -479,11 +520,16 @@ fn apply_wait(g: &mut impl Gpu, call: &'static str, seqno: u64, result: Result<(
 struct PendingRead {
     kgpu: u32,
     seqno: u64,
-    /// The read covers only part of the request: the clipped rectangle is
-    /// read into this staging buffer and copied into place after the wait.
+    /// The read covers only part of the request, needs row padding or
+    /// another pixel pair: the clipped rectangle is read as RGBA8 into this
+    /// staging buffer and packed into place after the wait.
     staging: Option<(Vec<u8>, Clip)>,
     /// The caller's row stride, `GL_PACK_ALIGNMENT`-aligned.
     stride: usize,
+    /// The requested pair and its bytes per pixel.
+    format: GLenum,
+    type_: GLenum,
+    bpp: usize,
 }
 
 /// The part of a read that lies inside the surface.
@@ -503,14 +549,17 @@ const EIO: i32 = 5;
 /// kgpu buffer's `u32` length and a Rust slice.
 const MAX_READ_BYTES: u64 = if (u32::MAX as u64) < (isize::MAX as u64) { u32::MAX as u64 } else { isize::MAX as u64 };
 
-/// `glReadPixels` (§4.3.1). Rows are `GL_PACK_ALIGNMENT`-aligned in
-/// `pixels`; the executor writes tight rows, so padded rows are read into
-/// a staging buffer and copied into place.
+/// `glReadPixels` (§4.3.1), from the bound framebuffer's color buffer.
+/// Two pairs are accepted: RGBA/UNSIGNED_BYTE and the color buffer's own
+/// (`GL_IMPLEMENTATION_COLOR_READ_FORMAT`/`TYPE`). The executor always
+/// reads RGBA8 in tight rows, which WebGL 2 takes from every color buffer;
+/// a read that needs another pair, row padding (`GL_PACK_ALIGNMENT`) or
+/// clipping is read into a staging buffer and packed into place.
 ///
 /// # Safety
-/// `pixels` is NULL or writable for `height` rows of `width * 4` bytes,
-/// each but the last padded to `GL_PACK_ALIGNMENT` (format RGBA, type
-/// UNSIGNED_BYTE), as GLES requires of the caller.
+/// `pixels` is NULL or writable for `height` rows of `width` pixels of
+/// `format`/`type_`, each but the last padded to `GL_PACK_ALIGNMENT`, as
+/// GLES requires of the caller.
 pub unsafe fn read_pixels(
     g: &mut impl Gpu,
     x: GLint,
@@ -527,53 +576,58 @@ pub unsafe fn read_pixels(
             gl.set_error(GL_INVALID_VALUE);
             return None;
         }
-        // §2.5: a format or type ReadPixels cannot take is not an allowable
-        // enum. §4.3.1 admits RGBA/UNSIGNED_BYTE and the implementation
-        // read pair, whose format is ALPHA, RGB or RGBA (LUMINANCE and
-        // LUMINANCE_ALPHA are texture formats only); an allowable pair
-        // other than RGBA/UNSIGNED_BYTE (also the implementation read
-        // pair) is unsupported.
-        let formats = [GL_ALPHA, GL_RGB, GL_RGBA];
-        let types = [GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT_5_6_5, GL_UNSIGNED_SHORT_4_4_4_4, GL_UNSIGNED_SHORT_5_5_5_1];
-        if !formats.contains(&format) || !types.contains(&type_) {
+        // §2.5, §3.6.2: the formats and types of Tables 3.2 and 3.4 are
+        // allowable enums (LUMINANCE and LUMINANCE_ALPHA included, Ruling
+        // S14); any other is GL_INVALID_ENUM.
+        if !kgpu_stream::tex::FORMATS.contains(&format) || !kgpu_stream::tex::TYPES.contains(&type_) {
             gl.set_error(GL_INVALID_ENUM);
             return None;
         }
-        if (format, type_) != (GL_RGBA, GL_UNSIGNED_BYTE) {
-            gl.set_error(GL_INVALID_OPERATION);
-            return None;
-        }
         // §4.4.5: reading an incomplete framebuffer (surfaceless, or an
-        // object without attachments).
-        let (Some((surface_w, surface_h)), true) = (gl.surface(), gl.framebuffer_complete()) else {
+        // incomplete object).
+        let Some((target_w, target_h)) = gl.target_size().filter(|_| gl.framebuffer_complete()) else {
             gl.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
             return None;
         };
+        // A complete framebuffer object without a color buffer has nothing
+        // to read: WebGL 2 refuses it, and ES 3.0 says GL_INVALID_OPERATION.
+        // §4.3.1: an allowable pair other than the two is unsupported.
+        let Some(color) = gl.read_color() else {
+            gl.set_error(GL_INVALID_OPERATION);
+            return None;
+        };
+        if (format, type_) != (GL_RGBA, GL_UNSIGNED_BYTE) && (format, type_) != color {
+            gl.set_error(GL_INVALID_OPERATION);
+            return None;
+        }
         if width == 0 || height == 0 {
             return None;
         }
+        let bpp = kgpu_stream::tex::bytes_per_pixel(format, type_).expect("an accepted pair") as usize;
         // Kandelo choices, since GLES leaves both undefined: the driver
         // never hands the kernel address 0, nor a range no wasm32 buffer
         // can have.
-        let row = width as u64 * 4;
+        let row = width as u64 * bpp as u64;
         let stride = row.next_multiple_of(gl.pack_alignment() as u64);
         let len = stride * (height as u64 - 1) + row;
         if pixels.is_null() || len > MAX_READ_BYTES {
             gl.set_error(GL_INVALID_VALUE);
             return None;
         }
-        // Pixels outside the surface are undefined (§4.3.1) and stay as
-        // they are. The EGL size bounds the read, not the storage: a 0x0
-        // pbuffer has 1x1 storage outside the surface.
+        // Pixels outside the framebuffer are undefined (§4.3.1) and stay as
+        // they are. For the default framebuffer the EGL size bounds the
+        // read, not the storage: a 0x0 pbuffer has 1x1 storage outside the
+        // surface.
         let x0 = x.max(0);
         let y0 = y.max(0);
-        let x1 = (i64::from(x) + i64::from(width)).min(i64::from(surface_w)) as i32;
-        let y1 = (i64::from(y) + i64::from(height)).min(i64::from(surface_h)) as i32;
+        let x1 = (i64::from(x) + i64::from(width)).min(i64::from(target_w)) as i32;
+        let y1 = (i64::from(y) + i64::from(height)).min(i64::from(target_h)) as i32;
         if x0 >= x1 || y0 >= y1 {
             return None;
         }
         let clip = Clip { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-        let (target, staging) = if (clip.x, clip.y, clip.w, clip.h) == (x, y, width, height) && stride == row {
+        let bytes = (format, type_) == (GL_RGBA, GL_UNSIGNED_BYTE);
+        let (target, staging) = if bytes && (clip.x, clip.y, clip.w, clip.h) == (x, y, width, height) && stride == row {
             (Buffer { addr: pixels as usize as u64, len: len as u32, access: KGPU_ACCESS_WRITE }, None)
         } else {
             let mut staging = Vec::new();
@@ -587,12 +641,24 @@ pub unsafe fn read_pixels(
                 Buffer { addr: staging.as_mut_ptr() as usize as u64, len: staging_len as u32, access: KGPU_ACCESS_WRITE };
             (target, Some((staging, clip)))
         };
+        // Last, since it records what it returns as sent.
+        let sync = match gl.sync_target() {
+            Ok(sync) => sync,
+            Err(error) => {
+                gl.set_error(error);
+                return None;
+            }
+        };
+        for command in sync {
+            c.push(dev, "glReadPixels", command);
+        }
+        c.call = "glReadPixels";
         if let Err(errno) = c.cmds.record_read_pixels(dev, (clip.x, clip.y, clip.w, clip.h), target) {
             c.fail("glReadPixels", "submit", errno);
             return None;
         }
         let seqno = c.flush(dev, "glReadPixels").ok()??;
-        Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging, stride: stride as usize })
+        Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging, stride: stride as usize, format, type_, bpp })
     })
     .flatten();
     let Some(read) = pending else { return };
@@ -613,11 +679,15 @@ pub unsafe fn read_pixels(
         let row = clip.w as usize * 4;
         for j in 0..clip.h as usize {
             let dst_row = (clip.y - y) as usize + j;
-            let offset = dst_row * read.stride + (clip.x - x) as usize * 4;
+            let offset = dst_row * read.stride + (clip.x - x) as usize * read.bpp;
             // SAFETY: the caller's buffer holds height rows of `stride`
-            // bytes (the last one width * 4), and the clipped rectangle
+            // bytes (the last one width * bpp), and the clipped rectangle
             // lies inside the requested one.
-            unsafe { core::ptr::copy_nonoverlapping(staging.as_ptr().add(j * row), pixels.add(offset), row) };
+            let dst = unsafe { core::slice::from_raw_parts_mut(pixels.add(offset), clip.w as usize * read.bpp) };
+            let src = &staging[j * row..(j + 1) * row];
+            for (px, out) in src.chunks_exact(4).zip(dst.chunks_exact_mut(read.bpp)) {
+                format::pack_rgba8(px, read.format, read.type_, out);
+            }
         }
     }
 }

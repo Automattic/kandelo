@@ -62,6 +62,25 @@
 //!   at least the size. Each violation is `EINVAL`. The executor tracks
 //!   store sizes because a region outside one is not a platform refusal it
 //!   could report truthfully afterwards.
+//! - Renderbuffer and framebuffer commands keep the context's renderbuffer
+//!   table and framebuffer table (name -> what each of the three attachment
+//!   points holds, and which framebuffer is bound) consistent the same way:
+//!   creates name a free nonzero name (`EEXIST`, `EINVAL` for 0) with room
+//!   (`MAX_RENDERBUFFERS_PER_CONTEXT`, `MAX_FRAMEBUFFERS_PER_CONTEXT`, else
+//!   `ENOSPC`); every other command names live objects (`ENOENT`), a
+//!   nonzero `FramebufferBind` included. Storage has a format of
+//!   `kgpu_stream::fb::RENDERBUFFER_FORMATS` and dimensions in
+//!   `0..=MAX_RENDERBUFFER_SIZE`; an attachment is one of the three points,
+//!   with a renderbuffer (target `fb::RENDERBUFFER`), a texture (a face of
+//!   its target) or nothing (name and target 0), at level 0. Each violation
+//!   is `EINVAL`. Destroying a renderbuffer or texture first detaches it
+//!   from every framebuffer that holds it (the planned stream gains those
+//!   detaches), since the executor's objects die at once; destroying the
+//!   bound framebuffer makes the surface the target again. With a
+//!   framebuffer object bound, clears, reads and copies target it and need
+//!   no surface. Whether a framebuffer is complete the executor does not
+//!   decide: the guest driver models completeness, and a platform refusal
+//!   faults the context (`EIO`).
 //!
 //! A context is accepted only if the renderer meets every limit behind the
 //! guest driver's fixed implementation values
@@ -92,7 +111,7 @@ use alloc::vec::Vec;
 use backend::Backend;
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
-    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, buf, tex,
+    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, buf, fb, tex,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -112,6 +131,14 @@ pub const MAX_TEXTURES_PER_CONTEXT: usize = tex::MAX_TEXTURES;
 /// The most buffers one context may hold at once
 /// (`kgpu_stream::buf::MAX_BUFFERS`, which the guest driver mirrors).
 pub const MAX_BUFFERS_PER_CONTEXT: usize = buf::MAX_BUFFERS;
+
+/// The most renderbuffers one context may hold at once
+/// (`kgpu_stream::fb::MAX_RENDERBUFFERS`, which the guest driver mirrors).
+pub const MAX_RENDERBUFFERS_PER_CONTEXT: usize = fb::MAX_RENDERBUFFERS;
+
+/// The most framebuffer objects one context may hold at once
+/// (`kgpu_stream::fb::MAX_FRAMEBUFFERS`, which the guest driver mirrors).
+pub const MAX_FRAMEBUFFERS_PER_CONTEXT: usize = fb::MAX_FRAMEBUFFERS;
 
 const fn neg(errno: Errno) -> i32 {
     -(errno as i32)
@@ -147,8 +174,9 @@ impl Surfaces {
     }
 
     /// Check one surface-related command against the table and apply its
-    /// effect on the table.
-    fn apply(&mut self, command: &Command) -> Result<(), i32> {
+    /// effect on the table. `framebuffer_bound`: a framebuffer object is
+    /// the target of clears, reads and copies, which then need no surface.
+    fn apply(&mut self, command: &Command, framebuffer_bound: bool) -> Result<(), i32> {
         match *command {
             Command::SurfaceCreate {
                 surface,
@@ -194,7 +222,7 @@ impl Surfaces {
             | Command::ReadPixels { .. }
             | Command::TextureCopy(_)
             | Command::TextureCopySub(_) => {
-                if self.bound == 0 {
+                if self.bound == 0 && !framebuffer_bound {
                     return Err(EINVAL);
                 }
             }
@@ -210,7 +238,14 @@ impl Surfaces {
             | Command::BufferCreate { .. }
             | Command::BufferDestroy { .. }
             | Command::BufferData { .. }
-            | Command::BufferSubData { .. } => {}
+            | Command::BufferSubData { .. }
+            | Command::RenderbufferCreate { .. }
+            | Command::RenderbufferDestroy { .. }
+            | Command::RenderbufferStorage { .. }
+            | Command::FramebufferCreate { .. }
+            | Command::FramebufferDestroy { .. }
+            | Command::FramebufferAttach(_)
+            | Command::FramebufferBind { .. } => {}
         }
         Ok(())
     }
@@ -352,12 +387,154 @@ fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command) -> Result<(),
     Ok(())
 }
 
+/// A context's renderbuffer names.
+type Renderbuffers = alloc::collections::BTreeSet<u32>;
+
+/// What one attachment point of a framebuffer object holds: (kind, name),
+/// `fb::RENDERBUFFER` or `fb::TEXTURE`.
+type Attached = Option<(u32, u32)>;
+
+/// A context's framebuffer objects (name -> each of `fb::ATTACHMENTS`), and
+/// the bound one (0: the bound surface is the target).
+#[derive(Clone, Debug, Default)]
+struct Framebuffers {
+    objects: BTreeMap<u32, [Attached; 3]>,
+    bound: u32,
+}
+
+/// The detaches that must precede destroying object `name` of `kind`: one
+/// for each attachment point of each framebuffer that holds it.
+fn detach_everywhere(framebuffers: &mut Cow<'_, Framebuffers>, kind: u32, name: u32, out: &mut Vec<Command>) -> Result<(), i32> {
+    let holders: Vec<(u32, usize)> = framebuffers
+        .objects
+        .iter()
+        .flat_map(|(&f, points)| points.iter().enumerate().filter(|(_, a)| **a == Some((kind, name))).map(move |(i, _)| (f, i)))
+        .collect();
+    for (framebuffer, i) in holders {
+        framebuffers.to_mut().objects.get_mut(&framebuffer).expect("listed")[i] = None;
+        out.try_reserve(1).map_err(|_| ENOMEM)?;
+        out.push(Command::FramebufferAttach(kgpu_stream::FramebufferAttach {
+            framebuffer,
+            attachment: fb::ATTACHMENTS[i],
+            kind: fb::NONE,
+            name: 0,
+            target: 0,
+            level: 0,
+        }));
+    }
+    Ok(())
+}
+
+/// Check one renderbuffer or framebuffer command against the tables and
+/// apply its effect on them; a destroy of an attached renderbuffer or
+/// texture adds its detaches to `out` (module docs). `textures` is the
+/// texture table as the command finds it.
+fn apply_framebuffer(
+    renderbuffers: &mut Cow<'_, Renderbuffers>,
+    framebuffers: &mut Cow<'_, Framebuffers>,
+    textures: &Textures,
+    command: &Command,
+    out: &mut Vec<Command>,
+) -> Result<(), i32> {
+    let live_framebuffer = |framebuffers: &Framebuffers, f: u32| {
+        if framebuffers.objects.contains_key(&f) { Ok(()) } else { Err(ENOENT) }
+    };
+    match *command {
+        Command::RenderbufferCreate { renderbuffer } => {
+            if renderbuffer == 0 {
+                return Err(EINVAL);
+            }
+            if renderbuffers.contains(&renderbuffer) {
+                return Err(EEXIST);
+            }
+            if renderbuffers.len() == MAX_RENDERBUFFERS_PER_CONTEXT {
+                return Err(ENOSPC);
+            }
+            renderbuffers.to_mut().insert(renderbuffer);
+        }
+        Command::RenderbufferDestroy { renderbuffer } => {
+            if !renderbuffers.contains(&renderbuffer) {
+                return Err(ENOENT);
+            }
+            renderbuffers.to_mut().remove(&renderbuffer);
+            detach_everywhere(framebuffers, fb::RENDERBUFFER, renderbuffer, out)?;
+        }
+        Command::RenderbufferStorage { renderbuffer, internalformat, width, height } => {
+            if !renderbuffers.contains(&renderbuffer) {
+                return Err(ENOENT);
+            }
+            let dim = 0..=kgpu_stream::limits::MAX_RENDERBUFFER_SIZE;
+            if !fb::RENDERBUFFER_FORMATS.contains(&internalformat) || !dim.contains(&width) || !dim.contains(&height) {
+                return Err(EINVAL);
+            }
+        }
+        Command::TextureDestroy { texture } => detach_everywhere(framebuffers, fb::TEXTURE, texture, out)?,
+        Command::FramebufferCreate { framebuffer } => {
+            if framebuffer == 0 {
+                return Err(EINVAL);
+            }
+            if framebuffers.objects.contains_key(&framebuffer) {
+                return Err(EEXIST);
+            }
+            if framebuffers.objects.len() == MAX_FRAMEBUFFERS_PER_CONTEXT {
+                return Err(ENOSPC);
+            }
+            framebuffers.to_mut().objects.insert(framebuffer, [None; 3]);
+        }
+        Command::FramebufferDestroy { framebuffer } => {
+            live_framebuffer(framebuffers, framebuffer)?;
+            let f = framebuffers.to_mut();
+            f.objects.remove(&framebuffer);
+            if f.bound == framebuffer {
+                f.bound = 0;
+            }
+        }
+        Command::FramebufferBind { framebuffer } => {
+            if framebuffer != 0 {
+                live_framebuffer(framebuffers, framebuffer)?;
+            }
+            if framebuffers.bound != framebuffer {
+                framebuffers.to_mut().bound = framebuffer;
+            }
+        }
+        Command::FramebufferAttach(a) => {
+            live_framebuffer(framebuffers, a.framebuffer)?;
+            let i = fb::attachment_index(a.attachment).ok_or(EINVAL)?;
+            if a.level != 0 {
+                return Err(EINVAL);
+            }
+            let attached = match a.kind {
+                fb::NONE if a.name == 0 && a.target == 0 => None,
+                fb::RENDERBUFFER if a.target == fb::RENDERBUFFER => {
+                    if !renderbuffers.contains(&a.name) {
+                        return Err(ENOENT);
+                    }
+                    Some((fb::RENDERBUFFER, a.name))
+                }
+                fb::TEXTURE => {
+                    let target = texture_target(textures, a.name)?;
+                    if tex::face_target(a.target) != Some(target) {
+                        return Err(EINVAL);
+                    }
+                    Some((fb::TEXTURE, a.name))
+                }
+                _ => return Err(EINVAL),
+            };
+            framebuffers.to_mut().objects.get_mut(&a.framebuffer).expect("checked above")[i] = attached;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// What the backend holds for a live context.
 #[derive(Clone, Debug)]
 struct Live {
     surfaces: Surfaces,
     textures: Textures,
     buffers: Buffers,
+    renderbuffers: Renderbuffers,
+    framebuffers: Framebuffers,
 }
 
 #[derive(Clone, Debug)]
@@ -446,6 +623,8 @@ impl<B: Backend> Executor<B> {
                         surfaces: Surfaces::EMPTY,
                         textures: Textures::new(),
                         buffers: Buffers::new(),
+                        renderbuffers: Renderbuffers::new(),
+                        framebuffers: Framebuffers::default(),
                     }),
                 );
                 completion(CompletionKind::ContextReady, h, 0)
@@ -496,7 +675,7 @@ impl<B: Backend> Executor<B> {
             Some(State::Live(_)) if self.backend.is_lost() => Err(EIO),
             Some(State::Live(live)) => plan(view, stream, live),
         };
-        let (commands, surfaces, textures, buffers) = match planned {
+        let Planned { commands, surfaces, textures, buffers, renderbuffers, framebuffers } = match planned {
             Ok(planned) => planned,
             Err(status) => return self.fault(h.context, h.seqno, status),
         };
@@ -514,6 +693,12 @@ impl<B: Backend> Executor<B> {
             if let Some(buffers) = buffers {
                 live.buffers = buffers;
             }
+            if let Some(renderbuffers) = renderbuffers {
+                live.renderbuffers = renderbuffers;
+            }
+            if let Some(framebuffers) = framebuffers {
+                live.framebuffers = framebuffers;
+            }
         }
         completion(CompletionKind::Retired, h, 0)
     }
@@ -527,7 +712,7 @@ impl<B: Backend> Executor<B> {
                 Command::ClearColor { r, g, b, a } => {
                     self.backend.clear_color(context, [r, g, b, a])
                 }
-                Command::Clear { mask } => self.backend.clear(context, mask),
+                Command::Clear { mask } => self.backend.clear(context, mask).map_err(errno)?,
                 Command::ReadPixels { x, y, w, h, buffer } => {
                     covering(view, buffer, pixel_bytes(w, h)?, &mut dst)?;
                     self.backend
@@ -626,6 +811,35 @@ impl<B: Backend> Executor<B> {
                     self.backend
                         .buffer_sub_data(context, buffer, offset, &dst)
                         .map_err(errno)?;
+                }
+                Command::RenderbufferCreate { renderbuffer } => self
+                    .backend
+                    .create_renderbuffer(context, renderbuffer)
+                    .map_err(errno)?,
+                Command::RenderbufferDestroy { renderbuffer } => {
+                    self.backend.destroy_renderbuffer(context, renderbuffer)
+                }
+                Command::RenderbufferStorage {
+                    renderbuffer,
+                    internalformat,
+                    width,
+                    height,
+                } => self
+                    .backend
+                    .renderbuffer_storage(context, renderbuffer, internalformat, width, height)
+                    .map_err(errno)?,
+                Command::FramebufferCreate { framebuffer } => self
+                    .backend
+                    .create_framebuffer(context, framebuffer)
+                    .map_err(errno)?,
+                Command::FramebufferDestroy { framebuffer } => {
+                    self.backend.destroy_framebuffer(context, framebuffer)
+                }
+                Command::FramebufferAttach(a) => {
+                    self.backend.framebuffer_attach(context, &a).map_err(errno)?
+                }
+                Command::FramebufferBind { framebuffer } => {
+                    self.backend.bind_framebuffer(context, framebuffer)
                 }
             }
         }
@@ -740,12 +954,34 @@ fn command_op(command: &Command) -> Op {
         Command::BufferDestroy { .. } => Op::BufferDestroy,
         Command::BufferData { .. } => Op::BufferData,
         Command::BufferSubData { .. } => Op::BufferSubData,
+        Command::RenderbufferCreate { .. } => Op::RenderbufferCreate,
+        Command::RenderbufferDestroy { .. } => Op::RenderbufferDestroy,
+        Command::RenderbufferStorage { .. } => Op::RenderbufferStorage,
+        Command::FramebufferCreate { .. } => Op::FramebufferCreate,
+        Command::FramebufferDestroy { .. } => Op::FramebufferDestroy,
+        Command::FramebufferAttach(_) => Op::FramebufferAttach,
+        Command::FramebufferBind { .. } => Op::FramebufferBind,
     }
 }
 
-/// The planned commands, the surface table they leave, and the texture
-/// and buffer tables if they change them.
-type Planned = (Vec<Command>, Surfaces, Option<Textures>, Option<Buffers>);
+/// The planned commands, the surface table they leave, and each other
+/// table if they change it.
+struct Planned {
+    commands: Vec<Command>,
+    surfaces: Surfaces,
+    textures: Option<Textures>,
+    buffers: Option<Buffers>,
+    renderbuffers: Option<Renderbuffers>,
+    framebuffers: Option<Framebuffers>,
+}
+
+/// The table a `Cow` holds if it was changed.
+fn changed<T: Clone>(table: Cow<'_, T>) -> Option<T> {
+    match table {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(table) => Some(table),
+    }
+}
 
 /// Decode and validate a whole stream into commands, or refuse it.
 /// `live` holds the context's tables before the stream; the tables the
@@ -754,6 +990,8 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
     let mut surfaces = live.surfaces;
     let mut textures = Cow::Borrowed(&live.textures);
     let mut buffers = Cow::Borrowed(&live.buffers);
+    let mut renderbuffers = Cow::Borrowed(&live.renderbuffers);
+    let mut framebuffers = Cow::Borrowed(&live.framebuffers);
     if stream.len() > KGPU_MAX_STREAM as usize {
         return Err(EPROTO);
     }
@@ -783,22 +1021,22 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
             return Err(EPROTO);
         }
         check(view, &command)?;
-        surfaces.apply(&command)?;
+        surfaces.apply(&command, framebuffers.bound != 0)?;
         apply_texture(&mut textures, &command)?;
         apply_buffer(&mut buffers, &command)?;
+        apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, &mut commands)?;
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
         at += RECORD_HEADER_SIZE + command_op(&command).payload_size() as usize;
     }
-    let textures = match textures {
-        Cow::Borrowed(_) => None,
-        Cow::Owned(textures) => Some(textures),
-    };
-    let buffers = match buffers {
-        Cow::Borrowed(_) => None,
-        Cow::Owned(buffers) => Some(buffers),
-    };
-    Ok((commands, surfaces, textures, buffers))
+    Ok(Planned {
+        commands,
+        surfaces,
+        textures: changed(textures),
+        buffers: changed(buffers),
+        renderbuffers: changed(renderbuffers),
+        framebuffers: changed(framebuffers),
+    })
 }
 
 fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
@@ -817,7 +1055,14 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         | Command::TextureParam { .. }
         | Command::GenerateMipmap { .. }
         | Command::BufferCreate { .. }
-        | Command::BufferDestroy { .. } => {}
+        | Command::BufferDestroy { .. }
+        | Command::RenderbufferCreate { .. }
+        | Command::RenderbufferDestroy { .. }
+        | Command::RenderbufferStorage { .. }
+        | Command::FramebufferCreate { .. }
+        | Command::FramebufferDestroy { .. }
+        | Command::FramebufferAttach(_)
+        | Command::FramebufferBind { .. } => {}
         Command::BufferData { size, src, .. } => {
             if src != buf::NO_SOURCE {
                 source_holds(view, src, u64::from(size))?;

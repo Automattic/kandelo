@@ -7874,6 +7874,34 @@ ops update every twin that exists; and the element twin is filled through
 application's VAO state is untouched. Destroying a context deletes its
 buffers.
 
+Renderbuffers and framebuffer objects (stream version 6) are named the
+same way. `RenderbufferCreate` makes a renderbuffer with no storage,
+`RenderbufferStorage` gives it storage of one of Table 4.5's formats
+(`RGBA4`, `RGB5_A1`, `RGB565`, `DEPTH_COMPONENT16`, `STENCIL_INDEX8`) of
+at most 4096 each way, and `RenderbufferDestroy` frees it.
+`FramebufferCreate` makes a framebuffer object with nothing attached,
+`FramebufferAttach` attaches a renderbuffer, a texture image (level 0 of
+the texture's 2D target or one of its cube faces) or nothing to one of the
+three attachment points, `FramebufferDestroy` frees it, and
+`FramebufferBind` makes it the target of clears, reads and copies; binding
+0 makes the bound surface the target again. The executor keeps each
+context's renderbuffer table and framebuffer table (what each point
+holds, and which framebuffer is bound), at most 16,384 of each
+(`MAX_RENDERBUFFERS_PER_CONTEXT`, `MAX_FRAMEBUFFERS_PER_CONTEXT`). An
+unknown or duplicate name, a format, size, attachment point, kind, target
+or level outside those, and a clear, read or copy with neither a
+framebuffer object nor a surface bound each fault the context. Destroying
+a renderbuffer or texture first detaches it from every framebuffer that
+holds it (the executor adds those detaches to the stream it runs), since
+its objects die at once; destroying the bound framebuffer makes the
+surface the target. The executor does not decide completeness: the driver
+models it, and a clear the renderer refuses (`getError` after a clear into
+a framebuffer object) faults the context with `EIO`. The WebGL 2 backend
+gives each renderbuffer and framebuffer object a WebGL one, attaches with
+`framebufferRenderbuffer` and `framebufferTexture2D`, and binds the
+context's framebuffer object, or its surface's, before each clear, read
+and copy. Destroying a context deletes them.
+
 The executor accepts a context only from a renderer that meets every
 limit behind the driver's fixed implementation values
 (`kgpu_stream::REQUIRED_LIMITS`, read with `getParameter` at the first
@@ -8003,8 +8031,9 @@ Z+ stencil mask of all ones reads back from `glGetIntegerv` as `i32::MAX`,
 the nearest value an integer holds, and a query of a stencil reference
 clamps it to the stencil bits (§4.1.4). Binding an unused name creates the
 object (§2.9, §3.7.13, §4.4); a texture keeps the target it was first
-bound to. Framebuffer objects have no attachments yet, so one that is
-bound is incomplete and has no bits. `glUseProgram(0)` is valid, and every
+bound to. A bound framebuffer object's bits are its attachments' when it
+is complete, and 0 when it is not (§4.4.6 leaves them undefined).
+`glUseProgram(0)` is valid, and every
 nonzero name is `GL_INVALID_VALUE`, since no program objects exist yet.
 
 Textures have their whole model (`gles/texture.rs`, `gles/format.rs`): each
@@ -8023,9 +8052,21 @@ that is not the format, is `GL_INVALID_OPERATION`. `glTexSubImage2D` and
 `glCopyTexSubImage2D` on a level never specified are
 `GL_INVALID_OPERATION`, a region outside the image is `GL_INVALID_VALUE`,
 and copies from an incomplete framebuffer are
-`GL_INVALID_FRAMEBUFFER_OPERATION`. The read framebuffer is an RGBA8
-surface, so every internal format may be copied (Table 3.9), and a copied
-image's type is `UNSIGNED_BYTE`. There are no compressed formats, so both
+`GL_INVALID_FRAMEBUFFER_OPERATION`. A copy reads the bound framebuffer's
+color buffer: the default framebuffer's RGBA8 surface, or a framebuffer
+object's color attachment. Its components must cover the internal
+format's (Table 3.9: from an RGB source only `LUMINANCE` and `RGB`),
+else `GL_INVALID_OPERATION`, and a complete framebuffer object with no
+color attachment is `GL_INVALID_OPERATION` too (WebGL 2 refuses the copy;
+ES 3.0 says so outright). A copied image's type follows the source, as
+WebGL 2 chooses the effective internal format of an unsized one (ES 3.0
+§3.8.5): `ALPHA`, `LUMINANCE` and `LUMINANCE_ALPHA` are bytes, `RGB` is
+`UNSIGNED_SHORT_5_6_5` from a source of at most 5/6/5 bits and bytes from
+RGBA8, and `RGBA` keeps the source's type (4444, 5551 or bytes). A copy
+into the image the bound framebuffer has attached would read itself, which
+§4.4.4 leaves undefined and WebGL 2 refuses: `glCopyTexImage2D` then
+re-specifies the image without contents and `glCopyTexSubImage2D` leaves
+it. There are no compressed formats, so both
 compressed calls are `GL_INVALID_ENUM`. `glGenerateMipmap` is
 `GL_INVALID_OPERATION` for a cube map that is not cube complete, and for a
 level 0 that is missing, empty or not a power of two in both dimensions;
@@ -8056,14 +8097,64 @@ only the image's own; GLES 2.0 allows any type that matches the format.
 A NULL source for a sub-image with an area is `GL_INVALID_VALUE`, a
 Kandelo choice like `glReadPixels`'.
 
-Framebuffer objects have names and a status only, as far as texture
-copies need them: `glGenFramebuffers` reserves names, `glDeleteFramebuffers`
-frees them and binds 0 if the bound one is deleted, `glIsFramebuffer` is
-true once a name is bound, and `glCheckFramebufferStatus` answers from the
-model: `GL_FRAMEBUFFER_COMPLETE` for the default framebuffer with a
-surface, `GL_FRAMEBUFFER_UNDEFINED_OES` without one, and
-`GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT` for an object, which has no
-attachments yet. Attachments and renderbuffers stay unimplemented.
+Renderbuffers and framebuffer objects have their whole model
+(`gles/framebuffer.rs`): each renderbuffer's Table 6.23 state, each
+framebuffer object's three attachment points (Table 6.24), and the names
+`glGenRenderbuffers` and `glGenFramebuffers` reserve until bound. Every
+call of §4.4 and its queries is implemented. `glRenderbufferStorage`
+checks the target and format (`GL_INVALID_ENUM`), then the sizes
+(negative or above 4096: `GL_INVALID_VALUE`), then the binding
+(`GL_INVALID_OPERATION` with 0 bound). `glFramebufferRenderbuffer` and
+`glFramebufferTexture2D` check the target, attachment point and (for a
+nonzero object) the renderbuffer or texture target (`GL_INVALID_ENUM`),
+then a texture level other than 0 (`GL_INVALID_VALUE`), then the
+framebuffer binding and that the object exists with that target
+(`GL_INVALID_OPERATION`); with object 0 the target and level are ignored.
+`glGetFramebufferAttachmentParameteriv` answers `NONE` for an empty point
+and `GL_INVALID_ENUM` for any other pname of it, a renderbuffer's type and
+name only, and a texture's type, name, level 0 and cube face (0 for a 2D
+texture); with framebuffer 0 bound it is `GL_INVALID_OPERATION`.
+`glGetRenderbufferParameteriv` answers a renderbuffer's size, format and
+component bits (0 until its first storage).
+
+Completeness follows §4.4.5. A point holds an image that exists, has a
+nonzero size, and is renderable at that point, else
+`GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`; nothing attached is
+`..._MISSING_ATTACHMENT`; images of different sizes are
+`..._INCOMPLETE_DIMENSIONS`. Renderable formats are Table 4.5's, and the
+unsized equivalents of its three color formats as textures (`RGBA` with
+`UNSIGNED_SHORT_4_4_4_4` or `UNSIGNED_SHORT_5_5_5_1`, `RGB` with
+`UNSIGNED_SHORT_5_6_5`), which dEQP takes as color-renderable after
+Khronos bug 7333. Nothing else is renderable: an RGBA or RGB texture of
+bytes is color-renderable only with `GL_OES_rgb8_rgba8`, which the driver
+does not expose, and there are no depth or stencil textures. Deleting an
+attached renderbuffer or texture detaches it from the bound framebuffer
+only (§4.4.3); another framebuffer still answers its type and name, but
+its image is no longer "a component of an existing object", so that point
+is incomplete until it is replaced, even if the name is reused. WebGL 2
+makes depth and stencil attachments that are different images
+`FRAMEBUFFER_UNSUPPORTED`, and no GLES 2.0 format is both, so every
+framebuffer with both is `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that
+for any combination); the driver never calls complete a framebuffer
+WebGL 2 would refuse to use. The default framebuffer is complete with a
+surface and `GL_FRAMEBUFFER_UNDEFINED_OES` without one. `glClear`,
+`glReadPixels` and the copies on an incomplete framebuffer are
+`GL_INVALID_FRAMEBUFFER_OPERATION`, and encode nothing.
+
+What a framebuffer call encodes is lowered by the driver. A renderbuffer
+gets an executor name with its first storage that has an area, and every
+storage after that is encoded; the executor holds at most 16,384 per
+context, and storage that would need one more is `GL_OUT_OF_MEMORY`. A
+framebuffer object reaches the executor only when a clear, read or copy
+uses it while it is complete: its `FramebufferCreate` once, a
+`FramebufferAttach` for each point that differs from what the executor
+framebuffer holds, and `FramebufferBind`; returning to the default
+framebuffer encodes `FramebufferBind` 0. Binding, attaching, deleting
+unused objects and every query encode nothing. Deleting an object with an
+executor object destroys it, and the driver forgets what the executor
+detached. A surfaceless context's framebuffer objects work the same way:
+the viewport and clear color are encoded once a framebuffer object is
+bound.
 
 Buffer objects have their whole model (`gles/buffer.rs`): each object's
 store size and usage (Table 6.3), the names `glGenBuffers` reserves until
@@ -8101,23 +8192,34 @@ equals the executor's 0x0 start. `glReadPixels` checks its arguments in
 this order, and none of the failures submits:
 
 1. A negative size is `GL_INVALID_VALUE`.
-2. A format other than `ALPHA`, `RGB` and `RGBA`, or a type other than
+2. A format outside Table 3.4's five (`ALPHA`, `LUMINANCE`,
+   `LUMINANCE_ALPHA`, `RGB`, `RGBA`), or a type other than
    `UNSIGNED_BYTE` and the three packed types, is `GL_INVALID_ENUM`
-   (§2.5, §4.3.1).
-3. Any other pair than `RGBA`/`UNSIGNED_BYTE`, which is also the
-   implementation read pair, is `GL_INVALID_OPERATION`.
-4. With no surface, or a framebuffer object bound, the framebuffer is
-   incomplete: `GL_INVALID_FRAMEBUFFER_OPERATION` (§4.4.5).
-5. A zero-area read does nothing.
-6. A NULL pointer, or a byte count no kgpu buffer can name, is
+   (§2.5, §3.6.2). The luminance formats are allowable enums that
+   ReadPixels never accepts (Ruling S14).
+3. With no surface, or an incomplete framebuffer object bound, the
+   framebuffer is incomplete: `GL_INVALID_FRAMEBUFFER_OPERATION`
+   (§4.4.5).
+4. A complete framebuffer object with no color attachment has nothing to
+   read: `GL_INVALID_OPERATION` (WebGL 2 refuses it; ES 3.0 says so).
+5. Any pair other than `RGBA`/`UNSIGNED_BYTE` and the implementation read
+   pair is `GL_INVALID_OPERATION` (§4.3.1). The implementation pair
+   (`GL_IMPLEMENTATION_COLOR_READ_FORMAT`/`TYPE`) follows the color
+   buffer: `RGBA`/`UNSIGNED_BYTE` for the default framebuffer,
+   `RGBA`/`UNSIGNED_SHORT_4_4_4_4` for RGBA4, `RGBA`/`..._5_5_5_1` for
+   RGB5_A1 and `RGB`/`UNSIGNED_SHORT_5_6_5` for RGB565.
+6. A zero-area read does nothing.
+7. A NULL pointer, or a byte count no kgpu buffer can name, is
    `GL_INVALID_VALUE`. GLES leaves both undefined; the driver never hands
    the kernel address 0.
 
-A read is clipped to the EGL surface. One that lies partly outside reads
-through a staging buffer, and the pixels outside stay as they were, since
-they are undefined (§4.3.1). Rows are `GL_PACK_ALIGNMENT`-aligned in the
-caller's buffer; padded rows are read through a staging buffer too, and
-their padding is left as it was.
+A read is clipped to the bound framebuffer: the EGL surface, or the
+framebuffer object's size. The executor always reads RGBA8, which WebGL 2
+takes from every color buffer; a read of another pair, one that lies
+partly outside, and one whose rows `GL_PACK_ALIGNMENT` pads go through a
+staging buffer, and the driver packs each pixel into the requested pair
+(Table 4.4's round to nearest) and the caller's rows. Pixels outside stay
+as they were, since they are undefined (§4.3.1), and so does row padding.
 
 **Command buffers.** Each context encodes `kgpu-stream` records into a heap
 buffer as calls are made, and submits it whole. Making another context

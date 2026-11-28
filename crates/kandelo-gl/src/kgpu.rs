@@ -172,6 +172,12 @@ mod fake {
         unread: Vec<(u32, u64, usize, Vec<u8>)>,
         /// Every READ buffer's bytes at its submit, in order.
         reads: Vec<Vec<u8>>,
+        /// The RGBA8 pixel a `ReadPixels` writes across its target when its
+        /// submission retires (`fill_reads`); `None` writes nothing.
+        read_fill: Option<[u8; 4]>,
+        /// Readbacks to write when their submission retires: (context,
+        /// seqno, address, length).
+        pending_reads: Vec<(u32, u64, usize, usize)>,
     }
 
     impl FakeDevice {
@@ -184,6 +190,13 @@ mod fake {
         pub fn fail_next(&mut self, op: FakeOp, errno: i32) {
             assert!(errno < 0, "a kgpu error is a negative errno");
             self.script.push_back((op, errno));
+        }
+
+        /// From now on, each `ReadPixels` writes `rgba` into every pixel of
+        /// its target once a wait retires its submission, as the GPU would
+        /// write what it read.
+        pub fn fill_reads(&mut self, rgba: [u8; 4]) {
+            self.read_fill = Some(rgba);
         }
 
         /// How many of `context`'s streams and uploads the GPU has not read
@@ -256,6 +269,14 @@ mod fake {
             self.check_unread();
             self.scripted(FakeOp::Submit)?;
             self.next_seqno += 1;
+            if self.read_fill.is_some() {
+                for c in commands_of(&self.log) {
+                    if let Command::ReadPixels { buffer, .. } = c {
+                        let b = buffers[buffer as usize];
+                        self.pending_reads.push((context, self.next_seqno, b.addr as usize, b.len as usize));
+                    }
+                }
+            }
             self.unread.push((context, self.next_seqno, stream.as_ptr() as usize, stream.to_vec()));
             for b in buffers.iter().filter(|b| b.access & super::KGPU_ACCESS_READ != 0) {
                 // SAFETY: the driver hands the kernel only live ranges it
@@ -279,7 +300,27 @@ mod fake {
                 return Err(errno);
             }
             self.unread.retain(|&(c, s, _, _)| c != context || s > seqno);
+            if let Some(rgba) = self.read_fill {
+                for &(_, _, addr, len) in self.pending_reads.iter().filter(|&&(c, s, _, _)| c == context && s <= seqno) {
+                    // SAFETY: a readback target stays allocated and
+                    // writable until its submission retires, which this
+                    // wait reports.
+                    let dst = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
+                    for px in dst.chunks_exact_mut(4) {
+                        px.copy_from_slice(&rgba);
+                    }
+                }
+                self.pending_reads.retain(|&(c, s, _, _)| c != context || s > seqno);
+            }
             Ok(())
+        }
+    }
+
+    /// The commands of the last logged submit.
+    fn commands_of(log: &[Call]) -> Vec<Command> {
+        match log.last() {
+            Some(Call::Submit { commands, .. }) => commands.clone(),
+            _ => Vec::new(),
         }
     }
 }

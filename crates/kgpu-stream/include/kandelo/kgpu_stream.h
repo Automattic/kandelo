@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x5u)
+#define KGPU_STREAM_VERSION (0x6u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -29,6 +29,13 @@
 #define KGPU_OP_BUFFER_DESTROY (18u)
 #define KGPU_OP_BUFFER_DATA (19u)
 #define KGPU_OP_BUFFER_SUB_DATA (20u)
+#define KGPU_OP_RENDERBUFFER_CREATE (21u)
+#define KGPU_OP_RENDERBUFFER_DESTROY (22u)
+#define KGPU_OP_RENDERBUFFER_STORAGE (23u)
+#define KGPU_OP_FRAMEBUFFER_CREATE (24u)
+#define KGPU_OP_FRAMEBUFFER_DESTROY (25u)
+#define KGPU_OP_FRAMEBUFFER_ATTACH (26u)
+#define KGPU_OP_FRAMEBUFFER_BIND (27u)
 #define KGPU_MAX_SURFACE_DIM (4096u)
 #define KGPU_BUFFER_MAX_SIZE (67108864u)
 #define KGPU_CLEAR_COLOR_BIT (0x4000u)
@@ -129,6 +136,17 @@ struct __attribute__((packed)) kgpu_buffer_create { uint32_t buffer; };
 struct __attribute__((packed)) kgpu_buffer_destroy { uint32_t buffer; };
 struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src; };
 struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src; };
+/* Renderbuffers and framebuffer objects: nonzero names unique in the
+ * context; formats, attachment points and kinds are the GLES 2.0
+ * enumerants (kind 0 detaches); level is 0; binding framebuffer 0
+ * targets the bound surface again. */
+struct __attribute__((packed)) kgpu_renderbuffer_create { uint32_t renderbuffer; };
+struct __attribute__((packed)) kgpu_renderbuffer_destroy { uint32_t renderbuffer; };
+struct __attribute__((packed)) kgpu_renderbuffer_storage { uint32_t renderbuffer, internalformat; int32_t width, height; };
+struct __attribute__((packed)) kgpu_framebuffer_create { uint32_t framebuffer; };
+struct __attribute__((packed)) kgpu_framebuffer_destroy { uint32_t framebuffer; };
+struct __attribute__((packed)) kgpu_framebuffer_attach { uint32_t framebuffer, attachment, kind, name, target; int32_t level; };
+struct __attribute__((packed)) kgpu_framebuffer_bind { uint32_t framebuffer; };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct kgpu_stream_header) == 16, "kgpu_stream_header ABI size");
@@ -153,6 +171,13 @@ _Static_assert(sizeof(struct kgpu_buffer_create) == 4, "kgpu_buffer_create ABI s
 _Static_assert(sizeof(struct kgpu_buffer_destroy) == 4, "kgpu_buffer_destroy ABI size");
 _Static_assert(sizeof(struct kgpu_buffer_data) == 16, "kgpu_buffer_data ABI size");
 _Static_assert(sizeof(struct kgpu_buffer_sub_data) == 16, "kgpu_buffer_sub_data ABI size");
+_Static_assert(sizeof(struct kgpu_renderbuffer_create) == 4, "kgpu_renderbuffer_create ABI size");
+_Static_assert(sizeof(struct kgpu_renderbuffer_destroy) == 4, "kgpu_renderbuffer_destroy ABI size");
+_Static_assert(sizeof(struct kgpu_renderbuffer_storage) == 16, "kgpu_renderbuffer_storage ABI size");
+_Static_assert(sizeof(struct kgpu_framebuffer_create) == 4, "kgpu_framebuffer_create ABI size");
+_Static_assert(sizeof(struct kgpu_framebuffer_destroy) == 4, "kgpu_framebuffer_destroy ABI size");
+_Static_assert(sizeof(struct kgpu_framebuffer_attach) == 24, "kgpu_framebuffer_attach ABI size");
+_Static_assert(sizeof(struct kgpu_framebuffer_bind) == 4, "kgpu_framebuffer_bind ABI size");
 #endif
 
 #endif /* KANDELO_KGPU_STREAM_H */

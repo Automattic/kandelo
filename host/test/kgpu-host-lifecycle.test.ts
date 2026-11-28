@@ -382,6 +382,61 @@ describe("WebGL 2 backend", () => {
     expect(textures[0]!.deleted).toBe(true);
   });
 
+  it("clears, reads and copies through framebuffer objects, and detaches what dies", () => {
+    const { context, textures } = textureDouble();
+    const backend = createWebgl2Backend(context);
+    const RENDERBUFFER = 0x8d41, TEXTURE = 0x1702, COLOR0 = 0x8ce0, DEPTH = 0x8d00, STENCIL = 0x8d20;
+    const RGB565 = 0x8d62, DEPTH16 = 0x81a5, STENCIL8 = 0x8d48, US_4444 = 0x8033;
+    expect(backend.createContext(1)).toBe(0);
+    // A texture-backed framebuffer object, with no surface at all.
+    expect(backend.createTexture(1, 3, TEXTURE_2D)).toBe(0);
+    expect(backend.textureImage(1, 3, TEXTURE_2D, 0, RGBA, 2, 2, RGBA, US_4444, null)).toBe(0);
+    expect(backend.createFramebuffer(1, 1)).toBe(0);
+    expect(backend.createFramebuffer(1, 1)).toBe(-EEXIST);
+    expect(backend.framebufferAttach(1, 1, COLOR0, TEXTURE, 3, TEXTURE_2D, 0)).toBe(0);
+    expect(backend.framebufferAttach(1, 1, COLOR0, TEXTURE, 9, TEXTURE_2D, 0)).toBe(-ENOENT);
+    // Unbound, a clear or read has no target.
+    expect(backend.clear(1, 0x4000)).toBe(-ENOENT);
+    backend.bindFramebuffer(1, 1);
+    backend.clearColor(1, 0.2, 0.4, 0.6, 1);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    // 4-bit components: 0.2, 0.4, 0.6 are exactly 3, 6, 9 of 15.
+    expect(read(backend, 1, 2, 2)).toEqual({ status: 0, pixels: fill([51, 102, 153, 255], 4) });
+    // A copy from it takes the source's type (ES 3.0's effective format).
+    expect(backend.createTexture(1, 4, TEXTURE_2D)).toBe(0);
+    expect(backend.textureCopy(1, 4, TEXTURE_2D, 0, RGBA, 0, 0, 2, 2)).toBe(0);
+    expect(textures[1]!.images.get(`${TEXTURE_2D}:0`)!.type).toBe(US_4444);
+    // A renderbuffer framebuffer: RGB565 color reads back alpha 1.
+    expect(backend.createRenderbuffer(1, 5)).toBe(0);
+    expect(backend.renderbufferStorage(1, 5, RGB565, 2, 2)).toBe(0);
+    expect(backend.createRenderbuffer(1, 6)).toBe(0);
+    expect(backend.renderbufferStorage(1, 6, DEPTH16, 2, 2)).toBe(0);
+    expect(backend.createFramebuffer(1, 2)).toBe(0);
+    expect(backend.framebufferAttach(1, 2, COLOR0, RENDERBUFFER, 5, RENDERBUFFER, 0)).toBe(0);
+    expect(backend.framebufferAttach(1, 2, DEPTH, RENDERBUFFER, 6, RENDERBUFFER, 0)).toBe(0);
+    backend.bindFramebuffer(1, 2);
+    backend.clearColor(1, 1, 0, 1, 0);
+    expect(backend.clear(1, 0x4100)).toBe(0);
+    expect(read(backend, 1, 2, 2)).toEqual({ status: 0, pixels: fill([255, 0, 255, 255], 4) });
+    // Depth and stencil as different images: WebGL 2 says unsupported, so
+    // the clear is refused and faults the context.
+    expect(backend.createRenderbuffer(1, 7)).toBe(0);
+    expect(backend.renderbufferStorage(1, 7, STENCIL8, 2, 2)).toBe(0);
+    expect(backend.framebufferAttach(1, 2, STENCIL, RENDERBUFFER, 7, RENDERBUFFER, 0)).toBe(0);
+    expect(backend.clear(1, 0x4000)).toBe(-EIO);
+    expect(backend.framebufferAttach(1, 2, STENCIL, 0, 0, 0, 0)).toBe(0);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    // Back on 0 there is no surface; destroying a bound one unbinds it.
+    backend.bindFramebuffer(1, 0);
+    expect(backend.clear(1, 0x4000)).toBe(-ENOENT);
+    backend.bindFramebuffer(1, 2);
+    backend.destroyFramebuffer(1, 2);
+    expect(backend.clear(1, 0x4000)).toBe(-ENOENT);
+    backend.destroyRenderbuffer(1, 5);
+    expect(backend.renderbufferStorage(1, 5, RGB565, 1, 1)).toBe(-ENOENT);
+    backend.destroyContext(1);
+  });
+
   /** The double, with every buffer it creates recorded. */
   function bufferDouble() {
     const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];

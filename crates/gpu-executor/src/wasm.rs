@@ -31,7 +31,7 @@ use wasm_posix_shared::kgpu::{
 
 use crate::Executor;
 use crate::backend::Backend;
-use kgpu_stream::{TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
+use kgpu_stream::{FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 
 // The backend's `read_pixels` import reads the extent array in place, in the
 // record wire layout.
@@ -77,7 +77,7 @@ unsafe extern "C" {
     #[link_name = "get_parameter"]
     fn import_get_parameter(pname: u32, index: u32) -> f64;
     #[link_name = "clear"]
-    fn import_clear(context: u32, mask: u32);
+    fn import_clear(context: u32, mask: u32) -> i32;
     #[link_name = "read_pixels"]
     fn import_read_pixels(
         context: u32,
@@ -161,6 +161,20 @@ unsafe extern "C" {
     fn import_buffer_data(context: u32, buffer: u32, size: u32, usage: u32, has_src: u32, extents_ptr: u32, extent_count: u32) -> i32;
     #[link_name = "buffer_sub_data"]
     fn import_buffer_sub_data(context: u32, buffer: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
+    #[link_name = "create_renderbuffer"]
+    fn import_create_renderbuffer(context: u32, renderbuffer: u32) -> i32;
+    #[link_name = "destroy_renderbuffer"]
+    fn import_destroy_renderbuffer(context: u32, renderbuffer: u32);
+    #[link_name = "renderbuffer_storage"]
+    fn import_renderbuffer_storage(context: u32, renderbuffer: u32, internalformat: u32, width: i32, height: i32) -> i32;
+    #[link_name = "create_framebuffer"]
+    fn import_create_framebuffer(context: u32, framebuffer: u32) -> i32;
+    #[link_name = "destroy_framebuffer"]
+    fn import_destroy_framebuffer(context: u32, framebuffer: u32);
+    #[link_name = "framebuffer_attach"]
+    fn import_framebuffer_attach(context: u32, framebuffer: u32, attachment: u32, kind: u32, name: u32, target: u32, level: i32) -> i32;
+    #[link_name = "bind_framebuffer"]
+    fn import_bind_framebuffer(context: u32, framebuffer: u32);
     #[link_name = "is_lost"]
     fn import_is_lost() -> i32;
 }
@@ -231,8 +245,8 @@ impl Backend for ImportBackend {
     fn clear_stencil(&mut self, context: u32, stencil: i32) {
         unsafe { import_clear_stencil(context, stencil) }
     }
-    fn clear(&mut self, context: u32, mask: u32) {
-        unsafe { import_clear(context, mask) }
+    fn clear(&mut self, context: u32, mask: u32) -> Result<(), i32> {
+        status(unsafe { import_clear(context, mask) })
     }
     fn read_pixels(
         &mut self,
@@ -348,6 +362,30 @@ impl Backend for ImportBackend {
     }
     fn buffer_sub_data(&mut self, context: u32, buffer: u32, offset: u32, src: &[Extent]) -> Result<(), i32> {
         status(unsafe { import_buffer_sub_data(context, buffer, offset, src.as_ptr() as u32, src.len() as u32) })
+    }
+    fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32> {
+        status(unsafe { import_create_renderbuffer(context, renderbuffer) })
+    }
+    fn destroy_renderbuffer(&mut self, context: u32, renderbuffer: u32) {
+        unsafe { import_destroy_renderbuffer(context, renderbuffer) }
+    }
+    fn renderbuffer_storage(&mut self, context: u32, renderbuffer: u32, internalformat: u32, width: i32, height: i32)
+        -> Result<(), i32> {
+        status(unsafe { import_renderbuffer_storage(context, renderbuffer, internalformat, width, height) })
+    }
+    fn create_framebuffer(&mut self, context: u32, framebuffer: u32) -> Result<(), i32> {
+        status(unsafe { import_create_framebuffer(context, framebuffer) })
+    }
+    fn destroy_framebuffer(&mut self, context: u32, framebuffer: u32) {
+        unsafe { import_destroy_framebuffer(context, framebuffer) }
+    }
+    fn framebuffer_attach(&mut self, context: u32, a: &FramebufferAttach) -> Result<(), i32> {
+        status(unsafe {
+            import_framebuffer_attach(context, a.framebuffer, a.attachment, a.kind, a.name, a.target, a.level)
+        })
+    }
+    fn bind_framebuffer(&mut self, context: u32, framebuffer: u32) {
+        unsafe { import_bind_framebuffer(context, framebuffer) }
     }
     fn is_lost(&self) -> bool {
         unsafe { import_is_lost() != 0 }

@@ -606,7 +606,7 @@ pub unsafe extern "C" fn glGetBufferParameteriv(target: GLenum, pname: GLenum, p
     }
 }
 
-// Framebuffer names and status (`gles::framebuffer`).
+// Renderbuffers and framebuffer objects (`gles::framebuffer`).
 
 /// # Safety
 /// `framebuffers` is NULL or writable for `n` names.
@@ -630,4 +630,56 @@ pub extern "C" fn glIsFramebuffer(framebuffer: GLuint) -> GLboolean {
 #[unsafe(no_mangle)]
 pub extern "C" fn glCheckFramebufferStatus(target: GLenum) -> GLenum {
     check_framebuffer_status(&mut Global, target)
+}
+
+/// # Safety
+/// `renderbuffers` is NULL or writable for `n` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGenRenderbuffers(n: GLsizei, renderbuffers: *mut GLuint) {
+    unsafe { gen_renderbuffers(&mut Global, n, renderbuffers) }
+}
+
+/// # Safety
+/// `renderbuffers` is NULL or readable for `n` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glDeleteRenderbuffers(n: GLsizei, renderbuffers: *const GLuint) {
+    unsafe { delete_renderbuffers(&mut Global, n, renderbuffers) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glIsRenderbuffer(renderbuffer: GLuint) -> GLboolean {
+    is_renderbuffer(&mut Global, renderbuffer)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glRenderbufferStorage(target: GLenum, internalformat: GLenum, width: GLsizei, height: GLsizei) {
+    renderbuffer_storage(&mut Global, target, internalformat, width, height)
+}
+
+/// # Safety
+/// `params` is NULL or writable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetRenderbufferParameteriv(target: GLenum, pname: GLenum, params: *mut GLint) {
+    if let Some(v) = get_renderbuffer_parameter(&mut Global, target, pname) {
+        unsafe { store(params, ([v, 0, 0, 0], 1)) }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glFramebufferRenderbuffer(target: GLenum, attachment: GLenum, renderbuffertarget: GLenum, renderbuffer: GLuint) {
+    framebuffer_renderbuffer(&mut Global, target, attachment, renderbuffertarget, renderbuffer)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glFramebufferTexture2D(target: GLenum, attachment: GLenum, textarget: GLenum, texture: GLuint, level: GLint) {
+    framebuffer_texture_2d(&mut Global, target, attachment, textarget, texture, level)
+}
+
+/// # Safety
+/// `params` is NULL or writable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetFramebufferAttachmentParameteriv(target: GLenum, attachment: GLenum, pname: GLenum, params: *mut GLint) {
+    if let Some(v) = get_framebuffer_attachment_parameter(&mut Global, target, attachment, pname) {
+        unsafe { store(params, ([v, 0, 0, 0], 1)) }
+    }
 }

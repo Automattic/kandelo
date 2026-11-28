@@ -18,7 +18,15 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
-//! Version 5 adds buffer objects (`buf`): `BufferCreate`, `BufferDestroy`,
+//! Version 6 adds renderbuffer and framebuffer objects (`fb`):
+//! `RenderbufferCreate`, `RenderbufferDestroy`, `RenderbufferStorage`,
+//! `FramebufferCreate`, `FramebufferDestroy`, `FramebufferAttach` and
+//! `FramebufferBind`, each naming its object by a nonzero name the guest
+//! driver chooses within its context. `FramebufferBind` with 0 makes the
+//! bound surface the target of clears, reads and copies again. Version 5
+//! streams are refused, since their executor knew no framebuffers.
+//!
+//! Version 5 added buffer objects (`buf`): `BufferCreate`, `BufferDestroy`,
 //! `BufferData` and `BufferSubData`, each naming a buffer by a nonzero
 //! name the guest driver chooses within its context. Data comes from an
 //! entry of the submission's buffer table; a `BufferData` with no source
@@ -48,7 +56,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 5;
+pub const KGPU_STREAM_VERSION: u16 = 6;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -79,6 +87,13 @@ pub const BUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
 pub const BUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
 pub const BUFFER_DATA_PAYLOAD_SIZE: u32 = 16;
 pub const BUFFER_SUB_DATA_PAYLOAD_SIZE: u32 = 16;
+pub const RENDERBUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
+pub const RENDERBUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
+pub const RENDERBUFFER_STORAGE_PAYLOAD_SIZE: u32 = 16;
+pub const FRAMEBUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
+pub const FRAMEBUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
+pub const FRAMEBUFFER_ATTACH_PAYLOAD_SIZE: u32 = 24;
+pub const FRAMEBUFFER_BIND_PAYLOAD_SIZE: u32 = 4;
 /// The largest payload of any op (`SetState`).
 pub const MAX_PAYLOAD_SIZE: u32 = SET_STATE_PAYLOAD_SIZE;
 
@@ -462,6 +477,48 @@ pub mod buf {
     pub const NO_SOURCE: u32 = u32::MAX;
 }
 
+/// Renderbuffer and framebuffer objects as the stream carries them (GLES
+/// 2.0.25 §4.4). Every value is the OpenGL ES 2.0 enumerant, which WebGL 2
+/// shares.
+///
+/// WHY here: the guest driver models every renderbuffer, attachment and
+/// completeness rule, and the executor checks every record against the same
+/// tables before a backend sees it, so both read one definition.
+pub mod fb {
+    pub const RENDERBUFFER: u32 = 0x8D41;
+    /// `FramebufferAttach.kind` for a texture image.
+    pub const TEXTURE: u32 = 0x1702;
+    /// `FramebufferAttach.kind` that detaches the attachment point.
+    pub const NONE: u32 = 0;
+
+    pub const RGBA4: u32 = 0x8056;
+    pub const RGB5_A1: u32 = 0x8057;
+    pub const RGB565: u32 = 0x8D62;
+    pub const DEPTH_COMPONENT16: u32 = 0x81A5;
+    pub const STENCIL_INDEX8: u32 = 0x8D48;
+    /// Table 4.5: the renderbuffer internal formats, which WebGL 2 accepts
+    /// for `renderbufferStorage` too.
+    pub const RENDERBUFFER_FORMATS: [u32; 5] = [RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16, STENCIL_INDEX8];
+
+    pub const COLOR_ATTACHMENT0: u32 = 0x8CE0;
+    pub const DEPTH_ATTACHMENT: u32 = 0x8D00;
+    pub const STENCIL_ATTACHMENT: u32 = 0x8D20;
+    /// The three attachment points of a GLES 2.0 framebuffer object, in the
+    /// order the executor's attachment table keeps them.
+    pub const ATTACHMENTS: [u32; 3] = [COLOR_ATTACHMENT0, DEPTH_ATTACHMENT, STENCIL_ATTACHMENT];
+
+    /// The index of `attachment` in `ATTACHMENTS`.
+    pub fn attachment_index(attachment: u32) -> Option<usize> {
+        ATTACHMENTS.iter().position(|&a| a == attachment)
+    }
+
+    /// The most renderbuffers one context may hold in the executor at once,
+    /// as for textures (`tex::MAX_TEXTURES`).
+    pub const MAX_RENDERBUFFERS: usize = 16384;
+    /// The most framebuffer objects one context may hold in the executor.
+    pub const MAX_FRAMEBUFFERS: usize = 16384;
+}
+
 /// How a renderer value must compare with the driver's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bound {
@@ -564,6 +621,22 @@ pub enum Op {
     /// Replace `size` bytes at `offset` of a buffer's store from entry
     /// `src`.
     BufferSubData = 20,
+    /// Create renderbuffer `renderbuffer` with no storage.
+    RenderbufferCreate = 21,
+    RenderbufferDestroy = 22,
+    /// Give a renderbuffer `width`x`height` storage of one of
+    /// `fb::RENDERBUFFER_FORMATS`, with undefined contents.
+    RenderbufferStorage = 23,
+    /// Create framebuffer object `framebuffer` with nothing attached.
+    FramebufferCreate = 24,
+    FramebufferDestroy = 25,
+    /// Attach a renderbuffer, a texture image (level 0 of `target`, a 2D
+    /// texture or a cube face), or nothing (`fb::NONE`) to one attachment
+    /// point of a framebuffer object.
+    FramebufferAttach = 26,
+    /// Make a framebuffer object the target of clears, reads and copies; 0
+    /// makes the bound surface the target again.
+    FramebufferBind = 27,
 }
 
 impl Op {
@@ -589,6 +662,13 @@ impl Op {
             18 => Some(Op::BufferDestroy),
             19 => Some(Op::BufferData),
             20 => Some(Op::BufferSubData),
+            21 => Some(Op::RenderbufferCreate),
+            22 => Some(Op::RenderbufferDestroy),
+            23 => Some(Op::RenderbufferStorage),
+            24 => Some(Op::FramebufferCreate),
+            25 => Some(Op::FramebufferDestroy),
+            26 => Some(Op::FramebufferAttach),
+            27 => Some(Op::FramebufferBind),
             _ => None,
         }
     }
@@ -615,6 +695,13 @@ impl Op {
             Op::BufferDestroy => BUFFER_DESTROY_PAYLOAD_SIZE,
             Op::BufferData => BUFFER_DATA_PAYLOAD_SIZE,
             Op::BufferSubData => BUFFER_SUB_DATA_PAYLOAD_SIZE,
+            Op::RenderbufferCreate => RENDERBUFFER_CREATE_PAYLOAD_SIZE,
+            Op::RenderbufferDestroy => RENDERBUFFER_DESTROY_PAYLOAD_SIZE,
+            Op::RenderbufferStorage => RENDERBUFFER_STORAGE_PAYLOAD_SIZE,
+            Op::FramebufferCreate => FRAMEBUFFER_CREATE_PAYLOAD_SIZE,
+            Op::FramebufferDestroy => FRAMEBUFFER_DESTROY_PAYLOAD_SIZE,
+            Op::FramebufferAttach => FRAMEBUFFER_ATTACH_PAYLOAD_SIZE,
+            Op::FramebufferBind => FRAMEBUFFER_BIND_PAYLOAD_SIZE,
         }
     }
 }
@@ -643,6 +730,29 @@ pub enum Command {
     BufferData { buffer: u32, size: u32, usage: u32, src: u32 },
     /// Four words in this order.
     BufferSubData { buffer: u32, offset: u32, size: u32, src: u32 },
+    RenderbufferCreate { renderbuffer: u32 },
+    RenderbufferDestroy { renderbuffer: u32 },
+    /// Four words in this order.
+    RenderbufferStorage { renderbuffer: u32, internalformat: u32, width: i32, height: i32 },
+    FramebufferCreate { framebuffer: u32 },
+    FramebufferDestroy { framebuffer: u32 },
+    FramebufferAttach(FramebufferAttach),
+    FramebufferBind { framebuffer: u32 },
+}
+
+/// `FramebufferAttach`'s payload: six words in this order. `kind` is
+/// `fb::RENDERBUFFER` (`name` a renderbuffer, `target` `fb::RENDERBUFFER`),
+/// `fb::TEXTURE` (`name` a texture, `target` `tex::TEXTURE_2D` or a cube
+/// face of it) or `fb::NONE` (`name` and `target` 0). `level` is 0: GLES
+/// 2.0 attaches level 0 only (§4.4.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FramebufferAttach {
+    pub framebuffer: u32,
+    pub attachment: u32,
+    pub kind: u32,
+    pub name: u32,
+    pub target: u32,
+    pub level: i32,
 }
 
 /// `TextureImage`'s payload: nine little-endian words in this order.
@@ -903,6 +1013,18 @@ impl<'a> Encoder<'a> {
             Command::BufferSubData { buffer, offset, size, src } => {
                 self.words(Op::BufferSubData, &[buffer, offset, size, src])
             }
+            Command::RenderbufferCreate { renderbuffer } => self.words(Op::RenderbufferCreate, &[renderbuffer]),
+            Command::RenderbufferDestroy { renderbuffer } => self.words(Op::RenderbufferDestroy, &[renderbuffer]),
+            Command::RenderbufferStorage { renderbuffer, internalformat, width, height } => {
+                self.words(Op::RenderbufferStorage, &[renderbuffer, internalformat, width as u32, height as u32])
+            }
+            Command::FramebufferCreate { framebuffer } => self.words(Op::FramebufferCreate, &[framebuffer]),
+            Command::FramebufferDestroy { framebuffer } => self.words(Op::FramebufferDestroy, &[framebuffer]),
+            Command::FramebufferAttach(a) => self.words(
+                Op::FramebufferAttach,
+                &[a.framebuffer, a.attachment, a.kind, a.name, a.target, a.level as u32],
+            ),
+            Command::FramebufferBind { framebuffer } => self.words(Op::FramebufferBind, &[framebuffer]),
         }
     }
 
@@ -1111,6 +1233,25 @@ impl<'a> RecordIter<'a> {
                 size: u32_at(p, 8),
                 src: u32_at(p, 12),
             },
+            Op::RenderbufferCreate => Command::RenderbufferCreate { renderbuffer: u32_at(p, 0) },
+            Op::RenderbufferDestroy => Command::RenderbufferDestroy { renderbuffer: u32_at(p, 0) },
+            Op::RenderbufferStorage => Command::RenderbufferStorage {
+                renderbuffer: u32_at(p, 0),
+                internalformat: u32_at(p, 4),
+                width: i32_at(p, 8),
+                height: i32_at(p, 12),
+            },
+            Op::FramebufferCreate => Command::FramebufferCreate { framebuffer: u32_at(p, 0) },
+            Op::FramebufferDestroy => Command::FramebufferDestroy { framebuffer: u32_at(p, 0) },
+            Op::FramebufferAttach => Command::FramebufferAttach(FramebufferAttach {
+                framebuffer: u32_at(p, 0),
+                attachment: u32_at(p, 4),
+                kind: u32_at(p, 8),
+                name: u32_at(p, 12),
+                target: u32_at(p, 16),
+                level: i32_at(p, 20),
+            }),
+            Op::FramebufferBind => Command::FramebufferBind { framebuffer: u32_at(p, 0) },
         };
         self.rest = &b[total..];
         Ok(cmd)
@@ -1446,6 +1587,60 @@ mod tests {
         let mut v4 = buf[..n].to_vec();
         v4[4..6].copy_from_slice(&4u16.to_le_bytes());
         assert_eq!(decode(&v4).err(), Some(StreamError::BadVersion));
+    }
+
+    #[test]
+    fn framebuffer_ops_round_trip() {
+        let attach = FramebufferAttach {
+            framebuffer: 2,
+            attachment: fb::COLOR_ATTACHMENT0,
+            kind: fb::TEXTURE,
+            name: 5,
+            target: tex::CUBE_MAP_POSITIVE_X + 3,
+            level: 0,
+        };
+        let commands = [
+            Command::RenderbufferCreate { renderbuffer: 3 },
+            Command::RenderbufferStorage { renderbuffer: 3, internalformat: fb::RGB565, width: 7, height: 9 },
+            Command::FramebufferCreate { framebuffer: 2 },
+            Command::FramebufferAttach(attach),
+            Command::FramebufferAttach(FramebufferAttach {
+                framebuffer: 2, attachment: fb::DEPTH_ATTACHMENT, kind: fb::NONE, name: 0, target: 0, level: 0,
+            }),
+            Command::FramebufferBind { framebuffer: 2 },
+            Command::FramebufferBind { framebuffer: 0 },
+            Command::FramebufferDestroy { framebuffer: 2 },
+            Command::RenderbufferDestroy { renderbuffer: 3 },
+        ];
+        let mut buf = [0u8; 512];
+        let mut e = Encoder::new(&mut buf, 9);
+        for c in &commands {
+            e.command(c).unwrap();
+        }
+        let n = e.finish().unwrap();
+        let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(decoded, commands);
+        let payloads: u32 = [4, 16, 4, 24, 24, 4, 4, 4, 4].iter().sum();
+        assert_eq!(n, STREAM_HEADER_SIZE + commands.len() * RECORD_HEADER_SIZE + payloads as usize);
+    }
+
+    #[test]
+    fn framebuffer_tables_follow_gles2() {
+        // Table 4.5, and the three attachment points (§4.4.2).
+        assert_eq!(fb::RENDERBUFFER_FORMATS, [0x8056, 0x8057, 0x8D62, 0x81A5, 0x8D48]);
+        assert_eq!(fb::ATTACHMENTS, [0x8CE0, 0x8D00, 0x8D20]);
+        assert_eq!(fb::attachment_index(fb::STENCIL_ATTACHMENT), Some(2));
+        assert_eq!(fb::attachment_index(0x8CE1), None);
+        assert_eq!((fb::RENDERBUFFER, fb::TEXTURE, fb::NONE), (0x8D41, 0x1702, 0));
+    }
+
+    #[test]
+    fn rejects_version_5_stream() {
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v5 = buf[..n].to_vec();
+        v5[4..6].copy_from_slice(&5u16.to_le_bytes());
+        assert_eq!(decode(&v5).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

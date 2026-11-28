@@ -28,7 +28,14 @@
 //!   an image that would need another is `GL_OUT_OF_MEMORY` here.
 //! - A sub-image of a type other than its image's is converted to the
 //!   image's type.
-//! - Copies read the bound surface (`TextureCopy`, `TextureCopySub`).
+//! - Copies read the bound framebuffer (`TextureCopy`, `TextureCopySub`),
+//!   after the executor is made to target it (`State::sync_target`). A
+//!   copied image's type follows the source, as WebGL 2's effective
+//!   internal format for an unsized one does (`copy_type`). A copy into the
+//!   image the bound framebuffer has attached would read itself (§4.4.4:
+//!   undefined texels), which WebGL 2 refuses: CopyTexImage2D then
+//!   re-specifies the image without contents, and CopyTexSubImage2D
+//!   leaves it.
 //!
 //! The default textures (name 0) are two objects of the context shared by
 //! every unit (§3.7.13); named textures live in `State` by GL name.
@@ -236,6 +243,36 @@ fn texture_call<G: Gpu>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) -> 
     });
 }
 
+/// The bound framebuffer's color pair a copy reads, once it is complete:
+/// `GL_INVALID_FRAMEBUFFER_OPERATION` if it is not (§4.4.5), and
+/// `GL_INVALID_OPERATION` if it has no color buffer (WebGL 2 refuses the
+/// copy; ES 3.0 says so outright).
+fn copy_source(c: &Context) -> Result<(GLenum, GLenum), GLenum> {
+    if !c.gl.framebuffer_complete() {
+        return Err(GL_INVALID_FRAMEBUFFER_OPERATION);
+    }
+    c.gl.read_color().ok_or(GL_INVALID_OPERATION)
+}
+
+/// Table 3.9: a copy of `source`'s components can give `format`.
+fn copy_allowed(source: GLenum, format: GLenum) -> Result<(), GLenum> {
+    let ok = source == GL_RGBA || matches!(format, GL_LUMINANCE | GL_RGB);
+    if ok { Ok(()) } else { Err(GL_INVALID_OPERATION) }
+}
+
+/// The type of an image copied as `format` from a `source` pair: what
+/// WebGL 2 (ES 3.0 §3.8.5) chooses as the effective internal format of an
+/// unsized one. Alpha and luminance copies are bytes; RGB is RGB565 from a
+/// source of at most 5/6/5 bits and bytes from RGBA8; RGBA keeps the
+/// source's type.
+fn copy_type(format: GLenum, source: (GLenum, GLenum)) -> GLenum {
+    match (format, source.1) {
+        (GL_RGB, GL_UNSIGNED_BYTE) | (GL_ALPHA | GL_LUMINANCE | GL_LUMINANCE_ALPHA, _) => GL_UNSIGNED_BYTE,
+        (GL_RGB, _) => GL_UNSIGNED_SHORT_5_6_5,
+        (_, type_) => type_,
+    }
+}
+
 /// Queues `commands`, in order.
 fn push_all(c: &mut Context, dev: &mut impl Device, call: &'static str, commands: Vec<Command>) {
     for command in commands {
@@ -396,9 +433,7 @@ pub unsafe fn tex_sub_image_2d(
     });
 }
 
-/// `glCopyTexImage2D` (§3.7.2). The read framebuffer is the default one
-/// (an RGBA8 surface, so Table 3.9 allows every internal format) or an
-/// incomplete framebuffer object.
+/// `glCopyTexImage2D` (§3.7.2), from the bound framebuffer.
 #[allow(clippy::too_many_arguments)]
 pub fn copy_tex_image_2d(
     g: &mut impl Gpu,
@@ -421,32 +456,53 @@ pub fn copy_tex_image_2d(
         if border != 0 || (object == GL_TEXTURE_CUBE_MAP && width != height) {
             return Err(GL_INVALID_VALUE);
         }
-        if !c.gl.framebuffer_complete() {
-            return Err(GL_INVALID_FRAMEBUFFER_OPERATION);
-        }
+        let source = copy_source(c)?;
+        copy_allowed(source.0, internalformat)?;
+        let type_ = copy_type(internalformat, source);
+        let feedback = level == 0 && c.gl.color_attachment_is(c.gl.texture_binding(object), target);
         let (texture, names) = c.gl.bound_texture_and_names(object);
         let area = width != 0 && height != 0;
         if texture.exec.is_none() && area && names.full() {
             return Err(GL_OUT_OF_MEMORY);
         }
-        // The color buffer is RGBA8: the copy's components are bytes.
-        texture.images[face][level as usize] =
-            Some(Level { width, height, format: internalformat, type_: GL_UNSIGNED_BYTE });
-        if texture.exec.is_none() && !area {
+        let encodes = texture.exec.is_some() || area;
+        // Every check passed once the target is synced (which may run out
+        // of executor framebuffers); only then does the model change.
+        let sync = if encodes && !feedback { c.gl.sync_target()? } else { Vec::new() };
+        let (texture, names) = c.gl.bound_texture_and_names(object);
+        texture.images[face][level as usize] = Some(Level { width, height, format: internalformat, type_ });
+        if !encodes {
             return Ok(());
         }
         let mut commands = Vec::new();
         let exec = texture.ensure_exec(names, &mut commands);
-        commands.push(Command::TextureCopy(TextureCopy {
-            texture: exec,
-            face: target,
-            level,
-            internalformat,
-            x,
-            y,
-            width,
-            height,
-        }));
+        commands.extend(sync);
+        if feedback {
+            // The texels a copy from itself would give are undefined
+            // (§4.4.4): the image is re-specified without contents.
+            commands.push(Command::TextureImage(TextureImage {
+                texture: exec,
+                face: target,
+                level,
+                internalformat,
+                width,
+                height,
+                format: internalformat,
+                type_,
+                buffer: tex::NO_BUFFER,
+            }));
+        } else {
+            commands.push(Command::TextureCopy(TextureCopy {
+                texture: exec,
+                face: target,
+                level,
+                internalformat,
+                x,
+                y,
+                width,
+                height,
+            }));
+        }
         push_all(c, dev, CALL, commands);
         Ok(())
     });
@@ -478,15 +534,27 @@ pub fn copy_tex_sub_image_2d(
         {
             return Err(GL_INVALID_VALUE);
         }
-        if !c.gl.framebuffer_complete() {
-            return Err(GL_INVALID_FRAMEBUFFER_OPERATION);
-        }
-        if width == 0 || height == 0 {
+        let source = copy_source(c)?;
+        copy_allowed(source.0, image.format)?;
+        // A copy from itself leaves undefined texels (§4.4.4): it is left.
+        let feedback = level == 0 && c.gl.color_attachment_is(c.gl.texture_binding(object), target);
+        if width == 0 || height == 0 || feedback {
             return Ok(());
         }
         let exec = c.gl.bound_texture(object).exec.expect("an image with an area has an executor texture");
-        let copy = TextureCopySub { texture: exec, face: target, level, xoffset, yoffset, x, y, width, height };
-        c.push(dev, CALL, Command::TextureCopySub(copy));
+        let mut commands = c.gl.sync_target()?;
+        commands.push(Command::TextureCopySub(TextureCopySub {
+            texture: exec,
+            face: target,
+            level,
+            xoffset,
+            yoffset,
+            x,
+            y,
+            width,
+            height,
+        }));
+        push_all(c, dev, CALL, commands);
         Ok(())
     });
 }

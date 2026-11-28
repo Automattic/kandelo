@@ -23,23 +23,35 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './sup
 
 const root = resolve(import.meta.dirname, '../../..');
 const program = buildProgramsFixture('programs/wasm32/kgpu-egl-clear.wasm');
+const fboProgram = buildProgramsFixture('programs/wasm32/kgpu-egl-fbo.wasm');
 // R2: the clear color (0.2, 0.4, 0.6, 1.0) reads back as 51 102 153 255.
 const expected = [...[0, 63, 127].map(i => `pixel ${i} 51 102 153 255`), 'egl ok', ''].join('\n');
+// programs/kgpu-egl-fbo.c: every value is exact in its format (0.2, 0.4,
+// 0.6 are 3, 6, 9 of 15; RGBA4444 0x369f; RGB565 magenta 0xf81f), so each
+// engine's WebGL 2 must give these lines.
+const fboExpected = [
+    'texture 51 102 153 255', 'texture pair 0x1908 0x8033 0x369f', 'copy 51 102 153 255',
+    'renderbuffer 255 0 255 255', 'renderbuffer 565 0xf81f pad 0xeeee row2 0xf81f', 'default 51 102 153 255',
+    'fbo ok', '',
+].join('\n');
 let out: string;
 
 test.beforeAll(async () => {
     test.setTimeout(180000);
-    requireBuiltFixtures([program]);
+    requireBuiltFixtures([program, fboProgram]);
     // .scratch/ is gitignored, so a fresh checkout may not have it yet.
     mkdirSync(join(root, '.scratch'), { recursive: true });
     out = mkdtempSync(join(root, '.scratch/kgpu-egl-clear-'));
     const grouped = join(out, 'kgpu-egl-clear.grouped.wasm');
     execFileSync(join(root, 'sdk/bin/wasm32posix-shared-memory'), [program, '-o', grouped], { stdio: 'pipe' });
+    const fboGrouped = join(out, 'kgpu-egl-fbo.grouped.wasm');
+    execFileSync(join(root, 'sdk/bin/wasm32posix-shared-memory'), [fboProgram, '-o', fboGrouped], { stdio: 'pipe' });
     const image = KandeloImageFs.create(readFileSync(resolveBinary('kandelo_image_module32.wasm')));
     try {
         image.mkdir('/tmp', 0o1777);
         image.mkdir('/bin', 0o755);
         image.writeFile('/bin/kgpu-egl-clear', readFileSync(grouped), 0o755);
+        image.writeFile('/bin/kgpu-egl-fbo', readFileSync(fboGrouped), 0o755);
         writeFileSync(join(out, 'rootfs.vfs'), await image.saveImage());
     } finally {
         image.reset();
@@ -56,8 +68,8 @@ type Machine = { runs: Run[]; diagnostics: unknown[] };
 /** Boot one grouped BrowserKernel in the page and run the program `count`
  * times, in order, returning each run's output and the group's pinned
  * device frames after its exit. */
-async function machine(page: import('@playwright/test').Page, count: number): Promise<Machine> {
-    return await page.evaluate(async ({ root, out, count }) => {
+async function machine(page: import('@playwright/test').Page, count: number, path = '/bin/kgpu-egl-clear'): Promise<Machine> {
+    return await page.evaluate(async ({ root, out, count, path }) => {
         const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
@@ -85,7 +97,6 @@ async function machine(page: import('@playwright/test').Page, count: number): Pr
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
             for (let i = 0; i < count; i++) {
                 stdout = ''; stderr = '';
-                const path = '/bin/kgpu-egl-clear';
                 const child = await host.spawnFromVfs(path, [path], { executionBackend: 'memory-group', stdin: new Uint8Array() });
                 const code = await child.exit;
                 runs.push({ code, stdout, stderr, pinned: await pinned() });
@@ -94,7 +105,7 @@ async function machine(page: import('@playwright/test').Page, count: number): Pr
             await host.destroy();
         }
         return { runs, diagnostics };
-    }, { root, out, count });
+    }, { root, out, count, path });
 }
 
 async function open(page: import('@playwright/test').Page): Promise<string[]> {
@@ -113,6 +124,25 @@ test('egl_clear_reads_back', async ({ page }, info) => {
     const [run] = result.runs;
     expect(run.code, run.stdout).toBe(0);
     expect(run.stdout).toBe(expected);
+    expect(run.stderr).toBe('');
+    expect(run.pinned).toBe(0);
+    expect(result.diagnostics).toEqual([]);
+    expect(pageErrors).toEqual([]);
+    expect(await memoryBoundaryFailures(page)).toEqual([]);
+});
+
+// Framebuffer objects on the engine's own WebGL 2: a texture-backed one
+// cleared and read back as bytes and as the read pair its format gives, a
+// copy from it, a renderbuffer one read at PACK_ALIGNMENT 8, and the
+// default framebuffer after them.
+test('egl_fbo_clears_and_reads_through_framebuffer_objects', async ({ page }, info) => {
+    test.setTimeout(120000);
+    const pageErrors = await open(page);
+    const result = await machine(page, 1, '/bin/kgpu-egl-fbo');
+    writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
+    const [run] = result.runs;
+    expect(run.code, run.stdout).toBe(0);
+    expect(run.stdout).toBe(fboExpected);
     expect(run.stderr).toBe('');
     expect(run.pinned).toBe(0);
     expect(result.diagnostics).toEqual([]);

@@ -1621,3 +1621,163 @@ fn a_refused_buffer_upload_faults_its_stream() {
     });
     assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EIO));
 }
+
+fn attach(framebuffer: u32, attachment: u32, kind: u32, name: u32, target: u32) -> Command {
+    Command::FramebufferAttach(kgpu_stream::FramebufferAttach { framebuffer, attachment, kind, name, target, level: 0 })
+}
+
+fn rb_create(renderbuffer: u32) -> Command {
+    Command::RenderbufferCreate { renderbuffer }
+}
+
+fn rb_storage(renderbuffer: u32, internalformat: u32, width: i32, height: i32) -> Command {
+    Command::RenderbufferStorage { renderbuffer, internalformat, width, height }
+}
+
+fn encode(commands: &[Command]) -> Vec<u8> {
+    stream(7, |e| commands.iter().for_each(|c| e.command(c).unwrap()))
+}
+
+#[test]
+fn attach_unknown_object_faults() {
+    use kgpu_stream::fb;
+    let fb_create = Command::FramebufferCreate { framebuffer: 1 };
+    // Attaching a renderbuffer or texture the context does not hold, or to
+    // a framebuffer it does not hold, faults before anything runs.
+    assert_faults_before_running(&encode(&[fb_create, attach(1, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)]), ENOENT);
+    assert_faults_before_running(&encode(&[fb_create, attach(1, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 2, tex::TEXTURE_2D)]), ENOENT);
+    assert_faults_before_running(&encode(&[rb_create(2), attach(1, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)]), ENOENT);
+    assert_faults_before_running(&encode(&[Command::FramebufferBind { framebuffer: 1 }]), ENOENT);
+    assert_faults_before_running(&encode(&[Command::FramebufferDestroy { framebuffer: 1 }]), ENOENT);
+    assert_faults_before_running(&encode(&[Command::RenderbufferDestroy { renderbuffer: 1 }]), ENOENT);
+    assert_faults_before_running(&encode(&[rb_storage(1, fb::RGBA4, 1, 1)]), ENOENT);
+    // A destroyed object is unknown again.
+    assert_faults_before_running(
+        &encode(&[fb_create, rb_create(2), Command::RenderbufferDestroy { renderbuffer: 2 },
+            attach(1, fb::DEPTH_ATTACHMENT, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)]),
+        ENOENT,
+    );
+    // Names, formats, sizes, attachment points, kinds, targets and levels
+    // outside GLES 2.0's are EINVAL; duplicates EEXIST.
+    assert_faults_before_running(&encode(&[rb_create(0)]), EINVAL);
+    assert_faults_before_running(&encode(&[rb_create(1), rb_create(1)]), EEXIST);
+    assert_faults_before_running(&encode(&[Command::FramebufferCreate { framebuffer: 0 }]), EINVAL);
+    assert_faults_before_running(&encode(&[fb_create, fb_create]), EEXIST);
+    assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, 0x8058, 1, 1)]), EINVAL);
+    let max = kgpu_stream::limits::MAX_RENDERBUFFER_SIZE;
+    assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, fb::RGB565, max + 1, 1)]), EINVAL);
+    assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, fb::RGB565, 1, -1)]), EINVAL);
+    let with_rb = |a: Command| encode(&[fb_create, rb_create(2), a]);
+    assert_faults_before_running(&with_rb(attach(1, 0x8CE1, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)), EINVAL);
+    assert_faults_before_running(&with_rb(attach(1, fb::COLOR_ATTACHMENT0, 0x1234, 2, fb::RENDERBUFFER)), EINVAL);
+    assert_faults_before_running(&with_rb(attach(1, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 2, tex::TEXTURE_2D)), EINVAL);
+    assert_faults_before_running(&with_rb(attach(1, fb::COLOR_ATTACHMENT0, fb::NONE, 2, 0)), EINVAL);
+    let with_tex = |a: Command| encode(&[fb_create, Command::TextureCreate { texture: 2, target: tex::TEXTURE_CUBE_MAP }, a]);
+    assert_faults_before_running(&with_tex(attach(1, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 2, tex::TEXTURE_2D)), EINVAL);
+    let level1 = Command::FramebufferAttach(kgpu_stream::FramebufferAttach {
+        framebuffer: 1, attachment: fb::COLOR_ATTACHMENT0, kind: fb::TEXTURE, name: 2,
+        target: tex::CUBE_MAP_POSITIVE_X, level: 1,
+    });
+    assert_faults_before_running(&with_tex(level1), EINVAL);
+    // A valid cube-face attachment and a detach run.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = with_tex(attach(1, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 2, tex::CUBE_MAP_NEGATIVE_Z));
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let s = encode(&[attach(1, fb::COLOR_ATTACHMENT0, fb::NONE, 0, 0)]);
+    assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::Retired, 7, 2, 0));
+}
+
+#[test]
+fn read_from_fbo() {
+    use kgpu_stream::fb;
+    // A framebuffer object is a target of clears, reads and copies with no
+    // surface bound at all; FramebufferBind 0 returns to the surface,
+    // which then must exist.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[
+        Command::TextureCreate { texture: 3, target: tex::TEXTURE_2D },
+        Command::TextureImage(TextureImage {
+            texture: 3, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, width: 4, height: 4,
+            format: tex::RGBA, type_: tex::UNSIGNED_SHORT_4_4_4_4, buffer: tex::NO_BUFFER,
+        }),
+        rb_create(4),
+        rb_storage(4, fb::DEPTH_COMPONENT16, 4, 4),
+        Command::FramebufferCreate { framebuffer: 1 },
+        attach(1, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 3, tex::TEXTURE_2D),
+        attach(1, fb::DEPTH_ATTACHMENT, fb::RENDERBUFFER, 4, fb::RENDERBUFFER),
+        Command::FramebufferBind { framebuffer: 1 },
+        Command::Clear { mask: CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT },
+        Command::ReadPixels { x: 0, y: 0, w: 4, h: 4, buffer: 0 },
+    ]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let calls = &exec.backend().calls[1..];
+    assert_eq!(
+        calls[2..],
+        [
+            Call::CreateRenderbuffer { context: 7, renderbuffer: 4 },
+            Call::RenderbufferStorage { context: 7, renderbuffer: 4, internalformat: fb::DEPTH_COMPONENT16, width: 4, height: 4 },
+            Call::CreateFramebuffer { context: 7, framebuffer: 1 },
+            Call::FramebufferAttach { context: 7, attach: kgpu_stream::FramebufferAttach {
+                framebuffer: 1, attachment: fb::COLOR_ATTACHMENT0, kind: fb::TEXTURE, name: 3, target: tex::TEXTURE_2D, level: 0 } },
+            Call::FramebufferAttach { context: 7, attach: kgpu_stream::FramebufferAttach {
+                framebuffer: 1, attachment: fb::DEPTH_ATTACHMENT, kind: fb::RENDERBUFFER, name: 4, target: fb::RENDERBUFFER, level: 0 } },
+            Call::BindFramebuffer { context: 7, framebuffer: 1 },
+            Call::Clear { context: 7, mask: CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT },
+            Call::ReadPixels { context: 7, x: 0, y: 0, w: 4, h: 4, dst: vec![ext(0x2000, 64)] },
+        ]
+    );
+    // The binding persists across streams; back on 0, with no surface, a
+    // clear has no target.
+    let s = encode(&[Command::Clear { mask: CLEAR_COLOR_BIT }]);
+    assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::Retired, 7, 2, 0));
+    let s = encode(&[Command::FramebufferBind { framebuffer: 0 }, Command::Clear { mask: CLEAR_COLOR_BIT }]);
+    assert_eq!(run(&mut exec, 7, 3, &s), completion(CompletionKind::ContextLost, 7, 3, EINVAL));
+}
+
+#[test]
+fn destroying_an_attached_object_detaches_it_from_every_framebuffer() {
+    use kgpu_stream::fb;
+    // GLES 2.0 detaches a deleted object from the bound framebuffer only,
+    // and the guest driver models that; the executor's objects die at
+    // once, so it detaches them from every framebuffer that holds them,
+    // and a destroyed framebuffer that was bound leaves the surface bound.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[
+        rb_create(4),
+        Command::FramebufferCreate { framebuffer: 1 },
+        Command::FramebufferCreate { framebuffer: 2 },
+        attach(1, fb::STENCIL_ATTACHMENT, fb::RENDERBUFFER, 4, fb::RENDERBUFFER),
+        attach(2, fb::STENCIL_ATTACHMENT, fb::RENDERBUFFER, 4, fb::RENDERBUFFER),
+        Command::FramebufferBind { framebuffer: 2 },
+    ]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let from = exec.backend().calls.len();
+    let s = encode(&[Command::RenderbufferDestroy { renderbuffer: 4 }, Command::FramebufferDestroy { framebuffer: 2 }]);
+    assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::Retired, 7, 2, 0));
+    let none = |framebuffer| Call::FramebufferAttach { context: 7, attach: kgpu_stream::FramebufferAttach {
+        framebuffer, attachment: fb::STENCIL_ATTACHMENT, kind: fb::NONE, name: 0, target: 0, level: 0 } };
+    assert_eq!(
+        exec.backend().calls[from..],
+        [none(1), none(2), Call::DestroyRenderbuffer { context: 7, renderbuffer: 4 }, Call::DestroyFramebuffer { context: 7, framebuffer: 2 }]
+    );
+    // Framebuffer 2 was bound: now the surface is the target, and there is
+    // none.
+    let s = encode(&[Command::Clear { mask: CLEAR_COLOR_BIT }]);
+    assert_eq!(run(&mut exec, 7, 3, &s), completion(CompletionKind::ContextLost, 7, 3, EINVAL));
+}
+
+#[test]
+fn a_refused_framebuffer_clear_faults_its_stream() {
+    // The driver clears only framebuffers it models as complete, so a
+    // renderer that refuses the clear (incomplete for WebGL 2) is a driver
+    // defect the context faults for.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    exec.backend_mut().clear_result = Err(EIO);
+    let s = encode(&[Command::FramebufferCreate { framebuffer: 1 }, Command::FramebufferBind { framebuffer: 1 },
+        Command::Clear { mask: CLEAR_COLOR_BIT }]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EIO));
+}

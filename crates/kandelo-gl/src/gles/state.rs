@@ -24,14 +24,17 @@
 //! the object (§2.9, §3.7.13, §4.4.1, §4.4.3). Textures have their whole
 //! model (`texture::Texture`), with the two default textures and the
 //! names `glGenTextures` reserved, and so do buffers (`buffer::Buffer`)
-//! with the names `glGenBuffers` reserved; later tasks give renderbuffers
-//! and framebuffers contents and add their gen, delete and is.
+//! with the names `glGenBuffers` reserved, renderbuffers and framebuffer
+//! objects (`framebuffer`), with theirs. Completeness, the draw target's
+//! size and bits, and the executor's view of the bound framebuffer are
+//! computed here from those objects.
 
 use super::buffer::Buffer;
+use super::framebuffer::{Attachment, Framebuffer, Image, Renderable, Renderbuffer};
 use super::texture::Texture;
 use super::*;
 use alloc::collections::{BTreeMap, BTreeSet};
-use kgpu_stream::{StateBlock, limits};
+use kgpu_stream::{FramebufferAttach, StateBlock, fb, limits};
 
 /// Every pname `glGetBooleanv`, `glGetIntegerv` and `glGetFloatv` answer:
 /// the state tables' (§6.2, tables 6.2-6.24) with one of those Get
@@ -510,11 +513,23 @@ pub struct State {
     /// The executor's texture names: never reused in the context, and at
     /// most `tex::MAX_TEXTURES` live.
     exec_textures: ExecNames,
-    renderbuffers: BTreeSet<GLuint>,
-    framebuffers: BTreeSet<GLuint>,
+    /// Renderbuffer objects by name (§4.4.3).
+    renderbuffers: BTreeMap<GLuint, Renderbuffer>,
+    /// Names `glGenRenderbuffers` returned that are not bound yet.
+    reserved_renderbuffers: BTreeSet<GLuint>,
+    next_renderbuffer_name: GLuint,
+    /// The executor's renderbuffer names: at most `fb::MAX_RENDERBUFFERS`.
+    exec_renderbuffers: ExecNames,
+    /// Framebuffer objects by name (§4.4.1).
+    framebuffers: BTreeMap<GLuint, Framebuffer>,
     /// Names `glGenFramebuffers` returned that are not bound yet.
     reserved_framebuffers: BTreeSet<GLuint>,
     next_framebuffer_name: GLuint,
+    /// The executor's framebuffer names: at most `fb::MAX_FRAMEBUFFERS`.
+    exec_framebuffers: ExecNames,
+    /// The executor framebuffer the context's executor targets, 0 for its
+    /// surface.
+    sent_framebuffer: u32,
     /// The draw surface while one is bound, `None` surfaceless.
     surface: Option<SurfaceInfo>,
     /// What the context's executor state holds, as encoded so far.
@@ -583,10 +598,15 @@ impl State {
             reserved_textures: BTreeSet::new(),
             next_texture_name: 1,
             exec_textures: ExecNames::new(kgpu_stream::tex::MAX_TEXTURES),
-            renderbuffers: BTreeSet::new(),
-            framebuffers: BTreeSet::new(),
+            renderbuffers: BTreeMap::new(),
+            reserved_renderbuffers: BTreeSet::new(),
+            next_renderbuffer_name: 1,
+            exec_renderbuffers: ExecNames::new(fb::MAX_RENDERBUFFERS),
+            framebuffers: BTreeMap::new(),
             reserved_framebuffers: BTreeSet::new(),
             next_framebuffer_name: 1,
+            exec_framebuffers: ExecNames::new(fb::MAX_FRAMEBUFFERS),
+            sent_framebuffer: 0,
             surface: None,
             sent_viewport: EXECUTOR_VIEWPORT,
             sent_clear_color: EXECUTOR_CLEAR_COLOR,
@@ -672,6 +692,8 @@ impl State {
 
     /// `glDeleteTextures` of one name (§3.7.13): unbinds it from every
     /// unit, frees the name, and returns its executor texture, if any.
+    /// It is also detached from the bound framebuffer, and left naming a
+    /// deleted object in every other one (§4.4.3).
     pub fn delete_texture(&mut self, name: GLuint) -> Option<u32> {
         self.reserved_textures.remove(&name);
         let texture = self.textures.remove(&name)?;
@@ -679,11 +701,48 @@ impl State {
         for b in bindings.iter_mut().filter(|b| **b == name) {
             *b = 0;
         }
+        self.orphan_attachments(GL_TEXTURE, name);
         let exec = texture.exec();
-        if exec.is_some() {
+        if let Some(exec) = exec {
             self.exec_textures.release();
+            self.forget_exec(fb::TEXTURE, exec);
         }
         exec
+    }
+
+    /// The object `kind` `name` was deleted: the bound framebuffer detaches
+    /// it, and every other framebuffer's attachment to it is dead.
+    fn orphan_attachments(&mut self, kind: GLenum, name: GLuint) {
+        let bound = self.framebuffer;
+        for (&f, framebuffer) in self.framebuffers.iter_mut() {
+            for p in framebuffer.points.iter_mut() {
+                if p.is_some_and(|a| a.live && a.kind == kind && a.name == name) {
+                    if f == bound {
+                        *p = None;
+                    } else if let Some(a) = p {
+                        a.live = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The executor destroyed object `exec` of `kind`, detaching it from
+    /// each of its framebuffers.
+    fn forget_exec(&mut self, kind: u32, exec: u32) {
+        for framebuffer in self.framebuffers.values_mut() {
+            framebuffer.forget_exec(kind, exec);
+        }
+    }
+
+    /// The target `name` was first bound to, if it is a texture.
+    pub fn texture_target(&self, name: GLuint) -> Option<GLenum> {
+        self.textures.get(&name).map(|t| t.target)
+    }
+
+    /// The name the active unit binds to `target`.
+    pub fn texture_binding(&self, target: GLenum) -> GLuint {
+        self.binding(target).0
     }
 
     /// The executor texture names, for tests that fill the table.
@@ -696,7 +755,7 @@ impl State {
     /// `glGenFramebuffers` returned, reserved for it (§4.4.1).
     pub fn reserve_framebuffer_name(&mut self) -> GLuint {
         let mut name = self.next_framebuffer_name;
-        while name == 0 || self.framebuffers.contains(&name) || self.reserved_framebuffers.contains(&name) {
+        while name == 0 || self.framebuffers.contains_key(&name) || self.reserved_framebuffers.contains(&name) {
             name = name.wrapping_add(1);
         }
         self.next_framebuffer_name = name.wrapping_add(1);
@@ -705,15 +764,236 @@ impl State {
     }
 
     /// `glDeleteFramebuffers` of one name: deleting the bound one binds 0.
-    pub fn delete_framebuffer(&mut self, name: GLuint) {
+    /// Returns its executor framebuffer, if any; the executor targets its
+    /// surface once that one is destroyed.
+    pub fn delete_framebuffer(&mut self, name: GLuint) -> Option<u32> {
         self.reserved_framebuffers.remove(&name);
-        if self.framebuffers.remove(&name) && self.framebuffer == name {
+        let framebuffer = self.framebuffers.remove(&name)?;
+        if self.framebuffer == name {
             self.framebuffer = 0;
         }
+        let exec = framebuffer.exec();
+        if let Some(exec) = exec {
+            self.exec_framebuffers.release();
+            if self.sent_framebuffer == exec {
+                self.sent_framebuffer = 0;
+            }
+        }
+        exec
     }
 
     pub fn framebuffer_exists(&self, name: GLuint) -> bool {
-        self.framebuffers.contains(&name)
+        self.framebuffers.contains_key(&name)
+    }
+
+    /// Framebuffer object `name`, which exists.
+    pub fn framebuffer(&self, name: GLuint) -> &Framebuffer {
+        &self.framebuffers[&name]
+    }
+
+    /// Sets attachment point `i` of the bound framebuffer object.
+    pub fn attach(&mut self, i: usize, attachment: Option<Attachment>) {
+        let bound = self.framebuffer;
+        self.framebuffers.get_mut(&bound).expect("a framebuffer object is bound").points[i] = attachment;
+    }
+
+    /// A renderbuffer name no object uses and no earlier
+    /// `glGenRenderbuffers` returned, reserved for it (§4.4.3).
+    pub fn reserve_renderbuffer_name(&mut self) -> GLuint {
+        let mut name = self.next_renderbuffer_name;
+        while name == 0 || self.renderbuffers.contains_key(&name) || self.reserved_renderbuffers.contains(&name) {
+            name = name.wrapping_add(1);
+        }
+        self.next_renderbuffer_name = name.wrapping_add(1);
+        self.reserved_renderbuffers.insert(name);
+        name
+    }
+
+    /// `glDeleteRenderbuffers` of one name (§4.4.3): unbinds it, detaches
+    /// it from the bound framebuffer (other framebuffers keep naming it),
+    /// and returns its executor renderbuffer, if any.
+    pub fn delete_renderbuffer(&mut self, name: GLuint) -> Option<u32> {
+        self.reserved_renderbuffers.remove(&name);
+        let rb = self.renderbuffers.remove(&name)?;
+        if self.renderbuffer == name {
+            self.renderbuffer = 0;
+        }
+        self.orphan_attachments(GL_RENDERBUFFER, name);
+        let exec = rb.exec();
+        if let Some(exec) = exec {
+            self.exec_renderbuffers.release();
+            self.forget_exec(fb::RENDERBUFFER, exec);
+        }
+        exec
+    }
+
+    pub fn renderbuffer_exists(&self, name: GLuint) -> bool {
+        self.renderbuffers.contains_key(&name)
+    }
+
+    /// `GL_RENDERBUFFER_BINDING`.
+    pub fn renderbuffer_binding(&self) -> GLuint {
+        self.renderbuffer
+    }
+
+    /// Renderbuffer `name`, which exists.
+    pub fn renderbuffer(&self, name: GLuint) -> &Renderbuffer {
+        &self.renderbuffers[&name]
+    }
+
+    /// Renderbuffer `name`, and the context's executor renderbuffer names.
+    pub fn renderbuffer_and_names(&mut self, name: GLuint) -> (&mut Renderbuffer, &mut ExecNames) {
+        (self.renderbuffers.get_mut(&name).expect("a bound name is a renderbuffer"), &mut self.exec_renderbuffers)
+    }
+
+    /// The executor renderbuffer names, for tests that fill the table.
+    #[cfg(test)]
+    pub(crate) fn exec_renderbuffers_mut(&mut self) -> &mut ExecNames {
+        &mut self.exec_renderbuffers
+    }
+
+    /// The image `a` attaches, if its object exists and holds one (§4.4.5).
+    fn image(&self, a: &Attachment) -> Option<Image> {
+        if !a.live {
+            return None;
+        }
+        if a.kind == GL_RENDERBUFFER {
+            let rb = self.renderbuffers.get(&a.name)?;
+            let exec = rb.exec().map(|e| (fb::RENDERBUFFER, e, fb::RENDERBUFFER));
+            let renderable = super::framebuffer::renderbuffer_renderable(rb.format);
+            return Some(Image { width: rb.width, height: rb.height, renderable, exec });
+        }
+        let texture = self.textures.get(&a.name)?;
+        let face = if a.face == GL_TEXTURE_2D { 0 } else { (a.face - GL_TEXTURE_CUBE_MAP_POSITIVE_X) as usize };
+        let level = texture.level(face, 0)?;
+        let renderable = match super::framebuffer::color_texture(level.format, level.type_) {
+            Some(bits) => Renderable::Color { format: level.format, type_: level.type_, bits },
+            None => Renderable::Not,
+        };
+        let exec = texture.exec().map(|e| (fb::TEXTURE, e, a.face));
+        Some(Image { width: level.width, height: level.height, renderable, exec })
+    }
+
+    /// The bound framebuffer object's images by point, once each is
+    /// attachment complete (§4.4.5), or the status that says why not.
+    fn complete_images(&self) -> Result<[Option<Image>; 3], GLenum> {
+        let f = &self.framebuffers[&self.framebuffer];
+        let mut images = [None; 3];
+        for (i, p) in f.points.iter().enumerate() {
+            let Some(a) = p else { continue };
+            let image = self.image(a).ok_or(GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT)?;
+            let fits = match (i, image.renderable) {
+                (0, Renderable::Color { .. }) | (1, Renderable::Depth(_)) | (2, Renderable::Stencil(_)) => true,
+                _ => false,
+            };
+            if image.width == 0 || image.height == 0 || !fits {
+                return Err(GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT);
+            }
+            images[i] = Some(image);
+        }
+        let mut sizes = images.iter().flatten().map(|i| (i.width, i.height));
+        let Some(first) = sizes.next() else { return Err(GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT) };
+        if sizes.any(|s| s != first) {
+            return Err(GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS);
+        }
+        // WebGL 2 refuses depth and stencil as different images, and no
+        // GLES 2.0 image is both (module docs of `framebuffer`).
+        if images[1].is_some() && images[2].is_some() {
+            return Err(GL_FRAMEBUFFER_UNSUPPORTED);
+        }
+        Ok(images)
+    }
+
+    /// `glCheckFramebufferStatus` of the bound framebuffer (§4.4.5): the
+    /// default one is complete with a surface and undefined without one
+    /// (GL_OES_surfaceless_context).
+    pub fn framebuffer_status(&self) -> GLenum {
+        if self.framebuffer == 0 {
+            return if self.surface.is_some() {
+                GL_FRAMEBUFFER_COMPLETE
+            } else {
+                super::framebuffer::GL_FRAMEBUFFER_UNDEFINED_OES
+            };
+        }
+        match self.complete_images() {
+            Ok(_) => GL_FRAMEBUFFER_COMPLETE,
+            Err(status) => status,
+        }
+    }
+
+    /// The size of the bound framebuffer, if it is complete.
+    pub fn target_size(&self) -> Option<(i32, i32)> {
+        if self.framebuffer == 0 {
+            return self.surface();
+        }
+        let images = self.complete_images().ok()?;
+        images.iter().flatten().next().map(|i| (i.width, i.height))
+    }
+
+    /// The bound framebuffer's color buffer as a (format, type) pixel pair,
+    /// if it is complete and has one: the default framebuffer's surfaces
+    /// are RGBA8.
+    pub fn read_color(&self) -> Option<(GLenum, GLenum)> {
+        if self.framebuffer == 0 {
+            return self.surface.map(|_| (GL_RGBA, GL_UNSIGNED_BYTE));
+        }
+        match self.complete_images().ok()?[0]?.renderable {
+            Renderable::Color { format, type_, .. } => Some((format, type_)),
+            _ => None,
+        }
+    }
+
+    /// The bound framebuffer object's color attachment, if it is texture
+    /// `name`'s image at `face` (a copy into it would read itself).
+    pub fn color_attachment_is(&self, name: GLuint, face: GLenum) -> bool {
+        self.framebuffer != 0
+            && self.framebuffers[&self.framebuffer].points[0]
+                .is_some_and(|a| a.live && a.kind == GL_TEXTURE && a.name == name && a.face == face)
+    }
+
+    /// The commands that make the executor target the bound framebuffer,
+    /// which is complete (`framebuffer` module docs): for a framebuffer
+    /// object, its executor framebuffer once (`GL_OUT_OF_MEMORY` past
+    /// `fb::MAX_FRAMEBUFFERS`), each point that differs from what the
+    /// executor holds, and the bind; for the default one, the bind of 0.
+    pub fn sync_target(&mut self) -> Result<Vec<Command>, GLenum> {
+        let mut out = Vec::new();
+        if self.framebuffer == 0 {
+            if self.sent_framebuffer != 0 {
+                out.push(Command::FramebufferBind { framebuffer: 0 });
+                self.sent_framebuffer = 0;
+            }
+            return Ok(out);
+        }
+        let images = self.complete_images().expect("the caller checked completeness");
+        let want = images.map(|i| i.map(|i| i.exec.expect("an image with an area has an executor object")));
+        let names = &mut self.exec_framebuffers;
+        let f = self.framebuffers.get_mut(&self.framebuffer).expect("bound");
+        let exec = match f.exec() {
+            Some(exec) => exec,
+            None => {
+                if names.full() {
+                    return Err(GL_OUT_OF_MEMORY);
+                }
+                let exec = names.take();
+                f.set_exec(exec);
+                out.push(Command::FramebufferCreate { framebuffer: exec });
+                exec
+            }
+        };
+        for (i, sent) in f.sent_mut().iter_mut().enumerate() {
+            if *sent != want[i] {
+                let (kind, name, target) = want[i].unwrap_or((fb::NONE, 0, 0));
+                let attachment = fb::ATTACHMENTS[i];
+                out.push(Command::FramebufferAttach(FramebufferAttach { framebuffer: exec, attachment, kind, name, target, level: 0 }));
+                *sent = want[i];
+            }
+        }
+        if self.sent_framebuffer != exec {
+            out.push(Command::FramebufferBind { framebuffer: exec });
+            self.sent_framebuffer = exec;
+        }
+        Ok(out)
     }
 
     /// `GL_FRAMEBUFFER_BINDING`.
@@ -726,11 +1006,9 @@ impl State {
         self.textures.contains_key(&name)
     }
 
-    /// The framebuffer a clear or read targets is complete: the default
-    /// one with a surface. A framebuffer object has no attachments until
-    /// they are modeled, so it is incomplete (§4.4.5).
+    /// The framebuffer a clear or read targets is complete (§4.4.5).
     pub fn framebuffer_complete(&self) -> bool {
-        self.framebuffer == 0 && self.surface.is_some()
+        self.framebuffer_status() == GL_FRAMEBUFFER_COMPLETE
     }
 
     /// EGL 1.5 §3.7.3: the first time the context is made current, the
@@ -746,11 +1024,31 @@ impl State {
         self.surface = surface;
     }
 
-    /// The current framebuffer's bits: the surface's for the default one,
-    /// none for a framebuffer object (it has no attachments yet).
+    /// The current framebuffer's depth and stencil bits: the surface's for
+    /// the default one, its attachments' for a complete framebuffer object,
+    /// and none for an incomplete one (§4.4.6 leaves those undefined).
     fn bits(&self) -> SurfaceInfo {
         let none = SurfaceInfo { width: 0, height: 0, depth_bits: 0, stencil_bits: 0 };
-        if self.framebuffer != 0 { none } else { self.surface.unwrap_or(none) }
+        if self.framebuffer == 0 {
+            return self.surface.unwrap_or(none);
+        }
+        let Ok(images) = self.complete_images() else { return none };
+        let bits = |i: Option<Image>| match i.map(|i| i.renderable) {
+            Some(Renderable::Depth(b) | Renderable::Stencil(b)) => b,
+            _ => 0,
+        };
+        SurfaceInfo { depth_bits: bits(images[1]), stencil_bits: bits(images[2]), ..none }
+    }
+
+    /// The current framebuffer's red, green, blue and alpha bits.
+    fn color_bits(&self) -> [i32; 4] {
+        if self.framebuffer == 0 {
+            return if self.surface.is_some() { [8; 4] } else { [0; 4] };
+        }
+        match self.complete_images().ok().and_then(|i| i[0]).map(|i| i.renderable) {
+            Some(Renderable::Color { bits, .. }) => bits,
+            _ => [0; 4],
+        }
     }
 
     // --- Setters (§2-§4), each after the no-context check. -------------
@@ -1102,9 +1400,9 @@ impl State {
             return self.set_error(GL_INVALID_ENUM);
         }
         self.framebuffer = framebuffer;
-        if framebuffer != 0 {
+        if framebuffer != 0 && !self.framebuffers.contains_key(&framebuffer) {
             self.reserved_framebuffers.remove(&framebuffer);
-            self.framebuffers.insert(framebuffer);
+            self.framebuffers.insert(framebuffer, Framebuffer::default());
         }
     }
 
@@ -1114,8 +1412,9 @@ impl State {
             return self.set_error(GL_INVALID_ENUM);
         }
         self.renderbuffer = renderbuffer;
-        if renderbuffer != 0 {
-            self.renderbuffers.insert(renderbuffer);
+        if renderbuffer != 0 && !self.renderbuffers.contains_key(&renderbuffer) {
+            self.reserved_renderbuffers.remove(&renderbuffer);
+            self.renderbuffers.insert(renderbuffer, Renderbuffer::new());
         }
     }
 
@@ -1211,10 +1510,11 @@ impl State {
 
     /// The commands that bring the executor's viewport and clear color to
     /// the GL state, and records them as sent. Nothing is encoded without
-    /// a surface: the executor state waits for one.
+    /// a surface or a framebuffer object bound: the executor state waits
+    /// for a target.
     pub fn sync(&mut self) -> [Option<kgpu_stream::Command>; 2] {
         let mut out = [None, None];
-        if self.surface.is_some() {
+        if self.surface.is_some() || self.framebuffer != 0 {
             if self.sent_viewport != self.viewport {
                 let [x, y, w, h] = self.viewport;
                 out[0] = Some(kgpu_stream::Command::Viewport { x, y, w, h });
@@ -1272,7 +1572,7 @@ impl State {
     /// for the caller to record).
     pub fn query(&self, pname: GLenum) -> Option<Value> {
         let bits = self.bits();
-        let color_bits = |b: i32| Value::int(if self.framebuffer_complete() { b } else { 0 });
+        let color = self.color_bits();
         let stencil_max = (1i64 << bits.stencil_bits) - 1;
         // §4.1.4: queries of ref clamp it to [0, 2^s - 1].
         let reference = |s: &Stencil| Value::int(i64::from(s.reference).clamp(0, stencil_max) as i32);
@@ -1355,13 +1655,18 @@ impl State {
             GL_MAX_FRAGMENT_UNIFORM_VECTORS => Value::int(limits::MAX_FRAGMENT_UNIFORM_VECTORS),
             GL_MAX_RENDERBUFFER_SIZE => Value::int(limits::MAX_RENDERBUFFER_SIZE),
             // §4.4.6: the default framebuffer's are the config's (RGBA8888
-            // and its depth and stencil); surfaceless there is no color
-            // buffer, and a framebuffer object has no attachments yet.
-            GL_RED_BITS | GL_GREEN_BITS | GL_BLUE_BITS | GL_ALPHA_BITS => color_bits(8),
+            // and its depth and stencil), surfaceless there is no color
+            // buffer, and a complete framebuffer object's are its images'.
+            GL_RED_BITS => Value::int(color[0]),
+            GL_GREEN_BITS => Value::int(color[1]),
+            GL_BLUE_BITS => Value::int(color[2]),
+            GL_ALPHA_BITS => Value::int(color[3]),
             GL_DEPTH_BITS => Value::int(bits.depth_bits),
             GL_STENCIL_BITS => Value::int(bits.stencil_bits),
-            GL_IMPLEMENTATION_COLOR_READ_FORMAT => Value::enumerant(GL_RGBA),
-            GL_IMPLEMENTATION_COLOR_READ_TYPE => Value::enumerant(GL_UNSIGNED_BYTE),
+            // §4.3.1: the second pair ReadPixels takes is the color buffer's
+            // own; with none (or an incomplete framebuffer) it is the first.
+            GL_IMPLEMENTATION_COLOR_READ_FORMAT => Value::enumerant(self.read_color().map_or(GL_RGBA, |c| c.0)),
+            GL_IMPLEMENTATION_COLOR_READ_TYPE => Value::enumerant(self.read_color().map_or(GL_UNSIGNED_BYTE, |c| c.1)),
             GL_RENDERBUFFER_BINDING => Value::Uint(self.renderbuffer),
             GL_FRAMEBUFFER_BINDING => Value::Uint(self.framebuffer),
             _ => return None,

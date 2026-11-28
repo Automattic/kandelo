@@ -19,7 +19,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use kgpu_stream::{TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
+use kgpu_stream::{FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::Extent;
 
@@ -70,10 +70,13 @@ pub trait Backend {
     fn stencil_mask(&mut self, context: u32, front: u32, back: u32);
     fn clear_depth(&mut self, context: u32, depth: f32);
     fn clear_stencil(&mut self, context: u32, stencil: i32);
-    /// Clear the bound surface's buffers in `mask` under the context's
-    /// state. A buffer the surface lacks is not cleared.
-    fn clear(&mut self, context: u32, mask: u32);
-    /// Read `w*h` RGBA8 pixels of the bound surface and write them across
+    /// Clear the bound target's buffers in `mask` under the context's
+    /// state: the bound framebuffer object if one is bound, else the bound
+    /// surface. A buffer the target lacks is not cleared. Failure (the
+    /// platform refused it, as for a framebuffer object it finds
+    /// incomplete) is a negative errno.
+    fn clear(&mut self, context: u32, mask: u32) -> Result<(), i32>;
+    /// Read `w*h` RGBA8 pixels of the bound target and write them across
     /// `dst`, byte ranges of the memory group's shared backing. The
     /// executor has checked that a surface is bound and that `dst` totals
     /// exactly `w*h*4` bytes of a write buffer. `clear` likewise runs only
@@ -105,10 +108,10 @@ pub trait Backend {
     fn texture_image(&mut self, context: u32, image: &TextureImage, src: Option<&[Extent]>) -> Result<(), i32>;
     /// Replace a region of an image from exactly its tight-row bytes.
     fn texture_sub_image(&mut self, context: u32, image: &TextureSubImage, src: &[Extent]) -> Result<(), i32>;
-    /// Specify an image from the bound surface's color buffer (a surface
-    /// is bound).
+    /// Specify an image from the bound target's color buffer (a
+    /// framebuffer object or a surface is bound).
     fn texture_copy(&mut self, context: u32, copy: &TextureCopy) -> Result<(), i32>;
-    /// Replace a region of an image from the bound surface's color buffer.
+    /// Replace a region of an image from the bound target's color buffer.
     fn texture_copy_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32>;
     /// Set one of `tex::PARAMS` to a value `tex::param_valid` accepts.
     /// Failure (the platform refused it) is a negative errno.
@@ -131,6 +134,33 @@ pub trait Backend {
     /// bytes `src` covers; the executor has checked the region lies inside
     /// the store.
     fn buffer_sub_data(&mut self, context: u32, buffer: u32, offset: u32, src: &[Extent]) -> Result<(), i32>;
+    /// Create renderbuffer `renderbuffer` in the context with no storage.
+    /// The executor has checked the name is nonzero and free. Failure is a
+    /// negative errno.
+    fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32>;
+    /// Release one renderbuffer. The executor has detached it from every
+    /// framebuffer object first.
+    fn destroy_renderbuffer(&mut self, context: u32, renderbuffer: u32);
+    /// Give a renderbuffer `width`x`height` storage of `internalformat`, one
+    /// of `kgpu_stream::fb::RENDERBUFFER_FORMATS`; both dimensions are in
+    /// `0..=MAX_RENDERBUFFER_SIZE`. Failure is a negative errno.
+    fn renderbuffer_storage(&mut self, context: u32, renderbuffer: u32, internalformat: u32, width: i32, height: i32)
+        -> Result<(), i32>;
+    /// Create framebuffer object `framebuffer` with nothing attached. The
+    /// executor has checked the name is nonzero and free.
+    fn create_framebuffer(&mut self, context: u32, framebuffer: u32) -> Result<(), i32>;
+    /// Release one framebuffer object; if it is bound, the bound surface is
+    /// the target again.
+    fn destroy_framebuffer(&mut self, context: u32, framebuffer: u32);
+    /// Attach what `attach` names to one attachment point of a framebuffer
+    /// object, or detach it (`fb::NONE`). The executor has checked the
+    /// framebuffer, the attachment point, and that a renderbuffer or texture
+    /// it names is live, with a face of the texture's target and level 0.
+    /// Failure (the platform refused it) is a negative errno.
+    fn framebuffer_attach(&mut self, context: u32, attach: &FramebufferAttach) -> Result<(), i32>;
+    /// Make a framebuffer object the target of later clears, reads and
+    /// copies; 0 makes the bound surface the target again.
+    fn bind_framebuffer(&mut self, context: u32, framebuffer: u32);
     /// The platform device is gone (for WebGL 2, `webglcontextlost`).
     fn is_lost(&self) -> bool;
     /// Component `index` of the renderer's value of `pname` (a WebGL 2
@@ -167,7 +197,9 @@ impl Backend for NullBackend {
     fn stencil_mask(&mut self, _: u32, _: u32, _: u32) {}
     fn clear_depth(&mut self, _: u32, _: f32) {}
     fn clear_stencil(&mut self, _: u32, _: i32) {}
-    fn clear(&mut self, _: u32, _: u32) {}
+    fn clear(&mut self, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
     fn read_pixels(
         &mut self,
         _: u32,
@@ -214,6 +246,21 @@ impl Backend for NullBackend {
     fn buffer_sub_data(&mut self, _: u32, _: u32, _: u32, _: &[Extent]) -> Result<(), i32> {
         Err(ENODEV)
     }
+    fn create_renderbuffer(&mut self, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn destroy_renderbuffer(&mut self, _: u32, _: u32) {}
+    fn renderbuffer_storage(&mut self, _: u32, _: u32, _: u32, _: i32, _: i32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn create_framebuffer(&mut self, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn destroy_framebuffer(&mut self, _: u32, _: u32) {}
+    fn framebuffer_attach(&mut self, _: u32, _: &FramebufferAttach) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn bind_framebuffer(&mut self, _: u32, _: u32) {}
     fn is_lost(&self) -> bool {
         false
     }
@@ -361,13 +408,45 @@ pub enum Call {
         offset: u32,
         src: Vec<Extent>,
     },
+    CreateRenderbuffer {
+        context: u32,
+        renderbuffer: u32,
+    },
+    DestroyRenderbuffer {
+        context: u32,
+        renderbuffer: u32,
+    },
+    RenderbufferStorage {
+        context: u32,
+        renderbuffer: u32,
+        internalformat: u32,
+        width: i32,
+        height: i32,
+    },
+    CreateFramebuffer {
+        context: u32,
+        framebuffer: u32,
+    },
+    DestroyFramebuffer {
+        context: u32,
+        framebuffer: u32,
+    },
+    FramebufferAttach {
+        context: u32,
+        attach: FramebufferAttach,
+    },
+    BindFramebuffer {
+        context: u32,
+        framebuffer: u32,
+    },
 }
 
 /// Records every call so native tests can assert the exact sequence the
 /// executor issues. `lost`, `create_context_result`,
-/// `create_surface_result`, `texture_param_result` and
-/// `buffer_data_result` let a test model a lost device, a refused context,
-/// a failing allocation, a refused parameter and a refused upload. Its renderer meets every required
+/// `create_surface_result`, `texture_param_result`, `buffer_data_result`
+/// and `clear_result` let a test model a lost device, a refused context, a
+/// failing allocation, a refused parameter, a refused upload and a refused
+/// clear. Its renderer meets every required
 /// limit exactly unless `parameters` overrides a value; parameter queries
 /// are counted, not recorded as calls.
 #[derive(Debug)]
@@ -378,6 +457,7 @@ pub struct RecordingBackend {
     pub create_surface_result: Result<(), i32>,
     pub texture_param_result: Result<(), i32>,
     pub buffer_data_result: Result<(), i32>,
+    pub clear_result: Result<(), i32>,
     /// `((pname, index), value)` answers that replace the default.
     pub parameters: Vec<((u32, u32), f64)>,
     pub parameter_queries: usize,
@@ -392,6 +472,7 @@ impl RecordingBackend {
             create_surface_result: Ok(()),
             texture_param_result: Ok(()),
             buffer_data_result: Ok(()),
+            clear_result: Ok(()),
             parameters: Vec::new(),
             parameter_queries: 0,
         }
@@ -480,8 +561,9 @@ impl Backend for RecordingBackend {
     fn clear_stencil(&mut self, context: u32, stencil: i32) {
         self.calls.push(Call::ClearStencil { context, stencil });
     }
-    fn clear(&mut self, context: u32, mask: u32) {
+    fn clear(&mut self, context: u32, mask: u32) -> Result<(), i32> {
         self.calls.push(Call::Clear { context, mask });
+        self.clear_result
     }
     fn read_pixels(
         &mut self,
@@ -547,6 +629,32 @@ impl Backend for RecordingBackend {
     fn buffer_sub_data(&mut self, context: u32, buffer: u32, offset: u32, src: &[Extent]) -> Result<(), i32> {
         self.calls.push(Call::BufferSubData { context, buffer, offset, src: src.to_vec() });
         Ok(())
+    }
+    fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32> {
+        self.calls.push(Call::CreateRenderbuffer { context, renderbuffer });
+        Ok(())
+    }
+    fn destroy_renderbuffer(&mut self, context: u32, renderbuffer: u32) {
+        self.calls.push(Call::DestroyRenderbuffer { context, renderbuffer });
+    }
+    fn renderbuffer_storage(&mut self, context: u32, renderbuffer: u32, internalformat: u32, width: i32, height: i32)
+        -> Result<(), i32> {
+        self.calls.push(Call::RenderbufferStorage { context, renderbuffer, internalformat, width, height });
+        Ok(())
+    }
+    fn create_framebuffer(&mut self, context: u32, framebuffer: u32) -> Result<(), i32> {
+        self.calls.push(Call::CreateFramebuffer { context, framebuffer });
+        Ok(())
+    }
+    fn destroy_framebuffer(&mut self, context: u32, framebuffer: u32) {
+        self.calls.push(Call::DestroyFramebuffer { context, framebuffer });
+    }
+    fn framebuffer_attach(&mut self, context: u32, attach: &FramebufferAttach) -> Result<(), i32> {
+        self.calls.push(Call::FramebufferAttach { context, attach: *attach });
+        Ok(())
+    }
+    fn bind_framebuffer(&mut self, context: u32, framebuffer: u32) {
+        self.calls.push(Call::BindFramebuffer { context, framebuffer });
     }
     fn is_lost(&self) -> bool {
         self.lost

@@ -26,7 +26,7 @@ export function createNullBackend(): KgpuBackend {
     stencilMask: () => {},
     clearDepth: () => {},
     clearStencil: () => {},
-    clear: () => {},
+    clear: () => -ENODEV,
     readPixels: () => -ENODEV,
     createTexture: () => -ENODEV,
     destroyTexture: () => {},
@@ -40,6 +40,13 @@ export function createNullBackend(): KgpuBackend {
     destroyBuffer: () => {},
     bufferData: () => -ENODEV,
     bufferSubData: () => -ENODEV,
+    createRenderbuffer: () => -ENODEV,
+    destroyRenderbuffer: () => {},
+    renderbufferStorage: () => -ENODEV,
+    createFramebuffer: () => -ENODEV,
+    destroyFramebuffer: () => {},
+    framebufferAttach: () => -ENODEV,
+    bindFramebuffer: () => {},
     // Not "lost": there was never a renderer, and creation says so (ENODEV).
     isLost: () => false,
     // No renderer, no parameters.

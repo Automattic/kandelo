@@ -9,8 +9,10 @@
  * DEPTH24_STENCIL8 renderbuffer; binding a surface makes it the target of
  * that context's clears and reads. Each kgpu texture, keyed by `(context,
  * texture)`, is a WebGL texture of its target; uploads arrive in tight rows
- * and are made with UNPACK_ALIGNMENT 1, and copies read the context's bound
- * surface. The 1x1 canvas is never drawn to.
+ * and are made with UNPACK_ALIGNMENT 1. Each kgpu renderbuffer and
+ * framebuffer object is a WebGL one; with a framebuffer object bound it is
+ * the target of the context's clears, reads and copies, and otherwise the
+ * bound surface is. The 1x1 canvas is never drawn to.
  *
  * WHY per-context state is kept here: all kgpu contexts share one GL
  * context, whose clear values, viewport, scissor, write masks, dither and
@@ -55,6 +57,7 @@ const GL = {
   UNSIGNED_SHORT_4_4_4_4: 0x8033,
   UNSIGNED_SHORT_5_5_5_1: 0x8034,
   COPY_WRITE_BUFFER: 0x8f37,
+  TEXTURE: 0x1702,
   NO_ERROR: 0,
 } as const;
 
@@ -68,6 +71,7 @@ export interface KgpuGl {
   bindRenderbuffer(target: number, renderbuffer: unknown): void;
   renderbufferStorage(target: number, format: number, width: number, height: number): void;
   framebufferRenderbuffer(target: number, attachment: number, renderbufferTarget: number, renderbuffer: unknown): void;
+  framebufferTexture2D(target: number, attachment: number, textarget: number, texture: unknown, level: number): void;
   checkFramebufferStatus(target: number): number;
   viewport(x: number, y: number, w: number, h: number): void;
   enable(capability: number): void;
@@ -117,6 +121,11 @@ interface Surface {
   depthStencil: unknown;
 }
 
+/** A kgpu framebuffer object's WebGL framebuffer. */
+interface FramebufferObject {
+  framebuffer: unknown;
+}
+
 /** One kgpu context's GL state, as `kgpu_stream::StateBlock` documents a new
  * context's: GL's initial values, with the viewport and scissor box empty
  * until the guest driver sets them from the first surface it binds. */
@@ -125,7 +134,13 @@ interface Context {
   textures: Map<number, Texture>;
   /** Each kgpu buffer's WebGL buffer. */
   buffers: Map<number, unknown>;
+  /** Each kgpu renderbuffer's WebGL renderbuffer. */
+  renderbuffers: Map<number, unknown>;
+  framebuffers: Map<number, FramebufferObject>;
   bound: Surface | null;
+  /** The bound framebuffer object, which then is the target instead of
+   * `bound`. */
+  boundFramebuffer: FramebufferObject | null;
   viewport: [number, number, number, number];
   clearColor: [number, number, number, number];
   scissor: [number, number, number, number];
@@ -141,7 +156,8 @@ interface Context {
 
 function newContext(): Context {
   return {
-    surfaces: new Map(), textures: new Map(), buffers: new Map(), bound: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
+    surfaces: new Map(), textures: new Map(), buffers: new Map(), renderbuffers: new Map(), framebuffers: new Map(),
+    bound: null, boundFramebuffer: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
     scissor: [0, 0, 0, 0], scissorTest: false, dither: true, colorMask: [true, true, true, true],
     depthMask: true, stencilMask: [0xffffffff, 0xffffffff], clearDepth: 1, clearStencil: 0,
   };
@@ -192,11 +208,13 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     gl.deleteRenderbuffer(surface.renderbuffer);
     if (surface.depthStencil) gl.deleteRenderbuffer(surface.depthStencil);
   };
-  /** Bind the context's bound surface's framebuffer for GL work. */
+  /** Bind the context's target for GL work: its bound framebuffer object,
+   * else its bound surface's framebuffer. */
   const target = (context: number): Context | null => {
     const state = contexts.get(context);
-    if (!state?.bound) return null;
-    gl.bindFramebuffer(GL.FRAMEBUFFER, state.bound.framebuffer);
+    const framebuffer = state?.boundFramebuffer?.framebuffer ?? state?.bound?.framebuffer;
+    if (!state || !framebuffer) return null;
+    gl.bindFramebuffer(GL.FRAMEBUFFER, framebuffer);
     return state;
   };
   /** Bind the context's texture `name` to its target for GL work. */
@@ -231,6 +249,8 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       for (const surface of state.surfaces.values()) release(surface);
       for (const texture of state.textures.values()) gl.deleteTexture(texture.texture);
       for (const buffer of state.buffers.values()) gl.deleteBuffer(buffer);
+      for (const fbo of state.framebuffers.values()) gl.deleteFramebuffer(fbo.framebuffer);
+      for (const renderbuffer of state.renderbuffers.values()) gl.deleteRenderbuffer(renderbuffer);
     },
     createSurface(context, name, width, height, depthBits, stencilBits) {
       const state = contexts.get(context);
@@ -316,7 +336,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     },
     clear(context, mask) {
       const state = target(context);
-      if (!state) return;
+      if (!state) return -ENOENT;
       // Clears ignore the viewport but obey the scissor, the write masks
       // and dither, so every one of the context's values is applied.
       (state.scissorTest ? gl.enable : gl.disable).call(gl, GL.SCISSOR_TEST);
@@ -331,6 +351,10 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       gl.clearDepth(state.clearDepth);
       gl.clearStencil(state.clearStencil);
       gl.clear(mask);
+      // A surface was checked complete when it was made; a framebuffer
+      // object is complete because the guest driver said so, and a WebGL 2
+      // that disagrees refuses the clear, which faults the context.
+      return state.boundFramebuffer ? status() : 0;
     },
     readPixels(context, x, y, w, h, out) {
       if (!target(context)) return -ENOENT;
@@ -426,6 +450,71 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       gl.bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
       gl.bufferSubData(GL.COPY_WRITE_BUFFER, offset, data);
       return status();
+    },
+    createRenderbuffer(context, name) {
+      const state = contexts.get(context);
+      if (!state) return -ENOENT;
+      if (state.renderbuffers.has(name)) return -EEXIST;
+      if (isLost()) return -EIO;
+      const renderbuffer = gl.createRenderbuffer();
+      if (!renderbuffer) return -ENOMEM;
+      state.renderbuffers.set(name, renderbuffer);
+      return 0;
+    },
+    destroyRenderbuffer(context, name) {
+      const state = contexts.get(context);
+      if (!state?.renderbuffers.has(name)) return;
+      // The executor detached it from every framebuffer object first.
+      gl.deleteRenderbuffer(state.renderbuffers.get(name));
+      state.renderbuffers.delete(name);
+    },
+    renderbufferStorage(context, name, internalformat, width, height) {
+      const renderbuffer = contexts.get(context)?.renderbuffers.get(name);
+      if (!renderbuffer) return -ENOENT;
+      gl.bindRenderbuffer(GL.RENDERBUFFER, renderbuffer);
+      gl.renderbufferStorage(GL.RENDERBUFFER, internalformat, width, height);
+      return status();
+    },
+    createFramebuffer(context, name) {
+      const state = contexts.get(context);
+      if (!state) return -ENOENT;
+      if (state.framebuffers.has(name)) return -EEXIST;
+      if (isLost()) return -EIO;
+      const framebuffer = gl.createFramebuffer();
+      if (!framebuffer) return -ENOMEM;
+      state.framebuffers.set(name, { framebuffer });
+      return 0;
+    },
+    destroyFramebuffer(context, name) {
+      const state = contexts.get(context);
+      const fbo = state?.framebuffers.get(name);
+      if (!state || !fbo) return;
+      state.framebuffers.delete(name);
+      if (state.boundFramebuffer === fbo) state.boundFramebuffer = null;
+      gl.deleteFramebuffer(fbo.framebuffer);
+    },
+    framebufferAttach(context, name, attachment, kind, object, attachTarget, level) {
+      const state = contexts.get(context);
+      const fbo = state?.framebuffers.get(name);
+      if (!state || !fbo) return -ENOENT;
+      gl.bindFramebuffer(GL.FRAMEBUFFER, fbo.framebuffer);
+      if (kind === GL.RENDERBUFFER) {
+        const renderbuffer = state.renderbuffers.get(object);
+        if (!renderbuffer) return -ENOENT;
+        gl.framebufferRenderbuffer(GL.FRAMEBUFFER, attachment, GL.RENDERBUFFER, renderbuffer);
+      } else if (kind === GL.TEXTURE) {
+        const texture = state.textures.get(object);
+        if (!texture) return -ENOENT;
+        gl.framebufferTexture2D(GL.FRAMEBUFFER, attachment, attachTarget, texture.texture, level);
+      } else {
+        // Detaching with a null renderbuffer detaches whatever is attached.
+        gl.framebufferRenderbuffer(GL.FRAMEBUFFER, attachment, GL.RENDERBUFFER, null);
+      }
+      return status();
+    },
+    bindFramebuffer(context, name) {
+      const state = contexts.get(context);
+      if (state) state.boundFramebuffer = name === 0 ? null : state.framebuffers.get(name) ?? null;
     },
     isLost,
     getParameter(pname, index) {

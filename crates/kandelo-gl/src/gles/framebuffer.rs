@@ -1,21 +1,222 @@
-//! Framebuffer object names and completeness, as far as the texture copies
-//! need them (GLES 2.0.25 §4.4.1, §4.4.5, §6.1.4).
+//! Renderbuffer and framebuffer objects (GLES 2.0.25 §4.4, §6.1.3): the
+//! per-object models, completeness, and the GL calls that create, delete,
+//! store, attach and query them.
 //!
-//! Ownership: the names `glGenFramebuffers` reserves, `glDeleteFramebuffers`
-//! and `glIsFramebuffer`, and `glCheckFramebufferStatus` over the model:
-//! framebuffer objects have no attachments until the framebuffer task
-//! models them, so a bound one is incomplete. None makes a kgpu call. The
-//! attachment calls stay unimplemented (`stubs`).
+//! Ownership: each `Renderbuffer` holds Table 6.23's state, and each
+//! `Framebuffer` the three attachment points of Table 6.24. The model is
+//! authoritative: every error, every status and every query is decided here
+//! with no kgpu call.
+//!
+//! Completeness follows §4.4.5 exactly, with two consequences worth naming:
+//!
+//! - Renderable formats are Table 4.5's, nothing else. Textures have no
+//!   sized formats in GLES 2.0, so by the letter of the spec none is
+//!   renderable; Khronos bug 7333, as dEQP reads it, makes the unsized
+//!   equivalents of the three color formats color-renderable (RGBA/4444,
+//!   RGBA/5551, RGB/565), and the driver follows that. An RGBA or RGB
+//!   texture of bytes is color-renderable only with `GL_OES_rgb8_rgba8`,
+//!   which the driver does not expose, so attaching one is
+//!   `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`.
+//! - An attachment names an object; deleting that object detaches it from
+//!   the bound framebuffer only (§4.4.3). Another framebuffer still answers
+//!   its type and name, but its image is no longer "a component of an
+//!   existing object", so that attachment is incomplete until it is
+//!   replaced, even if the name is reused for a new object.
+//!
+//! WebGL 2 makes a framebuffer whose depth and stencil attachments are
+//! different images `FRAMEBUFFER_UNSUPPORTED`, and no GLES 2.0 format is
+//! both depth- and stencil-renderable, so every framebuffer with both is
+//! `GL_FRAMEBUFFER_UNSUPPORTED` here (§4.4.5 allows that for any
+//! combination). The model therefore never calls complete a framebuffer
+//! WebGL 2 would refuse to clear or read.
+//!
+//! What reaches the executor is lowered here:
+//!
+//! - A renderbuffer gets an executor name with its first storage that has
+//!   an area (`RenderbufferCreate`, `RenderbufferStorage`); after that
+//!   every storage is encoded. At most `fb::MAX_RENDERBUFFERS` are live;
+//!   storage that would need another is `GL_OUT_OF_MEMORY`.
+//! - A framebuffer object reaches the executor only when a clear, read or
+//!   copy uses it while complete (`State::sync_target`): its
+//!   `FramebufferCreate`, then a `FramebufferAttach` for each point that
+//!   differs from what the executor holds, then `FramebufferBind`. Binding,
+//!   attaching and querying encode nothing. `FramebufferBind` 0 returns to
+//!   the context's surface.
+//! - Executor objects die with their delete, and the executor detaches
+//!   them from every framebuffer itself; the driver's record of what each
+//!   executor framebuffer holds follows.
 
 use super::*;
+use kgpu_stream::fb;
 
-/// `GL_FRAMEBUFFER_COMPLETE`.
-pub const GL_FRAMEBUFFER_COMPLETE: GLenum = 0x8CD5;
-/// `GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT`.
-pub const GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT: GLenum = 0x8CD7;
 /// `GL_FRAMEBUFFER_UNDEFINED_OES` (GL_OES_surfaceless_context): a
 /// surfaceless context's default framebuffer does not exist.
 pub const GL_FRAMEBUFFER_UNDEFINED_OES: GLenum = 0x8219;
+
+/// The renderbuffer storage formats (Table 4.5), which are also
+/// `fb::RENDERBUFFER_FORMATS`.
+const RENDERBUFFER_FORMATS: [GLenum; 5] =
+    [GL_RGBA4, GL_RGB5_A1, GL_RGB565, GL_DEPTH_COMPONENT16, GL_STENCIL_INDEX8];
+const _: () = {
+    let mut i = 0;
+    while i < 5 {
+        assert!(RENDERBUFFER_FORMATS[i] == fb::RENDERBUFFER_FORMATS[i]);
+        i += 1;
+    }
+};
+
+/// The attachment points, in `fb::ATTACHMENTS` order: color, depth,
+/// stencil.
+pub const ATTACHMENTS: [GLenum; 3] = [GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT];
+
+/// A renderbuffer object (Table 6.23).
+#[derive(Clone, Debug)]
+pub struct Renderbuffer {
+    pub format: GLenum,
+    pub width: i32,
+    pub height: i32,
+    /// `glRenderbufferStorage` has run: the component sizes are the
+    /// format's from then on, and 0 before.
+    stored: bool,
+    exec: Option<u32>,
+}
+
+impl Default for Renderbuffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Renderbuffer {
+    /// A new renderbuffer: a zero-sized image of `GL_RGBA4` (Table 6.23).
+    pub fn new() -> Self {
+        Self { format: GL_RGBA4, width: 0, height: 0, stored: false, exec: None }
+    }
+
+    pub fn exec(&self) -> Option<u32> {
+        self.exec
+    }
+
+    /// The red, green, blue, alpha, depth and stencil bits of its image.
+    pub fn sizes(&self) -> [i32; 6] {
+        if !self.stored {
+            return [0; 6];
+        }
+        match self.format {
+            GL_RGBA4 => [4, 4, 4, 4, 0, 0],
+            GL_RGB5_A1 => [5, 5, 5, 1, 0, 0],
+            GL_RGB565 => [5, 6, 5, 0, 0, 0],
+            GL_DEPTH_COMPONENT16 => [0, 0, 0, 0, 16, 0],
+            _ => [0, 0, 0, 0, 0, 8],
+        }
+    }
+}
+
+/// What one attachment point names (Table 6.24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attachment {
+    /// `GL_RENDERBUFFER` or `GL_TEXTURE`.
+    pub kind: GLenum,
+    pub name: GLuint,
+    /// For a texture, `GL_TEXTURE_2D` or the cube face attached; 0 for a
+    /// renderbuffer. The level is always 0 (§4.4.3).
+    pub face: GLenum,
+    /// The named object still exists. Deleting it while another
+    /// framebuffer is bound leaves the attachment naming it, dead.
+    pub live: bool,
+}
+
+/// What an attached image is renderable as, with its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renderable {
+    /// Color, with its (format, type) as a pixel pair and its RGBA bits.
+    Color { format: GLenum, type_: GLenum, bits: [i32; 4] },
+    Depth(i32),
+    Stencil(i32),
+    /// Renderable at no attachment point.
+    Not,
+}
+
+/// One attached image as completeness sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct Image {
+    pub width: i32,
+    pub height: i32,
+    pub renderable: Renderable,
+    /// What the executor attaches: (kind, executor name, target), once the
+    /// object has an executor object.
+    pub exec: Option<(u32, u32, u32)>,
+}
+
+/// The color formats that are renderable as textures, with their bits.
+pub(crate) fn color_texture(format: GLenum, type_: GLenum) -> Option<[i32; 4]> {
+    match (format, type_) {
+        (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4) => Some([4, 4, 4, 4]),
+        (GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1) => Some([5, 5, 5, 1]),
+        (GL_RGB, GL_UNSIGNED_SHORT_5_6_5) => Some([5, 6, 5, 0]),
+        _ => None,
+    }
+}
+
+/// What a renderbuffer of `format` is renderable as.
+pub(crate) fn renderbuffer_renderable(format: GLenum) -> Renderable {
+    match format {
+        GL_RGBA4 => Renderable::Color { format: GL_RGBA, type_: GL_UNSIGNED_SHORT_4_4_4_4, bits: [4; 4] },
+        GL_RGB5_A1 => Renderable::Color { format: GL_RGBA, type_: GL_UNSIGNED_SHORT_5_5_5_1, bits: [5, 5, 5, 1] },
+        GL_RGB565 => Renderable::Color { format: GL_RGB, type_: GL_UNSIGNED_SHORT_5_6_5, bits: [5, 6, 5, 0] },
+        GL_DEPTH_COMPONENT16 => Renderable::Depth(16),
+        GL_STENCIL_INDEX8 => Renderable::Stencil(8),
+        _ => Renderable::Not,
+    }
+}
+
+/// A framebuffer object: its three attachment points, and what its
+/// executor framebuffer holds.
+#[derive(Clone, Debug, Default)]
+pub struct Framebuffer {
+    pub points: [Option<Attachment>; 3],
+    exec: Option<u32>,
+    /// Per point, what the executor framebuffer has attached: (kind,
+    /// executor name, target).
+    sent: [Option<(u32, u32, u32)>; 3],
+}
+
+impl Framebuffer {
+    pub fn exec(&self) -> Option<u32> {
+        self.exec
+    }
+
+    pub(crate) fn set_exec(&mut self, exec: u32) {
+        self.exec = Some(exec);
+    }
+
+    pub(crate) fn sent_mut(&mut self) -> &mut [Option<(u32, u32, u32)>; 3] {
+        &mut self.sent
+    }
+
+    /// Forgets every point the executor detached when it destroyed object
+    /// `exec` of `kind`.
+    pub(crate) fn forget_exec(&mut self, kind: u32, exec: u32) {
+        for sent in self.sent.iter_mut().filter(|s| s.is_some_and(|(k, e, _)| (k, e) == (kind, exec))) {
+            *sent = None;
+        }
+    }
+}
+
+/// The attachment point's index, or `GL_INVALID_ENUM`.
+fn point(attachment: GLenum) -> Result<usize, GLenum> {
+    ATTACHMENTS.iter().position(|&a| a == attachment).ok_or(GL_INVALID_ENUM)
+}
+
+/// Runs `f` on the calling thread's current context and records the
+/// error it returns, if any.
+fn fb_call<G: Gpu>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) -> Result<(), GLenum>) {
+    with_context(g, |c, dev| {
+        if let Err(error) = f(c, dev) {
+            c.gl.set_error(error);
+        }
+    });
+}
 
 /// `glGenFramebuffers` (§4.4.1).
 ///
@@ -42,14 +243,19 @@ pub unsafe fn gen_framebuffers(g: &mut impl Gpu, n: GLsizei, framebuffers: *mut 
 /// # Safety
 /// `framebuffers` is NULL or readable for `n` names.
 pub unsafe fn delete_framebuffers(g: &mut impl Gpu, n: GLsizei, framebuffers: *const GLuint) {
-    state(g, |s| {
+    const CALL: &str = "glDeleteFramebuffers";
+    fb_call(g, |c, dev| {
         if n < 0 || (framebuffers.is_null() && n > 0) {
-            return s.set_error(GL_INVALID_VALUE);
+            return Err(GL_INVALID_VALUE);
         }
         for i in 0..n as usize {
             // SAFETY: the caller's array holds n names.
-            s.delete_framebuffer(unsafe { framebuffers.add(i).read_unaligned() });
+            let name = unsafe { framebuffers.add(i).read_unaligned() };
+            if let Some(exec) = c.gl.delete_framebuffer(name) {
+                c.push(dev, CALL, Command::FramebufferDestroy { framebuffer: exec });
+            }
         }
+        Ok(())
     });
 }
 
@@ -58,21 +264,269 @@ pub fn is_framebuffer(g: &mut impl Gpu, framebuffer: GLuint) -> GLboolean {
     state(g, |s| s.framebuffer_exists(framebuffer)).map_or(GL_FALSE, |e| if e { GL_TRUE } else { GL_FALSE })
 }
 
-/// `glCheckFramebufferStatus` (§4.4.5): the default framebuffer is
-/// complete with a surface and undefined without one; a framebuffer
-/// object has no attachments yet. A bad target is `GL_INVALID_ENUM` and
-/// answers 0.
+/// `glCheckFramebufferStatus` (§4.4.5). A bad target is `GL_INVALID_ENUM`
+/// and answers 0.
 pub fn check_framebuffer_status(g: &mut impl Gpu, target: GLenum) -> GLenum {
     state(g, |s| {
         if target != GL_FRAMEBUFFER {
             s.set_error(GL_INVALID_ENUM);
             return 0;
         }
-        match (s.framebuffer_binding(), s.surface()) {
-            (0, Some(_)) => GL_FRAMEBUFFER_COMPLETE,
-            (0, None) => GL_FRAMEBUFFER_UNDEFINED_OES,
-            _ => GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT,
-        }
+        s.framebuffer_status()
     })
     .unwrap_or(0)
+}
+
+/// `glGenRenderbuffers` (§4.4.3).
+///
+/// # Safety
+/// `renderbuffers` is NULL or writable for `n` names.
+pub unsafe fn gen_renderbuffers(g: &mut impl Gpu, n: GLsizei, renderbuffers: *mut GLuint) {
+    state(g, |s| {
+        if n < 0 || (renderbuffers.is_null() && n > 0) {
+            return s.set_error(GL_INVALID_VALUE);
+        }
+        for i in 0..n as usize {
+            let name = s.reserve_renderbuffer_name();
+            // SAFETY: the caller's array holds n names.
+            unsafe { renderbuffers.add(i).write(name) };
+        }
+    });
+}
+
+/// `glDeleteRenderbuffers` (§4.4.3): unused names and 0 are ignored; a
+/// deleted renderbuffer is unbound, and detached from the bound
+/// framebuffer only.
+///
+/// # Safety
+/// `renderbuffers` is NULL or readable for `n` names.
+pub unsafe fn delete_renderbuffers(g: &mut impl Gpu, n: GLsizei, renderbuffers: *const GLuint) {
+    const CALL: &str = "glDeleteRenderbuffers";
+    fb_call(g, |c, dev| {
+        if n < 0 || (renderbuffers.is_null() && n > 0) {
+            return Err(GL_INVALID_VALUE);
+        }
+        for i in 0..n as usize {
+            // SAFETY: the caller's array holds n names.
+            let name = unsafe { renderbuffers.add(i).read_unaligned() };
+            if let Some(exec) = c.gl.delete_renderbuffer(name) {
+                c.push(dev, CALL, Command::RenderbufferDestroy { renderbuffer: exec });
+            }
+        }
+        Ok(())
+    });
+}
+
+/// `glIsRenderbuffer` (§6.1.7): bound at least once and not deleted.
+pub fn is_renderbuffer(g: &mut impl Gpu, renderbuffer: GLuint) -> GLboolean {
+    state(g, |s| s.renderbuffer_exists(renderbuffer)).map_or(GL_FALSE, |e| if e { GL_TRUE } else { GL_FALSE })
+}
+
+/// `glRenderbufferStorage` (§4.4.3): enums, then sizes, then the binding.
+pub fn renderbuffer_storage(g: &mut impl Gpu, target: GLenum, internalformat: GLenum, width: GLsizei, height: GLsizei) {
+    const CALL: &str = "glRenderbufferStorage";
+    fb_call(g, |c, dev| {
+        if target != GL_RENDERBUFFER || !RENDERBUFFER_FORMATS.contains(&internalformat) {
+            return Err(GL_INVALID_ENUM);
+        }
+        let max = kgpu_stream::limits::MAX_RENDERBUFFER_SIZE;
+        if !(0..=max).contains(&width) || !(0..=max).contains(&height) {
+            return Err(GL_INVALID_VALUE);
+        }
+        let name = c.gl.renderbuffer_binding();
+        if name == 0 {
+            return Err(GL_INVALID_OPERATION);
+        }
+        let area = width > 0 && height > 0;
+        let (rb, names) = c.gl.renderbuffer_and_names(name);
+        if rb.exec.is_none() && area && names.full() {
+            return Err(GL_OUT_OF_MEMORY);
+        }
+        *rb = Renderbuffer { format: internalformat, width, height, stored: true, exec: rb.exec };
+        // Nothing to give the executor: it holds no renderbuffer for this
+        // one, and an image without an area holds nothing to keep.
+        if rb.exec.is_none() && !area {
+            return Ok(());
+        }
+        let exec = match rb.exec {
+            Some(exec) => exec,
+            None => {
+                let exec = names.take();
+                rb.exec = Some(exec);
+                c.push(dev, CALL, Command::RenderbufferCreate { renderbuffer: exec });
+                exec
+            }
+        };
+        c.push(dev, CALL, Command::RenderbufferStorage { renderbuffer: exec, internalformat, width, height });
+        Ok(())
+    });
+}
+
+/// `glGetRenderbufferParameteriv` (§6.1.3): the bound renderbuffer's
+/// Table 6.23 state, or `None` after recording the error.
+pub fn get_renderbuffer_parameter(g: &mut impl Gpu, target: GLenum, pname: GLenum) -> Option<GLint> {
+    const PNAMES: [GLenum; 9] = [
+        GL_RENDERBUFFER_WIDTH,
+        GL_RENDERBUFFER_HEIGHT,
+        GL_RENDERBUFFER_INTERNAL_FORMAT,
+        GL_RENDERBUFFER_RED_SIZE,
+        GL_RENDERBUFFER_GREEN_SIZE,
+        GL_RENDERBUFFER_BLUE_SIZE,
+        GL_RENDERBUFFER_ALPHA_SIZE,
+        GL_RENDERBUFFER_DEPTH_SIZE,
+        GL_RENDERBUFFER_STENCIL_SIZE,
+    ];
+    state(g, |s| {
+        let value = (|| {
+            if target != GL_RENDERBUFFER {
+                return Err(GL_INVALID_ENUM);
+            }
+            let i = PNAMES.iter().position(|&p| p == pname).ok_or(GL_INVALID_ENUM)?;
+            let name = s.renderbuffer_binding();
+            if name == 0 {
+                return Err(GL_INVALID_OPERATION);
+            }
+            let rb = s.renderbuffer(name);
+            Ok(match i {
+                0 => rb.width,
+                1 => rb.height,
+                2 => rb.format as GLint,
+                _ => rb.sizes()[i - 3],
+            })
+        })();
+        value.map_err(|error| s.set_error(error)).ok()
+    })
+    .flatten()
+}
+
+/// `glFramebufferRenderbuffer` (§4.4.3): enums, then the binding, then
+/// the renderbuffer. With renderbuffer 0 the target is ignored and the
+/// point is detached.
+pub fn framebuffer_renderbuffer(
+    g: &mut impl Gpu,
+    target: GLenum,
+    attachment: GLenum,
+    renderbuffertarget: GLenum,
+    renderbuffer: GLuint,
+) {
+    state(g, |s| {
+        let result = (|| {
+            if target != GL_FRAMEBUFFER {
+                return Err(GL_INVALID_ENUM);
+            }
+            let i = point(attachment)?;
+            if renderbuffer != 0 && renderbuffertarget != GL_RENDERBUFFER {
+                return Err(GL_INVALID_ENUM);
+            }
+            if s.framebuffer_binding() == 0 {
+                return Err(GL_INVALID_OPERATION);
+            }
+            if renderbuffer != 0 && !s.renderbuffer_exists(renderbuffer) {
+                return Err(GL_INVALID_OPERATION);
+            }
+            let attached = (renderbuffer != 0)
+                .then_some(Attachment { kind: GL_RENDERBUFFER, name: renderbuffer, face: 0, live: true });
+            s.attach(i, attached);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            s.set_error(error);
+        }
+    });
+}
+
+/// `glFramebufferTexture2D` (§4.4.3): enums, then the level, then the
+/// binding, then the texture and its target. With texture 0 the target and
+/// level are ignored and the point is detached.
+pub fn framebuffer_texture_2d(
+    g: &mut impl Gpu,
+    target: GLenum,
+    attachment: GLenum,
+    textarget: GLenum,
+    texture: GLuint,
+    level: GLint,
+) {
+    state(g, |s| {
+        let result = (|| {
+            if target != GL_FRAMEBUFFER {
+                return Err(GL_INVALID_ENUM);
+            }
+            let i = point(attachment)?;
+            let object = if texture != 0 {
+                let object = match textarget {
+                    GL_TEXTURE_2D => GL_TEXTURE_2D,
+                    GL_TEXTURE_CUBE_MAP_POSITIVE_X..=GL_TEXTURE_CUBE_MAP_NEGATIVE_Z => GL_TEXTURE_CUBE_MAP,
+                    _ => return Err(GL_INVALID_ENUM),
+                };
+                // §4.4.3: level must be 0 (no GL_OES_fbo_render_mipmap).
+                if level != 0 {
+                    return Err(GL_INVALID_VALUE);
+                }
+                Some(object)
+            } else {
+                None
+            };
+            if s.framebuffer_binding() == 0 {
+                return Err(GL_INVALID_OPERATION);
+            }
+            if let Some(object) = object {
+                match s.texture_target(texture) {
+                    Some(t) if t == object => {}
+                    _ => return Err(GL_INVALID_OPERATION),
+                }
+            }
+            let attached = object.map(|_| Attachment { kind: GL_TEXTURE, name: texture, face: textarget, live: true });
+            s.attach(i, attached);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            s.set_error(error);
+        }
+    });
+}
+
+/// `glGetFramebufferAttachmentParameteriv` (§6.1.3): enums, then the
+/// binding, then what the point holds; or `None` after recording the
+/// error.
+pub fn get_framebuffer_attachment_parameter(
+    g: &mut impl Gpu,
+    target: GLenum,
+    attachment: GLenum,
+    pname: GLenum,
+) -> Option<GLint> {
+    const PNAMES: [GLenum; 4] = [
+        GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+        GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,
+        GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL,
+        GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE,
+    ];
+    state(g, |s| {
+        let value = (|| {
+            if target != GL_FRAMEBUFFER {
+                return Err(GL_INVALID_ENUM);
+            }
+            let i = point(attachment)?;
+            if !PNAMES.contains(&pname) {
+                return Err(GL_INVALID_ENUM);
+            }
+            let name = s.framebuffer_binding();
+            if name == 0 {
+                return Err(GL_INVALID_OPERATION);
+            }
+            let Some(a) = s.framebuffer(name).points[i] else {
+                // NONE answers its type and nothing else.
+                return if pname == GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE { Ok(GL_NONE as GLint) } else { Err(GL_INVALID_ENUM) };
+            };
+            Ok(match pname {
+                GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE => a.kind as GLint,
+                GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME => a.name as GLint,
+                _ if a.kind == GL_RENDERBUFFER => return Err(GL_INVALID_ENUM),
+                GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL => 0,
+                // The face of a cube map; 0 for a 2D texture.
+                _ => if a.face == GL_TEXTURE_2D { 0 } else { a.face as GLint },
+            })
+        })();
+        value.map_err(|error| s.set_error(error)).ok()
+    })
+    .flatten()
 }
