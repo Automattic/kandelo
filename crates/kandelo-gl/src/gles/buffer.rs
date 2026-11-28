@@ -2,16 +2,23 @@
 //! calls that create, delete, fill, update and query them.
 //!
 //! Ownership: each `Buffer` holds what Table 6.3 makes it hold, its store's
-//! size and its usage, and a copy of the store's contents. The model is
-//! authoritative: every error is decided here and every query is answered
-//! from it with no kgpu call. The executor's buffer holds the contents the
-//! GPU reads; the driver's copy is what draws read on the CPU (slice 4b
-//! F6, F7): the indices whose range an indexed draw scans, and arrays
-//! WebGL 2 cannot read in place (`GL_FIXED`, a stride past 255, an offset
-//! or stride that is not a multiple of the type's size), which `draw`
-//! repacks. Any buffer may be bound as indices or read so later, so every
-//! buffer keeps its copy; reading the executor's back would make a draw
-//! wait for the GPU.
+//! size and its usage, and, for some buffers, a copy of the store's
+//! contents (its shadow). The model is authoritative: every error is
+//! decided here and every query is answered from it with no kgpu call.
+//! The executor's buffer holds the contents the GPU reads; a shadow is
+//! what draws read on the CPU (slice 4b F6, F7, Ruling F8b): the indices
+//! whose range an indexed draw scans, and arrays WebGL 2 cannot read in
+//! place (`GL_FIXED`, a stride past 255, an offset or stride that is not
+//! a multiple of the type's size), which `draw` repacks.
+//!
+//! A shadow is kept only where the driver will read it (Ruling F8b): for a
+//! store specified while bound to `GL_ELEMENT_ARRAY_BUFFER`, since index
+//! buffers are scanned at every indexed draw, and from then on for a
+//! buffer that has one. Any other buffer a draw must read on the CPU is
+//! read back once from the executor (`read_back`: a `BufferRead` and a
+//! wait, outside the driver lock, since only the GPU holds the data) and
+//! keeps its shadow from then on. Copying every store would double the
+//! memory of every vertex buffer to save one stall on a rare path.
 //!
 //! §2.9 defines each error but no order among them; the calls check enums
 //! (target, usage, pname), then values (negative sizes and offsets, a
@@ -41,10 +48,11 @@
 //! WebGL 2 fixes a buffer's type at its first bind (WebGL 2.0 §5.1): an
 //! `ELEMENT_ARRAY_BUFFER` bind makes it element data, and any other,
 //! `COPY_READ_BUFFER` and `COPY_WRITE_BUFFER` included, other data, which
-//! can never be bound as indices. The stream carries no target: the
-//! executor gives each buffer a WebGL buffer of each type it is used as
-//! (its twins, Ruling S15; `crates/gpu-executor`), so the driver encodes
-//! one buffer whatever it is used for.
+//! can never be bound as indices. The executor gives each buffer a WebGL
+//! buffer of each type it is used as (its twins, Ruling S15;
+//! `crates/gpu-executor`), so the driver encodes one buffer whatever it is
+//! used for. `BufferData` carries the call's target as a hint, so an index
+//! buffer's first twin is the element one and needs no seed.
 
 use super::state::ExecNames;
 use super::*;
@@ -59,9 +67,10 @@ pub struct Buffer {
     pub size: u32,
     pub usage: GLenum,
     exec: Option<u32>,
-    /// The store's contents: `size` bytes, zeros where no data was given
-    /// (the executor zero-fills too).
-    data: Vec<u8>,
+    /// The store's contents, where the driver keeps them (module docs):
+    /// `size` bytes, zeros where no data was given (the executor
+    /// zero-fills too).
+    shadow: Option<Vec<u8>>,
 }
 
 impl Default for Buffer {
@@ -73,12 +82,14 @@ impl Default for Buffer {
 impl Buffer {
     /// A new buffer: a zero-size store, `GL_STATIC_DRAW` (Table 6.3).
     pub fn new() -> Self {
-        Self { size: 0, usage: GL_STATIC_DRAW, exec: None, data: Vec::new() }
+        Self { size: 0, usage: GL_STATIC_DRAW, exec: None, shadow: None }
     }
 
-    /// The store's contents, as the driver's copy holds them.
-    pub fn contents(&self) -> &[u8] {
-        &self.data
+    /// The store's contents, if the driver holds them: its shadow, or
+    /// nothing for an empty store. `None` means only the executor holds
+    /// them (`read_back`).
+    pub fn contents(&self) -> Option<&[u8]> {
+        if self.size == 0 { Some(&[]) } else { self.shadow.as_deref() }
     }
 
     /// Its executor buffer's name, if it has one.
@@ -151,27 +162,31 @@ pub unsafe fn buffer_data(g: &mut impl Gpu, target: GLenum, size: GLsizeiptr, da
         if buffer.exec.is_none() && size != 0 && names.full() {
             return Err(GL_OUT_OF_MEMORY);
         }
-        // The driver's copy first, then the upload's staging copy of it.
-        let copy = if data.is_null() {
-            c.stage(dev, || {
-                let mut zeros = format::staging(size as usize)?;
-                zeros.resize(size as usize, 0);
-                Some(zeros)
-            })?
-        } else {
-            // SAFETY: the caller's `size` bytes, as the safety contract says.
-            c.stage(dev, || unsafe { copy_client(data, size as usize) })?
-        };
+        // The upload's staging copy, from client memory, then the shadow,
+        // if the buffer keeps one (module docs).
         let staging = if data.is_null() || size == 0 {
             None
         } else {
-            // SAFETY: `copy` holds `size` bytes.
-            Some(c.stage(dev, || unsafe { copy_client(copy.as_ptr().cast(), size as usize) })?)
+            // SAFETY: the caller's `size` bytes, as the safety contract says.
+            Some(c.stage(dev, || unsafe { copy_client(data, size as usize) })?)
+        };
+        let element = target == GL_ELEMENT_ARRAY_BUFFER;
+        let shadow = if !element && c.gl.buffer(name).shadow.is_none() {
+            None
+        } else if let Some(bytes) = &staging {
+            // SAFETY: `bytes` holds `size` bytes.
+            Some(c.stage(dev, || unsafe { copy_client(bytes.as_ptr().cast(), size as usize) })?)
+        } else {
+            Some(c.stage(dev, || {
+                let mut zeros = format::staging(size as usize)?;
+                zeros.resize(size as usize, 0);
+                Some(zeros)
+            })?)
         };
         let (buffer, names) = c.gl.buffer_and_names(name);
         buffer.size = size;
         buffer.usage = usage;
-        buffer.data = copy;
+        buffer.shadow = shadow;
         // Nothing to give the executor: it holds no buffer for this one,
         // and an empty store holds nothing it could read.
         if buffer.exec.is_none() && size == 0 {
@@ -182,7 +197,8 @@ pub unsafe fn buffer_data(g: &mut impl Gpu, target: GLenum, size: GLsizeiptr, da
         for command in commands {
             c.push(dev, CALL, command);
         }
-        let store = |src| Command::BufferData { buffer: exec, size, usage, src };
+        let hint = if element { buf::ELEMENT_ARRAY_BUFFER } else { buf::ARRAY_BUFFER };
+        let store = |src| Command::BufferData { buffer: exec, size, usage, src, target: hint };
         match staging {
             None => c.push(dev, CALL, store(buf::NO_SOURCE)),
             Some(bytes) => c.push_upload(dev, CALL, store, bytes),
@@ -221,7 +237,9 @@ pub unsafe fn buffer_sub_data(g: &mut impl Gpu, target: GLenum, offset: GLintptr
         // SAFETY: the caller's `size` bytes, as the safety contract says.
         let bytes = c.stage(dev, || unsafe { copy_client(data, size as usize) })?;
         let (buffer, _) = c.gl.buffer_and_names(name);
-        buffer.data[offset as usize..(offset + size) as usize].copy_from_slice(&bytes);
+        if let Some(shadow) = &mut buffer.shadow {
+            shadow[offset as usize..(offset + size) as usize].copy_from_slice(&bytes);
+        }
         let exec = buffer.exec.expect("a store with a size has an executor buffer");
         c.push_upload(dev, CALL, |src| Command::BufferSubData { buffer: exec, offset, size, src }, bytes);
         Ok(())
@@ -294,4 +312,83 @@ pub unsafe fn delete_buffers(g: &mut impl Gpu, n: GLsizei, buffers: *const GLuin
 /// `glIsBuffer` (§6.1.4): a name bound at least once and not deleted.
 pub fn is_buffer(g: &mut impl Gpu, buffer: GLuint) -> GLboolean {
     with_context(g, |c, _| c.gl.buffer_exists(buffer)).map_or(GL_FALSE, |e| if e { GL_TRUE } else { GL_FALSE })
+}
+
+/// One `read_back` in flight: the shadows the GPU writes, by buffer name.
+struct PendingShadows {
+    kgpu: u32,
+    seqno: u64,
+    shadows: Vec<(GLuint, Vec<u8>)>,
+}
+
+/// Makes each buffer `which` names hold a shadow (module docs, Ruling
+/// F8b): those with a store and none are read back from the executor in
+/// one submission, which this waits for without the driver lock, as
+/// `glReadPixels` does. The context's error is `GL_OUT_OF_MEMORY` if a
+/// shadow cannot be allocated. Whether every named buffer now holds its
+/// contents: false after an error, or if the context is lost or has none
+/// current, and the caller then draws nothing.
+pub(crate) fn read_back<G: Gpu>(g: &mut G, call: &'static str, which: impl FnOnce(&State) -> Vec<GLuint>) -> bool {
+    let pending = with_context(g, |c, dev| -> Result<Option<PendingShadows>, ()> {
+        let mut names = which(&c.gl);
+        names.sort_unstable();
+        names.dedup();
+        names.retain(|&n| c.gl.buffer(n).contents().is_none());
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let mut shadows = Vec::new();
+        for name in names {
+            let size = c.gl.buffer(name).size as usize;
+            let zeroed = c.stage(dev, || {
+                let mut bytes = format::staging(size)?;
+                bytes.resize(size, 0);
+                Some(bytes)
+            });
+            match zeroed {
+                Ok(bytes) => shadows.push((name, bytes)),
+                Err(error) => {
+                    c.gl.set_error(error);
+                    return Err(());
+                }
+            }
+        }
+        c.call = call;
+        for (name, bytes) in &mut shadows {
+            let buffer = c.gl.buffer(*name);
+            let exec = buffer.exec.expect("a store with a size has an executor buffer");
+            let size = buffer.size;
+            let target = crate::kgpu::Buffer { addr: bytes.as_mut_ptr() as usize as u64, len: size, access: KGPU_ACCESS_WRITE };
+            let read = |dst| Command::BufferRead { buffer: exec, offset: 0, size, dst };
+            if let Err(errno) = c.cmds.record_readback(dev, read, target) {
+                c.fail(call, "submit", errno);
+                return Err(());
+            }
+        }
+        let seqno = c.flush(dev, call)?.expect("the reads were queued");
+        Ok(Some(PendingShadows { kgpu: c.kgpu_context(), seqno, shadows }))
+    });
+    let pending = match pending {
+        Some(Ok(Some(pending))) => pending,
+        Some(Ok(None)) => return true,
+        _ => return false,
+    };
+    let result = g.wait(pending.kgpu, pending.seqno);
+    if !apply_wait(g, call, pending.seqno, result) {
+        // As for glReadPixels: after -EIO the GPU writes none of them;
+        // after anything else it still may, so they are never freed.
+        if result != Err(-EIO) {
+            core::mem::forget(pending.shadows);
+        }
+        return false;
+    }
+    with_context(g, |c, _| {
+        for (name, bytes) in pending.shadows {
+            // The objects belong to this thread's current context, so the
+            // buffer is as the read found it.
+            let (buffer, _) = c.gl.buffer_and_names(name);
+            buffer.shadow = Some(bytes);
+        }
+    })
+    .is_some()
 }

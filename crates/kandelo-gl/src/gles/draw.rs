@@ -8,8 +8,9 @@
 //! program aliases to one location share it (§2.10.4, slice 4b F3). This
 //! module owns the lowering of that state to the executor and what the
 //! executor's state holds (`VertexSent`). The draw calls themselves are
-//! slice 4b Task 5's; they call `stage_vertex_range`, then
-//! `sync_vertex_arrays`, then encode the draw.
+//! slice 4b Task 5's; they call `prepare_arrays` (which reads back the
+//! buffers staging needs, then calls `stage_vertex_range` and
+//! `sync_vertex_arrays`), then encode the draw.
 //!
 //! An enabled array the current program reads is read by the executor in
 //! place when WebGL 2 can: a buffer array of a WebGL type
@@ -17,7 +18,9 @@
 //! and stride that are multiples of the type's size. Every other such
 //! array is staged: client memory (WebGL 1.0 "No Client Side Arrays"),
 //! `GL_FIXED` (converted to `GL_FLOAT`, F6), and a buffer array WebGL 2
-//! refuses, read from the driver's copy of the buffer (`Buffer::contents`).
+//! refuses, read from the driver's copy of the buffer (`Buffer::contents`),
+//! which a buffer without one first reads back from the executor once
+//! (`buffer::read_back`, Ruling F8b).
 //! Staging copies the draw's vertex range, `first..first + count`, tightly
 //! packed, at the call (F7): the application may change its memory as soon
 //! as the call returns. The copy is the upload of a `BufferSubData` into
@@ -182,13 +185,45 @@ fn copy_vertex(type_: GLenum, src: &[u8], out: &mut Vec<u8>) {
     }
 }
 
+/// The buffers whose stores `stage_vertex_range` reads on the CPU for the
+/// current program and arrays, each once: those of the enabled, consumed
+/// arrays it stages.
+pub(crate) fn staged_buffers(gl: &State) -> Vec<GLuint> {
+    let mask = consumed(gl);
+    let mut names = Vec::new();
+    for index in (0..MAX_VERTEX_ATTRIBS).filter(|&i| mask & (1 << i) != 0) {
+        let a = gl.attrib(index);
+        if a.enabled && a.buffer != 0 && matches!(source(gl, index, &a), Source::Staged) && !names.contains(&a.buffer) {
+            names.push(a.buffer);
+        }
+    }
+    names
+}
+
+/// What a draw of `count` vertices from `first` does before its draw
+/// record: reads back the buffers staging needs and has no copy of
+/// (`buffer::read_back`, waiting without the driver lock), then stages
+/// the arrays and brings the executor's vertex array state to the GL
+/// state. `None` if the context is lost, has none current, or the read
+/// back failed (its error, if any, is recorded); else the staging result.
+pub(crate) fn prepare_arrays<G: Gpu>(g: &mut G, call: &'static str, first: u32, count: u32) -> Option<Result<(), GLenum>> {
+    if !buffer::read_back(g, call, staged_buffers) {
+        return None;
+    }
+    with_context(g, |c, dev| {
+        let staged = c.stage_vertex_range(dev, first, count)?;
+        c.sync_vertex_arrays(dev, call, staged)
+    })
+}
+
 impl Context {
     /// Stages the arrays of a draw of `count` vertices from `first` that
     /// the executor cannot read in place (module docs). `GL_OUT_OF_MEMORY`
     /// if a staging store would pass `buf::MAX_SIZE` or a copy cannot be
     /// allocated; `GL_INVALID_OPERATION` for a buffer array whose range
     /// passes its store, which the draw's range check rules out first (it
-    /// is never read). Nothing is encoded.
+    /// is never read). Nothing is encoded. A buffer it reads holds its
+    /// contents: `prepare_arrays` read it back first.
     pub(crate) fn stage_vertex_range(
         &mut self,
         dev: &mut impl Device,
@@ -200,9 +235,23 @@ impl Context {
             return Ok(staged);
         }
         let mask = consumed(&self.gl);
+        let staged_here = |gl: &State, index: usize| {
+            let a = gl.attrib(index);
+            a.enabled && matches!(source(gl, index, &a), Source::Staged)
+        };
+        // Each staged location without a staging buffer needs an executor
+        // name; with too few left the draw is GL_OUT_OF_MEMORY before any
+        // copy is made.
+        let to_stage: Vec<usize> =
+            (0..MAX_VERTEX_ATTRIBS).filter(|&i| mask & (1 << i) != 0 && staged_here(&self.gl, i)).collect();
+        let sent = self.gl.vertex_sent_mut();
+        let new_staging = to_stage.iter().filter(|&&i| sent.staging[i].is_none()).count();
+        if !self.gl.exec_buffers_mut().has_room(new_staging) {
+            return Err(GL_OUT_OF_MEMORY);
+        }
         for index in (0..MAX_VERTEX_ATTRIBS).filter(|&i| mask & (1 << i) != 0) {
             let a = self.gl.attrib(index);
-            if !a.enabled || !matches!(source(&self.gl, index, &a), Source::Staged) {
+            if !staged_here(&self.gl, index) {
                 continue;
             }
             let element = a.size as usize * component_size(a.type_);
@@ -217,7 +266,7 @@ impl Context {
             let step = stride_of(&a) as u64;
             let start = a.pointer as u64 + first * step;
             let end = start + (count - 1) * step + element as u64;
-            if a.buffer != 0 && end > self.gl.buffer(a.buffer).contents().len() as u64 {
+            if a.buffer != 0 && end > u64::from(self.gl.buffer(a.buffer).size) {
                 return Err(GL_INVALID_OPERATION);
             }
             if end > usize::MAX as u64 {
@@ -228,7 +277,8 @@ impl Context {
             for v in 0..count {
                 let at = (start + v * step) as usize;
                 if a.buffer != 0 {
-                    copy_vertex(a.type_, &self.gl.buffer(a.buffer).contents()[at..at + element], &mut bytes);
+                    let contents = self.gl.buffer(a.buffer).contents().expect("prepare_arrays read the store back");
+                    copy_vertex(a.type_, &contents[at..at + element], &mut bytes);
                 } else {
                     // SAFETY: the application's array, as GLES makes it
                     // promise: each vertex the draw reads is readable at
@@ -314,7 +364,8 @@ impl Context {
             }
         };
         if size < need {
-            self.push(dev, call, Command::BufferData { buffer: exec, size: need, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE });
+            let store = Command::BufferData { buffer: exec, size: need, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER };
+            self.push(dev, call, store);
         }
         self.gl.vertex_sent_mut().staging[s.location] = Some((exec, size.max(need)));
         let offset = s.offset;
@@ -333,7 +384,9 @@ impl Context {
 
 /// The smallest and largest of the first `count` indices of `type_`
 /// (`GL_UNSIGNED_BYTE` or `GL_UNSIGNED_SHORT`, little-endian) in `data`:
-/// the vertex range an indexed draw reads (F7). `None` if `count` is 0,
+/// the vertex range an indexed draw reads (F7). The caller reads a buffer
+/// without a driver copy back first (`buffer::read_back`, Ruling F8b).
+/// `None` if `count` is 0,
 /// `data` holds fewer than `count` indices, or the type is another.
 pub fn index_range(type_: GLenum, data: &[u8], count: usize) -> Option<(u32, u32)> {
     let width = match type_ {

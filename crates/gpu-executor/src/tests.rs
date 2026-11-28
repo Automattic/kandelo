@@ -1517,10 +1517,10 @@ fn buffer_data_reads_src_once() {
     let src = [ext(0x3000, 40), ext(0x9000, 64)];
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
-        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0 }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0, target: buf::ARRAY_BUFFER }).unwrap();
         e.command(&Command::BufferSubData { buffer: 4, offset: 40, size: 5, src: 0 }).unwrap();
         // No source: zero-filled storage of the size, here 0 bytes.
-        e.command(&Command::BufferData { buffer: 4, size: 0, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 0, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
         e.command(&Command::BufferDestroy { buffer: 4 }).unwrap();
     });
     assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
@@ -1539,7 +1539,7 @@ fn buffer_data_reads_src_once() {
     // write, faults before anything runs.
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
-        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0 }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0, target: buf::ARRAY_BUFFER }).unwrap();
     });
     for (access, extents) in [(KGPU_ACCESS_READ, &[ext(0x3000, 44)][..]), (KGPU_ACCESS_WRITE, &src[..])] {
         let mut exec = recording();
@@ -1550,7 +1550,7 @@ fn buffer_data_reads_src_once() {
     // A source index past the table faults too.
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
-        e.command(&Command::BufferData { buffer: 4, size: 1, usage: buf::STATIC_DRAW, src: 1 }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 1, usage: buf::STATIC_DRAW, src: 1, target: buf::ARRAY_BUFFER }).unwrap();
     });
     let mut exec = recording();
     create(&mut exec, 7);
@@ -1563,7 +1563,7 @@ fn buffer_sub_data_out_of_range_faults() {
     let outcome = |offset: u32, size: u32| {
         let s = stream(7, |e| {
             e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
-            e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE }).unwrap();
+            e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
             e.command(&Command::BufferSubData { buffer: 1, offset, size, src: 0 }).unwrap();
         });
         let mut exec = recording();
@@ -1583,8 +1583,8 @@ fn buffer_sub_data_out_of_range_faults() {
     create(&mut exec, 7);
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
-        e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE }).unwrap();
-        e.command(&Command::BufferData { buffer: 1, size: 4, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE }).unwrap();
+        e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
+        e.command(&Command::BufferData { buffer: 1, size: 4, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
     });
     assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
     let s = stream(7, |e| e.command(&Command::BufferSubData { buffer: 1, offset: 2, size: 4, src: 0 }).unwrap());
@@ -1594,7 +1594,7 @@ fn buffer_sub_data_out_of_range_faults() {
 #[test]
 fn buffer_names_usages_and_sizes_follow_the_table() {
     let none = buf::NO_SOURCE;
-    let data = |buffer, size, usage| Command::BufferData { buffer, size, usage, src: none };
+    let data = |buffer, size, usage| Command::BufferData { buffer, size, usage, src: none, target: buf::ARRAY_BUFFER };
     let faults = |commands: &[Command], status| {
         assert_faults_before_running(&stream(7, |e| commands.iter().for_each(|c| e.command(c).unwrap())), status);
     };
@@ -1631,7 +1631,7 @@ fn a_refused_buffer_upload_faults_its_stream() {
     exec.backend_mut().buffer_data_result = Err(EIO);
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
-        e.command(&Command::BufferData { buffer: 1, size: 1, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE }).unwrap();
+        e.command(&Command::BufferData { buffer: 1, size: 1, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
     });
     assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EIO));
 }
@@ -2041,7 +2041,7 @@ fn renderbuffer_and_framebuffer_tables_are_bounded() {
 use kgpu_stream::{AttribPointer, vtx};
 
 fn data(buffer: u32, size: u32, usage: u32, src: u32) -> Command {
-    Command::BufferData { buffer, size, usage, src }
+    Command::BufferData { buffer, size, usage, src, target: buf::ARRAY_BUFFER }
 }
 
 fn pointer(index: u32, buffer: u32) -> AttribPointer {
@@ -2107,6 +2107,90 @@ fn twins_created_lazily_and_seeded() {
     // make.
     assert_eq!(exec.ensure_twin(7, 4, element), Err(ENOENT));
     assert_eq!(exec.ensure_twin(8, 1, element), Err(ENOENT));
+}
+
+#[test]
+fn element_hinted_store_makes_the_element_twin_first() {
+    // Ruling F8b: a store specified while bound as indices makes the
+    // element twin first, so the common index buffer needs no seed and no
+    // second upload; a later array use seeds the other twin from it.
+    let (other, element) = (Twin::Other, Twin::Element);
+    let src = [ext(0x3000, 64)];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let indices = Command::BufferData { buffer: 4, size: 8, usage: buf::STATIC_DRAW, src: 0, target: buf::ELEMENT_ARRAY_BUFFER };
+    let s = encode(&[Command::BufferCreate { buffer: 4 }, indices, data(4, 6, buf::DYNAMIC_DRAW, buf::NO_SOURCE)]);
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        calls_after(&exec, 1),
+        [
+            Call::CreateBuffer { context: 7, buffer: 4, twin: element },
+            Call::BufferData { context: 7, buffer: 4, twin: element, size: 8, usage: buf::STATIC_DRAW, src: Some(vec![ext(0x3000, 8)]) },
+            // A hint names the first twin only: the store goes to the twin
+            // the buffer has.
+            Call::BufferData { context: 7, buffer: 4, twin: element, size: 6, usage: buf::DYNAMIC_DRAW, src: None },
+        ]
+    );
+    let before = exec.backend().calls.len();
+    let s = encode(&[Command::AttribPointer(pointer(0, 4))]);
+    assert_eq!(run_with(&mut exec, 2, &s, &[]), completion(CompletionKind::Retired, 7, 2, 0));
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            Call::CreateBuffer { context: 7, buffer: 4, twin: other },
+            Call::SeedBuffer { context: 7, buffer: 4, from: element, size: 6, usage: buf::DYNAMIC_DRAW },
+            Call::AttribPointer { context: 7, pointer: pointer(0, 4) },
+        ]
+    );
+    // Any other hint faults the stream before it runs.
+    let bad = Command::BufferData { buffer: 1, size: 1, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: 0x8F36 };
+    assert_faults_before_running(&encode(&[Command::BufferCreate { buffer: 1 }, bad]), EINVAL);
+}
+
+#[test]
+fn buffer_read_copies_a_store_region() {
+    // Ruling F8b: the guest driver reads a store back into a WRITE entry
+    // when it needs the data on the CPU and holds no copy.
+    let src = [ext(0x3000, 64)];
+    let dst = [ext(0x8000, 2), ext(0x9000, 16)];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[
+        Command::BufferCreate { buffer: 4 },
+        data(4, 12, buf::STATIC_DRAW, 0),
+        Command::BufferRead { buffer: 4, offset: 4, size: 6, dst: 1 },
+        // A buffer with no store reads nothing.
+        Command::BufferCreate { buffer: 5 },
+        Command::BufferRead { buffer: 5, offset: 0, size: 0, dst: 1 },
+    ]);
+    let tables: &[(u32, &[Extent])] = &[(KGPU_ACCESS_READ, &src), (KGPU_ACCESS_WRITE, &dst)];
+    assert_eq!(run_with(&mut exec, 1, &s, tables), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        calls_after(&exec, 3),
+        [Call::ReadBuffer { context: 7, buffer: 4, twin: Twin::Other, offset: 4, dst: vec![ext(0x8000, 2), ext(0x9000, 4)] }]
+    );
+    // A region past the store, an unknown buffer, a read-only or short
+    // destination, and a missing entry fault before anything runs.
+    let read = |buffer, offset, size, dst| Command::BufferRead { buffer, offset, size, dst };
+    let create4 = [Command::BufferCreate { buffer: 4 }, data(4, 12, buf::STATIC_DRAW, buf::NO_SOURCE)];
+    for (command, status) in [
+        (read(4, 8, 5, 1), EINVAL),
+        (read(4, u32::MAX, 2, 1), EINVAL),
+        (read(9, 0, 0, 1), ENOENT),
+        (read(4, 0, 4, 0), EINVAL),
+        (read(4, 0, 12, 1), EINVAL),
+        (read(4, 0, 4, 2), EINVAL),
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let mut commands = create4.to_vec();
+        commands.push(command);
+        let s = encode(&commands);
+        let small = [ext(0x9000, 8)];
+        let tables: &[(u32, &[Extent])] = &[(KGPU_ACCESS_READ, &src), (KGPU_ACCESS_WRITE, &small)];
+        assert_eq!(run_with(&mut exec, 1, &s, tables), completion(CompletionKind::ContextLost, 7, 1, status), "{command:?}");
+        assert_eq!(calls_after(&exec, 1), [Call::DestroyContext { context: 7 }], "{command:?}");
+    }
 }
 
 #[test]

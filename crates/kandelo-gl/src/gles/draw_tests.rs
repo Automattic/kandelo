@@ -62,11 +62,7 @@ fn array_buffer(g: &mut Gl, bytes: &[u8]) -> GLuint {
 /// What a draw of `count` vertices from `first` does before its draw
 /// record: stage the arrays WebGL 2 cannot read, then encode what changed.
 fn prepare(g: &mut Gl, first: u32, count: u32) -> Result<(), GLenum> {
-    with_context(g, |c, dev| {
-        let staged = c.stage_vertex_range(dev, first, count)?;
-        c.sync_vertex_arrays(dev, "glDrawArrays", staged)
-    })
-    .unwrap()
+    super::draw::prepare_arrays(g, "glDrawArrays", first, count).unwrap()
 }
 
 /// The commands submitted since `from` log entries, flushing first.
@@ -123,7 +119,7 @@ fn client_array_overwritten_after_draw_is_not_seen() {
         sent,
         [
             Command::BufferCreate { buffer: staging },
-            Command::BufferData { buffer: staging, size: 48, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE },
+            Command::BufferData { buffer: staging, size: 48, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
             Command::BufferSubData { buffer: staging, offset: 0, size: 48, src: 0 },
             attrib(0, staging, 4, vtx::FLOAT, 16, 0),
             Command::AttribEnable { index: 0, enabled: true },
@@ -184,13 +180,16 @@ fn fixed_attributes_converted() {
     assert_eq!(
         sent,
         [
+            // The FIXED buffer has no driver copy (Ruling F8b): it is read
+            // back once, before anything is staged.
+            Command::BufferRead { buffer: exec, offset: 0, size: 20, dst: 0 },
             Command::BufferCreate { buffer: uv },
-            Command::BufferData { buffer: uv, size: 24, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE },
+            Command::BufferData { buffer: uv, size: 24, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
             Command::BufferSubData { buffer: uv, offset: 8, size: 16, src: 0 },
             attrib(1, uv, 2, vtx::FLOAT, 8, 0),
             Command::AttribEnable { index: 1, enabled: true },
             Command::BufferCreate { buffer: w },
-            Command::BufferData { buffer: w, size: 12, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE },
+            Command::BufferData { buffer: w, size: 12, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
             Command::BufferSubData { buffer: w, offset: 4, size: 8, src: 1 },
             attrib(2, w, 1, vtx::FLOAT, 4, 0),
             Command::AttribEnable { index: 2, enabled: true },
@@ -205,7 +204,7 @@ fn fixed_attributes_converted() {
 }
 
 #[test]
-fn buffer_arrays_webgl_refuses_are_staged_from_the_driver_copy() {
+fn buffer_arrays_webgl_refuses_are_staged_from_a_read_back_copy() {
     // WebGL 2 refuses a stride past 255 and an offset or stride that is
     // not a multiple of the type's size (WebGL 1.0 "Vertex Attribute Data
     // Stride", "Buffer Offset and Stride Requirements"); GLES 2.0 accepts
@@ -233,13 +232,15 @@ fn buffer_arrays_webgl_refuses_are_staged_from_the_driver_copy() {
     assert_eq!(
         sent,
         [
+            // One read back for both arrays of the buffer (Ruling F8b).
+            Command::BufferRead { buffer: exec, offset: 0, size: 600, dst: 0 },
             Command::BufferCreate { buffer: big },
-            Command::BufferData { buffer: big, size: 8, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE },
+            Command::BufferData { buffer: big, size: 8, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
             Command::BufferSubData { buffer: big, offset: 0, size: 8, src: 0 },
             attrib(0, big, 4, vtx::UNSIGNED_BYTE, 4, 0),
             Command::AttribEnable { index: 0, enabled: true },
             Command::BufferCreate { buffer: odd },
-            Command::BufferData { buffer: odd, size: 8, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE },
+            Command::BufferData { buffer: odd, size: 8, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
             Command::BufferSubData { buffer: odd, offset: 0, size: 8, src: 1 },
             attrib(1, odd, 2, vtx::SHORT, 4, 0),
             Command::AttribEnable { index: 1, enabled: true },
@@ -375,4 +376,97 @@ fn index_ranges_scan_the_indices() {
     assert_eq!(index_range(GL_UNSIGNED_SHORT, &bytes, 5), None);
     assert_eq!(index_range(GL_UNSIGNED_SHORT, &bytes[..7], 4), None);
     assert_eq!(index_range(0x1405, &bytes, 1), None);
+}
+
+/// How many `BufferRead` records and waits the log holds since `from`.
+fn read_backs_since(g: &Gl, from: usize) -> (usize, usize) {
+    let log = &g.dev.log()[from..];
+    let reads = log
+        .iter()
+        .map(|c| match c {
+            Call::Submit { commands, .. } => commands.iter().filter(|c| matches!(c, Command::BufferRead { .. })).count(),
+            _ => 0,
+        })
+        .sum();
+    (reads, log.iter().filter(|c| matches!(c, Call::Wait { .. })).count())
+}
+
+#[test]
+fn fixed_buffer_is_read_back_once() {
+    // Ruling F8b: GL_FIXED data in the usual order, glBufferData then
+    // glVertexAttribPointer(GL_FIXED), has no driver copy; the first draw
+    // reads the store back, waiting for it, and keeps the copy, which
+    // later sub-data updates, so no later draw reads back.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    program(&mut g);
+    let fixed = |v: f32| ((v * 65536.0) as i32).to_le_bytes();
+    let stored: Vec<u8> = [1.0f32, 2.0, 3.0].iter().flat_map(|&v| fixed(v)).collect();
+    let name = array_buffer(&mut g, &stored);
+    pointer(&mut g, 0, 1, GL_FIXED, 0, 0);
+    enable(&mut g, 0, true);
+    let exec = with_context(&mut g, |c, _| c.gl.buffer(name).exec()).unwrap().unwrap();
+    assert!(with_context(&mut g, |c, _| c.gl.buffer(name).contents().is_none()).unwrap());
+    let from = g.dev.log().len();
+    let reads = g.dev.reads().len();
+    prepare(&mut g, 0, 3).unwrap();
+    // The read back is its own submission, waited for before staging.
+    assert!(matches!(
+        &g.dev.log()[from..from + 2],
+        [Call::Submit { commands, .. }, Call::Wait { timeout_ns: -1, .. }]
+            if commands == &[Command::BufferRead { buffer: exec, offset: 0, size: 12, dst: 0 }]
+    ));
+    assert_eq!(read_backs_since(&g, from), (1, 1));
+    flush(&mut g);
+    assert_eq!(g.dev.reads()[reads..], [floats(&[1.0, 2.0, 3.0])]);
+    let from = g.dev.log().len();
+    unsafe { buffer_sub_data(&mut g, GL_ARRAY_BUFFER, 4, 4, fixed(-5.0).as_ptr().cast()) };
+    prepare(&mut g, 0, 3).unwrap();
+    prepare(&mut g, 1, 1).unwrap();
+    flush(&mut g);
+    assert_eq!(read_backs_since(&g, from), (0, 0));
+    let n = g.dev.reads().len();
+    assert_eq!(g.dev.reads()[n - 2..], [floats(&[1.0, -5.0, 3.0]), floats(&[-5.0])]);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn repacked_layout_is_read_back_once() {
+    // A layout WebGL 2 refuses is repacked from a copy read back once.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    program(&mut g);
+    let bytes: Vec<u8> = (0..40u8).collect();
+    array_buffer(&mut g, &bytes);
+    pointer(&mut g, 0, 2, GL_SHORT, 0, 1);
+    enable(&mut g, 0, true);
+    let from = g.dev.log().len();
+    prepare(&mut g, 0, 2).unwrap();
+    prepare(&mut g, 0, 3).unwrap();
+    assert_eq!(read_backs_since(&g, from), (1, 1));
+    flush(&mut g);
+    let n = g.dev.reads().len();
+    assert_eq!(g.dev.reads()[n - 2..], [(1..9).collect::<Vec<u8>>(), (1..13).collect::<Vec<u8>>()]);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn staging_checks_the_executor_buffer_limit_first() {
+    // A location with no staging buffer needs an executor name: with the
+    // context at its limit the draw is GL_OUT_OF_MEMORY before any copy
+    // is made or anything encoded.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    program(&mut g);
+    let client = [0f32; 8];
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, client.as_ptr() as usize);
+    enable(&mut g, 0, true);
+    with_context(&mut g, |c, _| c.gl.exec_buffers_mut().set_live(buf::MAX_BUFFERS)).unwrap();
+    let from = g.dev.log().len();
+    // Two failing allocations: a staging copy's and its one retry.
+    format::fail_staging(2);
+    assert_eq!(prepare(&mut g, 0, 2), Err(GL_OUT_OF_MEMORY));
+    // The staging copy was never tried: the failures armed above are
+    // still pending and fail the next copy.
+    with_context(&mut g, |c, _| c.gl.exec_buffers_mut().set_live(0)).unwrap();
+    assert_eq!(prepare(&mut g, 0, 2), Err(GL_OUT_OF_MEMORY));
+    assert_eq!(sent_since(&mut g, from), []);
+    prepare(&mut g, 0, 2).unwrap();
 }

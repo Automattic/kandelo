@@ -98,12 +98,12 @@ fn buffer_lifecycle_and_queries() {
         commands_since(&g, from),
         [
             Command::BufferCreate { buffer: 1 },
-            Command::BufferData { buffer: 1, size: 10, usage: GL_STREAM_DRAW, src: none },
-            Command::BufferData { buffer: 1, size: 3, usage: GL_STATIC_DRAW, src: none },
-            Command::BufferData { buffer: 1, size: 0, usage: GL_DYNAMIC_DRAW, src: none },
-            Command::BufferData { buffer: 1, size: 1024, usage: GL_STREAM_DRAW, src: none },
+            Command::BufferData { buffer: 1, size: 10, usage: GL_STREAM_DRAW, src: none, target: buf::ARRAY_BUFFER },
+            Command::BufferData { buffer: 1, size: 3, usage: GL_STATIC_DRAW, src: none, target: buf::ARRAY_BUFFER },
+            Command::BufferData { buffer: 1, size: 0, usage: GL_DYNAMIC_DRAW, src: none, target: buf::ARRAY_BUFFER },
+            Command::BufferData { buffer: 1, size: 1024, usage: GL_STREAM_DRAW, src: none, target: buf::ARRAY_BUFFER },
             Command::BufferCreate { buffer: 2 },
-            Command::BufferData { buffer: 2, size: 4, usage: GL_STATIC_DRAW, src: 0 },
+            Command::BufferData { buffer: 2, size: 4, usage: GL_STATIC_DRAW, src: 0, target: buf::ELEMENT_ARRAY_BUFFER },
             Command::BufferSubData { buffer: 2, offset: 1, size: 2, src: 1 },
             Command::BufferDestroy { buffer: 1 },
             Command::BufferDestroy { buffer: 2 },
@@ -325,4 +325,56 @@ fn queries_make_no_device_calls() {
     unsafe { delete_buffers(&mut g, 1, &more[2]) };
     let _ = error(&mut g);
     assert_eq!(g.dev.calls(), calls);
+}
+
+/// The driver's copy of buffer `name`'s store, if it keeps one.
+fn shadow(g: &mut Gl, name: GLuint) -> Option<Vec<u8>> {
+    with_context(g, |c, _| c.gl.buffer(name).contents().map(<[u8]>::to_vec)).unwrap()
+}
+
+#[test]
+fn only_element_bound_uploads_keep_a_shadow() {
+    // Ruling F8b: the driver copies a store only where it scans indices,
+    // a store specified while bound to ELEMENT_ARRAY_BUFFER, and says so
+    // in the record's target hint; sub-data keeps a copy current.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (a, e) = (gen_one(&mut g), gen_one(&mut g));
+    bind(&mut g, GL_ARRAY_BUFFER, a);
+    bind(&mut g, GL_ELEMENT_ARRAY_BUFFER, e);
+    flush(&mut g);
+    let from = g.dev.log().len();
+    let bytes = [1u8, 2, 3, 4];
+    data(&mut g, GL_ARRAY_BUFFER, 4, bytes.as_ptr().cast(), GL_STATIC_DRAW);
+    data(&mut g, GL_ELEMENT_ARRAY_BUFFER, 4, bytes.as_ptr().cast(), GL_STATIC_DRAW);
+    assert_eq!((shadow(&mut g, a), shadow(&mut g, e)), (None, Some(vec![1, 2, 3, 4])));
+    sub(&mut g, GL_ELEMENT_ARRAY_BUFFER, 1, 2, [9u8, 8].as_ptr().cast());
+    sub(&mut g, GL_ARRAY_BUFFER, 1, 2, [9u8, 8].as_ptr().cast());
+    assert_eq!((shadow(&mut g, a), shadow(&mut g, e)), (None, Some(vec![1, 9, 8, 4])));
+    // A copy, once kept, is kept: a store specified at ARRAY_BUFFER
+    // later, without data, is copied as zeros.
+    bind(&mut g, GL_ARRAY_BUFFER, e);
+    data(&mut g, GL_ARRAY_BUFFER, 2, NULL, GL_DYNAMIC_DRAW);
+    assert_eq!(shadow(&mut g, e), Some(vec![0, 0]));
+    // An empty store holds nothing to copy.
+    bind(&mut g, GL_ARRAY_BUFFER, a);
+    data(&mut g, GL_ARRAY_BUFFER, 0, NULL, GL_DYNAMIC_DRAW);
+    assert_eq!(shadow(&mut g, a), Some(vec![]));
+    flush(&mut g);
+    let (other, element) = (buf::ARRAY_BUFFER, buf::ELEMENT_ARRAY_BUFFER);
+    assert_eq!(
+        commands_since(&g, from),
+        [
+            Command::BufferCreate { buffer: 1 },
+            Command::BufferData { buffer: 1, size: 4, usage: GL_STATIC_DRAW, src: 0, target: other },
+            Command::BufferCreate { buffer: 2 },
+            Command::BufferData { buffer: 2, size: 4, usage: GL_STATIC_DRAW, src: 1, target: element },
+            Command::BufferSubData { buffer: 2, offset: 1, size: 2, src: 2 },
+            Command::BufferSubData { buffer: 1, offset: 1, size: 2, src: 3 },
+            Command::BufferData { buffer: 2, size: 2, usage: GL_DYNAMIC_DRAW, src: buf::NO_SOURCE, target: other },
+            Command::BufferData { buffer: 1, size: 0, usage: GL_DYNAMIC_DRAW, src: buf::NO_SOURCE, target: other },
+        ]
+    );
+    // The uploads are the client's bytes, staged from client memory.
+    assert_eq!(g.dev.reads()[g.dev.reads().len() - 4..], [vec![1, 2, 3, 4], vec![1, 2, 3, 4], vec![9, 8], vec![9, 8]]);
+    assert!(diags().is_empty());
 }

@@ -353,6 +353,11 @@ impl ExecNames {
         self.live >= self.limit
     }
 
+    /// `n` more may be live.
+    pub fn has_room(&self, n: usize) -> bool {
+        self.live.saturating_add(n) <= self.limit
+    }
+
     /// A fresh name, now live. The caller has checked `full`.
     pub fn take(&mut self) -> u32 {
         assert!(!self.full(), "the caller checks the executor's limit");

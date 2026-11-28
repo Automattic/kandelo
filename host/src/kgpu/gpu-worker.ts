@@ -261,6 +261,8 @@ class GpuShell {
       },
       seed_buffer: (context: number, buffer: number, from: number, size: number, usage: number) =>
         b.seedBuffer(context >>> 0, buffer >>> 0, from >>> 0, size >>> 0, usage >>> 0),
+      read_buffer: (context: number, buffer: number, twin: number, offset: number, extents: number, count: number) =>
+        this.#readBuffer(context >>> 0, buffer >>> 0, twin >>> 0, offset >>> 0, extents >>> 0, count >>> 0),
       attrib_pointer: (context: number, index: number, buffer: number, size: number, type: number, normalized: number,
         stride: number, offset: number) =>
         b.attribPointer(context >>> 0, index >>> 0, buffer >>> 0, size, type >>> 0, normalized >>> 0, stride, offset >>> 0),
@@ -336,6 +338,27 @@ class GpuShell {
     let at = 0;
     for (const { offset, length } of extents) {
       group.set(pixels.subarray(at, at + length), offset);
+      at += length;
+    }
+    return 0;
+  }
+
+  /** Read a region of a buffer's store into a scratch buffer, then write
+   * it across the destination extents of the group backing, as for pixels:
+   * every extent is checked before any byte is written. */
+  #readBuffer(context: number, buffer: number, twin: number, offset: number, extentsPtr: number, count: number): number {
+    const extents = this.#extents(extentsPtr, count);
+    if (typeof extents === "number") return extents;
+    const bytes = extents.reduce((sum, e) => sum + e.length, 0);
+    if (bytes > MAX_READBACK_BYTES) return -ENOMEM;
+    if (this.#scratch.byteLength < bytes) this.#scratch = new Uint8Array(bytes);
+    const out = this.#scratch.subarray(0, bytes);
+    const status = this.backend.readBuffer(context, buffer, twin, offset, out);
+    if (status !== 0) return status;
+    const group = new Uint8Array(this.init.groupMemory.buffer);
+    let at = 0;
+    for (const { offset: to, length } of extents) {
+      group.set(out.subarray(at, at + length), to);
       at += length;
     }
     return 0;

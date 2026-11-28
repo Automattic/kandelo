@@ -253,13 +253,24 @@ impl CommandBuffer {
         (x, y, w, h): (i32, i32, i32, i32),
         target: Buffer,
     ) -> Result<(), i32> {
+        self.record_readback(dev, |buffer| Command::ReadPixels { x, y, w, h, buffer }, target)
+    }
+
+    /// Queues the readback record `command` builds from its buffer table
+    /// index, with `target` (a WRITE range the GPU fills) as that entry.
+    pub fn record_readback(
+        &mut self,
+        dev: &mut impl Device,
+        command: impl FnOnce(u32) -> Command,
+        target: Buffer,
+    ) -> Result<(), i32> {
         if self.buffers.len() == KGPU_MAX_BUFFERS as usize {
             self.flush(dev)?;
         }
         // Room first, so the record's buffer index names the table the
         // record is submitted with.
         self.make_room(dev, MAX_RECORD)?;
-        self.record(dev, Command::ReadPixels { x, y, w, h, buffer: self.buffers.len() as u32 })?;
+        self.record(dev, command(self.buffers.len() as u32))?;
         self.buffers.push(target);
         Ok(())
     }

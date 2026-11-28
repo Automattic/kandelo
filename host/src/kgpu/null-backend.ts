@@ -42,6 +42,7 @@ export function createNullBackend(): KgpuBackend {
     bufferData: () => -ENODEV,
     bufferSubData: () => -ENODEV,
     seedBuffer: () => -ENODEV,
+    readBuffer: () => -ENODEV,
     attribPointer: () => -ENODEV,
     attribEnable: () => {},
     attribCurrent: () => {},

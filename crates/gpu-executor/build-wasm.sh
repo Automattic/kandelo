@@ -44,7 +44,7 @@ const backend = {
   texture_copy_sub: "function", texture_blit_sub: "function", read_rgba8: "function",
   texture_sub_image_bytes: "function", texture_param: "function", generate_mipmap: "function",
   create_buffer: "function", destroy_buffer: "function", buffer_data: "function", buffer_sub_data: "function",
-  seed_buffer: "function", attrib_pointer: "function", attrib_enable: "function", attrib_current: "function",
+  seed_buffer: "function", read_buffer: "function", attrib_pointer: "function", attrib_enable: "function", attrib_current: "function",
   create_renderbuffer: "function", destroy_renderbuffer: "function", renderbuffer_storage: "function",
   create_framebuffer: "function", destroy_framebuffer: "function", framebuffer_attach: "function",
   bind_framebuffer: "function",

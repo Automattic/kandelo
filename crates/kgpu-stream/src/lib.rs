@@ -18,7 +18,18 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
-//! Version 9 adds vertex attribute arrays (`vtx`): `AttribPointer`,
+//! Version 10 lets the guest driver read a buffer's store back and hint a
+//! store's first use. `BufferRead` copies a region of a buffer's store
+//! into a WRITE entry of the buffer table: the guest driver keeps a copy
+//! of a store only where it scans indices, and reads the GPU's copy once
+//! when a draw first needs one it lacks (slice 4b Ruling F8b).
+//! `BufferData` gains `target`, `buf::ELEMENT_ARRAY_BUFFER` for a store
+//! specified while bound as indices and `buf::ARRAY_BUFFER` otherwise, so
+//! the executor creates the platform buffer of that type first (Ruling
+//! S15's twins). Version 9 streams are refused: their `BufferData` payload
+//! is 4 bytes shorter.
+//!
+//! Version 9 added vertex attribute arrays (`vtx`): `AttribPointer`,
 //! `AttribEnable` and `AttribCurrent` set one generic attribute of the
 //! context's vertex array state, the source of a later draw's vertices. An
 //! array is always in a buffer of the context: the guest driver stages
@@ -74,7 +85,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 9;
+pub const KGPU_STREAM_VERSION: u16 = 10;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -103,8 +114,9 @@ pub const TEXTURE_PARAM_PAYLOAD_SIZE: u32 = 12;
 pub const GENERATE_MIPMAP_PAYLOAD_SIZE: u32 = 4;
 pub const BUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
 pub const BUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
-pub const BUFFER_DATA_PAYLOAD_SIZE: u32 = 16;
+pub const BUFFER_DATA_PAYLOAD_SIZE: u32 = 20;
 pub const BUFFER_SUB_DATA_PAYLOAD_SIZE: u32 = 16;
+pub const BUFFER_READ_PAYLOAD_SIZE: u32 = 16;
 pub const RENDERBUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
 pub const RENDERBUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
 pub const RENDERBUFFER_STORAGE_PAYLOAD_SIZE: u32 = 16;
@@ -568,6 +580,10 @@ pub mod buf {
 
     /// `BufferData.src` for a store without data: zero-filled.
     pub const NO_SOURCE: u32 = u32::MAX;
+
+    /// The `BufferData.target` hints: the store was specified while bound
+    /// as indices, or otherwise.
+    pub const TARGETS: [u32; 2] = [ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER];
 }
 
 /// Renderbuffer and framebuffer objects as the stream carries them (GLES
@@ -780,6 +796,9 @@ pub enum Op {
     /// Set generic attribute `index`'s current value, which a draw reads
     /// while its array is disabled.
     AttribCurrent = 30,
+    /// Copy `size` bytes at `offset` of a buffer's store into entry `dst`
+    /// of the buffer table, a WRITE buffer.
+    BufferRead = 31,
 }
 
 impl Op {
@@ -815,6 +834,7 @@ impl Op {
             28 => Some(Op::AttribPointer),
             29 => Some(Op::AttribEnable),
             30 => Some(Op::AttribCurrent),
+            31 => Some(Op::BufferRead),
             _ => None,
         }
     }
@@ -851,6 +871,7 @@ impl Op {
             Op::AttribPointer => ATTRIB_POINTER_PAYLOAD_SIZE,
             Op::AttribEnable => ATTRIB_ENABLE_PAYLOAD_SIZE,
             Op::AttribCurrent => ATTRIB_CURRENT_PAYLOAD_SIZE,
+            Op::BufferRead => BUFFER_READ_PAYLOAD_SIZE,
         }
     }
 }
@@ -875,8 +896,8 @@ pub enum Command {
     GenerateMipmap { texture: u32 },
     BufferCreate { buffer: u32 },
     BufferDestroy { buffer: u32 },
-    /// Four words in this order.
-    BufferData { buffer: u32, size: u32, usage: u32, src: u32 },
+    /// Five words in this order; `target` is one of `buf::TARGETS`.
+    BufferData { buffer: u32, size: u32, usage: u32, src: u32, target: u32 },
     /// Four words in this order.
     BufferSubData { buffer: u32, offset: u32, size: u32, src: u32 },
     RenderbufferCreate { renderbuffer: u32 },
@@ -892,6 +913,8 @@ pub enum Command {
     AttribEnable { index: u32, enabled: bool },
     /// `index`, then the four components.
     AttribCurrent { index: u32, value: [f32; 4] },
+    /// Four words in this order.
+    BufferRead { buffer: u32, offset: u32, size: u32, dst: u32 },
 }
 
 /// `AttribPointer`'s payload: seven words in this order, `normalized` as 0
@@ -1183,8 +1206,8 @@ impl<'a> Encoder<'a> {
             Command::GenerateMipmap { texture } => self.generate_mipmap(texture),
             Command::BufferCreate { buffer } => self.words(Op::BufferCreate, &[buffer]),
             Command::BufferDestroy { buffer } => self.words(Op::BufferDestroy, &[buffer]),
-            Command::BufferData { buffer, size, usage, src } => {
-                self.words(Op::BufferData, &[buffer, size, usage, src])
+            Command::BufferData { buffer, size, usage, src, target } => {
+                self.words(Op::BufferData, &[buffer, size, usage, src, target])
             }
             Command::BufferSubData { buffer, offset, size, src } => {
                 self.words(Op::BufferSubData, &[buffer, offset, size, src])
@@ -1208,6 +1231,9 @@ impl<'a> Encoder<'a> {
             Command::AttribEnable { index, enabled } => self.words(Op::AttribEnable, &[index, u32::from(enabled)]),
             Command::AttribCurrent { index, value: [x, y, z, w] } => {
                 self.words(Op::AttribCurrent, &[index, x.to_bits(), y.to_bits(), z.to_bits(), w.to_bits()])
+            }
+            Command::BufferRead { buffer, offset, size, dst } => {
+                self.words(Op::BufferRead, &[buffer, offset, size, dst])
             }
         }
     }
@@ -1422,6 +1448,7 @@ impl<'a> RecordIter<'a> {
                 size: u32_at(p, 4),
                 usage: u32_at(p, 8),
                 src: u32_at(p, 12),
+                target: u32_at(p, 16),
             },
             Op::BufferSubData => Command::BufferSubData {
                 buffer: u32_at(p, 0),
@@ -1464,6 +1491,12 @@ impl<'a> RecordIter<'a> {
             Op::AttribCurrent => Command::AttribCurrent {
                 index: u32_at(p, 0),
                 value: [f32_at(p, 4), f32_at(p, 8), f32_at(p, 12), f32_at(p, 16)],
+            },
+            Op::BufferRead => Command::BufferRead {
+                buffer: u32_at(p, 0),
+                offset: u32_at(p, 4),
+                size: u32_at(p, 8),
+                dst: u32_at(p, 12),
             },
         };
         self.rest = &b[total..];
@@ -1769,9 +1802,16 @@ mod tests {
     fn buffer_ops_round_trip() {
         let commands = [
             Command::BufferCreate { buffer: 3 },
-            Command::BufferData { buffer: 3, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE },
-            Command::BufferData { buffer: 3, size: 4, usage: buf::DYNAMIC_DRAW, src: 1 },
+            Command::BufferData {
+                buffer: 3,
+                size: 10,
+                usage: buf::STREAM_DRAW,
+                src: buf::NO_SOURCE,
+                target: buf::ARRAY_BUFFER,
+            },
+            Command::BufferData { buffer: 3, size: 4, usage: buf::DYNAMIC_DRAW, src: 1, target: buf::ELEMENT_ARRAY_BUFFER },
             Command::BufferSubData { buffer: 3, offset: 2, size: 2, src: 0 },
+            Command::BufferRead { buffer: 3, offset: 1, size: 3, dst: 2 },
             Command::BufferDestroy { buffer: 3 },
         ];
         let mut buf = [0u8; 256];
@@ -1782,7 +1822,7 @@ mod tests {
         let n = e.finish().unwrap();
         let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
         assert_eq!(decoded, commands);
-        let payloads: u32 = [4, 16, 16, 16, 4].iter().sum();
+        let payloads: u32 = [4, 20, 20, 16, 16, 4].iter().sum();
         assert_eq!(n, STREAM_HEADER_SIZE + commands.len() * RECORD_HEADER_SIZE + payloads as usize);
     }
 
@@ -1986,6 +2026,15 @@ mod tests {
         let mut v8 = buf[..n].to_vec();
         v8[4..6].copy_from_slice(&8u16.to_le_bytes());
         assert_eq!(decode(&v8).err(), Some(StreamError::BadVersion));
+    }
+
+    #[test]
+    fn rejects_version_9_stream() {
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v9 = buf[..n].to_vec();
+        v9[4..6].copy_from_slice(&9u16.to_le_bytes());
+        assert_eq!(decode(&v9).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

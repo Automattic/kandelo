@@ -6105,6 +6105,7 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_ATTRIB_POINTER", Op::AttribPointer as u32),
         ("KGPU_OP_ATTRIB_ENABLE", Op::AttribEnable as u32),
         ("KGPU_OP_ATTRIB_CURRENT", Op::AttribCurrent as u32),
+        ("KGPU_OP_BUFFER_READ", Op::BufferRead as u32),
         ("KGPU_MAX_VERTEX_STRIDE", kgpu_stream::vtx::MAX_STRIDE as u32),
         ("KGPU_MAX_SURFACE_DIM", MAX_SURFACE_DIM),
         ("KGPU_BUFFER_MAX_SIZE", buf::MAX_SIZE),
@@ -6217,8 +6218,12 @@ fn render_kgpu_stream_header() -> String {
          \x20* KGPU_BUFFER_MAX_SIZE bytes. */\n\
          struct __attribute__((packed)) kgpu_buffer_create { uint32_t buffer; };\n\
          struct __attribute__((packed)) kgpu_buffer_destroy { uint32_t buffer; };\n\
-         struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src; };\n\
+         /* target: GL_ELEMENT_ARRAY_BUFFER for a store specified while bound as\n\
+         \x20* indices, else GL_ARRAY_BUFFER (stream version 10). */\n\
+         struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src, target; };\n\
          struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src; };\n\
+         /* Copy a region of a store into WRITE entry `dst` of the buffer table. */\n\
+         struct __attribute__((packed)) kgpu_buffer_read { uint32_t buffer, offset, size, dst; };\n\
          /* Renderbuffers and framebuffer objects: nonzero names unique in the\n\
          \x20* context; formats, attachment points and kinds are the GLES 2.0\n\
          \x20* enumerants (kind 0 detaches); level is 0; binding framebuffer 0\n\
@@ -6259,6 +6264,7 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_buffer_destroy", BUFFER_DESTROY_PAYLOAD_SIZE),
         ("kgpu_buffer_data", BUFFER_DATA_PAYLOAD_SIZE),
         ("kgpu_buffer_sub_data", BUFFER_SUB_DATA_PAYLOAD_SIZE),
+        ("kgpu_buffer_read", BUFFER_READ_PAYLOAD_SIZE),
         ("kgpu_renderbuffer_create", RENDERBUFFER_CREATE_PAYLOAD_SIZE),
         ("kgpu_renderbuffer_destroy", RENDERBUFFER_DESTROY_PAYLOAD_SIZE),
         ("kgpu_renderbuffer_storage", RENDERBUFFER_STORAGE_PAYLOAD_SIZE),

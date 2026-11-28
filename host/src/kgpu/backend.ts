@@ -91,6 +91,10 @@ export interface KgpuBackend {
    * store (`getBufferSubData`, since WebGL 2 copies nothing between the
    * two types) and `usage`. */
   seedBuffer(context: number, buffer: number, from: number, size: number, usage: number): number;
+  /** Fill `out` with the store bytes at `offset` of a twin (the executor
+   * checked the region lies inside the store). The worker writes `out`
+   * across the guest's destination afterwards. */
+  readBuffer(context: number, buffer: number, twin: number, offset: number, out: Uint8Array): number;
   /** Make generic attribute `index`'s array in the context's vertex array
    * object read buffer `buffer`'s other-data twin: `size` components of
    * `type`, `normalized` 0 or 1, every `stride` bytes from `offset`. The

@@ -58,10 +58,12 @@
 //!   consistent the same way: `BufferCreate` names a free nonzero name
 //!   (`EEXIST`, `EINVAL` for 0) with room (`MAX_BUFFERS_PER_CONTEXT`, else
 //!   `ENOSPC`); every other buffer command names a live buffer (`ENOENT`).
-//!   `BufferData` has a GLES 2.0 usage and a size of at most
-//!   `kgpu_stream::buf::MAX_SIZE`; `BufferSubData`'s region lies inside the
-//!   store the latest `BufferData` gave; a source is a READ buffer holding
-//!   at least the size. Each violation is `EINVAL`. The executor tracks
+//!   `BufferData` has a GLES 2.0 usage, a size of at most
+//!   `kgpu_stream::buf::MAX_SIZE` and a target hint of `buf::TARGETS`;
+//!   `BufferSubData`'s and `BufferRead`'s regions lie inside the store the
+//!   latest `BufferData` gave; a source is a READ buffer holding at least
+//!   the size, and a `BufferRead` destination a WRITE buffer holding at
+//!   least the size. Each violation is `EINVAL`. The executor tracks
 //!   store sizes because a region outside one is not a platform refusal it
 //!   could report truthfully afterwards.
 //! - Vertex attribute records name an index below `vtx::MAX_ATTRIBS`; an
@@ -94,9 +96,12 @@
 //! WebGL 2 fixes a buffer's type at its first bind and never copies data
 //! between the two types, while GLES 2.0 lets one buffer hold both
 //! vertices and indices (§2.9). A buffer has neither until it is used:
-//! its first data op makes the other-data twin unless it already has one,
-//! an array (`AttribPointer`) needs the other-data twin and an indexed
-//! draw the element twin (`ensure_twin`). A twin made for a buffer that
+//! its first data op makes the twin its target hint names (the element
+//! twin for a store specified while bound as indices, else the other-data
+//! twin) unless it already has one, an array (`AttribPointer`) needs the
+//! other-data twin and an indexed draw the element twin (`ensure_twin`).
+//! A `BufferRead` reads whichever twin the buffer has, the other-data one
+//! if both: every twin holds the same store. A twin made for a buffer that
 //! already has the other one is seeded from it by the platform
 //! (`Backend::seed_buffer`), with no guest wait. Every data op updates
 //! each twin the buffer has. The twins live in the executor's per-context
@@ -289,7 +294,8 @@ impl Surfaces {
             | Command::FramebufferBind { .. }
             | Command::AttribPointer(_)
             | Command::AttribEnable { .. }
-            | Command::AttribCurrent { .. } => {}
+            | Command::AttribCurrent { .. }
+            | Command::BufferRead { .. } => {}
         }
         Ok(())
     }
@@ -416,14 +422,14 @@ fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command) -> Result<(),
             size_of(buffer)?;
             buffers.to_mut().remove(&buffer);
         }
-        Command::BufferData { buffer, size, usage, .. } => {
+        Command::BufferData { buffer, size, usage, target, .. } => {
             size_of(buffer)?;
-            if !buf::USAGES.contains(&usage) || size > buf::MAX_SIZE {
+            if !buf::USAGES.contains(&usage) || size > buf::MAX_SIZE || !buf::TARGETS.contains(&target) {
                 return Err(EINVAL);
             }
             buffers.to_mut().insert(buffer, size);
         }
-        Command::BufferSubData { buffer, offset, size, .. } => {
+        Command::BufferSubData { buffer, offset, size, .. } | Command::BufferRead { buffer, offset, size, .. } => {
             let store = size_of(buffer)?;
             if u64::from(offset) + u64::from(size) > u64::from(store) {
                 return Err(EINVAL);
@@ -896,9 +902,11 @@ impl<B: Backend> Executor<B> {
                     size,
                     usage,
                     src,
+                    target,
                 } => {
                     if twins_of(stores, buffer)?.next().is_none() {
-                        ensure_twin(&mut self.backend, stores, context, buffer, Twin::Other)?;
+                        let first = if target == buf::ELEMENT_ARRAY_BUFFER { Twin::Element } else { Twin::Other };
+                        ensure_twin(&mut self.backend, stores, context, buffer, first)?;
                     }
                     let src = if src == buf::NO_SOURCE {
                         None
@@ -925,6 +933,14 @@ impl<B: Backend> Executor<B> {
                         self.backend
                             .buffer_sub_data(context, buffer, twin, offset, &dst)
                             .map_err(errno)?;
+                    }
+                }
+                Command::BufferRead { buffer, offset, size, dst: entry } => {
+                    // Every twin holds the store; one with no twin has none
+                    // and the region is empty.
+                    if let Some(twin) = twins_of(stores, buffer)?.next() {
+                        covering(view, entry, u64::from(size), &mut dst)?;
+                        self.backend.read_buffer(context, buffer, twin, offset, &dst).map_err(errno)?;
                     }
                 }
                 Command::AttribPointer(p) => {
@@ -1147,6 +1163,7 @@ fn command_op(command: &Command) -> Op {
         Command::AttribPointer(_) => Op::AttribPointer,
         Command::AttribEnable { .. } => Op::AttribEnable,
         Command::AttribCurrent { .. } => Op::AttribCurrent,
+        Command::BufferRead { .. } => Op::BufferRead,
     }
 }
 
@@ -1297,22 +1314,23 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
                 return Err(EINVAL);
             }
         }
-        Command::ReadPixels { w, h, buffer, .. } => {
-            let need = pixel_bytes(w, h)?;
-            let target = view.buffer(buffer).ok_or(EINVAL)?;
-            if target.access & KGPU_ACCESS_WRITE == 0 {
-                return Err(EINVAL);
-            }
-            let mut have: u64 = 0;
-            for i in 0..target.extent_count() {
-                have = have.saturating_add(u64::from(target.extent(i).ok_or(EPROTO)?.len));
-            }
-            if have < need {
-                return Err(EINVAL);
-            }
-        }
+        Command::ReadPixels { w, h, buffer, .. } => destination_holds(view, buffer, pixel_bytes(w, h)?)?,
+        Command::BufferRead { size, dst, .. } => destination_holds(view, dst, u64::from(size))?,
     }
     Ok(())
+}
+
+/// Entry `buffer` of the table may be written and holds `need` bytes.
+fn destination_holds(view: &SubmissionView<'_>, buffer: u32, need: u64) -> Result<(), i32> {
+    let target = view.buffer(buffer).ok_or(EINVAL)?;
+    if target.access & KGPU_ACCESS_WRITE == 0 {
+        return Err(EINVAL);
+    }
+    let mut have: u64 = 0;
+    for i in 0..target.extent_count() {
+        have = have.saturating_add(u64::from(target.extent(i).ok_or(EPROTO)?.len));
+    }
+    if have < need { Err(EINVAL) } else { Ok(()) }
 }
 
 /// Entry `buffer` of the table may be read and holds `need` bytes.

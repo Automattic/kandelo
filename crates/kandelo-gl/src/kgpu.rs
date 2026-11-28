@@ -178,6 +178,13 @@ mod fake {
         /// Readbacks to write when their submission retires: (context,
         /// seqno, address, length).
         pending_reads: Vec<(u32, u64, usize, usize)>,
+        /// Each executor buffer's store as the submitted streams leave it,
+        /// by (context, buffer), so a `BufferRead` reads what the GPU
+        /// would hold.
+        stores: alloc::collections::BTreeMap<(u32, u32), Vec<u8>>,
+        /// `BufferRead` results to write when their submission retires:
+        /// (context, seqno, address, bytes).
+        pending_writes: Vec<(u32, u64, usize, Vec<u8>)>,
     }
 
     impl FakeDevice {
@@ -277,6 +284,7 @@ mod fake {
                     }
                 }
             }
+            self.model_stores(context, buffers);
             self.unread.push((context, self.next_seqno, stream.as_ptr() as usize, stream.to_vec()));
             for b in buffers.iter().filter(|b| b.access & super::KGPU_ACCESS_READ != 0) {
                 // SAFETY: the driver hands the kernel only live ranges it
@@ -300,6 +308,12 @@ mod fake {
                 return Err(errno);
             }
             self.unread.retain(|&(c, s, _, _)| c != context || s > seqno);
+            for (_, _, addr, bytes) in self.pending_writes.iter().filter(|&&(c, s, _, _)| c == context && s <= seqno) {
+                // SAFETY: a readback target stays allocated and writable
+                // until its submission retires, which this wait reports.
+                unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), *addr as *mut u8, bytes.len()) };
+            }
+            self.pending_writes.retain(|&(c, s, _, _)| c != context || s > seqno);
             if let Some(rgba) = self.read_fill {
                 for &(_, _, addr, len) in self.pending_reads.iter().filter(|&&(c, s, _, _)| c == context && s <= seqno) {
                     // SAFETY: a readback target stays allocated and
@@ -313,6 +327,42 @@ mod fake {
                 self.pending_reads.retain(|&(c, s, _, _)| c != context || s > seqno);
             }
             Ok(())
+        }
+    }
+
+    impl FakeDevice {
+        /// Applies the last logged submit's buffer records to `stores`, as
+        /// the executor would run them, and queues each `BufferRead`'s
+        /// result for its retirement.
+        fn model_stores(&mut self, context: u32, buffers: &[Buffer]) {
+            // SAFETY: the driver hands the kernel only live ranges it owns.
+            let entry = |i: u32, len: u32| unsafe {
+                let b = buffers[i as usize];
+                core::slice::from_raw_parts(b.addr as usize as *const u8, len as usize).to_vec()
+            };
+            for c in commands_of(&self.log) {
+                match c {
+                    Command::BufferData { buffer, size, src, .. } => {
+                        let store = if src == kgpu_stream::buf::NO_SOURCE { alloc::vec![0; size as usize] } else { entry(src, size) };
+                        self.stores.insert((context, buffer), store);
+                    }
+                    Command::BufferSubData { buffer, offset, size, src } => {
+                        let at = offset as usize;
+                        let store = self.stores.get_mut(&(context, buffer)).expect("a store the driver specified");
+                        store[at..at + size as usize].copy_from_slice(&entry(src, size));
+                    }
+                    Command::BufferDestroy { buffer } => {
+                        self.stores.remove(&(context, buffer));
+                    }
+                    Command::BufferRead { buffer, offset, size, dst } => {
+                        let store = self.stores.get(&(context, buffer)).map_or(&[][..], |s| &s[..]);
+                        let bytes = store[offset as usize..(offset + size) as usize].to_vec();
+                        let addr = buffers[dst as usize].addr as usize;
+                        self.pending_writes.push((context, self.next_seqno, addr, bytes));
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 

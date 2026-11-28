@@ -373,7 +373,7 @@ describe('kgpu record assembly', () => {
 // does with an upload's extents (`#gather`) and a readback's size.
 describe('GPU worker uploads', () => {
   /** kgpu-stream's KGPU_STREAM_VERSION. */
-  const STREAM_VERSION = 9;
+  const STREAM_VERSION = 10;
   const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
   const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
   const EFAULT = 14, ENOMEM = 12, EINVAL = 22;
@@ -479,9 +479,20 @@ describe('GPU worker uploads', () => {
     // region of it; one reaching past the backing faults with EFAULT.
     const OP_BUFFER_CREATE = 17, OP_BUFFER_DATA = 19, OP_BUFFER_SUB_DATA = 20, STATIC_DRAW = 0x88e4;
     for (const context of [5, 6]) expect(await w.create(context)).toEqual([KGPU_COMPLETION_CONTEXT_READY, context, 0]);
-    expect(await w.submit(5, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0]],
+    const ARRAY_BUFFER = 0x8892, OP_BUFFER_READ = 31;
+    w.group.set([1, 2, 3, 4, 5, 6, 7, 8], 0x200);
+    expect(await w.submit(5, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0, ARRAY_BUFFER]],
       [OP_BUFFER_SUB_DATA, [1, 2, 4, 0]]], KGPU_ACCESS_READ, [[0x200, 8]])).toEqual([KGPU_COMPLETION_RETIRED, 5, 0]);
-    expect(await w.submit(6, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0]]], KGPU_ACCESS_READ,
+    // A read writes a region of the store across the destination's
+    // extents (Ruling F8b): the store is 0x200's bytes with 4 of them
+    // again at offset 2.
+    w.group.fill(0xee, 0x400, 0x410);
+    expect(await w.submit(5, [[OP_BUFFER_READ, [1, 1, 5, 0]]], KGPU_ACCESS_WRITE, [[0x400, 2], [0x408, 3]]))
+      .toEqual([KGPU_COMPLETION_RETIRED, 5, 0]);
+    const store = [...w.group.subarray(0x200, 0x202), ...w.group.subarray(0x200, 0x204), ...w.group.subarray(0x206, 0x208)];
+    expect([...w.group.subarray(0x400, 0x403), ...w.group.subarray(0x408, 0x40c)])
+      .toEqual([...store.slice(1, 3), 0xee, ...store.slice(3, 6), 0xee]);
+    expect(await w.submit(6, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0, ARRAY_BUFFER]]], KGPU_ACCESS_READ,
       [[w.groupBytes - 4, 8]])).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 6, -EFAULT]);
     // Vertex arrays reach the WebGL 2 backend through the imports: an
     // array of buffer 1's other-data twin, enabled, then disabled with a

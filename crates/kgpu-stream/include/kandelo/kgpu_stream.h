@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x9u)
+#define KGPU_STREAM_VERSION (0xau)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -39,6 +39,7 @@
 #define KGPU_OP_ATTRIB_POINTER (28u)
 #define KGPU_OP_ATTRIB_ENABLE (29u)
 #define KGPU_OP_ATTRIB_CURRENT (30u)
+#define KGPU_OP_BUFFER_READ (31u)
 #define KGPU_MAX_VERTEX_STRIDE (255u)
 #define KGPU_MAX_SURFACE_DIM (4096u)
 #define KGPU_BUFFER_MAX_SIZE (67108864u)
@@ -141,8 +142,12 @@ struct __attribute__((packed)) kgpu_generate_mipmap { uint32_t texture; };
  * KGPU_BUFFER_MAX_SIZE bytes. */
 struct __attribute__((packed)) kgpu_buffer_create { uint32_t buffer; };
 struct __attribute__((packed)) kgpu_buffer_destroy { uint32_t buffer; };
-struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src; };
+/* target: GL_ELEMENT_ARRAY_BUFFER for a store specified while bound as
+ * indices, else GL_ARRAY_BUFFER (stream version 10). */
+struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src, target; };
 struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src; };
+/* Copy a region of a store into WRITE entry `dst` of the buffer table. */
+struct __attribute__((packed)) kgpu_buffer_read { uint32_t buffer, offset, size, dst; };
 /* Renderbuffers and framebuffer objects: nonzero names unique in the
  * context; formats, attachment points and kinds are the GLES 2.0
  * enumerants (kind 0 detaches); level is 0; binding framebuffer 0
@@ -179,8 +184,9 @@ _Static_assert(sizeof(struct kgpu_texture_param) == 12, "kgpu_texture_param ABI 
 _Static_assert(sizeof(struct kgpu_generate_mipmap) == 4, "kgpu_generate_mipmap ABI size");
 _Static_assert(sizeof(struct kgpu_buffer_create) == 4, "kgpu_buffer_create ABI size");
 _Static_assert(sizeof(struct kgpu_buffer_destroy) == 4, "kgpu_buffer_destroy ABI size");
-_Static_assert(sizeof(struct kgpu_buffer_data) == 16, "kgpu_buffer_data ABI size");
+_Static_assert(sizeof(struct kgpu_buffer_data) == 20, "kgpu_buffer_data ABI size");
 _Static_assert(sizeof(struct kgpu_buffer_sub_data) == 16, "kgpu_buffer_sub_data ABI size");
+_Static_assert(sizeof(struct kgpu_buffer_read) == 16, "kgpu_buffer_read ABI size");
 _Static_assert(sizeof(struct kgpu_renderbuffer_create) == 4, "kgpu_renderbuffer_create ABI size");
 _Static_assert(sizeof(struct kgpu_renderbuffer_destroy) == 4, "kgpu_renderbuffer_destroy ABI size");
 _Static_assert(sizeof(struct kgpu_renderbuffer_storage) == 16, "kgpu_renderbuffer_storage ABI size");

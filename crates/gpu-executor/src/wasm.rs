@@ -195,6 +195,9 @@ unsafe extern "C" {
     fn import_buffer_sub_data(context: u32, buffer: u32, twin: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
     #[link_name = "seed_buffer"]
     fn import_seed_buffer(context: u32, buffer: u32, from: u32, size: u32, usage: u32) -> i32;
+    /// Writes the region across the extents (`Backend::read_buffer`).
+    #[link_name = "read_buffer"]
+    fn import_read_buffer(context: u32, buffer: u32, twin: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
     #[link_name = "attrib_pointer"]
     fn import_attrib_pointer(context: u32, index: u32, buffer: u32, size: i32, type_: u32, normalized: u32, stride: i32, offset: u32) -> i32;
     #[link_name = "attrib_enable"]
@@ -434,6 +437,9 @@ impl Backend for ImportBackend {
     }
     fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32> {
         status(unsafe { import_seed_buffer(context, buffer, from as u32, size, usage) })
+    }
+    fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32> {
+        status(unsafe { import_read_buffer(context, buffer, twin as u32, offset, dst.as_ptr() as u32, dst.len() as u32) })
     }
     fn attrib_pointer(&mut self, context: u32, p: &AttribPointer) -> Result<(), i32> {
         let normalized = u32::from(p.normalized);

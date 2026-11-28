@@ -186,6 +186,13 @@ pub trait Backend {
     /// wait (for WebGL 2 a `getBufferSubData` of `from`, since WebGL 2
     /// copies no data between the two types). Failure is a negative errno.
     fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32>;
+    /// Copy the store bytes at `offset` of a twin across `dst`, byte ranges
+    /// of the memory group's backing (exactly the region's length; the
+    /// executor has checked the region lies inside the store and `dst` is
+    /// a WRITE buffer). The platform may wait for the GPU's earlier writes
+    /// to the twin; the guest waits for the submission. Failure is a
+    /// negative errno.
+    fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32>;
     /// Make generic attribute `index`'s array read the other-data twin of
     /// `pointer.buffer`, which exists, with the layout `pointer` gives. The
     /// executor has checked it against `kgpu_stream::vtx`. The context's
@@ -319,6 +326,9 @@ impl Backend for NullBackend {
         Err(ENODEV)
     }
     fn seed_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn read_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: &[Extent]) -> Result<(), i32> {
         Err(ENODEV)
     }
     fn attrib_pointer(&mut self, _: u32, _: &AttribPointer) -> Result<(), i32> {
@@ -514,6 +524,13 @@ pub enum Call {
         from: Twin,
         size: u32,
         usage: u32,
+    },
+    ReadBuffer {
+        context: u32,
+        buffer: u32,
+        twin: Twin,
+        offset: u32,
+        dst: Vec<Extent>,
     },
     AttribPointer {
         context: u32,
@@ -781,6 +798,10 @@ impl Backend for RecordingBackend {
     fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32> {
         self.calls.push(Call::SeedBuffer { context, buffer, from, size, usage });
         self.seed_result
+    }
+    fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32> {
+        self.calls.push(Call::ReadBuffer { context, buffer, twin, offset, dst: dst.to_vec() });
+        Ok(())
     }
     fn attrib_pointer(&mut self, context: u32, pointer: &AttribPointer) -> Result<(), i32> {
         self.calls.push(Call::AttribPointer { context, pointer: *pointer });

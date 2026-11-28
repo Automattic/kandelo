@@ -283,17 +283,26 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     // The shell hands each upload in a buffer of its own, at offset 0.
     return new Uint16Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >> 1);
   };
+  /** Bind the upload vertex array object, creating it the first time;
+   * false if it cannot be created. */
+  const bindUploadVertexArray = (): boolean => {
+    uploadVertexArray ??= gl.createVertexArray();
+    if (!uploadVertexArray) return false;
+    gl.bindVertexArray(uploadVertexArray);
+    return true;
+  };
   /** Bind twin `twin` of the context's buffer `name` for a store or a
-   * first bind, and return the target, or null if it has no such twin. */
-  const bindTwin = (context: number, name: number, twin: number): number | null => {
+   * first bind, and return the target, or a negative errno: -ENOENT if it
+   * has no such twin, -ENOMEM if the upload vertex array object cannot be
+   * created. */
+  const bindTwin = (context: number, name: number, twin: number): number => {
     const buffer = contexts.get(context)?.buffers.get(name)?.[twin];
-    if (!buffer) return null;
+    if (!buffer) return -ENOENT;
     if (twin === OTHER) {
       gl.bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
       return GL.COPY_WRITE_BUFFER;
     }
-    uploadVertexArray ??= gl.createVertexArray();
-    gl.bindVertexArray(uploadVertexArray);
+    if (!bindUploadVertexArray()) return -ENOMEM;
     gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, buffer);
     return GL.ELEMENT_ARRAY_BUFFER;
   };
@@ -523,27 +532,35 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       twins[twin] = buffer;
       state.buffers.set(name, twins);
       // The first bind fixes the WebGL buffer type.
-      bindTwin(context, name, twin);
+      const bound = bindTwin(context, name, twin);
+      if (bound < 0) return bound;
       return status();
     },
     destroyBuffer(context, name, twin) {
       const state = contexts.get(context);
       const twins = state?.buffers.get(name);
       if (!state || !twins?.[twin]) return;
+      // Deleting a buffer detaches it from the bound vertex array object
+      // only (ES 3.0.6 §2.10.1, which WebGL 2 follows), so the VAO that may
+      // hold this twin is bound first: the context's, whose arrays read the
+      // other-data twin, or the upload VAO, which holds an element twin's
+      // binding. A VAO left holding a deleted twin would keep it alive.
+      if (twin === OTHER) gl.bindVertexArray(state.vertexArray);
+      else if (uploadVertexArray) gl.bindVertexArray(uploadVertexArray);
       gl.deleteBuffer(twins[twin]);
       twins[twin] = null;
       if (!twins[OTHER] && !twins[ELEMENT]) state.buffers.delete(name);
     },
     bufferData(context, name, twin, size, usage, data) {
       const target = bindTwin(context, name, twin);
-      if (target === null) return -ENOENT;
+      if (target < 0) return target;
       // Without data WebGL 2 zero-fills the store.
       gl.bufferData(target, data ?? size, usage);
       return status();
     },
     bufferSubData(context, name, twin, offset, data) {
       const target = bindTwin(context, name, twin);
-      if (target === null) return -ENOENT;
+      if (target < 0) return target;
       gl.bufferSubData(target, offset, data);
       return status();
     },
@@ -557,7 +574,19 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       const bytes = new Uint8Array(size);
       gl.getBufferSubData(GL.COPY_READ_BUFFER, 0, bytes);
       if (gl.getError() !== GL.NO_ERROR) return -EIO;
-      gl.bufferData(bindTwin(context, name, 1 - from)!, bytes, usage);
+      const target = bindTwin(context, name, 1 - from);
+      if (target < 0) return target;
+      gl.bufferData(target, bytes, usage);
+      return status();
+    },
+    readBuffer(context, name, twin, offset, out) {
+      const buffer = contexts.get(context)?.buffers.get(name)?.[twin];
+      if (!buffer) return -ENOENT;
+      // Either type may be read at COPY_READ_BUFFER. The read waits for
+      // the GPU's earlier writes to it, in this worker; the guest waits
+      // for the submission.
+      gl.bindBuffer(GL.COPY_READ_BUFFER, buffer);
+      gl.getBufferSubData(GL.COPY_READ_BUFFER, offset, out);
       return status();
     },
     attribPointer(context, index, name, size, type, normalized, stride, offset) {

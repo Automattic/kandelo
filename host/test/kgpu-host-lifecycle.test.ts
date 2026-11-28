@@ -10,7 +10,7 @@ import { createWebgl2Backend } from "../src/kgpu/webgl2-backend";
 import {
   createWebGL2Context, type DoubleBuffer, type DoubleRenderbuffer, type DoubleTexture, type DoubleVertexArray,
 } from "./support/kgpu-webgl2-double";
-import { EEXIST, EINVAL, EIO, ENOENT } from "../src/kgpu/backend";
+import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM } from "../src/kgpu/backend";
 
 const SCISSOR_TEST = 0x0c11, RGBA8 = 0x8058, DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0;
 
@@ -498,7 +498,10 @@ describe("WebGL 2 backend", () => {
   });
 
   /** The double, with every buffer it creates recorded. */
-  function bufferDouble() {
+  /** The double, recording the buffers and vertex array objects it
+   * makes; past `vertexArrayLimit` of them, `createVertexArray` returns
+   * null, as a WebGL 2 context out of memory does. */
+  function bufferDouble(vertexArrayLimit = Infinity) {
     const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
     const inner = context.gl as unknown as Record<string, (...args: unknown[]) => unknown>;
     const buffers: DoubleBuffer[] = [];
@@ -506,7 +509,12 @@ describe("WebGL 2 backend", () => {
       get(target, key) {
         if (key === "createBuffer") return () => { const b = inner.createBuffer!() as DoubleBuffer; buffers.push(b); return b; };
         if (key === "createVertexArray") {
-          return () => { const v = inner.createVertexArray!() as DoubleVertexArray; vertexArrays.push(v); return v; };
+          return () => {
+            if (vertexArrays.length >= vertexArrayLimit) return null;
+            const v = inner.createVertexArray!() as DoubleVertexArray;
+            vertexArrays.push(v);
+            return v;
+          };
         }
         return Reflect.get(target, key);
       },
@@ -606,6 +614,44 @@ describe("WebGL 2 backend", () => {
     expect(element!.type).toBe("element");
     expect(backend.attribPointer(1, 1, 9, 3, FLOAT, 0, 12, 0)).toBe(-ENOENT);
     expect(backend.attribPointer(1, 1, 3, 3, FLOAT, 0, 6, 0)).toBe(-EIO);
+  });
+
+  it("deletes each twin under the VAO that holds it, and reads stores back (Ruling F8b)", () => {
+    const { context, buffers, vertexArrays } = bufferDouble();
+    const backend = createWebgl2Backend(context);
+    for (const c of [1, 2]) expect(backend.createContext(c)).toBe(0);
+    const [vao1, vao2] = vertexArrays;
+    for (const twin of [OTHER, ELEMENT]) expect(backend.createBuffer(1, 3, twin)).toBe(0);
+    const [other, element] = buffers;
+    const upload = vertexArrays[2]!;
+    expect(backend.bufferData(1, 3, OTHER, 4, STATIC_DRAW, Uint8Array.of(1, 2, 3, 4))).toBe(0);
+    expect(backend.attribPointer(1, 0, 3, 4, UNSIGNED_BYTE, 0, 4, 0)).toBe(0);
+    // Another context's work leaves its own VAO bound; the deletes still
+    // detach each twin from the VAO that holds it.
+    expect(backend.createBuffer(2, 1, OTHER)).toBe(0);
+    expect(backend.attribPointer(2, 0, 1, 4, UNSIGNED_BYTE, 0, 4, 0)).toBe(0);
+    expect([vao1!.attribs[0]!.buffer, upload.element]).toEqual([other, element]);
+    backend.destroyBuffer(1, 3, OTHER);
+    backend.destroyBuffer(1, 3, ELEMENT);
+    expect([vao1!.attribs[0]!.buffer, upload.element, other!.deleted, element!.deleted]).toEqual([null, null, true, true]);
+    expect(vao2!.attribs[0]!.buffer).toBe(buffers[2]);
+    // A read copies a region of either twin's store, through
+    // COPY_READ_BUFFER; a region past the store is a refusal (EIO).
+    expect(backend.createBuffer(1, 4, ELEMENT)).toBe(0);
+    expect(backend.bufferData(1, 4, ELEMENT, 5, STATIC_DRAW, Uint8Array.of(9, 8, 7, 6, 5))).toBe(0);
+    const out = new Uint8Array(3);
+    expect(backend.readBuffer(1, 4, ELEMENT, 1, out)).toBe(0);
+    expect(Array.from(out)).toEqual([8, 7, 6]);
+    expect(backend.readBuffer(1, 4, ELEMENT, 3, out)).toBe(-EIO);
+    expect(backend.readBuffer(1, 4, OTHER, 0, out)).toBe(-ENOENT);
+  });
+
+  it("refuses an element twin when the upload VAO cannot be created (-ENOMEM)", () => {
+    const { context } = bufferDouble(1);
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createBuffer(1, 3, ELEMENT)).toBe(-ENOMEM);
+    expect(backend.bufferData(1, 3, ELEMENT, 1, STATIC_DRAW, null)).toBe(-ENOMEM);
   });
 
   it("disabled_array_uses_current_value: enables are VAO state, current values the context's", () => {
