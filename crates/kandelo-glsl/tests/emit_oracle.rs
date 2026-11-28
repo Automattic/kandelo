@@ -10,7 +10,12 @@
 //! - link with glslang's linker, both stages in one program (`-l`), which
 //!   checks the interface between them;
 //! - keep WebGL 2's identifier rules: no `webgl_` or `_webgl_` prefix,
-//!   no identifier longer than 1024 characters.
+//!   no identifier longer than 1024 characters;
+//! - keep WebGL 2's operator rules (WebGL 2.0, "Disallowed variants of
+//!   GLSL ES 3.00 operators"): no sequence operand and no `?:` result of
+//!   type void, array, or structure containing an array. glslang accepts
+//!   these, so [`webgl_operator_errors`] reads them from glslang's typed
+//!   syntax tree (`-i`) of each emitted shader.
 //!
 //! The corpus calls no texture function, writes no `gl_FragData` and
 //! indexes nothing dynamically, so [`TARGETED`] adds programs that
@@ -257,6 +262,40 @@ const TARGETED: &[(&str, &str, &str, &[(&str, u32)])] = &[
         &[],
     ),
     (
+        "sequence and selection operands WebGL 2 refuses",
+        vs!(
+            "struct S { float a[2]; float b; };\nuniform S u, w;\nuniform float arr[2];\n\
+             uniform bool c;\nuniform int i;\n\
+             void f(inout float x) { x += 1.0; }\nvoid g() {}\n\
+             float h(S s, float y[2]) { return s.b + y[1]; }\n\
+             void set(out float x, float z) { x = z; }\n\
+             void take(float y[2], out float x, S s) { x = y[0] + s.b; }\n\
+             void sets(out S s, float z) { s.b = z; s.a[0] = z; s.a[1] = z; }\n\
+             float seti(out float x, float y[2]) { x = y[1]; return x; }",
+            "float k = 0.0; float t[3]; S ss[2]; int n = 0; \
+             (f(k), k); k++, f(k); for (int j = 0; j < 2; j++, f(k)) {} \
+             c ? f(k) : g(); c ? (k++, g()) : f(k); \
+             k += (k, arr)[1]; k += h((k, u), (k, arr)); k += (c ? u : w).b; \
+             k += h(c ? u : w, arr); k += (c ? (k, u) : (c ? w : u)).a[i]; \
+             (u, k); (arr, k++); (ss[n++], k); (ss[i], u, arr); \
+             set(t[i], 1.0); (set(t[i], 2.0), k); for (; k < 9.0; set(t[i], k), k++) {} \
+             take(arr, t[i], u); take((k, arr), t[i], c ? u : w); (take(arr, t[i], u), 0); \
+             sets(ss[i], k); sets(ss[n++], (k, 3.0)); k += seti(t[i], arr) + seti(t[n], (k, arr)); \
+             float r = (k, t[i] = 2.0); \
+             o = vec4(k, t[0], ss[0].b + ss[1].a[1], r);"
+        ),
+        fs!(
+            "uniform sampler2D tex[2];\nuniform int j;\n\
+             void three(sampler2D a, inout vec4 acc) { acc += texture2D(a, o.xy); }\n\
+             void put(sampler2D a, out float x) { x = texture2D(a, o.xy).x; }",
+            "vec4 acc = vec4(0.0); float q[2]; float k = 0.0; \
+             for (int i = 0; i < 2; i++) { (three(tex[i], acc), k++); put(tex[i], q[j]); \
+             (put(tex[i], q[j]), k++); k > 1.0 ? three(tex[i], acc) : put(tex[i], q[j]); } \
+             gl_FragColor = acc + vec4(q[0], k, 0.0, 0.0);"
+        ),
+        &[],
+    ),
+    (
         "depth range and built-ins",
         vs!(
             "",
@@ -328,6 +367,51 @@ struct Program {
     fragment: PathBuf,
 }
 
+/// glslang's output for each file, compiled with `flags` (`-i` adds the
+/// typed syntax tree of each file that compiles).
+fn glslang_outputs(
+    tool: &str,
+    conf: &Path,
+    dir: &Path,
+    files: &[PathBuf],
+    flags: &[&str],
+) -> Vec<(PathBuf, String)> {
+    let mut outputs = Vec::new();
+    for batch in files.chunks(BATCH) {
+        let out = Command::new(tool)
+            .current_dir(dir)
+            .args(flags)
+            .arg(conf)
+            .args(batch)
+            .output()
+            .expect("run glslangValidator");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let first = outputs.len();
+        let mut current: Option<&PathBuf> = None;
+        let mut messages = String::new();
+        for line in text.lines() {
+            if let Some(f) = batch.iter().find(|f| f.to_str() == Some(line.trim())) {
+                if let Some(c) = current {
+                    outputs.push((c.clone(), std::mem::take(&mut messages)));
+                }
+                current = Some(f);
+            } else {
+                messages.push_str(line);
+                messages.push('\n');
+            }
+        }
+        if let Some(c) = current {
+            outputs.push((c.clone(), messages));
+        }
+        let failed = outputs[first..].iter().any(|(_, m)| m.contains("ERROR: "));
+        assert!(
+            out.status.success() || failed,
+            "glslangValidator failed without reporting a file error:\n{text}"
+        );
+    }
+    outputs
+}
+
 /// glslang's messages for each file it reports with errors.
 fn compile_errors(
     tool: &str,
@@ -335,41 +419,108 @@ fn compile_errors(
     dir: &Path,
     files: &[PathBuf],
 ) -> Vec<(PathBuf, String)> {
-    let mut failed = Vec::new();
-    for batch in files.chunks(BATCH) {
-        let out = Command::new(tool)
-            .current_dir(dir)
-            .arg(conf)
-            .args(batch)
-            .output()
-            .expect("run glslangValidator");
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut current: Option<&PathBuf> = None;
-        let mut messages = String::new();
-        let mut flush = |file: Option<&PathBuf>, messages: &mut String| {
-            if let Some(f) = file {
-                if messages.contains("ERROR: ") {
-                    failed.push((f.clone(), std::mem::take(messages)));
+    glslang_outputs(tool, conf, dir, files, &[])
+        .into_iter()
+        .filter(|(_, m)| m.contains("ERROR: "))
+        .collect()
+}
+
+/// One node of glslang's syntax tree dump: its depth, its text, and its
+/// type (the last parenthesized group of the line, if any).
+fn ast_node(line: &str) -> Option<(usize, &str, &str)> {
+    // `<string>:<line>` then two spaces per level, then the node.
+    let (loc, rest) = line.split_once(' ')?;
+    if !loc.contains(':') || !loc.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let body = rest.trim_start_matches(' ');
+    let depth = rest.len() - body.len();
+    let ty = match body.strip_suffix(')') {
+        Some(inner) => {
+            let mut level = 1;
+            let mut start = None;
+            for (i, c) in inner.char_indices().rev() {
+                match c {
+                    ')' => level += 1,
+                    '(' => {
+                        level -= 1;
+                        if level == 0 {
+                            start = Some(i);
+                            break;
+                        }
+                    }
+                    _ => {}
                 }
             }
-            messages.clear();
-        };
-        for line in text.lines() {
-            if let Some(f) = batch.iter().find(|f| f.to_str() == Some(line.trim())) {
-                flush(current, &mut messages);
-                current = Some(f);
-            } else {
-                messages.push_str(line);
-                messages.push('\n');
+            start.map_or("", |i| &inner[i + 1..])
+        }
+        None => "",
+    };
+    Some((depth, body, ty))
+}
+
+/// Whether a glslang type is one WebGL 2 refuses as a sequence operand
+/// or a `?:` result: void, an array, or a structure containing an array
+/// (glslang writes a structure's fields within its type).
+fn webgl_refused_operand(ty: &str) -> bool {
+    ty.trim_end().ends_with("void") || ty.contains("-element array of")
+}
+
+/// WebGL 2's operator rules (WebGL 2.0, "Disallowed variants of GLSL ES
+/// 3.00 operators"): the sequence operands and `?:` results in glslang's
+/// syntax tree `ast` of type void, array or structure containing an
+/// array.
+fn webgl_operator_errors(ast: &str) -> Vec<String> {
+    let nodes: Vec<(usize, &str, &str)> = ast.lines().filter_map(ast_node).collect();
+    // The children of node `i`: the following nodes one level deeper, up
+    // to the next node at its level or above.
+    let children = |i: usize| {
+        let depth = nodes[i].0;
+        let mut child = None;
+        let mut out = Vec::new();
+        for &(d, b, t) in &nodes[i + 1..] {
+            if d <= depth {
+                break;
+            }
+            if child.is_none_or(|c| d <= c) {
+                child = Some(d);
+                out.push((b, t));
             }
         }
-        flush(current, &mut messages);
-        assert!(
-            out.status.success() || !failed.is_empty(),
-            "glslangValidator failed without reporting a file error:\n{text}"
-        );
+        out
+    };
+    let mut errors = Vec::new();
+    for (i, &(_, body, ty)) in nodes.iter().enumerate() {
+        if body.starts_with("Test condition and select") {
+            // glslang dumps `if` statements as selections too. The
+            // emitter braces every `if` body, so an `if` branch is a
+            // block (`Sequence`) or absent, and `?:` has two expression
+            // branches.
+            let c = children(i);
+            let branch = |label: &str| {
+                c.iter()
+                    .position(|(b, _)| *b == label)
+                    .and_then(|k| c.get(k + 1))
+                    .map(|(b, _)| *b)
+            };
+            let expression = |b: Option<&str>| b.is_some_and(|b| !b.starts_with("Sequence"));
+            if expression(branch("true case"))
+                && expression(branch("false case"))
+                && webgl_refused_operand(ty)
+            {
+                errors.push(format!("'?:' of type{ty}"));
+            }
+        }
+        if body.starts_with("Comma") {
+            for (b, t) in children(i) {
+                if webgl_refused_operand(t) {
+                    let name: String = b.chars().take(48).collect();
+                    errors.push(format!("',' operand {name} of type{t}"));
+                }
+            }
+        }
     }
-    failed
+    errors
 }
 
 /// glslang's link of one program: `None` when it links.
@@ -524,6 +675,22 @@ fn oracle_reports_failures() {
         "a type mismatch links"
     );
     assert!(webgl_identifier_errors("webgl_x _webgl_y ok").len() == 2);
+
+    // The operator lint sees each shape WebGL 2 refuses, and only those.
+    let ops = dir.join("ops.vert");
+    std::fs::write(
+        &ops,
+        "#version 300 es\nstruct S { highp float a[2]; highp float b; };\nuniform S u, w;\n\
+         uniform highp float arr[2];\nuniform bool c;\nvoid g() {}\nvoid main() {\n\
+         highp float k = 0.0;\n(g(), k);\nk += (k, arr)[1];\nk += (c ? u : w).b;\n\
+         c ? g() : g();\nif (c) { g(); } else { g(); }\nk += (k, 1.0) + (c ? k : 1.0);\ngl_Position = vec4(k);\n}\n",
+    )
+    .unwrap();
+    let out = glslang_outputs(&tool, &conf, &dir, std::slice::from_ref(&ops), &["-i"]);
+    assert_eq!(out.len(), 1);
+    assert!(!out[0].1.contains("ERROR: "), "{}", out[0].1);
+    let refused = webgl_operator_errors(&out[0].1);
+    assert_eq!(refused.len(), 4, "{refused:?}\n{}", out[0].1);
 }
 
 #[test]
@@ -598,20 +765,39 @@ fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
         .flat_map(|p| [p.vertex.clone(), p.fragment.clone()])
         .collect();
     let mut compile_failed = BTreeSet::new();
-    for (file, messages) in compile_errors(&tool, &conf, &dir, &files) {
+    let (mut linted, mut refused_files) = (0, 0);
+    for (file, messages) in glslang_outputs(&tool, &conf, &dir, &files, &["-i"]) {
         let p = programs
             .iter()
             .find(|p| p.vertex == file || p.fragment == file)
             .unwrap();
-        compile_failed.insert(p.case.clone());
-        let source = std::fs::read_to_string(&file).unwrap_or_default();
-        let _ = writeln!(
-            failures,
-            "  {} ({}) does not compile as GLSL ES 3.00:\n{messages}{source}",
-            p.case,
-            file.display()
-        );
+        let source = || std::fs::read_to_string(&file).unwrap_or_default();
+        if messages.contains("ERROR: ") {
+            refused_files += 1;
+            compile_failed.insert(p.case.clone());
+            let _ = writeln!(
+                failures,
+                "  {} ({}) does not compile as GLSL ES 3.00:\n{messages}{}",
+                p.case,
+                file.display(),
+                source()
+            );
+            continue;
+        }
+        linted += 1;
+        let refused = webgl_operator_errors(&messages);
+        if !refused.is_empty() {
+            let _ = writeln!(
+                failures,
+                "  {} ({}) uses operators WebGL 2 refuses: {refused:?}\n{}",
+                p.case,
+                file.display(),
+                source()
+            );
+        }
     }
+    // Every file was reported, and each that compiled was linted.
+    assert_eq!(linted + refused_files, files.len(), "glslang skipped files");
 
     // Both stages linked, in parallel.
     let next = Mutex::new(0usize);

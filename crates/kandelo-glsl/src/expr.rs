@@ -104,10 +104,21 @@ impl Checker<'_> {
             ExprKind::Conditional(c, a, b) => self.conditional(c, a, b),
             ExprKind::Comma(list) => {
                 let mut ty = Type::ERROR;
+                let mut refused = false;
                 for x in list {
                     ty = self.expr(x);
+                    if !refused && self.types.contains_sampler(ty) {
+                        // §4.1.7: a sampler is an operand only of
+                        // indexing, field selection and parentheses.
+                        self.error(
+                            x.loc,
+                            "a sampler, or a value holding one, cannot be an operand of ',' \
+                             (§4.1.7)",
+                        );
+                        refused = true;
+                    }
                 }
-                ty
+                if refused { Type::ERROR } else { ty }
             }
         };
         e.ty = self.types.intern(ty);
@@ -420,6 +431,16 @@ impl Checker<'_> {
         }
         if aty.is_array() {
             self.error(a.loc, "the branches of '?:' cannot be arrays (§5.9)");
+            return Type::ERROR;
+        }
+        if self.types.contains_sampler(aty) {
+            // §4.1.7: a sampler is an operand only of indexing, field
+            // selection and parentheses, and a value holding one exists
+            // only as a uniform or a parameter.
+            self.error(
+                a.loc,
+                "the branches of '?:' cannot be samplers or hold one (§4.1.7)",
+            );
             return Type::ERROR;
         }
         aty

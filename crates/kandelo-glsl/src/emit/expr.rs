@@ -1,14 +1,15 @@
 //! Expressions (see the module documentation of [`super`]): every
 //! operator parenthesized, texture functions renamed, dynamic indices
-//! clamped and their stores guarded (ruling F2), and sampler-array
-//! arguments selected by helpers (ruling F1).
+//! clamped and their stores guarded (ruling F2), sampler-array arguments
+//! selected by helpers (ruling F1), and no `,` operand or `?:` result of
+//! a type WebGL 2 refuses there (forwarders, [`Forward`]).
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use super::stage::{Emitter, float_literal, int_literal, literal};
+use super::stage::{Emitter, Forward, float_literal, int_literal, literal};
 use crate::Stage;
 use crate::ast::*;
 use crate::builtins::BuiltinId;
@@ -94,6 +95,8 @@ enum Slot {
         text: String,
         ty: Type,
         direction: ParameterDirection,
+        /// The parameter's precision, where the callee declares one.
+        precision: Option<Precision>,
     },
     /// A sampler (or a value holding one) selected through a dynamic
     /// index: resolved by a helper.
@@ -134,7 +137,7 @@ impl Emitter<'_> {
                     _ => out.push_str(&self.unit.symbols[name.sym]),
                 }
             }
-            ExprKind::Call(call) => self.call(e, call, out),
+            ExprKind::Call(call) => self.call(e, call, out, false),
             ExprKind::Unary(op, operand) => self.unary(*op, operand, out),
             ExprKind::Binary(chain) => {
                 out.push('(');
@@ -156,26 +159,206 @@ impl Emitter<'_> {
                     out.push(')');
                 }
             }
-            ExprKind::Conditional(c, a, b) => {
-                out.push('(');
-                self.expr(c, out);
-                out.push_str(" ? ");
-                self.expr(a, out);
-                out.push_str(" : ");
-                self.expr(b, out);
-                out.push(')');
+            ExprKind::Conditional(c, a, b) => self.selection(e, c, a, b, out),
+            ExprKind::Comma(list) => self.sequence(e, list, out),
+        }
+    }
+
+    // ---- Sequences and selections (WebGL 2's operator rules) ---------------
+
+    /// Whether WebGL 2 refuses a `,` operand or `?:` result of type `ty`
+    /// (WebGL 2.0, "Disallowed variants of GLSL ES 3.00 operators"): void,
+    /// an array, or a structure containing one.
+    fn refused_operand(&self, ty: Type) -> bool {
+        ty == Type::VOID || self.c.types.contains_array(ty)
+    }
+
+    /// Whether evaluating `e` has no effect: no assignment, `++`, `--` or
+    /// user function call (which may write globals) in it.
+    fn is_pure(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Identifier(..)
+            | ExprKind::IntConstant(_)
+            | ExprKind::FloatConstant(_)
+            | ExprKind::BoolConstant(_) => true,
+            ExprKind::Index(base, index, _) => self.is_pure(base) && self.is_pure(index),
+            ExprKind::Field(base, _) => self.is_pure(base),
+            ExprKind::Call(call) => {
+                matches!(call.target, Target::Builtin(_) | Target::Constructor)
+                    && call.args.iter().all(|a| self.is_pure(a))
             }
-            ExprKind::Comma(list) => {
-                out.push('(');
-                for (i, x) in list.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    self.expr(x, out);
+            ExprKind::Unary(op, x) => {
+                matches!(op, UnaryOp::Plus | UnaryOp::Minus | UnaryOp::Not) && self.is_pure(x)
+            }
+            ExprKind::Binary(chain) => {
+                self.is_pure(&chain.first) && chain.rest.iter().all(|l| self.is_pure(&l.operand))
+            }
+            ExprKind::Assign(..) => false,
+            ExprKind::Conditional(c, a, b) => self.is_pure(c) && self.is_pure(a) && self.is_pure(b),
+            ExprKind::Comma(list) => list.iter().all(|x| self.is_pure(x)),
+        }
+    }
+
+    /// `e` where its value is discarded, as an operand WebGL 2 accepts: a
+    /// void call through a forwarder that returns 0, a void sequence or
+    /// selection with such operands, and an array (or a structure holding
+    /// one) left out when it has no effect, else stored by a forwarder.
+    fn discarded(&mut self, e: &Expr) -> Option<String> {
+        let ty = self.type_of(e);
+        let mut text = String::new();
+        if ty == Type::VOID {
+            match &e.kind {
+                ExprKind::Call(call) => self.call(e, call, &mut text, true),
+                ExprKind::Comma(_) | ExprKind::Conditional(..) => self.expr(e, &mut text),
+                _ => {
+                    debug_assert!(false, "a void expression that is not a call, `,` or `?:`");
+                    self.expr(e, &mut text);
                 }
-                out.push(')');
+            }
+            return Some(text);
+        }
+        if !self.c.types.contains_array(ty) {
+            self.expr(e, &mut text);
+            return Some(text);
+        }
+        if self.is_pure(e) {
+            return None;
+        }
+        let t = self.temp("_gt", ty, None);
+        let assign = self.forwarder(Forward::Assign(ty, None));
+        self.expr(e, &mut text);
+        Some(format!("{assign}({t}, {text})"))
+    }
+
+    /// A sequence, with each operand one WebGL 2 accepts. The operands
+    /// before the last are [`Self::discarded`]. A void sequence ends in
+    /// its last operand discarded, so its value is an int, which nothing
+    /// reads. A sequence of array type (or of a structure holding one) is
+    /// `_gq(<earlier operands, 0>, <last>)`: the arguments are evaluated
+    /// in order (GLSL ES 3.00.6 §6.1.1), and the forwarder returns the
+    /// last.
+    fn sequence(&mut self, e: &Expr, list: &[Expr], out: &mut String) {
+        let ty = self.type_of(e);
+        let Some((last, rest)) = list.split_last() else {
+            return;
+        };
+        let mut parts = Vec::with_capacity(rest.len());
+        for x in rest {
+            if let Some(t) = self.discarded(x) {
+                parts.push(t);
             }
         }
+        let last_text = if ty == Type::VOID {
+            self.discarded(last).unwrap_or_else(|| String::from("0"))
+        } else {
+            self.expr_text(last)
+        };
+        if self.c.types.contains_array(ty) && !parts.is_empty() {
+            let seq = self.forwarder(Forward::Seq(ty, None));
+            let _ = write!(out, "{seq}(({}, 0), {last_text})", parts.join(", "));
+            return;
+        }
+        if self.c.types.contains_array(ty) {
+            out.push_str(&last_text);
+            return;
+        }
+        out.push('(');
+        for p in &parts {
+            out.push_str(p);
+            out.push_str(", ");
+        }
+        out.push_str(&last_text);
+        out.push(')');
+    }
+
+    /// A selection. A void one selects between its branches discarded
+    /// (ints). One of a structure holding an array (GLSL ES 1.00 refuses
+    /// array branches) stores the chosen branch in a temporary and yields
+    /// it: `_gq((c ? _ga(t, a) : _ga(t, b)), t)`, so only the chosen
+    /// branch is evaluated, as `?:` requires (§5.9).
+    fn selection(&mut self, e: &Expr, c: &Expr, a: &Expr, b: &Expr, out: &mut String) {
+        let ty = self.type_of(e);
+        let ct = self.expr_text(c);
+        if ty == Type::VOID {
+            let at = self.discarded(a).unwrap_or_else(|| String::from("0"));
+            let bt = self.discarded(b).unwrap_or_else(|| String::from("0"));
+            let _ = write!(out, "({ct} ? {at} : {bt})");
+        } else if self.refused_operand(ty) {
+            let t = self.temp("_gt", ty, None);
+            let assign = self.forwarder(Forward::Assign(ty, None));
+            let at = self.expr_text(a);
+            let bt = self.expr_text(b);
+            let seq = self.forwarder(Forward::Seq(ty, None));
+            let _ = write!(
+                out,
+                "{seq}(({ct} ? {assign}({t}, {at}) : {assign}({t}, {bt})), {t})"
+            );
+        } else {
+            let at = self.expr_text(a);
+            let bt = self.expr_text(b);
+            let _ = write!(out, "({ct} ? {at} : {bt})");
+        }
+    }
+
+    /// The name of forwarder `f`, written before the function being
+    /// emitted the first time it is needed.
+    pub(super) fn forwarder(&mut self, f: Forward) -> String {
+        let n = match self.forwarders.iter().position(|&g| g == f) {
+            Some(n) => n,
+            None => {
+                let n = self.forwarders.len();
+                self.forwarders.push(f);
+                self.write_forwarder(f, n);
+                n
+            }
+        };
+        let prefix = match f {
+            Forward::Void(_) => "_gw",
+            Forward::Assign(..) => "_ga",
+            Forward::Seq(..) => "_gq",
+        };
+        format!("{prefix}{n}")
+    }
+
+    fn write_forwarder(&mut self, f: Forward, n: usize) {
+        let mut t = String::new();
+        match f {
+            Forward::Void(i) => {
+                let func = &self.c.functions[i as usize];
+                let _ = write!(t, "lowp int _gw{n}(");
+                let mut args = Vec::with_capacity(func.params.len());
+                for (j, p) in func.params.iter().enumerate() {
+                    if j > 0 {
+                        t.push_str(", ");
+                    }
+                    let name = format!("_gp{j}");
+                    self.param(p.direction, p.ty, p.precision, &name, &mut t);
+                    args.push(name);
+                }
+                t.push_str(") {\n  ");
+                self.function_name(func.name, &mut t);
+                let _ = write!(t, "({});\n  return 0;\n}}\n", args.join(", "));
+            }
+            Forward::Assign(ty, p) => {
+                let _ = write!(t, "lowp int _ga{n}(");
+                self.param(ParameterDirection::Out, ty, p, "_gd", &mut t);
+                t.push_str(", ");
+                self.param(ParameterDirection::In, ty, p, "_gv", &mut t);
+                t.push_str(") {\n  _gd = _gv;\n  return 0;\n}\n");
+            }
+            Forward::Seq(ty, p) => {
+                let mut ret = String::new();
+                self.param(ParameterDirection::In, ty.element(), p, "", &mut ret);
+                t.push_str(ret.trim_end());
+                if let Some(len) = ty.array {
+                    let _ = write!(t, "[{len}]");
+                }
+                let _ = write!(t, " _gq{n}(lowp int _gd, ");
+                self.param(ParameterDirection::In, ty, p, "_gv", &mut t);
+                t.push_str(") {\n  return _gv;\n}\n");
+            }
+        }
+        self.helper_text.push_str(&t);
     }
 
     fn unary(&mut self, op: UnaryOp, operand: &Expr, out: &mut String) {
@@ -318,7 +501,7 @@ impl Emitter<'_> {
         let mut test = String::new();
         for step in &mut path.steps {
             if let Step::Dynamic(text, n) = step {
-                let t = self.temp("_gt", Type::INT);
+                let t = self.temp("_gt", Type::INT, None);
                 items.push(format!("{t} = {text}"));
                 if !test.is_empty() {
                     test.push_str(" && ");
@@ -364,7 +547,7 @@ impl Emitter<'_> {
         let mut items = Vec::new();
         let test = self.index_temps(&mut path, &mut items);
         let value = rhs.map(|r| {
-            let t = self.temp("_gt", self.type_of(r));
+            let t = self.temp("_gt", self.type_of(r), None);
             let mut text = String::new();
             self.expr(r, &mut text);
             items.push(format!("{t} = {text}"));
@@ -410,17 +593,15 @@ impl Emitter<'_> {
         self.c.types.contains_sampler(self.type_of(e)) && self.has_dynamic_index(e)
     }
 
-    fn call(&mut self, e: &Expr, call: &Call, out: &mut String) {
+    /// A call. `valued` asks for a value WebGL 2 accepts as an operand
+    /// of `,` or `?:`: a void call then goes through a forwarder.
+    fn call(&mut self, e: &Expr, call: &Call, out: &mut String, valued: bool) {
         let mut name = String::new();
-        let directions: Vec<ParameterDirection> = match call.target {
-            Target::Constructor => {
-                self.type_name(self.type_of(e), &mut name);
-                Vec::new()
-            }
-            Target::Builtin(id) => {
-                name.push_str(builtin_name(BuiltinId(id)));
-                Vec::new()
-            }
+        let mut params: Vec<(ParameterDirection, Option<Precision>)> = Vec::new();
+        let mut function = None;
+        match call.target {
+            Target::Constructor => self.type_name(self.type_of(e), &mut name),
+            Target::Builtin(id) => name.push_str(builtin_name(BuiltinId(id))),
             Target::Function(i) => {
                 let f = &self.c.functions[i as usize];
                 self.long.user(&mut name, &self.unit.symbols[f.name]);
@@ -428,18 +609,35 @@ impl Emitter<'_> {
                     name.clear();
                     name.push_str("main");
                 }
-                f.params.iter().map(|p| p.direction).collect()
+                params = f
+                    .params
+                    .iter()
+                    .map(|p| (p.direction, p.precision))
+                    .collect();
+                function = Some(i);
             }
-            Target::Unresolved => Vec::new(),
-        };
-        let direction = |j: usize| directions.get(j).copied().unwrap_or(ParameterDirection::In);
+            Target::Unresolved => debug_assert!(false, "an unresolved call in a checked shader"),
+        }
+        let direction = |j: usize| params.get(j).map_or(ParameterDirection::In, |p| p.0);
+        let precision = |j: usize| params.get(j).and_then(|p| p.1);
+        let ret = self.type_of(e);
         let guard = call
             .args
             .iter()
             .enumerate()
             .any(|(j, a)| direction(j) != ParameterDirection::In && self.has_dynamic_index(a));
         let select = call.args.iter().any(|a| self.sampler_is_dynamic(a));
+        // A void call is an operand of `,` when it is guarded (below) or
+        // when the caller asks for a value: it then returns an int.
+        let int_result = ret == Type::VOID && (guard || valued);
+        debug_assert!(
+            !int_result || function.is_some(),
+            "only user functions are void"
+        );
         if !guard && !select {
+            if let (true, Some(i)) = (int_result, function) {
+                name = self.forwarder(Forward::Void(i));
+            }
             out.push_str(&name);
             out.push('(');
             for (j, a) in call.args.iter().enumerate() {
@@ -460,63 +658,85 @@ impl Emitter<'_> {
         for (j, a) in call.args.iter().enumerate() {
             let ty = self.type_of(a);
             let dir = direction(j);
+            let p = precision(j);
             if self.sampler_is_dynamic(a) {
                 if let Some(path) = self.path(a) {
                     slots.push(Slot::Sampler { path, ty });
                     continue;
                 }
             }
-            if !guard || self.c.types.contains_sampler(ty) {
+            let arrays = self.c.types.contains_array(ty);
+            // In place: without a guard, a value holding a sampler (never
+            // an out argument), and an array (or a structure holding one)
+            // that no later argument can change, so reading it at the call
+            // reads what its turn would.
+            let in_place = !guard
+                || self.c.types.contains_sampler(ty)
+                || (dir == ParameterDirection::In
+                    && arrays
+                    && call.args[j..].iter().all(|b| self.is_pure(b)));
+            if in_place {
                 let mut text = String::new();
                 self.expr(a, &mut text);
                 slots.push(Slot::Value {
                     text,
                     ty,
                     direction: dir,
+                    precision: p,
                 });
                 continue;
             }
-            let t = self.temp("_gp", ty);
-            match dir {
-                ParameterDirection::In => {
-                    let mut text = String::new();
-                    self.expr(a, &mut text);
-                    items.push(format!("{t} = {text}"));
+            let t = self.temp("_gp", ty, None);
+            let path = if dir != ParameterDirection::In && self.has_dynamic_index(a) {
+                let path = self.path(a);
+                debug_assert!(path.is_some(), "a dynamically indexed l-value with no root");
+                path
+            } else {
+                None
+            };
+            match (dir, path) {
+                (ParameterDirection::In, _) => {
+                    let text = self.expr_text(a);
+                    items.push(self.copy(&t, &text, ty, p, false));
                 }
-                _ if self.has_dynamic_index(a) => {
-                    let Some(mut path) = self.path(a) else {
-                        continue;
-                    };
+                (_, Some(mut path)) => {
                     let test = self.index_temps(&mut path, &mut items);
                     if dir == ParameterDirection::InOut {
                         let mut text = String::new();
                         self.path_text(&path, true, &mut text);
-                        items.push(format!("{t} = {text}"));
+                        items.push(self.copy(&t, &text, ty, p, false));
                     }
                     let mut target = String::new();
                     self.path_text(&path, false, &mut target);
-                    stores.push(format!("(({test}) ? ({target} = {t}) : {t})"));
+                    stores.push(if arrays {
+                        let assign = self.forwarder(Forward::Assign(ty, p));
+                        format!("(({test}) ? {assign}({target}, {t}) : 0)")
+                    } else {
+                        format!("(({test}) ? ({target} = {t}) : {t})")
+                    });
                 }
-                _ => {
-                    let mut target = String::new();
-                    self.expr(a, &mut target);
+                (_, None) => {
+                    let target = self.expr_text(a);
                     if dir == ParameterDirection::InOut {
-                        items.push(format!("{t} = {target}"));
+                        items.push(self.copy(&t, &target, ty, p, false));
                     }
-                    stores.push(format!("({target} = {t})"));
+                    stores.push(self.copy(&target, &t, ty, p, true));
                 }
             }
             slots.push(Slot::Value {
                 text: t,
                 ty,
                 direction: dir,
+                precision: p,
             });
         }
 
-        let ret = self.type_of(e);
         let core = if select {
-            self.select_helpers(&name, ret, &slots)
+            self.select_helpers(&name, ret, &slots, int_result)
         } else {
+            if let (true, Some(i)) = (int_result, function) {
+                name = self.forwarder(Forward::Void(i));
+            }
             let mut core = format!("{name}(");
             for (j, s) in slots.iter().enumerate() {
                 if j > 0 {
@@ -533,7 +753,7 @@ impl Emitter<'_> {
             out.push_str(&core);
             return;
         }
-        let result = (ret != Type::VOID).then(|| self.temp("_gp", ret));
+        let result = (ret != Type::VOID).then(|| self.temp("_gp", ret, None));
         out.push('(');
         for item in &items {
             out.push_str(item);
@@ -549,28 +769,71 @@ impl Emitter<'_> {
             out.push_str(", ");
             out.push_str(s);
         }
-        if let Some(r) = &result {
-            let _ = write!(out, ", {r}");
+        match &result {
+            Some(r) => {
+                let _ = write!(out, ", {r}");
+            }
+            // A void call's value is an int (both branches of a void
+            // `?:` must have one type).
+            None if valued => out.push_str(", 0"),
+            None => {}
         }
         out.push(')');
     }
 
+    /// `dst = src` as an operand of `,`: through a forwarder for an array
+    /// or a structure holding one (WebGL 2 refuses those as operands),
+    /// `(dst = src)` with `paren`.
+    fn copy(
+        &mut self,
+        dst: &str,
+        src: &str,
+        ty: Type,
+        p: Option<Precision>,
+        paren: bool,
+    ) -> String {
+        if self.c.types.contains_array(ty) {
+            let assign = self.forwarder(Forward::Assign(ty, p));
+            format!("{assign}({dst}, {src})")
+        } else if paren {
+            format!("({dst} = {src})")
+        } else {
+            format!("{dst} = {src}")
+        }
+    }
+
     // ---- Sampler-array selection (ruling F1) ------------------------------
 
-    /// A helper parameter declaration, highp where the type has precision.
-    fn param(&self, direction: ParameterDirection, ty: Type, name: &str, out: &mut String) {
+    /// A helper parameter declaration, with `precision`, or highp where
+    /// that is not knowable (`None`) and the type has precision.
+    fn param(
+        &self,
+        direction: ParameterDirection,
+        ty: Type,
+        precision: Option<Precision>,
+        name: &str,
+        out: &mut String,
+    ) {
         match direction {
             ParameterDirection::In => {}
             ParameterDirection::Out => out.push_str("out "),
             ParameterDirection::InOut => out.push_str("inout "),
         }
-        self.declaration(ty, Some(Precision::High), name, out);
+        self.declaration(ty, Some(precision.unwrap_or(Precision::High)), name, out);
     }
 
     /// Calls `name` with `slots` through a chain of helpers, one per
     /// dynamic sampler argument, each selecting that argument's element by
     /// its indices and passing the rest on. Returns the call of the first.
-    fn select_helpers(&mut self, name: &str, ret: Type, slots: &[Slot]) -> String {
+    /// With `int_result`, a void callee's helpers return 0, so the call is
+    /// an operand WebGL 2 accepts in `,` and `?:`.
+    fn select_helpers(
+        &mut self,
+        name: &str,
+        ret: Type,
+        slots: &[Slot],
+        int_result: bool,
+    ) -> String {
         let dynamic: Vec<usize> = slots
             .iter()
             .enumerate()
@@ -581,7 +844,7 @@ impl Emitter<'_> {
         self.helpers += dynamic.len() as u32;
         let mut ret_text = String::new();
         if ret == Type::VOID {
-            ret_text.push_str("void");
+            ret_text.push_str(if int_result { "lowp int" } else { "void" });
         } else {
             self.declaration(ret, Some(Precision::High), "", &mut ret_text);
             ret_text.truncate(ret_text.trim_end().len());
@@ -594,18 +857,35 @@ impl Emitter<'_> {
             for (j, s) in slots.iter().enumerate() {
                 let mut p = String::new();
                 match s {
-                    Slot::Value { ty, direction, .. } => {
-                        self.param(*direction, *ty, &format!("_gp{j}"), &mut p);
+                    Slot::Value {
+                        ty,
+                        direction,
+                        precision,
+                        ..
+                    } => {
+                        self.param(*direction, *ty, *precision, &format!("_gp{j}"), &mut p);
                         params.push(p);
                     }
                     Slot::Sampler { ty, path } => {
                         let resolved = dynamic.iter().position(|&x| x == j).unwrap() < t;
                         if resolved {
-                            self.param(ParameterDirection::In, *ty, &format!("_gp{j}"), &mut p);
+                            self.param(
+                                ParameterDirection::In,
+                                *ty,
+                                None,
+                                &format!("_gp{j}"),
+                                &mut p,
+                            );
                             params.push(p);
                         } else {
                             let root = self.var(path.root).ty;
-                            self.param(ParameterDirection::In, root, &format!("_gr{j}"), &mut p);
+                            self.param(
+                                ParameterDirection::In,
+                                root,
+                                None,
+                                &format!("_gr{j}"),
+                                &mut p,
+                            );
                             params.push(p);
                             let mut k = 0;
                             for step in &path.steps {
@@ -664,6 +944,9 @@ impl Emitter<'_> {
             if ret == Type::VOID {
                 select_statement(&path.steps, 0, 0, d, root, &next, &mut body);
                 let _ = writeln!(text, "  {body}");
+                if int_result {
+                    text.push_str("  return 0;\n");
+                }
             } else {
                 select_expr(&path.steps, 0, 0, d, root, &next, &mut body);
                 let _ = writeln!(text, "  return {body};");

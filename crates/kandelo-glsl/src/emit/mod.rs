@@ -60,6 +60,24 @@
 //!   store happens only in range. An `out` or `inout` argument through a
 //!   dynamic index evaluates every argument into a temporary (`_gp<n>`)
 //!   and stores the results back after the call, guarded alike.
+//! - **Operators WebGL 2 refuses** (WebGL 2.0, "Disallowed variants of
+//!   GLSL ES 3.00 operators"): no operand of `,` and no result of `?:`
+//!   is void, an array or a structure containing an array. GLSL ES 1.00
+//!   allows them, and so do the rewrites above, so each goes through a
+//!   forwarder function written before its first user: a void call
+//!   there calls `_gw<n>`, which calls it and returns 0; an array value
+//!   of a sequence is `_gq<n>(<earlier operands, 0>, <last>)`, which
+//!   returns its second argument; a structure-with-array selection
+//!   stores the chosen branch in a temporary (`_ga<n>`, which assigns
+//!   and returns 0) and yields it through `_gq<n>`, so only that branch
+//!   is evaluated; and a guarded call copies such arguments with `_ga<n>`,
+//!   except an `in` array argument that no later argument can change,
+//!   which is passed in place. Arguments are evaluated in order (GLSL ES
+//!   3.00.6 §6.1.1), so evaluation order is the source's. An array
+//!   operand whose value is discarded and that has no effect is left
+//!   out. Local structures are defined at global scope under their
+//!   unique names, so forwarders can name them. The oracle checks the
+//!   rule on glslang's syntax tree of every emitted shader.
 //!
 //! The emitter is a pure function of the IR. Its output is linear in the
 //! input, apart from the select chains, which repeat a call of

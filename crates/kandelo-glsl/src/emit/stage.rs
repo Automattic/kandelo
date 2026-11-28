@@ -27,6 +27,21 @@ pub(super) enum FragOut {
     Data,
 }
 
+/// A forwarder function: what WebGL 2 refuses as an operand of `,` or a
+/// result of `?:` (void, an array, a structure holding one) as a call.
+/// Each is written once per shader, before the first function using it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Forward {
+    /// `lowp int _gw<n>(<f's parameters>)`: calls the void user function
+    /// `f` and returns 0.
+    Void(u32),
+    /// `lowp int _ga<n>(out T d, T v)`: stores `v` in `d` and returns 0.
+    Assign(Type, Option<Precision>),
+    /// `T _gq<n>(lowp int d, T v)`: returns `v`, after its caller has
+    /// evaluated `d`.
+    Seq(Type, Option<Precision>),
+}
+
 pub(super) struct Emitter<'a> {
     pub(super) stage: Stage,
     pub(super) unit: &'a TranslationUnit,
@@ -45,12 +60,14 @@ pub(super) struct Emitter<'a> {
     temps: u32,
     /// Helper functions made so far (`_gh<n>`).
     pub(super) helpers: u32,
+    /// Forwarders made so far, numbered by position (`_gw<n>`, `_ga<n>`,
+    /// `_gq<n>`).
+    pub(super) forwarders: Vec<Forward>,
     /// Declarations the statement being emitted needs before it: the
-    /// temporaries its expressions use, and structures its declarations
-    /// define.
+    /// temporaries its expressions use.
     pub(super) pre: String,
-    /// Helper functions the function being emitted calls, written before
-    /// it.
+    /// Helper functions the function being emitted calls, and the
+    /// structures it defines, written before it.
     pub(super) helper_text: String,
     indent: usize,
 }
@@ -75,6 +92,7 @@ pub(super) fn emit(
         frag: FragOut::None,
         temps: 0,
         helpers: 0,
+        forwarders: Vec::new(),
         pre: String::new(),
         helper_text: String::new(),
         indent: 0,
@@ -319,7 +337,7 @@ impl Emitter<'_> {
     }
 
     /// A function's name.
-    fn function_name(&self, sym: crate::symbol::Symbol, out: &mut String) {
+    pub(super) fn function_name(&self, sym: crate::symbol::Symbol, out: &mut String) {
         match self.sym(sym) {
             "main" if self.frag == FragOut::Data => out.push_str("_kmain"),
             "main" => out.push_str("main"),
@@ -373,12 +391,15 @@ impl Emitter<'_> {
         }
     }
 
-    /// A temporary of type `ty`, highp, declared before the statement.
-    pub(super) fn temp(&mut self, prefix: &str, ty: Type) -> String {
+    /// A temporary of type `ty` declared before the statement, with the
+    /// precision of what it stands for, or highp where that precision is
+    /// not knowable (`None`; see the module documentation).
+    pub(super) fn temp(&mut self, prefix: &str, ty: Type, precision: Option<Precision>) -> String {
         let name = format!("{prefix}{}", self.temps);
         self.temps += 1;
         let mut decl = String::new();
-        self.declaration(ty, Some(Precision::High), &name, &mut decl);
+        let precision = precision.unwrap_or(Precision::High);
+        self.declaration(ty, Some(precision), &name, &mut decl);
         self.pre.push_str(&decl);
         self.pre.push_str(";\n");
         name
@@ -652,7 +673,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn expr_text(&mut self, e: &Expr) -> String {
+    pub(super) fn expr_text(&mut self, e: &Expr) -> String {
         let mut t = String::new();
         self.expr(e, &mut t);
         t
@@ -678,9 +699,12 @@ impl Emitter<'_> {
                     text.push(';');
                     return text;
                 };
+                // A local structure is defined at global scope, before the
+                // function, under its unique name (`_gs<id>`), so the
+                // forwarders and helpers written there can name it.
                 let mut def = String::new();
                 self.struct_definition(&t.ty, &mut def);
-                self.pre.push_str(&def);
+                self.helper_text.push_str(&def);
                 let vars: Vec<&Declarator> = v
                     .declarators
                     .iter()

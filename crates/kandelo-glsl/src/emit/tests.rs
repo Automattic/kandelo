@@ -564,3 +564,202 @@ fn emission_is_bounded_on_a_small_stack() {
         .unwrap();
     assert!(handle.join().unwrap() > 0);
 }
+
+/// The lines of `text` from the one equal to `first` (trimmed), up to and
+/// including the one equal to `last`.
+#[track_caller]
+fn lines_between<'a>(text: &'a str, first: &str, last: &str) -> Vec<&'a str> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let a = lines
+        .iter()
+        .position(|l| *l == first)
+        .unwrap_or_else(|| panic!("no line {first:?} in:\n{text}"));
+    let b = a + lines[a..]
+        .iter()
+        .position(|l| *l == last)
+        .unwrap_or_else(|| panic!("no line {last:?} after {first:?} in:\n{text}"));
+    lines[a..=b].to_vec()
+}
+
+#[test]
+fn void_operands_call_forwarders() {
+    // WebGL 2 refuses void operands of ',' and void '?:' (WebGL 2.0,
+    // "Disallowed variants of GLSL ES 3.00 operators"): a void call there
+    // calls a forwarder that returns 0.
+    let v = "void f(inout float x) { x += 1.0; }\nvoid g() {}\nuniform bool c;\n\
+             void main() { float k = 0.0; (f(k), k); k++, f(k); c ? f(k) : g(); \
+             c ? (k++, g()) : f(k); for (int i = 0; i < 2; i++, g()) {} g(); \
+             gl_Position = vec4(k); }\n";
+    let e = emitted(v, FS);
+    assert_eq!(
+        lines_between(&e.vertex, "lowp int _gw0(inout highp float _gp0) {", "}"),
+        [
+            "lowp int _gw0(inout highp float _gp0) {",
+            "_kf(_gp0);",
+            "return 0;",
+            "}"
+        ]
+    );
+    assert_eq!(
+        lines_between(&e.vertex, "lowp int _gw1() {", "}"),
+        ["lowp int _gw1() {", "_kg();", "return 0;", "}"]
+    );
+    assert_eq!(
+        lines_between(
+            &e.vertex,
+            "highp float _kk = 0.0;",
+            "(gl_Position = vec4(_kk));"
+        ),
+        [
+            "highp float _kk = 0.0;",
+            "(_gw0(_kk), _kk);",
+            "((_kk++), _gw0(_kk));",
+            "(_kc ? _gw0(_kk) : _gw1());",
+            "(_kc ? ((_kk++), _gw1()) : _gw0(_kk));",
+            "for (highp int _ki = 0; (_ki < 2); ((_ki++), _gw1())) {",
+            "}",
+            // A void call standing alone stays as it is.
+            "_kg();",
+            "(gl_Position = vec4(_kk));",
+        ]
+    );
+}
+
+#[test]
+fn array_operands_are_not_sequenced_or_selected() {
+    // WebGL 2 refuses ',' operands and '?:' results that are arrays or
+    // structures containing arrays.
+    let v = "struct S { float a[2]; float b; };\nuniform S u, w;\nuniform float arr[2];\n\
+             uniform bool c;\nfloat h(S s, float y[2]) { return s.b + y[1]; }\n\
+             void main() { float k = 0.0; k += (k, arr)[1]; k += h((k, u), arr); \
+             k += (c ? u : w).b; (u, k); (arr, k++); gl_Position = vec4(k); }\n";
+    let e = emitted(v, FS);
+    let t = &e.vertex;
+    assert_eq!(
+        lines_between(
+            t,
+            "highp float[2] _gq0(lowp int _gd, highp float _gv[2]) {",
+            "}"
+        ),
+        [
+            "highp float[2] _gq0(lowp int _gd, highp float _gv[2]) {",
+            "return _gv;",
+            "}"
+        ]
+    );
+    assert_eq!(
+        lines_between(t, "_gsS _gq1(lowp int _gd, _gsS _gv) {", "}"),
+        ["_gsS _gq1(lowp int _gd, _gsS _gv) {", "return _gv;", "}"]
+    );
+    assert_eq!(
+        lines_between(t, "lowp int _ga2(out _gsS _gd, _gsS _gv) {", "}"),
+        [
+            "lowp int _ga2(out _gsS _gd, _gsS _gv) {",
+            "_gd = _gv;",
+            "return 0;",
+            "}"
+        ]
+    );
+    assert_eq!(
+        lines_between(t, "highp float _kk = 0.0;", "(gl_Position = vec4(_kk));"),
+        [
+            "highp float _kk = 0.0;",
+            // The sequence's value comes from a forwarder taking the
+            // earlier operands' value and the last operand.
+            "(_kk += _gq0((_kk, 0), _karr)[1]);",
+            "(_kk += _kh(_gq1((_kk, 0), _ku), _karr));",
+            // The selection copies the chosen branch into a temporary,
+            // which a forwarder then yields: one branch evaluated.
+            "_gsS _gt0;",
+            "(_kk += _gq1((_kc ? _ga2(_gt0, _ku) : _ga2(_gt0, _kw)), _gt0)._kb);",
+            // An array operand whose value is discarded and that has no
+            // effect is left out.
+            "(_kk);",
+            "((_kk++));",
+            "(gl_Position = vec4(_kk));",
+        ]
+    );
+}
+
+#[test]
+fn sampler_operands_of_sequences_and_selections_do_not_compile() {
+    // GLSL ES 1.00.17 §4.1.7: a sampler is an operand only of indexing,
+    // field selection and parentheses, and a value holding one exists
+    // only as a uniform or a parameter.
+    let fs = |decls: &str, body: &str| {
+        format!("precision mediump float;\n{decls}\nvoid main() {{ {body} }}\n")
+    };
+    let s = "struct S { sampler2D s; float f; };\nuniform S u, w;\nuniform sampler2D a, b;\n\
+             uniform bool c;\nvec4 g(S x) { return texture2D(x.s, vec2(x.f)); }";
+    for body in [
+        "gl_FragColor = texture2D((1.0, a), vec2(0.0));",
+        "gl_FragColor = texture2D(c ? a : b, vec2(0.0));",
+        "gl_FragColor = g(c ? u : w);",
+        "gl_FragColor = g((1.0, u));",
+        "gl_FragColor = vec4((c ? u : w).f);",
+    ] {
+        let c = compile(Stage::Fragment, &[&fs(s, body)]);
+        assert!(!c.ok(), "{body} compiles");
+        assert!(c.log().contains("§4.1.7"), "{body}: {}", c.log());
+    }
+    assert!(
+        compile(
+            Stage::Fragment,
+            &[&fs(s, "gl_FragColor = g(u) + texture2D(a, vec2(0.0));")]
+        )
+        .ok()
+    );
+}
+
+#[test]
+fn guarded_calls_keep_webgl_operands() {
+    let v = "uniform int i;\nuniform float arr[2];\nvoid set(out float x, float z) { x = z; }\n\
+             void take(float y[2], out float x) { x = y[0]; }\n\
+             void main() { float t[3]; float k = 1.0; set(t[i], k); take(arr, t[i]); \
+             (set(t[i], 2.0), k); gl_Position = vec4(t[0], k, 0.0, 0.0); }\n";
+    let e = emitted(v, FS);
+    let t = &e.vertex;
+    assert_eq!(
+        lines_between(
+            t,
+            "lowp int _gw0(out highp float _gp0, highp float _gp1) {",
+            "}"
+        ),
+        [
+            "lowp int _gw0(out highp float _gp0, highp float _gp1) {",
+            "_kset(_gp0, _gp1);",
+            "return 0;",
+            "}"
+        ]
+    );
+    assert_eq!(
+        lines_between(
+            t,
+            "highp float _kt[3];",
+            "(gl_Position = vec4(_kt[0], _kk, 0.0, 0.0));"
+        ),
+        [
+            "highp float _kt[3];",
+            "highp float _kk = 1.0;",
+            "highp float _gp0;",
+            "highp int _gt1;",
+            "highp float _gp2;",
+            // Arguments in order into temporaries, the call, then the
+            // guarded store of the out argument.
+            "(_gt1 = _ki, _gp2 = _kk, _gw0(_gp0, _gp2), \
+             ((_gt1 >= 0 && _gt1 < 3) ? (_kt[_gt1] = _gp0) : _gp0));",
+            "highp float _gp3;",
+            "highp int _gt4;",
+            // The array argument, which nothing after it can change, is
+            // passed in place.
+            "(_gt4 = _ki, _gw1(_karr, _gp3), ((_gt4 >= 0 && _gt4 < 3) ? (_kt[_gt4] = _gp3) : _gp3));",
+            "highp float _gp5;",
+            "highp int _gt6;",
+            "highp float _gp7;",
+            // As an operand of ',', the void call's value is an int.
+            "((_gt6 = _ki, _gp7 = 2.0, _gw0(_gp5, _gp7), \
+             ((_gt6 >= 0 && _gt6 < 3) ? (_kt[_gt6] = _gp5) : _gp5), 0), _kk);",
+            "(gl_Position = vec4(_kt[0], _kk, 0.0, 0.0));",
+        ]
+    );
+}
