@@ -1663,7 +1663,21 @@ fn attach_unknown_object_faults() {
     assert_faults_before_running(&encode(&[rb_create(1), rb_create(1)]), EEXIST);
     assert_faults_before_running(&encode(&[Command::FramebufferCreate { framebuffer: 0 }]), EINVAL);
     assert_faults_before_running(&encode(&[fb_create, fb_create]), EEXIST);
-    assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, 0x8058, 1, 1)]), EINVAL);
+    // DEPTH24_STENCIL8: a WebGL 2 format, but no GLES 2.0 one.
+    assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, 0x88F0, 1, 1)]), EINVAL);
+    // GL_OES_rgb8_rgba8's two formats are storage like Table 4.5's.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[rb_create(1), rb_storage(1, fb::RGB8, 2, 1), rb_storage(1, fb::RGBA8, 1, 2)]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        exec.backend().calls[1..],
+        [
+            Call::CreateRenderbuffer { context: 7, renderbuffer: 1 },
+            Call::RenderbufferStorage { context: 7, renderbuffer: 1, internalformat: fb::RGB8, width: 2, height: 1 },
+            Call::RenderbufferStorage { context: 7, renderbuffer: 1, internalformat: fb::RGBA8, width: 1, height: 2 },
+        ]
+    );
     let max = kgpu_stream::limits::MAX_RENDERBUFFER_SIZE;
     assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, fb::RGB565, max + 1, 1)]), EINVAL);
     assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, fb::RGB565, 1, -1)]), EINVAL);

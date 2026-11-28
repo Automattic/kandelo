@@ -235,7 +235,7 @@ fn modeled_values_and_conversions() {
     assert_eq!(get_string(&mut g, GL_RENDERER), Some(c"kandelo-gl (WebGL 2)"));
     assert_eq!(get_string(&mut g, GL_VERSION), Some(c"OpenGL ES 2.0 kandelo-gl"));
     assert_eq!(get_string(&mut g, GL_SHADING_LANGUAGE_VERSION), Some(c"OpenGL ES GLSL ES 1.00"));
-    assert_eq!(get_string(&mut g, GL_EXTENSIONS), Some(c""));
+    assert_eq!(get_string(&mut g, GL_EXTENSIONS), Some(c"GL_OES_rgb8_rgba8"));
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     assert_eq!(get_string(&mut g, GL_VIEWPORT), None);
     assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
@@ -1119,7 +1119,11 @@ fn unmodeled_gl_function_without_a_context_does_nothing() {
 
 #[test]
 fn tokens_match_the_gles2_header() {
-    let header = include_str!("../../../../libc/musl-overlay/include/GLES2/gl2.h");
+    // The core header, then gl2ext.h for the extensions' tokens.
+    let header = concat!(
+        include_str!("../../../../libc/musl-overlay/include/GLES2/gl2.h"),
+        include_str!("../../../../libc/musl-overlay/include/GLES2/gl2ext.h"),
+    );
     let defined = |name: &str| -> Option<u32> {
         header.lines().find_map(|line| {
             let mut words = line.split_whitespace();

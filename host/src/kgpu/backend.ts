@@ -80,7 +80,7 @@ export interface KgpuBackend {
    * framebuffer object first. */
   destroyRenderbuffer(context: number, renderbuffer: number): void;
   /** Give a renderbuffer `width`x`height` storage of `internalformat`:
-   * RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16 or STENCIL_INDEX8. */
+   * RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16, STENCIL_INDEX8, RGB8 or RGBA8. */
   renderbufferStorage(context: number, renderbuffer: number, internalformat: number, width: number, height: number): number;
   /** Create framebuffer object `framebuffer` with nothing attached. */
   createFramebuffer(context: number, framebuffer: number): number;

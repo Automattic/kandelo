@@ -7877,8 +7877,9 @@ buffers.
 Renderbuffers and framebuffer objects (stream version 6) are named the
 same way. `RenderbufferCreate` makes a renderbuffer with no storage,
 `RenderbufferStorage` gives it storage of one of Table 4.5's formats
-(`RGBA4`, `RGB5_A1`, `RGB565`, `DEPTH_COMPONENT16`, `STENCIL_INDEX8`) of
-at most 4096 each way, and `RenderbufferDestroy` frees it.
+(`RGBA4`, `RGB5_A1`, `RGB565`, `DEPTH_COMPONENT16`, `STENCIL_INDEX8`) or
+of `GL_OES_rgb8_rgba8`'s (`RGB8`, `RGBA8`; stream version 7) of at most
+4096 each way, and `RenderbufferDestroy` frees it.
 `FramebufferCreate` makes a framebuffer object with nothing attached,
 `FramebufferAttach` attaches a renderbuffer, a texture image (level 0 of
 the texture's 2D target or one of its cube faces) or nothing to one of the
@@ -8121,13 +8122,16 @@ Completeness follows §4.4.5. A point holds an image that exists, has a
 nonzero size, and is renderable at that point, else
 `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`; nothing attached is
 `..._MISSING_ATTACHMENT`; images of different sizes are
-`..._INCOMPLETE_DIMENSIONS`. Renderable formats are Table 4.5's, and the
-unsized equivalents of its three color formats as textures (`RGBA` with
+`..._INCOMPLETE_DIMENSIONS`. Renderable formats are Table 4.5's and the
+`RGB8_OES` and `RGBA8_OES` of `GL_OES_rgb8_rgba8`, which the driver
+exposes (Ruling S16: WebGL 2 renders to both, and GLES 2 programs that
+render to textures mostly use RGBA bytes), and as textures the unsized
+equivalents of those color formats (`RGBA` with `UNSIGNED_BYTE`,
 `UNSIGNED_SHORT_4_4_4_4` or `UNSIGNED_SHORT_5_5_5_1`, `RGB` with
-`UNSIGNED_SHORT_5_6_5`), which dEQP takes as color-renderable after
-Khronos bug 7333. Nothing else is renderable: an RGBA or RGB texture of
-bytes is color-renderable only with `GL_OES_rgb8_rgba8`, which the driver
-does not expose, and there are no depth or stencil textures. Deleting an
+`UNSIGNED_BYTE` or `UNSIGNED_SHORT_5_6_5`), which dEQP takes as
+color-renderable after Khronos bug 7333 and with the extension. Nothing
+else is renderable: luminance and alpha textures are renderable at no
+point, and there are no depth or stencil textures. Deleting an
 attached renderbuffer or texture detaches it from the bound framebuffer
 only (§4.4.3); another framebuffer still answers its type and name, but
 its image is no longer "a component of an existing object", so that point

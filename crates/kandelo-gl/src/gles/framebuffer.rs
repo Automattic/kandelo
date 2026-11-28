@@ -9,14 +9,14 @@
 //!
 //! Completeness follows §4.4.5 exactly, with two consequences worth naming:
 //!
-//! - Renderable formats are Table 4.5's, nothing else. Textures have no
-//!   sized formats in GLES 2.0, so by the letter of the spec none is
-//!   renderable; Khronos bug 7333, as dEQP reads it, makes the unsized
-//!   equivalents of the three color formats color-renderable (RGBA/4444,
-//!   RGBA/5551, RGB/565), and the driver follows that. An RGBA or RGB
-//!   texture of bytes is color-renderable only with `GL_OES_rgb8_rgba8`,
-//!   which the driver does not expose, so attaching one is
-//!   `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`.
+//! - Renderable formats are Table 4.5's and the two `GL_OES_rgb8_rgba8`
+//!   adds (`GL_RGB8_OES`, `GL_RGBA8_OES`), which the driver exposes
+//!   (Ruling S16). Textures have no sized formats in GLES 2.0, so by the
+//!   letter of the spec none is renderable; Khronos bug 7333, as dEQP reads
+//!   it, makes the unsized equivalents of the color formats
+//!   color-renderable: RGBA/4444, RGBA/5551 and RGB/565, and with the
+//!   extension RGBA and RGB of bytes. Luminance and alpha textures are
+//!   renderable at no attachment point.
 //! - An attachment names an object; deleting that object detaches it from
 //!   the bound framebuffer only (§4.4.3). Another framebuffer still answers
 //!   its type and name, but its image is no longer "a component of an
@@ -53,13 +53,13 @@ use kgpu_stream::fb;
 /// surfaceless context's default framebuffer does not exist.
 pub const GL_FRAMEBUFFER_UNDEFINED_OES: GLenum = 0x8219;
 
-/// The renderbuffer storage formats (Table 4.5), which are also
-/// `fb::RENDERBUFFER_FORMATS`.
-const RENDERBUFFER_FORMATS: [GLenum; 5] =
-    [GL_RGBA4, GL_RGB5_A1, GL_RGB565, GL_DEPTH_COMPONENT16, GL_STENCIL_INDEX8];
+/// The renderbuffer storage formats (Table 4.5 and `GL_OES_rgb8_rgba8`),
+/// which are also `fb::RENDERBUFFER_FORMATS`.
+const RENDERBUFFER_FORMATS: [GLenum; 7] =
+    [GL_RGBA4, GL_RGB5_A1, GL_RGB565, GL_DEPTH_COMPONENT16, GL_STENCIL_INDEX8, GL_RGB8_OES, GL_RGBA8_OES];
 const _: () = {
     let mut i = 0;
-    while i < 5 {
+    while i < RENDERBUFFER_FORMATS.len() {
         assert!(RENDERBUFFER_FORMATS[i] == fb::RENDERBUFFER_FORMATS[i]);
         i += 1;
     }
@@ -106,6 +106,8 @@ impl Renderbuffer {
             GL_RGBA4 => [4, 4, 4, 4, 0, 0],
             GL_RGB5_A1 => [5, 5, 5, 1, 0, 0],
             GL_RGB565 => [5, 6, 5, 0, 0, 0],
+            GL_RGB8_OES => [8, 8, 8, 0, 0, 0],
+            GL_RGBA8_OES => [8, 8, 8, 8, 0, 0],
             GL_DEPTH_COMPONENT16 => [0, 0, 0, 0, 16, 0],
             _ => [0, 0, 0, 0, 0, 8],
         }
@@ -148,9 +150,13 @@ pub struct Image {
     pub exec: Option<(u32, u32, u32)>,
 }
 
-/// The color formats that are renderable as textures, with their bits.
+/// The color formats that are renderable as textures, with their bits:
+/// Table 4.5's as unsized pairs, and RGBA and RGB bytes
+/// (`GL_OES_rgb8_rgba8`).
 pub(crate) fn color_texture(format: GLenum, type_: GLenum) -> Option<[i32; 4]> {
     match (format, type_) {
+        (GL_RGBA, GL_UNSIGNED_BYTE) => Some([8, 8, 8, 8]),
+        (GL_RGB, GL_UNSIGNED_BYTE) => Some([8, 8, 8, 0]),
         (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4) => Some([4, 4, 4, 4]),
         (GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1) => Some([5, 5, 5, 1]),
         (GL_RGB, GL_UNSIGNED_SHORT_5_6_5) => Some([5, 6, 5, 0]),
@@ -164,6 +170,8 @@ pub(crate) fn renderbuffer_renderable(format: GLenum) -> Renderable {
         GL_RGBA4 => Renderable::Color { format: GL_RGBA, type_: GL_UNSIGNED_SHORT_4_4_4_4, bits: [4; 4] },
         GL_RGB5_A1 => Renderable::Color { format: GL_RGBA, type_: GL_UNSIGNED_SHORT_5_5_5_1, bits: [5, 5, 5, 1] },
         GL_RGB565 => Renderable::Color { format: GL_RGB, type_: GL_UNSIGNED_SHORT_5_6_5, bits: [5, 6, 5, 0] },
+        GL_RGB8_OES => Renderable::Color { format: GL_RGB, type_: GL_UNSIGNED_BYTE, bits: [8, 8, 8, 0] },
+        GL_RGBA8_OES => Renderable::Color { format: GL_RGBA, type_: GL_UNSIGNED_BYTE, bits: [8; 4] },
         GL_DEPTH_COMPONENT16 => Renderable::Depth(16),
         GL_STENCIL_INDEX8 => Renderable::Stencil(8),
         _ => Renderable::Not,

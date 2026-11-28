@@ -108,6 +108,9 @@ fn completeness_matrix_per_4_4_5() {
         (GL_COLOR_ATTACHMENT0, GL_RGBA4, GL_FRAMEBUFFER_COMPLETE),
         (GL_COLOR_ATTACHMENT0, GL_RGB5_A1, GL_FRAMEBUFFER_COMPLETE),
         (GL_COLOR_ATTACHMENT0, GL_RGB565, GL_FRAMEBUFFER_COMPLETE),
+        (GL_COLOR_ATTACHMENT0, GL_RGB8_OES, GL_FRAMEBUFFER_COMPLETE),
+        (GL_COLOR_ATTACHMENT0, GL_RGBA8_OES, GL_FRAMEBUFFER_COMPLETE),
+        (GL_DEPTH_ATTACHMENT, GL_RGBA8_OES, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
         (GL_COLOR_ATTACHMENT0, GL_DEPTH_COMPONENT16, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
         (GL_COLOR_ATTACHMENT0, GL_STENCIL_INDEX8, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
         (GL_DEPTH_ATTACHMENT, GL_DEPTH_COMPONENT16, GL_FRAMEBUFFER_COMPLETE),
@@ -134,15 +137,17 @@ fn completeness_matrix_per_4_4_5() {
         assert_eq!(status(&mut g), GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "no storage");
         unsafe { delete_framebuffers(&mut g, 1, &f) };
     }
-    // Textures: the unsized formats of Table 4.5's color formats are
-    // color-renderable (Khronos bug 7333, as dEQP takes it); no other
-    // texture format is renderable at any point.
+    // Textures: the unsized formats of the color renderbuffer formats are
+    // color-renderable (Khronos bug 7333, as dEQP takes it), RGBA and RGB
+    // bytes with GL_OES_rgb8_rgba8; no other texture format is renderable
+    // at any point.
     let tex_cases = [
         (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, GL_FRAMEBUFFER_COMPLETE),
         (GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, GL_FRAMEBUFFER_COMPLETE),
         (GL_RGB, GL_UNSIGNED_SHORT_5_6_5, GL_FRAMEBUFFER_COMPLETE),
-        (GL_RGBA, GL_UNSIGNED_BYTE, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
-        (GL_RGB, GL_UNSIGNED_BYTE, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
+        (GL_RGBA, GL_UNSIGNED_BYTE, GL_FRAMEBUFFER_COMPLETE),
+        (GL_RGB, GL_UNSIGNED_BYTE, GL_FRAMEBUFFER_COMPLETE),
+        (GL_LUMINANCE_ALPHA, GL_UNSIGNED_BYTE, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
         (GL_LUMINANCE, GL_UNSIGNED_BYTE, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
         (GL_ALPHA, GL_UNSIGNED_BYTE, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
     ];
@@ -370,7 +375,7 @@ fn clear_and_read_through_fbo_texture() {
 #[test]
 fn incomplete_fbo_clear_invalid_framebuffer_operation() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
-    let t = texture(&mut g, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4);
+    let t = texture(&mut g, GL_LUMINANCE, GL_UNSIGNED_BYTE, 4, 4);
     fbo(&mut g);
     flush(&mut g);
     let calls = g.dev.calls();
@@ -752,4 +757,46 @@ fn queries_make_no_device_calls() {
     unsafe { delete_renderbuffers(&mut g, 2, more.as_ptr()) };
     assert_eq!(g.dev.calls(), calls);
     assert!(diags().is_empty());
+}
+
+#[test]
+fn oes_rgb8_rgba8_formats_render_read_and_report_their_bits() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    // Table 6.23 for the extension's two renderbuffer formats.
+    for (format, sizes) in [(GL_RGB8_OES, [8, 8, 8, 0]), (GL_RGBA8_OES, [8, 8, 8, 8])] {
+        fbo(&mut g);
+        let r = rbo(&mut g, format, 3, 2);
+        assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_INTERNAL_FORMAT), Some(format as GLint));
+        let got = [GL_RENDERBUFFER_RED_SIZE, GL_RENDERBUFFER_GREEN_SIZE, GL_RENDERBUFFER_BLUE_SIZE, GL_RENDERBUFFER_ALPHA_SIZE]
+            .map(|p| rb_param(&mut g, p).unwrap());
+        assert_eq!(got, sizes, "{format:#x}");
+        attach_rb(&mut g, GL_COLOR_ATTACHMENT0, r);
+        assert_eq!(status(&mut g), GL_FRAMEBUFFER_COMPLETE);
+        // §4.4.6 and §4.3.1: the bits and the read pair follow the image.
+        let bits = [GL_RED_BITS, GL_GREEN_BITS, GL_BLUE_BITS, GL_ALPHA_BITS].map(|p| ints(&mut g, p)[0]);
+        assert_eq!(bits, sizes);
+        let read_format = if format == GL_RGB8_OES { GL_RGB } else { GL_RGBA };
+        assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_FORMAT), [read_format as i32]);
+        // The image reaches the executor in its own format, and reads in
+        // the read pair: RGB bytes are the executor's RGBA8 pixel packed to
+        // three bytes, each row padded to PACK_ALIGNMENT 4.
+        let mut out = [0xeeu8; 8 + 6];
+        read(&mut g, 0, 0, 2, 2, read_format, GL_UNSIGNED_BYTE, &mut out);
+        assert_eq!(error(&mut g), GL_NO_ERROR);
+        let stored = commands_since(&g, 0)
+            .into_iter()
+            .any(|c| matches!(c, Command::RenderbufferStorage { internalformat, width: 3, height: 2, .. } if internalformat == format));
+        assert!(stored, "{format:#x} storage reaches the executor");
+    }
+    // Textures of RGBA and RGB bytes attach as color, with 8-bit channels.
+    for (format, alpha) in [(GL_RGBA, 8), (GL_RGB, 0)] {
+        fbo(&mut g);
+        let t = texture(&mut g, format, GL_UNSIGNED_BYTE, 4, 4);
+        attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t);
+        assert_eq!(status(&mut g), GL_FRAMEBUFFER_COMPLETE);
+        assert_eq!(ints(&mut g, GL_RED_BITS), [8]);
+        assert_eq!(ints(&mut g, GL_ALPHA_BITS), [alpha]);
+        assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_FORMAT), [format as i32]);
+        assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_TYPE), [GL_UNSIGNED_BYTE as i32]);
+    }
 }

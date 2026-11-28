@@ -18,7 +18,11 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
-//! Version 6 adds renderbuffer and framebuffer objects (`fb`):
+//! Version 7 adds the `GL_OES_rgb8_rgba8` renderbuffer formats `fb::RGB8`
+//! and `fb::RGBA8` to `fb::RENDERBUFFER_FORMATS`. Version 6 streams are
+//! refused, since their executor refused those formats.
+//!
+//! Version 6 added renderbuffer and framebuffer objects (`fb`):
 //! `RenderbufferCreate`, `RenderbufferDestroy`, `RenderbufferStorage`,
 //! `FramebufferCreate`, `FramebufferDestroy`, `FramebufferAttach` and
 //! `FramebufferBind`, each naming its object by a nonzero name the guest
@@ -56,7 +60,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 6;
+pub const KGPU_STREAM_VERSION: u16 = 7;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -496,9 +500,14 @@ pub mod fb {
     pub const RGB565: u32 = 0x8D62;
     pub const DEPTH_COMPONENT16: u32 = 0x81A5;
     pub const STENCIL_INDEX8: u32 = 0x8D48;
-    /// Table 4.5: the renderbuffer internal formats, which WebGL 2 accepts
-    /// for `renderbufferStorage` too.
-    pub const RENDERBUFFER_FORMATS: [u32; 5] = [RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16, STENCIL_INDEX8];
+    /// `GL_RGB8_OES` and `GL_RGBA8_OES` (`GL_OES_rgb8_rgba8`, which the
+    /// guest driver exposes): WebGL 2 renders to both.
+    pub const RGB8: u32 = 0x8051;
+    pub const RGBA8: u32 = 0x8058;
+    /// Table 4.5's renderbuffer internal formats, then the two of
+    /// `GL_OES_rgb8_rgba8`; WebGL 2 accepts all seven for
+    /// `renderbufferStorage`.
+    pub const RENDERBUFFER_FORMATS: [u32; 7] = [RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16, STENCIL_INDEX8, RGB8, RGBA8];
 
     pub const COLOR_ATTACHMENT0: u32 = 0x8CE0;
     pub const DEPTH_ATTACHMENT: u32 = 0x8D00;
@@ -1626,8 +1635,9 @@ mod tests {
 
     #[test]
     fn framebuffer_tables_follow_gles2() {
-        // Table 4.5, and the three attachment points (§4.4.2).
-        assert_eq!(fb::RENDERBUFFER_FORMATS, [0x8056, 0x8057, 0x8D62, 0x81A5, 0x8D48]);
+        // Table 4.5 and GL_OES_rgb8_rgba8, and the three attachment points
+        // (§4.4.2).
+        assert_eq!(fb::RENDERBUFFER_FORMATS, [0x8056, 0x8057, 0x8D62, 0x81A5, 0x8D48, 0x8051, 0x8058]);
         assert_eq!(fb::ATTACHMENTS, [0x8CE0, 0x8D00, 0x8D20]);
         assert_eq!(fb::attachment_index(fb::STENCIL_ATTACHMENT), Some(2));
         assert_eq!(fb::attachment_index(0x8CE1), None);
@@ -1635,12 +1645,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_version_5_stream() {
+    fn rejects_version_6_stream() {
         let mut buf = [0u8; 256];
         let n = sample(&mut buf);
-        let mut v5 = buf[..n].to_vec();
-        v5[4..6].copy_from_slice(&5u16.to_le_bytes());
-        assert_eq!(decode(&v5).err(), Some(StreamError::BadVersion));
+        let mut v6 = buf[..n].to_vec();
+        v6[4..6].copy_from_slice(&6u16.to_le_bytes());
+        assert_eq!(decode(&v6).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

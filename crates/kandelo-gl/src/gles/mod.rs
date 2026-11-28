@@ -290,6 +290,9 @@ gl_tokens! {
     GL_NONE = 0;
     GL_TEXTURE = 0x1702;
     GL_RGBA4 = 0x8056;
+    // GL_OES_rgb8_rgba8.
+    GL_RGB8_OES = 0x8051;
+    GL_RGBA8_OES = 0x8058;
     GL_RGB5_A1 = 0x8057;
     GL_RGB565 = 0x8D62;
     GL_DEPTH_COMPONENT16 = 0x81A5;
@@ -323,7 +326,11 @@ pub const RENDERER: &CStr = c"kandelo-gl (WebGL 2)";
 pub const VERSION: &CStr = c"OpenGL ES 2.0 kandelo-gl";
 /// §6.1.5: `OpenGL ES GLSL ES N.M <vendor-specific information>`.
 pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
-pub const EXTENSIONS: &CStr = c"";
+/// §6.1.5: the extensions, separated by spaces. `GL_OES_rgb8_rgba8`
+/// makes RGB8 and RGBA8 renderbuffers, and RGB and RGBA textures of
+/// bytes, color-renderable: WebGL 2 renders to both, and GLES 2 programs
+/// that render to textures mostly use RGBA bytes (Ruling S16).
+pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 

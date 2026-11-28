@@ -32,14 +32,14 @@
 
 const FRAMEBUFFER = 0x8d40, RENDERBUFFER = 0x8d41, RGBA8 = 0x8058, COLOR_ATTACHMENT0 = 0x8ce0;
 const DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0, DEPTH_ATTACHMENT = 0x8d00, DEPTH_STENCIL_ATTACHMENT = 0x821a;
-const STENCIL_ATTACHMENT = 0x8d20, RGBA4 = 0x8056, RGB5_A1 = 0x8057, RGB565 = 0x8d62;
+const STENCIL_ATTACHMENT = 0x8d20, RGBA4 = 0x8056, RGB5_A1 = 0x8057, RGB565 = 0x8d62, RGB8 = 0x8051;
 const DEPTH_COMPONENT16 = 0x81a5, STENCIL_INDEX8 = 0x8d48;
 const FRAMEBUFFER_COMPLETE = 0x8cd5, FRAMEBUFFER_INCOMPLETE_ATTACHMENT = 0x8cd6;
 const FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT = 0x8cd7, FRAMEBUFFER_INCOMPLETE_DIMENSIONS = 0x8cd9;
 const FRAMEBUFFER_UNSUPPORTED = 0x8cdd, INVALID_FRAMEBUFFER_OPERATION = 0x0506;
 /** Each color renderbuffer format's RGBA bits (0: the format has none). */
 const COLOR_BITS: Record<number, number[]> = {
-  [RGBA8]: [8, 8, 8, 8], [RGBA4]: [4, 4, 4, 4], [RGB5_A1]: [5, 5, 5, 1], [RGB565]: [5, 6, 5, 0],
+  [RGBA8]: [8, 8, 8, 8], [RGB8]: [8, 8, 8, 0], [RGBA4]: [4, 4, 4, 4], [RGB5_A1]: [5, 5, 5, 1], [RGB565]: [5, 6, 5, 0],
 };
 const RGBA = 0x1908, UNSIGNED_BYTE = 0x1401;
 const COLOR_BUFFER_BIT = 0x4000, DEPTH_BUFFER_BIT = 0x100, STENCIL_BUFFER_BIT = 0x400;
@@ -205,7 +205,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     },
     renderbufferStorage(target: number, format: number, width: number, height: number) {
       if (target !== RENDERBUFFER || !renderbuffer) return fail(INVALID_OPERATION);
-      const formats = [RGBA8, RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT24, DEPTH24_STENCIL8, DEPTH_COMPONENT16, STENCIL_INDEX8];
+      const formats = [RGBA8, RGB8, RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT24, DEPTH24_STENCIL8, DEPTH_COMPONENT16, STENCIL_INDEX8];
       if (!formats.includes(format)) return fail(INVALID_ENUM);
       if (width < 0 || height < 0) return fail(INVALID_VALUE);
       renderbuffer.width = width; renderbuffer.height = height; renderbuffer.format = format;
