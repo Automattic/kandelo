@@ -18,7 +18,7 @@ const root = resolve(import.meta.dirname, '../..');
 const archive = join(root, 'local-binaries/libkandelo_gl.a');
 const shared = fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url));
 const KGPU_IMPORT = 'kandelo.kgpu.v1.__kandelo_kgpu_v1';
-let directory: string, image: string, linked: Uint8Array, control: Uint8Array;
+let directory: string, image: string, linked: Uint8Array, control: Uint8Array, stack: Uint8Array;
 
 /** Build `source` the normal way (SDK, fork instrumentation, ABI stamp)
  * and convert it to a memory-group module. */
@@ -38,6 +38,7 @@ beforeAll(async () => {
   mkdirSync(join(root, '.scratch'), { recursive: true });
   directory = mkdtempSync(join(root, '.scratch/kgpu-gl-link-'));
   linked = grouped(new URL('../../programs/kgpu-gl-link.c', import.meta.url), [archive]);
+  stack = grouped(new URL('./fixtures/kgpu-gl-stack.c', import.meta.url), [archive]);
   // The control prints the same line without the driver, so its imports
   // are exactly what an ordinary program needs from the host.
   const controlSource = join(directory, 'control.c');
@@ -47,6 +48,7 @@ beforeAll(async () => {
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-gl-link', linked, 0o755);
+    fs.writeFile('/bin/kgpu-gl-stack', stack, 0o755);
     image = join(directory, 'rootfs.vfs');
     writeFileSync(image, await fs.saveImage());
   } finally { fs.reset(); }
@@ -59,13 +61,13 @@ const importNames = (bytes: Uint8Array) =>
 /** Run the linked program grouped on Node through the real kernel, GPU
  * host and executor; `webgl2` gives the GPU worker the WebGL 2 test double
  * as an embedder would, `null` leaves the machine without a renderer. */
-async function run(renderer: 'webgl2' | 'null'): Promise<any> {
+async function run(renderer: 'webgl2' | 'null', program = '/bin/kgpu-gl-link'): Promise<any> {
   const registration = new URL('../node_modules/tsx/dist/esm/api/index.mjs', import.meta.url).href;
   const entry = new URL('./fixtures/kgpu-host-worker.ts', import.meta.url).href;
   const worker = new Worker(`import{register}from ${JSON.stringify(registration)};register();await import(${JSON.stringify(entry)});`, {
     eval: true,
     workerData: {
-      scenario: 'run', program: '/bin/kgpu-gl-link', renderer, image,
+      scenario: 'run', program, renderer, image,
       kernel: resolveBinary('kernel.wasm'),
       webgl2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
     },
@@ -102,6 +104,23 @@ describe('kandelo-gl link', () => {
     expect(r.stderr).toBe('');
     expect(r.code, r.stdout).toBe(0);
     expect(r.stdout).toBe('egl error 0x3000\ninitialize 0 error 0x3001\n');
+  }, 240_000);
+
+  it('compiles the GLSL front end\'s worst cases on a default-size pthread', async () => {
+    // host/test/fixtures/kgpu-gl-stack.c: the nesting limit, long operator
+    // and else-if chains, deep call chains and nested structures, compiled
+    // on a pthread with musl's default 128 KiB stack, whose unused part is
+    // painted so the deepest byte the compiles touched can be found.
+    const r = await run('webgl2', '/bin/kgpu-gl-stack');
+    expect(r.stderr).toBe('');
+    expect(r.code, r.stdout).toBe(0);
+    const used = /stack used (\d+) of (\d+)/.exec(r.stdout);
+    expect(used, r.stdout).not.toBeNull();
+    console.log(`kgpu-gl-stack: ${r.stdout.trim().split('\n').join('; ')}`);
+    // musl sizes a default thread's stack as 128 KiB plus the program's
+    // TLS; the compiles must fit the 128 KiB alone.
+    expect(Number(used![2])).toBeGreaterThanOrEqual(128 * 1024);
+    expect(Number(used![1])).toBeLessThan(128 * 1024);
   }, 240_000);
 
   it('adds no import beyond an ordinary program and the kgpu extension', () => {

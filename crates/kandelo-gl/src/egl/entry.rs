@@ -30,6 +30,13 @@ use crate::gles::{
 };
 use crate::gles::{glCheckFramebufferStatus, glDeleteFramebuffers, glGenFramebuffers, glIsFramebuffer};
 use crate::gles::{
+    glAttachShader, glBindAttribLocation, glCompileShader, glCreateProgram, glCreateShader, glDeleteProgram,
+    glDeleteShader, glDetachShader, glGetActiveAttrib, glGetActiveUniform, glGetAttachedShaders, glGetAttribLocation,
+    glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog, glGetShaderPrecisionFormat, glGetShaderSource,
+    glGetShaderiv, glGetUniformLocation, glIsProgram, glIsShader, glLinkProgram, glReleaseShaderCompiler,
+    glShaderBinary, glShaderSource, glValidateProgram,
+};
+use crate::gles::{
     glDeleteRenderbuffers, glFramebufferRenderbuffer, glFramebufferTexture2D, glGenRenderbuffers,
     glGetFramebufferAttachmentParameteriv, glGetRenderbufferParameteriv, glIsRenderbuffer, glRenderbufferStorage,
 };
@@ -433,7 +440,12 @@ procs! {
     glIsFramebuffer, glCheckFramebufferStatus, glGenBuffers, glDeleteBuffers, glIsBuffer, glBufferData,
     glBufferSubData, glGetBufferParameteriv, glGenRenderbuffers, glDeleteRenderbuffers, glIsRenderbuffer,
     glRenderbufferStorage, glGetRenderbufferParameteriv, glFramebufferRenderbuffer, glFramebufferTexture2D,
-    glGetFramebufferAttachmentParameteriv,
+    glGetFramebufferAttachmentParameteriv, glCreateShader, glDeleteShader, glIsShader, glShaderSource,
+    glCompileShader, glGetShaderiv, glGetShaderInfoLog, glGetShaderSource, glGetShaderPrecisionFormat,
+    glReleaseShaderCompiler, glShaderBinary, glCreateProgram, glDeleteProgram, glIsProgram, glAttachShader,
+    glDetachShader, glGetAttachedShaders, glLinkProgram, glValidateProgram, glGetProgramiv,
+    glGetProgramInfoLog, glBindAttribLocation, glGetActiveAttrib, glGetActiveUniform, glGetAttribLocation,
+    glGetUniformLocation,
 }
 
 /// `eglGetProcAddress` over a name without its terminator: the address of

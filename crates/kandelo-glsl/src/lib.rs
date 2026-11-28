@@ -156,6 +156,14 @@ pub fn compile(stage: Stage, sources: &[&str]) -> CompiledShader {
     }
 }
 
+// kandelo-gl keeps compiled shaders and linked programs in driver state
+// that threads share behind its lock.
+const _: () = {
+    const fn send<T: Send + Sync>() {}
+    send::<CompiledShader>();
+    send::<LinkedProgram>();
+};
+
 impl CompiledShader {
     /// `GL_COMPILE_STATUS`.
     pub fn ok(&self) -> bool {

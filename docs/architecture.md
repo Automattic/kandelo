@@ -8210,6 +8210,33 @@ fresh buffer, encode nothing; data is copied at the call into a staging
 copy held with its stream until the submission retires, as for texture
 uploads. A store without data is zero-filled; GLES 2.0 leaves it
 undefined.
+Shaders and programs (`gles/program.rs`, slice 4a) are decided by the
+driver's own GLSL ES 1.00 front end, `crates/kandelo-glsl`: it gives
+each compile and link its status, info log and reflection, and every
+shader and program query answers from that model with no kgpu call (the
+executor learns about programs in slice 4b). Shaders and programs share
+one per-context name space (§2.10.1): a name of neither kind is
+`GL_INVALID_VALUE`, one of the other kind `GL_INVALID_OPERATION`.
+`glShaderSource` copies the strings at the call, so the caller may free
+them at once; each stays its own source string for the log's
+`<string>:<line>` numbers. Compiling and linking run without the driver
+lock, which spins: the call takes shared references to the source or to
+the attached shaders' last good compiles under the lock, compiles or links
+without it, and takes it again to store the result. The executable in use
+is kept apart from the program's last link (§2.10.3): `glUseProgram`
+installs the program's last successful link, a successful relink of the
+program in use replaces it at once, and a failed relink leaves it in use
+while the program's own queries answer as unlinked. A shader attached to a
+program, and the program in use, are flagged by their deletes and deleted
+once detached from the last program or no longer in use. Validation
+(§2.10.5) fails an unlinked program and one whose active samplers of
+different types share a texture unit; every sampler's unit is 0 after a
+link until `glUniform1i` (slice 4b) sets it. `glGetShaderPrecisionFormat`
+answers the GLSL ES 3.00 minimums, which every WebGL 2 engine provides:
+highp float 127/127/23, mediump 14/14/10, lowp 1/1/8, and ints 31/30,
+15/14 and 8/7, in both stages. There are no shader binary formats, so
+`glShaderBinary` is always `GL_INVALID_ENUM`. The `glUniform*` and
+`glGetUniform*` calls and the draws remain stubs until slice 4b.
 Only the state a clear obeys is encoded, as one `SetState` before a clear
 that follows a change; the scissor box is sent only while the scissor test
 is on. Draw-only state is modeled and queryable, not encoded, until draws
@@ -8357,10 +8384,10 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   branch on the OR being zero
   ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
   There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
-- **No drawing yet.** Shaders, programs, uniforms and draws are slice 4
-  (the slice 3 plan's decisions D2 and D3): each of those entry points
-  writes `kandelo-gl: <function> not implemented` and aborts, and dEQP
-  records that case as a crash.
+- **No drawing yet.** Shaders and programs are modeled (slice 4a), but
+  uniforms (`glUniform*`, `glGetUniform*`) and draws are slice 4b: each of
+  those entry points writes `kandelo-gl: <function> not implemented` and
+  aborts, and dEQP records that case as a crash.
 - **Lost-context status.** The executor's errno for a lost context is not
   passed on. A wait reports only `-5`.
 - **Bounds not yet tightened.** Context ids are never reused, so 2^32

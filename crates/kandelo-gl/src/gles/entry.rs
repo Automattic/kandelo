@@ -276,7 +276,7 @@ pub extern "C" fn glStencilOpSeparate(face: GLenum, sfail: GLenum, dpfail: GLenu
 
 #[unsafe(no_mangle)]
 pub extern "C" fn glUseProgram(program: GLuint) {
-    set(|s| s.use_program(program))
+    use_program(&mut Global, program)
 }
 
 #[unsafe(no_mangle)]
@@ -682,4 +682,208 @@ pub unsafe extern "C" fn glGetFramebufferAttachmentParameteriv(target: GLenum, a
     if let Some(v) = get_framebuffer_attachment_parameter(&mut Global, target, attachment, pname) {
         unsafe { store(params, ([v, 0, 0, 0], 1)) }
     }
+}
+
+// Shaders and programs (GLES 2.0.25 §2.10, §6.1.8): each GL call goes to
+// `gles::program`.
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glCreateShader(type_: GLenum) -> GLuint {
+    create_shader(&mut Global, type_)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glDeleteShader(shader: GLuint) {
+    delete_shader(&mut Global, shader)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glIsShader(shader: GLuint) -> GLboolean {
+    is_shader(&mut Global, shader)
+}
+
+/// # Safety
+/// `string` is NULL or readable for `count` strings, each NUL-terminated
+/// or as long as its `length` entry; `length` is NULL or readable for
+/// `count` integers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glShaderSource(shader: GLuint, count: GLsizei, string: *const *const GLchar, length: *const GLint) {
+    unsafe { shader_source(&mut Global, shader, count, string, length) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glCompileShader(shader: GLuint) {
+    compile_shader(&mut Global, shader)
+}
+
+/// # Safety
+/// `params` is NULL or writable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetShaderiv(shader: GLuint, pname: GLenum, params: *mut GLint) {
+    if let Some(v) = get_shader(&mut Global, shader, pname) {
+        unsafe { store(params, ([v, 0, 0, 0], 1)) }
+    }
+}
+
+/// # Safety
+/// `info_log` is NULL or writable for `buf_size` bytes; `length` is NULL
+/// or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetShaderInfoLog(shader: GLuint, buf_size: GLsizei, length: *mut GLsizei, info_log: *mut GLchar) {
+    unsafe { get_shader_info_log(&mut Global, shader, buf_size, length, info_log) }
+}
+
+/// # Safety
+/// `source` is NULL or writable for `buf_size` bytes; `length` is NULL or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetShaderSource(shader: GLuint, buf_size: GLsizei, length: *mut GLsizei, source: *mut GLchar) {
+    unsafe { get_shader_source(&mut Global, shader, buf_size, length, source) }
+}
+
+/// # Safety
+/// `range` is NULL or writable for two values, `precision` NULL or
+/// writable for one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetShaderPrecisionFormat(
+    shadertype: GLenum,
+    precisiontype: GLenum,
+    range: *mut GLint,
+    precision: *mut GLint,
+) {
+    if let Some(([low, high], bits)) = shader_precision_format(&mut Global, shadertype, precisiontype) {
+        unsafe {
+            store(range, ([low, high, 0, 0], 2));
+            store(precision, ([bits, 0, 0, 0], 1));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glReleaseShaderCompiler() {
+    release_shader_compiler(&mut Global)
+}
+
+/// Never reads its arrays: no binary format is supported.
+#[unsafe(no_mangle)]
+pub extern "C" fn glShaderBinary(
+    count: GLsizei,
+    shaders: *const GLuint,
+    binary_format: GLenum,
+    binary: *const c_void,
+    length: GLsizei,
+) {
+    unsafe { shader_binary(&mut Global, count, shaders, binary_format, binary, length) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glCreateProgram() -> GLuint {
+    create_program(&mut Global)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glDeleteProgram(program: GLuint) {
+    delete_program(&mut Global, program)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glIsProgram(program: GLuint) -> GLboolean {
+    is_program(&mut Global, program)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glAttachShader(program: GLuint, shader: GLuint) {
+    attach_shader(&mut Global, program, shader)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glDetachShader(program: GLuint, shader: GLuint) {
+    detach_shader(&mut Global, program, shader)
+}
+
+/// # Safety
+/// `shaders` is NULL or writable for `max_count` names; `count` is NULL or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetAttachedShaders(program: GLuint, max_count: GLsizei, count: *mut GLsizei, shaders: *mut GLuint) {
+    unsafe { get_attached_shaders(&mut Global, program, max_count, count, shaders) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glLinkProgram(program: GLuint) {
+    link_program(&mut Global, program)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glValidateProgram(program: GLuint) {
+    validate_program(&mut Global, program)
+}
+
+/// # Safety
+/// `params` is NULL or writable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetProgramiv(program: GLuint, pname: GLenum, params: *mut GLint) {
+    if let Some(v) = get_program(&mut Global, program, pname) {
+        unsafe { store(params, ([v, 0, 0, 0], 1)) }
+    }
+}
+
+/// # Safety
+/// `info_log` is NULL or writable for `buf_size` bytes; `length` is NULL
+/// or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetProgramInfoLog(program: GLuint, buf_size: GLsizei, length: *mut GLsizei, info_log: *mut GLchar) {
+    unsafe { get_program_info_log(&mut Global, program, buf_size, length, info_log) }
+}
+
+/// # Safety
+/// `name` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glBindAttribLocation(program: GLuint, index: GLuint, name: *const GLchar) {
+    unsafe { bind_attrib_location(&mut Global, program, index, name) }
+}
+
+/// # Safety
+/// `name` is NULL or writable for `buf_size` bytes; `length`, `size` and
+/// `type_` are each NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetActiveAttrib(
+    program: GLuint,
+    index: GLuint,
+    buf_size: GLsizei,
+    length: *mut GLsizei,
+    size: *mut GLint,
+    type_: *mut GLenum,
+    name: *mut GLchar,
+) {
+    unsafe { get_active_attrib(&mut Global, program, index, buf_size, length, size, type_, name) }
+}
+
+/// # Safety
+/// As `glGetActiveAttrib`'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetActiveUniform(
+    program: GLuint,
+    index: GLuint,
+    buf_size: GLsizei,
+    length: *mut GLsizei,
+    size: *mut GLint,
+    type_: *mut GLenum,
+    name: *mut GLchar,
+) {
+    unsafe { get_active_uniform(&mut Global, program, index, buf_size, length, size, type_, name) }
+}
+
+/// # Safety
+/// `name` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetAttribLocation(program: GLuint, name: *const GLchar) -> GLint {
+    unsafe { get_attrib_location(&mut Global, program, name) }
+}
+
+/// # Safety
+/// `name` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetUniformLocation(program: GLuint, name: *const GLchar) -> GLint {
+    unsafe { get_uniform_location(&mut Global, program, name) }
 }

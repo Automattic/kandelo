@@ -486,8 +486,9 @@ pub struct State {
     // 6.13 Pixels.
     unpack_alignment: i32,
     pack_alignment: i32,
-    // 6.15 Program object state.
-    current_program: GLuint,
+    // 6.15 Program object state: shader and program objects, the
+    // current program and its executable.
+    programs: super::program::Objects,
     // 6.17 Hints.
     generate_mipmap_hint: GLenum,
     // 6.23, 6.24.
@@ -595,7 +596,7 @@ impl State {
             clear_stencil: 0,
             unpack_alignment: 4,
             pack_alignment: 4,
-            current_program: 0,
+            programs: super::program::Objects::new(),
             generate_mipmap_hint: GL_DONT_CARE,
             renderbuffer: 0,
             framebuffer: 0,
@@ -1438,14 +1439,23 @@ impl State {
         }
     }
 
-    /// `glUseProgram` (§2.10.3). No program objects exist until shaders
-    /// are modeled (slice 4), so every nonzero name is not a program:
-    /// `GL_INVALID_VALUE`.
+    /// `glUseProgram` (§2.10.3).
     pub fn use_program(&mut self, program: GLuint) {
-        if program != 0 {
-            return self.set_error(GL_INVALID_VALUE);
+        if let Err(error) = self.programs.use_program(program) {
+            self.set_error(error);
         }
-        self.current_program = 0;
+    }
+
+    /// The shader and program objects.
+    pub fn programs(&mut self) -> &mut super::program::Objects {
+        &mut self.programs
+    }
+
+    /// The executable of the current program, if one is in use: the last
+    /// successful link of the program `glUseProgram` installed, which a
+    /// failed relink leaves in place (§2.10.3).
+    pub fn executable(&self) -> Option<&kandelo_glsl::LinkedProgram> {
+        self.programs.executable()
     }
 
     /// Attribute `index`, or `None` after `GL_INVALID_VALUE` for one at or
@@ -1652,7 +1662,7 @@ impl State {
             GL_STENCIL_CLEAR_VALUE => Value::int(self.clear_stencil),
             GL_UNPACK_ALIGNMENT => Value::int(self.unpack_alignment),
             GL_PACK_ALIGNMENT => Value::int(self.pack_alignment),
-            GL_CURRENT_PROGRAM => Value::Uint(self.current_program),
+            GL_CURRENT_PROGRAM => Value::Uint(self.programs.current()),
             GL_GENERATE_MIPMAP_HINT => Value::enumerant(self.generate_mipmap_hint),
             GL_SUBPIXEL_BITS => Value::int(limits::SUBPIXEL_BITS),
             GL_MAX_TEXTURE_SIZE => Value::int(limits::MAX_TEXTURE_SIZE),

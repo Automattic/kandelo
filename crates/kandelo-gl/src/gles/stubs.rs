@@ -16,7 +16,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use super::{GLboolean, GLchar, GLenum, GLfloat, GLint, GLsizei, GLuint, Global, Gpu};
+use super::{GLboolean, GLenum, GLfloat, GLint, GLsizei, GLuint, Global, Gpu};
 use crate::egl::Proc;
 use core::ffi::c_void;
 
@@ -70,35 +70,10 @@ macro_rules! stubs {
 // The functions of `gl2.h` (GL_ES_VERSION_2_0) not implemented in
 // `entry.rs`, in header order.
 stubs! {
-    fn glAttachShader(program: GLuint, shader: GLuint);
-    fn glBindAttribLocation(program: GLuint, index: GLuint, name: *const GLchar);
-    fn glCompileShader(shader: GLuint);
-    fn glCreateProgram() -> GLuint;
-    fn glCreateShader(type_: GLenum) -> GLuint;
-    fn glDeleteProgram(program: GLuint);
-    fn glDeleteShader(shader: GLuint);
-    fn glDetachShader(program: GLuint, shader: GLuint);
     fn glDrawArrays(mode: GLenum, first: GLint, count: GLsizei);
     fn glDrawElements(mode: GLenum, count: GLsizei, type_: GLenum, indices: *const c_void);
-    fn glGetActiveAttrib(program: GLuint, index: GLuint, buf_size: GLsizei, length: *mut GLsizei, size: *mut GLint, type_: *mut GLenum, name: *mut GLchar);
-    fn glGetActiveUniform(program: GLuint, index: GLuint, buf_size: GLsizei, length: *mut GLsizei, size: *mut GLint, type_: *mut GLenum, name: *mut GLchar);
-    fn glGetAttachedShaders(program: GLuint, max_count: GLsizei, count: *mut GLsizei, shaders: *mut GLuint);
-    fn glGetAttribLocation(program: GLuint, name: *const GLchar) -> GLint;
-    fn glGetProgramiv(program: GLuint, pname: GLenum, params: *mut GLint);
-    fn glGetProgramInfoLog(program: GLuint, buf_size: GLsizei, length: *mut GLsizei, info_log: *mut GLchar);
-    fn glGetShaderiv(shader: GLuint, pname: GLenum, params: *mut GLint);
-    fn glGetShaderInfoLog(shader: GLuint, buf_size: GLsizei, length: *mut GLsizei, info_log: *mut GLchar);
-    fn glGetShaderPrecisionFormat(shadertype: GLenum, precisiontype: GLenum, range: *mut GLint, precision: *mut GLint);
-    fn glGetShaderSource(shader: GLuint, buf_size: GLsizei, length: *mut GLsizei, source: *mut GLchar);
     fn glGetUniformfv(program: GLuint, location: GLint, params: *mut GLfloat);
     fn glGetUniformiv(program: GLuint, location: GLint, params: *mut GLint);
-    fn glGetUniformLocation(program: GLuint, name: *const GLchar) -> GLint;
-    fn glIsProgram(program: GLuint) -> GLboolean;
-    fn glIsShader(shader: GLuint) -> GLboolean;
-    fn glLinkProgram(program: GLuint);
-    fn glReleaseShaderCompiler();
-    fn glShaderBinary(count: GLsizei, shaders: *const GLuint, binary_format: GLenum, binary: *const c_void, length: GLsizei);
-    fn glShaderSource(shader: GLuint, count: GLsizei, string: *const *const GLchar, length: *const GLint);
     fn glUniform1f(location: GLint, v0: GLfloat);
     fn glUniform1fv(location: GLint, count: GLsizei, value: *const GLfloat);
     fn glUniform1i(location: GLint, v0: GLint);
@@ -118,5 +93,4 @@ stubs! {
     fn glUniformMatrix2fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat);
     fn glUniformMatrix3fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat);
     fn glUniformMatrix4fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat);
-    fn glValidateProgram(program: GLuint);
 }

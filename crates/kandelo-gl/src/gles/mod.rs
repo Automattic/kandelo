@@ -28,6 +28,9 @@ pub mod cmdbuf;
 mod entry;
 pub mod format;
 pub mod framebuffer;
+pub mod program;
+#[cfg(test)]
+mod program_tests;
 #[cfg(test)]
 mod framebuffer_tests;
 pub mod state;
@@ -50,6 +53,13 @@ pub use framebuffer::{
     check_framebuffer_status, delete_framebuffers, delete_renderbuffers, framebuffer_renderbuffer,
     framebuffer_texture_2d, gen_framebuffers, gen_renderbuffers, get_framebuffer_attachment_parameter,
     get_renderbuffer_parameter, is_framebuffer, is_renderbuffer, renderbuffer_storage,
+};
+pub use program::{
+    attach_shader, bind_attrib_location, compile_shader, create_program, create_shader, delete_program,
+    delete_shader, detach_shader, get_active_attrib, get_active_uniform, get_attached_shaders, get_attrib_location,
+    get_program, get_program_info_log, get_shader, get_shader_info_log, get_shader_source, get_uniform_location,
+    is_program, is_shader, link_program, release_shader_compiler, shader_binary, shader_precision_format,
+    shader_source, use_program, validate_program,
 };
 pub use texture::{
     compressed_tex_image_2d, compressed_tex_sub_image_2d, copy_tex_image_2d, copy_tex_sub_image_2d, delete_textures,
@@ -318,6 +328,43 @@ gl_tokens! {
     GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT = 0x8CD7;
     GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS = 0x8CD9;
     GL_FRAMEBUFFER_UNSUPPORTED = 0x8CDD;
+    // Shaders and programs (§2.10, §6.1.8).
+    GL_FRAGMENT_SHADER = 0x8B30;
+    GL_VERTEX_SHADER = 0x8B31;
+    GL_SHADER_TYPE = 0x8B4F;
+    GL_DELETE_STATUS = 0x8B80;
+    GL_COMPILE_STATUS = 0x8B81;
+    GL_LINK_STATUS = 0x8B82;
+    GL_VALIDATE_STATUS = 0x8B83;
+    GL_INFO_LOG_LENGTH = 0x8B84;
+    GL_ATTACHED_SHADERS = 0x8B85;
+    GL_ACTIVE_UNIFORMS = 0x8B86;
+    GL_ACTIVE_UNIFORM_MAX_LENGTH = 0x8B87;
+    GL_SHADER_SOURCE_LENGTH = 0x8B88;
+    GL_ACTIVE_ATTRIBUTES = 0x8B89;
+    GL_ACTIVE_ATTRIBUTE_MAX_LENGTH = 0x8B8A;
+    GL_LOW_FLOAT = 0x8DF0;
+    GL_MEDIUM_FLOAT = 0x8DF1;
+    GL_HIGH_FLOAT = 0x8DF2;
+    GL_LOW_INT = 0x8DF3;
+    GL_MEDIUM_INT = 0x8DF4;
+    GL_HIGH_INT = 0x8DF5;
+    GL_INT = 0x1404;
+    GL_FLOAT_VEC2 = 0x8B50;
+    GL_FLOAT_VEC3 = 0x8B51;
+    GL_FLOAT_VEC4 = 0x8B52;
+    GL_INT_VEC2 = 0x8B53;
+    GL_INT_VEC3 = 0x8B54;
+    GL_INT_VEC4 = 0x8B55;
+    GL_BOOL = 0x8B56;
+    GL_BOOL_VEC2 = 0x8B57;
+    GL_BOOL_VEC3 = 0x8B58;
+    GL_BOOL_VEC4 = 0x8B59;
+    GL_FLOAT_MAT2 = 0x8B5A;
+    GL_FLOAT_MAT3 = 0x8B5B;
+    GL_FLOAT_MAT4 = 0x8B5C;
+    GL_SAMPLER_2D = 0x8B5E;
+    GL_SAMPLER_CUBE = 0x8B60;
 }
 
 pub const VENDOR: &CStr = c"Kandelo";

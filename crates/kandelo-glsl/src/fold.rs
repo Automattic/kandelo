@@ -23,8 +23,10 @@
 //! Folding recurses as the tree does: nesting is bounded by the parser,
 //! and operator chains are folded left to right without recursion.
 //!
-//! Values are shared (`Rc<[Value]>`): a `const` variable's value is not
-//! copied where it is named. Nested structures make large values from
+//! Values are shared (`Arc<[Value]>`): a `const` variable's value is not
+//! copied where it is named. `Arc` rather than `Rc`, so a compiled
+//! shader is `Send`: kandelo-gl keeps it in driver state behind a lock
+//! that threads share. Nested structures make large values from
 //! little source (each level of `struct S1 { S0 a, b; }` doubles them),
 //! so a value has at most [`MAX_CONSTANT_COMPONENTS`] components, and
 //! the components folding creates in one shader are charged against
@@ -32,7 +34,7 @@
 //! errors that name them.
 
 use alloc::format;
-use alloc::rc::Rc;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -53,7 +55,7 @@ pub const MAX_CONSTANT_COMPONENTS: u64 = 4096;
 pub const MAX_FOLDED_COMPONENTS: usize = 1 << 22;
 
 /// A constant's components, shared.
-pub type Values = Rc<[Value]>;
+pub type Values = Arc<[Value]>;
 
 /// One component of a constant.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -546,7 +548,7 @@ impl Checker<'_> {
             ExprKind::Assign(..) => return None,
         };
         self.charge_fold(made.len(), e.loc)?;
-        Some(Rc::from(made))
+        Some(Arc::from(made))
     }
 
     fn constant_chain(&mut self, chain: &Chain, loc: SourceLoc) -> Option<Values> {
@@ -564,7 +566,7 @@ impl Checker<'_> {
                 _ => v.len(),
             };
             self.charge_fold(work, loc)?;
-            acc = Rc::from(v);
+            acc = Arc::from(v);
             lt = result;
         }
         Some(acc)

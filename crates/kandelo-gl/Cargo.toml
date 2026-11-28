@@ -26,6 +26,6 @@ kgpu-stream = { path = "../kgpu-stream" }
 # The kandelo.kgpu.v1 argument structs and constants, from their single
 # definition (the C header <kandelo/kgpu.h> is generated from the same).
 wasm-posix-shared = { path = "../shared" }
-# The GLSL ES 1.00 front end (preprocessor, and later parser, checker and
-# linker) that decides compile and link status (slice 4a). Not called yet.
+# The GLSL ES 1.00 front end that decides compile and link status, info
+# logs and reflection for glCompileShader and glLinkProgram (slice 4a).
 kandelo-glsl = { path = "../kandelo-glsl" }
