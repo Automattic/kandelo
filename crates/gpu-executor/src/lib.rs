@@ -52,6 +52,16 @@
 //!   Each violation is `EINVAL`. Whether a region fits an image the
 //!   executor does not track: the guest driver models image sizes, and a
 //!   platform refusal faults the context (`EIO`).
+//! - Buffer commands keep the context's buffer table (name -> store size)
+//!   consistent the same way: `BufferCreate` names a free nonzero name
+//!   (`EEXIST`, `EINVAL` for 0) with room (`MAX_BUFFERS_PER_CONTEXT`, else
+//!   `ENOSPC`); every other buffer command names a live buffer (`ENOENT`).
+//!   `BufferData` has a GLES 2.0 usage and a size of at most
+//!   `kgpu_stream::buf::MAX_SIZE`; `BufferSubData`'s region lies inside the
+//!   store the latest `BufferData` gave; a source is a READ buffer holding
+//!   at least the size. Each violation is `EINVAL`. The executor tracks
+//!   store sizes because a region outside one is not a platform refusal it
+//!   could report truthfully afterwards.
 //!
 //! A context is accepted only if the renderer meets every limit behind the
 //! guest driver's fixed implementation values
@@ -82,7 +92,7 @@ use alloc::vec::Vec;
 use backend::Backend;
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
-    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, tex,
+    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, buf, tex,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -98,6 +108,10 @@ pub const MAX_SURFACES_PER_CONTEXT: usize = 64;
 /// The most textures one context may hold at once
 /// (`kgpu_stream::tex::MAX_TEXTURES`, which the guest driver mirrors).
 pub const MAX_TEXTURES_PER_CONTEXT: usize = tex::MAX_TEXTURES;
+
+/// The most buffers one context may hold at once
+/// (`kgpu_stream::buf::MAX_BUFFERS`, which the guest driver mirrors).
+pub const MAX_BUFFERS_PER_CONTEXT: usize = buf::MAX_BUFFERS;
 
 const fn neg(errno: Errno) -> i32 {
     -(errno as i32)
@@ -192,7 +206,11 @@ impl Surfaces {
             | Command::TextureImage(_)
             | Command::TextureSubImage(_)
             | Command::TextureParam { .. }
-            | Command::GenerateMipmap { .. } => {}
+            | Command::GenerateMipmap { .. }
+            | Command::BufferCreate { .. }
+            | Command::BufferDestroy { .. }
+            | Command::BufferData { .. }
+            | Command::BufferSubData { .. } => {}
         }
         Ok(())
     }
@@ -292,17 +310,60 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
     Ok(())
 }
 
+/// A context's buffers: name -> store size in bytes.
+type Buffers = BTreeMap<u32, u32>;
+
+/// Check one buffer command against the table and apply its effect on it;
+/// the table is copied only when a command changes it.
+fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command) -> Result<(), i32> {
+    let size_of = |buffer: u32| buffers.get(&buffer).copied().ok_or(ENOENT);
+    match *command {
+        Command::BufferCreate { buffer } => {
+            if buffer == 0 {
+                return Err(EINVAL);
+            }
+            if buffers.contains_key(&buffer) {
+                return Err(EEXIST);
+            }
+            if buffers.len() == MAX_BUFFERS_PER_CONTEXT {
+                return Err(ENOSPC);
+            }
+            buffers.to_mut().insert(buffer, 0);
+        }
+        Command::BufferDestroy { buffer } => {
+            size_of(buffer)?;
+            buffers.to_mut().remove(&buffer);
+        }
+        Command::BufferData { buffer, size, usage, .. } => {
+            size_of(buffer)?;
+            if !buf::USAGES.contains(&usage) || size > buf::MAX_SIZE {
+                return Err(EINVAL);
+            }
+            buffers.to_mut().insert(buffer, size);
+        }
+        Command::BufferSubData { buffer, offset, size, .. } => {
+            let store = size_of(buffer)?;
+            if u64::from(offset) + u64::from(size) > u64::from(store) {
+                return Err(EINVAL);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// What the backend holds for a live context.
 #[derive(Clone, Debug)]
 struct Live {
     surfaces: Surfaces,
     textures: Textures,
+    buffers: Buffers,
 }
 
 #[derive(Clone, Debug)]
 enum State {
-    /// The backend holds the context, the surfaces and the textures in its
-    /// tables.
+    /// The backend holds the context, the surfaces, the textures and the
+    /// buffers in its tables.
     Live(Live),
     /// Faulted, or creation failed: the backend holds nothing for it, and
     /// every record fails until the kernel's destroy removes the entry.
@@ -384,6 +445,7 @@ impl<B: Backend> Executor<B> {
                     State::Live(Live {
                         surfaces: Surfaces::EMPTY,
                         textures: Textures::new(),
+                        buffers: Buffers::new(),
                     }),
                 );
                 completion(CompletionKind::ContextReady, h, 0)
@@ -434,7 +496,7 @@ impl<B: Backend> Executor<B> {
             Some(State::Live(_)) if self.backend.is_lost() => Err(EIO),
             Some(State::Live(live)) => plan(view, stream, live),
         };
-        let (commands, surfaces, textures) = match planned {
+        let (commands, surfaces, textures, buffers) = match planned {
             Ok(planned) => planned,
             Err(status) => return self.fault(h.context, h.seqno, status),
         };
@@ -448,6 +510,9 @@ impl<B: Backend> Executor<B> {
             live.surfaces = surfaces;
             if let Some(textures) = textures {
                 live.textures = textures;
+            }
+            if let Some(buffers) = buffers {
+                live.buffers = buffers;
             }
         }
         completion(CompletionKind::Retired, h, 0)
@@ -530,6 +595,38 @@ impl<B: Backend> Executor<B> {
                     .backend
                     .generate_mipmap(context, texture)
                     .map_err(errno)?,
+                Command::BufferCreate { buffer } => self
+                    .backend
+                    .create_buffer(context, buffer)
+                    .map_err(errno)?,
+                Command::BufferDestroy { buffer } => self.backend.destroy_buffer(context, buffer),
+                Command::BufferData {
+                    buffer,
+                    size,
+                    usage,
+                    src,
+                } => {
+                    let src = if src == buf::NO_SOURCE {
+                        None
+                    } else {
+                        covering(view, src, u64::from(size), &mut dst)?;
+                        Some(&dst[..])
+                    };
+                    self.backend
+                        .buffer_data(context, buffer, size, usage, src)
+                        .map_err(errno)?;
+                }
+                Command::BufferSubData {
+                    buffer,
+                    offset,
+                    size,
+                    src,
+                } => {
+                    covering(view, src, u64::from(size), &mut dst)?;
+                    self.backend
+                        .buffer_sub_data(context, buffer, offset, &dst)
+                        .map_err(errno)?;
+                }
             }
         }
         Ok(())
@@ -639,12 +736,16 @@ fn command_op(command: &Command) -> Op {
         Command::TextureCopySub(_) => Op::TextureCopySub,
         Command::TextureParam { .. } => Op::TextureParam,
         Command::GenerateMipmap { .. } => Op::GenerateMipmap,
+        Command::BufferCreate { .. } => Op::BufferCreate,
+        Command::BufferDestroy { .. } => Op::BufferDestroy,
+        Command::BufferData { .. } => Op::BufferData,
+        Command::BufferSubData { .. } => Op::BufferSubData,
     }
 }
 
 /// The planned commands, the surface table they leave, and the texture
-/// table if they change it.
-type Planned = (Vec<Command>, Surfaces, Option<Textures>);
+/// and buffer tables if they change them.
+type Planned = (Vec<Command>, Surfaces, Option<Textures>, Option<Buffers>);
 
 /// Decode and validate a whole stream into commands, or refuse it.
 /// `live` holds the context's tables before the stream; the tables the
@@ -652,6 +753,7 @@ type Planned = (Vec<Command>, Surfaces, Option<Textures>);
 fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned, i32> {
     let mut surfaces = live.surfaces;
     let mut textures = Cow::Borrowed(&live.textures);
+    let mut buffers = Cow::Borrowed(&live.buffers);
     if stream.len() > KGPU_MAX_STREAM as usize {
         return Err(EPROTO);
     }
@@ -683,6 +785,7 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
         check(view, &command)?;
         surfaces.apply(&command)?;
         apply_texture(&mut textures, &command)?;
+        apply_buffer(&mut buffers, &command)?;
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
         at += RECORD_HEADER_SIZE + command_op(&command).payload_size() as usize;
@@ -691,7 +794,11 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
         Cow::Borrowed(_) => None,
         Cow::Owned(textures) => Some(textures),
     };
-    Ok((commands, surfaces, textures))
+    let buffers = match buffers {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(buffers) => Some(buffers),
+    };
+    Ok((commands, surfaces, textures, buffers))
 }
 
 fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
@@ -708,7 +815,17 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         | Command::TextureCopy(_)
         | Command::TextureCopySub(_)
         | Command::TextureParam { .. }
-        | Command::GenerateMipmap { .. } => {}
+        | Command::GenerateMipmap { .. }
+        | Command::BufferCreate { .. }
+        | Command::BufferDestroy { .. } => {}
+        Command::BufferData { size, src, .. } => {
+            if src != buf::NO_SOURCE {
+                source_holds(view, src, u64::from(size))?;
+            }
+        }
+        Command::BufferSubData { size, src, .. } => {
+            source_holds(view, src, u64::from(size))?;
+        }
         Command::TextureImage(t) => {
             if t.buffer != tex::NO_BUFFER {
                 let need = tex::tight_bytes(t.width, t.height, t.format, t.type_).ok_or(EINVAL)?;

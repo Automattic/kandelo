@@ -21,6 +21,9 @@
 //! function the model does not implement yet ends it with `kandelo-gl:
 //! <function> not implemented` (`stubs`); neither answers a made-up value.
 
+pub mod buffer;
+#[cfg(test)]
+mod buffer_tests;
 pub mod cmdbuf;
 mod entry;
 pub mod format;
@@ -37,6 +40,10 @@ pub use cmdbuf::CommandBuffer;
 pub use entry::*;
 pub use state::State;
 pub use stubs::*;
+pub use buffer::{
+    buffer_data, buffer_sub_data, delete_buffers, gen_buffers, get_buffer_parameter,
+    is_buffer,
+};
 pub use framebuffer::{check_framebuffer_status, delete_framebuffers, gen_framebuffers, is_framebuffer};
 pub use texture::{
     compressed_tex_image_2d, compressed_tex_sub_image_2d, copy_tex_image_2d, copy_tex_sub_image_2d, delete_textures,
@@ -209,6 +216,11 @@ gl_tokens! {
     GL_FUNC_REVERSE_SUBTRACT = 0x800B;
     GL_ARRAY_BUFFER = 0x8892;
     GL_ELEMENT_ARRAY_BUFFER = 0x8893;
+    GL_STREAM_DRAW = 0x88E0;
+    GL_STATIC_DRAW = 0x88E4;
+    GL_DYNAMIC_DRAW = 0x88E8;
+    GL_BUFFER_SIZE = 0x8764;
+    GL_BUFFER_USAGE = 0x8765;
     GL_FRONT = 0x0404;
     GL_BACK = 0x0405;
     GL_FRONT_AND_BACK = 0x0408;

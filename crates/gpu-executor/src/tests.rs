@@ -1489,3 +1489,135 @@ fn a_refused_texture_parameter_faults_its_stream() {
     exec.backend_mut().texture_param_result = Err(EIO);
     assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EIO));
 }
+
+// ---------------------------------------------------------------------
+// Buffer objects (stream version 5).
+
+use kgpu_stream::buf;
+
+#[test]
+fn buffer_data_reads_src_once() {
+    // A 45-byte upload over two extents: the backend is handed exactly the
+    // extents that hold it, once, and the record's size.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let src = [ext(0x3000, 40), ext(0x9000, 64)];
+    let s = stream(7, |e| {
+        e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0 }).unwrap();
+        e.command(&Command::BufferSubData { buffer: 4, offset: 40, size: 5, src: 0 }).unwrap();
+        // No source: zero-filled storage of the size, here 0 bytes.
+        e.command(&Command::BufferData { buffer: 4, size: 0, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE }).unwrap();
+        e.command(&Command::BufferDestroy { buffer: 4 }).unwrap();
+    });
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        exec.backend().calls[1..],
+        [
+            Call::CreateBuffer { context: 7, buffer: 4 },
+            Call::BufferData { context: 7, buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: Some(vec![ext(0x3000, 40), ext(0x9000, 5)]) },
+            Call::BufferSubData { context: 7, buffer: 4, offset: 40, src: vec![ext(0x3000, 5)] },
+            Call::BufferData { context: 7, buffer: 4, size: 0, usage: buf::STREAM_DRAW, src: None },
+            Call::DestroyBuffer { context: 7, buffer: 4 },
+        ]
+    );
+    // A source shorter than the size, or one the submission may only
+    // write, faults before anything runs.
+    let s = stream(7, |e| {
+        e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0 }).unwrap();
+    });
+    for (access, extents) in [(KGPU_ACCESS_READ, &[ext(0x3000, 44)][..]), (KGPU_ACCESS_WRITE, &src[..])] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        assert_eq!(run_with(&mut exec, 1, &s, &[(access, extents)]), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
+        assert_eq!(exec.backend().calls, [Call::CreateContext { context: 7 }, Call::DestroyContext { context: 7 }]);
+    }
+    // A source index past the table faults too.
+    let s = stream(7, |e| {
+        e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 1, usage: buf::STATIC_DRAW, src: 1 }).unwrap();
+    });
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
+}
+
+#[test]
+fn buffer_sub_data_out_of_range_faults() {
+    let src = [ext(0x3000, 64)];
+    let outcome = |offset: u32, size: u32| {
+        let s = stream(7, |e| {
+            e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
+            e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE }).unwrap();
+            e.command(&Command::BufferSubData { buffer: 1, offset, size, src: 0 }).unwrap();
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        (run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), exec.backend().calls.len())
+    };
+    let faulted = (completion(CompletionKind::ContextLost, 7, 1, EINVAL), 2);
+    for (offset, size) in [(15, 1), (1, 15), (8, 8), (10, 1), (u32::MAX, 2), (2, u32::MAX)] {
+        assert_eq!(outcome(offset, size), faulted, "offset {offset} size {size}");
+    }
+    for (offset, size) in [(0, 10), (9, 1), (10, 0), (4, 4)] {
+        assert_eq!(outcome(offset, size).0, completion(CompletionKind::Retired, 7, 1, 0), "offset {offset} size {size}");
+    }
+    // The size the executor checks against is the one the latest
+    // BufferData gave, across streams.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = stream(7, |e| {
+        e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
+        e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE }).unwrap();
+        e.command(&Command::BufferData { buffer: 1, size: 4, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE }).unwrap();
+    });
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let s = stream(7, |e| e.command(&Command::BufferSubData { buffer: 1, offset: 2, size: 4, src: 0 }).unwrap());
+    assert_eq!(run_with(&mut exec, 2, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::ContextLost, 7, 2, EINVAL));
+}
+
+#[test]
+fn buffer_names_usages_and_sizes_follow_the_table() {
+    let none = buf::NO_SOURCE;
+    let data = |buffer, size, usage| Command::BufferData { buffer, size, usage, src: none };
+    let faults = |commands: &[Command], status| {
+        assert_faults_before_running(&stream(7, |e| commands.iter().for_each(|c| e.command(c).unwrap())), status);
+    };
+    faults(&[data(1, 1, buf::STATIC_DRAW)], ENOENT);
+    faults(&[Command::BufferDestroy { buffer: 1 }], ENOENT);
+    // (`run` gives a WRITE buffer, which no source may be; this one reads.)
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = stream(7, |e| e.command(&Command::BufferSubData { buffer: 1, offset: 0, size: 0, src: 0 }).unwrap());
+    let src = [ext(0x3000, 1)];
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::ContextLost, 7, 1, ENOENT));
+    faults(&[Command::BufferCreate { buffer: 1 }, Command::BufferCreate { buffer: 1 }], EEXIST);
+    faults(&[Command::BufferCreate { buffer: 0 }], EINVAL);
+    // A usage GLES 2.0 does not have, and a store past MAX_SIZE.
+    faults(&[Command::BufferCreate { buffer: 1 }, data(1, 1, 0x88E1)], EINVAL);
+    faults(&[Command::BufferCreate { buffer: 1 }, data(1, buf::MAX_SIZE + 1, buf::STATIC_DRAW)], EINVAL);
+    // The largest store runs, and a destroyed name is unknown again.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = stream(7, |e| {
+        e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
+        e.command(&data(1, buf::MAX_SIZE, buf::DYNAMIC_DRAW)).unwrap();
+        e.command(&Command::BufferDestroy { buffer: 1 }).unwrap();
+    });
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let s = stream(7, |e| e.command(&data(1, 1, buf::STATIC_DRAW)).unwrap());
+    assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, ENOENT));
+}
+
+#[test]
+fn a_refused_buffer_upload_faults_its_stream() {
+    let mut exec = recording();
+    create(&mut exec, 7);
+    exec.backend_mut().buffer_data_result = Err(EIO);
+    let s = stream(7, |e| {
+        e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
+        e.command(&Command::BufferData { buffer: 1, size: 1, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE }).unwrap();
+    });
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EIO));
+}

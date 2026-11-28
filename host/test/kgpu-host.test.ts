@@ -354,7 +354,7 @@ describe('kgpu record assembly', () => {
 // does with an upload's extents (`#gather`) and a readback's size.
 describe('GPU worker uploads', () => {
   /** kgpu-stream's KGPU_STREAM_VERSION. */
-  const STREAM_VERSION = 4;
+  const STREAM_VERSION = 5;
   const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
   const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
   const EFAULT = 14, ENOMEM = 12;
@@ -456,6 +456,14 @@ describe('GPU worker uploads', () => {
     const readback = (width: number) => w.submit(4, [[OP_SURFACE_CREATE, [1, 4, 4, 0]], [OP_SURFACE_BIND, [1]],
       [OP_READ_PIXELS, [0, 0, width, 4096, 0]]], KGPU_ACCESS_WRITE, [[0, 34 * 1024 * 1024], [0, 34 * 1024 * 1024]]);
     expect(await readback(4097)).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 4, -ENOMEM]);
+    // Buffer stores are gathered the same way: a whole store, then a
+    // region of it; one reaching past the backing faults with EFAULT.
+    const OP_BUFFER_CREATE = 17, OP_BUFFER_DATA = 19, OP_BUFFER_SUB_DATA = 20, STATIC_DRAW = 0x88e4;
+    for (const context of [5, 6]) expect(await w.create(context)).toEqual([KGPU_COMPLETION_CONTEXT_READY, context, 0]);
+    expect(await w.submit(5, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0]],
+      [OP_BUFFER_SUB_DATA, [1, 2, 4, 0]]], KGPU_ACCESS_READ, [[0x200, 8]])).toEqual([KGPU_COMPLETION_RETIRED, 5, 0]);
+    expect(await w.submit(6, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0]]], KGPU_ACCESS_READ,
+      [[w.groupBytes - 4, 8]])).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 6, -EFAULT]);
     w.close();
   }, 120_000);
 });

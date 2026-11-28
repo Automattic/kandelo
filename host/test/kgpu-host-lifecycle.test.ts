@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { KgpuHost, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { createWebgl2Backend } from "../src/kgpu/webgl2-backend";
-import { createWebGL2Context, type DoubleRenderbuffer, type DoubleTexture } from "./support/kgpu-webgl2-double";
+import { createWebGL2Context, type DoubleBuffer, type DoubleRenderbuffer, type DoubleTexture } from "./support/kgpu-webgl2-double";
 import { EEXIST, EINVAL, EIO, ENOENT } from "../src/kgpu/backend";
 
 const SCISSOR_TEST = 0x0c11, RGBA8 = 0x8058, DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0;
@@ -380,6 +380,50 @@ describe("WebGL 2 backend", () => {
     expect(Array.from(face.data)).toEqual([255, 255, 255, 0]);
     backend.destroyContext(1);
     expect(textures[0]!.deleted).toBe(true);
+  });
+
+  /** The double, with every buffer it creates recorded. */
+  function bufferDouble() {
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const inner = context.gl as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const buffers: DoubleBuffer[] = [];
+    const gl = new Proxy(inner, {
+      get(target, key) {
+        if (key === "createBuffer") return () => { const b = inner.createBuffer!() as DoubleBuffer; buffers.push(b); return b; };
+        return Reflect.get(target, key);
+      },
+    });
+    return { context: { gl: gl as unknown as typeof context.gl, canvas: context.canvas }, buffers };
+  }
+  const STREAM_DRAW = 0x88e0, STATIC_DRAW = 0x88e4, DYNAMIC_DRAW = 0x88e8;
+
+  it("fills each context's buffers without fixing their WebGL buffer type", () => {
+    const { context, buffers } = bufferDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createBuffer(1, 3)).toBe(0);
+    expect(backend.createBuffer(1, 3)).toBe(-EEXIST);
+    expect(backend.createBuffer(2, 3)).toBe(-ENOENT);
+    // No data: a zero-filled store of the size.
+    expect(backend.bufferData(1, 3, 6, STREAM_DRAW, null)).toBe(0);
+    expect([Array.from(buffers[0]!.data), buffers[0]!.usage]).toEqual([[0, 0, 0, 0, 0, 0], STREAM_DRAW]);
+    expect(backend.bufferData(1, 3, 4, STATIC_DRAW, Uint8Array.of(1, 2, 3, 4))).toBe(0);
+    expect(backend.bufferSubData(1, 3, 2, Uint8Array.of(9, 8))).toBe(0);
+    expect([Array.from(buffers[0]!.data), buffers[0]!.usage]).toEqual([[1, 2, 9, 8], STATIC_DRAW]);
+    // GLES 2.0 lets one buffer hold vertices and indices; WebGL 2 fixes a
+    // buffer's type at its first ARRAY_BUFFER or ELEMENT_ARRAY_BUFFER
+    // bind, so filling one must not bind either.
+    expect(buffers[0]!.type).toBe(null);
+    // What the renderer refuses faults that command: a region outside.
+    expect(backend.bufferSubData(1, 3, 3, Uint8Array.of(0, 0))).toBe(-EIO);
+    expect(backend.bufferData(1, 3, 1, DYNAMIC_DRAW, null)).toBe(0);
+    backend.destroyBuffer(1, 3);
+    expect(buffers[0]!.deleted).toBe(true);
+    expect(backend.bufferData(1, 3, 1, DYNAMIC_DRAW, null)).toBe(-ENOENT);
+    // A destroyed context releases its buffers.
+    expect(backend.createBuffer(1, 4)).toBe(0);
+    backend.destroyContext(1);
+    expect(buffers[1]!.deleted).toBe(true);
   });
 
   it("releases every surface of a destroyed context, and only its own", () => {

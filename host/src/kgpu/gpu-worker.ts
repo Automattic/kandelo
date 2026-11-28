@@ -60,7 +60,8 @@ import { createOffscreenWebgl2, createWebgl2Backend, type KgpuWebgl2Context } fr
 const F = KGPU_RECORD_FIELDS;
 const RENDERER_LOST = "WebGL context lost";
 /** The largest pixel readback or upload the shell stages; larger answers
- * ENOMEM. A 4096x4096 RGBA8 image is exactly this. */
+ * ENOMEM. A 4096x4096 RGBA8 image is exactly this, and so is the largest
+ * buffer store (kgpu_stream::buf::MAX_SIZE). */
 const MAX_READBACK_BYTES = 64 * 1024 * 1024;
 
 interface ExecutorExports {
@@ -226,6 +227,23 @@ class GpuShell {
       texture_param: (context: number, texture: number, pname: number, value: number) =>
         b.textureParam(context >>> 0, texture >>> 0, pname >>> 0, value >>> 0),
       generate_mipmap: (context: number, texture: number) => b.generateMipmap(context >>> 0, texture >>> 0),
+      create_buffer: (context: number, buffer: number) => b.createBuffer(context >>> 0, buffer >>> 0),
+      destroy_buffer: (context: number, buffer: number) => b.destroyBuffer(context >>> 0, buffer >>> 0),
+      buffer_data: (context: number, buffer: number, size: number, usage: number, hasSrc: number, extents: number,
+        count: number) => {
+        let data: Uint8Array | null = null;
+        if (hasSrc !== 0) {
+          const src = this.#gather(extents >>> 0, count >>> 0);
+          if (typeof src === "number") return src;
+          data = src;
+        }
+        return b.bufferData(context >>> 0, buffer >>> 0, size >>> 0, usage >>> 0, data);
+      },
+      buffer_sub_data: (context: number, buffer: number, offset: number, extents: number, count: number) => {
+        const src = this.#gather(extents >>> 0, count >>> 0);
+        if (typeof src === "number") return src;
+        return b.bufferSubData(context >>> 0, buffer >>> 0, offset >>> 0, src);
+      },
       is_lost: () => (b.isLost() ? 1 : 0),
     };
   }

@@ -16,7 +16,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use super::{GLboolean, GLchar, GLenum, GLfloat, GLint, GLintptr, GLsizei, GLsizeiptr, GLuint, Global, Gpu};
+use super::{GLboolean, GLchar, GLenum, GLfloat, GLint, GLsizei, GLuint, Global, Gpu};
 use crate::egl::Proc;
 use core::ffi::c_void;
 
@@ -72,12 +72,9 @@ macro_rules! stubs {
 stubs! {
     fn glAttachShader(program: GLuint, shader: GLuint);
     fn glBindAttribLocation(program: GLuint, index: GLuint, name: *const GLchar);
-    fn glBufferData(target: GLenum, size: GLsizeiptr, data: *const c_void, usage: GLenum);
-    fn glBufferSubData(target: GLenum, offset: GLintptr, size: GLsizeiptr, data: *const c_void);
     fn glCompileShader(shader: GLuint);
     fn glCreateProgram() -> GLuint;
     fn glCreateShader(type_: GLenum) -> GLuint;
-    fn glDeleteBuffers(n: GLsizei, buffers: *const GLuint);
     fn glDeleteProgram(program: GLuint);
     fn glDeleteRenderbuffers(n: GLsizei, renderbuffers: *const GLuint);
     fn glDeleteShader(shader: GLuint);
@@ -86,13 +83,11 @@ stubs! {
     fn glDrawElements(mode: GLenum, count: GLsizei, type_: GLenum, indices: *const c_void);
     fn glFramebufferRenderbuffer(target: GLenum, attachment: GLenum, renderbuffertarget: GLenum, renderbuffer: GLuint);
     fn glFramebufferTexture2D(target: GLenum, attachment: GLenum, textarget: GLenum, texture: GLuint, level: GLint);
-    fn glGenBuffers(n: GLsizei, buffers: *mut GLuint);
     fn glGenRenderbuffers(n: GLsizei, renderbuffers: *mut GLuint);
     fn glGetActiveAttrib(program: GLuint, index: GLuint, buf_size: GLsizei, length: *mut GLsizei, size: *mut GLint, type_: *mut GLenum, name: *mut GLchar);
     fn glGetActiveUniform(program: GLuint, index: GLuint, buf_size: GLsizei, length: *mut GLsizei, size: *mut GLint, type_: *mut GLenum, name: *mut GLchar);
     fn glGetAttachedShaders(program: GLuint, max_count: GLsizei, count: *mut GLsizei, shaders: *mut GLuint);
     fn glGetAttribLocation(program: GLuint, name: *const GLchar) -> GLint;
-    fn glGetBufferParameteriv(target: GLenum, pname: GLenum, params: *mut GLint);
     fn glGetFramebufferAttachmentParameteriv(target: GLenum, attachment: GLenum, pname: GLenum, params: *mut GLint);
     fn glGetProgramiv(program: GLuint, pname: GLenum, params: *mut GLint);
     fn glGetProgramInfoLog(program: GLuint, buf_size: GLsizei, length: *mut GLsizei, info_log: *mut GLchar);
@@ -104,7 +99,6 @@ stubs! {
     fn glGetUniformfv(program: GLuint, location: GLint, params: *mut GLfloat);
     fn glGetUniformiv(program: GLuint, location: GLint, params: *mut GLint);
     fn glGetUniformLocation(program: GLuint, name: *const GLchar) -> GLint;
-    fn glIsBuffer(buffer: GLuint) -> GLboolean;
     fn glIsProgram(program: GLuint) -> GLboolean;
     fn glIsRenderbuffer(renderbuffer: GLuint) -> GLboolean;
     fn glIsShader(shader: GLuint) -> GLboolean;

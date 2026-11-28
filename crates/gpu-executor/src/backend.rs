@@ -115,6 +115,22 @@ pub trait Backend {
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32>;
     /// Derive levels 1.. from level 0.
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32>;
+    /// Create buffer `buffer` in the context with an empty store. The
+    /// executor has checked the name is nonzero and free. Failure is a
+    /// negative errno.
+    fn create_buffer(&mut self, context: u32, buffer: u32) -> Result<(), i32>;
+    /// Release one buffer.
+    fn destroy_buffer(&mut self, context: u32, buffer: u32);
+    /// Replace a buffer's store with `size` bytes and `usage` (one of
+    /// `kgpu_stream::buf::USAGES`): from exactly the `size` bytes `src`
+    /// covers, or zero-filled for `None`. The executor has checked `size`
+    /// against `buf::MAX_SIZE`. Failure (the platform refused it) is a
+    /// negative errno.
+    fn buffer_data(&mut self, context: u32, buffer: u32, size: u32, usage: u32, src: Option<&[Extent]>) -> Result<(), i32>;
+    /// Replace the bytes at `offset` of a buffer's store with exactly the
+    /// bytes `src` covers; the executor has checked the region lies inside
+    /// the store.
+    fn buffer_sub_data(&mut self, context: u32, buffer: u32, offset: u32, src: &[Extent]) -> Result<(), i32>;
     /// The platform device is gone (for WebGL 2, `webglcontextlost`).
     fn is_lost(&self) -> bool;
     /// Component `index` of the renderer's value of `pname` (a WebGL 2
@@ -186,6 +202,16 @@ impl Backend for NullBackend {
         Err(ENODEV)
     }
     fn generate_mipmap(&mut self, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn create_buffer(&mut self, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn destroy_buffer(&mut self, _: u32, _: u32) {}
+    fn buffer_data(&mut self, _: u32, _: u32, _: u32, _: u32, _: Option<&[Extent]>) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn buffer_sub_data(&mut self, _: u32, _: u32, _: u32, _: &[Extent]) -> Result<(), i32> {
         Err(ENODEV)
     }
     fn is_lost(&self) -> bool {
@@ -314,13 +340,34 @@ pub enum Call {
         context: u32,
         texture: u32,
     },
+    CreateBuffer {
+        context: u32,
+        buffer: u32,
+    },
+    DestroyBuffer {
+        context: u32,
+        buffer: u32,
+    },
+    BufferData {
+        context: u32,
+        buffer: u32,
+        size: u32,
+        usage: u32,
+        src: Option<Vec<Extent>>,
+    },
+    BufferSubData {
+        context: u32,
+        buffer: u32,
+        offset: u32,
+        src: Vec<Extent>,
+    },
 }
 
 /// Records every call so native tests can assert the exact sequence the
 /// executor issues. `lost`, `create_context_result`,
-/// `create_surface_result` and `texture_param_result` let a test model a
-/// lost device, a refused context, a failing allocation and a refused
-/// parameter. Its renderer meets every required
+/// `create_surface_result`, `texture_param_result` and
+/// `buffer_data_result` let a test model a lost device, a refused context,
+/// a failing allocation, a refused parameter and a refused upload. Its renderer meets every required
 /// limit exactly unless `parameters` overrides a value; parameter queries
 /// are counted, not recorded as calls.
 #[derive(Debug)]
@@ -330,6 +377,7 @@ pub struct RecordingBackend {
     pub create_context_result: Result<(), i32>,
     pub create_surface_result: Result<(), i32>,
     pub texture_param_result: Result<(), i32>,
+    pub buffer_data_result: Result<(), i32>,
     /// `((pname, index), value)` answers that replace the default.
     pub parameters: Vec<((u32, u32), f64)>,
     pub parameter_queries: usize,
@@ -343,6 +391,7 @@ impl RecordingBackend {
             create_context_result: Ok(()),
             create_surface_result: Ok(()),
             texture_param_result: Ok(()),
+            buffer_data_result: Ok(()),
             parameters: Vec::new(),
             parameter_queries: 0,
         }
@@ -482,6 +531,21 @@ impl Backend for RecordingBackend {
     }
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
         self.calls.push(Call::GenerateMipmap { context, texture });
+        Ok(())
+    }
+    fn create_buffer(&mut self, context: u32, buffer: u32) -> Result<(), i32> {
+        self.calls.push(Call::CreateBuffer { context, buffer });
+        Ok(())
+    }
+    fn destroy_buffer(&mut self, context: u32, buffer: u32) {
+        self.calls.push(Call::DestroyBuffer { context, buffer });
+    }
+    fn buffer_data(&mut self, context: u32, buffer: u32, size: u32, usage: u32, src: Option<&[Extent]>) -> Result<(), i32> {
+        self.calls.push(Call::BufferData { context, buffer, size, usage, src: src.map(<[Extent]>::to_vec) });
+        self.buffer_data_result
+    }
+    fn buffer_sub_data(&mut self, context: u32, buffer: u32, offset: u32, src: &[Extent]) -> Result<(), i32> {
+        self.calls.push(Call::BufferSubData { context, buffer, offset, src: src.to_vec() });
         Ok(())
     }
     fn is_lost(&self) -> bool {

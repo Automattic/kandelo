@@ -12,7 +12,9 @@
 // also models textures: objects with a target, each face and level's
 // image (size, format, type and bytes, as WebGL 2 stores the ES 2 unsized
 // formats), the four sampling parameters, UNPACK_ALIGNMENT, copies from the
-// bound framebuffer and generateMipmap's level sizes.
+// bound framebuffer and generateMipmap's level sizes. And it models buffers:
+// stores, usages, sub-data bounds and WebGL 2's buffer type, which the first
+// ARRAY_BUFFER or ELEMENT_ARRAY_BUFFER bind fixes (WebGL 2.0 §5.1).
 // Anything else throws, so a backend that starts using more of WebGL fails
 // loudly here instead of passing against a no-op. Browsers verify the real
 // thing.
@@ -31,6 +33,8 @@ const TEXTURE_2D = 0x0de1, TEXTURE_CUBE_MAP = 0x8513, CUBE_POSITIVE_X = 0x8515, 
 const UNPACK_ALIGNMENT = 0x0cf5, PACK_ALIGNMENT = 0x0d05;
 const ALPHA = 0x1906, RGB = 0x1907, LUMINANCE = 0x1909, LUMINANCE_ALPHA = 0x190a;
 const US_565 = 0x8363, US_4444 = 0x8033, US_5551 = 0x8034;
+const ARRAY_BUFFER = 0x8892, ELEMENT_ARRAY_BUFFER = 0x8893, COPY_READ_BUFFER = 0x8f36, COPY_WRITE_BUFFER = 0x8f37;
+const USAGES = [0x88e0, 0x88e4, 0x88e8];
 /** ES 2.0 Table 3.4, which WebGL 2 accepts as unsized formats: format/type
  * -> bytes per pixel. */
 const PIXEL_FORMATS: Record<string, number> = {
@@ -51,6 +55,10 @@ export interface DoubleImage { width: number; height: number; format: number; ty
 export interface DoubleTexture {
   target: number; images: Map<string, DoubleImage>; params: Map<number, number>; deleted: boolean;
 }
+
+/** A buffer: its store, its usage, and its WebGL buffer type once an
+ * ARRAY_BUFFER or ELEMENT_ARRAY_BUFFER bind has fixed it. */
+export interface DoubleBuffer { data: Uint8Array; usage: number; type: 'element' | 'other' | null; deleted: boolean }
 
 /** A renderbuffer: RGBA8 `pixels`, or `depth` (and, for DEPTH24_STENCIL8,
  * `stencil`) values, once it has storage. */
@@ -101,6 +109,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   let lost = false;
   let unpackAlignment = 4;
   const textureBindings = new Map<number, DoubleTexture | null>();
+  const bufferBindings = new Map<number, DoubleBuffer | null>();
   /** The texture a face or texture target addresses, and its key's face. */
   const boundFor = (target: number): [DoubleTexture | null, number] => {
     if (target === TEXTURE_2D) return [textureBindings.get(TEXTURE_2D) ?? null, target];
@@ -174,6 +183,40 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     pixelStorei(name: number, value: number) {
       if (name === UNPACK_ALIGNMENT) unpackAlignment = value;
       else if (name !== PACK_ALIGNMENT) fail(INVALID_ENUM);
+    },
+    createBuffer: (): DoubleBuffer => ({ data: new Uint8Array(0), usage: 0x88e4, type: null, deleted: false }),
+    deleteBuffer(buffer: DoubleBuffer | null) {
+      if (!buffer) return;
+      buffer.deleted = true;
+      for (const [target, bound] of bufferBindings) if (bound === buffer) bufferBindings.set(target, null);
+    },
+    bindBuffer(target: number, buffer: DoubleBuffer | null) {
+      if (![ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, COPY_READ_BUFFER, COPY_WRITE_BUFFER].includes(target)) return fail(INVALID_ENUM);
+      if (buffer?.deleted) return fail(INVALID_OPERATION);
+      if (buffer && (target === ARRAY_BUFFER || target === ELEMENT_ARRAY_BUFFER)) {
+        const type = target === ELEMENT_ARRAY_BUFFER ? 'element' : 'other';
+        if (buffer.type !== null && buffer.type !== type) return fail(INVALID_OPERATION);
+        buffer.type = type;
+      }
+      bufferBindings.set(target, buffer);
+    },
+    bufferData(target: number, sizeOrData: number | ArrayBufferView, usage: number) {
+      const buffer = bufferBindings.get(target);
+      if (!buffer) return fail(INVALID_OPERATION);
+      if (!USAGES.includes(usage)) return fail(INVALID_ENUM);
+      if (typeof sizeOrData === 'number') {
+        if (sizeOrData < 0) return fail(INVALID_VALUE);
+        buffer.data = new Uint8Array(sizeOrData);
+      } else {
+        buffer.data = new Uint8Array(sizeOrData.buffer, sizeOrData.byteOffset, sizeOrData.byteLength).slice();
+      }
+      buffer.usage = usage;
+    },
+    bufferSubData(target: number, offset: number, data: ArrayBufferView) {
+      const buffer = bufferBindings.get(target);
+      if (!buffer) return fail(INVALID_OPERATION);
+      if (offset < 0 || offset + data.byteLength > buffer.data.byteLength) return fail(INVALID_VALUE);
+      buffer.data.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset);
     },
     createTexture: (): DoubleTexture => ({ target: 0, images: new Map(), params: new Map(), deleted: false }),
     deleteTexture(texture: DoubleTexture | null) {

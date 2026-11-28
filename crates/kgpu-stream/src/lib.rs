@@ -18,7 +18,14 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
-//! Version 4 adds texture objects (`tex`): `TextureCreate`,
+//! Version 5 adds buffer objects (`buf`): `BufferCreate`, `BufferDestroy`,
+//! `BufferData` and `BufferSubData`, each naming a buffer by a nonzero
+//! name the guest driver chooses within its context. Data comes from an
+//! entry of the submission's buffer table; a `BufferData` with no source
+//! (`buf::NO_SOURCE`) gives a zero-filled store. Version 4 streams are
+//! refused, since their executor knew no buffers.
+//!
+//! Version 4 added texture objects (`tex`): `TextureCreate`,
 //! `TextureDestroy`, `TextureImage`, `TextureSubImage`, `TextureCopy`,
 //! `TextureCopySub`, `TextureParam` and `GenerateMipmap`, each naming a
 //! texture by a nonzero name the guest driver chooses within its context.
@@ -41,7 +48,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 4;
+pub const KGPU_STREAM_VERSION: u16 = 5;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -68,6 +75,10 @@ pub const TEXTURE_COPY_PAYLOAD_SIZE: u32 = 32;
 pub const TEXTURE_COPY_SUB_PAYLOAD_SIZE: u32 = 36;
 pub const TEXTURE_PARAM_PAYLOAD_SIZE: u32 = 12;
 pub const GENERATE_MIPMAP_PAYLOAD_SIZE: u32 = 4;
+pub const BUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
+pub const BUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
+pub const BUFFER_DATA_PAYLOAD_SIZE: u32 = 16;
+pub const BUFFER_SUB_DATA_PAYLOAD_SIZE: u32 = 16;
 /// The largest payload of any op (`SetState`).
 pub const MAX_PAYLOAD_SIZE: u32 = SET_STATE_PAYLOAD_SIZE;
 
@@ -420,6 +431,37 @@ pub mod tex {
     pub const MAX_TEXTURES: usize = 16384;
 }
 
+/// Buffer objects as the stream carries them (GLES 2.0.25 §2.9). Every
+/// value is the OpenGL ES 2.0 enumerant, which WebGL 2 shares.
+///
+/// WHY here: the guest driver answers every buffer error and query and the
+/// executor checks every record against the same limits, so both read one
+/// definition.
+pub mod buf {
+    pub const ARRAY_BUFFER: u32 = 0x8892;
+    pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
+    pub const STREAM_DRAW: u32 = 0x88E0;
+    pub const STATIC_DRAW: u32 = 0x88E4;
+    pub const DYNAMIC_DRAW: u32 = 0x88E8;
+    /// The usages GLES 2.0 defines (§2.9); the READ and COPY usages are ES
+    /// 3.0's.
+    pub const USAGES: [u32; 3] = [STREAM_DRAW, STATIC_DRAW, DYNAMIC_DRAW];
+
+    /// The largest store, in bytes. A store with data is one upload, and
+    /// the GPU worker stages at most 64 MiB per upload (as for a 4096x4096
+    /// RGBA image), so a larger store could not be filled; the guest driver
+    /// answers `GL_OUT_OF_MEMORY` for one (§2.9) and the executor refuses
+    /// it.
+    pub const MAX_SIZE: u32 = 64 << 20;
+
+    /// The most buffers one context may hold in the executor at once, as
+    /// for textures (`tex::MAX_TEXTURES`).
+    pub const MAX_BUFFERS: usize = 16384;
+
+    /// `BufferData.src` for a store without data: zero-filled.
+    pub const NO_SOURCE: u32 = u32::MAX;
+}
+
 /// How a renderer value must compare with the driver's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bound {
@@ -513,6 +555,15 @@ pub enum Op {
     TextureParam = 15,
     /// Derive levels 1.. of a texture from level 0.
     GenerateMipmap = 16,
+    /// Create buffer `buffer` with an empty store.
+    BufferCreate = 17,
+    BufferDestroy = 18,
+    /// Replace a buffer's store with `size` bytes and `usage`, from entry
+    /// `src` of the buffer table, or zero-filled for `buf::NO_SOURCE`.
+    BufferData = 19,
+    /// Replace `size` bytes at `offset` of a buffer's store from entry
+    /// `src`.
+    BufferSubData = 20,
 }
 
 impl Op {
@@ -534,6 +585,10 @@ impl Op {
             14 => Some(Op::TextureCopySub),
             15 => Some(Op::TextureParam),
             16 => Some(Op::GenerateMipmap),
+            17 => Some(Op::BufferCreate),
+            18 => Some(Op::BufferDestroy),
+            19 => Some(Op::BufferData),
+            20 => Some(Op::BufferSubData),
             _ => None,
         }
     }
@@ -556,6 +611,10 @@ impl Op {
             Op::TextureCopySub => TEXTURE_COPY_SUB_PAYLOAD_SIZE,
             Op::TextureParam => TEXTURE_PARAM_PAYLOAD_SIZE,
             Op::GenerateMipmap => GENERATE_MIPMAP_PAYLOAD_SIZE,
+            Op::BufferCreate => BUFFER_CREATE_PAYLOAD_SIZE,
+            Op::BufferDestroy => BUFFER_DESTROY_PAYLOAD_SIZE,
+            Op::BufferData => BUFFER_DATA_PAYLOAD_SIZE,
+            Op::BufferSubData => BUFFER_SUB_DATA_PAYLOAD_SIZE,
         }
     }
 }
@@ -578,6 +637,12 @@ pub enum Command {
     TextureCopySub(TextureCopySub),
     TextureParam { texture: u32, pname: u32, value: u32 },
     GenerateMipmap { texture: u32 },
+    BufferCreate { buffer: u32 },
+    BufferDestroy { buffer: u32 },
+    /// Four words in this order.
+    BufferData { buffer: u32, size: u32, usage: u32, src: u32 },
+    /// Four words in this order.
+    BufferSubData { buffer: u32, offset: u32, size: u32, src: u32 },
 }
 
 /// `TextureImage`'s payload: nine little-endian words in this order.
@@ -830,6 +895,14 @@ impl<'a> Encoder<'a> {
             Command::TextureCopySub(ref t) => self.texture_copy_sub(t),
             Command::TextureParam { texture, pname, value } => self.texture_param(texture, pname, value),
             Command::GenerateMipmap { texture } => self.generate_mipmap(texture),
+            Command::BufferCreate { buffer } => self.words(Op::BufferCreate, &[buffer]),
+            Command::BufferDestroy { buffer } => self.words(Op::BufferDestroy, &[buffer]),
+            Command::BufferData { buffer, size, usage, src } => {
+                self.words(Op::BufferData, &[buffer, size, usage, src])
+            }
+            Command::BufferSubData { buffer, offset, size, src } => {
+                self.words(Op::BufferSubData, &[buffer, offset, size, src])
+            }
         }
     }
 
@@ -1024,6 +1097,20 @@ impl<'a> RecordIter<'a> {
                 Command::TextureParam { texture: u32_at(p, 0), pname: u32_at(p, 4), value: u32_at(p, 8) }
             }
             Op::GenerateMipmap => Command::GenerateMipmap { texture: u32_at(p, 0) },
+            Op::BufferCreate => Command::BufferCreate { buffer: u32_at(p, 0) },
+            Op::BufferDestroy => Command::BufferDestroy { buffer: u32_at(p, 0) },
+            Op::BufferData => Command::BufferData {
+                buffer: u32_at(p, 0),
+                size: u32_at(p, 4),
+                usage: u32_at(p, 8),
+                src: u32_at(p, 12),
+            },
+            Op::BufferSubData => Command::BufferSubData {
+                buffer: u32_at(p, 0),
+                offset: u32_at(p, 4),
+                size: u32_at(p, 8),
+                src: u32_at(p, 12),
+            },
         };
         self.rest = &b[total..];
         Ok(cmd)
@@ -1320,6 +1407,45 @@ mod tests {
         let mut v3 = buf[..n].to_vec();
         v3[4..6].copy_from_slice(&3u16.to_le_bytes());
         assert_eq!(decode(&v3).err(), Some(StreamError::BadVersion));
+    }
+
+    #[test]
+    fn buffer_ops_round_trip() {
+        let commands = [
+            Command::BufferCreate { buffer: 3 },
+            Command::BufferData { buffer: 3, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE },
+            Command::BufferData { buffer: 3, size: 4, usage: buf::DYNAMIC_DRAW, src: 1 },
+            Command::BufferSubData { buffer: 3, offset: 2, size: 2, src: 0 },
+            Command::BufferDestroy { buffer: 3 },
+        ];
+        let mut buf = [0u8; 256];
+        let mut e = Encoder::new(&mut buf, 9);
+        for c in &commands {
+            e.command(c).unwrap();
+        }
+        let n = e.finish().unwrap();
+        let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(decoded, commands);
+        let payloads: u32 = [4, 16, 16, 16, 4].iter().sum();
+        assert_eq!(n, STREAM_HEADER_SIZE + commands.len() * RECORD_HEADER_SIZE + payloads as usize);
+    }
+
+    #[test]
+    fn buffer_tables_follow_gles2() {
+        assert_eq!(buf::USAGES, [buf::STREAM_DRAW, buf::STATIC_DRAW, buf::DYNAMIC_DRAW]);
+        assert_eq!((buf::STREAM_DRAW, buf::STATIC_DRAW, buf::DYNAMIC_DRAW), (0x88E0, 0x88E4, 0x88E8));
+        // A buffer's whole store fits one upload the GPU worker stages.
+        assert_eq!(buf::MAX_SIZE, 64 << 20);
+        assert_eq!(buf::NO_SOURCE, u32::MAX);
+    }
+
+    #[test]
+    fn rejects_version_4_stream() {
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v4 = buf[..n].to_vec();
+        v4[4..6].copy_from_slice(&4u16.to_le_bytes());
+        assert_eq!(decode(&v4).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

@@ -23,9 +23,11 @@
 //! Object names are bound here. Binding an unused nonzero name creates
 //! the object (§2.9, §3.7.13, §4.4.1, §4.4.3). Textures have their whole
 //! model (`texture::Texture`), with the two default textures and the
-//! names `glGenTextures` reserved; later tasks give buffers, renderbuffers
+//! names `glGenTextures` reserved, and so do buffers (`buffer::Buffer`)
+//! with the names `glGenBuffers` reserved; later tasks give renderbuffers
 //! and framebuffers contents and add their gen, delete and is.
 
+use super::buffer::Buffer;
 use super::texture::Texture;
 use super::*;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -488,8 +490,15 @@ pub struct State {
     // 6.23, 6.24.
     renderbuffer: GLuint,
     framebuffer: GLuint,
-    /// The object names in use, by kind.
-    buffers: BTreeSet<GLuint>,
+    /// Buffer objects by name (§2.9).
+    buffers: BTreeMap<GLuint, Buffer>,
+    /// Names `glGenBuffers` returned that are not bound yet.
+    reserved_buffers: BTreeSet<GLuint>,
+    /// Where `glGenBuffers` looks for its next unused name.
+    next_buffer_name: GLuint,
+    /// The executor's buffer names: never reused in the context, and at
+    /// most `buf::MAX_BUFFERS` live.
+    exec_buffers: ExecNames,
     /// Named textures, each the target it was first bound to (§3.7.13).
     textures: BTreeMap<GLuint, Texture>,
     /// The default 2D and cube map textures (name 0), shared by every unit.
@@ -565,7 +574,10 @@ impl State {
             generate_mipmap_hint: GL_DONT_CARE,
             renderbuffer: 0,
             framebuffer: 0,
-            buffers: BTreeSet::new(),
+            buffers: BTreeMap::new(),
+            reserved_buffers: BTreeSet::new(),
+            next_buffer_name: 1,
+            exec_buffers: ExecNames::new(kgpu_stream::buf::MAX_BUFFERS),
             textures: BTreeMap::new(),
             default_textures: [Texture::new(GL_TEXTURE_2D), Texture::new(GL_TEXTURE_CUBE_MAP)],
             reserved_textures: BTreeSet::new(),
@@ -988,9 +1000,75 @@ impl State {
             _ => return self.set_error(GL_INVALID_ENUM),
         };
         *slot = buffer;
-        if buffer != 0 {
-            self.buffers.insert(buffer);
+        if buffer != 0 && !self.buffers.contains_key(&buffer) {
+            self.reserved_buffers.remove(&buffer);
+            self.buffers.insert(buffer, Buffer::new());
         }
+    }
+
+    /// The buffer bound to `target`, 0 for none, or `None` if `target` is
+    /// not `GL_ARRAY_BUFFER` or `GL_ELEMENT_ARRAY_BUFFER`.
+    pub fn buffer_binding(&self, target: GLenum) -> Option<GLuint> {
+        match target {
+            GL_ARRAY_BUFFER => Some(self.array_buffer),
+            GL_ELEMENT_ARRAY_BUFFER => Some(self.element_array_buffer),
+            _ => None,
+        }
+    }
+
+    /// Buffer `name`, which is bound.
+    pub fn buffer(&self, name: GLuint) -> &Buffer {
+        &self.buffers[&name]
+    }
+
+    /// Buffer `name`, which is bound, and the executor's buffer names.
+    pub fn buffer_and_names(&mut self, name: GLuint) -> (&mut Buffer, &mut ExecNames) {
+        (self.buffers.get_mut(&name).expect("a bound name is a buffer"), &mut self.exec_buffers)
+    }
+
+    /// `name` is a buffer object: bound at least once, and not deleted.
+    pub fn buffer_exists(&self, name: GLuint) -> bool {
+        self.buffers.contains_key(&name)
+    }
+
+    /// A name no buffer uses and no earlier `glGenBuffers` returned,
+    /// reserved for it (§2.9).
+    pub fn reserve_buffer_name(&mut self) -> GLuint {
+        let mut name = self.next_buffer_name;
+        while name == 0 || self.buffers.contains_key(&name) || self.reserved_buffers.contains(&name) {
+            name = name.wrapping_add(1);
+        }
+        self.next_buffer_name = name.wrapping_add(1);
+        self.reserved_buffers.insert(name);
+        name
+    }
+
+    /// `glDeleteBuffers` of one name (§2.9): every binding to it in this
+    /// context reverts to 0 (both targets and each vertex attribute
+    /// array's), the name is freed, and its executor buffer, if any, is
+    /// returned.
+    pub fn delete_buffer(&mut self, name: GLuint) -> Option<u32> {
+        self.reserved_buffers.remove(&name);
+        let buffer = self.buffers.remove(&name)?;
+        for slot in [&mut self.array_buffer, &mut self.element_array_buffer] {
+            if *slot == name {
+                *slot = 0;
+            }
+        }
+        for a in self.attribs.iter_mut().filter(|a| a.buffer == name) {
+            a.buffer = 0;
+        }
+        let exec = buffer.exec();
+        if exec.is_some() {
+            self.exec_buffers.release();
+        }
+        exec
+    }
+
+    /// The executor buffer names, for tests that fill the table.
+    #[cfg(test)]
+    pub(crate) fn exec_buffers_mut(&mut self) -> &mut ExecNames {
+        &mut self.exec_buffers
     }
 
     /// `glBindTexture` (§3.7.13): binding an unused name creates a texture

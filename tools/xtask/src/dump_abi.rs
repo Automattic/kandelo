@@ -6091,7 +6091,12 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_TEXTURE_COPY_SUB", Op::TextureCopySub as u32),
         ("KGPU_OP_TEXTURE_PARAM", Op::TextureParam as u32),
         ("KGPU_OP_GENERATE_MIPMAP", Op::GenerateMipmap as u32),
+        ("KGPU_OP_BUFFER_CREATE", Op::BufferCreate as u32),
+        ("KGPU_OP_BUFFER_DESTROY", Op::BufferDestroy as u32),
+        ("KGPU_OP_BUFFER_DATA", Op::BufferData as u32),
+        ("KGPU_OP_BUFFER_SUB_DATA", Op::BufferSubData as u32),
         ("KGPU_MAX_SURFACE_DIM", MAX_SURFACE_DIM),
+        ("KGPU_BUFFER_MAX_SIZE", buf::MAX_SIZE),
     ] {
         out.push_str(&format!("#define {name} ({value}u)\n"));
     }
@@ -6111,6 +6116,7 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_FLAG_DITHER", FLAG_DITHER),
         ("KGPU_FLAG_DEPTH_MASK", FLAG_DEPTH_MASK),
         ("KGPU_TEXTURE_NO_BUFFER", tex::NO_BUFFER),
+        ("KGPU_BUFFER_NO_SOURCE", buf::NO_SOURCE),
     ] {
         out.push_str(&format!("#define {name} (0x{value:x}u)\n"));
     }
@@ -6191,6 +6197,14 @@ fn render_kgpu_stream_header() -> String {
          };\n\
          struct __attribute__((packed)) kgpu_texture_param { uint32_t texture, pname, value; };\n\
          struct __attribute__((packed)) kgpu_generate_mipmap { uint32_t texture; };\n\
+         /* Buffers: nonzero names unique in the context; usages are the GLES 2.0\n\
+         \x20* enumerants; data is entry `src` of the buffer table\n\
+         \x20* (KGPU_BUFFER_NO_SOURCE = a zero-filled store); at most\n\
+         \x20* KGPU_BUFFER_MAX_SIZE bytes. */\n\
+         struct __attribute__((packed)) kgpu_buffer_create { uint32_t buffer; };\n\
+         struct __attribute__((packed)) kgpu_buffer_destroy { uint32_t buffer; };\n\
+         struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src; };\n\
+         struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src; };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -6213,6 +6227,10 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_texture_copy_sub", TEXTURE_COPY_SUB_PAYLOAD_SIZE),
         ("kgpu_texture_param", TEXTURE_PARAM_PAYLOAD_SIZE),
         ("kgpu_generate_mipmap", GENERATE_MIPMAP_PAYLOAD_SIZE),
+        ("kgpu_buffer_create", BUFFER_CREATE_PAYLOAD_SIZE),
+        ("kgpu_buffer_destroy", BUFFER_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_buffer_data", BUFFER_DATA_PAYLOAD_SIZE),
+        ("kgpu_buffer_sub_data", BUFFER_SUB_DATA_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"

@@ -7684,8 +7684,9 @@ command stream. The kernel pins the memory the submission names and queues
 it. A kernel-owned GPU worker then runs it through a Rust executor on
 WebGL 2, and the kernel retires it. The commands are surface create, bind
 and destroy, viewport, clear color, the clear-time state (`SetState`),
-clear, read pixels, and texture objects with their images, copies,
-parameters and mipmaps (stream version 4). Slice 2 adds a userspace EGL 1.5 and GLES 2.0 driver skeleton over
+clear, read pixels, texture objects with their images, copies,
+parameters and mipmaps, and buffer objects with their stores (stream
+version 5). Slice 2 adds a userspace EGL 1.5 and GLES 2.0 driver skeleton over
 kgpu, `crates/kandelo-gl`, which only its own test programs link (see
 [the userspace driver](#userspace-driver-slice-2)). There is no
 presentation and no fences from kgpu work. No shipped program, image or
@@ -7701,7 +7702,7 @@ described under
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
 | Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 4`) |
-| Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface and texture tables, per-context isolation, backend calls, and one completion per record |
+| Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, and one completion per record |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and writing read-back pixels at the extents a record names |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
 | WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface and texture, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
@@ -7842,7 +7843,26 @@ once, into a buffer of its own, before handing them to the backend. The
 WebGL 2 backend gives each texture a WebGL texture of its target, uploads
 with `UNPACK_ALIGNMENT` 1, hands packed 16-bit types on as `Uint16Array`,
 copies from the context's bound surface, and checks `getError` after each
-image, copy and mipmap call. Destroying a context deletes its textures.
+image, copy, parameter and mipmap call. Destroying a context deletes its
+textures.
+
+Buffers (stream version 5) are named the same way: `BufferCreate` makes a
+buffer with an empty store, `BufferData` replaces its store with `size`
+bytes and a GLES 2.0 usage, from a READ entry of the buffer table or
+zero-filled for none (`KGPU_BUFFER_NO_SOURCE`), `BufferSubData` replaces
+a region of it, and `BufferDestroy` frees it. The executor keeps each
+context's buffer table with every store's size (at most 16,384 buffers,
+`MAX_BUFFERS_PER_CONTEXT`, and stores of at most 64 MiB,
+`kgpu_stream::buf::MAX_SIZE`, the GPU worker's staging limit for one
+upload). An unknown or duplicate name, a usage other than `STREAM_DRAW`,
+`STATIC_DRAW` and `DYNAMIC_DRAW`, a store past the limit, a region past
+the store, and a source that is not READ or holds fewer than the size
+each fault the context. The stream carries no buffer target: GLES 2.0 lets
+one buffer hold vertices and indices, while WebGL 2 fixes a buffer's type
+at its first `ARRAY_BUFFER` or `ELEMENT_ARRAY_BUFFER` bind (WebGL 2.0
+§5.1). So the WebGL 2 backend fills stores through the `COPY_WRITE_BUFFER`
+binding, which fixes no type, and checks `getError` after each fill;
+binding for draws is slice 4's. Destroying a context deletes its buffers.
 
 The executor accepts a context only from a renderer that meets every
 limit behind the driver's fixed implementation values
@@ -8033,8 +8053,30 @@ true once a name is bound, and `glCheckFramebufferStatus` answers from the
 model: `GL_FRAMEBUFFER_COMPLETE` for the default framebuffer with a
 surface, `GL_FRAMEBUFFER_UNDEFINED_OES` without one, and
 `GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT` for an object, which has no
-attachments yet. Attachments, renderbuffers and buffers stay
-unimplemented.
+attachments yet. Attachments and renderbuffers stay unimplemented.
+
+Buffer objects have their whole model (`gles/buffer.rs`): each object's
+store size and usage (Table 6.3), the names `glGenBuffers` reserves until
+bound, and the two bindings. `glBufferData`, `glBufferSubData`,
+`glGetBufferParameteriv`, `glGenBuffers`, `glDeleteBuffers` and
+`glIsBuffer` are implemented. §2.9 defines each error but no order; the
+driver checks enums first (a target other than `ARRAY_BUFFER` and
+`ELEMENT_ARRAY_BUFFER`, a usage other than the three GLES 2.0 ones, a
+`pname` other than `BUFFER_SIZE` and `BUFFER_USAGE`), then values (a
+negative size or offset), then the binding (`GL_INVALID_OPERATION` with 0
+bound), then a region past the store (`GL_INVALID_VALUE`). A store larger
+than 64 MiB, or one that would need a 16,385th executor buffer, is
+`GL_OUT_OF_MEMORY` (§2.9), as is a staging copy that cannot be allocated
+after the held submissions that retired are released. A NULL source for a
+sub-data region with a size is `GL_INVALID_VALUE`, a Kandelo choice like
+`glTexSubImage2D`'s. Deleting a buffer reverts every binding to it in the
+current context to 0: both targets and each vertex attribute array's
+(§2.9). Queries make no kgpu call. A buffer gets an executor name with
+its first store that has a size, so binding, and a zero-size store on a
+fresh buffer, encode nothing; data is copied at the call into a staging
+copy held with its stream until the submission retires, as for texture
+uploads. A store without data is zero-filled; GLES 2.0 leaves it
+undefined.
 Only the state a clear obeys is encoded, as one `SetState` before a clear
 that follows a change; the scissor box is sent only while the scissor test
 is on. Draw-only state is modeled and queryable, not encoded, until draws

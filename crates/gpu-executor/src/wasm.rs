@@ -152,6 +152,15 @@ unsafe extern "C" {
     fn import_texture_param(context: u32, texture: u32, pname: u32, value: u32) -> i32;
     #[link_name = "generate_mipmap"]
     fn import_generate_mipmap(context: u32, texture: u32) -> i32;
+    #[link_name = "create_buffer"]
+    fn import_create_buffer(context: u32, buffer: u32) -> i32;
+    #[link_name = "destroy_buffer"]
+    fn import_destroy_buffer(context: u32, buffer: u32);
+    /// `has_src` 0: a zero-filled store, and the extent arguments are 0.
+    #[link_name = "buffer_data"]
+    fn import_buffer_data(context: u32, buffer: u32, size: u32, usage: u32, has_src: u32, extents_ptr: u32, extent_count: u32) -> i32;
+    #[link_name = "buffer_sub_data"]
+    fn import_buffer_sub_data(context: u32, buffer: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
     #[link_name = "is_lost"]
     fn import_is_lost() -> i32;
 }
@@ -323,6 +332,22 @@ impl Backend for ImportBackend {
     }
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
         status(unsafe { import_generate_mipmap(context, texture) })
+    }
+    fn create_buffer(&mut self, context: u32, buffer: u32) -> Result<(), i32> {
+        status(unsafe { import_create_buffer(context, buffer) })
+    }
+    fn destroy_buffer(&mut self, context: u32, buffer: u32) {
+        unsafe { import_destroy_buffer(context, buffer) }
+    }
+    fn buffer_data(&mut self, context: u32, buffer: u32, size: u32, usage: u32, src: Option<&[Extent]>) -> Result<(), i32> {
+        let (has, ptr, count) = match src {
+            Some(src) => (1, src.as_ptr() as u32, src.len() as u32),
+            None => (0, 0, 0),
+        };
+        status(unsafe { import_buffer_data(context, buffer, size, usage, has, ptr, count) })
+    }
+    fn buffer_sub_data(&mut self, context: u32, buffer: u32, offset: u32, src: &[Extent]) -> Result<(), i32> {
+        status(unsafe { import_buffer_sub_data(context, buffer, offset, src.as_ptr() as u32, src.len() as u32) })
     }
     fn is_lost(&self) -> bool {
         unsafe { import_is_lost() != 0 }

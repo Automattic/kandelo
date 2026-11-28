@@ -54,6 +54,7 @@ const GL = {
   UNSIGNED_SHORT_5_6_5: 0x8363,
   UNSIGNED_SHORT_4_4_4_4: 0x8033,
   UNSIGNED_SHORT_5_5_5_1: 0x8034,
+  COPY_WRITE_BUFFER: 0x8f37,
   NO_ERROR: 0,
 } as const;
 
@@ -97,6 +98,11 @@ export interface KgpuGl {
     width: number, height: number): void;
   texParameteri(target: number, pname: number, value: number): void;
   generateMipmap(target: number): void;
+  createBuffer(): unknown;
+  deleteBuffer(buffer: unknown): void;
+  bindBuffer(target: number, buffer: unknown): void;
+  bufferData(target: number, sizeOrData: number | ArrayBufferView, usage: number): void;
+  bufferSubData(target: number, offset: number, data: ArrayBufferView): void;
 }
 
 interface Texture {
@@ -117,6 +123,8 @@ interface Surface {
 interface Context {
   surfaces: Map<number, Surface>;
   textures: Map<number, Texture>;
+  /** Each kgpu buffer's WebGL buffer. */
+  buffers: Map<number, unknown>;
   bound: Surface | null;
   viewport: [number, number, number, number];
   clearColor: [number, number, number, number];
@@ -133,7 +141,7 @@ interface Context {
 
 function newContext(): Context {
   return {
-    surfaces: new Map(), textures: new Map(), bound: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
+    surfaces: new Map(), textures: new Map(), buffers: new Map(), bound: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
     scissor: [0, 0, 0, 0], scissorTest: false, dither: true, colorMask: [true, true, true, true],
     depthMask: true, stencilMask: [0xffffffff, 0xffffffff], clearDepth: 1, clearStencil: 0,
   };
@@ -222,6 +230,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       contexts.delete(context);
       for (const surface of state.surfaces.values()) release(surface);
       for (const texture of state.textures.values()) gl.deleteTexture(texture.texture);
+      for (const buffer of state.buffers.values()) gl.deleteBuffer(buffer);
     },
     createSurface(context, name, width, height, depthBits, stencilBits) {
       const state = contexts.get(context);
@@ -383,6 +392,37 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       const texture = bindTexture(context, name);
       if (!texture) return -ENOENT;
       gl.generateMipmap(texture.target);
+      return status();
+    },
+    createBuffer(context, name) {
+      const state = contexts.get(context);
+      if (!state) return -ENOENT;
+      if (state.buffers.has(name)) return -EEXIST;
+      if (isLost()) return -EIO;
+      const buffer = gl.createBuffer();
+      if (!buffer) return -ENOMEM;
+      state.buffers.set(name, buffer);
+      return 0;
+    },
+    destroyBuffer(context, name) {
+      const state = contexts.get(context);
+      if (!state?.buffers.has(name)) return;
+      gl.deleteBuffer(state.buffers.get(name));
+      state.buffers.delete(name);
+    },
+    bufferData(context, name, size, usage, data) {
+      const buffer = contexts.get(context)?.buffers.get(name);
+      if (!buffer) return -ENOENT;
+      gl.bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
+      // Without data WebGL 2 zero-fills the store.
+      gl.bufferData(GL.COPY_WRITE_BUFFER, data ?? size, usage);
+      return status();
+    },
+    bufferSubData(context, name, offset, data) {
+      const buffer = contexts.get(context)?.buffers.get(name);
+      if (!buffer) return -ENOENT;
+      gl.bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
+      gl.bufferSubData(GL.COPY_WRITE_BUFFER, offset, data);
       return status();
     },
     isLost,

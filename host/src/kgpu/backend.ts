@@ -64,6 +64,14 @@ export interface KgpuBackend {
   /** Set MIN_FILTER, MAG_FILTER, WRAP_S or WRAP_T to a legal value. */
   textureParam(context: number, texture: number, pname: number, value: number): number;
   generateMipmap(context: number, texture: number): number;
+  /** Create buffer `buffer` in the context with an empty store. */
+  createBuffer(context: number, buffer: number): number;
+  destroyBuffer(context: number, buffer: number): void;
+  /** Replace a buffer's store with `size` bytes of `data`, or zero-filled
+   * for null, and `usage` (STREAM_DRAW, STATIC_DRAW or DYNAMIC_DRAW). */
+  bufferData(context: number, buffer: number, size: number, usage: number, data: Uint8Array | null): number;
+  /** Replace the bytes at `offset` of a buffer's store with `data`. */
+  bufferSubData(context: number, buffer: number, offset: number, data: Uint8Array): number;
   /** The renderer itself is gone (for WebGL, the context was lost). */
   isLost(): boolean;
   /** Component `index` of the renderer's `getParameter(pname)`, or NaN.

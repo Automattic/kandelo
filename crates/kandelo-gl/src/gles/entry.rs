@@ -562,6 +562,50 @@ fn null_array(g: &mut impl Gpu) {
     state(g, |s| s.set_error(GL_INVALID_VALUE));
 }
 
+// Buffer objects (GLES 2.0.25 §2.9): each GL call goes to `gles::buffer`.
+
+/// # Safety
+/// `buffers` is NULL or writable for `n` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGenBuffers(n: GLsizei, buffers: *mut GLuint) {
+    unsafe { gen_buffers(&mut Global, n, buffers) }
+}
+
+/// # Safety
+/// `buffers` is NULL or readable for `n` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glDeleteBuffers(n: GLsizei, buffers: *const GLuint) {
+    unsafe { delete_buffers(&mut Global, n, buffers) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glIsBuffer(buffer: GLuint) -> GLboolean {
+    is_buffer(&mut Global, buffer)
+}
+
+/// # Safety
+/// `data` is NULL or readable for `size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glBufferData(target: GLenum, size: GLsizeiptr, data: *const c_void, usage: GLenum) {
+    unsafe { buffer_data(&mut Global, target, size, data, usage) }
+}
+
+/// # Safety
+/// `data` is NULL or readable for `size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glBufferSubData(target: GLenum, offset: GLintptr, size: GLsizeiptr, data: *const c_void) {
+    unsafe { buffer_sub_data(&mut Global, target, offset, size, data) }
+}
+
+/// # Safety
+/// `params` is NULL or writable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetBufferParameteriv(target: GLenum, pname: GLenum, params: *mut GLint) {
+    if let Some(v) = get_buffer_parameter(&mut Global, target, pname) {
+        unsafe { store(params, ([v, 0, 0, 0], 1)) }
+    }
+}
+
 // Framebuffer names and status (`gles::framebuffer`).
 
 /// # Safety
