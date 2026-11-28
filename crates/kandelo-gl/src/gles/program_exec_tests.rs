@@ -262,3 +262,78 @@ fn a_refused_program_names_itself_in_the_loss_diagnostic() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("GPU context lost"), "{lines:?}");
 }
+
+#[test]
+fn program_interfaces_are_bounded_per_stream() {
+    // The executor keeps each interface table of a stream until the
+    // stream has run, so it refuses a stream whose tables together pass
+    // MAX_STREAM_INTERFACE_BYTES; the driver submits what is queued before
+    // a ProgramCreate that would.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    flush(&mut g);
+    let from = g.dev.log().len();
+    let table = prog::MAX_STREAM_INTERFACE_BYTES / 2 + 1;
+    with_context(&mut g, |c, dev| {
+        for program in 1..=3 {
+            let create = |[vertex, fragment, interface]: [u32; 3]| {
+                Command::ProgramCreate(ProgramCreate { program, vertex, fragment, interface, attributes: 0, uniforms: 0 })
+            };
+            c.push_program(dev, "glLinkProgram", create, [vec![b'v'], vec![b'f'], vec![0; table]]);
+        }
+    })
+    .unwrap();
+    flush(&mut g);
+    let streams: Vec<usize> = g.dev.log()[from..]
+        .iter()
+        .filter_map(|c| match c {
+            Call::Submit { commands, buffers, .. } => Some(
+                commands
+                    .iter()
+                    .filter_map(|c| match c {
+                        Command::ProgramCreate(p) => Some(buffers[p.interface as usize].len as usize),
+                        _ => None,
+                    })
+                    .sum(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(streams, [table, table, table], "one table per stream");
+    // Small tables share a stream.
+    let from = g.dev.log().len();
+    for _ in 0..3 {
+        program(&mut g, FS);
+    }
+    flush(&mut g);
+    let submits = g.dev.log()[from..].iter().filter(|c| matches!(c, Call::Submit { .. })).count();
+    assert_eq!(submits, 1);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn a_relink_at_the_program_limit_reuses_its_own_name() {
+    // At the executor's limit, a relink of a program not in use frees the
+    // program's old executable, so it fits; one of the program in use
+    // does not free it (§2.10.3 keeps it in use), so it fails.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (p, _) = program(&mut g, FS);
+    let old = created(&sent_since(&mut g, 0))[0].program;
+    with_context(&mut g, |c, _| c.gl.programs().exec_programs_mut().set_live(prog::MAX_PROGRAMS)).unwrap();
+    let from = g.dev.log().len();
+    link_program(&mut g, p);
+    assert_eq!((get_error(&mut g), get_program(&mut g, p, GL_LINK_STATUS)), (GL_NO_ERROR, Some(1)));
+    let sent = sent_since(&mut g, from);
+    let new = created(&sent)[0].program;
+    assert_eq!(sent, [Command::ProgramDestroy { program: old }, Command::ProgramCreate(created(&sent)[0])]);
+    use_program(&mut g, p);
+    let from = g.dev.log().len();
+    link_program(&mut g, p);
+    assert_eq!(get_error(&mut g), GL_OUT_OF_MEMORY);
+    assert_eq!(sent_since(&mut g, from), []);
+    // The failed relink lost the program's link, not the executable in
+    // use, which the executor still knows by its name.
+    assert_eq!(get_program(&mut g, p, GL_LINK_STATUS), Some(0));
+    draw(&mut g);
+    assert_eq!(sent_since(&mut g, from), [Command::ProgramUse { program: new }]);
+    assert!(diags().is_empty());
+}

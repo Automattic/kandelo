@@ -911,33 +911,49 @@ impl Context {
         let create = |[vertex, fragment, interface]: [u32; 3]| {
             Command::ProgramCreate(ProgramCreate { program: name, vertex, fragment, interface, attributes, uniforms })
         };
-        self.push_uploads(dev, CALL, create, copies);
+        self.push_program(dev, CALL, create, copies);
     }
 
     /// The staging copies of a successful link's emitted program, or the
     /// GL error (`GL_NO_ERROR` for none) and log of a link the executor
     /// cannot take.
     fn stage_program(&mut self, dev: &mut impl Device, program: GLuint, linked: &LinkedProgram) -> Result<StagedProgram, (GLenum, String)> {
-        if self.gl.programs().exec_programs.full() {
+        // A relink frees the program's own executable unless it is the
+        // one in use (§2.10.3 keeps that), and the name it frees is free
+        // before the new one is taken (`finish_link`).
+        let o = self.gl.programs();
+        let frees_its_own = o.program(program).ok().and_then(|p| p.linked.as_ref()).is_some_and(|old| {
+            !o.executable.as_ref().is_some_and(|in_use| Arc::ptr_eq(in_use, old))
+        });
+        if o.exec_programs.full() && !frees_its_own {
             let log = alloc::format!("the context holds {} linked programs, kgpu's limit", prog::MAX_PROGRAMS);
             return Err((GL_OUT_OF_MEMORY, log));
         }
         let emitted = kandelo_glsl::emit(linked);
         let attributes: Vec<(u32, &str)> = emitted.attributes.iter().map(|(l, n)| (*l, n.as_str())).collect();
         let mut uniforms: Vec<(u32, &str)> = Vec::new();
-        let mut unnamed = 0;
+        let (mut long, mut high) = (0, 0);
         for (location, path) in &emitted.uniforms {
             match u32::try_from(*location) {
-                Ok(l) if l < prog::MAX_UNIFORM_LOCATIONS && path.len() <= prog::MAX_NAME => uniforms.push((l, path)),
-                _ => unnamed += 1,
+                Ok(l) if l >= prog::MAX_UNIFORM_LOCATIONS => high += 1,
+                Ok(_) if path.len() > prog::MAX_NAME => long += 1,
+                Ok(l) => uniforms.push((l, path)),
+                Err(_) => high += 1,
             }
         }
         uniforms.sort_unstable_by_key(|&(l, _)| l);
-        if unnamed > 0 {
+        if long > 0 {
             crate::diag(format_args!(
-                "glLinkProgram: GL program {program}: {unnamed} uniform location(s) have emitted paths past WebGL's \
+                "glLinkProgram: GL program {program}: {long} uniform location(s) have emitted paths past WebGL's \
                  {} characters, which WebGL cannot name; setting them has no effect (a kgpu boundary)",
                 prog::MAX_NAME
+            ));
+        }
+        if high > 0 {
+            crate::diag(format_args!(
+                "glLinkProgram: GL program {program}: {high} uniform location(s) are at or past kgpu's {} \
+                 locations per program; setting them has no effect (a kgpu boundary)",
+                prog::MAX_UNIFORM_LOCATIONS
             ));
         }
         let Some(len) = prog::interface_len(&attributes, &uniforms).filter(|&n| n <= prog::MAX_INTERFACE_BYTES) else {

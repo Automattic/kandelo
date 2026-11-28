@@ -702,6 +702,13 @@ pub mod prog {
     /// The largest interface table, in bytes: the executor copies it into
     /// its own memory to check it.
     pub const MAX_INTERFACE_BYTES: usize = 1 << 20;
+    /// The most interface table bytes one stream's `ProgramCreate`
+    /// records may name together. The executor keeps a copy of each table
+    /// until the stream has run, so the bound is per stream: many records
+    /// naming one large entry would otherwise fill executor memory. The
+    /// guest driver submits what is queued before a `ProgramCreate` that
+    /// would pass it; the executor faults a stream that does (`EINVAL`).
+    pub const MAX_STREAM_INTERFACE_BYTES: usize = MAX_INTERFACE_BYTES;
 
     /// A program's interface table, `ProgramCreate.interface`: what the
     /// executor binds and looks up by name. Layout, all little-endian:

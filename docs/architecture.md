@@ -8314,13 +8314,17 @@ emitted vertex input and each driver uniform location, then the
 NUL-terminated names). The executor copies the table into its own memory
 (`read_guest`) and checks it before the stream runs: locations in
 increasing order, attributes below 16, names of 1 to 1,024 bytes of GLSL
-identifier and path characters, at most 1 MiB in all. The WebGL 2 backend
+identifier and path characters, at most 1 MiB in all. A stream's tables
+together are at most 1 MiB too (`prog::MAX_STREAM_INTERFACE_BYTES`), since
+the executor keeps each until the stream has run; the driver submits what
+is queued before a `ProgramCreate` that would pass it. The WebGL 2 backend
 compiles both stages, binds each attribute location, links, and resolves
 each uniform's `WebGLUniformLocation` once by its driver location (null
 for one WebGL finds inactive). WebGL refusing a program the driver linked
 is a driver defect, not a GL error: the context faults with `EPROTO`
-(`EIO` if the renderer was lost), the backend writes WebGL's info log and
-both sources to the GPU worker's console, and the driver's loss
+(`EIO` if the renderer was lost), the backend writes WebGL's info log (or,
+for an object WebGL could not create or a GL error while the uniforms
+resolve, what failed) and both sources to the GPU worker's console, and the driver's loss
 diagnostic names the last GL program it sent and its kgpu name.
 `glUseProgram` changes only the model; a draw sends `ProgramUse` when the
 executable in use is not the executor's (`Context::sync_program`, called
@@ -8330,11 +8334,13 @@ all kgpu contexts share one WebGL context. An executable is destroyed
 executable in use (§2.10.3's deferred deletion), with `ProgramUse(0)`
 first if the executor still uses it; the executor refuses to destroy the
 program in use (`EBUSY`). A context holds at most 4,096 executor programs
-(`prog::MAX_PROGRAMS`); past that a link fails with `GL_OUT_OF_MEMORY`.
-An emitted uniform path longer than WebGL's 1,024 characters cannot be
-named to WebGL: it is left out of the table with one diagnostic, so
-setting that uniform has no effect (a boundary; deeply nested structures
-only).
+(`prog::MAX_PROGRAMS`); past that a link fails with `GL_OUT_OF_MEMORY`,
+except a relink of a program not in use, which frees the program's own
+executable first. An emitted uniform path longer than WebGL's 1,024
+characters cannot be named to WebGL, and a uniform location at or past
+`prog::MAX_UNIFORM_LOCATIONS` (4,096) has no table entry: each is left out
+of the table with its own diagnostic, so setting that uniform has no
+effect (a boundary).
 
 **The GLSL ES 1.00 front end.** `crates/kandelo-glsl` is a pure no_std +
 alloc library with no GL or device dependency, written for Kandelo (slice

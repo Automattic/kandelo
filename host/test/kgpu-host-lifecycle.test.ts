@@ -711,9 +711,12 @@ describe("WebGL 2 backend", () => {
       const es100 = "void main() { gl_Position = vec4(0.0); }\n";
       const undeclared = VS.replace("_kv = _ku;", "_kv = _kmissing;");
       const reserved = VS.replace(/_ku\b/g, "webgl_u");
+      // ANGLE's WebGL validation refuses `__` in an identifier; glslang
+      // only warns about it.
+      const underscores = VS.replace(/_ku\b/g, "_k__u");
       const mismatch = FS.replace("in highp vec4 _kv;", "in highp vec3 _kv;").replace("_kv + _kc[1]", "vec4(_kv, 1.0)");
       for (const [vertex, fragment, what] of [[es100, FS, "vertex compile"], [undeclared, FS, "vertex compile"],
-        [reserved, FS, "vertex compile"], [VS, mismatch, "link"]] as const) {
+        [reserved, FS, "vertex compile"], [underscores, FS, "vertex compile"], [VS, mismatch, "link"]] as const) {
         logged.mockClear();
         expect(backend.createProgram(1, 5, vertex, fragment, [], [])).toBe(-EPROTO);
         expect(logged).toHaveBeenCalledTimes(1);
@@ -725,9 +728,45 @@ describe("WebGL 2 backend", () => {
       // Nothing of a refused program is kept.
       expect(programs.every(p => p.deleted)).toBe(true);
       expect(backend.createProgram(1, 5, VS, FS, [], [])).toBe(0);
+      // A WebGL object that cannot be made, and a GL error while the
+      // uniforms resolve, are refusals too, logged the same way.
+      const { context: second, programs: made, inner } = programDouble();
+      const other = createWebgl2Backend(second);
+      expect(other.createContext(1)).toBe(0);
+      const createShader = vi.spyOn(inner, "createShader").mockReturnValueOnce(null);
+      const getError = vi.spyOn(inner, "getError");
+      for (const what of ["create", "uniform locations"]) {
+        logged.mockClear();
+        if (what === "uniform locations") getError.mockReturnValueOnce(0x0502);
+        expect(other.createProgram(1, 6, VS, FS, [], [[0, "_ku"]])).toBe(-EPROTO);
+        expect(logged).toHaveBeenCalledTimes(1);
+        const line = String(logged.mock.calls[0]![0]);
+        expect(line).toContain(`context 1's program 6 (${what})`);
+        expect(line).toContain(VS);
+      }
+      createShader.mockRestore();
+      getError.mockRestore();
+      expect(made.every(p => p.deleted)).toBe(true);
     } finally {
       logged.mockRestore();
     }
+  });
+
+  it("models WebGL 2's deletion of the program in use", () => {
+    // WebGL 2 follows ES 3.0 §2.12.3: a deleted program in use stays
+    // installed until useProgram changes it.
+    const { context, inner } = programDouble();
+    const gl = inner as unknown as Record<string, (...args: unknown[]) => unknown> & { currentProgram(): unknown };
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createProgram(1, 4, VS, FS, [[2, "_kpos"]], [])).toBe(0);
+    backend.useProgram(1, 4);
+    const program = gl.currentProgram();
+    expect(program).not.toBeNull();
+    gl.deleteProgram!(program);
+    expect(gl.currentProgram()).toBe(program);
+    gl.useProgram!(null);
+    expect(gl.currentProgram()).toBeNull();
   });
 
   it("disabled_array_uses_current_value: enables are VAO state, current values the context's", () => {

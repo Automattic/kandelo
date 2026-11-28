@@ -2421,7 +2421,8 @@ fn malformed_program_records_fault_before_running() {
         if let Some((at, byte)) = memory_edit {
             exec.backend_mut().guest[at] = byte;
         }
-        let commands = [Command::Clear { mask: 0 }, command];
+        // A first record that runs if the stream does: nothing may.
+        let commands = [Command::BufferCreate { buffer: 1 }, command];
         let before = exec.backend().calls.len();
         assert_eq!(
             run_program(&mut exec, 1, &commands, &memory),
@@ -2463,4 +2464,57 @@ fn webgl_link_failure_faults_with_eproto() {
     exec.backend_mut().create_program_result = Err(EIO);
     exec.backend_mut().lose_on_create_program = true;
     assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::ContextLost, 7, 1, EIO));
+}
+
+#[test]
+fn interface_bytes_are_bounded_per_stream() {
+    // Each table is copied into executor memory and kept until the stream
+    // has run, so the bound is per stream, not per table: many records
+    // naming one large entry would otherwise fill executor memory.
+    use kgpu_stream::prog::{MAX_INTERFACE_BYTES, MAX_STREAM_INTERFACE_BYTES};
+    let attributes = [(1, "_ka")];
+    let uniforms = [(0, "_ku")];
+    // A table entry of `len` bytes, the table at its start.
+    let memory_of = |exec: &mut Executor<RecordingBackend>, len: usize| {
+        let mut memory = program_memory(exec, &attributes, &uniforms);
+        exec.backend_mut().guest.resize(0x400 + len, 0);
+        memory[2] = ext(0x400, len as u32);
+        memory
+    };
+    let half = MAX_STREAM_INTERFACE_BYTES / 2;
+    // Two half-limit tables fit one stream; a third does not, and faults
+    // before anything runs.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = memory_of(&mut exec, half);
+    let two = [create_program(1, 1, 1), create_program(2, 1, 1)];
+    assert_eq!(run_program(&mut exec, 1, &two, &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    let before = exec.backend().calls.len();
+    let three = [create_program(3, 1, 1), create_program(4, 1, 1), create_program(5, 1, 1)];
+    assert_eq!(run_program(&mut exec, 2, &three, &memory), completion(CompletionKind::ContextLost, 7, 2, EINVAL));
+    assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }]);
+    // Many records naming one table: refused the same way.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = memory_of(&mut exec, 64 << 10);
+    let many: Vec<Command> = (1..=64).map(|p| create_program(p, 1, 1)).collect();
+    let before = exec.backend().calls.len();
+    assert_eq!(run_program(&mut exec, 1, &many, &memory), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
+    assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }]);
+    // One table past MAX_INTERFACE_BYTES.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = memory_of(&mut exec, MAX_INTERFACE_BYTES + 1);
+    assert_eq!(run_program(&mut exec, 1, &[create_program(1, 1, 1)], &memory), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
+    // A table the backend cannot read (outside the memory group's
+    // backing) faults with the backend's errno before anything runs.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &attributes, &uniforms);
+    exec.backend_mut().guest.truncate(0x400);
+    let before = exec.backend().calls.len();
+    // (`Clear` would fault planning here: no surface is bound.)
+    let commands = [Command::BufferCreate { buffer: 1 }, create_program(1, 1, 1)];
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::ContextLost, 7, 1, -14));
+    assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }]);
 }

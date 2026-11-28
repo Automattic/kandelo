@@ -636,18 +636,15 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (isLost()) return -EIO;
       const program = gl.createProgram();
       const shaders = [[GL.VERTEX_SHADER, vertex], [GL.FRAGMENT_SHADER, fragment]] as const;
-      const made = shaders.map(([type]) => gl.createShader(type));
+      const made: unknown[] = shaders.map(([type]) => gl.createShader(type));
       const release = () => {
         for (const shader of made) if (shader) gl.deleteShader(shader);
         if (program) gl.deleteProgram(program);
       };
-      if (!program || made.some(shader => !shader)) {
-        release();
-        return -ENOMEM;
-      }
       // Why the console: the guest learns of a refusal only as a faulted
       // context (EPROTO), so the platform's reason is written where the
-      // developer of the guest driver finds it.
+      // developer of the guest driver finds it. Every refusal comes here,
+      // with the stage it happened at.
       const refuse = (what: string, log: string | null) => {
         console.error(`kgpu: WebGL refused context ${context}'s program ${name} (${what}): ${log ?? ""}
 `
@@ -658,6 +655,9 @@ ${fragment}`);
         release();
         return isLost() ? -EIO : -EPROTO;
       };
+      if (!program || made.some(shader => !shader)) {
+        return refuse("create", `createProgram or createShader returned null (GL error ${gl.getError()})`);
+      }
       for (let i = 0; i < 2; i++) {
         gl.shaderSource(made[i], shaders[i]![1]);
         gl.compileShader(made[i]);
@@ -671,15 +671,16 @@ ${fragment}`);
       if (!gl.getProgramParameter(program, GL.LINK_STATUS)) return refuse("link", gl.getProgramInfoLog(program));
       // The linked program keeps its executable; the shader objects are
       // not needed again.
-      for (const shader of made) {
-        gl.detachShader(program, shader);
-        gl.deleteShader(shader);
+      for (let i = 0; i < made.length; i++) {
+        gl.detachShader(program, made[i]);
+        gl.deleteShader(made[i]);
+        made[i] = null;
       }
       const resolved = new Map<number, unknown>();
       for (const [location, uniform] of uniforms) resolved.set(location, gl.getUniformLocation(program, uniform));
-      if (gl.getError() !== GL.NO_ERROR || isLost()) {
-        gl.deleteProgram(program);
-        return isLost() ? -EIO : -EPROTO;
+      const error = gl.getError();
+      if (error !== GL.NO_ERROR || isLost()) {
+        return refuse("uniform locations", `GL error ${error} after resolving the uniform locations`);
       }
       state.programs.set(name, { program, uniforms: resolved });
       return 0;

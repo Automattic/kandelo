@@ -105,20 +105,20 @@ impl Context {
         }
     }
 
-    /// Queues the record `command` builds from `N` buffer indices, with
-    /// `staging` as their sources; as `push_upload` otherwise.
-    pub(crate) fn push_uploads<const N: usize>(
+    /// Queues a `ProgramCreate` from its three staging copies
+    /// (`CommandBuffer::record_program`); as `push_upload` otherwise.
+    pub(crate) fn push_program(
         &mut self,
         dev: &mut impl Device,
         call: &'static str,
-        command: impl FnOnce([u32; N]) -> Command,
-        staging: [Vec<u8>; N],
+        command: impl FnOnce([u32; 3]) -> Command,
+        staging: [Vec<u8>; 3],
     ) {
         self.call = call;
         if self.lost {
             return;
         }
-        if let Err(errno) = self.cmds.record_uploads(dev, command, staging) {
+        if let Err(errno) = self.cmds.record_program(dev, command, staging) {
             self.fail(call, "submit", errno);
         }
     }

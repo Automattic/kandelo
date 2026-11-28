@@ -42,7 +42,11 @@
 // stages; getUniformLocation answers for the uniforms glslang's reflection
 // finds active, and null for the rest, as WebGL does for inactive names.
 // The guest driver's GLSL ES 3.00 emitter is the code under test here, so a
-// double that accepted any source would prove nothing.
+// double that accepted any source would prove nothing. Known gaps, where
+// glslang accepts what ANGLE's WebGL validation refuses and only a browser
+// judges: structures nested more than 4 levels deep, WebGL's rules on the
+// operands of the sequence (,) and selection (?:) operators, and a
+// fragment input that no vertex output feeds.
 // Anything else throws, so a backend that starts using more of WebGL fails
 // loudly here instead of passing against a no-op. Browsers verify the real
 // thing.
@@ -149,6 +153,9 @@ function webglRefusal(source: string): string | null {
   if (!/^#version 300 es\s*\n/.test(source)) return 'the source does not begin with #version 300 es';
   for (const word of source.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) {
     if (/^_?webgl_/.test(word)) return `identifier ${word} is reserved by WebGL`;
+    // GLSL ES 3.00 §3.8 reserves `__` names without an error; ANGLE's
+    // WebGL validation refuses them, so the driver must not emit one.
+    if (word.includes('__')) return `identifier ${word} contains __, which WebGL refuses`;
     if (word.length > 1024) return 'an identifier is longer than 1024 characters';
   }
   return null;
@@ -810,10 +817,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     getProgramInfoLog: (program: DoubleProgram): string => program.log,
     deleteProgram(program: DoubleProgram | null) {
       if (!program) return;
-      program.deleted = true;
       // A program in use is deleted when no longer in use (WebGL 2 follows
-      // ES 3.0 §2.12.3); this double then simply stops using it.
-      if (currentProgram === program) currentProgram = null;
+      // ES 3.0 §2.12.3): it stays installed until useProgram changes it.
+      program.deleted = true;
     },
     getUniformLocation(program: DoubleProgram, name: string): DoubleUniformLocation | null {
       if (!program.linked) { fail(INVALID_OPERATION); return null; }

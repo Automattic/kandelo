@@ -48,7 +48,7 @@ use crate::kgpu::{Buffer, Device, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use crate::kgpu::KGPU_ACCESS_READ;
-use kgpu_stream::{Command, Encoder, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE};
+use kgpu_stream::{Command, Encoder, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, prog};
 
 /// The offset of the stream header's `record_bytes` field (the layout in
 /// `crates/kgpu-stream/src/lib.rs`). A test pins the header this module
@@ -108,6 +108,9 @@ pub struct CommandBuffer {
     /// Successful submissions so far, so a caller can tell that a call
     /// submitted (`gles::with_context` then polls the retiring list).
     submissions: u64,
+    /// The interface table bytes the queued `ProgramCreate` records name,
+    /// at most `prog::MAX_STREAM_INTERFACE_BYTES` (`record_program`).
+    interface_bytes: usize,
 }
 
 impl CommandBuffer {
@@ -122,6 +125,7 @@ impl CommandBuffer {
             spare: Vec::new(),
             held_bytes: 0,
             submissions: 0,
+            interface_bytes: 0,
         }
     }
 
@@ -318,6 +322,30 @@ impl CommandBuffer {
         Ok(())
     }
 
+    /// Queues the `ProgramCreate` `command` builds from its three buffer
+    /// table indices, with `staging` (the vertex and fragment sources and
+    /// the interface table) as those READ entries, as `record_uploads`. The
+    /// executor keeps each table of a stream in its memory until the stream
+    /// has run and refuses a stream whose tables pass
+    /// `prog::MAX_STREAM_INTERFACE_BYTES` together, so what is queued is
+    /// submitted first if this table would pass it.
+    pub fn record_program(
+        &mut self,
+        dev: &mut impl Device,
+        command: impl FnOnce([u32; 3]) -> Command,
+        staging: [Vec<u8>; 3],
+    ) -> Result<(), i32> {
+        let table = staging[2].len();
+        if self.interface_bytes + table > prog::MAX_STREAM_INTERFACE_BYTES {
+            self.flush(dev)?;
+        }
+        // A flush inside `record_uploads` starts the count again; the
+        // table is then the new stream's first.
+        self.record_uploads(dev, command, staging)?;
+        self.interface_bytes += table;
+        Ok(())
+    }
+
     /// Submits what is queued if `len` more record bytes would push the
     /// stream past `KGPU_MAX_STREAM`.
     fn make_room(&mut self, dev: &mut impl Device, len: usize) -> Result<(), i32> {
@@ -335,6 +363,7 @@ impl CommandBuffer {
         if self.bytes.is_empty() {
             return Ok(None);
         }
+        self.interface_bytes = 0;
         let record_bytes = (self.bytes.len() - STREAM_HEADER_SIZE) as u32;
         Encoder::new(&mut self.bytes[..STREAM_HEADER_SIZE], self.kgpu)
             .finish()
@@ -374,6 +403,7 @@ impl CommandBuffer {
 
     /// Drops the queued records without submitting them.
     pub fn discard(&mut self) {
+        self.interface_bytes = 0;
         self.bytes.clear();
         self.buffers.clear();
         self.staging.clear();

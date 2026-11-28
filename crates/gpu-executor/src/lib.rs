@@ -97,7 +97,9 @@
 //!   nonzero name (`EEXIST`, `EINVAL` for 0) with room
 //!   (`MAX_PROGRAMS_PER_CONTEXT`, else `ENOSPC`), its sources and interface
 //!   table are READ entries, and the table holds at most
-//!   `prog::MAX_INTERFACE_BYTES`; `ProgramDestroy` names a live program
+//!   `prog::MAX_INTERFACE_BYTES`, and a stream's tables together at most
+//!   `prog::MAX_STREAM_INTERFACE_BYTES` (each is kept in executor memory
+//!   until the stream has run); `ProgramDestroy` names a live program
 //!   that is not in use (`ENOENT`, `EBUSY`: the guest driver defers
 //!   deleting the program in use, §2.10.3); a nonzero `ProgramUse` names a
 //!   live program (`ENOENT`). Before anything runs, each interface table
@@ -654,13 +656,27 @@ struct Programs {
 
 /// Check one program command against the table and apply its effect on
 /// it (module docs); the table is copied only when a command changes it.
-fn apply_program(programs: &mut Cow<'_, Programs>, view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
+///
+/// `interface_bytes` counts the table bytes the stream's `ProgramCreate`
+/// records have named so far, bounded by `prog::MAX_STREAM_INTERFACE_BYTES`:
+/// each table is kept in executor memory until the stream has run.
+fn apply_program(
+    programs: &mut Cow<'_, Programs>,
+    view: &SubmissionView<'_>,
+    command: &Command,
+    interface_bytes: &mut u64,
+) -> Result<(), i32> {
     match *command {
         Command::ProgramCreate(p) => {
             for entry in [p.vertex, p.fragment, p.interface] {
                 source_holds(view, entry, 0)?;
             }
-            if p.program == 0 || entry_len(view, p.interface)? > prog::MAX_INTERFACE_BYTES as u64 {
+            let table = entry_len(view, p.interface)?;
+            *interface_bytes = interface_bytes.saturating_add(table);
+            if p.program == 0
+                || table > prog::MAX_INTERFACE_BYTES as u64
+                || *interface_bytes > prog::MAX_STREAM_INTERFACE_BYTES as u64
+            {
                 return Err(EINVAL);
             }
             if programs.names.contains(&p.program) {
@@ -894,7 +910,8 @@ impl<B: Backend> Executor<B> {
         let mut src = Vec::new();
         for command in commands {
             let Command::ProgramCreate(p) = *command else { continue };
-            // `apply_program` bounded the entry by MAX_INTERFACE_BYTES.
+            // `apply_program` bounded the entry by MAX_INTERFACE_BYTES, and
+            // the stream's tables together by MAX_STREAM_INTERFACE_BYTES.
             let len = entry_len(view, p.interface)? as usize;
             covering(view, p.interface, len as u64, &mut src)?;
             let mut bytes = Vec::new();
@@ -1339,6 +1356,7 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
     let mut renderbuffers = Cow::Borrowed(&live.renderbuffers);
     let mut framebuffers = Cow::Borrowed(&live.framebuffers);
     let mut programs = Cow::Borrowed(&live.programs);
+    let mut interface_bytes = 0;
     if stream.len() > KGPU_MAX_STREAM as usize {
         return Err(EPROTO);
     }
@@ -1372,7 +1390,7 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
         apply_texture(&mut textures, &command)?;
         apply_buffer(&mut buffers, &command)?;
         apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, &mut commands)?;
-        apply_program(&mut programs, view, &command)?;
+        apply_program(&mut programs, view, &command, &mut interface_bytes)?;
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
         at += RECORD_HEADER_SIZE + command_op(&command).payload_size() as usize;
