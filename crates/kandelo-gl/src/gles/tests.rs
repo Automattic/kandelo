@@ -556,6 +556,60 @@ fn finish_waits_for_the_last_submission() {
     assert_eq!(g.waits, 0);
 }
 
+/// The streams `g`'s current context holds until they retire.
+fn held(g: &mut Gl) -> usize {
+    with_context(g, |c, _| c.cmds.in_flight()).unwrap()
+}
+
+// The GPU worker copies a stream out of guest memory when it drains the
+// submission, not at the submit, so a flushed stream must keep its bytes
+// until it retires. FakeDevice checks that at every submit and wait.
+// dEQP found this: reusing the buffer let the next stream's header
+// overwrite one in flight, and the executor faulted the context (EPROTO).
+#[test]
+fn submitted_streams_stay_unchanged_until_retired() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let held_before = held(&mut g);
+    for i in 0..cmdbuf::RECLAIM_AT - 1 {
+        clear_color(&mut g, i as f32 / 8.0, 0.0, 0.0, 1.0);
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        flush(&mut g);
+    }
+    assert_eq!(held(&mut g), held_before + cmdbuf::RECLAIM_AT - 1);
+    assert!(!g.dev.log().iter().any(is_context_wait), "below RECLAIM_AT a flush does not poll");
+    // A finish retires everything up to its submission.
+    finish(&mut g);
+    assert_eq!(held(&mut g), 0);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+}
+
+#[test]
+fn flushing_alone_polls_and_releases_retired_streams() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    for _ in 0..3 * cmdbuf::RECLAIM_AT {
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        flush(&mut g);
+        assert!(held(&mut g) <= cmdbuf::RECLAIM_AT, "polling bounds what is held");
+    }
+    let waits: Vec<&Call> = g.dev.log().iter().filter(|c| is_context_wait(c)).collect();
+    assert!(!waits.is_empty());
+    assert!(waits.iter().all(|c| matches!(c, Call::Wait { timeout_ns: 0, .. })), "only zero-timeout polls: {waits:?}");
+    // A pending submission (ETIME) stays held; it is not a loss.
+    diags();
+    const ETIME: i32 = -62;
+    let before = held(&mut g);
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    while held(&mut g) < cmdbuf::RECLAIM_AT {
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        flush(&mut g);
+    }
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    assert!(held(&mut g) > before);
+    assert_eq!(diags(), Vec::<String>::new());
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+}
+
 #[test]
 fn stream_auto_flushes_before_1mib() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);

@@ -405,16 +405,21 @@ pub fn finish(g: &mut impl Gpu) {
     .flatten();
     if let Some((kgpu, seqno)) = target {
         let result = g.wait(kgpu, seqno);
-        apply_wait(g, "glFinish", result);
+        apply_wait(g, "glFinish", seqno, result);
     }
 }
 
-/// Takes the lock again after a wait: a failed wait loses the context with
-/// one diagnostic (`-EIO` is the renderer's loss; `-ETIMEDOUT` cannot occur
-/// with an infinite timeout, so it, like any other errno, is a defect).
-fn apply_wait(g: &mut impl Gpu, call: &str, result: Result<(), i32>) -> bool {
+/// Takes the lock again after a wait on `seqno`: a successful one releases
+/// the streams of every submission it retired (`CommandBuffer::retire`); a
+/// failed one loses the context with one diagnostic (`-EIO` is the
+/// renderer's loss; `-ETIMEDOUT` cannot occur with an infinite timeout, so
+/// it, like any other errno, is a defect).
+fn apply_wait(g: &mut impl Gpu, call: &str, seqno: u64, result: Result<(), i32>) -> bool {
     match result {
-        Ok(()) => true,
+        Ok(()) => {
+            with_context(g, |c, _| c.cmds.retire(seqno));
+            true
+        }
         Err(errno) => {
             with_context(g, |c, _| c.fail(call, "wait", errno));
             false
@@ -553,9 +558,10 @@ pub unsafe fn read_pixels(
         {
             core::mem::forget(staging);
         }
-        apply_wait(g, "glReadPixels", result);
+        apply_wait(g, "glReadPixels", read.seqno, result);
         return;
     }
+    apply_wait(g, "glReadPixels", read.seqno, result);
     if let Some((staging, clip)) = read.staging {
         let row = clip.w as usize * 4;
         for j in 0..clip.h as usize {

@@ -7879,8 +7879,10 @@ driver calls kgpu only to create and destroy contexts, submit and wait.
 Queries (`glGet*`, `glGetError`, `glGetString`, `eglQuery*`,
 `eglGetConfigAttrib`) and state setters make no kgpu call. Only
 `glReadPixels`, `glFinish` and `eglInitialize`'s device probe wait; `glFlush`
-and `eglSwapBuffers` submit without waiting. One spin lock guards the shared
-state, and no thread holds it across a wait.
+and `eglSwapBuffers` submit without waiting. A flush that holds eight or more
+unretired streams also polls the oldest with a zero timeout (see command
+buffers below). One spin lock guards the shared state, and no thread holds it
+across a wait.
 
 **EGL.** There is one display, the surfaceless platform: both
 `eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY,
@@ -7981,7 +7983,18 @@ their padding is left as it was.
 **Command buffers.** Each context encodes `kgpu-stream` records into a heap
 buffer as calls are made, and submits it whole. Making another context
 current submits the previous one's queue, and a record that would take the
-stream past `KGPU_MAX_STREAM` first submits what is queued.
+stream past `KGPU_MAX_STREAM` first submits what is queued. The GPU worker
+copies a stream out of guest memory when it drains the submission, not at
+the submit, so the driver keeps every submitted stream's bytes unchanged
+until it knows the submission retired, and starts the next stream in other
+memory. A successful wait retires its submission and every earlier one on
+the context. A flush holding eight or more streams polls the oldest
+(`timeout_ns` 0) and releases those that retired; `ETIME` keeps them.
+Destroying the context releases the rest, since after its destroy a stream
+the GPU worker has yet to read can only fault that context. Reusing the
+buffer at once let the next stream overwrite one in flight, and the
+executor faulted the context with `EPROTO` (found by dEQP's
+`functional.prerequisite.clear_color`).
 
 **Errors and loss.** Every kgpu error that reaches the driver writes one
 `kandelo-gl: <call> ...` line to stderr, except `-ENODEV` and `-EOPNOTSUPP`
@@ -8006,7 +8019,8 @@ no current context, and may call `eglInitialize` again.
 `programs/kgpu-egl-fork.c` runs this on Node.
 
 The native tests (`cargo test -p kandelo-gl`) drive the EGL and GL models
-over a fake device that decodes every submitted stream.
+over a fake device that decodes every submitted stream and, at every submit
+and wait, checks that each unretired stream still holds the bytes submitted.
 `programs/kgpu-egl-clear.c` uses only the Khronos headers. It clears a 16x8
 pbuffer and reads it back on Node and in each browser engine.
 

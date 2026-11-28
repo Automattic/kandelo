@@ -7,8 +7,22 @@
 //! definition), so a flush only finalizes the stream header and submits.
 //! A record that would push the stream past `KGPU_MAX_STREAM` first submits
 //! what is queued, so no stream the kernel would refuse is ever built.
+//!
+//! A submitted stream is read later, not at the submit: the kernel pins its
+//! frames and queues it, and the GPU worker copies its bytes out of guest
+//! memory only when it drains the record. So the bytes of every submission
+//! must stay exactly as submitted until it retires. Each successful flush
+//! therefore moves its stream into `in_flight` and starts the next one in
+//! other memory. A stream is released only once the driver knows its
+//! submission retired: a wait on it or a later one succeeded (`retire`),
+//! or a zero-timeout poll says so (`reclaim`, once `RECLAIM_AT` streams are
+//! held). A submission retires in order on its context, so retiring one
+//! retires every earlier one. Dropping the buffer (the context is
+//! destroyed) releases them all: after its destroy a stream the GPU worker
+//! has yet to read can only fault the destroyed context.
 
 use crate::kgpu::{Buffer, Device, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM};
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use kgpu_stream::{Command, Encoder, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE};
 
@@ -21,6 +35,12 @@ const RECORD_BYTES_OFFSET: usize = 12;
 const MAX_RECORD: usize = RECORD_HEADER_SIZE + kgpu_stream::SET_STATE_PAYLOAD_SIZE as usize;
 const _: () = assert!(kgpu_stream::SET_STATE_PAYLOAD_SIZE >= kgpu_stream::READ_PIXELS_PAYLOAD_SIZE);
 
+/// How many submitted streams a flush holds before it polls for retired
+/// ones. A program that waits (glFinish, glReadPixels) before this many
+/// flushes makes no poll at all; one that only flushes makes about one
+/// zero-timeout wait per flush once it holds this many.
+pub(crate) const RECLAIM_AT: usize = 8;
+
 pub struct CommandBuffer {
     kgpu: u32,
     /// The stream header's space, then every queued record; empty when no
@@ -30,11 +50,55 @@ pub struct CommandBuffer {
     buffers: Vec<Buffer>,
     /// The sequence number of the last successful submission.
     last_seqno: Option<u64>,
+    /// Submitted streams not yet known to be retired, oldest first, with
+    /// their sequence numbers. Their bytes must not change (module docs).
+    in_flight: VecDeque<(u64, Vec<u8>)>,
+    /// One released stream's allocation, reused for the next stream.
+    spare: Vec<u8>,
 }
 
 impl CommandBuffer {
     pub fn new(kgpu: u32) -> Self {
-        Self { kgpu, bytes: Vec::new(), buffers: Vec::new(), last_seqno: None }
+        Self {
+            kgpu,
+            bytes: Vec::new(),
+            buffers: Vec::new(),
+            last_seqno: None,
+            in_flight: VecDeque::new(),
+            spare: Vec::new(),
+        }
+    }
+
+    /// Records that every submission up to `seqno` has retired (a wait on
+    /// it succeeded), releasing their streams.
+    pub fn retire(&mut self, seqno: u64) {
+        while self.in_flight.front().is_some_and(|&(s, _)| s <= seqno) {
+            let (_, mut stream) = self.in_flight.pop_front().expect("checked above");
+            if stream.capacity() > self.spare.capacity() {
+                stream.clear();
+                self.spare = stream;
+            }
+        }
+    }
+
+    /// Polls, without waiting, the oldest held submissions while
+    /// `RECLAIM_AT` or more are held, releasing those that retired. A
+    /// pending one (`ETIME`) or any other answer stops the poll: a loss is
+    /// reported by the next submit or wait, which owns that diagnostic.
+    fn reclaim(&mut self, dev: &mut impl Device) {
+        while self.in_flight.len() >= RECLAIM_AT {
+            let seqno = self.in_flight.front().expect("checked above").0;
+            match dev.wait(self.kgpu, seqno, 0) {
+                Ok(()) => self.retire(seqno),
+                Err(_) => break,
+            }
+        }
+    }
+
+    /// How many submitted streams are held, for tests.
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> usize {
+        self.in_flight.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -117,9 +181,17 @@ impl CommandBuffer {
             .finish()
             .expect("the header space is a stream header");
         self.bytes[RECORD_BYTES_OFFSET..RECORD_BYTES_OFFSET + 4].copy_from_slice(&record_bytes.to_le_bytes());
+        self.reclaim(dev);
         let result = dev.submit(self.kgpu, &self.bytes, &self.buffers);
-        self.discard();
-        let seqno = result?;
+        let Ok(seqno) = result else {
+            // The kernel commits a submission whole or not at all, so a
+            // refused stream is not in flight and its memory is reused.
+            self.discard();
+            return result.map(Some);
+        };
+        let next = core::mem::take(&mut self.spare);
+        self.in_flight.push_back((seqno, core::mem::replace(&mut self.bytes, next)));
+        self.buffers.clear();
         self.last_seqno = Some(seqno);
         Ok(Some(seqno))
     }

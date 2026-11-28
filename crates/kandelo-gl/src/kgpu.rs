@@ -154,12 +154,21 @@ mod fake {
     /// A submitted stream that does not decode is a driver defect, not a
     /// device answer, so the fake panics on it instead of returning an
     /// error the driver might handle.
+    ///
+    /// Like the real device, which reads a stream when the GPU worker
+    /// drains it rather than at the submit, the fake treats a submitted
+    /// stream as unread until a successful wait on its submission or a
+    /// later one. At every submit and wait it checks that each such
+    /// stream's memory still holds the bytes submitted, and panics if the
+    /// driver changed one: the GPU would have read the changed bytes.
     #[derive(Default)]
     pub struct FakeDevice {
         log: Vec<Call>,
         script: VecDeque<(FakeOp, i32)>,
         next_context: u32,
         next_seqno: u64,
+        /// Unretired submissions: (context, seqno, stream address, bytes).
+        unread: Vec<(u32, u64, usize, Vec<u8>)>,
     }
 
     impl FakeDevice {
@@ -183,6 +192,17 @@ mod fake {
             &self.log
         }
 
+        /// Panics if the driver changed a stream the GPU has not read yet.
+        fn check_unread(&self) {
+            for (context, seqno, addr, bytes) in &self.unread {
+                // SAFETY: a driver that keeps its contract keeps this memory
+                // allocated and unchanged until the submission retires;
+                // reading it is how the fake tests that contract.
+                let now = unsafe { core::slice::from_raw_parts(*addr as *const u8, bytes.len()) };
+                assert!(now == &bytes[..], "the driver changed context {context}'s stream {seqno} before it retired");
+            }
+        }
+
         fn scripted(&mut self, op: FakeOp) -> Result<(), i32> {
             match self.script.iter().position(|&(o, _)| o == op) {
                 Some(i) => Err(self.script.remove(i).unwrap().1),
@@ -201,7 +221,11 @@ mod fake {
 
         fn context_destroy(&mut self, context: u32) -> Result<(), i32> {
             self.log.push(Call::ContextDestroy { context });
-            self.scripted(FakeOp::ContextDestroy)
+            self.scripted(FakeOp::ContextDestroy)?;
+            // A destroyed context's unread streams can no longer reach a
+            // live context, so the driver may release them.
+            self.unread.retain(|&(c, _, _, _)| c != context);
+            Ok(())
         }
 
         fn submit(&mut self, context: u32, stream: &[u8], buffers: &[Buffer]) -> Result<u64, i32> {
@@ -213,14 +237,19 @@ mod fake {
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap_or_else(|e| panic!("the driver submitted a malformed record: {e:?}"));
             self.log.push(Call::Submit { context, stream_context, commands, buffers: buffers.to_vec() });
+            self.check_unread();
             self.scripted(FakeOp::Submit)?;
             self.next_seqno += 1;
+            self.unread.push((context, self.next_seqno, stream.as_ptr() as usize, stream.to_vec()));
             Ok(self.next_seqno)
         }
 
         fn wait(&mut self, context: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32> {
             self.log.push(Call::Wait { context, seqno, timeout_ns });
-            self.scripted(FakeOp::Wait)
+            self.check_unread();
+            self.scripted(FakeOp::Wait)?;
+            self.unread.retain(|&(c, s, _, _)| c != context || s > seqno);
+            Ok(())
         }
     }
 }
