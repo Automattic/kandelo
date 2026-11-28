@@ -1072,3 +1072,43 @@ fn long_chains_compile_in_bounded_stack() {
         ok(&chain);
     });
 }
+
+/// The checker and the constant folder recurse as the tree nests; at the
+/// parser's limit (64 levels, each with operator chains inside it) they
+/// fit the same 1 MiB stack the parser's own limit test uses in this
+/// unoptimized build.
+#[test]
+fn nesting_limit_compiles_in_bounded_stack() {
+    let n = crate::MAX_NESTING;
+    // A parenthesis and a unary minus are two levels.
+    let expr = format!(
+        "{}1.0{}",
+        "(1.0 + 2.0 * -".repeat(n / 2 - 1),
+        ")".repeat(n / 2 - 1)
+    );
+    let calls = format!(
+        "{}1.0{}",
+        "max(1.0 + 2.0 * ".repeat(n - 1),
+        ", 0.0)".repeat(n - 1)
+    );
+    let blocks = format!(
+        "{}x = 1.0;{}",
+        "{ if (x < 1.0) ".repeat(n / 2 - 2),
+        "}".repeat(n / 2 - 2)
+    );
+    let srcs = [
+        format!(
+            "precision highp float;\nconst float k = {expr};\nvoid main() {{ float y = k * {expr}; }}"
+        ),
+        format!("precision highp float;\nconst float k = {calls};\nvoid main() {{}}"),
+        format!("precision highp float;\nvoid main() {{ float x; {blocks} }}"),
+    ];
+    // Measured 2026-11-28 on aarch64-apple-darwin: the release build fits
+    // in 256 KiB; this unoptimized build needs more than 512 KiB.
+    crate::parse::tests::with_stack(1 << 20, move || {
+        for src in &srcs {
+            let c = compile(Stage::Fragment, &[src]);
+            assert!(c.ok(), "{}", c.log());
+        }
+    });
+}
