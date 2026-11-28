@@ -6,16 +6,19 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 
 def main(receipt, node, native_sha256, selectors):
+    started_at = time.monotonic_ns()
     runner = Path.cwd() / "tools/test.py"
     sys.path.insert(0, str(runner.parent))
     import test
 
     with open(receipt, "x", encoding="utf-8", buffering=1) as stream:
         def record(kind, **fields):
-            stream.write(json.dumps({"kind": kind, **fields}) + "\n")
+            elapsed_ms = (time.monotonic_ns() - started_at) / 1_000_000
+            stream.write(json.dumps({"kind": kind, "elapsedMs": elapsed_ms, **fields}) + "\n")
 
         def identity(case):
             source = getattr(case, "file", None)
@@ -81,7 +84,9 @@ def main(receipt, node, native_sha256, selectors):
                     "--no-store-unexpected-output", *selectors]
         record("runner", argv=sys.argv, platform=sys.platform,
                nativeReferenceSha256=native_sha256 or None, environment=dict(os.environ))
-        return test.Main()
+        status = test.Main()
+        record("runner-exit", exitStatus=status)
+        return status
 
 
 if __name__ == "__main__":

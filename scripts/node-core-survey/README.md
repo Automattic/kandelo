@@ -32,6 +32,12 @@ profile, process generations, cleanup, and upstream outcomes. The built-in
 owned command facility contains the runner and its descendants. Each launch
 has up to 120 seconds including cleanup and runs once.
 
+The observer records elapsed milliseconds on a monotonic clock local to each
+invocation. Launch and exit records separate discovery probes from test
+execution. A `runner-exit` record marks the return from upstream code before
+the host finishes retiring the guest command family. Compare intervals within
+one receipt.
+
 For the native side, extract the prepared fixture archive into a temporary
 directory outside the Kandelo checkout. Copy the authenticated native executable
 into that temporary directory as well. The VFS loader test resolves a synthetic
