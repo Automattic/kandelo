@@ -8,6 +8,13 @@
  * crash or deadline is attributed to the open case and the chunk resumes
  * after it in a fresh kernel. Upstream outcomes are recorded verbatim; this
  * test fails only when its own evidence cannot be written.
+ *
+ * The plan's stack (tests/graphics/cts-plan.mjs, CTS_STACKS) picks the
+ * machine. `legacy` attaches the WebGL2 KMS renderer and runs dEQP in an
+ * ordinary process worker. `kgpu` boots as apps/browser-demos/test/
+ * kgpu-egl-clear.spec.ts does: a trusted memory group and the kgpu GPU
+ * worker's executor, with the grouped executable spawned on the
+ * memory-group backend.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,12 +24,13 @@ import { chunkFileName } from "../../../tests/graphics/cts-plan.mjs";
 import { runChunk } from "../../../tests/graphics/cts-accounting.mjs";
 import { ctsAttemptCeilingMs, ctsDeadlineConfig, CtsHostDeadlineError,
   withCtsHostDeadline, watchCtsPageLiveness } from "../../../tests/graphics/cts-progress.mjs";
-import { buildCtsGuest, ctsArguments, ctsCaselist, CTS_CASELIST_PATH, CTS_QPA_MAX_BYTES,
+import { buildCtsGuest, ctsArguments, ctsCaselist, CTS_CASELIST_PATH, CTS_KGPU_GROUP_PAGES, CTS_QPA_MAX_BYTES,
   CTS_QPA_PATH, type CtsGuest } from "../../../tests/graphics/cts-guest";
 
 const planPath = process.env.KANDELO_CTS_PLAN, outDir = process.env.KANDELO_CTS_OUT;
 if (!planPath || !outDir) throw new Error("KANDELO_CTS_PLAN and KANDELO_CTS_OUT are set by scripts/run-graphics-cts.sh");
 const plan = JSON.parse(readFileSync(planPath, "utf8"));
+const stack: "legacy" | "kgpu" = plan.stack ?? "legacy";
 const maxAttempts = Number(process.env.KANDELO_CTS_MAX_ATTEMPTS ?? 8);
 // Test-only GL native-divergence audit (host/src/webgl/native-audit.ts).
 // Its records are written per attempt under <engine>/gl-audit/, each tagged
@@ -45,15 +53,20 @@ for (const chunk of plan.chunks) {
     // which every case used its whole per-case limit.
     const ceiling = ctsAttemptCeilingMs(chunk.cases.length, deadlines);
     test.setTimeout((ceiling + 60_000) * maxAttempts + 120_000);
-    const guest = await (guestPromise ??= buildCtsGuest(plan.suite));
+    const guest = await (guestPromise ??= buildCtsGuest(plan.suite, stack));
     const engineDir = resolve(outDir, browserName), qpaDir = join(engineDir, "qpa");
     mkdirSync(qpaDir, { recursive: true });
     const auditDir = join(engineDir, "gl-audit");
     if (glAudit) mkdirSync(auditDir, { recursive: true });
     const kernelUrl = new URL("/__cts_suite_kernel", baseURL).href;
     const imageUrl = new URL("/__cts_suite_image", baseURL).href;
+    const executorUrl = guest.gpuExecutor ? new URL("/__cts_suite_gpu_executor.wasm", baseURL).href : null;
     await page.route(kernelUrl, route => route.fulfill({ body: Buffer.from(guest.kernel) }));
     await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(guest.image) }));
+    if (executorUrl) {
+      await page.route(executorUrl, route => route.fulfill({ body: Buffer.from(guest.gpuExecutor!),
+        contentType: "application/wasm" }));
+    }
     const pageErrors: string[] = [], consoleErrors: string[] = [];
     page.on("pageerror", error => { if (pageErrors.length < 256) pageErrors.push(error.message.slice(0, 4096)); });
     page.on("console", message => {
@@ -65,7 +78,7 @@ for (const chunk of plan.chunks) {
 
     const result = await runChunk(chunk, async (cases: string[], attempt: number) => {
       await withCtsHostDeadline(page.evaluate(async ({ moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path, args, caselist, caselistPath,
-          glAudit, auditLimit }) => {
+          glAudit, auditLimit, executorUrl, groupPages }) => {
         const scope = globalThis as any;
         const { CaseProgress } = await import(progressUrl);
         const progress = new CaseProgress(deadlines), decoder = new TextDecoder();
@@ -79,7 +92,11 @@ for (const chunk of plan.chunks) {
           if (state.output.length < 65536) state.output += text.slice(0, 65536 - state.output.length);
         };
         const { BrowserKernel } = await import(moduleUrl);
-        const kernel = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 4, onStdout: append, onStderr: append, glAudit,
+        // kgpu: the grouped executable needs the memory group, and the
+        // driver needs the GPU worker's executor (without it kgpu context
+        // creation answers ENODEV).
+        const grouped = executorUrl ? { experimentalMemoryGroup: { maximumPages: groupPages }, gpuExecutorUrl: executorUrl } : {};
+        const kernel = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 4, onStdout: append, onStderr: append, glAudit, ...grouped,
           onHostDiagnostic: (diagnostic: { source?: string; message?: string }) => {
             if (diagnostic.source === "gl-audit") {
               // Diagnostics and stdout share the kernel worker's ordered
@@ -95,16 +112,19 @@ for (const chunk of plan.chunks) {
         await kernel.initFromImage({ kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
           vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()) });
         await kernel.writeFileToVfs(caselistPath, new Uint8Array(caselist), 0o644);
-        const canvas = document.createElement("canvas");
-        canvas.width = canvas.height = 16;
-        document.body.replaceChildren(canvas);
-        kernel.kmsSetDisplaySize(1, 16, 16);
-        kernel.kmsAttachCanvas(1, canvas.transferControlToOffscreen(), new SharedArrayBuffer(32), { mode: "webgl2-scanout" });
-        const child = await kernel.spawnFromVfs(path, args, { env: [], uid: 1000, gid: 1000 });
+        if (!executorUrl) {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 16;
+          document.body.replaceChildren(canvas);
+          kernel.kmsSetDisplaySize(1, 16, 16);
+          kernel.kmsAttachCanvas(1, canvas.transferControlToOffscreen(), new SharedArrayBuffer(32), { mode: "webgl2-scanout" });
+        }
+        const child = await kernel.spawnFromVfs(path, args, { env: [], uid: 1000, gid: 1000,
+          ...(executorUrl ? { executionBackend: "memory-group" } : {}) });
         child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.error = String(error); });
-      }, { moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path: guest.guestPath, args: ctsArguments(plan.suite),
+      }, { moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path: guest.guestPath, args: ctsArguments(plan.suite, stack),
         caselist: [...ctsCaselist(cases)], caselistPath: CTS_CASELIST_PATH, glAudit,
-        auditLimit: GL_AUDIT_RECORDS_PER_ATTEMPT }), deadlines.startupMs + 60_000, "setup");
+        auditLimit: GL_AUDIT_RECORDS_PER_ATTEMPT, executorUrl, groupPages: CTS_KGPU_GROUP_PAGES }), deadlines.startupMs + 60_000, "setup");
       let outcome: Record<string, unknown>;
       const deadlineEvidence: unknown[] = [];
       const liveness = watchCtsPageLiveness(() => page.evaluate(() => true));
@@ -169,7 +189,7 @@ for (const chunk of plan.chunks) {
     }, { maxAttempts }).catch(async error => {
       const errorsDir = join(engineDir, "runner-errors");
       mkdirSync(errorsDir, { recursive: true });
-      const evidence = { chunk: chunk.id, cases: chunk.cases, engine: browserName,
+      const evidence = { chunk: chunk.id, cases: chunk.cases, engine: browserName, stack,
         version: browser.version(), artifacts: guest.artifacts, error: String(error),
         phase: error instanceof CtsHostDeadlineError ? error.phase : undefined,
         cleanupErrors: [] as string[] };
@@ -190,8 +210,8 @@ for (const chunk of plan.chunks) {
       throw error;
     });
 
-    const record = { ...result, engine: browserName, version: browser.version(), suite: plan.suite,
-      args: ctsArguments(plan.suite), artifacts: guest.artifacts, pageErrors, consoleErrors };
+    const record = { ...result, engine: browserName, version: browser.version(), suite: plan.suite, stack,
+      args: ctsArguments(plan.suite, stack), artifacts: guest.artifacts, pageErrors, consoleErrors };
     writeFileSync(join(engineDir, `${chunkFileName(chunk.id)}.json`), JSON.stringify(record) + "\n");
     const counts: Record<string, number> = {};
     for (const row of result.rows) counts[String(row.status)] = (counts[String(row.status)] ?? 0) + 1;

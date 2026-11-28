@@ -17,23 +17,42 @@
 # Usage (inside scripts/dev-shell.sh):
 #   bash crates/kandelo-gl/build-archive.sh                 build
 #   bash crates/kandelo-gl/build-archive.sh --verify-fresh  exit 0 iff current
+#   bash crates/kandelo-gl/build-archive.sh --out FILE      package build
+#
+# --out is for package recipes (packages/registry/graphics-cts-kgpu): the
+# archive goes to FILE and Cargo's target directory must be named by
+# CARGO_TARGET_DIR, both under the recipe's work directory, so nothing in
+# the checkout is written. The resolver's cache key, from the recipe's
+# declared inputs, takes the place of the build-key stamp, and source paths
+# are remapped so the bytes do not depend on where the work directory is.
 set -euo pipefail
 : "${KANDELO_DEV_SHELL_TOOL_PATH:?run through scripts/dev-shell.sh}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
-HOST="$(rustc -vV | awk '/^host/ {print $2}')"
 TARGET_SPEC="sdk/rust/wasm32-unknown-kandelo.json"
 ARTIFACT="local-binaries/libkandelo_gl.a"
-# The closure covers kandelo-gl's workspace dependencies (kgpu-stream,
-# wasm-posix-shared) through cargo metadata.
-KEY="$(cargo run -q -p xtask --target "$HOST" -- workspace-closure-sha \
-    --crates kandelo-gl --recipe crates/kandelo-gl/build-archive.sh)"
-if [ "${1:-}" = --verify-fresh ]; then
-    test -f "$ARTIFACT" && test -f "$ARTIFACT.build-key" && test "$(cat "$ARTIFACT.build-key")" = "$KEY"
-    exit
+KEY=
+if [ "${1:-}" = --out ]; then
+    test "$#" = 2 || { echo "usage: $0 --out FILE" >&2; exit 2; }
+    ARTIFACT="$2"
+    : "${CARGO_TARGET_DIR:?--out needs CARGO_TARGET_DIR}"
+    printf -v CARGO_ENCODED_RUSTFLAGS '%s\037%s' \
+        "--remap-path-prefix=$REPO_ROOT=/kandelo/source" \
+        "--remap-path-prefix=$CARGO_TARGET_DIR=/kandelo/build"
+    export CARGO_ENCODED_RUSTFLAGS
+else
+    HOST="$(rustc -vV | awk '/^host/ {print $2}')"
+    # The closure covers kandelo-gl's workspace dependencies (kgpu-stream,
+    # wasm-posix-shared) through cargo metadata.
+    KEY="$(cargo run -q -p xtask --target "$HOST" -- workspace-closure-sha \
+        --crates kandelo-gl --recipe crates/kandelo-gl/build-archive.sh)"
+    if [ "${1:-}" = --verify-fresh ]; then
+        test -f "$ARTIFACT" && test -f "$ARTIFACT.build-key" && test "$(cat "$ARTIFACT.build-key")" = "$KEY"
+        exit
+    fi
+    test "$#" = 0
 fi
-test "$#" = 0
 
 # The target spec already selects panic = abort; naming it keeps the
 # library's panic strategy explicit next to the std crates it rebuilds.
@@ -43,7 +62,7 @@ export CARGO_PROFILE_RELEASE_PANIC=abort
 cargo rustc --release -p kandelo-gl --lib --crate-type staticlib \
     -Z json-target-spec -Z build-std=core,alloc,compiler_builtins \
     --target "$TARGET_SPEC"
-SOURCE="target/wasm32-unknown-kandelo/release/libkandelo_gl.a"
+SOURCE="${CARGO_TARGET_DIR:-target}/wasm32-unknown-kandelo/release/libkandelo_gl.a"
 
 # The archive must define exactly the entry points of the Khronos headers
 # (plan decision D3): every GLES 2.0 function in gl2.h, every EGL 1.0-1.4
@@ -71,8 +90,8 @@ if [ "$DEFINED" != "$EXPECTED" ]; then
     exit 1
 fi
 
-mkdir -p local-binaries
+mkdir -p "$(dirname "$ARTIFACT")"
 cp "$SOURCE" "$ARTIFACT.next"
 mv "$ARTIFACT.next" "$ARTIFACT"
-printf '%s\n' "$KEY" > "$ARTIFACT.build-key"
+[ -z "$KEY" ] || printf '%s\n' "$KEY" > "$ARTIFACT.build-key"
 echo "$ARTIFACT: $(wc -c < "$ARTIFACT" | tr -d ' ') bytes, $(wc -l <<<"$DEFINED" | tr -d ' ') entry points"

@@ -1,6 +1,15 @@
-WebAssembly is a distinct CPU; retain all existing pointer-width assertions.
-No Linux/x86 identity and no test/result changes.
-
+# Purpose: deDefs.h gains DE_CPU_WASM32/DE_CPU_WASM64 identities, selected
+#   from __wasm32__/__wasm64__; deDefs.c's CPU/pointer-width sanity check
+#   accepts them with the matching DE_PTR_SIZE.
+# Reason: dEQP's CPU detection knows no WebAssembly target, so without an
+#   identity deDefs.c's width check rejects the build (no DE_CPU matches a
+#   4- or 8-byte pointer on wasm).
+# Justification: upstream portability. WebAssembly is a distinct CPU; this
+#   keeps every existing pointer-width assertion, does not identify Kandelo
+#   as x86 or Linux, and changes no test or result. Shared by graphics-cts
+#   and graphics-cts-kgpu; both builds exercise it on every compile.
+# Exit: drop when the pinned VK-GL-CTS revision recognizes WebAssembly.
+# @suggest-upstream
 --- a/framework/delibs/debase/deDefs.h
 +++ b/framework/delibs/debase/deDefs.h
 @@ -117,10 +117,16 @@

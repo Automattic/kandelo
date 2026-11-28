@@ -648,6 +648,10 @@ name = "graphics-cts"
 class = "test-support"
 
 [[packages]]
+name = "graphics-cts-kgpu"
+class = "test-support"
+
+[[packages]]
 name = "libevent-tests"
 class = "test-support"
 

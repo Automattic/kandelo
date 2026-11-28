@@ -2,7 +2,13 @@
 # Run upstream dEQP-GLES2 or dEQP-EGL, chunked, on one host, with complete
 # per-case accounting. One command per suite and host:
 #
-#   scripts/run-graphics-cts.sh <gles2|egl> <node|chromium|firefox|webkit> [selector] [--strict]
+#   scripts/run-graphics-cts.sh <gles2|egl> <node|chromium|firefox|webkit> [selector] [--strict] [--stack legacy|kgpu]
+#
+# --stack picks the GL stack under test (tests/graphics/cts-plan.mjs,
+# CTS_STACKS). `legacy` (the default) is the graphics-cts package on the
+# SDK's EGL/GLESv2 in process workers. `kgpu` is graphics-cts-kgpu: GLES2
+# on the Rust driver (crates/kandelo-gl), converted for and run in a
+# trusted memory group with the kgpu GPU worker, browsers only.
 #
 # selector: all (default), a top-level group (functional, info, ...), a
 # family (functional.fbo or dEQP-GLES2.functional.fbo), a legacy GLES2
@@ -23,15 +29,19 @@
 # status) also fails. NotSupported and Missing are never counted as Pass.
 set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-usage() { echo "usage: $0 <gles2|egl> <node|chromium|firefox|webkit> [selector] [--strict]" >&2; exit 2; }
+usage() { echo "usage: $0 <gles2|egl> <node|chromium|firefox|webkit> [selector] [--strict] [--stack legacy|kgpu]" >&2; exit 2; }
 strict="${KANDELO_CTS_STRICT:-0}"
+stack=legacy
 positional=()
-for argument in "$@"; do
-    case "$argument" in
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --strict) strict=1 ;;
+        --stack) [[ $# -ge 2 ]] || usage; stack="$2"; shift ;;
+        --stack=*) stack="${1#--stack=}" ;;
         -*) usage ;;
-        *) positional+=("$argument") ;;
+        *) positional+=("$1") ;;
     esac
+    shift
 done
 [[ ${#positional[@]} -ge 2 && ${#positional[@]} -le 3 ]] || usage
 suite="${positional[0]}" host="${positional[1]}" selector="${positional[2]:-all}"
@@ -41,13 +51,22 @@ if [[ -n "${PWDEBUG:-}" && "${PWDEBUG}" != 0 ]]; then
     echo "Graphics CTS requires PWDEBUG unset or 0 to keep browser checks headless." >&2
     exit 2
 fi
-out="${KANDELO_CTS_OUT:-$repo_root/.scratch/graphics-cts-runs/$suite-$host-$(date +%Y%m%d-%H%M%S)}"
+case "$stack" in legacy|kgpu) ;; *) usage ;; esac
+# The native-divergence audit instruments the legacy stack's host WebGL
+# translation; the kgpu stack has no such layer to audit.
+if [[ "$stack" == kgpu && -n "${KANDELO_GL_AUDIT:-}" ]]; then
+    echo "KANDELO_GL_AUDIT applies to the legacy stack only." >&2
+    exit 2
+fi
+stack_label=""
+[[ "$stack" == legacy ]] || stack_label="-$stack"
+out="${KANDELO_CTS_OUT:-$repo_root/.scratch/graphics-cts-runs/$suite$stack_label-$host-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 
 node --test "$repo_root/tests/graphics/cts-plan.test.mjs" "$repo_root/tests/graphics/cts-accounting.test.mjs" \
     "$repo_root/tests/graphics/cts-qpa.test.mjs" "$repo_root/tests/graphics/cts-progress.test.mjs"
-plan_arguments=(plan --suite "$suite" --selector "$selector" --out "$out")
+plan_arguments=(plan --suite "$suite" --stack "$stack" --host "$host" --selector "$selector" --out "$out")
 [[ -n "${KANDELO_CTS_CHUNK_SIZE:-}" ]] && plan_arguments+=(--chunk-size "$KANDELO_CTS_CHUNK_SIZE")
 [[ -n "${KANDELO_CTS_CHUNKS:-}" ]] && plan_arguments+=(--chunks "$KANDELO_CTS_CHUNKS")
 node "$repo_root/tests/graphics/cts-run.mjs" "${plan_arguments[@]}"

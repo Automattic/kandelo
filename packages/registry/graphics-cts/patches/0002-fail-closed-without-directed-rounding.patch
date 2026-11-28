@@ -1,3 +1,19 @@
+# Purpose: deMath.c maps FE_TOWARDZERO/FE_UPWARD/FE_DOWNWARD only where
+#   <fenv.h> defines them and reports the others as unavailable;
+#   tcuInterval.hpp checks directed rounding before computing either
+#   interval bound, throws upstream's InternalError when it is missing,
+#   and restores the saved mode on failure (terminating if it cannot).
+# Reason: Kandelo's musl exposes nearest-only rounding (WebAssembly has no
+#   dynamic rounding mode), so the FE_* directed-mode macros are absent and
+#   upstream fails to compile; compiled around naively, the reference
+#   oracle would silently compute nearest-only bounds.
+# Justification: a WebAssembly limit. Failing closed keeps every dependent
+#   case visible as a reference-oracle error instead of a skip or a wrong
+#   bound; supported native modes keep the original code. See
+#   packages/registry/graphics-cts/README.md. Shared by graphics-cts and
+#   graphics-cts-kgpu.
+# Exit: drop when exact software directed-rounding reference arithmetic
+#   exists, or upstream handles targets without FE_* directed modes.
 --- a/framework/delibs/debase/deMath.c
 +++ b/framework/delibs/debase/deMath.c
 @@ -58,12 +58,18 @@

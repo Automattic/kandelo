@@ -1,0 +1,23 @@
+script_path = "packages/registry/graphics-cts-kgpu/build-graphics-cts-kgpu.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+# cargo:kandelo-gl expands, through cargo metadata, to the driver's whole
+# workspace closure: crates/kandelo-gl (with build-archive.sh), crates/kgpu-stream,
+# crates/shared, crates/program-abi and .cargo/config.toml. The root manifest
+# carries the release profile (LTO, opt-level) the archive is built with.
+inputs = [
+  "packages/registry/graphics-cts-kgpu",
+  "packages/registry/graphics-cts/prepare-source.py",
+  "packages/registry/graphics-cts/upstream.json",
+  "packages/registry/graphics-cts/patches",
+  "packages/registry/graphics-cts/build-jobs.sh",
+  "scripts/package-build-roots.sh",
+  "sdk/cmake",
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "Cargo.toml",
+  "Cargo.lock",
+]
+publication_state = "pending"

@@ -4,13 +4,17 @@
  * apps/browser-demos/test/graphics-cts-suite.run.ts). Both hosts run the
  * same normally packaged executable, data and kernel.
  */
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
 import { resolveBinary } from "../../host/src/binary-resolver";
 import { extractZipEntry, parseZipCentralDirectory } from "../../host/src/vfs/zip";
 import { ensureDirRecursive, writeVfsBinary } from "../../host/src/vfs/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { CTS_SUITES } from "./cts-plan.mjs";
+import { CTS_SUITES, stackSpec } from "./cts-plan.mjs";
+
+export type CtsStack = "legacy" | "kgpu";
 
 export const CTS_CASELIST_PATH = "/tmp/caselist.txt";
 export const CTS_QPA_PATH = "/tmp/result.qpa";
@@ -19,11 +23,20 @@ export const CTS_QPA_MAX_BYTES = 64 * 1024 * 1024;
 
 export type CtsGuest = {
   suite: "gles2" | "egl";
+  stack: CtsStack;
   image: Uint8Array;
   kernel: Uint8Array;
+  /** The kgpu GPU worker's executor; only the kgpu stack has one. */
+  gpuExecutor?: Uint8Array;
   guestPath: string;
   artifacts: Record<string, string>;
 };
+
+/** The memory-group budget for the kgpu stack, in 64 KiB pages: the
+ * protocol's ceiling (MEMORY_GROUP_MAXIMUM_PAGES, 1 GiB), which is also
+ * deqp-gles2's own declared memory maximum, so the group can back
+ * everything the executable may grow to. */
+export const CTS_KGPU_GROUP_PAGES = 16384;
 
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
@@ -32,28 +45,55 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
  * default `windowed` visibility makes every window case NotSupported
  * (packages/registry/graphics-cts/src/tcuKandeloPlatform.cpp). The case list
  * is one path per line, which dEQP accepts for --deqp-caselist-file. */
-export function ctsArguments(suite: "gles2" | "egl"): string[] {
-  return [suite === "gles2" ? "deqp-gles2" : "deqp-egl", `--deqp-caselist-file=${CTS_CASELIST_PATH}`,
-    "--deqp-visibility=hidden", "--deqp-archive-dir=/cts", `--deqp-log-filename=${CTS_QPA_PATH}`];
+export function ctsArguments(suite: "gles2" | "egl", stack: CtsStack = "legacy"): string[] {
+  const common = [`--deqp-caselist-file=${CTS_CASELIST_PATH}`, "--deqp-archive-dir=/cts",
+    `--deqp-log-filename=${CTS_QPA_PATH}`];
+  if (stack === "kgpu") {
+    // The kgpu platform has pbuffers only (graphics-cts-kgpu's
+    // tcuKandeloSurfacelessPlatform.cpp), so every render context is a
+    // pbuffer of the driver's RGBA8888, depth 24, stencil 8 config.
+    return ["deqp-gles2", ...common, "--deqp-surface-type=pbuffer", "--deqp-gl-config-name=rgba8888d24s8ms0"];
+  }
+  return [suite === "gles2" ? "deqp-gles2" : "deqp-egl", common[0], "--deqp-visibility=hidden", ...common.slice(1)];
 }
 
 export function ctsCaselist(cases: readonly string[]): Uint8Array {
   return new TextEncoder().encode(cases.join("\n") + "\n");
 }
 
-export async function buildCtsGuest(suite: "gles2" | "egl"): Promise<CtsGuest> {
+/** The SDK's memory-group conversion of an ordinary executable
+ * (sdk/bin/wasm32posix-shared-memory), as any grouped program is made. */
+function groupedProgram(path: string): Uint8Array {
+  const root = resolve(import.meta.dirname, "../..");
+  mkdirSync(join(root, ".scratch"), { recursive: true });
+  const dir = mkdtempSync(join(root, ".scratch/cts-kgpu-grouped-"));
+  try {
+    const out = join(dir, "deqp.grouped.wasm");
+    execFileSync(join(root, "sdk/bin/wasm32posix-shared-memory"), [path, "-o", out], { stdio: "pipe" });
+    return readFileSync(out);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function buildCtsGuest(suite: "gles2" | "egl", stack: CtsStack = "legacy"): Promise<CtsGuest> {
   const spec = CTS_SUITES[suite];
-  const program = readFileSync(resolveBinary(spec.program));
+  const stackInfo = stackSpec(stack, suite);
+  const kgpu = stack === "kgpu" ? stackInfo as { programs: Record<string, string>; data: string } : undefined;
+  const ordinary = readFileSync(resolveBinary(kgpu ? kgpu.programs[suite] : spec.program));
+  const program = kgpu ? groupedProgram(resolveBinary(kgpu.programs[suite])) : ordinary;
   const kernel = readFileSync(resolveBinary("kernel.wasm"));
+  const gpuExecutor = kgpu ? readFileSync(resolveBinary("kandelo_gpu_executor32.wasm")) : undefined;
   const image = KandeloImageFs.create();
   image.setImageCapacity(16 * 1024 * 1024);
   for (const path of ["/bin", "/tmp", "/cts"]) ensureDirRecursive(image, path);
   writeVfsBinary(image, spec.guestPath, program, 0o755);
   const artifacts: Record<string, string> = { program: sha(program), kernel: sha(kernel) };
+  if (kgpu) Object.assign(artifacts, { ordinaryProgram: sha(ordinary), gpuExecutor: sha(gpuExecutor!) });
   if (suite === "gles2") {
     // The data archive is rooted at gles2/; dEQP reads it through the normal
     // VFS under --deqp-archive-dir, exactly as in the bounded GLES2 runner.
-    const data = readFileSync(resolveBinary("programs/wasm32/graphics-cts/data.zip"));
+    const data = readFileSync(resolveBinary(kgpu ? kgpu.data : "programs/wasm32/graphics-cts/data.zip"));
     artifacts.data = sha(data);
     const entries = parseZipCentralDirectory(data);
     if (entries.length >= 5000 || entries.reduce((sum, entry) => sum + entry.uncompressedSize, 0) >= 8 * 1024 * 1024) {
@@ -77,5 +117,5 @@ export async function buildCtsGuest(suite: "gles2" | "egl"): Promise<CtsGuest> {
   }
   const bytes = await image.saveImage();
   artifacts.image = sha(bytes);
-  return { suite, image: bytes, kernel, guestPath: spec.guestPath, artifacts };
+  return { suite, stack, image: bytes, kernel, gpuExecutor, guestPath: spec.guestPath, artifacts };
 }
