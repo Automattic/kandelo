@@ -415,6 +415,31 @@ describe("WebGL 2 backend", () => {
     backend.destroyContext(1);
   });
 
+  it("refuses only a copy into the very image it reads: same texture, face and level", () => {
+    const { context } = textureDouble();
+    const backend = createWebgl2Backend(context);
+    const TEXTURE = 0x1702, COLOR0 = 0x8ce0, CUBE_POSITIVE_X = 0x8515, CUBE_NEGATIVE_X = 0x8516;
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createTexture(1, 1, TEXTURE_2D)).toBe(0);
+    expect(backend.textureImage(1, 1, TEXTURE_2D, 0, RGBA, 2, 2, RGBA, UNSIGNED_BYTE, null)).toBe(0);
+    expect(backend.textureImage(1, 1, TEXTURE_2D, 1, RGBA, 1, 1, RGBA, UNSIGNED_BYTE, null)).toBe(0);
+    expect(backend.createFramebuffer(1, 1)).toBe(0);
+    expect(backend.framebufferAttach(1, 1, COLOR0, TEXTURE, 1, TEXTURE_2D, 0)).toBe(0);
+    backend.bindFramebuffer(1, 1);
+    // Level 1 is another image of the texture; level 0 is the one read.
+    expect(backend.textureCopySub(1, 1, TEXTURE_2D, 1, 0, 0, 0, 0, 1, 1)).toBe(0);
+    expect(backend.textureCopySub(1, 1, TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1)).toBe(-EIO);
+    // Likewise another face of a cube map.
+    expect(backend.createTexture(1, 2, TEXTURE_CUBE_MAP)).toBe(0);
+    for (const face of [CUBE_POSITIVE_X, CUBE_NEGATIVE_X]) {
+      expect(backend.textureImage(1, 2, face, 0, RGBA, 2, 2, RGBA, UNSIGNED_BYTE, null)).toBe(0);
+    }
+    expect(backend.framebufferAttach(1, 1, COLOR0, TEXTURE, 2, CUBE_POSITIVE_X, 0)).toBe(0);
+    expect(backend.textureCopySub(1, 2, CUBE_NEGATIVE_X, 0, 0, 0, 0, 0, 2, 2)).toBe(0);
+    expect(backend.textureCopySub(1, 2, CUBE_POSITIVE_X, 0, 0, 0, 0, 0, 2, 2)).toBe(-EIO);
+    backend.destroyContext(1);
+  });
+
   it("clears, reads and copies through framebuffer objects, and detaches what dies", () => {
     const { context, textures } = textureDouble();
     const backend = createWebgl2Backend(context);

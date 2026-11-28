@@ -538,6 +538,16 @@ pub struct State {
     sent_clear_state: ClearState,
 }
 
+/// The current framebuffer as its queries see it (`State::snapshot`).
+struct FramebufferSnapshot {
+    /// Red, green, blue and alpha bits.
+    color: [i32; 4],
+    depth: i32,
+    stencil: i32,
+    /// The color buffer's pixel pair, if there is one to read.
+    read: Option<(GLenum, GLenum)>,
+}
+
 impl Default for State {
     fn default() -> Self {
         Self::new()
@@ -852,6 +862,11 @@ impl State {
         &mut self.exec_renderbuffers
     }
 
+    #[cfg(test)]
+    pub(crate) fn exec_framebuffers_mut(&mut self) -> &mut ExecNames {
+        &mut self.exec_framebuffers
+    }
+
     /// The image `a` attaches, if its object exists and holds one (§4.4.5).
     fn image(&self, a: &Attachment) -> Option<Image> {
         if !a.live {
@@ -1024,31 +1039,36 @@ impl State {
         self.surface = surface;
     }
 
-    /// The current framebuffer's depth and stencil bits: the surface's for
-    /// the default one, its attachments' for a complete framebuffer object,
-    /// and none for an incomplete one (§4.4.6 leaves those undefined).
-    fn bits(&self) -> SurfaceInfo {
-        let none = SurfaceInfo { width: 0, height: 0, depth_bits: 0, stencil_bits: 0 };
+    /// What the framebuffer queries of §4.4.6 and §4.3.1 read, from one
+    /// look at the current framebuffer: the default one's are the
+    /// surface's (RGBA8888 and its config's depth and stencil; surfaceless
+    /// there is no color buffer), a complete framebuffer object's are its
+    /// images', and an incomplete one has none (§4.4.6 leaves those
+    /// undefined). The read pair is the color buffer's own, if there is
+    /// one.
+    fn snapshot(&self) -> FramebufferSnapshot {
+        let none = FramebufferSnapshot { color: [0; 4], depth: 0, stencil: 0, read: None };
         if self.framebuffer == 0 {
-            return self.surface.unwrap_or(none);
+            return match self.surface {
+                Some(s) => FramebufferSnapshot {
+                    color: [8; 4],
+                    depth: s.depth_bits,
+                    stencil: s.stencil_bits,
+                    read: Some((GL_RGBA, GL_UNSIGNED_BYTE)),
+                },
+                None => none,
+            };
         }
         let Ok(images) = self.complete_images() else { return none };
         let bits = |i: Option<Image>| match i.map(|i| i.renderable) {
             Some(Renderable::Depth(b) | Renderable::Stencil(b)) => b,
             _ => 0,
         };
-        SurfaceInfo { depth_bits: bits(images[1]), stencil_bits: bits(images[2]), ..none }
-    }
-
-    /// The current framebuffer's red, green, blue and alpha bits.
-    fn color_bits(&self) -> [i32; 4] {
-        if self.framebuffer == 0 {
-            return if self.surface.is_some() { [8; 4] } else { [0; 4] };
-        }
-        match self.complete_images().ok().and_then(|i| i[0]).map(|i| i.renderable) {
-            Some(Renderable::Color { bits, .. }) => bits,
-            _ => [0; 4],
-        }
+        let (color, read) = match images[0].map(|i| i.renderable) {
+            Some(Renderable::Color { format, type_, bits }) => (bits, Some((format, type_))),
+            _ => ([0; 4], None),
+        };
+        FramebufferSnapshot { color, depth: bits(images[1]), stencil: bits(images[2]), read }
     }
 
     // --- Setters (§2-§4), each after the no-context check. -------------
@@ -1571,9 +1591,9 @@ impl State {
     /// `glGet*` of `pname`, or `None` if it is not one (`GL_INVALID_ENUM`
     /// for the caller to record).
     pub fn query(&self, pname: GLenum) -> Option<Value> {
-        let bits = self.bits();
-        let color = self.color_bits();
-        let stencil_max = (1i64 << bits.stencil_bits) - 1;
+        let fbs = self.snapshot();
+        let color = fbs.color;
+        let stencil_max = (1i64 << fbs.stencil) - 1;
         // §4.1.4: queries of ref clamp it to [0, 2^s - 1].
         let reference = |s: &Stencil| Value::int(i64::from(s.reference).clamp(0, stencil_max) as i32);
         let [front, back] = &self.stencil;
@@ -1661,12 +1681,12 @@ impl State {
             GL_GREEN_BITS => Value::int(color[1]),
             GL_BLUE_BITS => Value::int(color[2]),
             GL_ALPHA_BITS => Value::int(color[3]),
-            GL_DEPTH_BITS => Value::int(bits.depth_bits),
-            GL_STENCIL_BITS => Value::int(bits.stencil_bits),
+            GL_DEPTH_BITS => Value::int(fbs.depth),
+            GL_STENCIL_BITS => Value::int(fbs.stencil),
             // §4.3.1: the second pair ReadPixels takes is the color buffer's
             // own; with none (or an incomplete framebuffer) it is the first.
-            GL_IMPLEMENTATION_COLOR_READ_FORMAT => Value::enumerant(self.read_color().map_or(GL_RGBA, |c| c.0)),
-            GL_IMPLEMENTATION_COLOR_READ_TYPE => Value::enumerant(self.read_color().map_or(GL_UNSIGNED_BYTE, |c| c.1)),
+            GL_IMPLEMENTATION_COLOR_READ_FORMAT => Value::enumerant(fbs.read.map_or(GL_RGBA, |c| c.0)),
+            GL_IMPLEMENTATION_COLOR_READ_TYPE => Value::enumerant(fbs.read.map_or(GL_UNSIGNED_BYTE, |c| c.1)),
             GL_RENDERBUFFER_BINDING => Value::Uint(self.renderbuffer),
             GL_FRAMEBUFFER_BINDING => Value::Uint(self.framebuffer),
             _ => return None,

@@ -470,9 +470,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       const type = gl.copyType(internalformat);
       const bpp = PIXEL_FORMATS[`${internalformat}/${type}`];
       if (!texture || bpp === undefined || !gl.colorTarget()) return fail(INVALID_OPERATION);
-      if (isImageRef(readFramebuffer?.color ?? null) && (readFramebuffer!.color as TextureImageRef).texture === texture) {
-        return fail(INVALID_OPERATION); // WebGL 2 refuses the feedback loop.
-      }
+      if (gl.readsImage(texture, face, level)) return fail(INVALID_OPERATION); // WebGL 2 refuses the feedback loop.
       if (width < 0 || height < 0 || border !== 0) return fail(INVALID_VALUE);
       const data = new Uint8Array(width * height * bpp);
       for (let r = 0; r < height; r++) for (let c = 0; c < width; c++) {
@@ -486,9 +484,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       const image = texture?.images.get(`${face}:${level}`);
       if (gl.checkFramebufferStatus(READ_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
       if (!texture || !image || !gl.colorTarget()) return fail(INVALID_OPERATION);
-      if (isImageRef(readFramebuffer?.color ?? null) && (readFramebuffer!.color as TextureImageRef).texture === texture) {
-        return fail(INVALID_OPERATION); // WebGL 2 refuses the feedback loop.
-      }
+      if (gl.readsImage(texture, face, level)) return fail(INVALID_OPERATION); // WebGL 2 refuses the feedback loop.
       // ES 3.0.6 §3.8.5: a copy may not change the size of any component
       // the image's sized effective format has.
       const want = COPY_BITS[`${image.format}/${image.type}`]!, have = gl.sourceBits();
@@ -498,6 +494,14 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       for (let r = 0; r < height; r++) for (let c = 0; c < width; c++) {
         image.data.set(packPixel(gl.sourcePixel(x + c, y + r), image.format, image.type), ((yoffset + r) * image.width + xoffset + c) * bpp);
       }
+    },
+    /** The read framebuffer's color buffer is `texture`'s image at `face`
+     * and `level`: a copy into that image reads itself, which WebGL 2
+     * refuses as a feedback loop. Another level or face of the same
+     * texture is a different image. */
+    readsImage(texture: DoubleTexture, face: number, level: number): boolean {
+      const color = readFramebuffer?.color ?? null;
+      return isImageRef(color) && color.texture === texture && color.face === face && color.level === level;
     },
     /** The read color buffer's red, green, blue and alpha bits. */
     sourceBits(): number[] {

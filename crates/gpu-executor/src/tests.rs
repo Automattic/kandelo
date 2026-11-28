@@ -1962,3 +1962,74 @@ fn alpha_and_luminance_copies_convert_in_row_chunks() {
         .collect();
     assert_eq!(uploads, [(0, 16, 16 * max as usize * 2), (16, 16, 16 * max as usize * 2), (32, 8, 8 * max as usize * 2)]);
 }
+
+#[test]
+fn destroying_an_attached_texture_detaches_it_from_every_framebuffer() {
+    use kgpu_stream::fb;
+    // As for renderbuffers: the 2D texture at color of two framebuffers,
+    // and a cube face at a third, all lose it before the texture dies.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[
+        Command::TextureCreate { texture: 3, target: tex::TEXTURE_2D },
+        Command::TextureCreate { texture: 5, target: tex::TEXTURE_CUBE_MAP },
+        Command::FramebufferCreate { framebuffer: 1 },
+        Command::FramebufferCreate { framebuffer: 2 },
+        Command::FramebufferCreate { framebuffer: 3 },
+        attach(1, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 3, tex::TEXTURE_2D),
+        attach(2, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 3, tex::TEXTURE_2D),
+        attach(3, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 5, tex::CUBE_MAP_POSITIVE_X),
+        Command::FramebufferBind { framebuffer: 1 },
+    ]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let from = exec.backend().calls.len();
+    let s = encode(&[Command::TextureDestroy { texture: 3 }]);
+    assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::Retired, 7, 2, 0));
+    let none = |framebuffer| Call::FramebufferAttach { context: 7, attach: kgpu_stream::FramebufferAttach {
+        framebuffer, attachment: fb::COLOR_ATTACHMENT0, kind: fb::NONE, name: 0, target: 0, level: 0 } };
+    assert_eq!(exec.backend().calls[from..], [none(1), none(2), Call::DestroyTexture { context: 7, texture: 3 }]);
+    // Framebuffer 3 still holds the cube face; attaching the dead texture
+    // anywhere is now unknown.
+    let s = encode(&[attach(2, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 3, tex::TEXTURE_2D)]);
+    assert_eq!(run(&mut exec, 7, 3, &s), completion(CompletionKind::ContextLost, 7, 3, ENOENT));
+}
+
+/// A stream of `n` creates of one kind, in a buffer big enough for them.
+fn many_creates(n: u32, create: fn(u32) -> Command) -> Vec<u8> {
+    let mut out = vec![0u8; STREAM_HEADER_SIZE + n as usize * (RECORD_HEADER_SIZE + 4)];
+    let mut e = Encoder::new(&mut out, 7);
+    for name in 1..=n {
+        e.command(&create(name)).unwrap();
+    }
+    let len = e.finish().unwrap();
+    out.truncate(len);
+    out
+}
+
+#[test]
+fn renderbuffer_and_framebuffer_tables_are_bounded() {
+    // MAX_RENDERBUFFERS_PER_CONTEXT and MAX_FRAMEBUFFERS_PER_CONTEXT
+    // (16,384 each): the guest driver mirrors both and answers
+    // GL_OUT_OF_MEMORY first, so one more is a defect that faults.
+    let kinds: [(usize, fn(u32) -> Command); 2] = [
+        (MAX_RENDERBUFFERS_PER_CONTEXT, |renderbuffer| Command::RenderbufferCreate { renderbuffer }),
+        (MAX_FRAMEBUFFERS_PER_CONTEXT, |framebuffer| Command::FramebufferCreate { framebuffer }),
+    ];
+    for (max, make) in kinds {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let full = many_creates(max as u32, make);
+        assert_eq!(run(&mut exec, 7, 1, &full), completion(CompletionKind::Retired, 7, 1, 0));
+        let calls = exec.backend().calls.len();
+        let one_more = encode(&[make(max as u32 + 1)]);
+        assert_eq!(run(&mut exec, 7, 2, &one_more), completion(CompletionKind::ContextLost, 7, 2, ENOSPC));
+        // The refused create never reached the backend; the fault destroyed
+        // the context.
+        assert_eq!(exec.backend().calls[calls..], [Call::DestroyContext { context: 7 }]);
+    }
+    // In one stream too, before any of it runs.
+    assert_faults_before_running(
+        &many_creates(MAX_RENDERBUFFERS_PER_CONTEXT as u32 + 1, |renderbuffer| Command::RenderbufferCreate { renderbuffer }),
+        ENOSPC,
+    );
+}

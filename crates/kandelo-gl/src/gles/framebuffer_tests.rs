@@ -838,3 +838,48 @@ fn sub_copies_carry_both_pairs_and_clip_to_the_source() {
     );
     unsafe { delete_framebuffers(&mut g, 1, &f) };
 }
+
+#[test]
+fn executor_framebuffer_limit_is_out_of_memory() {
+    // The executor holds at most fb::MAX_FRAMEBUFFERS framebuffer objects
+    // per context, and the driver mirrors that: the clear, read or copy
+    // that would need one more is GL_OUT_OF_MEMORY (`State::sync_target`)
+    // and encodes nothing. One that already has its executor framebuffer
+    // still works.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let used = fbo(&mut g);
+    let r = rbo(&mut g, GL_RGBA4, 4, 4);
+    attach_rb(&mut g, GL_COLOR_ATTACHMENT0, r);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    let t = texture(&mut g, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, 4, 4);
+    let f = fbo(&mut g);
+    attach_rb(&mut g, GL_COLOR_ATTACHMENT0, r);
+    assert_eq!(status(&mut g), GL_FRAMEBUFFER_COMPLETE);
+    state(&mut g, |s| s.exec_framebuffers_mut().set_live(fb::MAX_FRAMEBUFFERS)).unwrap();
+    flush(&mut g);
+    let from = g.dev.log().len();
+    let mut px = [0u8; 4];
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert_eq!(error(&mut g), GL_OUT_OF_MEMORY, "glClear");
+    read(&mut g, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &mut px);
+    assert_eq!(error(&mut g), GL_OUT_OF_MEMORY, "glReadPixels");
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, t)).unwrap();
+    copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2);
+    assert_eq!(error(&mut g), GL_OUT_OF_MEMORY, "glCopyTexSubImage2D");
+    copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 2, 2, 0);
+    assert_eq!(error(&mut g), GL_OUT_OF_MEMORY, "glCopyTexImage2D");
+    assert_eq!(state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).level(0, 0).map(|l| l.width)).unwrap(), Some(4), "unchanged");
+    flush(&mut g);
+    let commands = commands_since(&g, from);
+    assert!(
+        !commands.iter().any(|c| matches!(c, Command::FramebufferCreate { .. } | Command::Clear { .. }
+            | Command::ReadPixels { .. } | Command::TextureCopy(_) | Command::TextureCopySub(_))),
+        "{commands:?}"
+    );
+    // The framebuffer the executor already holds is still a target.
+    bind_fb(&mut g, used);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    let _ = f;
+}
