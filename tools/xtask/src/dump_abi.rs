@@ -6102,6 +6102,10 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_FRAMEBUFFER_DESTROY", Op::FramebufferDestroy as u32),
         ("KGPU_OP_FRAMEBUFFER_ATTACH", Op::FramebufferAttach as u32),
         ("KGPU_OP_FRAMEBUFFER_BIND", Op::FramebufferBind as u32),
+        ("KGPU_OP_ATTRIB_POINTER", Op::AttribPointer as u32),
+        ("KGPU_OP_ATTRIB_ENABLE", Op::AttribEnable as u32),
+        ("KGPU_OP_ATTRIB_CURRENT", Op::AttribCurrent as u32),
+        ("KGPU_MAX_VERTEX_STRIDE", kgpu_stream::vtx::MAX_STRIDE as u32),
         ("KGPU_MAX_SURFACE_DIM", MAX_SURFACE_DIM),
         ("KGPU_BUFFER_MAX_SIZE", buf::MAX_SIZE),
     ] {
@@ -6226,6 +6230,9 @@ fn render_kgpu_stream_header() -> String {
          struct __attribute__((packed)) kgpu_framebuffer_destroy { uint32_t framebuffer; };\n\
          struct __attribute__((packed)) kgpu_framebuffer_attach { uint32_t framebuffer, attachment, kind, name, target; int32_t level; };\n\
          struct __attribute__((packed)) kgpu_framebuffer_bind { uint32_t framebuffer; };\n\
+         struct __attribute__((packed)) kgpu_attrib_pointer { uint32_t index, buffer; int32_t size; uint32_t type, normalized; int32_t stride; uint32_t offset; };\n\
+         struct __attribute__((packed)) kgpu_attrib_enable { uint32_t index, enabled; };\n\
+         struct __attribute__((packed)) kgpu_attrib_current { uint32_t index; float value[4]; };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -6259,6 +6266,9 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_framebuffer_destroy", FRAMEBUFFER_DESTROY_PAYLOAD_SIZE),
         ("kgpu_framebuffer_attach", FRAMEBUFFER_ATTACH_PAYLOAD_SIZE),
         ("kgpu_framebuffer_bind", FRAMEBUFFER_BIND_PAYLOAD_SIZE),
+        ("kgpu_attrib_pointer", ATTRIB_POINTER_PAYLOAD_SIZE),
+        ("kgpu_attrib_enable", ATTRIB_ENABLE_PAYLOAD_SIZE),
+        ("kgpu_attrib_current", ATTRIB_CURRENT_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"

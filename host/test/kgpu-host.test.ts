@@ -373,10 +373,10 @@ describe('kgpu record assembly', () => {
 // does with an upload's extents (`#gather`) and a readback's size.
 describe('GPU worker uploads', () => {
   /** kgpu-stream's KGPU_STREAM_VERSION. */
-  const STREAM_VERSION = 8;
+  const STREAM_VERSION = 9;
   const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
   const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
-  const EFAULT = 14, ENOMEM = 12;
+  const EFAULT = 14, ENOMEM = 12, EINVAL = 22;
   const f = KGPU_RECORD_FIELDS;
   /** The group backing: 64 MiB of uploads plus 64 KiB for streams. */
   const PAGES = 1025, STREAMS = 1024 * 65536;
@@ -483,6 +483,16 @@ describe('GPU worker uploads', () => {
       [OP_BUFFER_SUB_DATA, [1, 2, 4, 0]]], KGPU_ACCESS_READ, [[0x200, 8]])).toEqual([KGPU_COMPLETION_RETIRED, 5, 0]);
     expect(await w.submit(6, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0]]], KGPU_ACCESS_READ,
       [[w.groupBytes - 4, 8]])).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 6, -EFAULT]);
+    // Vertex arrays reach the WebGL 2 backend through the imports: an
+    // array of buffer 1's other-data twin, enabled, then disabled with a
+    // current value. A stride WebGL refuses faults before anything runs.
+    const OP_ATTRIB_POINTER = 28, OP_ATTRIB_ENABLE = 29, OP_ATTRIB_CURRENT = 30, FLOAT = 0x1406;
+    const bits = (v: number) => new Uint32Array(Float32Array.of(v).buffer)[0]!;
+    expect(await w.submit(5, [[OP_ATTRIB_POINTER, [2, 1, 2, FLOAT, 0, 8, 0]], [OP_ATTRIB_ENABLE, [2, 1]],
+      [OP_ATTRIB_ENABLE, [2, 0]], [OP_ATTRIB_CURRENT, [2, bits(0.5), bits(1), bits(0), bits(1)]]], KGPU_ACCESS_READ,
+      [[0x200, 8]])).toEqual([KGPU_COMPLETION_RETIRED, 5, 0]);
+    expect(await w.submit(5, [[OP_ATTRIB_POINTER, [2, 1, 2, FLOAT, 0, 6, 0]]], KGPU_ACCESS_READ, [[0x200, 8]]))
+      .toEqual([KGPU_COMPLETION_CONTEXT_LOST, 5, -EINVAL]);
     w.close();
   }, 120_000);
 });

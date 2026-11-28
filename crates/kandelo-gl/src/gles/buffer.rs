@@ -1,11 +1,17 @@
 //! Buffer objects (GLES 2.0.25 §2.9): the per-object model, and the GL
 //! calls that create, delete, fill, update and query them.
 //!
-//! Ownership: each `Buffer` holds what Table 6.3 makes it hold: its store's
-//! size and its usage. The model is authoritative: every error is decided
-//! here and every query is answered from it with no kgpu call. The store's
-//! contents live only in the executor's buffer; nothing in GLES 2.0 reads
-//! them back, and slice 4's draws read them on the GPU.
+//! Ownership: each `Buffer` holds what Table 6.3 makes it hold, its store's
+//! size and its usage, and a copy of the store's contents. The model is
+//! authoritative: every error is decided here and every query is answered
+//! from it with no kgpu call. The executor's buffer holds the contents the
+//! GPU reads; the driver's copy is what draws read on the CPU (slice 4b
+//! F6, F7): the indices whose range an indexed draw scans, and arrays
+//! WebGL 2 cannot read in place (`GL_FIXED`, a stride past 255, an offset
+//! or stride that is not a multiple of the type's size), which `draw`
+//! repacks. Any buffer may be bound as indices or read so later, so every
+//! buffer keeps its copy; reading the executor's back would make a draw
+//! wait for the GPU.
 //!
 //! §2.9 defines each error but no order among them; the calls check enums
 //! (target, usage, pname), then values (negative sizes and offsets, a
@@ -35,16 +41,10 @@
 //! WebGL 2 fixes a buffer's type at its first bind (WebGL 2.0 §5.1): an
 //! `ELEMENT_ARRAY_BUFFER` bind makes it element data, and any other,
 //! `COPY_READ_BUFFER` and `COPY_WRITE_BUFFER` included, other data, which
-//! can never be bound as indices. The stream carries no target. The
-//! executor's WebGL 2 backend fills stores through `COPY_WRITE_BUFFER`, so
-//! every executor buffer is other data; slice 3 binds no index buffer.
-//! Slice 4's plan (Ruling S15): up to two WebGL buffers per GLES2 buffer,
-//! an element twin and an other-data twin, each created lazily at its
-//! first use of that kind. When the second is created, the GPU worker
-//! copies its contents from the first with `getBufferSubData`, with no
-//! guest wait; data ops update every twin that exists; the element twin
-//! is filled through `ELEMENT_ARRAY_BUFFER` with a dedicated upload VAO
-//! bound, so the application's VAO state is untouched.
+//! can never be bound as indices. The stream carries no target: the
+//! executor gives each buffer a WebGL buffer of each type it is used as
+//! (its twins, Ruling S15; `crates/gpu-executor`), so the driver encodes
+//! one buffer whatever it is used for.
 
 use super::state::ExecNames;
 use super::*;
@@ -59,6 +59,9 @@ pub struct Buffer {
     pub size: u32,
     pub usage: GLenum,
     exec: Option<u32>,
+    /// The store's contents: `size` bytes, zeros where no data was given
+    /// (the executor zero-fills too).
+    data: Vec<u8>,
 }
 
 impl Default for Buffer {
@@ -70,7 +73,12 @@ impl Default for Buffer {
 impl Buffer {
     /// A new buffer: a zero-size store, `GL_STATIC_DRAW` (Table 6.3).
     pub fn new() -> Self {
-        Self { size: 0, usage: GL_STATIC_DRAW, exec: None }
+        Self { size: 0, usage: GL_STATIC_DRAW, exec: None, data: Vec::new() }
+    }
+
+    /// The store's contents, as the driver's copy holds them.
+    pub fn contents(&self) -> &[u8] {
+        &self.data
     }
 
     /// Its executor buffer's name, if it has one.
@@ -143,15 +151,27 @@ pub unsafe fn buffer_data(g: &mut impl Gpu, target: GLenum, size: GLsizeiptr, da
         if buffer.exec.is_none() && size != 0 && names.full() {
             return Err(GL_OUT_OF_MEMORY);
         }
+        // The driver's copy first, then the upload's staging copy of it.
+        let copy = if data.is_null() {
+            c.stage(dev, || {
+                let mut zeros = format::staging(size as usize)?;
+                zeros.resize(size as usize, 0);
+                Some(zeros)
+            })?
+        } else {
+            // SAFETY: the caller's `size` bytes, as the safety contract says.
+            c.stage(dev, || unsafe { copy_client(data, size as usize) })?
+        };
         let staging = if data.is_null() || size == 0 {
             None
         } else {
-            // SAFETY: the caller's `size` bytes, as the safety contract says.
-            Some(c.stage(dev, || unsafe { copy_client(data, size as usize) })?)
+            // SAFETY: `copy` holds `size` bytes.
+            Some(c.stage(dev, || unsafe { copy_client(copy.as_ptr().cast(), size as usize) })?)
         };
         let (buffer, names) = c.gl.buffer_and_names(name);
         buffer.size = size;
         buffer.usage = usage;
+        buffer.data = copy;
         // Nothing to give the executor: it holds no buffer for this one,
         // and an empty store holds nothing it could read.
         if buffer.exec.is_none() && size == 0 {
@@ -200,7 +220,9 @@ pub unsafe fn buffer_sub_data(g: &mut impl Gpu, target: GLenum, offset: GLintptr
         let (offset, size) = (offset as u32, size as u32);
         // SAFETY: the caller's `size` bytes, as the safety contract says.
         let bytes = c.stage(dev, || unsafe { copy_client(data, size as usize) })?;
-        let exec = c.gl.buffer(name).exec.expect("a store with a size has an executor buffer");
+        let (buffer, _) = c.gl.buffer_and_names(name);
+        buffer.data[offset as usize..(offset + size) as usize].copy_from_slice(&bytes);
+        let exec = buffer.exec.expect("a store with a size has an executor buffer");
         c.push_upload(dev, CALL, |src| Command::BufferSubData { buffer: exec, offset, size, src }, bytes);
         Ok(())
     });

@@ -64,6 +64,12 @@
 //!   at least the size. Each violation is `EINVAL`. The executor tracks
 //!   store sizes because a region outside one is not a platform refusal it
 //!   could report truthfully afterwards.
+//! - Vertex attribute records name an index below `vtx::MAX_ATTRIBS`; an
+//!   `AttribPointer` names a live buffer (`ENOENT`) and a layout WebGL 2
+//!   accepts: a size of 1 to 4, a type of `vtx::TYPES`, a stride of at most
+//!   `vtx::MAX_STRIDE`, and a stride and offset that are multiples of the
+//!   type's size. Each other violation is `EINVAL`. The guest driver
+//!   lowers every GLES 2.0 array outside these rules before encoding it.
 //! - Renderbuffer and framebuffer commands keep the context's renderbuffer
 //!   table and framebuffer table (name -> what each of the three attachment
 //!   points holds, and which framebuffer is bound) consistent the same way:
@@ -83,6 +89,19 @@
 //!   no surface. Whether a framebuffer is complete the executor does not
 //!   decide: the guest driver models completeness, and a platform refusal
 //!   faults the context (`EIO`).
+//!
+//! Each kgpu buffer has up to two platform buffers (Ruling S15, `Twin`):
+//! WebGL 2 fixes a buffer's type at its first bind and never copies data
+//! between the two types, while GLES 2.0 lets one buffer hold both
+//! vertices and indices (§2.9). A buffer has neither until it is used:
+//! its first data op makes the other-data twin unless it already has one,
+//! an array (`AttribPointer`) needs the other-data twin and an indexed
+//! draw the element twin (`ensure_twin`). A twin made for a buffer that
+//! already has the other one is seeded from it by the platform
+//! (`Backend::seed_buffer`), with no guest wait. Every data op updates
+//! each twin the buffer has. The twins live in the executor's per-context
+//! store table, which follows execution, so a seed copies the store as the
+//! stream has left it at that point.
 //!
 //! A sub-copy whose source and destination component sizes differ
 //! (`tex::copy_converts`) is legal GLES 2.0 that WebGL 2 refuses as one
@@ -124,11 +143,11 @@ use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use backend::Backend;
+use backend::{Backend, Twin};
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
     RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
-    TextureSubImage, buf, fb, tex,
+    TextureSubImage, buf, fb, tex, vtx,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -267,7 +286,10 @@ impl Surfaces {
             | Command::FramebufferCreate { .. }
             | Command::FramebufferDestroy { .. }
             | Command::FramebufferAttach(_)
-            | Command::FramebufferBind { .. } => {}
+            | Command::FramebufferBind { .. }
+            | Command::AttribPointer(_)
+            | Command::AttribEnable { .. }
+            | Command::AttribCurrent { .. } => {}
         }
         Ok(())
     }
@@ -407,9 +429,48 @@ fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command) -> Result<(),
                 return Err(EINVAL);
             }
         }
+        // An array may name a buffer of any size: a draw reads it, and
+        // the guest driver checks its range first.
+        Command::AttribPointer(p) => {
+            size_of(p.buffer)?;
+        }
         _ => {}
     }
     Ok(())
+}
+
+/// What the backend holds for one kgpu buffer, as execution has left it:
+/// the store's size and usage, and which twins exist (by `Twin` index).
+#[derive(Clone, Copy, Debug)]
+struct Store {
+    size: u32,
+    usage: u32,
+    twins: [bool; 2],
+}
+
+/// A context's stores by buffer name.
+type Stores = BTreeMap<u32, Store>;
+
+/// Makes buffer `buffer`'s `twin` exist: created, and seeded from the
+/// opposite twin if that one holds a store (module docs).
+fn ensure_twin(backend: &mut impl Backend, stores: &mut Stores, context: u32, buffer: u32, twin: Twin) -> Result<(), i32> {
+    let store = stores.get_mut(&buffer).ok_or(ENOENT)?;
+    if store.twins[twin as usize] {
+        return Ok(());
+    }
+    backend.create_buffer(context, buffer, twin).map_err(errno)?;
+    store.twins[twin as usize] = true;
+    let from = twin.opposite();
+    if store.twins[from as usize] && store.size != 0 {
+        backend.seed_buffer(context, buffer, from, store.size, store.usage).map_err(errno)?;
+    }
+    Ok(())
+}
+
+/// The twins buffer `buffer` has, in `Twin` order.
+fn twins_of(stores: &Stores, buffer: u32) -> Result<impl Iterator<Item = Twin>, i32> {
+    let store = stores.get(&buffer).ok_or(ENOENT)?;
+    Ok([Twin::Other, Twin::Element].into_iter().filter(move |&t| store.twins[t as usize]))
 }
 
 /// A context's renderbuffer names.
@@ -558,6 +619,8 @@ struct Live {
     surfaces: Surfaces,
     textures: Textures,
     buffers: Buffers,
+    /// The buffers' twins, which execution (not planning) maintains.
+    stores: Stores,
     renderbuffers: Renderbuffers,
     framebuffers: Framebuffers,
 }
@@ -648,6 +711,7 @@ impl<B: Backend> Executor<B> {
                         surfaces: Surfaces::EMPTY,
                         textures: Textures::new(),
                         buffers: Buffers::new(),
+                        stores: Stores::new(),
                         renderbuffers: Renderbuffers::new(),
                         framebuffers: Framebuffers::default(),
                     }),
@@ -704,13 +768,18 @@ impl<B: Backend> Executor<B> {
             Ok(planned) => planned,
             Err(status) => return self.fault(h.context, h.seqno, status),
         };
-        if let Err(status) = self.execute(view, &commands) {
+        let mut stores = match self.contexts.get_mut(&h.context) {
+            Some(State::Live(live)) => core::mem::take(&mut live.stores),
+            _ => Stores::new(),
+        };
+        if let Err(status) = self.execute(view, &commands, &mut stores) {
             return self.fault(h.context, h.seqno, status);
         }
         if self.backend.is_lost() {
             return self.fault(h.context, h.seqno, EIO);
         }
         if let Some(State::Live(live)) = self.contexts.get_mut(&h.context) {
+            live.stores = stores;
             live.surfaces = surfaces;
             if let Some(textures) = textures {
                 live.textures = textures;
@@ -728,7 +797,15 @@ impl<B: Backend> Executor<B> {
         completion(CompletionKind::Retired, h, 0)
     }
 
-    fn execute(&mut self, view: &SubmissionView<'_>, commands: &[Command]) -> Result<(), i32> {
+    /// Makes buffer `buffer` of `context` have `twin`, as an indexed draw
+    /// will (Task 5 of slice 4b brings the draw).
+    #[cfg(test)]
+    pub(crate) fn ensure_twin(&mut self, context: u32, buffer: u32, twin: Twin) -> Result<(), i32> {
+        let Some(State::Live(live)) = self.contexts.get_mut(&context) else { return Err(ENOENT) };
+        ensure_twin(&mut self.backend, &mut live.stores, context, buffer, twin)
+    }
+
+    fn execute(&mut self, view: &SubmissionView<'_>, commands: &[Command], stores: &mut Stores) -> Result<(), i32> {
         let context = view.header.context;
         let mut dst: Vec<Extent> = Vec::new();
         for command in commands {
@@ -803,26 +880,39 @@ impl<B: Backend> Executor<B> {
                     .backend
                     .generate_mipmap(context, texture)
                     .map_err(errno)?,
-                Command::BufferCreate { buffer } => self
-                    .backend
-                    .create_buffer(context, buffer)
-                    .map_err(errno)?,
-                Command::BufferDestroy { buffer } => self.backend.destroy_buffer(context, buffer),
+                // A buffer holds no platform buffer until it is used.
+                Command::BufferCreate { buffer } => {
+                    let store = Store { size: 0, usage: buf::STATIC_DRAW, twins: [false; 2] };
+                    stores.insert(buffer, store);
+                }
+                Command::BufferDestroy { buffer } => {
+                    for twin in twins_of(stores, buffer)? {
+                        self.backend.destroy_buffer(context, buffer, twin);
+                    }
+                    stores.remove(&buffer);
+                }
                 Command::BufferData {
                     buffer,
                     size,
                     usage,
                     src,
                 } => {
+                    if twins_of(stores, buffer)?.next().is_none() {
+                        ensure_twin(&mut self.backend, stores, context, buffer, Twin::Other)?;
+                    }
                     let src = if src == buf::NO_SOURCE {
                         None
                     } else {
                         covering(view, src, u64::from(size), &mut dst)?;
                         Some(&dst[..])
                     };
-                    self.backend
-                        .buffer_data(context, buffer, size, usage, src)
-                        .map_err(errno)?;
+                    for twin in twins_of(stores, buffer)? {
+                        self.backend
+                            .buffer_data(context, buffer, twin, size, usage, src)
+                            .map_err(errno)?;
+                    }
+                    let store = stores.get_mut(&buffer).ok_or(ENOENT)?;
+                    (store.size, store.usage) = (size, usage);
                 }
                 Command::BufferSubData {
                     buffer,
@@ -831,10 +921,18 @@ impl<B: Backend> Executor<B> {
                     src,
                 } => {
                     covering(view, src, u64::from(size), &mut dst)?;
-                    self.backend
-                        .buffer_sub_data(context, buffer, offset, &dst)
-                        .map_err(errno)?;
+                    for twin in twins_of(stores, buffer)? {
+                        self.backend
+                            .buffer_sub_data(context, buffer, twin, offset, &dst)
+                            .map_err(errno)?;
+                    }
                 }
+                Command::AttribPointer(p) => {
+                    ensure_twin(&mut self.backend, stores, context, p.buffer, Twin::Other)?;
+                    self.backend.attrib_pointer(context, &p).map_err(errno)?;
+                }
+                Command::AttribEnable { index, enabled } => self.backend.attrib_enable(context, index, enabled),
+                Command::AttribCurrent { index, value } => self.backend.attrib_current(context, index, value),
                 Command::RenderbufferCreate { renderbuffer } => self
                     .backend
                     .create_renderbuffer(context, renderbuffer)
@@ -1046,6 +1144,9 @@ fn command_op(command: &Command) -> Op {
         Command::FramebufferDestroy { .. } => Op::FramebufferDestroy,
         Command::FramebufferAttach(_) => Op::FramebufferAttach,
         Command::FramebufferBind { .. } => Op::FramebufferBind,
+        Command::AttribPointer(_) => Op::AttribPointer,
+        Command::AttribEnable { .. } => Op::AttribEnable,
+        Command::AttribCurrent { .. } => Op::AttribCurrent,
     }
 }
 
@@ -1155,6 +1256,23 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         }
         Command::BufferSubData { size, src, .. } => {
             source_holds(view, src, u64::from(size))?;
+        }
+        Command::AttribPointer(p) => {
+            let unit = vtx::type_size(p.type_).ok_or(EINVAL)?;
+            let stride = u32::try_from(p.stride).map_err(|_| EINVAL)?;
+            if p.index >= vtx::MAX_ATTRIBS
+                || !(1..=4).contains(&p.size)
+                || p.stride > vtx::MAX_STRIDE
+                || stride % unit != 0
+                || p.offset % unit != 0
+            {
+                return Err(EINVAL);
+            }
+        }
+        Command::AttribEnable { index, .. } | Command::AttribCurrent { index, .. } => {
+            if index >= vtx::MAX_ATTRIBS {
+                return Err(EINVAL);
+            }
         }
         Command::TextureImage(t) => {
             if t.buffer != tex::NO_BUFFER {

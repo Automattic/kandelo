@@ -6,7 +6,7 @@
 //! these tests rather than a browser run.
 
 use super::*;
-use crate::backend::{Call, NullBackend, RecordingBackend};
+use crate::backend::{Call, NullBackend, RecordingBackend, Twin};
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Encoder, MAX_SURFACE_DIM, StateBlock,
 };
@@ -1524,14 +1524,15 @@ fn buffer_data_reads_src_once() {
         e.command(&Command::BufferDestroy { buffer: 4 }).unwrap();
     });
     assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    let other = Twin::Other;
     assert_eq!(
         exec.backend().calls[1..],
         [
-            Call::CreateBuffer { context: 7, buffer: 4 },
-            Call::BufferData { context: 7, buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: Some(vec![ext(0x3000, 40), ext(0x9000, 5)]) },
-            Call::BufferSubData { context: 7, buffer: 4, offset: 40, src: vec![ext(0x3000, 5)] },
-            Call::BufferData { context: 7, buffer: 4, size: 0, usage: buf::STREAM_DRAW, src: None },
-            Call::DestroyBuffer { context: 7, buffer: 4 },
+            Call::CreateBuffer { context: 7, buffer: 4, twin: other },
+            Call::BufferData { context: 7, buffer: 4, twin: other, size: 45, usage: buf::STATIC_DRAW, src: Some(vec![ext(0x3000, 40), ext(0x9000, 5)]) },
+            Call::BufferSubData { context: 7, buffer: 4, twin: other, offset: 40, src: vec![ext(0x3000, 5)] },
+            Call::BufferData { context: 7, buffer: 4, twin: other, size: 0, usage: buf::STREAM_DRAW, src: None },
+            Call::DestroyBuffer { context: 7, buffer: 4, twin: other },
         ]
     );
     // A source shorter than the size, or one the submission may only
@@ -2031,5 +2032,198 @@ fn renderbuffer_and_framebuffer_tables_are_bounded() {
     assert_faults_before_running(
         &many_creates(MAX_RENDERBUFFERS_PER_CONTEXT as u32 + 1, |renderbuffer| Command::RenderbufferCreate { renderbuffer }),
         ENOSPC,
+    );
+}
+
+// ---------------------------------------------------------------------
+// Buffer twins (Ruling S15) and vertex arrays (stream version 9).
+
+use kgpu_stream::{AttribPointer, vtx};
+
+fn data(buffer: u32, size: u32, usage: u32, src: u32) -> Command {
+    Command::BufferData { buffer, size, usage, src }
+}
+
+fn pointer(index: u32, buffer: u32) -> AttribPointer {
+    AttribPointer { index, buffer, size: 3, type_: vtx::FLOAT, normalized: false, stride: 12, offset: 0 }
+}
+
+/// The backend calls after the first `skip`.
+fn calls_after(exec: &Executor<RecordingBackend>, skip: usize) -> &[Call] {
+    &exec.backend().calls[skip..]
+}
+
+#[test]
+fn twins_created_lazily_and_seeded() {
+    let (other, element) = (Twin::Other, Twin::Element);
+    let src = [ext(0x3000, 64)];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    // A buffer with no store holds no WebGL buffer; a store's first data
+    // makes the other-data twin, through which slice 3 filled every store.
+    let s = encode(&[Command::BufferCreate { buffer: 4 }, Command::BufferCreate { buffer: 5 }, Command::BufferDestroy { buffer: 5 }]);
+    assert_eq!(run_with(&mut exec, 1, &s, &[]), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(calls_after(&exec, 1), []);
+    let s = encode(&[data(4, 8, buf::STATIC_DRAW, 0), data(4, 3, buf::DYNAMIC_DRAW, buf::NO_SOURCE)]);
+    assert_eq!(run_with(&mut exec, 2, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 2, 0));
+    assert_eq!(
+        calls_after(&exec, 1),
+        [
+            Call::CreateBuffer { context: 7, buffer: 4, twin: other },
+            Call::BufferData { context: 7, buffer: 4, twin: other, size: 8, usage: buf::STATIC_DRAW, src: Some(vec![ext(0x3000, 8)]) },
+            Call::BufferData { context: 7, buffer: 4, twin: other, size: 3, usage: buf::DYNAMIC_DRAW, src: None },
+        ]
+    );
+    // The first element use makes the element twin and seeds it from the
+    // other one with the store as it is now, in the GPU worker; a second
+    // use makes nothing.
+    let before = exec.backend().calls.len();
+    assert_eq!(exec.ensure_twin(7, 4, element), Ok(()));
+    assert_eq!(exec.ensure_twin(7, 4, element), Ok(()));
+    assert_eq!(exec.ensure_twin(7, 4, other), Ok(()));
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            Call::CreateBuffer { context: 7, buffer: 4, twin: element },
+            Call::SeedBuffer { context: 7, buffer: 4, from: other, size: 3, usage: buf::DYNAMIC_DRAW },
+        ]
+    );
+    // Data ops update every twin; a destroy releases both.
+    let before = exec.backend().calls.len();
+    let s = encode(&[
+        Command::BufferSubData { buffer: 4, offset: 1, size: 2, src: 0 },
+        data(4, 6, buf::STREAM_DRAW, buf::NO_SOURCE),
+        Command::BufferDestroy { buffer: 4 },
+    ]);
+    assert_eq!(run_with(&mut exec, 3, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 3, 0));
+    let sub = |twin| Call::BufferSubData { context: 7, buffer: 4, twin, offset: 1, src: vec![ext(0x3000, 2)] };
+    let store = |twin| Call::BufferData { context: 7, buffer: 4, twin, size: 6, usage: buf::STREAM_DRAW, src: None };
+    let destroy = |twin| Call::DestroyBuffer { context: 7, buffer: 4, twin };
+    assert_eq!(
+        calls_after(&exec, before),
+        [sub(other), sub(element), store(other), store(element), destroy(other), destroy(element)]
+    );
+    // An unknown buffer, or a context that is not live, has no twins to
+    // make.
+    assert_eq!(exec.ensure_twin(7, 4, element), Err(ENOENT));
+    assert_eq!(exec.ensure_twin(8, 1, element), Err(ENOENT));
+}
+
+#[test]
+fn buffer_used_as_both_kinds() {
+    let (other, element) = (Twin::Other, Twin::Element);
+    let src = [ext(0x3000, 64)];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    // An array reads the other-data twin, which the store already has.
+    let s = encode(&[Command::BufferCreate { buffer: 4 }, data(4, 12, buf::STATIC_DRAW, 0), Command::AttribPointer(pointer(2, 4))]);
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        calls_after(&exec, 1),
+        [
+            Call::CreateBuffer { context: 7, buffer: 4, twin: other },
+            Call::BufferData { context: 7, buffer: 4, twin: other, size: 12, usage: buf::STATIC_DRAW, src: Some(vec![ext(0x3000, 12)]) },
+            Call::AttribPointer { context: 7, pointer: pointer(2, 4) },
+        ]
+    );
+    // The same buffer as indices too: an element twin seeded from it.
+    let before = exec.backend().calls.len();
+    assert_eq!(exec.ensure_twin(7, 4, element), Ok(()));
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            Call::CreateBuffer { context: 7, buffer: 4, twin: element },
+            Call::SeedBuffer { context: 7, buffer: 4, from: other, size: 12, usage: buf::STATIC_DRAW },
+        ]
+    );
+    // The other way round: a buffer first used for indices (here before
+    // it has a store) keeps its data in the element twin alone, and an
+    // array then seeds the other-data twin from it.
+    let before = exec.backend().calls.len();
+    let s = encode(&[Command::BufferCreate { buffer: 6 }]);
+    assert_eq!(run_with(&mut exec, 2, &s, &[]), completion(CompletionKind::Retired, 7, 2, 0));
+    assert_eq!(exec.ensure_twin(7, 6, element), Ok(()));
+    let s = encode(&[data(6, 4, buf::STREAM_DRAW, 0), Command::AttribPointer(pointer(0, 6))]);
+    assert_eq!(run_with(&mut exec, 3, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 3, 0));
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            // An empty store has nothing to seed.
+            Call::CreateBuffer { context: 7, buffer: 6, twin: element },
+            Call::BufferData { context: 7, buffer: 6, twin: element, size: 4, usage: buf::STREAM_DRAW, src: Some(vec![ext(0x3000, 4)]) },
+            Call::CreateBuffer { context: 7, buffer: 6, twin: other },
+            Call::SeedBuffer { context: 7, buffer: 6, from: element, size: 4, usage: buf::STREAM_DRAW },
+            Call::AttribPointer { context: 7, pointer: pointer(0, 6) },
+        ]
+    );
+    // A refused seed faults the stream that needed it.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    exec.backend_mut().seed_result = Err(EIO);
+    assert_eq!(run_with(&mut exec, 1, &encode(&[Command::BufferCreate { buffer: 1 }]), &[]), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(exec.ensure_twin(7, 1, element), Ok(()));
+    let s = encode(&[data(1, 4, buf::STREAM_DRAW, buf::NO_SOURCE), Command::AttribPointer(pointer(0, 1))]);
+    assert_eq!(run_with(&mut exec, 2, &s, &[]), completion(CompletionKind::ContextLost, 7, 2, EIO));
+}
+
+#[test]
+fn vertex_records_follow_webgl() {
+    let base = pointer(0, 1);
+    let with = |p: AttribPointer| encode(&[Command::BufferCreate { buffer: 1 }, Command::AttribPointer(p)]);
+    for (p, status) in [
+        (AttribPointer { index: vtx::MAX_ATTRIBS, ..base }, EINVAL),
+        (AttribPointer { size: 0, ..base }, EINVAL),
+        (AttribPointer { size: 5, ..base }, EINVAL),
+        (AttribPointer { type_: vtx::FIXED, ..base }, EINVAL),
+        (AttribPointer { type_: 0x1404, ..base }, EINVAL),
+        (AttribPointer { stride: 256, type_: vtx::UNSIGNED_BYTE, ..base }, EINVAL),
+        (AttribPointer { stride: -4, ..base }, EINVAL),
+        (AttribPointer { stride: 6, ..base }, EINVAL),
+        (AttribPointer { offset: 2, ..base }, EINVAL),
+        (AttribPointer { offset: 1, type_: vtx::SHORT, ..base }, EINVAL),
+        (AttribPointer { buffer: 2, ..base }, ENOENT),
+        (AttribPointer { buffer: 0, ..base }, ENOENT),
+    ] {
+        assert_faults_before_running(&with(p), status);
+    }
+    assert_faults_before_running(&encode(&[Command::AttribEnable { index: vtx::MAX_ATTRIBS, enabled: true }]), EINVAL);
+    assert_faults_before_running(&encode(&[Command::AttribCurrent { index: vtx::MAX_ATTRIBS, value: [0.0; 4] }]), EINVAL);
+    // At the limits, and a pointer to a buffer destroyed later in the
+    // stream: WebGL keeps the array's own reference.
+    for p in [
+        AttribPointer { stride: 255, type_: vtx::UNSIGNED_BYTE, ..base },
+        AttribPointer { offset: 2, type_: vtx::SHORT, stride: 254, ..base },
+        AttribPointer { index: vtx::MAX_ATTRIBS - 1, size: 1, normalized: true, ..base },
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let s = encode(&[Command::BufferCreate { buffer: 1 }, Command::AttribPointer(p), Command::BufferDestroy { buffer: 1 }]);
+        assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0), "{p:?}");
+    }
+}
+
+#[test]
+fn disabled_array_uses_current_value() {
+    // The executor applies enables and current values as sent; a disabled
+    // array's draws read the current value.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[
+        Command::BufferCreate { buffer: 1 },
+        Command::AttribPointer(pointer(3, 1)),
+        Command::AttribEnable { index: 3, enabled: true },
+        Command::AttribEnable { index: 3, enabled: false },
+        Command::AttribCurrent { index: 3, value: [0.25, 0.5, -2.0, 1.0] },
+    ]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        calls_after(&exec, 1),
+        [
+            Call::CreateBuffer { context: 7, buffer: 1, twin: Twin::Other },
+            Call::AttribPointer { context: 7, pointer: pointer(3, 1) },
+            Call::AttribEnable { context: 7, index: 3, enabled: true },
+            Call::AttribEnable { context: 7, index: 3, enabled: false },
+            Call::AttribCurrent { context: 7, index: 3, value: [0.25, 0.5, -2.0, 1.0] },
+        ]
     );
 }

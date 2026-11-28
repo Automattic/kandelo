@@ -7,7 +7,9 @@ import { describe, expect, it } from "vitest";
 import { KgpuHost, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { createWebgl2Backend } from "../src/kgpu/webgl2-backend";
-import { createWebGL2Context, type DoubleBuffer, type DoubleRenderbuffer, type DoubleTexture } from "./support/kgpu-webgl2-double";
+import {
+  createWebGL2Context, type DoubleBuffer, type DoubleRenderbuffer, type DoubleTexture, type DoubleVertexArray,
+} from "./support/kgpu-webgl2-double";
 import { EEXIST, EINVAL, EIO, ENOENT } from "../src/kgpu/backend";
 
 const SCISSOR_TEST = 0x0c11, RGBA8 = 0x8058, DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0;
@@ -503,41 +505,159 @@ describe("WebGL 2 backend", () => {
     const gl = new Proxy(inner, {
       get(target, key) {
         if (key === "createBuffer") return () => { const b = inner.createBuffer!() as DoubleBuffer; buffers.push(b); return b; };
+        if (key === "createVertexArray") {
+          return () => { const v = inner.createVertexArray!() as DoubleVertexArray; vertexArrays.push(v); return v; };
+        }
         return Reflect.get(target, key);
       },
     });
-    return { context: { gl: gl as unknown as typeof context.gl, canvas: context.canvas }, buffers };
+    const vertexArrays: DoubleVertexArray[] = [];
+    return { context: { gl: gl as unknown as typeof context.gl, canvas: context.canvas }, buffers, vertexArrays };
   }
   const STREAM_DRAW = 0x88e0, STATIC_DRAW = 0x88e4, DYNAMIC_DRAW = 0x88e8;
+  /** Backend twin kinds (crates/gpu-executor `Twin`). */
+  const OTHER = 0, ELEMENT = 1;
+  const FLOAT = 0x1406, CURRENT_VERTEX_ATTRIB = 0x8626;
 
-  it("fills each context's buffers through COPY_WRITE_BUFFER, which makes them other data", () => {
+  it("fills each context's other-data twins through COPY_WRITE_BUFFER", () => {
     const { context, buffers } = bufferDouble();
     const backend = createWebgl2Backend(context);
     expect(backend.createContext(1)).toBe(0);
-    expect(backend.createBuffer(1, 3)).toBe(0);
-    expect(backend.createBuffer(1, 3)).toBe(-EEXIST);
-    expect(backend.createBuffer(2, 3)).toBe(-ENOENT);
+    expect(backend.createBuffer(1, 3, OTHER)).toBe(0);
+    expect(backend.createBuffer(1, 3, OTHER)).toBe(-EEXIST);
+    expect(backend.createBuffer(2, 3, OTHER)).toBe(-ENOENT);
     // No data: a zero-filled store of the size.
-    expect(backend.bufferData(1, 3, 6, STREAM_DRAW, null)).toBe(0);
+    expect(backend.bufferData(1, 3, OTHER, 6, STREAM_DRAW, null)).toBe(0);
     expect([Array.from(buffers[0]!.data), buffers[0]!.usage]).toEqual([[0, 0, 0, 0, 0, 0], STREAM_DRAW]);
-    expect(backend.bufferData(1, 3, 4, STATIC_DRAW, Uint8Array.of(1, 2, 3, 4))).toBe(0);
-    expect(backend.bufferSubData(1, 3, 2, Uint8Array.of(9, 8))).toBe(0);
+    expect(backend.bufferData(1, 3, OTHER, 4, STATIC_DRAW, Uint8Array.of(1, 2, 3, 4))).toBe(0);
+    expect(backend.bufferSubData(1, 3, OTHER, 2, Uint8Array.of(9, 8))).toBe(0);
     expect([Array.from(buffers[0]!.data), buffers[0]!.usage]).toEqual([[1, 2, 9, 8], STATIC_DRAW]);
-    // WebGL 2.0 §5.1: binding an undefined-type buffer to
-    // COPY_WRITE_BUFFER makes it other data, so a filled store can never
-    // be an index buffer. Slice 3 binds no element buffers; slice 4's
-    // element twins (Ruling S15) own that lowering.
+    // WebGL 2.0 "Buffer Object Binding": binding an undefined-type buffer
+    // to COPY_WRITE_BUFFER makes it other data, which can never be an
+    // index buffer; the element twin is another buffer (Ruling S15).
     expect(buffers[0]!.type).toBe("other");
-    // What the renderer refuses faults that command: a region outside.
-    expect(backend.bufferSubData(1, 3, 3, Uint8Array.of(0, 0))).toBe(-EIO);
-    expect(backend.bufferData(1, 3, 1, DYNAMIC_DRAW, null)).toBe(0);
-    backend.destroyBuffer(1, 3);
+    // What the renderer refuses faults that command: a region outside,
+    // and a twin the buffer does not have.
+    expect(backend.bufferSubData(1, 3, OTHER, 3, Uint8Array.of(0, 0))).toBe(-EIO);
+    expect(backend.bufferData(1, 3, ELEMENT, 1, DYNAMIC_DRAW, null)).toBe(-ENOENT);
+    expect(backend.bufferData(1, 3, OTHER, 1, DYNAMIC_DRAW, null)).toBe(0);
+    backend.destroyBuffer(1, 3, OTHER);
     expect(buffers[0]!.deleted).toBe(true);
-    expect(backend.bufferData(1, 3, 1, DYNAMIC_DRAW, null)).toBe(-ENOENT);
+    expect(backend.bufferData(1, 3, OTHER, 1, DYNAMIC_DRAW, null)).toBe(-ENOENT);
     // A destroyed context releases its buffers.
-    expect(backend.createBuffer(1, 4)).toBe(0);
+    expect(backend.createBuffer(1, 4, OTHER)).toBe(0);
     backend.destroyContext(1);
     expect(buffers[1]!.deleted).toBe(true);
+  });
+
+  it("twins_created_lazily_and_seeded: an element twin filled under the upload VAO, seeded by getBufferSubData", () => {
+    const { context, buffers, vertexArrays } = bufferDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    const [contextVao] = vertexArrays;
+    expect(backend.createBuffer(1, 3, OTHER)).toBe(0);
+    expect(backend.bufferData(1, 3, OTHER, 4, STATIC_DRAW, Uint8Array.of(1, 2, 3, 4))).toBe(0);
+    expect(backend.createBuffer(1, 3, ELEMENT)).toBe(0);
+    expect(backend.createBuffer(1, 3, ELEMENT)).toBe(-EEXIST);
+    const [other, element] = buffers;
+    // The element twin's first bind, to ELEMENT_ARRAY_BUFFER, fixed its
+    // type, with the upload VAO bound: the context's VAO is untouched.
+    expect([other!.type, element!.type]).toEqual(["other", "element"]);
+    const upload = vertexArrays[1]!;
+    expect([upload.element, contextVao!.element]).toEqual([element, null]);
+    expect(backend.seedBuffer(1, 3, OTHER, 4, STATIC_DRAW)).toBe(0);
+    expect([Array.from(element!.data), element!.usage]).toEqual([[1, 2, 3, 4], STATIC_DRAW]);
+    // Data ops reach each twin the executor names.
+    expect(backend.bufferSubData(1, 3, ELEMENT, 1, Uint8Array.of(7))).toBe(0);
+    expect(backend.bufferSubData(1, 3, OTHER, 1, Uint8Array.of(7))).toBe(0);
+    expect([Array.from(other!.data), Array.from(element!.data)]).toEqual([[1, 7, 3, 4], [1, 7, 3, 4]]);
+    expect(backend.bufferData(1, 3, ELEMENT, 2, DYNAMIC_DRAW, Uint8Array.of(5, 6))).toBe(0);
+    expect([Array.from(element!.data), element!.usage, contextVao!.element]).toEqual([[5, 6], DYNAMIC_DRAW, null]);
+    // A seed copies the whole store the executor names, and a seed of
+    // more than the source holds is refused (EIO).
+    expect(backend.seedBuffer(1, 3, ELEMENT, 2, DYNAMIC_DRAW)).toBe(0);
+    expect(Array.from(other!.data)).toEqual([5, 6]);
+    expect(backend.seedBuffer(1, 3, ELEMENT, 3, DYNAMIC_DRAW)).toBe(-EIO);
+    backend.destroyBuffer(1, 3, ELEMENT);
+    expect([element!.deleted, other!.deleted]).toEqual([true, false]);
+    expect(backend.seedBuffer(1, 3, ELEMENT, 2, DYNAMIC_DRAW)).toBe(-ENOENT);
+    backend.destroyContext(1);
+    expect([other!.deleted, contextVao!.deleted]).toEqual([true, true]);
+  });
+
+  it("buffer_used_as_both_kinds: arrays read the other-data twin, in the context's own VAO", () => {
+    const { context, buffers, vertexArrays } = bufferDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createContext(2)).toBe(0);
+    const [vao1, vao2] = vertexArrays;
+    for (const twin of [ELEMENT, OTHER]) expect(backend.createBuffer(1, 3, twin)).toBe(0);
+    const [element, other] = buffers;
+    expect(backend.attribPointer(1, 2, 3, 3, FLOAT, 0, 12, 4)).toBe(0);
+    expect(vao1!.attribs[2]).toMatchObject({ buffer: other, size: 3, type: FLOAT, normalized: false, stride: 12, offset: 4 });
+    // Each context's arrays are its own VAO's.
+    expect(vao2!.attribs[2]!.buffer).toBe(null);
+    expect(backend.createBuffer(2, 3, OTHER)).toBe(0);
+    expect(backend.attribPointer(2, 0, 3, 4, UNSIGNED_BYTE, 1, 4, 0)).toBe(0);
+    expect([vao2!.attribs[0]!.buffer, vao2!.attribs[0]!.normalized, vao1!.attribs[0]!.buffer]).toEqual([buffers[2], true, null]);
+    // The element twin never reaches an array, and an array of a buffer
+    // with no other-data twin, or of a layout WebGL refuses, fails.
+    expect(vao1!.element).toBe(null);
+    expect(element!.type).toBe("element");
+    expect(backend.attribPointer(1, 1, 9, 3, FLOAT, 0, 12, 0)).toBe(-ENOENT);
+    expect(backend.attribPointer(1, 1, 3, 3, FLOAT, 0, 6, 0)).toBe(-EIO);
+  });
+
+  it("disabled_array_uses_current_value: enables are VAO state, current values the context's", () => {
+    const { context, vertexArrays } = bufferDouble();
+    const gl = context.gl as unknown as { getVertexAttrib(index: number, pname: number): Float32Array };
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    const [vao] = vertexArrays;
+    backend.attribEnable(1, 3, 1);
+    expect(vao!.attribs[3]!.enabled).toBe(true);
+    backend.attribEnable(1, 3, 0);
+    backend.attribCurrent(1, 3, 0.25, 0.5, -2, 1);
+    expect(vao!.attribs[3]!.enabled).toBe(false);
+    expect(Array.from(gl.getVertexAttrib(3, CURRENT_VERTEX_ATTRIB))).toEqual([0.25, 0.5, -2, 1]);
+  });
+
+  it("models WebGL 2's vertex array rules", () => {
+    const { context, buffers, vertexArrays } = bufferDouble();
+    const gl = context.gl as unknown as Record<string, (...args: unknown[]) => unknown> & { getError(): number };
+    const ARRAY = 0x8892, ELEMENT_ARRAY = 0x8893, COPY_READ = 0x8f36, FIXED = 0x140c;
+    const INVALID_ENUM = 0x0500, INVALID_VALUE = 0x0501, INVALID_OPERATION = 0x0502;
+    const array = gl.createBuffer!(), indices = gl.createBuffer!();
+    const vao = gl.createVertexArray!();
+    // No ARRAY_BUFFER: a nonzero offset is refused.
+    gl.vertexAttribPointer!(0, 4, FLOAT, false, 0, 4);
+    expect(gl.getError()).toBe(INVALID_OPERATION);
+    gl.bindBuffer!(ARRAY, array);
+    for (const [args, error] of [
+      [[16, 4, FLOAT, false, 0, 0], INVALID_VALUE], [[0, 5, FLOAT, false, 0, 0], INVALID_VALUE],
+      [[0, 4, FIXED, false, 0, 0], INVALID_ENUM], [[0, 1, UNSIGNED_BYTE, false, 256, 0], INVALID_VALUE],
+      [[0, 4, FLOAT, false, 6, 0], INVALID_OPERATION], [[0, 4, FLOAT, false, 0, 2], INVALID_OPERATION],
+      [[0, 1, UNSIGNED_BYTE, false, 255, 3], 0],
+    ] as [unknown[], number][]) {
+      gl.vertexAttribPointer!(...args);
+      expect(gl.getError()).toBe(error);
+    }
+    // ELEMENT_ARRAY_BUFFER is VAO state; ARRAY_BUFFER is not.
+    gl.bindVertexArray!(vao);
+    gl.bindBuffer!(ELEMENT_ARRAY, indices);
+    gl.bindVertexArray!(null);
+    expect([vertexArrays[0]!.element, buffers[1]!.type]).toEqual([indices, "element"]);
+    gl.bindVertexArray!(vao);
+    gl.vertexAttribPointer!(1, 2, FLOAT, false, 0, 0);
+    expect(vertexArrays[0]!.attribs[1]!.buffer).toBe(array);
+    // getBufferSubData reads within the store only.
+    gl.bufferData!(ARRAY, Uint8Array.of(1, 2, 3), STATIC_DRAW);
+    gl.bindBuffer!(COPY_READ, array);
+    const out = new Uint8Array(2);
+    gl.getBufferSubData!(COPY_READ, 1, out);
+    expect([Array.from(out), gl.getError()]).toEqual([[2, 3], 0]);
+    gl.getBufferSubData!(COPY_READ, 2, out);
+    expect(gl.getError()).toBe(INVALID_VALUE);
   });
 
   it("models WebGL 2's buffer types as §5.1 gives them", () => {

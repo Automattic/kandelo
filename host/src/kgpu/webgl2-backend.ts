@@ -16,10 +16,22 @@
  * component sizes into an RGB or RGBA image is a blit into that image,
  * attached to one scratch framebuffer for the call (`textureBlitSub`).
  *
+ * Each kgpu buffer has up to two WebGL buffers, its twins (Ruling S15): WebGL
+ * 2 fixes a buffer's type at its first bind ("Buffer Object Binding") and
+ * copies nothing between element and other data, while a GLES 2.0 buffer may
+ * hold both. The executor decides which twins exist and when one is seeded
+ * from the other; here an other-data twin is bound only to COPY_WRITE_BUFFER,
+ * ARRAY_BUFFER and COPY_READ_BUFFER, and an element twin to
+ * ELEMENT_ARRAY_BUFFER with this backend's upload vertex array object bound,
+ * since that binding is vertex array state, and to COPY_READ_BUFFER. Each
+ * kgpu context has one vertex array object, which holds its arrays.
+ *
  * WHY per-context state is kept here: all kgpu contexts share one GL
  * context, whose clear values, viewport, scissor, write masks, dither and
  * framebuffer binding are global, so each kgpu context's values are
- * recorded and applied whenever that context's work runs. Nothing a guest
+ * recorded and applied whenever that context's work runs. Generic attribute
+ * current values are such GL state too: each context's are kept here, set
+ * as they arrive, and must be set again before that context's draws. Nothing a guest
  * can observe is decided here; the executor (crates/gpu-executor) validated
  * every call before making it, including that a surface is bound before a
  * clear or read, and it compares `getParameter` with the limits the guest
@@ -63,6 +75,9 @@ const GL = {
   UNSIGNED_SHORT_4_4_4_4: 0x8033,
   UNSIGNED_SHORT_5_5_5_1: 0x8034,
   COPY_WRITE_BUFFER: 0x8f37,
+  COPY_READ_BUFFER: 0x8f36,
+  ARRAY_BUFFER: 0x8892,
+  ELEMENT_ARRAY_BUFFER: 0x8893,
   TEXTURE: 0x1702,
   NO_ERROR: 0,
 } as const;
@@ -115,7 +130,22 @@ export interface KgpuGl {
   bindBuffer(target: number, buffer: unknown): void;
   bufferData(target: number, sizeOrData: number | ArrayBufferView, usage: number): void;
   bufferSubData(target: number, offset: number, data: ArrayBufferView): void;
+  getBufferSubData(target: number, srcByteOffset: number, dst: ArrayBufferView): void;
+  createVertexArray(): unknown;
+  deleteVertexArray(vertexArray: unknown): void;
+  bindVertexArray(vertexArray: unknown): void;
+  vertexAttribPointer(index: number, size: number, type: number, normalized: boolean, stride: number, offset: number): void;
+  enableVertexAttribArray(index: number): void;
+  disableVertexAttribArray(index: number): void;
+  vertexAttrib4f(index: number, x: number, y: number, z: number, w: number): void;
 }
+
+/** A kgpu buffer's twins, by the executor's `Twin` index: other data, then
+ * element data. */
+type Twins = [unknown, unknown];
+const OTHER = 0, ELEMENT = 1;
+/** GL_MAX_VERTEX_ATTRIBS as the guest driver reports it. */
+const ATTRIBS = 16;
 
 interface Texture {
   texture: unknown;
@@ -140,8 +170,12 @@ interface FramebufferObject {
 interface Context {
   surfaces: Map<number, Surface>;
   textures: Map<number, Texture>;
-  /** Each kgpu buffer's WebGL buffer. */
-  buffers: Map<number, unknown>;
+  /** Each kgpu buffer's twins. */
+  buffers: Map<number, Twins>;
+  /** The context's vertex array object. */
+  vertexArray: unknown;
+  /** Each generic attribute's current value, four floats per index. */
+  current: Float32Array;
   /** Each kgpu renderbuffer's WebGL renderbuffer. */
   renderbuffers: Map<number, unknown>;
   framebuffers: Map<number, FramebufferObject>;
@@ -162,9 +196,12 @@ interface Context {
   clearStencil: number;
 }
 
-function newContext(): Context {
+function newContext(vertexArray: unknown): Context {
+  const current = new Float32Array(ATTRIBS * 4);
+  for (let i = 3; i < current.length; i += 4) current[i] = 1;
   return {
-    surfaces: new Map(), textures: new Map(), buffers: new Map(), renderbuffers: new Map(), framebuffers: new Map(),
+    surfaces: new Map(), textures: new Map(), buffers: new Map(), vertexArray, current,
+    renderbuffers: new Map(), framebuffers: new Map(),
     bound: null, boundFramebuffer: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
     scissor: [0, 0, 0, 0], scissorTest: false, dither: true, colorMask: [true, true, true, true],
     depthMask: true, stencilMask: [0xffffffff, 0xffffffff], clearDepth: 1, clearStencil: 0,
@@ -203,6 +240,9 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   /** The framebuffer a blit draws into: one per GL context, holding the
    * destination image only for the length of a `textureBlitSub`. */
   let blitTarget: unknown = null;
+  /** The vertex array object bound while an element twin is bound or
+   * filled, so no context's vertex array state changes. */
+  let uploadVertexArray: unknown = null;
   canvas?.addEventListener("webglcontextlost", (event) => {
     // Without preventDefault the browser never offers a restore; slice 1
     // does not restore either, but the loss must stay observable.
@@ -243,6 +283,20 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     // The shell hands each upload in a buffer of its own, at offset 0.
     return new Uint16Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >> 1);
   };
+  /** Bind twin `twin` of the context's buffer `name` for a store or a
+   * first bind, and return the target, or null if it has no such twin. */
+  const bindTwin = (context: number, name: number, twin: number): number | null => {
+    const buffer = contexts.get(context)?.buffers.get(name)?.[twin];
+    if (!buffer) return null;
+    if (twin === OTHER) {
+      gl.bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
+      return GL.COPY_WRITE_BUFFER;
+    }
+    uploadVertexArray ??= gl.createVertexArray();
+    gl.bindVertexArray(uploadVertexArray);
+    gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, buffer);
+    return GL.ELEMENT_ARRAY_BUFFER;
+  };
   /** The executor validated the call, so a GL error means the renderer
    * refused it: the context faults (EIO). */
   const status = () => (gl.getError() === GL.NO_ERROR && !isLost() ? 0 : -EIO);
@@ -250,7 +304,9 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     createContext(context) {
       if (contexts.has(context)) return -EEXIST;
       if (isLost()) return -EIO;
-      contexts.set(context, newContext());
+      const vertexArray = gl.createVertexArray();
+      if (!vertexArray) return -ENOMEM;
+      contexts.set(context, newContext(vertexArray));
       return 0;
     },
     destroyContext(context) {
@@ -259,7 +315,8 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       contexts.delete(context);
       for (const surface of state.surfaces.values()) release(surface);
       for (const texture of state.textures.values()) gl.deleteTexture(texture.texture);
-      for (const buffer of state.buffers.values()) gl.deleteBuffer(buffer);
+      for (const twins of state.buffers.values()) for (const buffer of twins) if (buffer) gl.deleteBuffer(buffer);
+      gl.deleteVertexArray(state.vertexArray);
       for (const fbo of state.framebuffers.values()) gl.deleteFramebuffer(fbo.framebuffer);
       for (const renderbuffer of state.renderbuffers.values()) gl.deleteRenderbuffer(renderbuffer);
     },
@@ -454,38 +511,76 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       gl.generateMipmap(texture.target);
       return status();
     },
-    createBuffer(context, name) {
+    createBuffer(context, name, twin) {
       const state = contexts.get(context);
       if (!state) return -ENOENT;
-      if (state.buffers.has(name)) return -EEXIST;
+      const twins = state.buffers.get(name) ?? [null, null];
+      if (twins[twin]) return -EEXIST;
+      if (twin !== OTHER && twin !== ELEMENT) return -EINVAL;
       if (isLost()) return -EIO;
       const buffer = gl.createBuffer();
       if (!buffer) return -ENOMEM;
-      state.buffers.set(name, buffer);
-      return 0;
+      twins[twin] = buffer;
+      state.buffers.set(name, twins);
+      // The first bind fixes the WebGL buffer type.
+      bindTwin(context, name, twin);
+      return status();
     },
-    destroyBuffer(context, name) {
+    destroyBuffer(context, name, twin) {
       const state = contexts.get(context);
-      if (!state?.buffers.has(name)) return;
-      gl.deleteBuffer(state.buffers.get(name));
-      state.buffers.delete(name);
+      const twins = state?.buffers.get(name);
+      if (!state || !twins?.[twin]) return;
+      gl.deleteBuffer(twins[twin]);
+      twins[twin] = null;
+      if (!twins[OTHER] && !twins[ELEMENT]) state.buffers.delete(name);
     },
-    bufferData(context, name, size, usage, data) {
-      const buffer = contexts.get(context)?.buffers.get(name);
-      if (!buffer) return -ENOENT;
-      // WebGL 2.0 §5.1: this bind makes the buffer other data, never an
-      // index buffer; slice 4's element twins (Ruling S15) lower indices.
-      gl.bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
+    bufferData(context, name, twin, size, usage, data) {
+      const target = bindTwin(context, name, twin);
+      if (target === null) return -ENOENT;
       // Without data WebGL 2 zero-fills the store.
-      gl.bufferData(GL.COPY_WRITE_BUFFER, data ?? size, usage);
+      gl.bufferData(target, data ?? size, usage);
       return status();
     },
-    bufferSubData(context, name, offset, data) {
-      const buffer = contexts.get(context)?.buffers.get(name);
-      if (!buffer) return -ENOENT;
-      gl.bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
-      gl.bufferSubData(GL.COPY_WRITE_BUFFER, offset, data);
+    bufferSubData(context, name, twin, offset, data) {
+      const target = bindTwin(context, name, twin);
+      if (target === null) return -ENOENT;
+      gl.bufferSubData(target, offset, data);
       return status();
+    },
+    seedBuffer(context, name, from, size, usage) {
+      const twins = contexts.get(context)?.buffers.get(name);
+      if (!twins?.[from] || !twins[1 - from]) return -ENOENT;
+      // Both types may be bound for reading at COPY_READ_BUFFER. The read
+      // waits for the GPU's earlier writes, in this worker only: the guest
+      // does not wait.
+      gl.bindBuffer(GL.COPY_READ_BUFFER, twins[from]);
+      const bytes = new Uint8Array(size);
+      gl.getBufferSubData(GL.COPY_READ_BUFFER, 0, bytes);
+      if (gl.getError() !== GL.NO_ERROR) return -EIO;
+      gl.bufferData(bindTwin(context, name, 1 - from)!, bytes, usage);
+      return status();
+    },
+    attribPointer(context, index, name, size, type, normalized, stride, offset) {
+      const state = contexts.get(context);
+      const buffer = state?.buffers.get(name)?.[OTHER];
+      if (!state || !buffer) return -ENOENT;
+      gl.bindVertexArray(state.vertexArray);
+      gl.bindBuffer(GL.ARRAY_BUFFER, buffer);
+      gl.vertexAttribPointer(index, size, type, normalized !== 0, stride, offset);
+      return status();
+    },
+    attribEnable(context, index, enabled) {
+      const state = contexts.get(context);
+      if (!state) return;
+      gl.bindVertexArray(state.vertexArray);
+      if (enabled !== 0) gl.enableVertexAttribArray(index);
+      else gl.disableVertexAttribArray(index);
+    },
+    attribCurrent(context, index, x, y, z, w) {
+      const state = contexts.get(context);
+      if (!state || index >= ATTRIBS) return;
+      state.current.set([x, y, z, w], index * 4);
+      gl.vertexAttrib4f(index, x, y, z, w);
     },
     createRenderbuffer(context, name) {
       const state = contexts.get(context);

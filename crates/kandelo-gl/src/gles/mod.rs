@@ -26,6 +26,9 @@ pub mod buffer;
 mod buffer_tests;
 pub mod cmdbuf;
 mod entry;
+pub mod draw;
+#[cfg(test)]
+mod draw_tests;
 pub mod format;
 pub mod framebuffer;
 pub mod program;

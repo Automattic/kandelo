@@ -30,8 +30,8 @@ use wasm_posix_shared::kgpu::{
 };
 
 use crate::Executor;
-use crate::backend::Backend;
-use kgpu_stream::{FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
+use crate::backend::{Backend, Twin};
+use kgpu_stream::{AttribPointer, FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 
 // The backend's `read_pixels` import reads the extent array in place, in the
 // record wire layout.
@@ -185,14 +185,22 @@ unsafe extern "C" {
     #[link_name = "generate_mipmap"]
     fn import_generate_mipmap(context: u32, texture: u32) -> i32;
     #[link_name = "create_buffer"]
-    fn import_create_buffer(context: u32, buffer: u32) -> i32;
+    fn import_create_buffer(context: u32, buffer: u32, twin: u32) -> i32;
     #[link_name = "destroy_buffer"]
-    fn import_destroy_buffer(context: u32, buffer: u32);
+    fn import_destroy_buffer(context: u32, buffer: u32, twin: u32);
     /// `has_src` 0: a zero-filled store, and the extent arguments are 0.
     #[link_name = "buffer_data"]
-    fn import_buffer_data(context: u32, buffer: u32, size: u32, usage: u32, has_src: u32, extents_ptr: u32, extent_count: u32) -> i32;
+    fn import_buffer_data(context: u32, buffer: u32, twin: u32, size: u32, usage: u32, has_src: u32, extents_ptr: u32, extent_count: u32) -> i32;
     #[link_name = "buffer_sub_data"]
-    fn import_buffer_sub_data(context: u32, buffer: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
+    fn import_buffer_sub_data(context: u32, buffer: u32, twin: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
+    #[link_name = "seed_buffer"]
+    fn import_seed_buffer(context: u32, buffer: u32, from: u32, size: u32, usage: u32) -> i32;
+    #[link_name = "attrib_pointer"]
+    fn import_attrib_pointer(context: u32, index: u32, buffer: u32, size: i32, type_: u32, normalized: u32, stride: i32, offset: u32) -> i32;
+    #[link_name = "attrib_enable"]
+    fn import_attrib_enable(context: u32, index: u32, enabled: u32);
+    #[link_name = "attrib_current"]
+    fn import_attrib_current(context: u32, index: u32, x: f32, y: f32, z: f32, w: f32);
     #[link_name = "create_renderbuffer"]
     fn import_create_renderbuffer(context: u32, renderbuffer: u32) -> i32;
     #[link_name = "destroy_renderbuffer"]
@@ -407,21 +415,35 @@ impl Backend for ImportBackend {
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
         status(unsafe { import_generate_mipmap(context, texture) })
     }
-    fn create_buffer(&mut self, context: u32, buffer: u32) -> Result<(), i32> {
-        status(unsafe { import_create_buffer(context, buffer) })
+    fn create_buffer(&mut self, context: u32, buffer: u32, twin: Twin) -> Result<(), i32> {
+        status(unsafe { import_create_buffer(context, buffer, twin as u32) })
     }
-    fn destroy_buffer(&mut self, context: u32, buffer: u32) {
-        unsafe { import_destroy_buffer(context, buffer) }
+    fn destroy_buffer(&mut self, context: u32, buffer: u32, twin: Twin) {
+        unsafe { import_destroy_buffer(context, buffer, twin as u32) }
     }
-    fn buffer_data(&mut self, context: u32, buffer: u32, size: u32, usage: u32, src: Option<&[Extent]>) -> Result<(), i32> {
+    fn buffer_data(&mut self, context: u32, buffer: u32, twin: Twin, size: u32, usage: u32, src: Option<&[Extent]>)
+        -> Result<(), i32> {
         let (has, ptr, count) = match src {
             Some(src) => (1, src.as_ptr() as u32, src.len() as u32),
             None => (0, 0, 0),
         };
-        status(unsafe { import_buffer_data(context, buffer, size, usage, has, ptr, count) })
+        status(unsafe { import_buffer_data(context, buffer, twin as u32, size, usage, has, ptr, count) })
     }
-    fn buffer_sub_data(&mut self, context: u32, buffer: u32, offset: u32, src: &[Extent]) -> Result<(), i32> {
-        status(unsafe { import_buffer_sub_data(context, buffer, offset, src.as_ptr() as u32, src.len() as u32) })
+    fn buffer_sub_data(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, src: &[Extent]) -> Result<(), i32> {
+        status(unsafe { import_buffer_sub_data(context, buffer, twin as u32, offset, src.as_ptr() as u32, src.len() as u32) })
+    }
+    fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32> {
+        status(unsafe { import_seed_buffer(context, buffer, from as u32, size, usage) })
+    }
+    fn attrib_pointer(&mut self, context: u32, p: &AttribPointer) -> Result<(), i32> {
+        let normalized = u32::from(p.normalized);
+        status(unsafe { import_attrib_pointer(context, p.index, p.buffer, p.size, p.type_, normalized, p.stride, p.offset) })
+    }
+    fn attrib_enable(&mut self, context: u32, index: u32, enabled: bool) {
+        unsafe { import_attrib_enable(context, index, u32::from(enabled)) }
+    }
+    fn attrib_current(&mut self, context: u32, index: u32, [x, y, z, w]: [f32; 4]) {
+        unsafe { import_attrib_current(context, index, x, y, z, w) }
     }
     fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32> {
         status(unsafe { import_create_renderbuffer(context, renderbuffer) })

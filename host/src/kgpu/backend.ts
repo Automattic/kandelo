@@ -75,14 +75,32 @@ export interface KgpuBackend {
   /** Set MIN_FILTER, MAG_FILTER, WRAP_S or WRAP_T to a legal value. */
   textureParam(context: number, texture: number, pname: number, value: number): number;
   generateMipmap(context: number, texture: number): number;
-  /** Create buffer `buffer` in the context with an empty store. */
-  createBuffer(context: number, buffer: number): number;
-  destroyBuffer(context: number, buffer: number): void;
-  /** Replace a buffer's store with `size` bytes of `data`, or zero-filled
-   * for null, and `usage` (STREAM_DRAW, STATIC_DRAW or DYNAMIC_DRAW). */
-  bufferData(context: number, buffer: number, size: number, usage: number, data: Uint8Array | null): number;
-  /** Replace the bytes at `offset` of a buffer's store with `data`. */
-  bufferSubData(context: number, buffer: number, offset: number, data: Uint8Array): number;
+  /** Create buffer `buffer`'s `twin` (0: other data, 1: element data;
+   * crates/gpu-executor `Twin`, Ruling S15) in the context with an empty
+   * store, fixing its WebGL 2 buffer type. An element twin is bound with a
+   * vertex array object of the backend's own, so no context's vertex array
+   * state changes. The executor decides which twins exist and when. */
+  createBuffer(context: number, buffer: number, twin: number): number;
+  destroyBuffer(context: number, buffer: number, twin: number): void;
+  /** Replace a twin's store with `size` bytes of `data`, or zero-filled for
+   * null, and `usage` (STREAM_DRAW, STATIC_DRAW or DYNAMIC_DRAW). */
+  bufferData(context: number, buffer: number, twin: number, size: number, usage: number, data: Uint8Array | null): number;
+  /** Replace the bytes at `offset` of a twin's store with `data`. */
+  bufferSubData(context: number, buffer: number, twin: number, offset: number, data: Uint8Array): number;
+  /** Fill the twin opposite `from` with `size` bytes read from `from`'s
+   * store (`getBufferSubData`, since WebGL 2 copies nothing between the
+   * two types) and `usage`. */
+  seedBuffer(context: number, buffer: number, from: number, size: number, usage: number): number;
+  /** Make generic attribute `index`'s array in the context's vertex array
+   * object read buffer `buffer`'s other-data twin: `size` components of
+   * `type`, `normalized` 0 or 1, every `stride` bytes from `offset`. The
+   * executor checked the layout against WebGL 2's rules. */
+  attribPointer(context: number, index: number, buffer: number, size: number, type: number, normalized: number,
+    stride: number, offset: number): number;
+  /** Enable (1) or disable (0) one array of the context's vertex array object. */
+  attribEnable(context: number, index: number, enabled: number): void;
+  /** Set one generic attribute's current value for the context's draws. */
+  attribCurrent(context: number, index: number, x: number, y: number, z: number, w: number): void;
   /** Create renderbuffer `renderbuffer` in the context with no storage. */
   createRenderbuffer(context: number, renderbuffer: number): number;
   /** Release one renderbuffer; the executor detached it from every

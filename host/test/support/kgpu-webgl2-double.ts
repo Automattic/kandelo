@@ -28,7 +28,13 @@
 // data at ELEMENT_ARRAY_BUFFER and to other data at any other target,
 // COPY_READ_BUFFER and COPY_WRITE_BUFFER included; an element buffer may
 // still bind to the copy targets, and an other-data buffer never to
-// ELEMENT_ARRAY_BUFFER.
+// ELEMENT_ARRAY_BUFFER. getBufferSubData reads a bound store within its
+// size. Vertex array objects hold the ELEMENT_ARRAY_BUFFER binding and
+// sixteen arrays, as ES 3.0 makes them (a default one when none is bound);
+// vertexAttribPointer takes the ARRAY_BUFFER binding with WebGL's rules
+// (WebGL 1.0 "Fixed point support", "Vertex Attribute Data Stride", "Buffer
+// Offset and Stride Requirements", and a nonzero offset needing a buffer);
+// generic attribute current values are context state.
 // Anything else throws, so a backend that starts using more of WebGL fails
 // loudly here instead of passing against a no-op. Browsers verify the real
 // thing.
@@ -58,6 +64,9 @@ const ALPHA = 0x1906, RGB = 0x1907, LUMINANCE = 0x1909, LUMINANCE_ALPHA = 0x190a
 const US_565 = 0x8363, US_4444 = 0x8033, US_5551 = 0x8034;
 const ARRAY_BUFFER = 0x8892, ELEMENT_ARRAY_BUFFER = 0x8893, COPY_READ_BUFFER = 0x8f36, COPY_WRITE_BUFFER = 0x8f37;
 const USAGES = [0x88e0, 0x88e4, 0x88e8];
+/** WebGL's vertexAttribPointer types that GLES 2.0 has: type -> bytes. */
+const ATTRIB_TYPE_SIZES: Record<number, number> = { 0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1406: 4 };
+const MAX_VERTEX_ATTRIBS = 16, CURRENT_VERTEX_ATTRIB = 0x8626;
 /** ES 2.0 Table 3.4, which WebGL 2 accepts as unsized formats: format/type
  * -> bytes per pixel. */
 const PIXEL_FORMATS: Record<string, number> = {
@@ -82,6 +91,18 @@ export interface DoubleTexture {
 /** A buffer: its store, its usage, and its WebGL buffer type once its
  * first bind has fixed it (WebGL 2.0 §5.1). */
 export interface DoubleBuffer { data: Uint8Array; usage: number; type: 'element' | 'other' | null; deleted: boolean }
+
+/** One generic attribute array of a vertex array object. */
+export interface DoubleAttrib {
+  enabled: boolean; buffer: DoubleBuffer | null; size: number; type: number; normalized: boolean; stride: number; offset: number;
+}
+/** A vertex array object: its ELEMENT_ARRAY_BUFFER binding and arrays. */
+export interface DoubleVertexArray { element: DoubleBuffer | null; attribs: DoubleAttrib[]; deleted: boolean }
+const newVertexArray = (): DoubleVertexArray => ({
+  element: null, deleted: false,
+  attribs: Array.from({ length: MAX_VERTEX_ATTRIBS }, () =>
+    ({ enabled: false, buffer: null, size: 4, type: 0x1406, normalized: false, stride: 0, offset: 0 })),
+});
 
 /** A renderbuffer: RGBA8 `pixels` (quantized to the format's bits), or
  * `depth` and `stencil` values as its format has them, once it has storage. */
@@ -200,6 +221,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   let unpackAlignment = 4;
   const textureBindings = new Map<number, DoubleTexture | null>();
   const bufferBindings = new Map<number, DoubleBuffer | null>();
+  const defaultVertexArray = newVertexArray();
+  let vertexArray = defaultVertexArray;
+  const current = Array.from({ length: MAX_VERTEX_ATTRIBS }, () => [0, 0, 0, 1]);
+  /** The buffer bound to `target`: ELEMENT_ARRAY_BUFFER's is the bound
+   * vertex array object's. */
+  const boundBuffer = (target: number) =>
+    (target === ELEMENT_ARRAY_BUFFER ? vertexArray.element : bufferBindings.get(target)) ?? null;
   /** The texture a face or texture target addresses, and its key's face. */
   const boundFor = (target: number): [DoubleTexture | null, number] => {
     if (target === TEXTURE_2D) return [textureBindings.get(TEXTURE_2D) ?? null, target];
@@ -351,6 +379,10 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (!buffer) return;
       buffer.deleted = true;
       for (const [target, bound] of bufferBindings) if (bound === buffer) bufferBindings.set(target, null);
+      // ES 3.0: a deleted buffer is detached from the bound vertex array
+      // object only.
+      if (vertexArray.element === buffer) vertexArray.element = null;
+      for (const a of vertexArray.attribs) if (a.buffer === buffer) a.buffer = null;
     },
     bindBuffer(target: number, buffer: DoubleBuffer | null) {
       if (![ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, COPY_READ_BUFFER, COPY_WRITE_BUFFER].includes(target)) return fail(INVALID_ENUM);
@@ -370,10 +402,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
           buffer.type = 'other';
         }
       }
-      bufferBindings.set(target, buffer);
+      if (target === ELEMENT_ARRAY_BUFFER) vertexArray.element = buffer;
+      else bufferBindings.set(target, buffer);
     },
     bufferData(target: number, sizeOrData: number | ArrayBufferView, usage: number) {
-      const buffer = bufferBindings.get(target);
+      const buffer = boundBuffer(target);
       if (!buffer) return fail(INVALID_OPERATION);
       if (!USAGES.includes(usage)) return fail(INVALID_ENUM);
       if (typeof sizeOrData === 'number') {
@@ -385,10 +418,52 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       buffer.usage = usage;
     },
     bufferSubData(target: number, offset: number, data: ArrayBufferView) {
-      const buffer = bufferBindings.get(target);
+      const buffer = boundBuffer(target);
       if (!buffer) return fail(INVALID_OPERATION);
       if (offset < 0 || offset + data.byteLength > buffer.data.byteLength) return fail(INVALID_VALUE);
       buffer.data.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset);
+    },
+    getBufferSubData(target: number, srcByteOffset: number, dst: ArrayBufferView) {
+      const buffer = boundBuffer(target);
+      if (!buffer) return fail(INVALID_OPERATION);
+      if (srcByteOffset < 0 || srcByteOffset + dst.byteLength > buffer.data.byteLength) return fail(INVALID_VALUE);
+      new Uint8Array(dst.buffer, dst.byteOffset, dst.byteLength)
+        .set(buffer.data.subarray(srcByteOffset, srcByteOffset + dst.byteLength));
+    },
+    createVertexArray: (): DoubleVertexArray => newVertexArray(),
+    deleteVertexArray(vao: DoubleVertexArray | null) {
+      if (!vao) return;
+      vao.deleted = true;
+      if (vertexArray === vao) vertexArray = defaultVertexArray;
+    },
+    bindVertexArray(vao: DoubleVertexArray | null) {
+      if (vao?.deleted) return fail(INVALID_OPERATION);
+      vertexArray = vao ?? defaultVertexArray;
+    },
+    vertexAttribPointer(index: number, size: number, type: number, normalized: boolean, stride: number, offset: number) {
+      if (index < 0 || index >= MAX_VERTEX_ATTRIBS || size < 1 || size > 4) return fail(INVALID_VALUE);
+      const unit = ATTRIB_TYPE_SIZES[type];
+      if (unit === undefined) return fail(INVALID_ENUM);
+      if (stride < 0 || stride > 255 || offset < 0) return fail(INVALID_VALUE);
+      if (stride % unit !== 0 || offset % unit !== 0) return fail(INVALID_OPERATION);
+      const buffer = bufferBindings.get(ARRAY_BUFFER) ?? null;
+      if (!buffer && offset !== 0) return fail(INVALID_OPERATION);
+      vertexArray.attribs[index] = { ...vertexArray.attribs[index]!, buffer, size, type, normalized, stride, offset };
+    },
+    enableVertexAttribArray(index: number) { gl.setAttribEnabled(index, true); },
+    disableVertexAttribArray(index: number) { gl.setAttribEnabled(index, false); },
+    setAttribEnabled(index: number, on: boolean) {
+      if (index < 0 || index >= MAX_VERTEX_ATTRIBS) return fail(INVALID_VALUE);
+      vertexArray.attribs[index]!.enabled = on;
+    },
+    vertexAttrib4f(index: number, x: number, y: number, z: number, w: number) {
+      if (index < 0 || index >= MAX_VERTEX_ATTRIBS) return fail(INVALID_VALUE);
+      current[index] = [x, y, z, w];
+    },
+    getVertexAttrib(index: number, pname: number): Float32Array | null {
+      if (index < 0 || index >= MAX_VERTEX_ATTRIBS) { fail(INVALID_VALUE); return null; }
+      if (pname !== CURRENT_VERTEX_ATTRIB) throw new Error('kgpu WebGL 2 double models only CURRENT_VERTEX_ATTRIB');
+      return Float32Array.from(current[index]!);
     },
     createTexture: (): DoubleTexture => ({ target: 0, images: new Map(), params: new Map(), deleted: false }),
     deleteTexture(texture: DoubleTexture | null) {

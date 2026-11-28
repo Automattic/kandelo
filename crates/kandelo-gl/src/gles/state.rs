@@ -12,13 +12,12 @@
 //! which `sync_clear_state` encodes as one `SetState` record before a
 //! clear that follows a change. State that only affects draws (blending,
 //! depth and stencil tests, culling, polygon offset, sample coverage,
-//! line width, depth range, vertex arrays, bindings) is modeled and
-//! queryable but not encoded: slice 4 brings draws, and encodes it then.
-//! Slice 4 must also lower three GLES 2.0 behaviours WebGL 2 refuses:
-//! blend factors that combine a constant color with a constant alpha,
-//! client-memory vertex arrays (WebGL 2 §6.2, §6.13), and `GL_FIXED`
-//! vertex attributes, a type WebGL's `vertexAttribPointer` does not
-//! accept.
+//! line width, depth range, bindings) is modeled and queryable but not
+//! encoded: slice 4b's draws encode it. The vertex arrays are encoded at
+//! draw time by `draw`, which also lowers the arrays WebGL 2 refuses
+//! (client memory, `GL_FIXED`, and strides and offsets outside WebGL's
+//! rules). Slice 4b must also lower blend factors that combine a constant
+//! color with a constant alpha, which WebGL 2 refuses (F5).
 //!
 //! Object names are bound here. Binding an unused nonzero name creates
 //! the object (§2.9, §3.7.13, §4.4.1, §4.4.3). Textures have their whole
@@ -377,17 +376,17 @@ impl ExecNames {
 
 /// One generic vertex attribute (tables 6.2 and 6.16).
 #[derive(Clone, Copy, Debug)]
-struct Attrib {
-    enabled: bool,
-    size: i32,
-    type_: GLenum,
-    normalized: bool,
-    stride: i32,
+pub(crate) struct Attrib {
+    pub(crate) enabled: bool,
+    pub(crate) size: i32,
+    pub(crate) type_: GLenum,
+    pub(crate) normalized: bool,
+    pub(crate) stride: i32,
     /// The pointer argument: an offset into `buffer`, or a client address
     /// when `buffer` is 0.
-    pointer: usize,
-    buffer: GLuint,
-    current: [f32; 4],
+    pub(crate) pointer: usize,
+    pub(crate) buffer: GLuint,
+    pub(crate) current: [f32; 4],
 }
 
 const ATTRIB: Attrib = Attrib {
@@ -440,6 +439,8 @@ pub struct State {
     error: GLenum,
     // 6.2 Vertex array data.
     attribs: [Attrib; MAX_VERTEX_ATTRIBS],
+    /// The vertex array state the executor holds, as encoded so far.
+    vertex_sent: super::draw::VertexSent,
     array_buffer: GLuint,
     element_array_buffer: GLuint,
     // 6.4 Transformation.
@@ -560,6 +561,7 @@ impl State {
         Self {
             error: GL_NO_ERROR,
             attribs: [ATTRIB; MAX_VERTEX_ATTRIBS],
+            vertex_sent: super::draw::VertexSent::new(),
             array_buffer: 0,
             element_array_buffer: 0,
             viewport: [0; 4],
@@ -1384,10 +1386,21 @@ impl State {
         exec
     }
 
-    /// The executor buffer names, for tests that fill the table.
-    #[cfg(test)]
+    /// The executor's buffer names: the draw-time staging buffers take
+    /// theirs from the same table (`draw`), and tests fill it.
     pub(crate) fn exec_buffers_mut(&mut self) -> &mut ExecNames {
         &mut self.exec_buffers
+    }
+
+    /// Generic attribute `index`'s state; `index` is below
+    /// `MAX_VERTEX_ATTRIBS`.
+    pub(crate) fn attrib(&self, index: usize) -> Attrib {
+        self.attribs[index]
+    }
+
+    /// The vertex array state the executor holds, as `draw` encodes it.
+    pub(crate) fn vertex_sent_mut(&mut self) -> &mut super::draw::VertexSent {
+        &mut self.vertex_sent
     }
 
     /// `glBindTexture` (§3.7.13): binding an unused name creates a texture

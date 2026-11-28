@@ -241,23 +241,32 @@ class GpuShell {
       texture_param: (context: number, texture: number, pname: number, value: number) =>
         b.textureParam(context >>> 0, texture >>> 0, pname >>> 0, value >>> 0),
       generate_mipmap: (context: number, texture: number) => b.generateMipmap(context >>> 0, texture >>> 0),
-      create_buffer: (context: number, buffer: number) => b.createBuffer(context >>> 0, buffer >>> 0),
-      destroy_buffer: (context: number, buffer: number) => b.destroyBuffer(context >>> 0, buffer >>> 0),
-      buffer_data: (context: number, buffer: number, size: number, usage: number, hasSrc: number, extents: number,
-        count: number) => {
+      create_buffer: (context: number, buffer: number, twin: number) => b.createBuffer(context >>> 0, buffer >>> 0, twin >>> 0),
+      destroy_buffer: (context: number, buffer: number, twin: number) =>
+        b.destroyBuffer(context >>> 0, buffer >>> 0, twin >>> 0),
+      buffer_data: (context: number, buffer: number, twin: number, size: number, usage: number, hasSrc: number,
+        extents: number, count: number) => {
         let data: Uint8Array | null = null;
         if (hasSrc !== 0) {
           const src = this.#gather(extents >>> 0, count >>> 0);
           if (typeof src === "number") return src;
           data = src;
         }
-        return b.bufferData(context >>> 0, buffer >>> 0, size >>> 0, usage >>> 0, data);
+        return b.bufferData(context >>> 0, buffer >>> 0, twin >>> 0, size >>> 0, usage >>> 0, data);
       },
-      buffer_sub_data: (context: number, buffer: number, offset: number, extents: number, count: number) => {
+      buffer_sub_data: (context: number, buffer: number, twin: number, offset: number, extents: number, count: number) => {
         const src = this.#gather(extents >>> 0, count >>> 0);
         if (typeof src === "number") return src;
-        return b.bufferSubData(context >>> 0, buffer >>> 0, offset >>> 0, src);
+        return b.bufferSubData(context >>> 0, buffer >>> 0, twin >>> 0, offset >>> 0, src);
       },
+      seed_buffer: (context: number, buffer: number, from: number, size: number, usage: number) =>
+        b.seedBuffer(context >>> 0, buffer >>> 0, from >>> 0, size >>> 0, usage >>> 0),
+      attrib_pointer: (context: number, index: number, buffer: number, size: number, type: number, normalized: number,
+        stride: number, offset: number) =>
+        b.attribPointer(context >>> 0, index >>> 0, buffer >>> 0, size, type >>> 0, normalized >>> 0, stride, offset >>> 0),
+      attrib_enable: (context: number, index: number, enabled: number) => b.attribEnable(context >>> 0, index >>> 0, enabled >>> 0),
+      attrib_current: (context: number, index: number, x: number, y: number, z: number, w: number) =>
+        b.attribCurrent(context >>> 0, index >>> 0, x, y, z, w),
       create_renderbuffer: (context: number, renderbuffer: number) => b.createRenderbuffer(context >>> 0, renderbuffer >>> 0),
       destroy_renderbuffer: (context: number, renderbuffer: number) => b.destroyRenderbuffer(context >>> 0, renderbuffer >>> 0),
       renderbuffer_storage: (context: number, renderbuffer: number, internalformat: number, width: number, height: number) =>

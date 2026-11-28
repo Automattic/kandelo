@@ -19,7 +19,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use kgpu_stream::{FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
+use kgpu_stream::{AttribPointer, FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::Extent;
 
@@ -27,6 +27,32 @@ use wasm_posix_shared::kgpu::Extent;
 /// enumerants.
 pub const CAP_SCISSOR_TEST: u32 = 0x0C11;
 pub const CAP_DITHER: u32 = 0x0BD0;
+
+/// One of the two platform buffers a kgpu buffer may have (Ruling S15).
+/// WebGL 2 fixes a buffer's type at its first bind (WebGL 2.0, "Buffer
+/// Object Binding"): element data may be bound as indices only, other data
+/// anywhere but as indices, and neither may be copied into the other
+/// ("Copying Buffers"). GLES 2.0 lets one buffer be both (§2.9), so the
+/// executor gives a kgpu buffer one platform buffer of each type it is used
+/// as. On the wire to a host it is 0 (other) or 1 (element).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Twin {
+    /// Other data: vertex arrays read it.
+    Other = 0,
+    /// Element data: indexed draws read it.
+    Element = 1,
+}
+
+impl Twin {
+    /// The twin of the other type.
+    pub fn opposite(self) -> Twin {
+        match self {
+            Twin::Other => Twin::Element,
+            Twin::Element => Twin::Other,
+        }
+    }
+}
 
 pub trait Backend {
     /// Accept a new context, which holds no surface yet. A backend that
@@ -136,22 +162,41 @@ pub trait Backend {
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32>;
     /// Derive levels 1.. from level 0.
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32>;
-    /// Create buffer `buffer` in the context with an empty store. The
-    /// executor has checked the name is nonzero and free. Failure is a
-    /// negative errno.
-    fn create_buffer(&mut self, context: u32, buffer: u32) -> Result<(), i32>;
-    /// Release one buffer.
-    fn destroy_buffer(&mut self, context: u32, buffer: u32);
-    /// Replace a buffer's store with `size` bytes and `usage` (one of
+    /// Create buffer `buffer`'s platform buffer of type `twin` in the
+    /// context with an empty store, fixing its type. The executor has
+    /// checked the name is nonzero and live, and creates each twin once.
+    /// An element twin's binds must leave the context's vertex array state
+    /// as it is. Failure is a negative errno.
+    fn create_buffer(&mut self, context: u32, buffer: u32, twin: Twin) -> Result<(), i32>;
+    /// Release one twin of a buffer.
+    fn destroy_buffer(&mut self, context: u32, buffer: u32, twin: Twin);
+    /// Replace a twin's store with `size` bytes and `usage` (one of
     /// `kgpu_stream::buf::USAGES`): from exactly the `size` bytes `src`
     /// covers, or zero-filled for `None`. The executor has checked `size`
-    /// against `buf::MAX_SIZE`. Failure (the platform refused it) is a
-    /// negative errno.
-    fn buffer_data(&mut self, context: u32, buffer: u32, size: u32, usage: u32, src: Option<&[Extent]>) -> Result<(), i32>;
-    /// Replace the bytes at `offset` of a buffer's store with exactly the
+    /// against `buf::MAX_SIZE`, and makes the same call for every twin the
+    /// buffer has. Failure (the platform refused it) is a negative errno.
+    fn buffer_data(&mut self, context: u32, buffer: u32, twin: Twin, size: u32, usage: u32, src: Option<&[Extent]>)
+        -> Result<(), i32>;
+    /// Replace the bytes at `offset` of a twin's store with exactly the
     /// bytes `src` covers; the executor has checked the region lies inside
     /// the store.
-    fn buffer_sub_data(&mut self, context: u32, buffer: u32, offset: u32, src: &[Extent]) -> Result<(), i32>;
+    fn buffer_sub_data(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, src: &[Extent]) -> Result<(), i32>;
+    /// Give the twin opposite `from`, just created, the `size` bytes of
+    /// `from`'s store and `usage`, copied on the platform without a guest
+    /// wait (for WebGL 2 a `getBufferSubData` of `from`, since WebGL 2
+    /// copies no data between the two types). Failure is a negative errno.
+    fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32>;
+    /// Make generic attribute `index`'s array read the other-data twin of
+    /// `pointer.buffer`, which exists, with the layout `pointer` gives. The
+    /// executor has checked it against `kgpu_stream::vtx`. The context's
+    /// vertex array state is its own: no other context's changes. Failure
+    /// (the platform refused it) is a negative errno.
+    fn attrib_pointer(&mut self, context: u32, pointer: &AttribPointer) -> Result<(), i32>;
+    /// Enable or disable one generic attribute's array.
+    fn attrib_enable(&mut self, context: u32, index: u32, enabled: bool);
+    /// Set one generic attribute's current value, which the context's
+    /// draws read while its array is disabled.
+    fn attrib_current(&mut self, context: u32, index: u32, value: [f32; 4]);
     /// Create renderbuffer `renderbuffer` in the context with no storage.
     /// The executor has checked the name is nonzero and free. Failure is a
     /// negative errno.
@@ -263,16 +308,24 @@ impl Backend for NullBackend {
     fn generate_mipmap(&mut self, _: u32, _: u32) -> Result<(), i32> {
         Err(ENODEV)
     }
-    fn create_buffer(&mut self, _: u32, _: u32) -> Result<(), i32> {
+    fn create_buffer(&mut self, _: u32, _: u32, _: Twin) -> Result<(), i32> {
         Err(ENODEV)
     }
-    fn destroy_buffer(&mut self, _: u32, _: u32) {}
-    fn buffer_data(&mut self, _: u32, _: u32, _: u32, _: u32, _: Option<&[Extent]>) -> Result<(), i32> {
+    fn destroy_buffer(&mut self, _: u32, _: u32, _: Twin) {}
+    fn buffer_data(&mut self, _: u32, _: u32, _: Twin, _: u32, _: u32, _: Option<&[Extent]>) -> Result<(), i32> {
         Err(ENODEV)
     }
-    fn buffer_sub_data(&mut self, _: u32, _: u32, _: u32, _: &[Extent]) -> Result<(), i32> {
+    fn buffer_sub_data(&mut self, _: u32, _: u32, _: Twin, _: u32, _: &[Extent]) -> Result<(), i32> {
         Err(ENODEV)
     }
+    fn seed_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn attrib_pointer(&mut self, _: u32, _: &AttribPointer) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn attrib_enable(&mut self, _: u32, _: u32, _: bool) {}
+    fn attrib_current(&mut self, _: u32, _: u32, _: [f32; 4]) {}
     fn create_renderbuffer(&mut self, _: u32, _: u32) -> Result<(), i32> {
         Err(ENODEV)
     }
@@ -433,14 +486,17 @@ pub enum Call {
     CreateBuffer {
         context: u32,
         buffer: u32,
+        twin: Twin,
     },
     DestroyBuffer {
         context: u32,
         buffer: u32,
+        twin: Twin,
     },
     BufferData {
         context: u32,
         buffer: u32,
+        twin: Twin,
         size: u32,
         usage: u32,
         src: Option<Vec<Extent>>,
@@ -448,8 +504,30 @@ pub enum Call {
     BufferSubData {
         context: u32,
         buffer: u32,
+        twin: Twin,
         offset: u32,
         src: Vec<Extent>,
+    },
+    SeedBuffer {
+        context: u32,
+        buffer: u32,
+        from: Twin,
+        size: u32,
+        usage: u32,
+    },
+    AttribPointer {
+        context: u32,
+        pointer: AttribPointer,
+    },
+    AttribEnable {
+        context: u32,
+        index: u32,
+        enabled: bool,
+    },
+    AttribCurrent {
+        context: u32,
+        index: u32,
+        value: [f32; 4],
     },
     CreateRenderbuffer {
         context: u32,
@@ -487,9 +565,10 @@ pub enum Call {
 /// Records every call so native tests can assert the exact sequence the
 /// executor issues. `lost`, `create_context_result`,
 /// `create_surface_result`, `texture_param_result`, `buffer_data_result`,
-/// `clear_result` and `blit_result` let a test model a lost device, a
-/// refused context, a failing allocation, a refused parameter, a refused
-/// upload, a refused clear and an image that cannot be a blit target.
+/// `seed_result`, `clear_result` and `blit_result` let a test model a lost
+/// device, a refused context, a failing allocation, a refused parameter, a
+/// refused upload, a refused seed, a refused clear and an image that cannot
+/// be a blit target.
 /// `read_rgba8` writes the pixel `read_pixel(x, y)` at each target
 /// position. Its renderer meets every required
 /// limit exactly unless `parameters` overrides a value; parameter queries
@@ -502,6 +581,7 @@ pub struct RecordingBackend {
     pub create_surface_result: Result<(), i32>,
     pub texture_param_result: Result<(), i32>,
     pub buffer_data_result: Result<(), i32>,
+    pub seed_result: Result<(), i32>,
     pub clear_result: Result<(), i32>,
     pub blit_result: Result<(), i32>,
     pub read_pixel: fn(i32, i32) -> [u8; 4],
@@ -519,6 +599,7 @@ impl RecordingBackend {
             create_surface_result: Ok(()),
             texture_param_result: Ok(()),
             buffer_data_result: Ok(()),
+            seed_result: Ok(()),
             clear_result: Ok(()),
             blit_result: Ok(()),
             read_pixel: |x, y| [x as u8, y as u8, 0x40, 0xff],
@@ -681,20 +762,35 @@ impl Backend for RecordingBackend {
         self.calls.push(Call::GenerateMipmap { context, texture });
         Ok(())
     }
-    fn create_buffer(&mut self, context: u32, buffer: u32) -> Result<(), i32> {
-        self.calls.push(Call::CreateBuffer { context, buffer });
+    fn create_buffer(&mut self, context: u32, buffer: u32, twin: Twin) -> Result<(), i32> {
+        self.calls.push(Call::CreateBuffer { context, buffer, twin });
         Ok(())
     }
-    fn destroy_buffer(&mut self, context: u32, buffer: u32) {
-        self.calls.push(Call::DestroyBuffer { context, buffer });
+    fn destroy_buffer(&mut self, context: u32, buffer: u32, twin: Twin) {
+        self.calls.push(Call::DestroyBuffer { context, buffer, twin });
     }
-    fn buffer_data(&mut self, context: u32, buffer: u32, size: u32, usage: u32, src: Option<&[Extent]>) -> Result<(), i32> {
-        self.calls.push(Call::BufferData { context, buffer, size, usage, src: src.map(<[Extent]>::to_vec) });
+    fn buffer_data(&mut self, context: u32, buffer: u32, twin: Twin, size: u32, usage: u32, src: Option<&[Extent]>)
+        -> Result<(), i32> {
+        self.calls.push(Call::BufferData { context, buffer, twin, size, usage, src: src.map(<[Extent]>::to_vec) });
         self.buffer_data_result
     }
-    fn buffer_sub_data(&mut self, context: u32, buffer: u32, offset: u32, src: &[Extent]) -> Result<(), i32> {
-        self.calls.push(Call::BufferSubData { context, buffer, offset, src: src.to_vec() });
+    fn buffer_sub_data(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, src: &[Extent]) -> Result<(), i32> {
+        self.calls.push(Call::BufferSubData { context, buffer, twin, offset, src: src.to_vec() });
         Ok(())
+    }
+    fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32> {
+        self.calls.push(Call::SeedBuffer { context, buffer, from, size, usage });
+        self.seed_result
+    }
+    fn attrib_pointer(&mut self, context: u32, pointer: &AttribPointer) -> Result<(), i32> {
+        self.calls.push(Call::AttribPointer { context, pointer: *pointer });
+        Ok(())
+    }
+    fn attrib_enable(&mut self, context: u32, index: u32, enabled: bool) {
+        self.calls.push(Call::AttribEnable { context, index, enabled });
+    }
+    fn attrib_current(&mut self, context: u32, index: u32, value: [f32; 4]) {
+        self.calls.push(Call::AttribCurrent { context, index, value });
     }
     fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32> {
         self.calls.push(Call::CreateRenderbuffer { context, renderbuffer });

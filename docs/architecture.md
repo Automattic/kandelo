@@ -7701,7 +7701,7 @@ described under
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 4`) |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 9`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, and one completion per record |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and writing read-back pixels at the extents a record names |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
@@ -7884,20 +7884,43 @@ upload). An unknown or duplicate name, a usage other than `STREAM_DRAW`,
 the store, and a source that is not READ or holds fewer than the size
 each fault the context. The stream carries no buffer target: GLES 2.0 lets
 one buffer hold vertices and indices, while WebGL 2 fixes a buffer's type
-at its first bind (WebGL 2.0 §5.1): `ELEMENT_ARRAY_BUFFER` makes it
-element data, and any other target, `COPY_READ_BUFFER` and
-`COPY_WRITE_BUFFER` included, makes it other data, which can never be
-bound as indices. The WebGL 2 backend fills stores through
-`COPY_WRITE_BUFFER` and checks `getError` after each fill, so every
-executor buffer is other data; slice 3 binds no index buffer. Slice 4's
-plan (Ruling S15) gives each GLES2 buffer up to two WebGL buffers, an
-element twin and an other-data twin, each created lazily at its first use
-of that kind. When the second is created, the GPU worker copies its
-contents from the first with `getBufferSubData`, with no guest wait; data
-ops update every twin that exists; and the element twin is filled through
-`ELEMENT_ARRAY_BUFFER` with a dedicated upload VAO bound, so the
-application's VAO state is untouched. Destroying a context deletes its
-buffers.
+at its first bind (WebGL 2.0, "Buffer Object Binding"):
+`ELEMENT_ARRAY_BUFFER` makes it element data, and any other target,
+`COPY_READ_BUFFER` and `COPY_WRITE_BUFFER` included, makes it other data,
+which can never be bound as indices, and no data is copied between the
+two types ("Copying Buffers"). So each kgpu buffer has up to two WebGL
+buffers, its twins (Ruling S15, `gpu_executor::backend::Twin`), and the
+executor, not the backend, decides which exist. A buffer has none until it
+is used: its first data op makes the other-data twin unless it already has
+a twin; an array (`AttribPointer`) needs the other-data twin and an
+indexed draw (slice 4b Task 5) the element twin. A twin made while the
+buffer has the other one is seeded from it by the GPU worker
+(`seed_buffer`: `getBufferSubData` of the first, then `bufferData` of the
+second) with no guest wait, from the store as the stream has left it at
+that point, since the executor's per-context store table follows
+execution. Every data op updates each twin the buffer has. The WebGL 2
+backend binds an other-data twin to `COPY_WRITE_BUFFER` for stores and to
+`ARRAY_BUFFER` for arrays, and an element twin to `ELEMENT_ARRAY_BUFFER`
+with an upload vertex array object of its own bound, since that binding is
+vertex array state, so no context's arrays change. It checks `getError`
+after each fill and seed. Destroying a buffer deletes its twins, and
+destroying a context deletes its buffers.
+
+Vertex arrays (stream version 9): `AttribPointer {index, buffer, size,
+type, normalized, stride, offset}` makes a generic attribute's array read
+a buffer of the context, `AttribEnable` enables or disables it, and
+`AttribCurrent` sets its current value, which a draw reads while the array
+is disabled. The executor refuses an index past 15, an unknown buffer
+(`ENOENT`), and any layout WebGL 2 refuses (`EINVAL`): a size outside 1-4,
+a type other than `BYTE`, `UNSIGNED_BYTE`, `SHORT`, `UNSIGNED_SHORT` and
+`FLOAT` (WebGL has no `GL_FIXED`), a stride past 255, and a stride or
+offset that is not a multiple of the type's size (WebGL 1.0, "Vertex
+Attribute Data Stride" and "Buffer Offset and Stride Requirements"). The
+guest driver lowers every GLES 2.0 array outside these rules first. The
+WebGL 2 backend gives each kgpu context one vertex array object, which
+holds its arrays and enables. Current values are GL context state that all
+kgpu contexts share, so the backend keeps each context's and sets them as
+they arrive; a draw must set the context's again before it runs (Task 5).
 
 Renderbuffers and framebuffer objects (stream version 6) are named the
 same way. `RenderbufferCreate` makes a renderbuffer with no storage,
@@ -8209,7 +8232,34 @@ its first store that has a size, so binding, and a zero-size store on a
 fresh buffer, encode nothing; data is copied at the call into a staging
 copy held with its stream until the submission retires, as for texture
 uploads. A store without data is zero-filled; GLES 2.0 leaves it
-undefined.
+undefined. The driver also keeps a copy of every store's contents
+(`Buffer::contents`), allocated with the store and updated by
+`glBufferSubData`: draws read it on the CPU (slice 4b F6, F7), for the
+indices whose range an indexed draw scans and for arrays WebGL 2 cannot
+read in place. Any buffer may later be bound as indices, so every buffer
+keeps one; reading the executor's back would make a draw wait.
+
+Draw-time vertex state (`gles/draw.rs`, slice 4b) lowers the GLES 2.0
+vertex arrays to the executor's, per generic attribute location, so
+attributes a program aliases to one location share it (F3). For a draw of
+`count` vertices from `first`, `stage_vertex_range` copies each enabled
+array the current program reads that WebGL 2 cannot read in place: client
+memory, `GL_FIXED` (converted to `GL_FLOAT`, F6), and a buffer array with
+a stride past 255 or a stride or offset that is not a multiple of its
+type's size, read from the driver's copy. The copy is tight and taken at
+the call (F7), so the application may change its memory once the call
+returns. `sync_vertex_arrays` uploads each copy into its location's own
+staging buffer, an executor buffer the driver owns whose store grows when
+a draw needs more, at the byte where a draw from `first` reads vertex
+`first`, so arrays read in place and staged ones share one vertex
+numbering. It then encodes, location by location, each array, enable and
+current value that differs from what the executor holds. An array nothing
+reads is not staged and is disabled for the executor, since WebGL refuses
+a draw with an enabled array that has no buffer. A staging store past
+64 MiB, or a copy that cannot be allocated, is `GL_OUT_OF_MEMORY`.
+`index_range` and `max_index` give an indexed draw's vertex range from its
+indices. The draw calls themselves, and their range checks, are slice 4b
+Task 5's.
 
 Shaders and programs (`gles/program.rs`, slice 4a) are decided by the
 driver's own GLSL ES 1.00 front end, `crates/kandelo-glsl`: it gives

@@ -18,6 +18,14 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 9 adds vertex attribute arrays (`vtx`): `AttribPointer`,
+//! `AttribEnable` and `AttribCurrent` set one generic attribute of the
+//! context's vertex array state, the source of a later draw's vertices. An
+//! array is always in a buffer of the context: the guest driver stages
+//! client-memory and `GL_FIXED` arrays into buffers first, since WebGL 2
+//! has neither. Version 8 streams are refused, since their executor knew no
+//! vertex arrays.
+//!
 //! Version 8 gives `TextureCopySub` the destination image's pixel pair and
 //! the bound color buffer's (`format`, `type_`, `source_format`,
 //! `source_type`), so the executor can make a copy between component sizes
@@ -66,7 +74,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 8;
+pub const KGPU_STREAM_VERSION: u16 = 9;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -104,6 +112,9 @@ pub const FRAMEBUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
 pub const FRAMEBUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
 pub const FRAMEBUFFER_ATTACH_PAYLOAD_SIZE: u32 = 24;
 pub const FRAMEBUFFER_BIND_PAYLOAD_SIZE: u32 = 4;
+pub const ATTRIB_POINTER_PAYLOAD_SIZE: u32 = 28;
+pub const ATTRIB_ENABLE_PAYLOAD_SIZE: u32 = 8;
+pub const ATTRIB_CURRENT_PAYLOAD_SIZE: u32 = 20;
 /// The largest payload of any op (`TextureCopySub`).
 pub const MAX_PAYLOAD_SIZE: u32 = TEXTURE_COPY_SUB_PAYLOAD_SIZE;
 const _: () = assert!(SET_STATE_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
@@ -606,6 +617,42 @@ pub mod fb {
     pub const MAX_FRAMEBUFFERS: usize = 16384;
 }
 
+/// Generic vertex attribute arrays as the stream carries them (GLES 2.0.25
+/// §2.7-2.8, as WebGL 2 accepts them). Every value is the OpenGL ES 2.0
+/// enumerant, which WebGL 2 shares.
+///
+/// WHY here: the guest driver lowers every GLES 2.0 array WebGL 2 refuses
+/// (client memory, `GL_FIXED`, a stride past `MAX_STRIDE`, an offset or
+/// stride that is not a multiple of the type's size) before it encodes one,
+/// and the executor refuses any such record, so both read one definition.
+pub mod vtx {
+    pub const BYTE: u32 = 0x1400;
+    pub const UNSIGNED_BYTE: u32 = 0x1401;
+    pub const SHORT: u32 = 0x1402;
+    pub const UNSIGNED_SHORT: u32 = 0x1403;
+    pub const FLOAT: u32 = 0x1406;
+    /// GLES 2.0's 16.16 fixed-point type, which WebGL does not support
+    /// (WebGL 1.0, "Fixed point support"): never on the wire.
+    pub const FIXED: u32 = 0x140C;
+    /// The types an `AttribPointer` may name: §2.8's, without `FIXED`.
+    pub const TYPES: [u32; 5] = [BYTE, UNSIGNED_BYTE, SHORT, UNSIGNED_SHORT, FLOAT];
+    /// WebGL's largest stride (WebGL 1.0, "Vertex Attribute Data Stride");
+    /// GLES 2.0 has no limit.
+    pub const MAX_STRIDE: i32 = 255;
+    /// The generic attributes, `GL_MAX_VERTEX_ATTRIBS`.
+    pub const MAX_ATTRIBS: u32 = super::limits::MAX_VERTEX_ATTRIBS as u32;
+
+    /// Bytes per component of one of `TYPES`, `None` for any other type.
+    pub fn type_size(type_: u32) -> Option<u32> {
+        match type_ {
+            BYTE | UNSIGNED_BYTE => Some(1),
+            SHORT | UNSIGNED_SHORT => Some(2),
+            FLOAT => Some(4),
+            _ => None,
+        }
+    }
+}
+
 /// How a renderer value must compare with the driver's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bound {
@@ -724,6 +771,15 @@ pub enum Op {
     /// Make a framebuffer object the target of clears, reads and copies; 0
     /// makes the bound surface the target again.
     FramebufferBind = 27,
+    /// Make generic attribute `index`'s array read `size` components of
+    /// `type_` (one of `vtx::TYPES`) from buffer `buffer`, starting at
+    /// `offset`, every `stride` bytes (0: tightly packed).
+    AttribPointer = 28,
+    /// Enable or disable generic attribute `index`'s array.
+    AttribEnable = 29,
+    /// Set generic attribute `index`'s current value, which a draw reads
+    /// while its array is disabled.
+    AttribCurrent = 30,
 }
 
 impl Op {
@@ -756,6 +812,9 @@ impl Op {
             25 => Some(Op::FramebufferDestroy),
             26 => Some(Op::FramebufferAttach),
             27 => Some(Op::FramebufferBind),
+            28 => Some(Op::AttribPointer),
+            29 => Some(Op::AttribEnable),
+            30 => Some(Op::AttribCurrent),
             _ => None,
         }
     }
@@ -789,6 +848,9 @@ impl Op {
             Op::FramebufferDestroy => FRAMEBUFFER_DESTROY_PAYLOAD_SIZE,
             Op::FramebufferAttach => FRAMEBUFFER_ATTACH_PAYLOAD_SIZE,
             Op::FramebufferBind => FRAMEBUFFER_BIND_PAYLOAD_SIZE,
+            Op::AttribPointer => ATTRIB_POINTER_PAYLOAD_SIZE,
+            Op::AttribEnable => ATTRIB_ENABLE_PAYLOAD_SIZE,
+            Op::AttribCurrent => ATTRIB_CURRENT_PAYLOAD_SIZE,
         }
     }
 }
@@ -825,6 +887,24 @@ pub enum Command {
     FramebufferDestroy { framebuffer: u32 },
     FramebufferAttach(FramebufferAttach),
     FramebufferBind { framebuffer: u32 },
+    AttribPointer(AttribPointer),
+    /// Two words: `index`, then `enabled` as 0 or 1.
+    AttribEnable { index: u32, enabled: bool },
+    /// `index`, then the four components.
+    AttribCurrent { index: u32, value: [f32; 4] },
+}
+
+/// `AttribPointer`'s payload: seven words in this order, `normalized` as 0
+/// or 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttribPointer {
+    pub index: u32,
+    pub buffer: u32,
+    pub size: i32,
+    pub type_: u32,
+    pub normalized: bool,
+    pub stride: i32,
+    pub offset: u32,
 }
 
 /// `FramebufferAttach`'s payload: six words in this order. `kind` is
@@ -1121,6 +1201,14 @@ impl<'a> Encoder<'a> {
                 &[a.framebuffer, a.attachment, a.kind, a.name, a.target, a.level as u32],
             ),
             Command::FramebufferBind { framebuffer } => self.words(Op::FramebufferBind, &[framebuffer]),
+            Command::AttribPointer(a) => self.words(
+                Op::AttribPointer,
+                &[a.index, a.buffer, a.size as u32, a.type_, u32::from(a.normalized), a.stride as u32, a.offset],
+            ),
+            Command::AttribEnable { index, enabled } => self.words(Op::AttribEnable, &[index, u32::from(enabled)]),
+            Command::AttribCurrent { index, value: [x, y, z, w] } => {
+                self.words(Op::AttribCurrent, &[index, x.to_bits(), y.to_bits(), z.to_bits(), w.to_bits()])
+            }
         }
     }
 
@@ -1166,6 +1254,14 @@ fn i32_at(b: &[u8], i: usize) -> i32 {
 }
 fn f32_at(b: &[u8], i: usize) -> f32 {
     f32::from_bits(u32_at(b, i))
+}
+/// A boolean word: `None` unless it is 0 or 1.
+fn flag_at(b: &[u8], i: usize) -> Option<bool> {
+    match u32_at(b, i) {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
 }
 
 /// Validates the stream header and bounds the record region to the
@@ -1352,6 +1448,23 @@ impl<'a> RecordIter<'a> {
                 level: i32_at(p, 20),
             }),
             Op::FramebufferBind => Command::FramebufferBind { framebuffer: u32_at(p, 0) },
+            Op::AttribPointer => Command::AttribPointer(AttribPointer {
+                index: u32_at(p, 0),
+                buffer: u32_at(p, 4),
+                size: i32_at(p, 8),
+                type_: u32_at(p, 12),
+                normalized: flag_at(p, 16).ok_or(StreamError::BadField { op })?,
+                stride: i32_at(p, 20),
+                offset: u32_at(p, 24),
+            }),
+            Op::AttribEnable => Command::AttribEnable {
+                index: u32_at(p, 0),
+                enabled: flag_at(p, 4).ok_or(StreamError::BadField { op })?,
+            },
+            Op::AttribCurrent => Command::AttribCurrent {
+                index: u32_at(p, 0),
+                value: [f32_at(p, 4), f32_at(p, 8), f32_at(p, 12), f32_at(p, 16)],
+            },
         };
         self.rest = &b[total..];
         Ok(cmd)
@@ -1798,6 +1911,81 @@ mod tests {
             pack_rgba8(&[b; 4], RGBA, UNSIGNED_SHORT_4_4_4_4, &mut out);
             assert_eq!(u16::from_le_bytes([out[0], out[1]]), v << 12 | v << 8 | v << 4 | v);
         }
+    }
+
+    #[test]
+    fn vertex_ops_round_trip() {
+        let pointer = AttribPointer {
+            index: 3,
+            buffer: 9,
+            size: 2,
+            type_: vtx::UNSIGNED_SHORT,
+            normalized: true,
+            stride: 12,
+            offset: 4,
+        };
+        let commands = [
+            Command::AttribPointer(pointer),
+            Command::AttribPointer(AttribPointer { normalized: false, ..pointer }),
+            Command::AttribEnable { index: 15, enabled: true },
+            Command::AttribEnable { index: 0, enabled: false },
+            Command::AttribCurrent { index: 7, value: [0.5, -1.0, 2.0, 1.0] },
+        ];
+        let mut buf = [0u8; 512];
+        let mut e = Encoder::new(&mut buf, 9);
+        for c in &commands {
+            e.command(c).unwrap();
+        }
+        let n = e.finish().unwrap();
+        let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(decoded, commands);
+        let payloads: u32 = [28, 28, 8, 8, 20].iter().sum();
+        assert_eq!(n, STREAM_HEADER_SIZE + commands.len() * RECORD_HEADER_SIZE + payloads as usize);
+    }
+
+    #[test]
+    fn vertex_flags_other_than_0_or_1_are_refused() {
+        // A boolean word is 0 or 1; any other value is a field a reader
+        // would silently misread.
+        let mut buf = [0u8; 128];
+        let mut e = Encoder::new(&mut buf, 1);
+        e.command(&Command::AttribEnable { index: 1, enabled: true }).unwrap();
+        let n = e.finish().unwrap();
+        let mut bad = buf[..n].to_vec();
+        bad[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 4] = 2;
+        let r: Vec<_> = decode(&bad).unwrap().records.collect();
+        assert_eq!(r, vec![Err(StreamError::BadField { op: Op::AttribEnable as u16 })]);
+
+        let mut buf = [0u8; 128];
+        let mut e = Encoder::new(&mut buf, 1);
+        let pointer = AttribPointer { index: 0, buffer: 1, size: 4, type_: vtx::FLOAT, normalized: false, stride: 0, offset: 0 };
+        e.command(&Command::AttribPointer(pointer)).unwrap();
+        let n = e.finish().unwrap();
+        let mut bad = buf[..n].to_vec();
+        // `normalized` is the fifth word.
+        bad[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 16..][..4].copy_from_slice(&0x100u32.to_le_bytes());
+        let r: Vec<_> = decode(&bad).unwrap().records.collect();
+        assert_eq!(r, vec![Err(StreamError::BadField { op: Op::AttribPointer as u16 })]);
+    }
+
+    #[test]
+    fn vertex_tables_follow_webgl() {
+        // WebGL's vertexAttribPointer types that GLES 2.0 also has (§2.8;
+        // WebGL has no GL_FIXED), their sizes, and its stride limit.
+        assert_eq!(vtx::TYPES, [0x1400, 0x1401, 0x1402, 0x1403, 0x1406]);
+        assert_eq!(vtx::TYPES.map(|t| vtx::type_size(t).unwrap()), [1, 1, 2, 2, 4]);
+        assert_eq!((vtx::FIXED, vtx::type_size(vtx::FIXED)), (0x140C, None));
+        assert_eq!(vtx::MAX_STRIDE, 255);
+        assert_eq!(vtx::MAX_ATTRIBS, limits::MAX_VERTEX_ATTRIBS as u32);
+    }
+
+    #[test]
+    fn rejects_version_8_stream() {
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v8 = buf[..n].to_vec();
+        v8[4..6].copy_from_slice(&8u16.to_le_bytes());
+        assert_eq!(decode(&v8).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

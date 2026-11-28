@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x8u)
+#define KGPU_STREAM_VERSION (0x9u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -36,6 +36,10 @@
 #define KGPU_OP_FRAMEBUFFER_DESTROY (25u)
 #define KGPU_OP_FRAMEBUFFER_ATTACH (26u)
 #define KGPU_OP_FRAMEBUFFER_BIND (27u)
+#define KGPU_OP_ATTRIB_POINTER (28u)
+#define KGPU_OP_ATTRIB_ENABLE (29u)
+#define KGPU_OP_ATTRIB_CURRENT (30u)
+#define KGPU_MAX_VERTEX_STRIDE (255u)
 #define KGPU_MAX_SURFACE_DIM (4096u)
 #define KGPU_BUFFER_MAX_SIZE (67108864u)
 #define KGPU_CLEAR_COLOR_BIT (0x4000u)
@@ -150,6 +154,9 @@ struct __attribute__((packed)) kgpu_framebuffer_create { uint32_t framebuffer; }
 struct __attribute__((packed)) kgpu_framebuffer_destroy { uint32_t framebuffer; };
 struct __attribute__((packed)) kgpu_framebuffer_attach { uint32_t framebuffer, attachment, kind, name, target; int32_t level; };
 struct __attribute__((packed)) kgpu_framebuffer_bind { uint32_t framebuffer; };
+struct __attribute__((packed)) kgpu_attrib_pointer { uint32_t index, buffer; int32_t size; uint32_t type, normalized; int32_t stride; uint32_t offset; };
+struct __attribute__((packed)) kgpu_attrib_enable { uint32_t index, enabled; };
+struct __attribute__((packed)) kgpu_attrib_current { uint32_t index; float value[4]; };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct kgpu_stream_header) == 16, "kgpu_stream_header ABI size");
@@ -181,6 +188,9 @@ _Static_assert(sizeof(struct kgpu_framebuffer_create) == 4, "kgpu_framebuffer_cr
 _Static_assert(sizeof(struct kgpu_framebuffer_destroy) == 4, "kgpu_framebuffer_destroy ABI size");
 _Static_assert(sizeof(struct kgpu_framebuffer_attach) == 24, "kgpu_framebuffer_attach ABI size");
 _Static_assert(sizeof(struct kgpu_framebuffer_bind) == 4, "kgpu_framebuffer_bind ABI size");
+_Static_assert(sizeof(struct kgpu_attrib_pointer) == 28, "kgpu_attrib_pointer ABI size");
+_Static_assert(sizeof(struct kgpu_attrib_enable) == 8, "kgpu_attrib_enable ABI size");
+_Static_assert(sizeof(struct kgpu_attrib_current) == 20, "kgpu_attrib_current ABI size");
 #endif
 
 #endif /* KANDELO_KGPU_STREAM_H */
