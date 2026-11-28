@@ -21,13 +21,13 @@ void MakeGlobalStrong(Isolate* isolate,const std::shared_ptr<GlobalRoot>& root){
   CancelGlobalCallback(root);
   if(!root->weakMode)return;
   JSContext* cx=state->cx;CHECK(cx);
-  JS::RootedValue value(cx,JS::ObjectOrNullValue(root->weak));
+  JS::RootedValue value(cx,JS::ObjectOrNullValue(root->ReadWeakTarget()));
   // Remove weak tracking before publishing a strong edge. Otherwise stale
   // tracking records can become an unintended strong owner after retirement.
   std::erase(state->weakGlobals,root);
   CHECK(root->strong&&!root->strong->cell().value.initialized());
-  if(root->weak)root->strong->cell().value.init(cx,value);
-  root->weak=nullptr;root->weakMode=false;
+  if(value.isObject())root->strong->cell().value.init(cx,value);
+  root->SetWeakTarget(nullptr);root->weakMode=false;
 }
 void MakeGlobalWeakTenured(Isolate* isolate,const std::shared_ptr<GlobalRoot>& root){
   if(!root||root->weakMode||!root->strong||!root->strong->cell().value.initialized())return;
@@ -70,8 +70,9 @@ void ReadPersistentComparisonValue(const PersistentCell* cell, Frame& frame,
   // stable for type/layout, but equality must read the actual live weak edge.
   // Stack roots protect the comparison without changing persistent liveness.
   if (root->weakMode) {
-    CHECK(root->weak);
-    output.setObject(*root->weak);
+    JSObject* target = root->ReadWeakTarget();
+    CHECK(target);
+    output.setObject(*target);
   } else {
     CHECK(root->strong->cell().value.initialized());
     output.set(root->strong->cell().value);
@@ -128,8 +129,8 @@ void WeakenPersistentCell(PersistentCell* cell,std::function<void(Isolate*)> cal
   if(Frame::current)CHECK(state==Frame::current->state);
   auto& root=cell->root;
   CHECK(!GlobalRootIsEmpty(root));
-  // Promotion can itself collect. Publish the callback only after the target
-  // is tenured, while its persistent still protects it throughout promotion.
+  // Finish installing the weak edge before publishing the callback. Neither
+  // steady-state weakening nor its native bookkeeping triggers a collection.
   CancelGlobalCallback(root);
   if(!root->weakMode){
     // Dropping another native reference from a GC callback can restore its
