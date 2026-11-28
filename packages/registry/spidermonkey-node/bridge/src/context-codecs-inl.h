@@ -632,34 +632,31 @@ void ReportNodePrivateReadError(JSContext* cx, JS::HandleString name,
 
 void ReportNodeSymbolToStringError(JSContext* cx) {
   auto format = [](void*, unsigned) -> const JSErrorFormatString* {
-    static constexpr JSErrorFormatString error = {
-        "JSMSG_SYMBOL_TO_STRING",
-        "Cannot convert a Symbol value to a string",
-        0,
-        JSEXN_TYPEERR};
+    static constexpr auto error = NodeDiagnosticFormat(
+        "JSMSG_SYMBOL_TO_STRING", node_diagnostics::kSymbolToString);
     return &error;
   };
   JS_ReportErrorNumberASCII(cx, format, nullptr, JSMSG_SYMBOL_TO_STRING);
 }
 
 void ReportNodeStringRepeatError(JSContext* cx, double count) {
-  if (count < 0 || !std::isfinite(count)) {
+  if (node_diagnostics::IsInvalidRepeatCount(count)) {
     JS::RootedValue value(cx, JS::DoubleValue(count));
     JS::RootedString string(cx, JS::ToString(cx, value));
     if (!string) return;
     auto bytes = JS_EncodeStringToUTF8(cx, string);
     if (!bytes) return;
     auto format = [](void*, unsigned) -> const JSErrorFormatString* {
-      static constexpr JSErrorFormatString error = {
-          "NodeInvalidRepeatCount", "Invalid count value: {0}", 1, JSEXN_RANGEERR};
+      static constexpr auto error = NodeDiagnosticFormat(
+          "NodeInvalidRepeatCount", node_diagnostics::kInvalidRepeatCount);
       return &error;
     };
     JS_ReportErrorNumberUTF8(cx, format, nullptr, 0, bytes.get());
     return;
   }
   auto format = [](void*, unsigned) -> const JSErrorFormatString* {
-    static constexpr JSErrorFormatString error = {
-        "NodeInvalidStringLength", "Invalid string length", 0, JSEXN_RANGEERR};
+    static constexpr auto error = NodeDiagnosticFormat(
+        "NodeInvalidStringLength", node_diagnostics::kInvalidStringLength);
     return &error;
   };
   JS_ReportErrorNumberUTF8(cx, format, nullptr, 0);
@@ -671,8 +668,8 @@ void ReportNodeTypedArrayLength(JSContext* cx, JS::HandleValue length) {
   auto bytes = JS_EncodeStringToUTF8(cx, string);
   if (!bytes) return;
   auto format = [](void*, unsigned) -> const JSErrorFormatString* {
-    static constexpr JSErrorFormatString error = {
-        "JSMSG_BAD_ARRAY_LENGTH", "Invalid typed array length: {0}", 1, JSEXN_RANGEERR};
+    static constexpr auto error = NodeDiagnosticFormat(
+        "JSMSG_BAD_ARRAY_LENGTH", node_diagnostics::kTypedArrayLength);
     return &error;
   };
   JS_ReportErrorNumberUTF8(cx, format, nullptr, JSMSG_BAD_ARRAY_LENGTH, bytes.get());

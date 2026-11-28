@@ -83,6 +83,7 @@
 #include "kandelo-node/engine-process.h"
 #include "kandelo-node/engine-build-identity.h"
 #include "kandelo-node/node-stencil-cache-format.h"
+#include "kandelo-node/node-diagnostic-policy.h"
 #include "util/StringBuilder.h"
 #include "util/Unicode.h"
 #pragma push_macro("NO_DATA")
@@ -107,6 +108,27 @@
 #include "vm/JSAtomUtils-inl.h"
 #include "vm/Realm-inl.h"
 #pragma pop_macro("NO_DATA")
+
+namespace {
+namespace node_diagnostics = kandelo::node::diagnostics;
+
+constexpr JSErrorFormatString NodeDiagnosticFormat(
+    const char* name, node_diagnostics::Format format) {
+  int16_t exceptionType = JSEXN_ERR;
+  switch (format.kind) {
+    case node_diagnostics::ErrorKind::Syntax:
+      exceptionType = JSEXN_SYNTAXERR;
+      break;
+    case node_diagnostics::ErrorKind::Type:
+      exceptionType = JSEXN_TYPEERR;
+      break;
+    case node_diagnostics::ErrorKind::Range:
+      exceptionType = JSEXN_RANGEERR;
+      break;
+  }
+  return {name, format.message, format.argumentCount, exceptionType};
+}
+}  // namespace
 
 namespace api = v8;
 #include "kandelo-node/engine-construction-history-inl.h"

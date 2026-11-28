@@ -107,12 +107,12 @@ JSContext* NativeCompilationContext(JSContext* cx){
 // diagnostic for an import nested inside an otherwise valid module.
 template <bool InModule>
 const JSErrorFormatString* NodeParserErrorFormat(void* data, unsigned number) {
-  static constexpr JSErrorFormatString constInitializer = {
-      "JSMSG_BAD_CONST_DECL", "Missing initializer in const declaration", 0, JSEXN_SYNTAXERR};
-  static constexpr JSErrorFormatString destructuringInitializer = {
-      "JSMSG_BAD_DESTRUCT_DECL", "Missing initializer in destructuring declaration", 0, JSEXN_SYNTAXERR};
-  static constexpr JSErrorFormatString scriptImport = {
-      "JSMSG_IMPORT_DECL_AT_TOP_LEVEL", "Cannot use import statement outside a module", 0, JSEXN_SYNTAXERR};
+  static constexpr auto constInitializer = NodeDiagnosticFormat(
+      "JSMSG_BAD_CONST_DECL", node_diagnostics::kMissingConstInitializer);
+  static constexpr auto destructuringInitializer = NodeDiagnosticFormat(
+      "JSMSG_BAD_DESTRUCT_DECL", node_diagnostics::kMissingDestructuringInitializer);
+  static constexpr auto scriptImport = NodeDiagnosticFormat(
+      "JSMSG_IMPORT_DECL_AT_TOP_LEVEL", node_diagnostics::kScriptImport);
   switch (number) {
     case JSMSG_BAD_CONST_DECL:
       return &constInitializer;

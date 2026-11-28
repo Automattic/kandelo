@@ -66,7 +66,7 @@ def build(args):
     names = [
         'native-engine.cpp', 'codecs.cpp', 'engine-native-api.h', 'engine-state.h', 'engine-source-registry-inl.h', 'engine-buffer-owner-inl.h', 'engine-construction-history-inl.h',
         'engine-constructor-names-inl.h',
-        'error-stack.cpp', 'error-stack.h', 'native-source-location.h',
+        'error-stack.cpp', 'error-stack.h', 'native-source-location.h', 'node-diagnostic-policy.h',
         'engine-maybe-api.h', 'engine-wire-codec.h', 'engine-value-wire-codecs-inl.h', 'engine-serialization-codecs-inl.h',
         'fast-call-metadata.cpp', 'metadata-values-codecs-inl.h', 'data-array-codecs-inl.h', 'engine-script-api.h', 'engine-script-codecs-inl.h', 'engine-decoded-origin-inl.h',
         'node-stencil-cache-format.h', 'engine-code-cache-codecs-inl.h',

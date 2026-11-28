@@ -13,8 +13,11 @@ resolver downloads/verifies it; recipes stage private copies below their work
 roots. No upstream Node checkout or generated execution reports are vendored.
 
 - `spidermonkey-core`: the standalone engine and reviewed engine patches.
-- `bridge/`: this package's internal engine adapter, source preparation tools,
-  source contracts and native lifetime interfaces.
+- `bridge/`: the engine adapter, Node compatibility policy, source preparation
+  tools, and native lifetime interfaces. The diagnostic policy header defines
+  message text, category, and argument count in standard C++. The SpiderMonkey
+  adapter maps native report categories and converts actual diagnostic values
+  before reporting them.
 - This package: Node's original build, target/engine patches, provider setup and
   the approved native Amaro/Undici bindings.
 - `node-browser-bundle`: installed names, unchanged npm and lazy archive.
