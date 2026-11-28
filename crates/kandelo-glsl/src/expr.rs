@@ -1,68 +1,122 @@
-//! Expressions (GLSL ES 1.00.17 Chapter 5): resolution of names.
+//! Expressions (GLSL ES 1.00.17 Chapter 5) and calls (§6.1, Chapter 8).
 //!
-//! Typing of operators, constructors, swizzles and calls is not checked
-//! yet; such an expression has the error type, which matches anything.
+//! Every expression gets a type, recorded in the tree. There are no
+//! implicit conversions: operands, assignments, initializers, arguments
+//! and returns must match exactly (§5.8, §5.9, §6.1). The checker walks
+//! a [`Chain`] left to right, so an operator chain of any length costs no
+//! stack (ruling E7).
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::Stage;
 use crate::ast::*;
-use crate::check::Checker;
-use crate::fold::Value;
-use crate::scope::Entry;
+use crate::builtins::{self, Lookup};
+use crate::scope::{Entry, Storage};
 use crate::source::SourceLoc;
 use crate::symbol::Symbol;
-use crate::types::Type;
+use crate::types::{Base, Scalar, StructId, Type};
+
+/// The component sets of a swizzle (§5.5).
+const SWIZZLE_SETS: [&[u8; 4]; 3] = [b"xyzw", b"rgba", b"stpq"];
+
+/// A swizzle's components: their indices and whether one repeats.
+fn swizzle(name: &str) -> Result<(Vec<u8>, bool), &'static str> {
+    let bytes = name.as_bytes();
+    let set = SWIZZLE_SETS
+        .iter()
+        .find(|s| bytes.first().is_some_and(|b| s.contains(b)))
+        .ok_or("is not a swizzle")?;
+    let mut out = Vec::new();
+    for b in bytes {
+        match set.iter().position(|c| c == b) {
+            Some(i) => out.push(i as u8),
+            None if SWIZZLE_SETS.iter().any(|s| s.contains(b)) => {
+                return Err("mixes components of different sets: they must come from the same set");
+            }
+            None => return Err("is not a swizzle"),
+        }
+    }
+    if out.len() > 4 {
+        return Err("selects more than 4 components: a swizzle selects at most 4");
+    }
+    let repeats = (0..out.len()).any(|i| out[..i].contains(&out[i]));
+    Ok((out, repeats))
+}
+
+fn op_text(op: BinaryOp) -> &'static str {
+    match op {
+        BinaryOp::Multiply => "*",
+        BinaryOp::Divide => "/",
+        BinaryOp::Add => "+",
+        BinaryOp::Subtract => "-",
+        BinaryOp::Less => "<",
+        BinaryOp::Greater => ">",
+        BinaryOp::LessEqual => "<=",
+        BinaryOp::GreaterEqual => ">=",
+        BinaryOp::Equal => "==",
+        BinaryOp::NotEqual => "!=",
+        BinaryOp::LogicalAnd => "&&",
+        BinaryOp::LogicalXor => "^^",
+        BinaryOp::LogicalOr => "||",
+    }
+}
+
+fn assign_binary(op: AssignOp) -> Option<BinaryOp> {
+    match op {
+        AssignOp::Assign => None,
+        AssignOp::Multiply => Some(BinaryOp::Multiply),
+        AssignOp::Divide => Some(BinaryOp::Divide),
+        AssignOp::Add => Some(BinaryOp::Add),
+        AssignOp::Subtract => Some(BinaryOp::Subtract),
+    }
+}
 
 impl Checker<'_> {
     /// Checks `e`, records its type in it and returns the type.
     pub(crate) fn expr(&mut self, e: &mut Expr) -> Type {
+        let loc = e.loc;
         let ty = match &mut e.kind {
             ExprKind::Identifier(sym, var) => {
-                let (ty, id) = self.variable(*sym, e.loc);
+                let (ty, id) = self.variable(*sym, loc);
                 *var = id;
                 ty
             }
             ExprKind::IntConstant(_) => Type::INT,
             ExprKind::FloatConstant(_) => Type::FLOAT,
             ExprKind::BoolConstant(_) => Type::BOOL,
-            ExprKind::Index(a, b) | ExprKind::Assign(_, a, b) => {
-                self.expr(a);
-                self.expr(b);
-                Type::ERROR
+            ExprKind::Index(base, index) => self.index(base, index),
+            ExprKind::Field(base, name) => {
+                let name = *name;
+                self.field(base, name)
             }
-            ExprKind::Field(a, _) | ExprKind::Unary(_, a) => {
-                self.expr(a);
-                Type::ERROR
+            ExprKind::Call(call) => self.call(call, loc),
+            ExprKind::Unary(op, operand) => {
+                let op = *op;
+                self.unary(op, operand, loc)
             }
-            ExprKind::Call(c) => {
-                for a in &mut c.args {
-                    self.expr(a);
-                }
-                Type::ERROR
+            ExprKind::Binary(chain) => self.chain(chain),
+            ExprKind::Assign(op, lhs, rhs) => {
+                let op = *op;
+                self.assign(op, lhs, rhs, loc)
             }
-            ExprKind::Binary(chain) => {
-                self.expr(&mut chain.first);
-                for l in &mut chain.rest {
-                    self.expr(&mut l.operand);
-                }
-                Type::ERROR
-            }
-            ExprKind::Conditional(a, b, c) => {
-                self.expr(a);
-                self.expr(b);
-                self.expr(c);
-                Type::ERROR
-            }
+            ExprKind::Conditional(c, a, b) => self.conditional(c, a, b),
             ExprKind::Comma(list) => {
+                let mut ty = Type::ERROR;
                 for x in list {
-                    self.expr(x);
+                    ty = self.expr(x);
                 }
-                Type::ERROR
+                ty
             }
         };
         e.ty = self.types.intern(ty);
         ty
+    }
+
+    /// The type an expression recorded.
+    pub(crate) fn type_of(&self, e: &Expr) -> Type {
+        self.types.get(e.ty)
     }
 
     /// The variable a name in an expression denotes (§4.2): its type and
@@ -92,30 +146,649 @@ impl Checker<'_> {
         }
     }
 
-    /// The value of a constant expression (§5.10), or `None`. Only
-    /// literals and const variables are folded so far.
-    pub(crate) fn constant(&mut self, e: &Expr) -> Option<Vec<Value>> {
-        match &e.kind {
-            ExprKind::IntConstant(v) => Some(Vec::from([Value::Int(*v as i32)])),
-            ExprKind::FloatConstant(v) => Some(Vec::from([Value::Float(*v)])),
-            ExprKind::BoolConstant(v) => Some(Vec::from([Value::Bool(*v)])),
-            ExprKind::Identifier(_, id) if *id != VarId::NONE => {
-                self.vars[id.0 as usize].value.clone()
+    // ---- Subscripts and fields (§5.2, §5.5–§5.7) -------------------------
+
+    fn index(&mut self, base: &mut Expr, index: &mut Expr) -> Type {
+        let base_ty = self.expr(base);
+        let index_ty = self.expr(index);
+        if base_ty.is_error() || index_ty.is_error() {
+            return Type::ERROR;
+        }
+        if index_ty != Type::INT {
+            let message = format!(
+                "an index must be an integer expression, not {} (§5.2)",
+                self.type_name(index_ty)
+            );
+            self.error(index.loc, message);
+            return Type::ERROR;
+        }
+        let (element, len) = match (base_ty.array, base_ty.base) {
+            (Some(n), _) => (base_ty.element(), n),
+            (None, Base::Vector(s, n)) => (Type::scalar(s), u32::from(n)),
+            (None, Base::Matrix(n)) => (Type::vector(Scalar::Float, n), u32::from(n)),
+            _ => {
+                let message = format!(
+                    "{} cannot be indexed: only arrays, vectors and matrices can (§5.2)",
+                    self.type_name(base_ty)
+                );
+                self.error(base.loc, message);
+                return Type::ERROR;
             }
-            _ => None,
+        };
+        // A constant index must be in range (§4.1.9, §5.5, §5.6).
+        if let Some([v]) = self.constant(index).as_deref() {
+            if let Some(i) = v.as_int() {
+                if i < 0 || i as u32 >= len {
+                    let message = format!(
+                        "index {i} is out of range for {} (§4.1.9, §5.5, §5.6)",
+                        self.type_name(base_ty)
+                    );
+                    self.error(index.loc, message);
+                    return Type::ERROR;
+                }
+            }
+        }
+        element
+    }
+
+    fn field(&mut self, base: &mut Expr, name: Name) -> Type {
+        let base_ty = self.expr(base);
+        if base_ty.is_error() {
+            return Type::ERROR;
+        }
+        let text = &self.symbols[name.sym];
+        match (base_ty.array, base_ty.base) {
+            (None, Base::Struct(id)) => {
+                let def = self.types.get_struct(id);
+                match def.fields.iter().find(|f| f.name == name.sym) {
+                    Some(f) => f.ty,
+                    None => {
+                        let message = format!(
+                            "{} has no field {} (§5.7)",
+                            self.type_name(base_ty),
+                            self.quote(name.sym)
+                        );
+                        self.error(name.loc, message);
+                        Type::ERROR
+                    }
+                }
+            }
+            (None, Base::Vector(s, n)) => match swizzle(text) {
+                Ok((components, _)) => {
+                    if let Some(c) = components.iter().find(|&&c| c >= n) {
+                        let message = format!(
+                            "swizzle {} selects component {} beyond the {} components of {} \
+                             (§5.5)",
+                            self.quote(name.sym),
+                            c + 1,
+                            n,
+                            self.type_name(base_ty)
+                        );
+                        self.error(name.loc, message);
+                        return Type::ERROR;
+                    }
+                    Type::vector(s, components.len() as u8)
+                }
+                Err(why) => {
+                    let message = format!("swizzle {} {why} (§5.5)", self.quote(name.sym));
+                    self.error(name.loc, message);
+                    Type::ERROR
+                }
+            },
+            (None, Base::Scalar(_)) => {
+                let message = format!(
+                    "a scalar has no components: {} cannot be selected from {} (§5.5)",
+                    self.quote(name.sym),
+                    self.type_name(base_ty)
+                );
+                self.error(name.loc, message);
+                Type::ERROR
+            }
+            _ => {
+                let message = format!(
+                    "{} has no field or swizzle {} (§5.5–§5.7)",
+                    self.type_name(base_ty),
+                    self.quote(name.sym)
+                );
+                self.error(name.loc, message);
+                Type::ERROR
+            }
         }
     }
 
-    /// A condition: a scalar boolean (§6.2, §6.3).
-    pub(crate) fn condition_expr(&mut self, e: &mut Expr, _what: &str) {
-        self.expr(e);
+    // ---- Operators (§5.9) -----------------------------------------------
+
+    fn unary(&mut self, op: UnaryOp, operand: &mut Expr, loc: SourceLoc) -> Type {
+        let ty = self.expr(operand);
+        if ty.is_error() {
+            return Type::ERROR;
+        }
+        match op {
+            UnaryOp::Not => {
+                if ty == Type::BOOL {
+                    return Type::BOOL;
+                }
+                let message = format!(
+                    "'!' operates only on a scalar boolean, not {} (§5.9)",
+                    self.type_name(ty)
+                );
+                self.error(loc, message);
+                Type::ERROR
+            }
+            _ => {
+                if !ty.is_numeric() {
+                    let message = format!(
+                        "an arithmetic unary operator requires a numeric operand, not {} (§5.9)",
+                        self.type_name(ty)
+                    );
+                    self.error(loc, message);
+                    return Type::ERROR;
+                }
+                if matches!(op, UnaryOp::Plus | UnaryOp::Minus) {
+                    return ty;
+                }
+                match self.lvalue(operand) {
+                    Ok(()) => ty,
+                    Err(message) => {
+                        let message = format!("increment or decrement: {message}");
+                        self.error(operand.loc, message);
+                        Type::ERROR
+                    }
+                }
+            }
+        }
+    }
+
+    /// A binary operator chain, applied left to right (ruling E7).
+    fn chain(&mut self, chain: &mut Chain) -> Type {
+        let mut acc = self.expr(&mut chain.first);
+        for link in &mut chain.rest {
+            let rhs = self.expr(&mut link.operand);
+            acc = self.binary(link.op, acc, rhs, link.loc);
+        }
+        acc
+    }
+
+    /// The result type of `lhs op rhs`, or an error.
+    pub(crate) fn binary(&mut self, op: BinaryOp, lhs: Type, rhs: Type, loc: SourceLoc) -> Type {
+        if lhs.is_error() || rhs.is_error() {
+            return Type::ERROR;
+        }
+        let mismatch = |c: &mut Self, rule: &str| {
+            let message = format!(
+                "operator '{}' is not defined for {} and {} ({rule})",
+                op_text(op),
+                c.type_name(lhs),
+                c.type_name(rhs)
+            );
+            c.error(loc, message);
+            Type::ERROR
+        };
+        match op {
+            BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Divide => {
+                if !lhs.is_numeric() || !rhs.is_numeric() {
+                    return mismatch(self, "it operates on int and float types, §5.9");
+                }
+                if lhs == rhs {
+                    return lhs;
+                }
+                let (ls, rs) = (lhs.scalar_type(), rhs.scalar_type());
+                if ls == rs {
+                    if lhs.is_scalar() {
+                        return rhs;
+                    }
+                    if rhs.is_scalar() {
+                        return lhs;
+                    }
+                    if op == BinaryOp::Multiply {
+                        match (lhs.base, rhs.base) {
+                            (Base::Vector(_, n), Base::Matrix(m))
+                            | (Base::Matrix(m), Base::Vector(_, n))
+                                if n == m =>
+                            {
+                                return Type::vector(Scalar::Float, n);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                mismatch(self, "no implicit conversions, §5.9")
+            }
+            BinaryOp::Less | BinaryOp::Greater | BinaryOp::LessEqual | BinaryOp::GreaterEqual => {
+                let scalar = |t: Type| t == Type::INT || t == Type::FLOAT;
+                if scalar(lhs) && scalar(rhs) {
+                    if lhs == rhs {
+                        return Type::BOOL;
+                    }
+                    return mismatch(self, "no implicit conversions, §5.9");
+                }
+                mismatch(
+                    self,
+                    "relational operators operate only on scalar int and float operands, §5.9",
+                )
+            }
+            BinaryOp::Equal | BinaryOp::NotEqual => {
+                if self.types.contains_array(lhs) || self.types.contains_array(rhs) {
+                    return mismatch(self, "it is not defined for arrays, §5.9");
+                }
+                if self.types.contains_sampler(lhs) || self.types.contains_sampler(rhs) {
+                    return mismatch(self, "it is not defined for sampler types, §5.9");
+                }
+                if lhs != rhs {
+                    return mismatch(self, "no implicit conversions, §5.9");
+                }
+                Type::BOOL
+            }
+            BinaryOp::LogicalAnd | BinaryOp::LogicalOr | BinaryOp::LogicalXor => {
+                if lhs == Type::BOOL && rhs == Type::BOOL {
+                    return Type::BOOL;
+                }
+                mismatch(self, "logical operators take scalar boolean operands, §5.9")
+            }
+        }
+    }
+
+    fn conditional(&mut self, c: &mut Expr, a: &mut Expr, b: &mut Expr) -> Type {
+        let cty = self.expr(c);
+        let aty = self.expr(a);
+        let bty = self.expr(b);
+        if !cty.is_error() && cty != Type::BOOL {
+            let message = format!(
+                "the condition of '?:' must be a scalar boolean, not {} (§5.9)",
+                self.type_name(cty)
+            );
+            self.error(c.loc, message);
+            return Type::ERROR;
+        }
+        if aty.is_error() || bty.is_error() {
+            return Type::ERROR;
+        }
+        if aty != bty {
+            let message = format!(
+                "the branches of '?:' have types {} and {} (no implicit conversions, §5.9)",
+                self.type_name(aty),
+                self.type_name(bty)
+            );
+            self.error(b.loc, message);
+            return Type::ERROR;
+        }
+        if aty.is_array() {
+            self.error(a.loc, "the branches of '?:' cannot be arrays (§5.9)");
+            return Type::ERROR;
+        }
+        aty
+    }
+
+    // ---- Assignment and l-values (§5.8) ---------------------------------
+
+    fn assign(&mut self, op: AssignOp, lhs: &mut Expr, rhs: &mut Expr, loc: SourceLoc) -> Type {
+        let lty = self.expr(lhs);
+        let rty = self.expr(rhs);
+        if lty.is_error() {
+            return Type::ERROR;
+        }
+        if let Err(message) = self.lvalue(lhs) {
+            self.error(lhs.loc, format!("cannot assign: {message}"));
+            return Type::ERROR;
+        }
+        if self.types.contains_array(lty) {
+            let message = if lty.is_array() {
+                "an array cannot be assigned (§5.8)"
+            } else {
+                "a structure containing an array cannot be assigned (§5.8)"
+            };
+            self.error(lhs.loc, message);
+            return Type::ERROR;
+        }
+        if rty.is_error() {
+            return Type::ERROR;
+        }
+        let result = match assign_binary(op) {
+            None => rty,
+            Some(bin) => self.binary(bin, lty, rty, loc),
+        };
+        if result.is_error() {
+            return Type::ERROR;
+        }
+        if result != lty {
+            let message = format!(
+                "cannot assign a value of type {} to {} (no implicit conversions, §5.8)",
+                self.type_name(result),
+                self.type_name(lty)
+            );
+            self.error(rhs.loc, message);
+            return Type::ERROR;
+        }
+        lty
+    }
+
+    /// Whether `e` can be written (§5.8), and if so marks the variable it
+    /// writes statically assigned. `Err` says why not.
+    pub(crate) fn lvalue(&mut self, e: &Expr) -> Result<(), String> {
+        match &e.kind {
+            ExprKind::Identifier(sym, id) => {
+                if *id == VarId::NONE {
+                    return Ok(());
+                }
+                let v = &self.vars[id.0 as usize];
+                if v.read_only {
+                    let what = match v.storage {
+                        Storage::Const => "a const variable",
+                        Storage::Attribute => "an attribute",
+                        Storage::Uniform => "a uniform",
+                        Storage::Varying => "a varying in the fragment shader",
+                        _ => "a read-only built-in variable",
+                    };
+                    return Err(format!(
+                        "{} is read-only: it is {what} (§4.3, §7)",
+                        self.quote(*sym)
+                    ));
+                }
+                if self.types.contains_sampler(v.ty) {
+                    return Err(format!(
+                        "{} is a sampler, which is not an l-value (§4.1.7)",
+                        self.quote(*sym)
+                    ));
+                }
+                let v = &mut self.vars[id.0 as usize];
+                if v.builtin && !v.written {
+                    self.builtin_writes.push((*id, e.loc));
+                }
+                v.written = true;
+                Ok(())
+            }
+            ExprKind::Index(base, _) => self.lvalue(base),
+            ExprKind::Field(base, name) => {
+                if self.type_of(base).is_vector() {
+                    if let Ok((_, true)) = swizzle(&self.symbols[name.sym]) {
+                        return Err(format!(
+                            "swizzle {} repeats a component, so it is not an l-value (§5.5)",
+                            self.quote(name.sym)
+                        ));
+                    }
+                }
+                self.lvalue(base)
+            }
+            _ => Err(String::from("the expression is not an l-value (§5.8)")),
+        }
+    }
+
+    // ---- Calls and constructors (§5.4, §6.1, Chapter 8) ------------------
+
+    fn call(&mut self, call: &mut Call, loc: SourceLoc) -> Type {
+        let mut args = Vec::with_capacity(call.args.len());
+        for a in &mut call.args {
+            args.push(self.expr(a));
+        }
+        match call.callee {
+            Callee::Constructor(b) => {
+                call.target = Target::Constructor;
+                self.constructor(Type::basic(b), &call.args, &args, loc)
+            }
+            Callee::Name(name) => {
+                if args.iter().any(|t| t.is_error()) {
+                    return Type::ERROR;
+                }
+                match self.scopes.lookup(name.sym) {
+                    Some((Entry::Variable(_), _)) => {
+                        let message = format!(
+                            "{} is a variable, not a function: it hides any function of \
+                             that name (§4.2.6)",
+                            self.quote(name.sym)
+                        );
+                        self.error(name.loc, message);
+                        Type::ERROR
+                    }
+                    Some((Entry::Struct(id), _)) => {
+                        call.target = Target::Constructor;
+                        self.struct_constructor(id, &call.args, &args, name)
+                    }
+                    Some((Entry::Functions, _)) | None => self.function_call(call, &args, name),
+                }
+            }
+        }
+    }
+
+    fn function_call(&mut self, call: &mut Call, args: &[Type], name: Name) -> Type {
+        // User overloads first, then the built-ins of the outer scope,
+        // which a user function overloads rather than hides (issue 10.10).
+        let user = self.func_names.get(&name.sym).and_then(|fs| {
+            fs.iter()
+                .copied()
+                .find(|&i| self.funcs[i as usize].same_signature(args))
+        });
+        if let Some(index) = user {
+            call.target = Target::Function(index);
+            if let Some(caller) = self.current_fn {
+                self.funcs[caller as usize].calls.push(index);
+            }
+            let params = self.funcs[index as usize].params.clone();
+            for (param, arg) in params.iter().zip(&call.args) {
+                if param.direction != ParameterDirection::In {
+                    if let Err(message) = self.lvalue(arg) {
+                        let message = format!(
+                            "an out or inout argument must be an l-value: {message} (§6.1.1)"
+                        );
+                        self.error(arg.loc, message);
+                    }
+                }
+            }
+            return self.funcs[index as usize].ret;
+        }
+        let text = &self.symbols[name.sym];
+        match builtins::resolve(self.stage, text, args) {
+            Lookup::Found(id) => {
+                call.target = Target::Builtin(id.0);
+                self.builtins_used.insert(id.0);
+                id.ret()
+            }
+            Lookup::WrongStage(_, stage) => {
+                let only = match stage {
+                    Stage::Vertex => "vertex",
+                    Stage::Fragment => "fragment",
+                };
+                let message = format!(
+                    "this form of {} is available only in the {only} language (§8.7)",
+                    self.quote(name.sym)
+                );
+                self.error(name.loc, message);
+                Type::ERROR
+            }
+            Lookup::NoMatch => self.no_overload(name, args),
+            Lookup::NoName if self.func_names.contains_key(&name.sym) => {
+                self.no_overload(name, args)
+            }
+            Lookup::NoName => {
+                let message = format!(
+                    "no function named {} is declared (a function must be declared before \
+                     it is called, §6.1)",
+                    self.quote(name.sym)
+                );
+                self.error(name.loc, message);
+                Type::ERROR
+            }
+        }
+    }
+
+    fn no_overload(&mut self, name: Name, args: &[Type]) -> Type {
+        let list: Vec<String> = args
+            .iter()
+            .map(|t| self.types.name(*t, self.symbols))
+            .collect();
+        let message = format!(
+            "no overload of {} takes ({}) (§6.1: arguments match exactly)",
+            self.quote(name.sym),
+            list.join(", ")
+        );
+        self.error(name.loc, message);
+        Type::ERROR
     }
 
     /// Whether a user declaration of `name` with these parameter types
-    /// redeclares or redefines a built-in function, which §4.2.6 and §8
-    /// forbid. Built-ins are not modelled yet.
-    pub(crate) fn redeclares_builtin(&mut self, _name: Name, _params: &[Type]) -> bool {
-        false
+    /// redeclares or redefines a built-in function, which §4.2.6, §8 and
+    /// issue 10.10 forbid (overloading one is allowed).
+    pub(crate) fn redeclares_builtin(&mut self, name: Name, params: &[Type]) -> bool {
+        let text = &self.symbols[name.sym];
+        let clash = match builtins::resolve(self.stage, text, params) {
+            Lookup::Found(_) => true,
+            Lookup::WrongStage(..) | Lookup::NoMatch | Lookup::NoName => false,
+        };
+        if clash {
+            let message = format!(
+                "{} redeclares a built-in function: built-in functions can be overloaded \
+                 but not redeclared or redefined (§4.2.6, §8)",
+                self.quote(name.sym)
+            );
+            self.error(name.loc, message);
+        }
+        clash
+    }
+
+    /// A constructor argument's fitness, common to every constructor
+    /// (§5.4): no arrays, structures containing arrays, or samplers.
+    fn constructor_argument(&mut self, arg: &Expr, ty: Type) -> bool {
+        if self.types.contains_array(ty) {
+            self.error(
+                arg.loc,
+                "an array, or a structure containing one, cannot be a constructor argument \
+                 (§5.4)",
+            );
+            return false;
+        }
+        if self.types.contains_sampler(ty) {
+            self.error(
+                arg.loc,
+                "a sampler cannot be a constructor argument (§4.1.7)",
+            );
+            return false;
+        }
+        true
+    }
+
+    /// A basic type's constructor (§5.4.1, §5.4.2).
+    fn constructor(&mut self, ty: Type, exprs: &[Expr], args: &[Type], loc: SourceLoc) -> Type {
+        if args.iter().any(|t| t.is_error()) {
+            return Type::ERROR;
+        }
+        let name = self.type_name(ty);
+        if args.is_empty() {
+            self.error(
+                loc,
+                format!("the {name} constructor needs at least one argument (§5.4)"),
+            );
+            return Type::ERROR;
+        }
+        for (e, t) in exprs.iter().zip(args) {
+            if !self.constructor_argument(e, *t) {
+                return Type::ERROR;
+            }
+            if t.components().is_none() {
+                let message = format!(
+                    "the {name} constructor takes scalars, vectors and matrices, not {} (§5.4)",
+                    self.type_name(*t)
+                );
+                self.error(e.loc, message);
+                return Type::ERROR;
+            }
+        }
+        let needed = ty.components().unwrap_or(1);
+        if args.len() == 1 && (args[0].is_scalar() || (ty.is_matrix() && args[0].is_matrix())) {
+            // One scalar fills a vector or a matrix's diagonal; a matrix
+            // initializes from a matrix (§5.4.2).
+            return ty;
+        }
+        if ty.is_matrix() && args.iter().any(|t| t.is_matrix()) {
+            self.error(
+                loc,
+                "a matrix argument to a matrix constructor must be its only argument (§5.4.2)",
+            );
+            return Type::ERROR;
+        }
+        let mut have = 0;
+        for (e, t) in exprs.iter().zip(args) {
+            if have >= needed {
+                self.error(
+                    e.loc,
+                    format!(
+                        "the {name} constructor has an unused argument: every argument must \
+                         contribute a component (§5.4)"
+                    ),
+                );
+                return Type::ERROR;
+            }
+            have += t.components().unwrap_or(1);
+        }
+        if have < needed && !ty.is_scalar() {
+            self.error(
+                loc,
+                format!(
+                    "the {name} constructor has not enough components: {have} of {needed} \
+                     (§5.4.2)"
+                ),
+            );
+            return Type::ERROR;
+        }
+        ty
+    }
+
+    /// A structure's constructor (§5.4.3): each field's type, in order.
+    fn struct_constructor(
+        &mut self,
+        id: StructId,
+        exprs: &[Expr],
+        args: &[Type],
+        name: Name,
+    ) -> Type {
+        let ty = Type::of(Base::Struct(id));
+        let fields: Vec<Type> = self
+            .types
+            .get_struct(id)
+            .fields
+            .iter()
+            .map(|f| f.ty)
+            .collect();
+        if args.len() != fields.len() {
+            let message = format!(
+                "the constructor of {} takes {} arguments, {} given (§5.4.3)",
+                self.type_name(ty),
+                fields.len(),
+                args.len()
+            );
+            self.error(name.loc, message);
+            return Type::ERROR;
+        }
+        for (i, ((e, t), f)) in exprs.iter().zip(args).zip(&fields).enumerate() {
+            if !self.constructor_argument(e, *t) {
+                return Type::ERROR;
+            }
+            if t != f {
+                let field = self.types.get_struct(id).fields[i].name;
+                let message = format!(
+                    "argument {} of the constructor of {} has type {}, but field {} is {} \
+                     (§5.4.3)",
+                    i + 1,
+                    self.type_name(ty),
+                    self.type_name(*t),
+                    self.quote(field),
+                    self.type_name(*f)
+                );
+                self.error(e.loc, message);
+                return Type::ERROR;
+            }
+        }
+        ty
+    }
+
+    /// A condition: a scalar boolean (§6.2, §6.3).
+    pub(crate) fn condition_expr(&mut self, e: &mut Expr, what: &str) {
+        let ty = self.expr(e);
+        if !ty.is_error() && ty != Type::BOOL {
+            let message = format!(
+                "the condition of {what} must be a boolean, not {} (§6.2, §6.3)",
+                self.type_name(ty)
+            );
+            self.error(e.loc, message);
+        }
     }
 
     pub(crate) fn loop_statement(&mut self, _s: &Stmt) {}
@@ -124,5 +797,29 @@ impl Checker<'_> {
 
     pub(crate) fn function_end(&mut self, _body: &Block) {}
 
-    pub(crate) fn finish_rules(&mut self) {}
+    /// Rules over the whole unit, checked at its end.
+    pub(crate) fn finish_rules(&mut self) {
+        // §7.2: a shader writes gl_FragColor or gl_FragData, not both.
+        if self.stage == Stage::Fragment {
+            let written = |c: &Self, n: &str| {
+                c.vars
+                    .iter()
+                    .any(|v| v.builtin && v.written && &c.symbols[v.name] == n)
+            };
+            if written(self, "gl_FragColor") && written(self, "gl_FragData") {
+                let loc = self
+                    .builtin_writes
+                    .iter()
+                    .map(|(_, loc)| *loc)
+                    .max_by_key(|l| (l.string, l.line))
+                    .unwrap_or_default();
+                self.error(
+                    loc,
+                    "a shader cannot assign both gl_FragColor and gl_FragData (§7.2)",
+                );
+            }
+        }
+    }
 }
+
+use crate::check::Checker;

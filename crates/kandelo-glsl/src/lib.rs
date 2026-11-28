@@ -31,6 +31,7 @@
 extern crate alloc;
 
 pub mod ast;
+pub mod builtins;
 pub mod check;
 mod expr;
 pub mod fold;

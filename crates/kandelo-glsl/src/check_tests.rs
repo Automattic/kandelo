@@ -406,3 +406,490 @@ fn checked_ir_exposes_declarations() {
     let mvp = c.uniforms().find(|v| c.name(v.name) == "mvp").unwrap();
     assert_eq!(mvp.precision, Some(crate::ast::Precision::Medium));
 }
+
+/// `body` in a fragment main with a few variables of each type declared.
+fn with_vars(body: &str) -> String {
+    main_with(
+        "uniform sampler2D tex; uniform samplerCube cube;",
+        &format!(
+            "float f; int i; bool b; vec2 v2; vec3 v3; vec4 v4; ivec2 i2; ivec3 i3; ivec4 i4;\n\
+             bvec2 b2; bvec3 b3; bvec4 b4; mat2 m2; mat3 m3; mat4 m4;\n{body}"
+        ),
+    )
+}
+
+#[test]
+fn implicit_conversion_is_an_error() {
+    // ES 1.00 has no implicit conversions (§5.8, §5.9, §6.1).
+    let e = "no implicit conversions";
+    for body in [
+        "f = 1;",
+        "i = 1.0;",
+        "f = f + i;",
+        "f = i * 2.0;",
+        "v2 = v2 + i;",
+        "v3 = v2.xyy + i2.xyy;",
+        "b = f;",
+        "f += 1;",
+        "v4 = vec4(1.0) * 2;",
+        "i = i / 2.0;",
+        "m2 = m2 * 2;",
+        "f = b ? 1.0 : 1;",
+        "float g = 1;",
+        "int j = 1.0;",
+        "vec3 c = v4;",
+        "f = (i, 1);",
+        "bool c = 1 < 2.0;",
+    ] {
+        fails(&with_vars(body), e);
+    }
+    for body in [
+        "f = f + 1.0;",
+        "i = i * 2 - 1;",
+        "v2 = v2 * 2.0 + 1.0;",
+        "i3 = i3 + 1;",
+        "v4 = m4 * v4;",
+        "v4 = v4 * m4;",
+        "m3 = m3 * m3 * 2.0;",
+        "b = f < 1.0 && i >= 2 || !b ^^ b;",
+        "b = v3 == v3 && m2 != m2 && b2 == b2;",
+        "f = b ? 1.0 : 2.0;",
+        "f = float(i) + float(b);",
+        "v3 = -v3; i = -i; ++i; f--; v2++;",
+    ] {
+        ok(&with_vars(body));
+    }
+    // Operand rules other than conversions (§5.9).
+    fails(&with_vars("b = v2 < v2;"), "operate only on scalar");
+    fails(&with_vars("b = i && b;"), "boolean");
+    fails(&with_vars("b = !i;"), "boolean");
+    fails(&with_vars("f = -b;"), "numeric");
+    fails(&with_vars("v3 = m4 * v3;"), "mat4");
+    fails(&with_vars("v3 = v2 + v3;"), "vec2");
+    fails(&with_vars("f = v2 ? 1.0 : 2.0;"), "scalar boolean");
+    fails(&with_vars("b = tex == tex;"), "sampler");
+    fails(&with_vars("if (i) {}"), "must be a boolean");
+    fails(&with_vars("while (f) {}"), "must be a boolean");
+    fails(&with_vars("for (;v2;) {}"), "must be a boolean");
+}
+
+#[test]
+fn constructor_rules() {
+    for body in [
+        "f = float(i); i = int(b); b = bool(f);",
+        "f = float(v4);",
+        "v4 = vec4(1.0); v4 = vec4(i); v4 = vec4(b);",
+        "v4 = vec4(v2, 1, false); v3 = vec3(v4); v2 = vec2(m2);",
+        "i4 = ivec4(v4); b3 = bvec3(1.0, 2, true);",
+        "m2 = mat2(1.0); m3 = mat3(m4); m4 = mat4(m2); m2 = mat2(v4);",
+        "m2 = mat2(1.0, 2.0, 3.0, 4.0); m2 = mat2(v2, v2); m3 = mat3(v3, v3, v3);",
+        "m2 = mat2(v3, 1.0);",
+    ] {
+        ok(&with_vars(body));
+    }
+    for (body, fragment) in [
+        ("v4 = vec4(1.0, 2.0);", "not enough"),
+        ("v2 = vec2(1.0, 2.0, 3.0);", "unused"),
+        ("v2 = vec2(v2, 1.0);", "unused"),
+        ("m2 = mat2(m2, 1.0);", "only argument"),
+        ("m2 = mat2(1.0, 2.0, 3.0);", "not enough"),
+        ("f = float();", "at least one"),
+        ("v4 = vec4(tex);", "sampler"),
+        ("f = float(v2, 1.0);", "unused"),
+    ] {
+        fails(&with_vars(body), fragment);
+    }
+    // Structure constructors take each field's exact type in order
+    // (§5.4.3), and arrays are not constructor arguments (§5.4).
+    let decls = "struct S { float a; vec2 b; }; struct A { float x[2]; };";
+    ok(&main_with(decls, "S s = S(1.0, vec2(2.0));"));
+    fails(&main_with(decls, "S s = S(vec2(2.0), 1.0);"), "field");
+    fails(&main_with(decls, "S s = S(1.0);"), "2 arguments");
+    fails(&main_with(decls, "S s = S(1, vec2(2.0));"), "field");
+    fails(&main_with(decls, "float x[2]; vec2 v = vec2(x);"), "array");
+    fails(&main_with(decls, "A a; vec2 v = vec2(a);"), "array");
+}
+
+#[test]
+fn swizzle_rules() {
+    for body in [
+        "f = v2.x + v2.y + v3.z + v4.w;",
+        "v4 = v2.xyxy; v3 = v4.rgb; v2 = v4.st; v4 = v3.zzzz;",
+        "i2 = i4.wy; b2 = b3.zx;",
+        "v4.xw = vec2(5.0, 6.0); v4.wx = v2; v3.zyx = v3;",
+        "f = (v4 + v4).x; f = vec4(1.0).w;",
+        "f = v4[3] + m4[3][3] + m4[0].x;",
+    ] {
+        ok(&with_vars(body));
+    }
+    for (body, fragment) in [
+        ("f = v2.z;", "beyond"),
+        ("v4 = v4.xgba;", "same set"),
+        ("f = v4.xyzwx.x;", "at most 4"),
+        ("f = f.x;", "scalar"),
+        ("f = v4.q2;", "swizzle"),
+        ("v4.xx = v2;", "repeats"),
+        ("v2 = v4.xyz;", "no implicit conversions"),
+        ("f = m2.x;", "field"),
+        ("f = v2[2];", "out of range"),
+        ("f = m3[3][0];", "out of range"),
+        ("f = v2[1.0];", "integer"),
+    ] {
+        fails(&with_vars(body), fragment);
+    }
+    let decls = "struct S { float a; vec2 b; };";
+    ok(&main_with(decls, "S s; float f = s.a + s.b.y;"));
+    fails(&main_with(decls, "S s; float f = s.c;"), "no field 'c'");
+}
+
+#[test]
+fn lvalue_rules() {
+    let s = "struct S { float a; }; struct T { float a[2]; }; uniform float u;\n\
+             const float k = 1.0; varying vec4 vary;";
+    for body in [
+        "float x; x = 1.0; S s; s.a = 1.0; s = S(1.0);",
+        "float a[2]; a[1] = 1.0; (a[0]) = 2.0;",
+        "vec4 v; v.x = 1.0; v.yz = vec2(1.0); v[2] = 1.0;",
+        "T t; t.a[0] = 1.0;",
+    ] {
+        ok(&main_with(s, body));
+    }
+    for (body, fragment) in [
+        ("u = 1.0;", "read-only"),
+        ("k = 2.0;", "read-only"),
+        ("vary = vec4(1.0);", "read-only"),
+        ("gl_FragCoord = vec4(1.0);", "read-only"),
+        ("1.0 = 2.0;", "l-value"),
+        ("float x; (x = 1.0) = 2.0;", "l-value"),
+        ("vec4 v; v.xx = vec2(1.0);", "repeats"),
+        ("float a[2]; float b[2]; a = b;", "array"),
+        ("T t; T w; t = w;", "array"),
+        ("float x; ++(x + 1.0);", "l-value"),
+        ("u++;", "read-only"),
+        (
+            "float f(out float y) { return 1.0; } float x = f(1.0);",
+            "l-value",
+        ),
+    ] {
+        // `float f(...)` inside main is a syntax error, so out arguments
+        // are checked with a global function below.
+        if body.starts_with("float f") {
+            continue;
+        }
+        fails(&main_with(s, body), fragment);
+    }
+    fails(
+        &main_with("uniform float u; void g(out float y) { y = 1.0; }", "g(u);"),
+        "read-only",
+    );
+    fails(&main_with("void g(inout float y) {}", "g(1.0);"), "l-value");
+    fails(
+        &main_with("void g(const float y) { y = 1.0; }", ""),
+        "read-only",
+    );
+    ok(&main_with("void g(float y) { y = 1.0; }", ""));
+    fails(
+        &main_with("", "gl_FragColor = vec4(1.0); gl_FragData[0] = vec4(1.0);"),
+        "gl_FragData",
+    );
+}
+
+#[test]
+fn calls_and_overloads() {
+    let d = "float f(float x) { return x; } int f(int x) { return x; }\n\
+             void g(vec2 a[2]) {} int sin(int x) { return x; }";
+    ok(&main_with(
+        d,
+        "float a = f(1.0); int b = f(1); vec2 v[2]; g(v); int c = sin(1); float s = sin(1.0);",
+    ));
+    fails(&main_with(d, "f(true);"), "no overload");
+    fails(&main_with(d, "vec2 v[3]; g(v);"), "no overload");
+    fails(&main_with(d, "f(1.0, 2.0);"), "no overload");
+    fails(&main_with(d, "h(1.0);"), "no function");
+    fails(
+        &main_with("float f(float x) { return x; }", "float f = 1.0; f(1.0);"),
+        "not a function",
+    );
+    // A function is visible after its prototype (§6.1).
+    fails(
+        &main_with("void a() { b(); } void b() {}", ""),
+        "no function named 'b'",
+    );
+    // Redeclaring or redefining a built-in signature (§4.2.6, §8).
+    fails(&main_with("float sin(float x);", ""), "built-in");
+    fails(
+        &main_with("float sin(float x) { return x; }", ""),
+        "built-in",
+    );
+    fails(
+        &main_with(
+            "vec4 texture2D(sampler2D s, vec2 c) { return vec4(1.0); }",
+            "",
+        ),
+        "built-in",
+    );
+    ok(&main_with(
+        "float sin(int x) { return 1.0; }",
+        "float s = sin(1);",
+    ));
+}
+
+#[test]
+fn builtin_stage_restrictions() {
+    let v = Stage::Vertex;
+    let frag = "uniform sampler2D t; uniform samplerCube c; varying mediump vec2 uv;";
+    // §8.7: bias only in the fragment language, Lod only in the vertex one.
+    ok(&main_with(
+        frag,
+        "gl_FragColor = texture2D(t, uv, 1.0) + textureCube(c, vec3(uv, 1.0), 0.5)\n\
+        + texture2DProj(t, vec3(uv, 1.0), 1.0) + texture2DProj(t, vec4(uv, 1.0, 1.0));",
+    ));
+    fails(
+        &main_with(frag, "gl_FragColor = texture2DLod(t, uv, 0.0);"),
+        "vertex",
+    );
+    fails(
+        &main_with(frag, "gl_FragColor = textureCubeLod(c, vec3(1.0), 0.0);"),
+        "vertex",
+    );
+    fails(
+        &main_with(frag, "gl_FragColor = texture2DProjLod(t, vec3(1.0), 0.0);"),
+        "vertex",
+    );
+    let vert = "uniform sampler2D t; uniform samplerCube c; attribute vec2 uv;";
+    ok_in(
+        v,
+        &format!(
+            "{vert} void main() {{ gl_Position = texture2DLod(t, uv, 0.0)\n\
+        + textureCubeLod(c, vec3(uv, 1.0), 1.0) + texture2DProjLod(t, vec4(uv, 1.0, 1.0), 2.0) + texture2D(t, uv); }}"
+        ),
+    );
+    fails_in(
+        v,
+        &format!("{vert} void main() {{ gl_Position = texture2D(t, uv, 1.0); }}"),
+        "fragment",
+    );
+    fails_in(
+        v,
+        &format!("{vert} void main() {{ gl_Position = textureCube(c, vec3(1.0), 1.0); }}"),
+        "fragment",
+    );
+    // Every family resolves with its exact overloads (§8.1-§8.6).
+    ok(&with_vars(
+        "f = radians(f) + degrees(f) + sin(f) + cos(f) + tan(f) + asin(f) + acos(f) + atan(f) + atan(f, f);\n\
+         v3 = pow(v3, v3) + exp(v3) + log(v3) + exp2(v3) + log2(v3) + sqrt(v3) + inversesqrt(v3);\n\
+         v4 = abs(v4) + sign(v4) + floor(v4) + ceil(v4) + fract(v4) + mod(v4, 1.0) + mod(v4, v4)\n\
+            + min(v4, v4) + min(v4, 1.0) + max(v4, 1.0) + clamp(v4, 0.0, 1.0) + clamp(v4, v4, v4)\n\
+            + mix(v4, v4, 0.5) + mix(v4, v4, v4) + step(0.5, v4) + step(v4, v4)\n\
+            + smoothstep(0.0, 1.0, v4) + smoothstep(v4, v4, v4);\n\
+         f = length(v2) + distance(v3, v3) + dot(v4, v4);\n\
+         v3 = cross(v3, v3) + normalize(v3) + faceforward(v3, v3, v3) + reflect(v3, v3) + refract(v3, v3, 1.5);\n\
+         m3 = matrixCompMult(m3, m3);\n\
+         b4 = lessThan(v4, v4); b3 = lessThanEqual(i3, i3); b2 = greaterThan(v2, v2);\n\
+         b2 = greaterThanEqual(i2, i2); b4 = equal(b4, b4); b3 = notEqual(v3, v3);\n\
+         b = any(b2) || all(b3); b4 = not(b4);\n\
+         v4 = texture2D(tex, v2) + textureCube(cube, v3);",
+    ));
+    for (body, fragment) in [
+        ("f = sin(i);", "no overload"),
+        ("f = mod(v2, v3);", "no overload"),
+        ("v3 = cross(v2, v2);", "no overload"),
+        ("b = any(v2);", "no overload"),
+        ("b2 = lessThan(b2, b2);", "no overload"),
+        ("f = dot(v2, v3);", "no overload"),
+        ("m2 = matrixCompMult(m2, m3);", "no overload"),
+        ("f = clamp(f, 0, 1);", "no overload"),
+        ("v4 = texture2D(cube, v2);", "no overload"),
+        ("v4 = texture2D(tex);", "no overload"),
+        ("f = dFdx(f);", "no function"),
+    ] {
+        fails(&with_vars(body), fragment);
+    }
+}
+
+/// The folded value of the const `name` in a fragment shader.
+fn const_value(decls: &str, name: &str) -> alloc::vec::Vec<crate::fold::Value> {
+    let src = format!("precision highp float;\n{decls}\nvoid main() {{}}\n");
+    let c = compile(Stage::Fragment, &[&src]);
+    assert!(c.ok(), "{src}\n{}", c.log());
+    let v = c
+        .checked
+        .as_ref()
+        .unwrap()
+        .variables
+        .iter()
+        .find(|v| c.name(v.name) == name);
+    v.and_then(|v| v.value.clone())
+        .unwrap_or_else(|| panic!("{name} has no value"))
+}
+
+#[test]
+fn const_folding_matches_spec_examples() {
+    use crate::fold::Value::{Bool as B, Float as F, Int as I};
+    // §5.4.1 conversions, §5.4.2 vector and matrix construction.
+    assert_eq!(
+        const_value("const int a = int(2.9) + int(true);", "a"),
+        [I(3)]
+    );
+    assert_eq!(const_value("const bool a = bool(0.0);", "a"), [B(false)]);
+    assert_eq!(
+        const_value("const vec3 a = vec3(vec2(1.0, 2.0), 3);", "a"),
+        [F(1.0), F(2.0), F(3.0)]
+    );
+    assert_eq!(
+        const_value("const mat2 m = mat2(2.0);", "m"),
+        [F(2.0), F(0.0), F(0.0), F(2.0)]
+    );
+    // A smaller matrix fills from the identity (§5.4.2).
+    assert_eq!(
+        const_value("const mat3 m = mat3(mat2(5.0));", "m"),
+        [
+            F(5.0),
+            F(0.0),
+            F(0.0),
+            F(0.0),
+            F(5.0),
+            F(0.0),
+            F(0.0),
+            F(0.0),
+            F(1.0)
+        ]
+    );
+    // §5.5 swizzles, §5.6 matrix components (column-major).
+    assert_eq!(
+        const_value(
+            "const vec4 p = vec4(1.0, 2.0, 3.0, 4.0); const vec4 s = p.wzyx;",
+            "s"
+        ),
+        [F(4.0), F(3.0), F(2.0), F(1.0)]
+    );
+    assert_eq!(
+        const_value(
+            "const mat2 m = mat2(1.0, 2.0, 3.0, 4.0); const float e = m[1][0];",
+            "e"
+        ),
+        [F(3.0)]
+    );
+    // §5.11: m * v, v * m and m * m are linear algebra.
+    assert_eq!(
+        const_value(
+            "const mat2 m = mat2(1.0, 2.0, 3.0, 4.0); const vec2 u = m * vec2(1.0, 1.0);",
+            "u"
+        ),
+        [F(4.0), F(6.0)]
+    );
+    assert_eq!(
+        const_value(
+            "const mat2 m = mat2(1.0, 2.0, 3.0, 4.0); const vec2 u = vec2(1.0, 1.0) * m;",
+            "u"
+        ),
+        [F(3.0), F(7.0)]
+    );
+    assert_eq!(
+        const_value(
+            "const mat2 m = mat2(1.0, 2.0, 3.0, 4.0); const mat2 r = m * m;",
+            "r"
+        ),
+        [F(7.0), F(10.0), F(15.0), F(22.0)]
+    );
+    // Scalars replicate (§5.9); ints wrap; division truncates.
+    assert_eq!(
+        const_value("const vec2 a = 2.0 * vec2(1.0, 3.0) - 1.0;", "a"),
+        [F(1.0), F(5.0)]
+    );
+    assert_eq!(const_value("const int a = 7 / 2 - -3;", "a"), [I(6)]);
+    assert_eq!(const_value("const int a = 0xFFFFFFFF;", "a"), [I(-1)]);
+    // Built-in functions fold (issue 10.11), with libm.
+    assert_eq!(
+        const_value("const float a = max(2.0, 3.0) + abs(-1.0);", "a"),
+        [F(4.0)]
+    );
+    assert_eq!(
+        const_value("const float a = dot(vec3(1.0), vec3(2.0));", "a"),
+        [F(6.0)]
+    );
+    assert_eq!(
+        const_value(
+            "const vec3 c = cross(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0));",
+            "c"
+        ),
+        [F(0.0), F(0.0), F(1.0)]
+    );
+    assert_eq!(
+        const_value("const float a = sqrt(16.0) + exp2(3.0);", "a"),
+        [F(12.0)]
+    );
+    assert_eq!(const_value("const float a = mod(5.5, 2.0);", "a"), [F(1.5)]);
+    assert_eq!(
+        const_value("const bvec2 b = lessThan(vec2(1.0, 3.0), vec2(2.0));", "b"),
+        [B(true), B(false)]
+    );
+    assert_eq!(
+        const_value("const bool b = any(bvec2(false, true));", "b"),
+        [B(true)]
+    );
+    // Structures, fields, conditionals and relational operators.
+    assert_eq!(
+        const_value(
+            "struct S { float a; vec2 b; }; const S s = S(1.0, vec2(2.0, 3.0)); const float y = s.b.y;",
+            "y"
+        ),
+        [F(3.0)]
+    );
+    assert_eq!(
+        const_value("const float a = 1.0 < 2.0 ? 5.0 : 6.0;", "a"),
+        [F(5.0)]
+    );
+    assert_eq!(
+        const_value(
+            "const bool b = vec2(1.0) == vec2(1.0, 1.0) && !(2 > 3) ^^ false;",
+            "b"
+        ),
+        [B(true)]
+    );
+    // An array size folds, and must be positive (§4.1.9).
+    ok(&main_with(
+        "const int n = 2; float a[n * 2 - 1];",
+        "a[2] = 1.0;",
+    ));
+    fails(
+        &main_with("const int n = 2; float a[n * 2 - 1];", "a[3] = 1.0;"),
+        "out of range",
+    );
+    fails(&main_with("", "float a[2 - 3];"), "greater than zero");
+    fails(&main_with("", "vec2 v; float f = v[-1];"), "out of range");
+    fails(
+        &main_with("", "mat3 m; float f = m[0][-1];"),
+        "out of range",
+    );
+    // Not constant: parameters, uniforms, user functions, texture lookups.
+    fails(
+        &main_with("uniform float u;", "const float a = u;"),
+        "constant expression",
+    );
+    fails(
+        &main_with("float f() { return 1.0; }", "const float a = f();"),
+        "constant expression",
+    );
+    fails(
+        &main_with("void g(const int a) { const int b = a; }", ""),
+        "constant expression",
+    );
+    fails(
+        &main_with(
+            "uniform sampler2D t;",
+            "const vec4 a = texture2D(t, vec2(0.0));",
+        ),
+        "constant expression",
+    );
+    fails(
+        &main_with("const int n = 2;", "float x = 1.0; float a[int(x)];"),
+        "integral constant",
+    );
+    // Global initializers must be constant expressions (§4.3).
+    fails(
+        &main_with("uniform float u; float g = u;", ""),
+        "constant expression",
+    );
+    ok(&main_with("float g = sin(1.0) * 2.0;", ""));
+}

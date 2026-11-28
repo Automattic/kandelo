@@ -16,3 +16,7 @@ publish = false
 name = "kandelo_glsl"
 
 [dependencies]
+# Constant folding of the built-in functions (§5.10, issue 10.11) in
+# no_std: core has no transcendental functions. The plan allows it
+# (global constraints, "no_std + alloc").
+libm = "0.2.16"

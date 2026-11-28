@@ -87,6 +87,8 @@ pub(crate) struct Checker<'a> {
     /// Loops enclosing the statement being checked.
     pub(crate) loops: u32,
     pub(crate) builtins_used: BTreeSet<u32>,
+    /// The first static write of each built-in variable written.
+    pub(crate) builtin_writes: Vec<(VarId, SourceLoc)>,
     specials: Vec<(VarId, Special)>,
     main: Symbol,
 }
@@ -116,6 +118,7 @@ pub fn check(
         current_fn: None,
         loops: 0,
         builtins_used: BTreeSet::new(),
+        builtin_writes: Vec::new(),
         specials: Vec::new(),
         main,
     };
