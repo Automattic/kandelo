@@ -1,7 +1,9 @@
 //! Emitted names (see the module documentation of [`super`]).
 //!
-//! WebGL refuses identifiers longer than 1024 characters (WebGL 2.0 §5;
-//! WebGL 1.0 §6.20 sets the limit WebGL 2 raises). A name whose emitted
+//! WebGL refuses identifiers longer than 1024 characters (WebGL 2.0,
+//! "Maximum GLSL Token Size"). Uniform paths have the same limit, which
+//! renaming cannot meet for deep structures (see the boundaries in
+//! [`super`]). A name whose emitted
 //! form would pass it is replaced by `_l<n>` (`_ls<n>` for a structure),
 //! where `n` is its position among the long spellings of both shaders in
 //! sorted order: the same spelling gets the same name in both stages, as

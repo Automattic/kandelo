@@ -624,6 +624,69 @@ fn nested_struct_uniforms_are_bounded() {
     let v = vs(&format!("{decls} uniform S5000 u;"), "");
     let f = fs(&format!("{decls} uniform S5000 u;"), "");
     crate::parse::tests::with_stack(256 << 10, move || {
-        links(&v, &f);
+        // It is emitted, then refused for WebGL's nesting limit.
+        fails(&v, &f, "nested 5001 levels deep");
     });
+}
+
+/// WebGL refuses structures nested more than 4 levels deep ("Maximum
+/// Nesting of Structures in GLSL Shaders", WebGL 1.0, kept by WebGL 2), so
+/// a program whose emitted shaders would define one fails to link here
+/// rather than in WebGL. A structure only a function main does not reach
+/// declares is not emitted, and does not count.
+#[test]
+fn structures_nested_beyond_webgl_limit_fail_to_link() {
+    let chain = |levels: u32| {
+        let mut decls = String::from("struct S1 { float x; };");
+        for k in 2..=levels {
+            decls.push_str(&format!(" struct S{k} {{ S{} a; float b; }};", k - 1));
+        }
+        decls
+    };
+    let four = chain(4);
+    links(
+        &vs(
+            &format!("{four} uniform S4 u;"),
+            "gl_PointSize = u.a.a.a.x;",
+        ),
+        &fs("", ""),
+    );
+    let five = chain(5);
+    fails(
+        &vs(&five, ""),
+        &fs("", ""),
+        "the vertex shader's structure 'S5' is nested 5 levels deep; WebGL allows 4",
+    );
+    fails(
+        &vs("", ""),
+        &fs(
+            &format!("{five} uniform S5 u;"),
+            "gl_FragColor = vec4(u.b);",
+        ),
+        "the fragment shader's structure 'S5' is nested 5 levels deep",
+    );
+    // An array of structures nests like the structure.
+    fails(
+        &vs(&format!("{four} struct T {{ S4 t[2]; }};"), ""),
+        &fs("", ""),
+        "'T' is nested 5 levels deep",
+    );
+    // A local structure counts where it is emitted.
+    let local = "struct S1 { float x; }; struct S2 { S1 a; }; struct S3 { S2 a; }; \
+                 struct S4 { S3 a; };";
+    fails(
+        &vs(
+            &format!("{local} float f() {{ struct L {{ S4 a; }}; L l; return 1.0; }}"),
+            "gl_PointSize = f();",
+        ),
+        &fs("", ""),
+        "'L' is nested 5 levels deep",
+    );
+    links(
+        &vs(
+            &format!("{local} float f() {{ struct L {{ S4 a; }}; L l; return 1.0; }}"),
+            "",
+        ),
+        &fs("", ""),
+    );
 }

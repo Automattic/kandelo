@@ -46,7 +46,11 @@
 //! and the names listed are capped at [`MAX_REFLECTED_NAME_BYTES`].
 //!
 //! A failed link reports no reflection. A successful one is emitted as
-//! GLSL ES 3.00 ([`crate::emit`]) before it is returned.
+//! GLSL ES 3.00 ([`mod@crate::emit`]) before it is returned, and fails after
+//! all when an emitted shader defines a structure nested more than 4
+//! levels deep, which WebGL refuses ("Maximum Nesting of Structures in
+//! GLSL Shaders"; GLSL ES 1.00 sets no limit), so the model never accepts
+//! a program the backend refuses.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -183,7 +187,35 @@ pub fn link(input: LinkInput) -> LinkedProgram {
     };
     let mut program = l.finish();
     if program.ok() {
-        program.emitted = crate::emit::program(input.vertex, input.fragment, &program);
+        match crate::emit::program(input.vertex, input.fragment, &program) {
+            (_, Some((stage, n))) => {
+                // WebGL would refuse the emitted shader; the model refuses
+                // the program first, with no reflection.
+                let what = match stage {
+                    Stage::Vertex => "vertex",
+                    Stage::Fragment => "fragment",
+                };
+                let name = match &n.name {
+                    Some(s) => format!("structure '{}'", Quoted(s)),
+                    None => String::from("anonymous structure"),
+                };
+                let mut diagnostics = core::mem::take(&mut program.diagnostics);
+                diagnostics.error(
+                    n.loc,
+                    format!(
+                        "the {what} shader's {name} is nested {} levels deep; WebGL allows {} \
+                         (\"Maximum Nesting of Structures in GLSL Shaders\")",
+                        n.depth,
+                        crate::emit::MAX_STRUCT_NESTING
+                    ),
+                );
+                program = LinkedProgram {
+                    diagnostics,
+                    ..LinkedProgram::default()
+                };
+            }
+            (emitted, None) => program.emitted = emitted,
+        }
     }
     program
 }

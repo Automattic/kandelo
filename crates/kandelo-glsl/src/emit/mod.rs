@@ -2,7 +2,7 @@
 //! GLSL ES 3.00 that WebGL 2 compiles (slice 4b plan, Task 1 and rulings
 //! F1–F4; GLSL ES 3.00.6; WebGL 2.0 §5).
 //!
-//! [`crate::link`] runs it over the checked IR of both shaders when the
+//! [`crate::link()`] runs it over the checked IR of both shaders when the
 //! link succeeds, and keeps the result in the [`LinkedProgram`];
 //! [`emit`] returns it. The emitter writes from the typed tree, so the
 //! text is fully macro-expanded and carries no directive but
@@ -95,12 +95,45 @@
 //!   unique names, so forwarders can name them. The oracle checks the
 //!   rule on glslang's syntax tree of every emitted shader.
 //!
-//! The emitter is a pure function of the IR. Its output is linear in the
-//! input, apart from the select chains, which repeat a call of
-//! parameter names once per element: at most 16, since each array
+//! **Boundaries** WebGL sets that GLSL ES 1.00 does not:
+//!
+//! - **Identifiers** longer than 1,024 characters are refused, so names
+//!   that long are renamed (`names`). A **uniform path** longer than
+//!   1,024 characters (WebGL 2.0, "Maximum Uniform and Attribute Location
+//!   Lengths"), as deeply nested structure uniforms give, has no WebGL
+//!   location: `getUniformLocation` refuses it. The driver gets the path
+//!   in [`Emitted::uniforms`] all the same, and must treat it as a
+//!   location with nothing to upload.
+//! - **Structures nested more than 4 levels deep** ("Maximum Nesting of
+//!   Structures in GLSL Shaders", WebGL 1.0, kept by WebGL 2) are refused
+//!   by WebGL's compiler. The emitter reports the deepest structure each
+//!   shader defines, and [`crate::link()`] fails the program with an error
+//!   naming it (`MAX_STRUCT_NESTING`), so the model never accepts a
+//!   program the backend refuses. A structure only a function `main`
+//!   does not reach declares is not emitted and does not count.
+//! - **Active names.** The linker counts a uniform or attribute active by
+//!   static use (OpenGL ES 2.0.25 §2.10.4 allows it). One that only a
+//!   function `main` does not reach uses, or a field of a used structure
+//!   uniform that no stage reads, is inactive in the emitted program, and
+//!   WebGL gives it a null uniform location or attribute location -1.
+//!   The driver must treat those as locations with nothing to upload,
+//!   keeping their values in its model; `tests/emit_oracle.rs` lists the
+//!   cases it finds.
+//!
+//! The emitter is a pure function of the IR, and bounded by it. It
+//! allocates the two output strings and the maps; per shader, its tables
+//! (each structure's name, the functions `main` reaches, the variables it
+//! renames, the long-name index, the forwarders written); and, while it
+//! writes, scratch text for the statement being emitted (its temporaries'
+//! declarations, its expressions, paths and arguments), the helpers and
+//! forwarders written before the function, and the select chains. All of
+//! it is linear in the input, apart from the select chains, which repeat a
+//! call of parameter names once per element: at most 16, since each array
 //! holds active samplers the linker counted against the 16 units of a
-//! stage. Every walk over a structure is iterative; expressions and
-//! statements recurse as deep as the parser's nesting bound.
+//! stage. Forwarders number at most one per void function and two per
+//! array or structure type. Every walk over a structure is iterative;
+//! expressions and statements recurse as deep as the parser's nesting
+//! bound.
 
 use alloc::format;
 use alloc::string::String;
@@ -210,22 +243,38 @@ impl Attributes {
     }
 }
 
-/// Emits a linked program from its two compiled shaders.
-pub(crate) fn program(v: &CompiledShader, f: &CompiledShader, p: &LinkedProgram) -> Emitted {
+/// The deepest structure nesting WebGL accepts ("Maximum Nesting of
+/// Structures in GLSL Shaders", WebGL 1.0, which WebGL 2 keeps).
+pub(crate) const MAX_STRUCT_NESTING: u32 = 4;
+
+/// Emits a linked program from its two compiled shaders. Also reports a
+/// structure either emitted shader defines that is nested deeper than
+/// [`MAX_STRUCT_NESTING`], with its stage, so the link can refuse a
+/// program WebGL would refuse.
+pub(crate) fn program(
+    v: &CompiledShader,
+    f: &CompiledShader,
+    p: &LinkedProgram,
+) -> (Emitted, Option<(Stage, stage::Nesting)>) {
     let (Some(vu), Some(vc), Some(fu), Some(fc)) = (&v.unit, &v.checked, &f.unit, &f.checked)
     else {
-        return Emitted::default();
+        debug_assert!(false, "a linked program of shaders that did not compile");
+        return (Emitted::default(), None);
     };
     let long = LongNames::new(&[&vu.symbols, &fu.symbols]);
     let attributes = Attributes::plan(p);
-    let vertex = stage::emit(Stage::Vertex, vu, vc, &long, &attributes);
-    let fragment = stage::emit(Stage::Fragment, fu, fc, &long, &attributes);
-    Emitted {
+    let (vertex, vn) = stage::emit(Stage::Vertex, vu, vc, &long, &attributes);
+    let (fragment, fn_) = stage::emit(Stage::Fragment, fu, fc, &long, &attributes);
+    let too_deep = [(Stage::Vertex, vn), (Stage::Fragment, fn_)]
+        .into_iter()
+        .find_map(|(s, n)| n.filter(|n| n.depth > MAX_STRUCT_NESTING).map(|n| (s, n)));
+    let emitted = Emitted {
         vertex,
         fragment,
         attributes: attributes.list(&long),
         uniforms: uniform_paths(p, &long),
-    }
+    };
+    (emitted, too_deep)
 }
 
 /// Each uniform location and the emitted path naming it: the reflected

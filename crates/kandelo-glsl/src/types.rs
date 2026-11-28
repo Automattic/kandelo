@@ -247,6 +247,11 @@ pub struct StructFacts {
     /// The basic-typed leaves of one value, each element of an array of
     /// them counted: the uniform locations a uniform of this type takes.
     pub leaves: u64,
+    /// How deep structures nest in this one (saturating): 1 for one whose
+    /// fields are of basic types, one more than its deepest structure
+    /// field's otherwise, as WebGL counts it ("Maximum Nesting of
+    /// Structures in GLSL Shaders").
+    pub nesting: u32,
     /// Each field's first component within a value.
     offsets: Vec<u64>,
     /// Each field's index, by name.
@@ -270,8 +275,14 @@ impl TypeTable {
     /// Adds a structure whose field names are distinct, and computes its
     /// [`StructFacts`].
     pub fn add_struct(&mut self, def: StructDef) -> StructId {
-        let mut f = StructFacts::default();
+        let mut f = StructFacts {
+            nesting: 1,
+            ..StructFacts::default()
+        };
         for (i, field) in def.fields.iter().enumerate() {
+            if let Base::Struct(id) = field.ty.base {
+                f.nesting = f.nesting.max(self.facts(id).nesting.saturating_add(1));
+            }
             f.offsets.push(f.components);
             f.by_name.insert(field.name, i as u32);
             f.contains_array |= self.contains_array(field.ty);

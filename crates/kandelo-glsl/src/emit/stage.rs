@@ -63,6 +63,8 @@ pub(super) struct Emitter<'a> {
     temps: u32,
     /// Helper functions made so far (`_gh<n>`).
     pub(super) helpers: u32,
+    /// The most deeply nested structure defined so far, and its depth.
+    deepest: Option<(u32, StructId)>,
     /// Forwarders made so far, numbered by position (`_gw<n>`, `_ga<n>`,
     /// `_gq<n>`).
     pub(super) forwarders: Vec<Forward>,
@@ -75,14 +77,22 @@ pub(super) struct Emitter<'a> {
     indent: usize,
 }
 
-/// Emits one shader.
+/// The most deeply nested structure a shader's emitted text defines.
+pub(crate) struct Nesting {
+    pub(crate) depth: u32,
+    /// The structure's source name, if it has one.
+    pub(crate) name: Option<String>,
+    pub(crate) loc: crate::source::SourceLoc,
+}
+
+/// Emits one shader, and reports its most deeply nested structure.
 pub(super) fn emit(
     stage: Stage,
     unit: &TranslationUnit,
     c: &Checked,
     long: &LongNames,
     attributes: &Attributes,
-) -> String {
+) -> (String, Option<Nesting>) {
     let mut e = Emitter {
         stage,
         unit,
@@ -96,6 +106,7 @@ pub(super) fn emit(
         frag: FragOut::None,
         temps: 0,
         helpers: 0,
+        deepest: None,
         forwarders: Vec::new(),
         pre: String::new(),
         helper_text: String::new(),
@@ -113,7 +124,15 @@ pub(super) fn emit(
     if e.frag == FragOut::Data {
         out.push_str("void main() {\n  _kmain();\n  _gFragOut = _gFragData[0];\n}\n");
     }
-    out
+    let nesting = e.deepest.map(|(depth, id)| {
+        let def = c.types.get_struct(id);
+        Nesting {
+            depth,
+            name: def.name.map(|n| String::from(&unit.symbols[n])),
+            loc: def.loc,
+        }
+    });
+    (out, nesting)
 }
 
 /// The FNV-1a hash of `s`, 64 bits.
@@ -524,7 +543,7 @@ impl Emitter<'_> {
     }
 
     /// `struct <name> { <fields> };` for a structure a declaration defines.
-    fn struct_definition(&self, ty: &TypeSpecifier, out: &mut String) {
+    fn struct_definition(&mut self, ty: &TypeSpecifier, out: &mut String) {
         let TypeKind::Struct(s) = &ty.kind else {
             return;
         };
@@ -533,6 +552,10 @@ impl Emitter<'_> {
         };
         if self.struct_shared[id.0 as usize] {
             return;
+        }
+        let depth = self.c.types.facts(id).nesting;
+        if self.deepest.is_none_or(|(d, _)| depth > d) {
+            self.deepest = Some((depth, id));
         }
         let _ = writeln!(out, "struct {} {{", self.struct_names[id.0 as usize]);
         for f in &self.c.types.get_struct(id).fields {

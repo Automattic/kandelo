@@ -707,8 +707,9 @@ fn reflection_errors(p: &Program, r: &Reflection) -> Vec<String> {
     errors
 }
 
-/// WebGL 2's identifier rules (WebGL 2.0 §5, WebGL 1.0 §6.20): the
-/// offending identifiers of `text`.
+/// WebGL 2's identifier rules (WebGL 2.0, "Maximum GLSL Token Size", and
+/// the reserved `webgl_` and `_webgl_` prefixes): the offending
+/// identifiers of `text`.
 fn webgl_identifier_errors(text: &str) -> Vec<String> {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| w.starts_with("webgl_") || w.starts_with("_webgl_") || w.len() > 1024)
