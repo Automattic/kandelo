@@ -1,0 +1,565 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::*;
+use crate::Stage;
+use crate::log::{Diagnostics, Severity};
+
+fn run(stage: Stage, sources: &[&str]) -> (Option<Vec<Token>>, Diagnostics) {
+    let mut diags = Diagnostics::new();
+    let tokens = preprocess(stage, sources, &mut diags);
+    assert_eq!(
+        tokens.is_none(),
+        diags.has_errors(),
+        "preprocess returns None exactly when it reported an error:\n{}",
+        diags.log()
+    );
+    (tokens, diags)
+}
+
+fn spell(tokens: &[Token]) -> String {
+    tokens
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Preprocesses one fragment-shader string that must succeed; returns the
+/// output tokens' spellings joined by spaces.
+#[track_caller]
+fn ok(src: &str) -> String {
+    ok_in(Stage::Fragment, &[src])
+}
+
+#[track_caller]
+fn ok_in(stage: Stage, sources: &[&str]) -> String {
+    let (tokens, diags) = run(stage, sources);
+    match tokens {
+        Some(tokens) => spell(&tokens),
+        None => panic!("expected success for {sources:?}, got:\n{}", diags.log()),
+    }
+}
+
+/// Preprocesses one string that must fail; returns the info log.
+#[track_caller]
+fn fails(src: &str) -> String {
+    fails_in(&[src])
+}
+
+#[track_caller]
+fn fails_in(sources: &[&str]) -> String {
+    let (tokens, diags) = run(Stage::Fragment, sources);
+    if let Some(tokens) = tokens {
+        panic!(
+            "expected an error for {sources:?}, got tokens: {}",
+            spell(&tokens)
+        );
+    }
+    let log = diags.log();
+    assert!(
+        log.starts_with("ERROR: "),
+        "the log leads with the error:\n{log}"
+    );
+    log
+}
+
+fn warnings(src: &str) -> usize {
+    let (tokens, diags) = run(Stage::Fragment, &[src]);
+    assert!(
+        tokens.is_some(),
+        "expected success for {src:?}:\n{}",
+        diags.log()
+    );
+    diags
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .count()
+}
+
+#[test]
+fn version_must_be_100_and_first() {
+    assert_eq!(ok("#version 100\nx"), "x");
+    assert_eq!(ok("/* a */ // b\n  \t#version 100\nx"), "x");
+    assert_eq!(
+        ok_in(
+            Stage::Vertex,
+            &["/* only a comment */\n", "#version 100\nx"]
+        ),
+        "x"
+    );
+    for bad in [
+        "#version 99\n",
+        "#version 101\n",
+        "#version 300 es\n",
+        "#version 100 es\n",
+        "#version 100 foobar\n",
+        "#version\n",
+        "#version 100.0\n",
+        "#version foobar\n",
+        "#define V 100\n#version V\n",
+        "x\n#version 100\n",
+        "#define FOO BAR\n#version 100\n",
+        "#version 100\n#version 100\n",
+    ] {
+        fails(bad);
+    }
+    // The diagnostic names the string and line of the misplaced directive.
+    assert!(fails("x\n#version 100\n").starts_with("ERROR: 0:2: "));
+    assert!(fails_in(&["x\n", "#version 100\n"]).starts_with("ERROR: 1:1: "));
+}
+
+#[test]
+fn predefined_macros() {
+    // GL_FRAGMENT_PRECISION_HIGH: §4.5.4 "When defined, this macro is
+    // available in both the vertex and fragment languages."
+    for stage in [Stage::Vertex, Stage::Fragment] {
+        assert_eq!(
+            ok_in(stage, &["__VERSION__ GL_ES GL_FRAGMENT_PRECISION_HIGH"]),
+            "100 1 1"
+        );
+    }
+    assert_eq!(
+        ok("__LINE__\n\n__LINE__\r\n__LINE__\r__LINE__\n\r__LINE__"),
+        "1 3 4 5 6"
+    );
+    assert_eq!(
+        ok_in(Stage::Vertex, &["__FILE__ __LINE__\n", "__FILE__ __LINE__"]),
+        "0 1 1 1"
+    );
+    assert_eq!(ok("#line 10 5\n__LINE__ __FILE__"), "10 5");
+    assert_eq!(
+        ok("#define A 7\n#define B 3\n#line A B\n__LINE__ __FILE__"),
+        "7 3"
+    );
+    // Later strings are numbered on from the #line string number; each
+    // starts at line 1.
+    assert_eq!(
+        ok_in(Stage::Vertex, &["#line 10 5\nx\n", "__FILE__ __LINE__"]),
+        "x 6 1"
+    );
+    // A #line ending its string numbers "the following line", the next
+    // string's first.
+    assert_eq!(
+        ok_in(Stage::Vertex, &["#line 10 5\n", "__FILE__ __LINE__"]),
+        "5 10"
+    );
+    // A replacement list's __LINE__ is the line the invocation ends on; an
+    // argument's is its own line (dEQP predefined_macros.line_2).
+    assert_eq!(ok("#define L __LINE__\nL\n\nL"), "2 4");
+    assert_eq!(
+        ok(
+            "#define BBB __LINE__, /*\n */ __LINE__\n#define AAA(a,b) BBB, a, b\nAAA(__LINE__,\n__LINE__\n)"
+        ),
+        "6 , 6 , 4 , 5"
+    );
+    assert_eq!(
+        ok(
+            "#if defined(GL_ES) && defined __LINE__ && defined(__FILE__) && defined(__VERSION__)\nyes\n#endif"
+        ),
+        "yes"
+    );
+    // No shader extension is exposed, so no extension macro is defined.
+    assert_eq!(
+        ok("#ifdef GL_OES_standard_derivatives\nyes\n#endif\nend"),
+        "end"
+    );
+}
+
+#[test]
+fn no_line_continuation() {
+    // `\` is outside the character set (§3.1) and does not join lines: the
+    // directive ends at the new-line, and the next line is ordinary text.
+    assert_eq!(ok("#define A 1 \\\nB"), "B");
+    let log = fails("#define A 1 \\\n+ 2\nA");
+    assert!(log.contains('\\'), "{log}");
+    fails("float a; \\\nfloat b;");
+}
+
+#[test]
+fn reserved_macro_names_fail() {
+    for bad in [
+        "#define GL_FOO 1\n",
+        "#define GL_ES 2\n",
+        "#define GL_FRAGMENT_PRECISION_HIGH 0\n",
+        "#undef GL_ES\n",
+        "#undef GL_FRAGMENT_PRECISION_HIGH\n",
+        "#define __LINE__ 1\n",
+        "#undef __LINE__\n",
+        "#undef __FILE__\n",
+        "#undef __VERSION__\n",
+        "#define defined 1\n",
+        "#undef defined\n",
+    ] {
+        fails(bad);
+    }
+    // `__` names are reserved for future predefined macros (§3.4), which
+    // dEQP's basic.identifier_with_double_underscore requires to compile:
+    // defining one warns.
+    assert_eq!(warnings("#define __FOO 1\n__FOO"), 1);
+    assert_eq!(warnings("#define a__b 1\n"), 1);
+    assert_eq!(
+        warnings("#define GL 1\n#define GLX_A 1\n#define gl_A 1\n"),
+        0
+    );
+    // A parameter may be named like a predefined macro (dEQP
+    // definitions.define_value_and_function).
+    assert_eq!(ok("#define F(__LINE__, b) __LINE__+b\nF(7, 8)"), "7 + 8");
+    // Undefining a name that is not defined is not an error.
+    assert_eq!(ok("#undef GL_UNKNOWN\n#undef nothing\nx"), "x");
+}
+
+/// Whether `#if expr` takes its group, after the directives in `defs`.
+#[track_caller]
+fn if_true(defs: &str, expr: &str) -> bool {
+    let out = ok(&format!("{defs}#if {expr}\nyes\n#else\nno\n#endif\n"));
+    match out.as_str() {
+        "yes" => true,
+        "no" => false,
+        other => panic!("#if {expr}: unexpected output {other:?}"),
+    }
+}
+
+#[test]
+fn if_expression_semantics() {
+    for expr in [
+        "1",
+        "1 + 2 * 3 == 7",
+        "(1 + 2) * 3 == 9",
+        "-1 < 0",
+        "~0 == -1",
+        "!0",
+        "!!5 == 1",
+        "7 / 2 == 3",
+        "-7 / 2 == -3",
+        "7 % 3 == 1",
+        "1 << 4 == 16",
+        "-16 >> 2 == -4",
+        "0x10 == 16",
+        "0XfF == 255",
+        "010 == 8",
+        "1 && 2",
+        "0 || 3",
+        "(5 & 3) == 1",
+        "(5 | 3) == 7",
+        "(5 ^ 3) == 6",
+        "(8 | 3 ^ 2) == 9",
+        "(8 & 3 != 2) == 0",
+        "(8 >= 3 << 2) == 0",
+        "(8 % - 2) == 0",
+        "(8 * ~ 2) == -24",
+        "2147483647 + 1 == -2147483647 - 1",
+        "- - - - - 1 + + + + + +1 == 0",
+    ] {
+        assert!(if_true("", expr), "#if {expr}");
+    }
+    for expr in ["0", "1 - 1", "(0 || 4 && 0)", "0 && 3 | 2", "3 < 2"] {
+        assert!(!if_true("", expr), "#if {expr}");
+    }
+    // `defined`, in both forms, and from a macro's replacement list (dEQP
+    // conditional_inclusion.basic_2).
+    assert!(if_true(
+        "#define A\n",
+        "defined A && defined(A) && defined ( A )"
+    ));
+    assert!(if_true("#define A\n#undef A\n", "!defined A"));
+    assert!(if_true("#define D defined(X)\n", "!D"));
+    assert!(if_true("#define X\n#define D defined X\n", "D"));
+    // Short circuit: an operand that is not evaluated may name undefined
+    // identifiers and divide by zero (§3.4).
+    assert!(!if_true("", "0 && UNDEFINED"));
+    assert!(if_true("", "1 || UNDEFINED"));
+    assert!(!if_true("", "0 && (1 / 0)"));
+    assert!(if_true("", "1 || 1 % 0"));
+    // Errors: undefined identifiers, division by zero, non-integers and
+    // anything that is not an expression of §3.4's operators.
+    for expr in [
+        "UNDEFINED",
+        "-UNDEFINED",
+        "1 && UNDEFINED",
+        "0 || UNDEFINED",
+        "1 / 0",
+        "1 % 0",
+        "1.0",
+        "1e2",
+        "1 ? 2 : 3",
+        "1 2",
+        "(4)(4)",
+        "(1",
+        "1)",
+        "",
+        "!",
+        "3 + 4 +",
+        "4 * * 4",
+        "defined",
+        "defined(",
+        "defined()",
+        "defined(A",
+        "defined((A))",
+        "defined 1",
+        "+ ++1",
+        "1 = 1",
+        "1 , 2",
+        "99999999999",
+        "1 << 32",
+        "1 >> -1",
+    ] {
+        let log = fails(&format!("#define A 1\n#if {expr}\n#endif\n"));
+        assert!(log.starts_with("ERROR: 0:2: "), "#if {expr}: {log}");
+    }
+    // A macro that expands to itself is not replaced again, so it is an
+    // undefined identifier in #if.
+    fails("#define A A\n#if A\n#endif\n");
+    // #elif after a taken group is not evaluated (C++ [cpp.cond]).
+    assert_eq!(ok("#if 1\nyes\n#elif UNDEFINED\nno\n#endif"), "yes");
+}
+
+#[test]
+fn expansion_limits_are_errors() {
+    // Self and mutual recursion end: a macro is not replaced inside its own
+    // replacement (C++ [cpp.rescan]).
+    assert_eq!(ok("#define A A\nA"), "A");
+    assert_eq!(ok("#define A B\n#define B A\nA B"), "A B");
+    assert_eq!(ok("#define F(x) F(x)\nF(1)"), "F ( 1 )");
+    assert_eq!(ok("#define F(a, b) F(b, a)\nF(1, 2)"), "F ( 2 , 1 )");
+
+    // A chain of distinct macros: depth 64 expands, depth 65 fails.
+    let chain = |n: usize| {
+        let mut s = String::new();
+        for i in 0..n {
+            s.push_str(&format!("#define M{i} M{}\n", i + 1));
+        }
+        s.push_str("M0\n");
+        s
+    };
+    assert_eq!(
+        ok(&chain(MAX_MACRO_EXPANSION_DEPTH)),
+        format!("M{MAX_MACRO_EXPANSION_DEPTH}")
+    );
+    let log = fails(&chain(MAX_MACRO_EXPANSION_DEPTH + 1));
+    assert!(log.contains("depth"), "{log}");
+
+    // Nested invocations in arguments count towards the same depth.
+    let nested = |n: usize| format!("#define F(x) x\n{}1{}", "F(".repeat(n), ")".repeat(n));
+    assert_eq!(ok(&nested(MAX_MACRO_EXPANSION_DEPTH)), "1");
+    fails(&nested(MAX_MACRO_EXPANSION_DEPTH + 1));
+
+    // Exponential growth stops at the expanded-token limit.
+    let mut doubling = String::from("#define A0 x x\n");
+    for i in 1..=20 {
+        doubling.push_str(&format!("#define A{i} A{} A{}\n", i - 1, i - 1));
+    }
+    doubling.push_str("A20\n");
+    let log = fails(&doubling);
+    assert!(log.contains("tokens"), "{log}");
+    let (_, diags) = run(Stage::Fragment, &[&doubling]);
+    assert_eq!(
+        diags.iter().count(),
+        1,
+        "one error, then the preprocessor stops"
+    );
+
+    // #if nesting: 64 levels are allowed, 65 fail.
+    let nest = |n: usize| format!("{}x\n{}", "#if 1\n".repeat(n), "#endif\n".repeat(n));
+    assert_eq!(ok(&nest(MAX_CONDITIONAL_NESTING)), "x");
+    let log = fails(&nest(MAX_CONDITIONAL_NESTING + 1));
+    assert!(log.contains("nest"), "{log}");
+
+    // A 1 MiB source string: ordinary text preprocesses; hostile shapes end
+    // in one compile error, without exhausting the stack or looping.
+    const MIB: usize = 1 << 20;
+    let plain = "x ".repeat(MIB / 2);
+    let (tokens, _) = run(Stage::Fragment, &[&plain]);
+    assert_eq!(tokens.expect("plain text preprocesses").len(), MIB / 2);
+    fails(&format!(
+        "#if {}1{}\n#endif\n",
+        "(".repeat(MIB / 2),
+        ")".repeat(MIB / 2)
+    ));
+    fails(&format!("#if {}1\n#endif\n", "! ".repeat(MIB / 2)));
+    fails(&"#if 1\n".repeat(MIB / 6));
+    fails(&format!("#define F(x) x\n{}", "F(".repeat(MIB / 2)));
+    let log = fails(&"@".repeat(MIB));
+    assert!(
+        log.lines().count() <= crate::log::MAX_DIAGNOSTICS + 1,
+        "the log is bounded"
+    );
+}
+
+#[test]
+fn extension_require_fails_enable_warns() {
+    // No shader extension is exposed in slice 4a (plan: global constraints).
+    let ext = "GL_OES_standard_derivatives";
+    fails(&format!("#extension {ext} : require\n"));
+    assert_eq!(warnings(&format!("#extension {ext} : enable\n")), 1);
+    assert_eq!(warnings(&format!("#extension {ext} : warn\n")), 1);
+    assert_eq!(warnings(&format!("#extension {ext} : disable\n")), 1);
+    fails("#extension all : require\n");
+    fails("#extension all : enable\n");
+    assert_eq!(
+        warnings("#extension all : warn\n#extension all : disable\n"),
+        0
+    );
+    for bad in [
+        "#extension\n",
+        "#extension all\n",
+        "#extension all ;\n",
+        "#extension all :\n",
+        "#extension all : WARN\n",
+        "#extension 2 : all\n",
+        "#extension all : warn extra\n",
+        "#extension all\u{a4} : warn\n",
+        "#extension all : war\u{a4}n\n",
+        // Before any non-preprocessor token (§3.4).
+        "x\n#extension all : warn\n",
+    ] {
+        fails(bad);
+    }
+    // No macro expansion on #extension lines (§3.4; dEQP
+    // extensions.macro_exp).
+    assert_eq!(warnings("#define warn enable\n#extension all : warn\n"), 0);
+}
+
+#[test]
+fn macro_definitions_and_invocations() {
+    assert_eq!(ok("#define E\n[E]"), "[ ]");
+    assert_eq!(
+        ok("#define F(a) a\n#define G() g\nF(1) F() G() F (2) F"),
+        "1 g 2 F"
+    );
+    assert_eq!(ok("#define F(a, b) (a b)\nF(, x) F(y, )"), "( x ) ( y )");
+    // Only parentheses group commas.
+    assert_eq!(ok("#define F(a, b) a b\nF((1, 2), [3])"), "( 1 , 2 ) [ 3 ]");
+    fails("#define F(a, b) a b\nF((1, 2), [3, 4])");
+    assert_eq!(
+        ok("#define FOO(a, b) (1 a 9) b 2\nFOO(+, *)"),
+        "( 1 + 9 ) * 2"
+    );
+    assert_eq!(ok("#define F(A) A\n#define A 2\nF(A - 1)"), "2 - 1");
+    // Arguments may span lines.
+    assert_eq!(ok("#define F(a, b) a b\nF(1,\n2\n)"), "1 2");
+    // A function-like macro's name followed by something else is left.
+    assert_eq!(ok("#define F(a) a\n#define G F\nG(3)"), "3");
+    for bad in [
+        "#define F(a, b) a\nF(1)",
+        "#define F(a, b) a\nF()",
+        "#define F(a, b) a\nF(1, 2, 3)",
+        "#define F() a\nF(1)",
+        "#define F(a) a\nF((1)",
+        "#define F(a, a) a\n",
+        "#define F(a b) a\n",
+        "#define F(a + b) a\n",
+        "#define F(, a) a\n",
+        "#define F(a,) a\n",
+        "#define F(\n",
+        "#define F(a\n",
+        "#define\n",
+        "#define 123 321\n",
+        "#undef 123\n",
+        "#undef foo.bar\n",
+        "#undef A B\n",
+    ] {
+        fails(bad);
+    }
+    // Redefinition must be identical: same parameters, same tokens, same
+    // white-space separation (comments count as white space).
+    assert_eq!(
+        ok("#define A (x - 1)\n#define A  (x  /* c */ -\t1)\nA"),
+        "( x - 1 )"
+    );
+    assert_eq!(
+        ok("#define F(a,b) (a  +b)\n#define F( a, b )(a /*\n*/ +b)\nF(1,2)"),
+        "( 1 + 2 )"
+    );
+    for bad in [
+        "#define A (x - 1)\n#define A (x- 1)\n",
+        "#define A (x - 1)\n#define A (x + 1)\n",
+        "#define A 1\n#define A 1.0\n",
+        "#define A 1\n#define A() 1\n",
+        "#define F(a,b) a+b\n#define F(A,b) A+b\n",
+        "#define F(a,b) a+b\n#define F(a,b,c) a+b\n",
+    ] {
+        fails(bad);
+    }
+    assert_eq!(ok("#define A 1\n#undef A\n#define A 2\nA"), "2");
+}
+
+#[test]
+fn directives_comments_and_characters() {
+    // Null directives, directive names after comments, # after a comment.
+    assert_eq!(
+        ok("#\n  # // c\n/* c */ # /* */\n#/* c */define /* c */ A 1\nA"),
+        "1"
+    );
+    // # must begin its line (after white space).
+    fails("x # define A 1\n");
+    fails("#defin A\n");
+    fails("#123\n");
+    // A comment is one space and keeps its new-lines.
+    assert_eq!(ok("a/* x */b /* y\n */ __LINE__ // z\n__LINE__"), "a b 2 3");
+    assert_eq!(ok("/*/ hidden /*/ shown /**/"), "shown");
+    fails("/* unterminated");
+    fails("#extension all : warn /* unterminated");
+    // Tokens may span source strings, which are concatenated as is (§3.2).
+    assert_eq!(ok_in(Stage::Vertex, &["flo", "at x;"]), "float x ;");
+    // Maximal munch, and pp-numbers that later phases reject (issue 10.15).
+    assert_eq!(
+        ok("a<<=b>>c+++d ^^ e 1e 1xyz .5 1.0e-3 0x1F"),
+        "a <<= b >> c ++ + d ^^ e 1e 1xyz .5 1.0e-3 0x1F"
+    );
+    assert_eq!(ok("#define e +1\n1e"), "1e");
+    // Characters outside the set are errors where they would reach the
+    // parser, not in skipped groups or ignored pragmas.
+    fails("float a@;");
+    fails("int \u{a4};");
+    fails("\"str\"");
+    assert_eq!(
+        ok("#if 0\n@ \u{a4} \"\n#endif\n#pragma \u{a4}\u{a4}\u{bd}\nx"),
+        "x"
+    );
+    // #pragma lines are not macro expanded and are otherwise ignored.
+    assert_eq!(
+        ok("#define off INVALID\n#pragma debug(off)\n#pragma\n#pragma STDGL invariant(all)\nx"),
+        "x"
+    );
+    // #error reports its tokens.
+    let log = fails("#define AAA asdf\n#error 1 * AAA /* c */\n");
+    assert!(log.contains("1 * AAA"), "{log}");
+    fails("#error\n");
+}
+
+#[test]
+fn conditional_directive_errors() {
+    assert_eq!(
+        ok("#if 0\n#if UNDEFINED garbage\n#bogus\n#else x\n#endif\n#elif 1\ny\n#endif"),
+        "y"
+    );
+    assert_eq!(ok("#ifndef A\na\n#elif 1\nb\n#endif"), "a");
+    assert_eq!(ok("#if 0\na\n#elif 0\nb\n#else\nc\n#endif"), "c");
+    for bad in [
+        "#if\n#endif\n",
+        "#ifdef\n#endif\n",
+        "#ifndef\n#endif\n",
+        "#ifdef 1\n#endif\n",
+        "#ifdef A B\n#endif\n",
+        "#ifndef A ,,\n#endif\n",
+        "#if 1\n",
+        "#if 0\n#else\n",
+        "#if 1\n#if 1\n#endif\n",
+        "#else\n#endif\n",
+        "#elif 1\n#endif\n",
+        "#endif\n",
+        "#if 1\n#else\n#else\n#endif\n",
+        "#if 0\n#else\n#elif 1\n#endif\n",
+        "#if 1\n#else foobar\n#endif\n",
+        "#if 1\n#endif foobar\n",
+        "#line\n",
+        "#line foobar\n",
+        "#line 22 1.234\n",
+        "#line 233 10 2\n",
+        "#line -1\n",
+    ] {
+        fails(bad);
+    }
+}
