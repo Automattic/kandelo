@@ -101,6 +101,22 @@ fn hostile_sources_have_bounded_heap() {
         ("many declarations", sized("", "float a;", "")),
         ("one wide call", sized("float a = f(b", ",b", ");")),
         ("many blocks", sized("void main() {", "{}", "}")),
+        // Valid shaders, so the semantic checker builds its tables for
+        // all of it.
+        ("many distinct declarations", {
+            let mut s = String::from("precision mediump float;");
+            let mut i = 0usize;
+            while s.len() < MIB - 16 {
+                s.push_str(&format!("float v{i};"));
+                i += 1;
+            }
+            s.push_str("void main(){}");
+            s
+        }),
+        (
+            "many checked statements",
+            sized("precision mediump float; void main() { float x;", "x=x;", "}"),
+        ),
         // Ruling E7: chains are flat lists, however long.
         ("one operator chain", sized("float a = 1.0", "+1.0", ";")),
         (

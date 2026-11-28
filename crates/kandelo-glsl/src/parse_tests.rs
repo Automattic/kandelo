@@ -707,7 +707,7 @@ fn expression_precedence_and_associativity() {
     fn shape(tu: &TranslationUnit, e: &Expr) -> String {
         let sub = |e: &Expr| shape(tu, e);
         match &e.kind {
-            ExprKind::Identifier(s) => String::from(&tu.symbols[*s]),
+            ExprKind::Identifier(s, _) => String::from(&tu.symbols[*s]),
             ExprKind::IntConstant(v) => format!("{v}"),
             ExprKind::FloatConstant(v) => format!("{v:?}"),
             ExprKind::BoolConstant(v) => format!("{v}"),
@@ -1069,6 +1069,6 @@ fn ast_keeps_positions_and_names() {
     let ExprKind::Assign(AssignOp::Assign, lhs, _) = &e.kind else {
         panic!()
     };
-    assert!(matches!(lhs.kind, ExprKind::Identifier(s) if &tu.symbols[s] == "gl_FragColor"));
+    assert!(matches!(lhs.kind, ExprKind::Identifier(s, _) if &tu.symbols[s] == "gl_FragColor"));
     assert_eq!(tu.stage, Stage::Fragment);
 }

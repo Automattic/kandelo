@@ -357,7 +357,7 @@ impl Parser<'_, '_> {
     /// A node `kind`, one level above its operands.
     fn node(&mut self, kind: ExprKind, loc: SourceLoc) -> PResult<Expr> {
         let below = match &kind {
-            ExprKind::Identifier(_)
+            ExprKind::Identifier(..)
             | ExprKind::IntConstant(_)
             | ExprKind::FloatConstant(_)
             | ExprKind::BoolConstant(_) => 0,
@@ -369,6 +369,7 @@ impl Parser<'_, '_> {
                     depth: d.unwrap_or(0).max(depth(&c.first)),
                     kind,
                     loc,
+                    ty: TypeId::NONE,
                 });
             }
             ExprKind::Comma(list) => {
@@ -376,6 +377,7 @@ impl Parser<'_, '_> {
                     depth: list.iter().map(depth).max().unwrap_or(0),
                     kind,
                     loc,
+                    ty: TypeId::NONE,
                 });
             }
             ExprKind::Field(a, _) | ExprKind::Unary(_, a) => depth(a),
@@ -390,6 +392,7 @@ impl Parser<'_, '_> {
             kind,
             loc,
             depth: level as u16,
+            ty: TypeId::NONE,
         })
     }
 
@@ -398,6 +401,7 @@ impl Parser<'_, '_> {
             kind,
             loc,
             depth: 0,
+            ty: TypeId::NONE,
         }
     }
 
@@ -1088,7 +1092,7 @@ impl Parser<'_, '_> {
                 if self.is_punct(Punct::LeftParen) {
                     return self.call(Callee::Name(name), loc);
                 }
-                Ok(Self::leaf(ExprKind::Identifier(t.sym), loc))
+                Ok(Self::leaf(ExprKind::Identifier(t.sym, VarId::NONE), loc))
             }
             Some(Lexeme::Keyword(Keyword::True)) => {
                 self.bump();
@@ -1153,7 +1157,14 @@ impl Parser<'_, '_> {
             })?;
         }
         self.expect_punct(Punct::RightParen)?;
-        self.node(ExprKind::Call(Box::new(Call { callee, args })), loc)
+        self.node(
+            ExprKind::Call(Box::new(Call {
+                callee,
+                args,
+                target: Target::Unresolved,
+            })),
+            loc,
+        )
     }
 }
 

@@ -29,6 +29,39 @@ use crate::Stage;
 use crate::source::SourceLoc;
 use crate::symbol::{Symbol, Symbols};
 
+/// A variable of the checked unit: an index into its variable table
+/// (`crate::check::Checked::variables`). The parser leaves
+/// [`VarId::NONE`]; the semantic phase resolves every identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VarId(pub u32);
+
+impl VarId {
+    pub const NONE: VarId = VarId(u32::MAX);
+}
+
+/// An expression's type: an index into the checked unit's type table
+/// (`crate::types::TypeTable`). The parser leaves [`TypeId::NONE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeId(pub u32);
+
+impl TypeId {
+    pub const NONE: TypeId = TypeId(u32::MAX);
+}
+
+/// What a call names, once the semantic phase has resolved it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Unresolved,
+    /// A user function: an index into `crate::check::Checked::functions`.
+    Function(u32),
+    /// A built-in function overload: an index into
+    /// [`crate::builtins::BUILTINS`].
+    Builtin(u32),
+    /// A constructor of a basic type or a structure; the call's type is
+    /// the constructed type.
+    Constructor,
+}
+
 /// A parsed shader.
 #[derive(Clone, Debug)]
 pub struct TranslationUnit {
@@ -319,11 +352,15 @@ pub struct Expr {
     /// conditionals, assignments, subscripts and field selections. A
     /// [`Chain`] or a sequence takes the depth of its deepest operand.
     pub(crate) depth: u16,
+    /// Set by the semantic phase.
+    pub ty: TypeId,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
-    Identifier(Symbol),
+    /// A name, and the variable it names once the semantic phase has
+    /// resolved it.
+    Identifier(Symbol, VarId),
     /// The literal's value (§4.1.3: decimal, octal or hexadecimal, no
     /// suffix), at most 2^32 - 1. The semantic phase decides how a value
     /// above `i32::MAX` is read.
@@ -372,6 +409,7 @@ pub struct Call {
     pub callee: Callee,
     /// `f()` and `f(void)` both have none.
     pub args: Vec<Expr>,
+    pub target: Target,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
