@@ -5,9 +5,9 @@
 //! docs/plans/2026-11-28-rust-gpu-slice4a-plan.md). The authority is the
 //! OpenGL ES Shading Language 1.00.17 specification.
 //!
-//! The front end runs in phases (§3.3). This crate implements them one
-//! slice task at a time; [`Phase::IMPLEMENTED`] names the last one that
-//! exists, and [`check_shader`] runs every implemented phase:
+//! The front end runs in phases (§3.3). [`check_shader`] and [`compile`]
+//! run the first three over one shader; [`link`] runs the last over a
+//! program:
 //!
 //! 1. [`preprocess`]: source strings to preprocessing tokens, directives,
 //!    macro expansion (§3.1–§3.5). Tokens carry interned spellings
@@ -19,10 +19,13 @@
 //! 3. [`check`](check::check): the semantic rules of Chapters 4–8 (the
 //!    whole language, with Appendix A's limit only on indexing sampler
 //!    arrays), which fill the tree's types and name resolutions and
-//!    build the symbol tables ([`check::Checked`]).
-//!
-//! [`compile`] runs them and returns a [`CompiledShader`]: the status, the
-//! info log, and the checked IR the linker and reflection read.
+//!    build the symbol tables ([`check::Checked`]). [`compile`] returns
+//!    the status, the info log and this checked IR as a
+//!    [`CompiledShader`].
+//! 4. [`link`]: a vertex and a fragment shader to a [`LinkedProgram`]:
+//!    the link status and log, and the reflection `glGetActive*` and
+//!    `glGet*Location` answer from ([`reflect`]), with uniforms and
+//!    varyings packed by Appendix A §7 ([`pack`]).
 //!
 //! The crate is `no_std` + `alloc` so it builds for the Kandelo guest
 //! target inside `libkandelo_gl.a`; native `cargo test` runs it over dEQP's
@@ -37,15 +40,19 @@ pub mod check;
 mod expr;
 pub mod fold;
 pub mod lex;
+pub mod link;
 pub mod log;
+pub mod pack;
 pub mod parse;
 pub mod pp;
+pub mod reflect;
 mod rules;
 pub mod scope;
 pub mod source;
 pub mod symbol;
 pub mod types;
 
+pub use link::{LinkInput, LinkedProgram, LinkedVarying, SpecialUses, link};
 pub use log::{Diagnostic, Diagnostics, Severity};
 pub use parse::{MAX_NESTING, parse};
 pub use pp::token::{Punct, Token, TokenKind};
@@ -53,6 +60,7 @@ pub use pp::{
     ExtensionBehavior, ExtensionDirective, MAX_CONDITIONAL_NESTING, MAX_EXPANDED_TOKENS,
     MAX_MACRO_EXPANSION_DEPTH, Pragma, PragmaKind, Preprocessed, preprocess,
 };
+pub use reflect::{ActiveAttrib, ActiveUniform, AttribAlias};
 pub use source::SourceLoc;
 pub use symbol::{Symbol, Symbols};
 
@@ -74,8 +82,9 @@ pub enum Phase {
 }
 
 impl Phase {
-    /// The last phase [`check_shader`] runs.
-    pub const IMPLEMENTED: Phase = Phase::Semantic;
+    /// The last phase that exists: [`check_shader`] runs every phase
+    /// before it, and [`link`] runs this one.
+    pub const IMPLEMENTED: Phase = Phase::Link;
 
     pub fn name(self) -> &'static str {
         match self {
@@ -87,7 +96,7 @@ impl Phase {
     }
 }
 
-/// What the implemented phases decided about one shader.
+/// What the per-shader phases decided about one shader.
 #[derive(Debug)]
 pub struct ShaderCheck {
     /// The phase that reported an error, if any did.
@@ -95,8 +104,8 @@ pub struct ShaderCheck {
     pub diagnostics: Diagnostics,
 }
 
-/// Runs every implemented phase over one shader's source strings, stopping
-/// at the first phase that reports an error.
+/// Runs the per-shader phases (preprocess, parse, semantic) over one
+/// shader's source strings, stopping at the first that reports an error.
 pub fn check_shader(stage: Stage, sources: &[&str]) -> ShaderCheck {
     let c = compile(stage, sources);
     ShaderCheck {

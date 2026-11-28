@@ -12,8 +12,9 @@
 //! the repository root). It is derived, not committed; a missing or stale
 //! corpus fails this test with the command to run, never skips it.
 //!
-//! Every case's shaders run through `kandelo_glsl::check_shader`, which
-//! runs the phases implemented so far (`Phase::IMPLEMENTED`). A case is
+//! Every case's shaders run through `kandelo_glsl::compile`, and, when
+//! they all compile, its vertex and fragment shader through
+//! `kandelo_glsl::link`. A case is
 //!
 //! - **agree** when the implemented phases decide its expectation and match
 //!   it: a failing case fails in the phase whose allowlist
@@ -24,7 +25,9 @@
 //!   (its first error lacks the entry's message fragment), or an unlisted
 //!   case fails (the allowlists must name exactly the failures each phase
 //!   decides);
-//! - **not yet checked** otherwise. Later tasks widen the allowlists.
+//! - **not yet checked** otherwise: a `validation_fail` case, which is
+//!   not modelled (the corpus has none). Every phase exists, so the test
+//!   asserts that every case of every file agrees.
 //!
 //! There is no "unsupported" verdict: kandelo-glsl implements the whole
 //! of GLSL ES 1.00 (ruling E8), so a case that requires
@@ -44,7 +47,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
 
-use kandelo_glsl::{Phase, Severity, check_shader};
+use kandelo_glsl::{
+    CompiledShader, LinkInput, Phase, Severity, Stage, check_shader, compile, link,
+};
 use shader_library::{Case, Expect, Requirement};
 use staged_corpus::{CORPUS_CASES, CORPUS_FILES, corpus, stage_command};
 
@@ -147,11 +152,28 @@ fn log_is_well_formed(log: &str) -> bool {
     })
 }
 
+/// Links the case's program: its one vertex and one fragment shader.
+fn link_case(compiled: &[CompiledShader]) -> Result<kandelo_glsl::LinkedProgram, String> {
+    let of = |stage| {
+        let mut it = compiled.iter().filter(move |c| c.stage == stage);
+        match (it.next(), it.next()) {
+            (Some(c), None) => Ok(c),
+            _ => Err(format!("the case has no single {stage:?} shader")),
+        }
+    };
+    Ok(link(LinkInput {
+        vertex: of(Stage::Vertex)?,
+        fragment: of(Stage::Fragment)?,
+        attrib_bindings: &[],
+    }))
+}
+
 fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
     let mut failed: Option<Phase> = None;
     let mut first_error = String::new();
+    let mut compiled = Vec::new();
     for (stage, source) in &case.shaders {
-        let check = check_shader(*stage, &[source.as_str()]);
+        let check = compile(*stage, &[source.as_str()]);
         let log = check.diagnostics.log();
         if !log_is_well_formed(&log) {
             return (
@@ -175,6 +197,25 @@ fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
                 let line = log.lines().find(|l| l.starts_with("ERROR: ")).unwrap_or("");
                 first_error = format!("{stage:?} shader: {line}");
             }
+        }
+        compiled.push(check);
+    }
+    if failed.is_none() {
+        let program = match link_case(&compiled) {
+            Ok(p) => p,
+            Err(why) => return (Verdict::Disagree, why),
+        };
+        let log = program.log();
+        if !log_is_well_formed(&log) {
+            return (
+                Verdict::Disagree,
+                format!("program log is malformed:\n{log}"),
+            );
+        }
+        if !program.ok() {
+            failed = Some(Phase::Link);
+            let line = log.lines().find(|l| l.starts_with("ERROR: ")).unwrap_or("");
+            first_error = format!("program: {line}");
         }
     }
     let fail_text = |f: Option<Phase>| match f {
@@ -238,16 +279,12 @@ fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
     }
 }
 
-/// The files whose every case the implemented phases must already decide
-/// (Task 2: the parser decides keywords.test and reserved_operators.test).
-const FULLY_DECIDED: &[&str] = &["keywords", "reserved_operators"];
-
-/// Every case dEQP expects to build passes the implemented phases: the
-/// 1,774 `pass` cases and the 4 `build_successful` ones, the 6 that
-/// require `full_glsl_es_100_support` (`while` loops and general `for`
-/// loops, ruling E8) among them.
+/// Every case dEQP expects to build compiles and links: the 1,774
+/// `pass` cases and the 4 `build_successful` ones, the 6 that require
+/// `full_glsl_es_100_support` (`while` loops and general `for` loops,
+/// ruling E8) among them.
 #[test]
-fn every_corpus_case_expected_to_build_compiles() {
+fn every_corpus_case_expected_to_build_links() {
     let mut checked = (0, 0);
     let mut full = 0;
     let mut failures = String::new();
@@ -264,6 +301,7 @@ fn every_corpus_case_expected_to_build_compiles() {
             {
                 full += 1;
             }
+            let mut compiled = Vec::new();
             for (stage, source) in &case.shaders {
                 let check = check_shader(*stage, &[source.as_str()]);
                 if let Some(phase) = check.failed {
@@ -275,6 +313,18 @@ fn every_corpus_case_expected_to_build_compiles() {
                         check.diagnostics.log()
                     );
                 }
+                compiled.push(compile(*stage, &[source.as_str()]));
+            }
+            if compiled.iter().all(|c| c.ok()) {
+                match link_case(&compiled) {
+                    Ok(p) if p.ok() => {}
+                    Ok(p) => {
+                        let _ = writeln!(failures, "  {} fails to link:\n{}", case.name, p.log());
+                    }
+                    Err(why) => {
+                        let _ = writeln!(failures, "  {}: {why}", case.name);
+                    }
+                }
             }
         }
     }
@@ -285,8 +335,7 @@ fn every_corpus_case_expected_to_build_compiles() {
     );
     assert!(
         failures.is_empty(),
-        "cases expected to build fail through the {} phase:\n{failures}",
-        Phase::IMPLEMENTED.name()
+        "cases expected to build fail to compile or link:\n{failures}"
     );
 }
 
@@ -378,8 +427,9 @@ fn deqp_gles2_shader_corpus() {
         "{table}\n{} disagreement(s):\n{disagreements}",
         total.disagree
     );
-    for stem in FULLY_DECIDED {
-        let (n, c) = &per_file[*stem];
+    // Every phase exists, and the corpus has no validation_fail case, so
+    // every case of every file is decided, and agrees.
+    for (stem, (n, c)) in &per_file {
         assert_eq!(c.agree, *n, "every case of {stem}.test agrees\n{table}");
     }
 }

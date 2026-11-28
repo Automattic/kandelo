@@ -6,8 +6,7 @@ license.workspace = true
 publish = false
 
 # The GLSL ES 1.00 front end kandelo-gl compiles and links shaders with:
-# preprocessor, lexer and parser, then (in later tasks) semantic checks
-# and linker. A pure no_std + alloc library with no GL or device dependency,
+# preprocessor, lexer, parser, semantic checks, linker and reflection. A pure no_std + alloc library with no GL or device dependency,
 # so it builds for the Kandelo guest target
 # (sdk/rust/wasm32-unknown-kandelo.json) inside libkandelo_gl.a and for the
 # host, where `cargo test` runs it over dEQP's shader corpus
