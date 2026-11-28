@@ -347,8 +347,12 @@ describe("WebGL 2 backend", () => {
     // What the renderer refuses faults the call: a region outside the image.
     expect(backend.textureSubImage(1, 5, TEXTURE_2D, 1, 1, 0, 1, 1, RGB, US_565, Uint8Array.of(0, 0))).toBe(-EIO);
     // Parameters, mipmaps and deletion.
-    backend.textureParam(1, 5, 0x2802, 0x812f);
+    expect(backend.textureParam(1, 5, 0x2802, 0x812f)).toBe(0);
     expect(textures[0]!.params.get(0x2802)).toBe(0x812f);
+    // A value the renderer refuses faults that command, not a later one.
+    expect(backend.textureParam(1, 5, 0x2802, 0x2600)).toBe(-EIO);
+    expect(textures[0]!.params.get(0x2802)).toBe(0x812f);
+    expect(backend.textureParam(1, 9, 0x2802, 0x812f)).toBe(-ENOENT);
     expect(backend.textureImage(1, 5, TEXTURE_2D, 0, RGBA, 4, 2, RGBA, UNSIGNED_BYTE, null)).toBe(0);
     expect(backend.generateMipmap(1, 5)).toBe(0);
     expect([1, 2].map(l => textures[0]!.images.get(`${TEXTURE_2D}:${l}`)).map(i => [i!.width, i!.height])).toEqual([[2, 1], [1, 1]]);

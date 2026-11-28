@@ -62,7 +62,7 @@ export interface KgpuBackend {
   textureCopySub(context: number, texture: number, face: number, level: number, xoffset: number, yoffset: number,
     x: number, y: number, width: number, height: number): number;
   /** Set MIN_FILTER, MAG_FILTER, WRAP_S or WRAP_T to a legal value. */
-  textureParam(context: number, texture: number, pname: number, value: number): void;
+  textureParam(context: number, texture: number, pname: number, value: number): number;
   generateMipmap(context: number, texture: number): number;
   /** The renderer itself is gone (for WebGL, the context was lost). */
   isLost(): boolean;

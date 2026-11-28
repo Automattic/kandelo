@@ -26,13 +26,23 @@
 //!
 //! Destroying the context does not retire its streams: the kernel queues
 //! the destroy after them, so the GPU worker may still copy one after the
-//! driver's destroy returns. Were its memory freed and reused, the copy
-//! would read other bytes and fault the dying context with a spurious
-//! diagnostic. So before the destroy, `release_for_destroy` polls the last
-//! submission once without waiting and leaks, never frees, any stream
-//! still held (Ruling S12): up to `RECLAIM_AT - 1` streams per context
-//! destroyed with unretired work (more only if the GPU lagged further),
-//! which is rare since programs usually finish or swap first.
+//! destroy is issued. Were its memory freed and reused, the copy would
+//! read other bytes and fault the dying context with a spurious
+//! diagnostic. So the driver's destroy polls the last submission once
+//! without waiting (`poll_retired`). If something is still held, the
+//! command buffer moves, with its kgpu context id, to the driver's
+//! retiring list (`egl::Driver::poll_retiring`, Ruling S13): later
+//! flushes on any context, `eglMakeCurrent` and `eglTerminate` poll it,
+//! never parking, and once the last submission retires (or a poll answers
+//! `-EIO`, after which the GPU reads none of it) the streams and staging
+//! copies are freed and only then is the kgpu context destroyed. Nothing
+//! is leaked and nothing blocks.
+//!
+//! Retention is bounded by polling: a flush that holds `RECLAIM_AT`
+//! streams, or more than `RECLAIM_BYTES` of staging copies, polls the
+//! oldest first (`reclaim`), and a failed staging allocation polls every
+//! held submission once before the call reports `GL_OUT_OF_MEMORY`
+//! (`reclaim_all`).
 
 use crate::kgpu::{Buffer, Device, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM};
 use alloc::collections::VecDeque;
@@ -54,9 +64,16 @@ const MAX_RECORD: usize = RECORD_HEADER_SIZE + kgpu_stream::MAX_PAYLOAD_SIZE as 
 /// zero-timeout wait per flush once it holds this many.
 pub(crate) const RECLAIM_AT: usize = 8;
 
+/// How many bytes of submitted staging copies a flush holds before it
+/// polls for retired ones, so a few large uploads are not kept as long as
+/// eight small streams would be.
+pub(crate) const RECLAIM_BYTES: usize = 16 << 20;
+
 /// The errno of a wait on a context the renderer lost: the kernel has
 /// retired the context's work by then.
 const EIO: i32 = -5;
+/// A zero-timeout wait on a submission that has not retired.
+const ETIME: i32 = -62;
 
 /// One submission the GPU may not have read yet.
 struct InFlight {
@@ -65,6 +82,8 @@ struct InFlight {
     /// Held only so the memory stays allocated; dropped at retirement.
     #[allow(dead_code)]
     staging: Vec<Vec<u8>>,
+    /// The staging copies' total length.
+    staging_bytes: usize,
 }
 
 pub struct CommandBuffer {
@@ -84,6 +103,11 @@ pub struct CommandBuffer {
     in_flight: VecDeque<InFlight>,
     /// One released stream's allocation, reused for the next stream.
     spare: Vec<u8>,
+    /// The staging bytes `in_flight` holds.
+    held_bytes: usize,
+    /// Successful submissions so far, so a caller can tell that a call
+    /// submitted (`gles::with_context` then polls the retiring list).
+    submissions: u64,
 }
 
 impl CommandBuffer {
@@ -96,14 +120,27 @@ impl CommandBuffer {
             last_seqno: None,
             in_flight: VecDeque::new(),
             spare: Vec::new(),
+            held_bytes: 0,
+            submissions: 0,
         }
+    }
+
+    /// The kgpu context the stream is for.
+    pub fn kgpu(&self) -> u32 {
+        self.kgpu
+    }
+
+    /// How many submissions have succeeded.
+    pub fn submissions(&self) -> u64 {
+        self.submissions
     }
 
     /// Records that every submission up to `seqno` has retired (a wait on
     /// it succeeded), releasing their streams.
     pub fn retire(&mut self, seqno: u64) {
         while self.in_flight.front().is_some_and(|f| f.seqno <= seqno) {
-            let InFlight { mut stream, .. } = self.in_flight.pop_front().expect("checked above");
+            let InFlight { mut stream, staging_bytes, .. } = self.in_flight.pop_front().expect("checked above");
+            self.held_bytes -= staging_bytes;
             if stream.capacity() > self.spare.capacity() {
                 stream.clear();
                 self.spare = stream;
@@ -112,33 +149,60 @@ impl CommandBuffer {
     }
 
     /// Polls, without waiting, the oldest held submissions while
-    /// `RECLAIM_AT` or more are held, releasing those that retired. A
-    /// pending one (`ETIME`) or any other answer stops the poll: a loss is
-    /// reported by the next submit or wait, which owns that diagnostic.
+    /// `RECLAIM_AT` or more streams, or more than `RECLAIM_BYTES` of
+    /// staging copies, are held, releasing those that retired. A pending
+    /// one (`ETIME`) or any other answer stops the poll: a loss is reported
+    /// by the next submit or wait, which owns that diagnostic.
     fn reclaim(&mut self, dev: &mut impl Device) {
-        while self.in_flight.len() >= RECLAIM_AT {
-            let seqno = self.in_flight.front().expect("checked above").seqno;
-            match dev.wait(self.kgpu, seqno, 0) {
-                Ok(()) => self.retire(seqno),
-                Err(_) => break,
+        while self.in_flight.len() >= RECLAIM_AT || self.held_bytes > RECLAIM_BYTES {
+            if !self.poll_oldest(dev) {
+                break;
             }
         }
     }
 
-    /// Before the context's kgpu destroy: polls the last submission once
-    /// with a zero timeout (it never parks, so this may run under the
-    /// driver lock) and releases what it shows retired. A stream still
-    /// held after that is leaked, never freed: the GPU worker may copy it
-    /// after the destroy (module docs). After `-EIO` the kernel has
-    /// retired the context's work, so its streams are released.
-    pub fn release_for_destroy(&mut self, dev: &mut impl Device) {
-        let Some(last) = self.in_flight.back().map(|f| f.seqno) else { return };
-        match dev.wait(self.kgpu, last, 0) {
-            Ok(()) | Err(EIO) => self.retire(last),
-            Err(_) => {}
+    /// Polls the oldest held submissions, without waiting, until one is
+    /// still pending, releasing each that retired: what a failed staging
+    /// allocation does before it reports `GL_OUT_OF_MEMORY`.
+    pub fn reclaim_all(&mut self, dev: &mut impl Device) {
+        while !self.in_flight.is_empty() && self.poll_oldest(dev) {}
+    }
+
+    /// Polls the oldest held submission once; whether it retired.
+    fn poll_oldest(&mut self, dev: &mut impl Device) -> bool {
+        let seqno = self.in_flight.front().expect("a held submission").seqno;
+        match dev.wait(self.kgpu, seqno, 0) {
+            Ok(()) => {
+                self.retire(seqno);
+                true
+            }
+            Err(_) => false,
         }
-        for held in self.in_flight.drain(..) {
-            core::mem::forget(held);
+    }
+
+    /// For the context's destroy (module docs, Ruling S13): polls the last
+    /// submission once with a zero timeout, which never parks, so this may
+    /// run under the driver lock. `Ok(true)` when nothing is held any more:
+    /// it retired, or the poll answered `-EIO` (the kernel has retired the
+    /// context's work and the GPU reads none of it), so the memory is
+    /// released. `Ok(false)` while it is pending (`ETIME`). Any other errno
+    /// is a defect whose effect on the GPU's reads is unknown: `Err` with
+    /// it, and the held memory is never freed.
+    pub fn poll_retired(&mut self, dev: &mut impl Device) -> Result<bool, i32> {
+        let Some(last) = self.in_flight.back().map(|f| f.seqno) else { return Ok(true) };
+        match dev.wait(self.kgpu, last, 0) {
+            Ok(()) | Err(EIO) => {
+                self.retire(last);
+                Ok(true)
+            }
+            Err(ETIME) => Ok(false),
+            Err(errno) => {
+                for held in self.in_flight.drain(..) {
+                    core::mem::forget(held);
+                }
+                self.held_bytes = 0;
+                Err(errno)
+            }
         }
     }
 
@@ -146,6 +210,12 @@ impl CommandBuffer {
     #[cfg(test)]
     pub(crate) fn in_flight(&self) -> usize {
         self.in_flight.len()
+    }
+
+    /// The staging bytes held with submitted streams, for tests.
+    #[cfg(test)]
+    pub(crate) fn held_bytes(&self) -> usize {
+        self.held_bytes
     }
 
     pub fn is_empty(&self) -> bool {
@@ -246,7 +316,11 @@ impl CommandBuffer {
         };
         let next = core::mem::take(&mut self.spare);
         let stream = core::mem::replace(&mut self.bytes, next);
-        self.in_flight.push_back(InFlight { seqno, stream, staging: core::mem::take(&mut self.staging) });
+        let staging = core::mem::take(&mut self.staging);
+        let staging_bytes = staging.iter().map(Vec::len).sum();
+        self.held_bytes += staging_bytes;
+        self.in_flight.push_back(InFlight { seqno, stream, staging, staging_bytes });
+        self.submissions += 1;
         self.buffers.clear();
         self.last_seqno = Some(seqno);
         Ok(Some(seqno))

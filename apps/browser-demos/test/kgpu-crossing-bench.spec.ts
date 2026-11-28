@@ -149,7 +149,7 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                     texture_sub_image: () => -abi.ERRNO.EINVAL,
                     texture_copy: () => -abi.ERRNO.EINVAL,
                     texture_copy_sub: () => -abi.ERRNO.EINVAL,
-                    texture_param: () => {},
+                    texture_param: () => -abi.ERRNO.EINVAL,
                     generate_mipmap: () => -abi.ERRNO.EINVAL,
                     is_lost: () => (backend.isLost() ? 1 : 0),
                 },

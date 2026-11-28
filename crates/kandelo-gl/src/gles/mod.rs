@@ -307,7 +307,9 @@ impl Gpu for Global {
 }
 
 /// Runs `f` under the lock on the calling thread's current context, if it
-/// has one and it is not lost.
+/// has one and it is not lost. A call that submitted also polls the
+/// destroyed contexts still retiring (`egl::Driver::poll_retiring`); one
+/// that did not, such as every query, makes no kgpu call for them.
 fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) -> R) -> Option<R> {
     let (_, r) = egl::current()?;
     g.locked(|drv, dev| {
@@ -315,7 +317,12 @@ fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) 
         if c.is_lost() {
             return None;
         }
-        Some(f(c, dev))
+        let before = c.cmds.submissions();
+        let out = f(c, dev);
+        if drv.context_mut(r).is_some_and(|c| c.cmds.submissions() != before) {
+            drv.poll_retiring(dev);
+        }
+        Some(out)
     })
 }
 

@@ -34,7 +34,10 @@ pub mod thread;
 #[cfg(test)]
 mod tests;
 
+use crate::gles;
+use crate::kgpu::Device;
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 
 pub use context::Context;
 pub use entry::{Proc, eglGetError, get_proc_address, with_driver};
@@ -248,6 +251,11 @@ pub struct Driver {
     next_surface: usize,
     contexts: BTreeMap<usize, Context>,
     surfaces: BTreeMap<usize, Surface>,
+    /// Destroyed contexts' command buffers whose submissions have not all
+    /// retired, each with its kgpu context still undestroyed (Ruling S13,
+    /// `gles::cmdbuf`). `poll_retiring` frees each, then destroys its
+    /// kgpu context, once its work retires.
+    retiring: Vec<gles::CommandBuffer>,
     /// Counts drops of driver states, so the fork tests can prove the
     /// child handler frees nothing.
     #[cfg(test)]
@@ -291,6 +299,7 @@ impl Driver {
             next_surface: 1,
             contexts: BTreeMap::new(),
             surfaces: BTreeMap::new(),
+            retiring: Vec::new(),
             #[cfg(test)]
             _drop_probe: DropProbe,
         }
@@ -314,6 +323,37 @@ impl Driver {
     /// is still current.
     pub fn surface(&self, handle: usize) -> Option<&Surface> {
         self.surfaces.get(&handle)
+    }
+
+    /// Polls each retiring command buffer once, without waiting (it never
+    /// parks, so it runs under the driver lock): one whose work retired, or
+    /// whose poll answered `-EIO`, is freed and then its kgpu context is
+    /// destroyed (Ruling S13). Any other errno is a defect: it is reported,
+    /// the memory the GPU might still read is never freed, and the kgpu
+    /// context is destroyed. Called after any submission, by
+    /// `eglMakeCurrent` and by `eglTerminate`.
+    pub(crate) fn poll_retiring(&mut self, dev: &mut impl Device) {
+        let mut i = 0;
+        while i < self.retiring.len() {
+            match self.retiring[i].poll_retired(dev) {
+                Ok(false) => i += 1,
+                done => {
+                    let cmds = self.retiring.swap_remove(i);
+                    let kgpu = cmds.kgpu();
+                    if let Err(errno) = done {
+                        crate::diag(format_args!("eglDestroyContext: kgpu wait failed: {}", crate::Errno(errno)));
+                    }
+                    drop(cmds);
+                    context::destroy_kgpu(dev, "eglDestroyContext", kgpu);
+                }
+            }
+        }
+    }
+
+    /// How many destroyed contexts still wait for their work to retire.
+    #[cfg(test)]
+    pub(crate) fn retiring_for_test(&self) -> usize {
+        self.retiring.len()
     }
 
     /// The fork child's reset (`entry`'s `pthread_atfork` child handler).

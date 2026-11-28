@@ -46,14 +46,38 @@ pub fn client_stride(row: usize, alignment: i32) -> usize {
 pub unsafe fn repack(pixels: *const u8, width: usize, height: usize, bpp: usize, alignment: i32) -> Option<Vec<u8>> {
     let row = width * bpp;
     let stride = client_stride(row, alignment);
-    let mut tight = Vec::new();
-    tight.try_reserve_exact(row * height).ok()?;
+    let mut tight = staging(row * height)?;
     for r in 0..height {
         // SAFETY: row r starts r strides in, and holds `row` bytes.
         let src = unsafe { core::slice::from_raw_parts(pixels.add(r * stride), row) };
         tight.extend_from_slice(src);
     }
     Some(tight)
+}
+
+/// An empty staging buffer with room for `len` bytes, or `None` if the
+/// heap cannot supply it.
+pub fn staging(len: usize) -> Option<Vec<u8>> {
+    #[cfg(test)]
+    if FAIL_STAGING.with(|n| n.replace(n.get().saturating_sub(1))) > 0 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).ok()?;
+    Some(bytes)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many of this thread's next staging allocations fail, so tests
+    /// can reach the out-of-memory paths.
+    static FAIL_STAGING: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Makes this thread's next `n` staging allocations fail.
+#[cfg(test)]
+pub(crate) fn fail_staging(n: usize) {
+    FAIL_STAGING.with(|f| f.set(n));
 }
 
 /// The components of one pixel of an RGB or RGBA `type_`, each as
@@ -100,8 +124,7 @@ pub fn convert(tight: &[u8], format: GLenum, from: GLenum, to: GLenum) -> Option
         _ => &[8, 8, 8, 8],
     };
     let pixels = tight.len() / src_bpp;
-    let mut out = Vec::new();
-    out.try_reserve_exact(pixels * dst_bpp).ok()?;
+    let mut out = staging(pixels * dst_bpp)?;
     for p in tight.chunks_exact(src_bpp) {
         let c = unpack(from, components, p);
         if to == GL_UNSIGNED_BYTE {

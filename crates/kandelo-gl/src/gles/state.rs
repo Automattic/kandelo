@@ -327,6 +327,49 @@ const BLEND_EQUATIONS: [GLenum; 3] = [GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REV
 /// §2.8's vertex attribute array types.
 const ATTRIB_TYPES: [GLenum; 6] = [GL_BYTE, GL_UNSIGNED_BYTE, GL_SHORT, GL_UNSIGNED_SHORT, GL_FIXED, GL_FLOAT];
 
+/// The executor's names for one kind of object in a context: each is
+/// chosen by the driver, never reused in the context, and at most `limit`
+/// are live at once, the executor's own table limit for that kind. The
+/// driver answers `GL_OUT_OF_MEMORY` rather than send the executor more,
+/// which it would fault the context for.
+#[derive(Clone, Copy, Debug)]
+pub struct ExecNames {
+    next: u32,
+    live: usize,
+    limit: usize,
+}
+
+impl ExecNames {
+    pub const fn new(limit: usize) -> Self {
+        Self { next: 1, live: 0, limit }
+    }
+
+    /// No more may be live.
+    pub fn full(&self) -> bool {
+        self.live >= self.limit
+    }
+
+    /// A fresh name, now live. The caller has checked `full`.
+    pub fn take(&mut self) -> u32 {
+        assert!(!self.full(), "the caller checks the executor's limit");
+        let name = self.next;
+        self.next = name.checked_add(1).expect("fewer than 2^32 objects per context");
+        self.live += 1;
+        name
+    }
+
+    /// One live name was destroyed.
+    pub fn release(&mut self) {
+        self.live -= 1;
+    }
+
+    /// Makes `live` names count as live, for tests.
+    #[cfg(test)]
+    pub(crate) fn set_live(&mut self, live: usize) {
+        self.live = live;
+    }
+}
+
 /// One generic vertex attribute (tables 6.2 and 6.16).
 #[derive(Clone, Copy, Debug)]
 struct Attrib {
@@ -455,8 +498,9 @@ pub struct State {
     reserved_textures: BTreeSet<GLuint>,
     /// Where `glGenTextures` looks for its next unused name.
     next_texture_name: GLuint,
-    /// The next executor texture name; never reused in the context.
-    next_exec_texture: u32,
+    /// The executor's texture names: never reused in the context, and at
+    /// most `tex::MAX_TEXTURES` live.
+    exec_textures: ExecNames,
     renderbuffers: BTreeSet<GLuint>,
     framebuffers: BTreeSet<GLuint>,
     /// Names `glGenFramebuffers` returned that are not bound yet.
@@ -526,7 +570,7 @@ impl State {
             default_textures: [Texture::new(GL_TEXTURE_2D), Texture::new(GL_TEXTURE_CUBE_MAP)],
             reserved_textures: BTreeSet::new(),
             next_texture_name: 1,
-            next_exec_texture: 1,
+            exec_textures: ExecNames::new(kgpu_stream::tex::MAX_TEXTURES),
             renderbuffers: BTreeSet::new(),
             framebuffers: BTreeSet::new(),
             reserved_framebuffers: BTreeSet::new(),
@@ -584,15 +628,15 @@ impl State {
         self.bound_texture_and_names(target).0
     }
 
-    /// The bound texture, and the context's next executor texture name.
-    pub fn bound_texture_and_names(&mut self, target: GLenum) -> (&mut Texture, &mut u32) {
+    /// The bound texture, and the context's executor texture names.
+    pub fn bound_texture_and_names(&mut self, target: GLenum) -> (&mut Texture, &mut ExecNames) {
         let (name, default) = self.binding(target);
         let texture = if name == 0 {
             &mut self.default_textures[default]
         } else {
             self.textures.get_mut(&name).expect("a bound name is a texture")
         };
-        (texture, &mut self.next_exec_texture)
+        (texture, &mut self.exec_textures)
     }
 
     /// The active unit's binding of `target`, and its default texture's
@@ -623,7 +667,17 @@ impl State {
         for b in bindings.iter_mut().filter(|b| **b == name) {
             *b = 0;
         }
-        texture.exec()
+        let exec = texture.exec();
+        if exec.is_some() {
+            self.exec_textures.release();
+        }
+        exec
+    }
+
+    /// The executor texture names, for tests that fill the table.
+    #[cfg(test)]
+    pub(crate) fn exec_textures_mut(&mut self) -> &mut ExecNames {
+        &mut self.exec_textures
     }
 
     /// A framebuffer name no object uses and no earlier

@@ -7980,9 +7980,10 @@ nonzero name is `GL_INVALID_VALUE`, since no program objects exist yet.
 Textures have their whole model (`gles/texture.rs`, `gles/format.rs`): each
 object's target, every face and level's width, height, format and type,
 and its four parameters, with the two default textures (name 0) shared by
-every unit and the names `glGenTextures` reserved until bound. The calls
-validate in the order GLES 2.0.25 §3.7 gives (enums, then values, then
-operations): an image target other than `TEXTURE_2D` and the six cube
+every unit and the names `glGenTextures` reserved until bound. GLES 2.0.25
+§3.7 defines each error but no order among them; the driver checks enums
+first, then values, then operations, so a call with several faults records
+the first of those that applies: an image target other than `TEXTURE_2D` and the six cube
 faces, or a format or type outside Tables 3.2 and 3.3, is
 `GL_INVALID_ENUM`; an internal format outside Table 3.8, a level outside
 0 to 12, a size above 4096 shifted by the level, a non-power-of-two size
@@ -8013,8 +8014,13 @@ images and the initial parameters on every unit's default textures)
 encodes nothing. An upload is repacked from `GL_UNPACK_ALIGNMENT` rows to
 tight rows in a staging copy in the driver's heap at the call, so the
 program may reuse its memory once the call returns; the copy is held with
-its stream until the submission retires, and leaked rather than freed if
-the context is destroyed first (ruling S12). A sub-image of another type
+its stream until the submission retires, also when the context is
+destroyed first (ruling S13, below). If a staging copy cannot be allocated,
+the driver polls its held submissions once (zero timeout) to release those
+that retired and tries again; a second failure is `GL_OUT_OF_MEMORY`. The
+executor holds at most `kgpu_stream::tex::MAX_TEXTURES` (16,384) textures
+per context; an image that would need one more is `GL_OUT_OF_MEMORY` in
+the driver rather than an executor fault. A sub-image of another type
 than its image's is converted to the image's type, since WebGL 2 accepts
 only the image's own; GLES 2.0 allows any type that matches the format.
 A NULL source for a sub-image with an area is `GL_INVALID_VALUE`, a
@@ -8069,17 +8075,25 @@ copies a stream out of guest memory when it drains the submission, not at
 the submit, so the driver keeps every submitted stream's bytes unchanged
 until it knows the submission retired, and starts the next stream in other
 memory. A successful wait retires its submission and every earlier one on
-the context. A flush holding eight or more streams polls the oldest
-(`timeout_ns` 0) and releases those that retired; `ETIME` keeps them.
-Destroying the context does not retire them: the kernel queues the destroy
-after the context's work, so the GPU worker may still copy a stream after
-the driver's destroy returns, and a freed and reused buffer would fault the
-dying context with a spurious diagnostic. Before the destroy the driver polls
-the last submission once (`timeout_ns` 0), releases what retired, and leaks
-any stream still held (ruling S12): up to seven per context destroyed with
-unretired work, more only if the GPU lagged further behind. Retention has no
-hard cap otherwise: a context that is kept but never flushed again holds its
-last streams (up to seven) until a wait or its destroy. Reusing the
+the context. A flush holding eight or more streams, or more than 16 MiB of
+upload staging copies, polls the oldest (`timeout_ns` 0) and releases those
+that retired; `ETIME` keeps them. Destroying the context does not retire
+them: the kernel queues the destroy after the context's work, so the GPU
+worker may still copy a stream or upload after the destroy is issued, and a
+freed and reused buffer would fault the dying context with a spurious
+diagnostic. So the driver polls the last submission once (`timeout_ns` 0)
+before destroying. If it is still pending, the context's command buffer
+moves, with its kgpu context still alive, to a driver-wide retiring list
+(ruling S13). Every later call that submits on any context, every
+`eglMakeCurrent` and `eglTerminate` poll that list the same way, never
+parking. Once a retiring context's last submission retires, or a poll
+answers `-EIO` (the kernel has retired its work), its streams and staging
+copies are freed and only then is its kgpu context destroyed. Nothing is
+leaked, nothing blocks, and a query never polls. A fork child forgets the
+list with the rest of the driver state; process exit leaves it to the
+kernel, which tears down the contexts and their pins. A context that is
+kept but never flushed again holds its last streams (up to seven) until a
+wait, a flush or its destroy. Reusing the
 buffer at once let the next stream overwrite one in flight, and the
 executor faulted the context with `EPROTO` (found by dEQP's
 `functional.prerequisite.clear_color`).

@@ -659,47 +659,169 @@ fn a_failed_wait_keeps_held_streams() {
     assert_eq!(g.dev.calls(), calls, "the context is lost");
 }
 
-#[test]
-fn destroy_leaks_streams_the_gpu_may_still_read() {
-    // Ruling S12: the GPU worker may copy a stream after the context's
-    // destroy, so one that has not retired is never freed or reused.
-    // FakeDevice keeps checking a destroyed context's unread streams.
-    let mut g = Gl::init();
+/// A context current with a 4x4 pbuffer that has submitted three streams,
+/// each with an upload's staging copy: (context handle, its kgpu id).
+fn context_with_uploads(g: &mut Gl) -> (usize, u32) {
     let (c, s) = (g.context(), g.pbuffer(4, 4));
     assert_eq!(g.make_current(s, c), 1);
-    for i in 0..3 {
-        clear_color(&mut g, i as f32 / 4.0, 0.0, 0.0, 1.0);
+    for i in 0..3u8 {
+        let texels = [i; 16];
+        unsafe { tex_image_2d(g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.as_ptr()) };
+        clear(g, GL_COLOR_BUFFER_BIT);
+        flush(g);
+    }
+    let kgpu = g.drv.context_mut(egl::current().unwrap().1).unwrap().kgpu_context();
+    (c, kgpu)
+}
+
+fn destroys(g: &Gl, kgpu: u32) -> usize {
+    g.dev.log().iter().filter(|c| matches!(c, Call::ContextDestroy { context } if *context == kgpu)).count()
+}
+
+#[test]
+fn destroy_waits_for_unretired_work_before_freeing_it() {
+    // Ruling S13: the GPU worker may copy a stream or upload after the
+    // context's destroy, so nothing the destroy finds unretired is freed,
+    // and its kgpu context is destroyed only after its work retires.
+    let mut g = Gl::init();
+    let (c, kgpu) = context_with_uploads(&mut g);
+    assert!(g.dev.unread_of(kgpu) >= 6, "three streams and three uploads");
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    // The destroy's poll finds the last submission still pending.
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    let from = g.dev.log().len();
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+    assert_eq!(g.dev.log()[from..], [Call::Wait { context: kgpu, seqno: 4, timeout_ns: 0 }], "one poll, no destroy");
+    assert_eq!(g.drv.retiring_for_test(), 1);
+    // Another context's make-current polls it once more (pending again),
+    // and its queries poll nothing.
+    let c2 = g.context();
+    let s2 = g.pbuffer(4, 4);
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(g.make_current(s2, c2), 1);
+    let calls = g.dev.calls();
+    let _ = get_error(&mut g);
+    let _ = ints(&mut g, GL_VIEWPORT);
+    assert_eq!(g.dev.calls(), calls);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (0, 1));
+    // Churn the allocator, so a freed stream or upload would most likely
+    // be reused and overwritten; the next submit checks every unread one.
+    let churn: Vec<Vec<u8>> = (0..2000).map(|i| vec![0x5A; 16 + (i % 64) * 16]).collect();
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    let from = g.dev.log().len();
+    flush(&mut g);
+    drop(churn);
+    // That flush also polled the retiring context, which has now retired:
+    // its memory is freed and only then its kgpu context destroyed.
+    let after = &g.dev.log()[from..];
+    assert!(matches!(after[0], Call::Submit { .. }));
+    assert_eq!(after[1..], [Call::Wait { context: kgpu, seqno: 4, timeout_ns: 0 }, Call::ContextDestroy { context: kgpu }]);
+    assert_eq!((g.dev.unread_of(kgpu), g.drv.retiring_for_test()), (0, 0));
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn a_retiring_context_lost_to_eio_is_freed() {
+    // After -EIO the kernel has retired the context's work: the GPU reads
+    // none of it, so it is freed and destroyed without a diagnostic.
+    let mut g = Gl::init();
+    let (c, kgpu) = context_with_uploads(&mut g);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+    assert_eq!(g.drv.retiring_for_test(), 1);
+    g.dev.fail_next(FakeOp::Wait, EIO);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (1, 0));
+    assert!(diags().is_empty());
+
+    // A destroy whose own poll answers -EIO destroys at once.
+    let (c, kgpu) = context_with_uploads(&mut g);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    g.dev.fail_next(FakeOp::Wait, EIO);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (1, 0));
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn terminate_drains_retiring_contexts() {
+    let mut g = Gl::init();
+    let (c, kgpu) = context_with_uploads(&mut g);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (0, 1));
+    // Still pending at the first terminate: it stays listed, unfreed.
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(g.drv.terminate(&mut g.dev, DISPLAY), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (0, 1));
+    // Retired by the next: freed, then destroyed.
+    assert_eq!(g.drv.terminate(&mut g.dev, DISPLAY), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (1, 0));
+    assert_eq!(g.dev.unread_of(kgpu), 0);
+    assert!(diags().is_empty());
+
+    // A destroy whose poll shows the work retired destroys at once.
+    let mut g = Gl::init();
+    let (c, kgpu) = context_with_uploads(&mut g);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test(), g.dev.unread_of(kgpu)), (1, 0, 0));
+}
+
+#[test]
+fn held_staging_bytes_also_trigger_reclaim() {
+    // Two 2048x2048 RGBA uploads hold 32 MiB of staging, past
+    // RECLAIM_BYTES, with far fewer than RECLAIM_AT streams: the next
+    // flush polls and releases them.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let texels = vec![7u8; 2048 * 2048 * 4];
+    for _ in 0..2 {
+        unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 2048, 2048, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.as_ptr()) };
+        flush(&mut g);
+    }
+    let cmds = |g: &mut Gl| {
+        let r = egl::current().unwrap().1;
+        let c = g.drv.context_mut(r).unwrap();
+        (c.cmds.in_flight(), c.cmds.held_bytes())
+    };
+    assert_eq!(cmds(&mut g), (2, 2 * texels.len()), "two streams, each with an upload");
+    let polls = g.dev.log().iter().filter(|c| is_context_wait(c)).count();
+    assert_eq!(polls, 0);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    assert!(g.dev.log().iter().filter(|c| is_context_wait(c)).all(|c| matches!(c, Call::Wait { timeout_ns: 0, .. })));
+    // The oldest is released; 16 MiB held is not past the threshold.
+    assert_eq!(cmds(&mut g), (2, texels.len()), "the oldest upload retired");
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+}
+
+#[test]
+fn a_failed_staging_allocation_reclaims_once_then_is_out_of_memory() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    for _ in 0..3 {
         clear(&mut g, GL_COLOR_BUFFER_BIT);
         flush(&mut g);
     }
-    // The destroy's poll finds the last submission still pending.
-    g.dev.fail_next(FakeOp::Wait, ETIME);
-    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
-    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
-    let log = g.dev.log();
-    let destroy = log.iter().rposition(|c| matches!(c, Call::ContextDestroy { context: 2 })).expect("destroyed");
-    assert!(
-        matches!(log[destroy - 1], Call::Wait { context: 2, timeout_ns: 0, .. }),
-        "one zero-timeout poll just before the destroy: {:?}",
-        &log[destroy.saturating_sub(2)..=destroy]
-    );
-    // Churn the allocator with blocks of every stream size, then make the
-    // fake check the destroyed context's unread streams: a freed one would
-    // most likely have been reused and overwritten.
-    let churn: Vec<Vec<u8>> = (0..2000).map(|i| vec![0x5A; 16 + (i % 64) * 16]).collect();
-    let c2 = g.context();
-    let s2 = g.pbuffer(4, 4);
-    assert_eq!(g.make_current(s2, c2), 1);
-    clear(&mut g, GL_COLOR_BUFFER_BIT);
-    flush(&mut g);
-    drop(churn);
-    assert!(diags().is_empty());
-
-    // A destroy whose poll shows the work retired leaks nothing: the fake
-    // has nothing of that context left unread.
-    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
-    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c2), 1);
-    assert!(g.dev.unread_of(3) == 0, "the poll retired context 3's streams");
+    let texels = [1u8; 16];
+    let upload = |g: &mut Gl| unsafe {
+        tex_image_2d(g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.as_ptr())
+    };
+    // One failure: the held submissions are polled (and here retire), and
+    // the second allocation succeeds.
+    let from = g.dev.log().len();
+    format::fail_staging(1);
+    upload(&mut g);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(held(&mut g), 0);
+    assert!(g.dev.log()[from..].iter().all(|c| matches!(c, Call::Wait { timeout_ns: 0, .. })));
+    assert!(!g.dev.log()[from..].is_empty());
+    // Two: GL_OUT_OF_MEMORY, and the image is not specified.
+    format::fail_staging(2);
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 1, GL_RGBA as GLint, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.as_ptr()) };
+    assert_eq!(get_error(&mut g), GL_OUT_OF_MEMORY);
+    assert_eq!(state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).level(0, 1)).unwrap(), None);
 }
 
 #[test]

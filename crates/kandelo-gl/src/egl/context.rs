@@ -99,6 +99,22 @@ impl Context {
         }
     }
 
+    /// A staging copy `alloc` makes in the driver's heap. If it cannot be
+    /// allocated, the held submissions that have retired are released
+    /// (`CommandBuffer::reclaim_all`, zero-timeout polls) and it is tried
+    /// once more; then `GL_OUT_OF_MEMORY` (GLES 2.0.25 §2.5).
+    pub(crate) fn stage(
+        &mut self,
+        dev: &mut impl Device,
+        mut alloc: impl FnMut() -> Option<Vec<u8>>,
+    ) -> core::result::Result<Vec<u8>, gles::GLenum> {
+        if let Some(bytes) = alloc() {
+            return Ok(bytes);
+        }
+        self.cmds.reclaim_all(dev);
+        alloc().ok_or(gles::GL_OUT_OF_MEMORY)
+    }
+
     /// Queues what brings the executor's viewport and clear color to the GL
     /// state, if a surface is bound.
     pub(crate) fn sync_gl(&mut self, dev: &mut impl Device, call: &str) {
@@ -132,6 +148,14 @@ impl Context {
             self.push(dev, call, Command::SurfaceBind { surface: name });
             self.bound_name = name;
         }
+    }
+}
+
+/// Destroys kgpu context `kgpu`. A lost context is already gone from the
+/// executor; the kernel still holds its id until destroyed.
+pub(crate) fn destroy_kgpu(dev: &mut impl Device, call: &str, kgpu: u32) {
+    if let Err(errno) = dev.context_destroy(kgpu) {
+        crate::diag(format_args!("{call}: kgpu context destroy failed: {}", crate::Errno(errno)));
     }
 }
 
@@ -295,6 +319,7 @@ impl Driver {
     /// `eglMakeCurrent`.
     pub fn make_current(&mut self, dev: &mut impl Device, dpy: usize, draw: usize, read: usize, context: usize) -> EGLBoolean {
         let result = self.make_current_inner(dev, dpy, draw, read, context);
+        self.poll_retiring(dev);
         thread::report(result.map(|()| EGL_TRUE as EGLBoolean), EGL_FALSE as EGLBoolean)
     }
 
@@ -488,13 +513,16 @@ impl Driver {
                     s.storage = Storage::Lost;
                 }
             }
-            // Streams the GPU worker may still read outlive the context
-            // (`CommandBuffer::release_for_destroy`, Ruling S12).
-            c.cmds.release_for_destroy(dev);
-            // A lost context is already gone from the executor; the kernel
-            // still holds its id until destroyed.
-            if let Err(errno) = dev.context_destroy(c.kgpu) {
-                crate::diag(format_args!("{call}: kgpu context destroy failed: {}", crate::Errno(errno)));
+            // The GPU worker may still read the context's last streams
+            // and uploads after a destroy, so the kgpu context is destroyed
+            // only once they retire (Ruling S13, `gles::cmdbuf`).
+            match c.cmds.poll_retired(dev) {
+                Ok(true) => destroy_kgpu(dev, call, c.kgpu),
+                Ok(false) => self.retiring.push(c.cmds),
+                Err(errno) => {
+                    crate::diag(format_args!("{call}: kgpu wait failed: {}", crate::Errno(errno)));
+                    destroy_kgpu(dev, call, c.kgpu);
+                }
             }
         }
     }
@@ -527,7 +555,9 @@ impl Driver {
             self.live_surface(surface)?;
             let current = self.current().filter(|c| c.surface == surface).ok_or(EGL_BAD_SURFACE)?;
             let c = self.contexts.get_mut(&current.context).expect("current");
-            c.flush(dev, "eglSwapBuffers").map_err(|()| EGL_CONTEXT_LOST)?;
+            let flushed = c.flush(dev, "eglSwapBuffers");
+            self.poll_retiring(dev);
+            flushed.map_err(|()| EGL_CONTEXT_LOST)?;
             Ok(EGL_TRUE as EGLBoolean)
         });
         thread::report(result, EGL_FALSE as EGLBoolean)
@@ -556,7 +586,9 @@ impl Driver {
                     Err(EGL_BAD_CURRENT_SURFACE)
                 } else {
                     let c = self.contexts.get_mut(&current.context).expect("current");
-                    c.flush(dev, "eglWaitClient").map(|_| EGL_TRUE as EGLBoolean).map_err(|()| EGL_CONTEXT_LOST)
+                    let flushed = c.flush(dev, "eglWaitClient");
+                    self.poll_retiring(dev);
+                    flushed.map(|_| EGL_TRUE as EGLBoolean).map_err(|()| EGL_CONTEXT_LOST)
                 }
             }
         };
@@ -602,6 +634,7 @@ impl Driver {
     /// the bound API. It cannot fail.
     pub fn release_thread(&mut self, dev: &mut impl Device) -> EGLBoolean {
         self.release_current(dev, "eglReleaseThread");
+        self.poll_retiring(dev);
         thread::reset_api();
         thread::set_error(EGL_SUCCESS);
         EGL_TRUE as EGLBoolean

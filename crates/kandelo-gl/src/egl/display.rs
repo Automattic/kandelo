@@ -106,6 +106,9 @@ impl Driver {
                 }
                 self.reap(dev, "eglTerminate");
             }
+            // Destroyed contexts whose work has retired since are freed
+            // now; one still pending stays listed (Ruling S13).
+            self.poll_retiring(dev);
             Ok(EGL_TRUE as EGLBoolean)
         };
         thread::report(result, EGL_FALSE as EGLBoolean)

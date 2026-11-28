@@ -140,18 +140,18 @@ fn tex_image_errors_per_3_7() {
 
     // Copies (§3.7.2) read the framebuffer; a framebuffer object has no
     // attachments yet, so it is incomplete.
-    unsafe { copy_tex_image_2d(&mut g, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGB, 0, 0, 16, 17, 0) };
+    copy_tex_image_2d(&mut g, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGB, 0, 0, 16, 17, 0);
     assert_eq!(error(&mut g), GL_INVALID_VALUE, "non-square cube copy");
-    unsafe { copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 0, 4, 4, 0) };
+    copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 0, 4, 4, 0);
     assert_eq!(error(&mut g), GL_INVALID_VALUE, "copy internalformat");
-    unsafe { copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGB, 0, 0, 4, 4, 1) };
+    copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGB, 0, 0, 4, 4, 1);
     assert_eq!(error(&mut g), GL_INVALID_VALUE, "copy border");
-    unsafe { copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 8, 8, 0, 0, 10, 10) };
+    copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 8, 8, 0, 0, 10, 10);
     assert_eq!(error(&mut g), GL_INVALID_VALUE, "copy region outside");
     state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 5)).unwrap();
-    unsafe { copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGB, 0, 0, 4, 4, 0) };
+    copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGB, 0, 0, 4, 4, 0);
     assert_eq!(error(&mut g), GL_INVALID_FRAMEBUFFER_OPERATION);
-    unsafe { copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 0, 0) };
+    copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 0, 0);
     assert_eq!(error(&mut g), GL_INVALID_FRAMEBUFFER_OPERATION);
     state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 0)).unwrap();
 
@@ -282,7 +282,7 @@ fn texture_streams_are_lowered_and_lazy() {
     image(&mut g, GL_TEXTURE_2D, 1, GL_RGB, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
     tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT as GLint);
     tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT as GLint);
-    unsafe { copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 1, 0, 2, 3, 1, 1) };
+    copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 1, 0, 2, 3, 1, 1);
     generate_mipmap_target(&mut g, GL_TEXTURE_2D);
     assert_eq!(error(&mut g), GL_NO_ERROR, "2 and 1 are powers of two");
     let from = g.dev.log().len();
@@ -305,7 +305,7 @@ fn texture_streams_are_lowered_and_lazy() {
     // A copy of the surface into a cube face, and a deletion.
     let cube = gen_one(&mut g);
     bind(&mut g, GL_TEXTURE_CUBE_MAP, cube);
-    unsafe { copy_tex_image_2d(&mut g, GL_TEXTURE_CUBE_MAP_NEGATIVE_Y, 0, GL_LUMINANCE, 1, 1, 2, 2, 0) };
+    copy_tex_image_2d(&mut g, GL_TEXTURE_CUBE_MAP_NEGATIVE_Y, 0, GL_LUMINANCE, 1, 1, 2, 2, 0);
     assert_eq!(error(&mut g), GL_NO_ERROR);
     unsafe { delete_textures(&mut g, 1, &cube) };
     let from = g.dev.log().len();
@@ -400,7 +400,8 @@ fn npot_generate_mipmap_invalid_operation() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let name = gen_one(&mut g);
     bind(&mut g, GL_TEXTURE_2D, name);
-    let calls = g.dev.calls();
+    flush(&mut g);
+    let from = g.dev.log().len();
     for (w, h) in [(256, 257), (257, 256), (257, 257), (3, 4)] {
         image(&mut g, GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
         generate_mipmap_target(&mut g, GL_TEXTURE_2D);
@@ -413,6 +414,10 @@ fn npot_generate_mipmap_invalid_operation() {
     assert_eq!(error(&mut g), GL_INVALID_OPERATION);
     generate_mipmap_target(&mut g, 0);
     assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    // The refusals encoded nothing; only the images were.
+    flush(&mut g);
+    let encoded = commands_since(&g, from);
+    assert!(!encoded.is_empty() && encoded.iter().all(|c| !matches!(c, Command::GenerateMipmap { .. })), "{encoded:?}");
     // §3.8.2: an NPOT texture samples only with CLAMP_TO_EDGE and a filter
     // that needs no mipmaps; it is incomplete otherwise (slice 4 uses this).
     bind(&mut g, GL_TEXTURE_2D, name);
@@ -434,7 +439,6 @@ fn npot_generate_mipmap_invalid_operation() {
     assert_eq!(levels, [(4, 2), (2, 1), (1, 1)]);
     flush(&mut g);
     assert!(commands_since(&g, from).contains(&Command::GenerateMipmap { texture: 1 }));
-    let _ = calls;
 }
 
 #[test]
@@ -615,4 +619,36 @@ fn framebuffer_names_and_status() {
     let mut g = Gl::current_surfaceless();
     assert_eq!(check_framebuffer_status(&mut g, GL_FRAMEBUFFER), UNDEFINED_OES);
     assert!(diags().is_empty());
+}
+
+#[test]
+fn executor_texture_limit_is_out_of_memory() {
+    // The executor holds at most tex::MAX_TEXTURES textures per context and
+    // faults a stream that creates more; the driver answers
+    // GL_OUT_OF_MEMORY instead, and changes nothing.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let max = kgpu_stream::tex::MAX_TEXTURES;
+    state(&mut g, |s| s.exec_textures_mut().set_live(max - 1)).unwrap();
+    let a = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_2D, a);
+    rgba(&mut g, GL_TEXTURE_2D, 0, 1, 1);
+    assert_eq!(error(&mut g), GL_NO_ERROR, "the last one fits");
+    let b = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_2D, b);
+    flush(&mut g);
+    let calls = g.dev.calls();
+    rgba(&mut g, GL_TEXTURE_2D, 0, 1, 1);
+    assert_eq!(error(&mut g), GL_OUT_OF_MEMORY);
+    copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 1, 1, 0);
+    assert_eq!(error(&mut g), GL_OUT_OF_MEMORY);
+    assert_eq!(state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).level(0, 0)).unwrap(), None);
+    // A 0x0 image needs no executor texture, so it is still specified.
+    rgba(&mut g, GL_TEXTURE_2D, 0, 0, 0);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    assert_eq!(g.dev.calls(), calls, "nothing encoded");
+    // Deleting one with an executor texture makes room.
+    unsafe { delete_textures(&mut g, 1, &a) };
+    rgba(&mut g, GL_TEXTURE_2D, 0, 1, 1);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
 }

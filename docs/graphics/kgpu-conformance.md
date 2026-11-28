@@ -93,12 +93,14 @@ body had run with sane values; that record is in this file's history.
 
 These are open limits of the stack or of this record, not results.
 
-- **Stream retention has no hard cap.** The driver keeps each submitted
-  stream until it retires. A flush holding eight or more polls the oldest;
+- **Stream retention is bounded by polling, not capped.** The driver keeps
+  each submitted stream and upload staging copy until it retires. A flush
+  holding eight streams, or more than 16 MiB of staging, polls the oldest;
   a context that is kept but never flushed again holds up to seven
-  (`RECLAIM_AT - 1`) until a wait or its destroy, and a context destroyed
-  with unretired work leaks those streams by design (ruling S12,
-  [architecture](../architecture.md), command buffers).
+  (`RECLAIM_AT - 1`) until a wait, a flush or its destroy. A context
+  destroyed with unretired work is not leaked: it waits on the driver's
+  retiring list until its work retires, then is freed and destroyed
+  (ruling S13, [architecture](../architecture.md), command buffers).
 - **The per-flush poll cost is unmeasured.** Past eight held streams each
   flush makes one zero-timeout `kgpu wait`. No benchmark has measured it.
 - **WebKit is not run yet.** Each runner attempt provisions the memory

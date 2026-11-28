@@ -14,7 +14,13 @@ import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { resolveBinary } from '../src/binary-resolver';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import {
+  KGPU_ACCESS_READ,
+  KGPU_ACCESS_WRITE,
   KGPU_BUFFER_HEADER_SIZE,
+  KGPU_COMPLETION_CONTEXT_LOST,
+  KGPU_COMPLETION_CONTEXT_READY,
+  KGPU_COMPLETION_RETIRED,
+  KGPU_COMPLETION_SIZE,
   KGPU_EXTENT_SIZE,
   KGPU_RECORD_FIELDS,
   KGPU_SUBMISSION_CONTEXT_CREATE,
@@ -22,7 +28,9 @@ import {
   KGPU_SUBMISSION_SUBMIT,
 } from '../src/generated/abi';
 import { RecordAssembler } from '../src/kgpu/records';
-import { RING_DATA_BYTES } from '../src/device-worker/ring';
+import { ByteRing, RING_DATA_BYTES } from '../src/device-worker/ring';
+import { startGpuWorker } from '../src/kgpu/gpu-worker';
+import { GPU_WORKER_INIT, GPU_WORKER_READY, type GpuWorkerReport } from '../src/kgpu/protocol';
 
 const root = resolve(import.meta.dirname, '../..');
 const ENODEV = 19, EIO = 5;
@@ -338,4 +346,116 @@ describe('kgpu record assembly', () => {
     assembler.append(bad);
     expect(() => assembler.next()).toThrow(/kgpu record/);
   });
+});
+
+// The GPU worker's upload path on its own, with no kernel: records go into
+// its submission ring as KgpuHost would put them, over the real executor
+// and the WebGL 2 backend on the test double. This pins what the shell
+// does with an upload's extents (`#gather`) and a readback's size.
+describe('GPU worker uploads', () => {
+  /** kgpu-stream's KGPU_STREAM_VERSION. */
+  const STREAM_VERSION = 4;
+  const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
+  const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
+  const EFAULT = 14, ENOMEM = 12;
+  const f = KGPU_RECORD_FIELDS;
+  /** The group backing: 64 MiB of uploads plus 64 KiB for streams. */
+  const PAGES = 1025, STREAMS = 1024 * 65536;
+
+  async function worker() {
+    const groupMemory = new WebAssembly.Memory({ initial: PAGES, maximum: PAGES, shared: true });
+    const submissions = ByteRing.create(), completions = ByteRing.create();
+    const channel = new MessageChannel();
+    const reports: GpuWorkerReport[] = [];
+    await startGpuWorker({
+      type: GPU_WORKER_INIT,
+      executorBytes: Uint8Array.from(readFileSync(join(root, 'local-binaries/kandelo_gpu_executor32.wasm'))).buffer,
+      groupMemory, submissions: submissions.buffer, completions: completions.buffer, port: channel.port2,
+      renderer: 'webgl2', webgl2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
+    }, report => reports.push(report));
+    expect(reports).toEqual([{ type: GPU_WORKER_READY }]);
+    const group = new Uint8Array(groupMemory.buffer);
+    let seqno = 0, streamAt = STREAMS;
+    const out = new Uint8Array(KGPU_COMPLETION_SIZE);
+    /** Push one record and return its completion: [kind, context, status]. */
+    const handle = async (record: Uint8Array) => {
+      expect(submissions.push(record)).toBe(true);
+      channel.port1.postMessage(null);
+      for (const deadline = Date.now() + 30_000; completions.pop(out) === 0;) {
+        if (Date.now() > deadline) throw Error('no completion');
+        await new Promise(resolve => setTimeout(resolve, 2));
+      }
+      const view = new DataView(out.buffer);
+      return [view.getUint32(f.completion.kind, true), view.getUint32(f.completion.context, true),
+        view.getInt32(f.completion.status, true)];
+    };
+    const create = (context: number) => {
+      const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE), view = new DataView(record.buffer);
+      view.setUint32(f.submission.kind, KGPU_SUBMISSION_CONTEXT_CREATE, true);
+      view.setUint32(f.submission.context, context, true);
+      return handle(record);
+    };
+    /** Submit `words` records (op, payload words) for `context`, with one
+     * buffer of `access` over `extents` ([offset, len] pairs). */
+    const submit = (context: number, records: [number, number[]][], access: number, extents: [number, number][]) => {
+      const length = 16 + records.reduce((n, [, w]) => n + 8 + 4 * w.length, 0);
+      const stream = new DataView(groupMemory.buffer, streamAt, length);
+      stream.setUint32(0, 0x5547_4b4b, true); stream.setUint16(4, STREAM_VERSION, true);
+      stream.setUint32(8, context, true); stream.setUint32(12, length - 16, true);
+      let at = 16;
+      for (const [op, words] of records) {
+        stream.setUint16(at, op, true); stream.setUint32(at + 4, 4 * words.length, true);
+        words.forEach((w, i) => stream.setUint32(at + 8 + 4 * i, w >>> 0, true));
+        at += 8 + 4 * words.length;
+      }
+      const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + KGPU_EXTENT_SIZE + KGPU_BUFFER_HEADER_SIZE + extents.length * KGPU_EXTENT_SIZE);
+      const view = new DataView(record.buffer);
+      view.setUint32(f.submission.kind, KGPU_SUBMISSION_SUBMIT, true);
+      view.setUint32(f.submission.context, context, true);
+      view.setBigUint64(f.submission.seqno, BigInt(++seqno), true);
+      view.setUint32(f.submission.streamExtentCount, 1, true);
+      view.setUint32(f.submission.bufferCount, 1, true);
+      let r = KGPU_SUBMISSION_HEADER_SIZE;
+      view.setBigUint64(r + f.extent.offset, BigInt(streamAt), true); view.setUint32(r + f.extent.len, length, true);
+      r += KGPU_EXTENT_SIZE;
+      view.setUint32(r + f.buffer.access, access, true); view.setUint32(r + f.buffer.extentCount, extents.length, true);
+      r += KGPU_BUFFER_HEADER_SIZE;
+      for (const [offset, len] of extents) {
+        view.setBigUint64(r + f.extent.offset, BigInt(offset), true); view.setUint32(r + f.extent.len, len, true);
+        r += KGPU_EXTENT_SIZE;
+      }
+      streamAt += 1024;
+      return handle(record);
+    };
+    /** A 2D texture 5 and its level 0 image from buffer 0. */
+    const upload = (context: number, format: number, type: number, width: number, height: number, extents: [number, number][]) =>
+      submit(context, [[OP_TEXTURE_CREATE, [5, TEXTURE_2D]],
+        [OP_TEXTURE_IMAGE, [5, TEXTURE_2D, 0, format, width, height, format, type, 0]]], KGPU_ACCESS_READ, extents);
+    const close = () => { channel.port1.close(); channel.port2.close(); };
+    return { group, groupBytes: groupMemory.buffer.byteLength, create, submit, upload, close };
+  }
+
+  it('gathers uploads from the group backing, refusing extents outside it', async () => {
+    const w = await worker();
+    for (const context of [1, 2, 3, 4]) expect(await w.create(context)).toEqual([KGPU_COMPLETION_CONTEXT_READY, context, 0]);
+    // A packed 16-bit type reaches WebGL as 16-bit pixels: the double
+    // refuses a byte view of it, which would fault the context (EIO).
+    w.group.set([0x1f, 0xf8], 0x100);
+    expect(await w.upload(1, RGB, US_565, 1, 1, [[0x100, 2]])).toEqual([KGPU_COMPLETION_RETIRED, 1, 0]);
+    // An extent reaching past the backing is never read: the context
+    // faults with EFAULT, the shell's answer.
+    expect(await w.upload(2, RGB, UNSIGNED_BYTE, 1, 1, [[w.groupBytes - 1, 3]])).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 2, -EFAULT]);
+    // The largest upload a record can carry, a 4096x4096 RGBA image, is
+    // exactly the shell's 64 MiB staging cap, and is gathered from three
+    // extents. No accepted upload is larger, so the shell's ENOMEM for an
+    // upload past the cap is unreachable through the executor; the same
+    // cap on a readback, which may be larger than its surface, is not.
+    const third = Math.floor(64 * 1024 * 1024 / 3);
+    expect(await w.upload(3, RGBA, UNSIGNED_BYTE, 4096, 4096, [[0, third], [third, third], [2 * third, 64 * 1024 * 1024 - 2 * third]]))
+      .toEqual([KGPU_COMPLETION_RETIRED, 3, 0]);
+    const readback = (width: number) => w.submit(4, [[OP_SURFACE_CREATE, [1, 4, 4, 0]], [OP_SURFACE_BIND, [1]],
+      [OP_READ_PIXELS, [0, 0, width, 4096, 0]]], KGPU_ACCESS_WRITE, [[0, 34 * 1024 * 1024], [0, 34 * 1024 * 1024]]);
+    expect(await readback(4097)).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 4, -ENOMEM]);
+    w.close();
+  }, 120_000);
 });

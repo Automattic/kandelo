@@ -448,7 +448,7 @@ pub extern "C" fn glCopyTexImage2D(
     height: GLsizei,
     border: GLint,
 ) {
-    unsafe { copy_tex_image_2d(&mut Global, target, level, internalformat, x, y, width, height, border) }
+    copy_tex_image_2d(&mut Global, target, level, internalformat, x, y, width, height, border)
 }
 
 #[unsafe(no_mangle)]
@@ -462,7 +462,7 @@ pub extern "C" fn glCopyTexSubImage2D(
     width: GLsizei,
     height: GLsizei,
 ) {
-    unsafe { copy_tex_sub_image_2d(&mut Global, target, level, xoffset, yoffset, x, y, width, height) }
+    copy_tex_sub_image_2d(&mut Global, target, level, xoffset, yoffset, x, y, width, height)
 }
 
 /// Never reads `data`: no compressed format is supported.

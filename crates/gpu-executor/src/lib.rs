@@ -95,10 +95,9 @@ use wasm_posix_shared::kgpu::{
 /// that and bounds what one context can make the backend allocate.
 pub const MAX_SURFACES_PER_CONTEXT: usize = 64;
 
-/// The most textures one context may hold at once: far above what GLES 2
-/// programs use, and a bound on the objects one context can make the
-/// backend create.
-pub const MAX_TEXTURES_PER_CONTEXT: usize = 16384;
+/// The most textures one context may hold at once
+/// (`kgpu_stream::tex::MAX_TEXTURES`, which the guest driver mirrors).
+pub const MAX_TEXTURES_PER_CONTEXT: usize = tex::MAX_TEXTURES;
 
 const fn neg(errno: Errno) -> i32 {
     -(errno as i32)
@@ -523,7 +522,10 @@ impl<B: Backend> Executor<B> {
                     texture,
                     pname,
                     value,
-                } => self.backend.texture_param(context, texture, pname, value),
+                } => self
+                    .backend
+                    .texture_param(context, texture, pname, value)
+                    .map_err(errno)?,
                 Command::GenerateMipmap { texture } => self
                     .backend
                     .generate_mipmap(context, texture)

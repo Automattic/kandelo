@@ -375,7 +375,9 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     },
     textureParam(context, name, pname, value) {
       const texture = bindTexture(context, name);
-      if (texture) gl.texParameteri(texture.target, pname, value);
+      if (!texture) return -ENOENT;
+      gl.texParameteri(texture.target, pname, value);
+      return status();
     },
     generateMipmap(context, name) {
       const texture = bindTexture(context, name);

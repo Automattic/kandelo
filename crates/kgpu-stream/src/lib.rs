@@ -412,6 +412,12 @@ pub mod tex {
     /// `TextureImage.buffer` when the image has no data: its storage is
     /// allocated with unspecified contents.
     pub const NO_BUFFER: u32 = u32::MAX;
+
+    /// The most textures one context may hold in the executor at once:
+    /// far above what GLES 2 programs use, and a bound on the objects one
+    /// context can make the backend create. The executor faults a stream
+    /// that exceeds it; the guest driver answers `GL_OUT_OF_MEMORY` first.
+    pub const MAX_TEXTURES: usize = 16384;
 }
 
 /// How a renderer value must compare with the driver's.

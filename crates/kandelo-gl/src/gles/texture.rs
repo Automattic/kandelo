@@ -20,9 +20,12 @@
 //! - Uploads are repacked to tight rows in a staging copy in the driver's
 //!   heap (`format`), so the caller may reuse its memory once the call
 //!   returns. The staging copy is a READ entry of the submission's buffer
-//!   table and is held with its stream until the submission retires, and
-//!   leaked, never freed, if the context is destroyed first
-//!   (`CommandBuffer`).
+//!   table and is held with its stream until the submission retires, even
+//!   past the context's destroy (`CommandBuffer`, Ruling S13). A failed
+//!   staging allocation first releases what has retired
+//!   (`Context::stage`).
+//! - The executor holds at most `tex::MAX_TEXTURES` textures per context;
+//!   an image that would need another is `GL_OUT_OF_MEMORY` here.
 //! - A sub-image of a type other than its image's is converted to the
 //!   image's type.
 //! - Copies read the bound surface (`TextureCopy`, `TextureCopySub`).
@@ -31,6 +34,7 @@
 //! every unit (§3.7.13); named textures live in `State` by GL name.
 
 use super::format;
+use super::state::ExecNames;
 use super::*;
 use alloc::vec::Vec;
 use kgpu_stream::{TextureCopy, TextureCopySub, TextureImage, TextureSubImage, tex};
@@ -161,15 +165,15 @@ impl Texture {
         self.exec
     }
 
-    /// The commands that give the texture its executor texture, named
-    /// `next` (advanced), if it has none yet: `TextureCreate`, then each
-    /// parameter that differs from the initial ones.
-    fn ensure_exec(&mut self, next: &mut u32, out: &mut Vec<Command>) -> u32 {
+    /// The commands that give the texture its executor texture, named by
+    /// `names`, if it has none yet: `TextureCreate`, then each parameter
+    /// that differs from the initial ones. The caller has checked that
+    /// `names` is not full.
+    fn ensure_exec(&mut self, names: &mut ExecNames, out: &mut Vec<Command>) -> u32 {
         if let Some(exec) = self.exec {
             return exec;
         }
-        let exec = *next;
-        *next = next.checked_add(1).expect("fewer than 2^32 textures per context");
+        let exec = names.take();
         self.exec = Some(exec);
         self.sent = INITIAL_PARAMS;
         out.push(Command::TextureCreate { texture: exec, target: self.target });
@@ -276,15 +280,19 @@ pub unsafe fn tex_image_2d(
             return Err(GL_INVALID_OPERATION);
         }
         let area = width as usize * height as usize;
+        let (texture, names) = c.gl.bound_texture_and_names(object);
+        if texture.exec.is_none() && area != 0 && names.full() {
+            return Err(GL_OUT_OF_MEMORY);
+        }
         let staging = if pixels.is_null() || area == 0 {
             None
         } else {
             let alignment = c.gl.unpack_alignment();
             // SAFETY: the caller's rectangle, as the safety contract says.
-            let tight = unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
-            Some(tight.ok_or(GL_OUT_OF_MEMORY)?)
+            let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
+            Some(c.stage(dev, repack)?)
         };
-        let (texture, next) = c.gl.bound_texture_and_names(object);
+        let (texture, names) = c.gl.bound_texture_and_names(object);
         texture.images[face][level as usize] = Some(Level { width, height, format, type_ });
         // Nothing to give the executor: it holds no texture for this one,
         // and an image without an area changes nothing it could sample.
@@ -292,7 +300,7 @@ pub unsafe fn tex_image_2d(
             return Ok(());
         }
         let mut commands = Vec::new();
-        let exec = texture.ensure_exec(next, &mut commands);
+        let exec = texture.ensure_exec(names, &mut commands);
         push_all(c, dev, CALL, commands);
         let image = |buffer| {
             Command::TextureImage(TextureImage {
@@ -363,10 +371,10 @@ pub unsafe fn tex_sub_image_2d(
         }
         let alignment = c.gl.unpack_alignment();
         // SAFETY: the caller's rectangle, as the safety contract says.
-        let tight = unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
-        let mut tight = tight.ok_or(GL_OUT_OF_MEMORY)?;
+        let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
+        let mut tight = c.stage(dev, repack)?;
         if type_ != image.type_ {
-            tight = format::convert(&tight, format, type_, image.type_).ok_or(GL_OUT_OF_MEMORY)?;
+            tight = c.stage(dev, || format::convert(&tight, format, type_, image.type_))?;
         }
         let exec = c.gl.bound_texture(object).exec.expect("an image with an area has an executor texture");
         let sub = |buffer| {
@@ -392,7 +400,7 @@ pub unsafe fn tex_sub_image_2d(
 /// (an RGBA8 surface, so Table 3.9 allows every internal format) or an
 /// incomplete framebuffer object.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn copy_tex_image_2d(
+pub fn copy_tex_image_2d(
     g: &mut impl Gpu,
     target: GLenum,
     level: GLint,
@@ -416,15 +424,19 @@ pub unsafe fn copy_tex_image_2d(
         if !c.gl.framebuffer_complete() {
             return Err(GL_INVALID_FRAMEBUFFER_OPERATION);
         }
-        let (texture, next) = c.gl.bound_texture_and_names(object);
+        let (texture, names) = c.gl.bound_texture_and_names(object);
+        let area = width != 0 && height != 0;
+        if texture.exec.is_none() && area && names.full() {
+            return Err(GL_OUT_OF_MEMORY);
+        }
         // The color buffer is RGBA8: the copy's components are bytes.
         texture.images[face][level as usize] =
             Some(Level { width, height, format: internalformat, type_: GL_UNSIGNED_BYTE });
-        if texture.exec.is_none() && (width == 0 || height == 0) {
+        if texture.exec.is_none() && !area {
             return Ok(());
         }
         let mut commands = Vec::new();
-        let exec = texture.ensure_exec(next, &mut commands);
+        let exec = texture.ensure_exec(names, &mut commands);
         commands.push(Command::TextureCopy(TextureCopy {
             texture: exec,
             face: target,
@@ -442,7 +454,7 @@ pub unsafe fn copy_tex_image_2d(
 
 /// `glCopyTexSubImage2D` (§3.7.2).
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn copy_tex_sub_image_2d(
+pub fn copy_tex_sub_image_2d(
     g: &mut impl Gpu,
     target: GLenum,
     level: GLint,

@@ -111,7 +111,8 @@ pub trait Backend {
     /// Replace a region of an image from the bound surface's color buffer.
     fn texture_copy_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32>;
     /// Set one of `tex::PARAMS` to a value `tex::param_valid` accepts.
-    fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32);
+    /// Failure (the platform refused it) is a negative errno.
+    fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32>;
     /// Derive levels 1.. from level 0.
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32>;
     /// The platform device is gone (for WebGL 2, `webglcontextlost`).
@@ -181,7 +182,9 @@ impl Backend for NullBackend {
     fn texture_copy_sub(&mut self, _: u32, _: &TextureCopySub) -> Result<(), i32> {
         Err(ENODEV)
     }
-    fn texture_param(&mut self, _: u32, _: u32, _: u32, _: u32) {}
+    fn texture_param(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
     fn generate_mipmap(&mut self, _: u32, _: u32) -> Result<(), i32> {
         Err(ENODEV)
     }
@@ -314,9 +317,10 @@ pub enum Call {
 }
 
 /// Records every call so native tests can assert the exact sequence the
-/// executor issues. `lost`, `create_context_result` and
-/// `create_surface_result` let a test model a lost device, a refused
-/// context and a failing allocation. Its renderer meets every required
+/// executor issues. `lost`, `create_context_result`,
+/// `create_surface_result` and `texture_param_result` let a test model a
+/// lost device, a refused context, a failing allocation and a refused
+/// parameter. Its renderer meets every required
 /// limit exactly unless `parameters` overrides a value; parameter queries
 /// are counted, not recorded as calls.
 #[derive(Debug)]
@@ -325,6 +329,7 @@ pub struct RecordingBackend {
     pub lost: bool,
     pub create_context_result: Result<(), i32>,
     pub create_surface_result: Result<(), i32>,
+    pub texture_param_result: Result<(), i32>,
     /// `((pname, index), value)` answers that replace the default.
     pub parameters: Vec<((u32, u32), f64)>,
     pub parameter_queries: usize,
@@ -337,6 +342,7 @@ impl RecordingBackend {
             lost: false,
             create_context_result: Ok(()),
             create_surface_result: Ok(()),
+            texture_param_result: Ok(()),
             parameters: Vec::new(),
             parameter_queries: 0,
         }
@@ -470,8 +476,9 @@ impl Backend for RecordingBackend {
         self.calls.push(Call::TextureCopySub { context, copy: *copy });
         Ok(())
     }
-    fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) {
+    fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32> {
         self.calls.push(Call::TextureParam { context, texture, pname, value });
+        self.texture_param_result
     }
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
         self.calls.push(Call::GenerateMipmap { context, texture });

@@ -237,9 +237,10 @@ mod fake {
         fn context_destroy(&mut self, context: u32) -> Result<(), i32> {
             self.log.push(Call::ContextDestroy { context });
             self.scripted(FakeOp::ContextDestroy)?;
-            // A destroyed context's unread streams stay unread: the GPU
-            // worker may still copy one after the destroy (Ruling S12), so
-            // the driver must keep them unchanged for good.
+            // A destroyed context's unread streams stay unread and keep
+            // being checked: the GPU worker may still copy one after the
+            // destroy, so a driver that destroyed before its work retired
+            // must still keep them unchanged (Ruling S13 makes it wait).
             Ok(())
         }
 

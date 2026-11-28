@@ -1406,3 +1406,86 @@ fn texture_names_follow_the_context_table() {
     let s = stream(7, |e| e.generate_mipmap(1).unwrap());
     assert_eq!(run(&mut exec, 7, 3, &s), completion(CompletionKind::ContextLost, 7, 3, ENOENT));
 }
+
+#[test]
+fn texture_regions_and_copies_past_the_limits_fault() {
+    use kgpu_stream::TextureCopySub;
+    let max = kgpu_stream::limits::MAX_TEXTURE_SIZE;
+    // Every stream first makes 2D texture 1 and cube map 2, and binds a
+    // surface for the copies; the source holds far more than any region.
+    let src = [ext(0x3000, 1 << 20)];
+    let outcome = |last: &dyn Fn(&mut Encoder<'_>)| {
+        let s = stream(7, |e| {
+            e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+            e.surface_bind(SURFACE).unwrap();
+            e.texture_create(1, tex::TEXTURE_2D).unwrap();
+            e.texture_create(2, tex::TEXTURE_CUBE_MAP).unwrap();
+            last(e);
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let done = run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]);
+        (done, exec.backend().calls.len())
+    };
+    let sub = |level, x, y, width, height| TextureSubImage {
+        texture: 1, face: tex::TEXTURE_2D, level, x, y, width, height, format: tex::ALPHA, type_: tex::UNSIGNED_BYTE,
+        buffer: 0,
+    };
+    let copy = |face, level, width, height| TextureCopy {
+        texture: if face == tex::TEXTURE_2D { 1 } else { 2 }, face, level, internalformat: tex::RGBA, x: 0, y: 0,
+        width, height,
+    };
+    let copy_sub = |level, xoffset, yoffset, width, height| TextureCopySub {
+        texture: 1, face: tex::TEXTURE_2D, level, xoffset, yoffset, x: 0, y: 0, width, height,
+    };
+    let faulted = (completion(CompletionKind::ContextLost, 7, 1, EINVAL), 2);
+    let cases: Vec<(&str, Box<dyn Fn(&mut Encoder<'_>)>)> = vec![
+        ("sub-image past the last level", Box::new(move |e| e.texture_sub_image(&sub(13, 0, 0, 1, 1)).unwrap())),
+        ("sub-image past level 1's size", Box::new(move |e| e.texture_sub_image(&sub(1, max / 2 - 1, 0, 2, 1)).unwrap())),
+        ("sub-image negative x", Box::new(move |e| e.texture_sub_image(&sub(0, -1, 0, 1, 1)).unwrap())),
+        ("sub-image negative y", Box::new(move |e| e.texture_sub_image(&sub(0, 0, -1, 1, 1)).unwrap())),
+        ("sub-image negative width", Box::new(move |e| e.texture_sub_image(&sub(0, 0, 0, -1, 1)).unwrap())),
+        ("sub-image negative height", Box::new(move |e| e.texture_sub_image(&sub(0, 0, 0, 1, -1)).unwrap())),
+        ("copy past the last level", Box::new(move |e| e.texture_copy(&copy(tex::TEXTURE_2D, 13, 1, 1)).unwrap())),
+        ("copy wider than the maximum", Box::new(move |e| e.texture_copy(&copy(tex::TEXTURE_2D, 0, max + 1, 1)).unwrap())),
+        ("copy taller than level 1's", Box::new(move |e| e.texture_copy(&copy(tex::TEXTURE_2D, 1, 1, max / 2 + 1)).unwrap())),
+        ("copy negative width", Box::new(move |e| e.texture_copy(&copy(tex::TEXTURE_2D, 0, -1, 1)).unwrap())),
+        ("copy negative height", Box::new(move |e| e.texture_copy(&copy(tex::TEXTURE_2D, 0, 1, -1)).unwrap())),
+        ("non-square cube copy", Box::new(move |e| e.texture_copy(&copy(tex::CUBE_MAP_POSITIVE_X, 0, 4, 2)).unwrap())),
+        ("copy-sub past the last level", Box::new(move |e| e.texture_copy_sub(&copy_sub(13, 0, 0, 1, 1)).unwrap())),
+        ("copy-sub past level 2's size", Box::new(move |e| e.texture_copy_sub(&copy_sub(2, max / 4 - 1, 0, 2, 1)).unwrap())),
+        ("copy-sub negative xoffset", Box::new(move |e| e.texture_copy_sub(&copy_sub(0, -1, 0, 1, 1)).unwrap())),
+        ("copy-sub negative yoffset", Box::new(move |e| e.texture_copy_sub(&copy_sub(0, 0, -1, 1, 1)).unwrap())),
+        ("copy-sub negative width", Box::new(move |e| e.texture_copy_sub(&copy_sub(0, 0, 0, -1, 1)).unwrap())),
+        ("copy-sub negative height", Box::new(move |e| e.texture_copy_sub(&copy_sub(0, 0, 0, 1, -1)).unwrap())),
+    ];
+    for (what, last) in &cases {
+        assert_eq!(outcome(last.as_ref()), faulted, "{what}: faults before anything runs");
+    }
+    // The same commands at the limits run.
+    let retired = completion(CompletionKind::Retired, 7, 1, 0);
+    let fits: Vec<Box<dyn Fn(&mut Encoder<'_>)>> = vec![
+        Box::new(move |e| e.texture_sub_image(&sub(12, 0, 0, 1, 1)).unwrap()),
+        Box::new(move |e| e.texture_sub_image(&sub(1, max / 2 - 2, 0, 2, 1)).unwrap()),
+        Box::new(move |e| e.texture_copy(&copy(tex::TEXTURE_2D, 0, max, 1)).unwrap()),
+        Box::new(move |e| e.texture_copy(&copy(tex::CUBE_MAP_POSITIVE_X, 0, 4, 4)).unwrap()),
+        Box::new(move |e| e.texture_copy_sub(&copy_sub(2, max / 4 - 2, 0, 2, 1)).unwrap()),
+    ];
+    for last in &fits {
+        assert_eq!(outcome(last.as_ref()).0, retired);
+    }
+}
+
+#[test]
+fn a_refused_texture_parameter_faults_its_stream() {
+    // The backend's refusal of a parameter faults the context with its
+    // errno, as for every texture command that can fail.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = stream(7, |e| {
+        e.texture_create(1, tex::TEXTURE_2D).unwrap();
+        e.texture_param(1, tex::TEXTURE_WRAP_S, tex::CLAMP_TO_EDGE).unwrap();
+    });
+    exec.backend_mut().texture_param_result = Err(EIO);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EIO));
+}

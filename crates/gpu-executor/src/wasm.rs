@@ -149,7 +149,7 @@ unsafe extern "C" {
         height: i32,
     ) -> i32;
     #[link_name = "texture_param"]
-    fn import_texture_param(context: u32, texture: u32, pname: u32, value: u32);
+    fn import_texture_param(context: u32, texture: u32, pname: u32, value: u32) -> i32;
     #[link_name = "generate_mipmap"]
     fn import_generate_mipmap(context: u32, texture: u32) -> i32;
     #[link_name = "is_lost"]
@@ -318,8 +318,8 @@ impl Backend for ImportBackend {
             )
         })
     }
-    fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) {
-        unsafe { import_texture_param(context, texture, pname, value) }
+    fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32> {
+        status(unsafe { import_texture_param(context, texture, pname, value) })
     }
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
         status(unsafe { import_generate_mipmap(context, texture) })
