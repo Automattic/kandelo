@@ -9,8 +9,8 @@
 
 # §7.2: "If a shader statically assigns a value to gl_FragColor, it may
 # not assign a value to any element of gl_FragData", whether or not the
-# assignment runs. dEQP expects compile_fail. glslang does not check it.
-# Supports kandelo.
+# assignment runs. dEQP expects compile_fail; glslang compiles these
+# shaders. Supports kandelo.
 fragdata.write_fragcolor_and_fragdata_simple:fragment | §7.2 static assignment of both gl_FragColor and gl_FragData; dEQP compile_fail; kandelo
 fragdata.write_fragcolor_and_fragdata_static_if:fragment | §7.2 static assignment of both gl_FragColor and gl_FragData; dEQP compile_fail; kandelo
 fragdata.write_fragcolor_and_fragdata_unused_func:fragment | §7.2 static assignment of both gl_FragColor and gl_FragData; dEQP compile_fail; kandelo
@@ -21,11 +21,12 @@ fragdata.write_fragcolor_and_fragdata_unused_func:fragment | §7.2 static assign
 preprocessor.basic.identifier_with_double_underscore_vertex:vertex | §3.4 "__" macro names are reserved, not errors; dEQP pass; kandelo
 preprocessor.basic.identifier_with_double_underscore_fragment:fragment | §3.4 "__" macro names are reserved, not errors; dEQP pass; kandelo
 
-# §3.4 defines #if as C++ does, and dEQP expects `defined` produced by a
-# macro's replacement to be evaluated. glslang refuses it. Supports
-# kandelo.
-preprocessor.conditional_inclusion.basic_2_vertex:vertex | §3.4 #if with 'defined' from a macro replacement; dEQP pass; kandelo
-preprocessor.conditional_inclusion.basic_2_fragment:fragment | §3.4 #if with 'defined' from a macro replacement; dEQP pass; kandelo
+# §3.4 defines #if as C++ does, and the spec does not decide a `defined`
+# that a macro's replacement produces: C++ leaves it undefined
+# ([cpp.cond]). dEQP's pass expectation decides it: the `defined` is
+# evaluated. glslang fails these shaders. Supports kandelo.
+preprocessor.conditional_inclusion.basic_2_vertex:vertex | §3.4 leaves 'defined' from a macro replacement undecided (C++ undefined behavior); dEQP pass decides; kandelo
+preprocessor.conditional_inclusion.basic_2_fragment:fragment | §3.4 leaves 'defined' from a macro replacement undecided (C++ undefined behavior); dEQP pass decides; kandelo
 
 # §3.4: "#extension directives must occur before any non-preprocessor
 # tokens". dEQP expects compile_fail; glslang accepts it. Supports

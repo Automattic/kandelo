@@ -240,6 +240,145 @@ fn hostile_sources_have_bounded_heap() {
             }
         }
     }
+    struct_and_lookup_costs(&mut report, &mut over);
     println!("heap peaks:\n{report}");
     assert!(over.is_empty(), "over the bound: {over:?}\n{report}");
+}
+
+/// `struct S0 { float x; };` then `levels` more structures, each with
+/// `fan_out` fields of the one before, and `per_level` after each.
+fn nested_structs(levels: usize, fan_out: usize, per_level: impl Fn(usize) -> String) -> String {
+    let mut s = String::from("precision mediump float; struct S0 { float x; };");
+    s.push_str(&per_level(0));
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    for k in 1..=levels {
+        s.push_str(&format!(
+            " struct S{k} {{ S{} {}; }};",
+            k - 1,
+            names[..fan_out].join(", ")
+        ));
+        s.push_str(&per_level(k));
+    }
+    s
+}
+
+/// Task 3 review: nested named structures, wide structures and many
+/// overloads, which once cost exponential heap, time or stack, or
+/// quadratic time, from small sources. Each runs on a thread with a
+/// 1 MiB stack and must end, compiled or failed, within its time bound
+/// (in this unoptimized build) and within the folding budget plus 64x its
+/// size. The exponential shapes get 10 s. The quadratic ones (wide
+/// structures, many overloads) get 3 s: measured 2026-11-28 they take
+/// 0.5 s and 0.65 s, and both ran past 3 s with linear lookups (the wide
+/// structure took 5.9 s).
+fn struct_and_lookup_costs(report: &mut String, over: &mut Vec<&'static str>) {
+    let fold_budget = 3 * kandelo_glsl::fold::MAX_FOLDED_COMPONENTS * 8;
+    let deep = 16_000;
+    let shapes: Vec<(&'static str, u64, String)> = vec![
+        // Each level doubles the constant: 2^30 components from ~2 KB.
+        (
+            "doubling nested constants",
+            10,
+            nested_structs(30, 2, |k| match k {
+                0 => String::from(" const S0 c0 = S0(1.0);"),
+                k => format!(" const S{k} c{k} = S{k}(c{j}, c{j});", j = k - 1),
+            }),
+        ),
+        // One 4,096-component constant named by many declarators.
+        ("declarators naming a large constant", 10, {
+            let mut s = nested_structs(12, 2, |k| match k {
+                0 => String::from(" const S0 c0 = S0(1.0);"),
+                k => format!(" const S{k} c{k} = S{k}(c{j}, c{j});", j = k - 1),
+            });
+            s.push_str(" const S12 x0 = c12");
+            let mut i = 1;
+            while s.len() < MIB - 32 {
+                s.push_str(&format!(", x{i} = c12"));
+                i += 1;
+            }
+            s.push_str("; void main() {}");
+            s
+        }),
+        // 8^12 nested fields behind one local declaration.
+        ("fan-out structure walk", 10, {
+            let mut s = nested_structs(12, 8, |_| String::new());
+            s.push_str(" void main() { S12 v; }");
+            s
+        }),
+        // 16,000 levels of nesting, and a field of the deepest constant.
+        ("deep structure chain", 10, {
+            let mut s = nested_structs(deep, 1, |k| match k {
+                0 => String::from(" const S0 c0 = S0(1.0);"),
+                k => format!(" const S{k} c{k} = S{k}(c{});", k - 1),
+            });
+            s.push_str(&format!(
+                " const S{} d = c{deep}.a; void main() {{}}",
+                deep - 1
+            ));
+            s
+        }),
+        ("many fields", 3, {
+            let mut s = String::from("precision mediump float; struct S {");
+            let mut n = 0;
+            while s.len() < MIB / 2 {
+                s.push_str(&format!(" float f{n};"));
+                n += 1;
+            }
+            s.push_str(" }; void main() { S s; float y;");
+            while s.len() < MIB - 32 {
+                s.push_str(&format!(" y = s.f{};", n - 1));
+            }
+            s.push_str(" }");
+            s
+        }),
+        ("many overloads", 3, {
+            const PARAMS: usize = 16;
+            let sig = |i: usize, float: &str, int: &str| -> String {
+                (0..PARAMS)
+                    .map(|b| if i >> b & 1 == 1 { int } else { float })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let mut s = String::from("precision mediump float;");
+            let mut n = 0;
+            while s.len() < MIB / 2 {
+                s.push_str(&format!(" void f({});", sig(n, "float", "int")));
+                n += 1;
+            }
+            s.push_str(" void main() {");
+            while s.len() < MIB - 64 {
+                s.push_str(&format!(" f({});", sig(n - 1, "1.0", "1")));
+            }
+            s.push_str(" }");
+            s
+        }),
+    ];
+    for (name, seconds, src) in shapes {
+        let len = src.len();
+        let (send, receive) = std::sync::mpsc::channel();
+        let start = std::time::Instant::now();
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || {
+                let _ = send.send(peak_during(&src));
+            })
+            .unwrap();
+        match receive.recv_timeout(std::time::Duration::from_secs(seconds)) {
+            Ok((peak, failed)) => {
+                let verdict = if failed { "failed" } else { "compiled" };
+                report.push_str(&format!(
+                    "  {name}: {verdict}, {peak} bytes peak, {:?} from {len} bytes of source\n",
+                    start.elapsed()
+                ));
+                if peak > fold_budget + 64 * len {
+                    over.push(name);
+                }
+            }
+            Err(_) => {
+                report.push_str(&format!("  {name}: still running after {seconds} s\n"));
+                over.push(name);
+                return;
+            }
+        }
+    }
 }

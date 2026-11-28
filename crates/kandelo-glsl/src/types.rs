@@ -231,10 +231,35 @@ pub struct Field {
     pub precision: Option<Precision>,
 }
 
+/// What [`TypeTable::add_struct`] computes once about a structure, so no
+/// later question about it walks its nested structures. A field refers
+/// only to structures declared before it, whose facts already exist, so
+/// each is O(fields) to compute. Counts saturate: a few hundred bytes of
+/// nested declarations name types of 2^60 components.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StructFacts {
+    /// A field is or contains an array.
+    pub contains_array: bool,
+    /// A field is or contains a sampler.
+    pub contains_sampler: bool,
+    /// The scalar components of one value, in field order.
+    pub components: u64,
+    /// The basic-typed leaves of one value, each element of an array of
+    /// them counted: the uniform locations a uniform of this type takes.
+    pub leaves: u64,
+    /// The levels of structure nesting: 1 for fields of basic types.
+    pub depth: u32,
+    /// Each field's first component within a value.
+    offsets: Vec<u64>,
+    /// Each field's index, by name.
+    by_name: BTreeMap<Symbol, u32>,
+}
+
 /// The structures of a unit and the interned types of its expressions.
 #[derive(Clone, Debug, Default)]
 pub struct TypeTable {
     pub structs: Vec<StructDef>,
+    facts: Vec<StructFacts>,
     interned: Vec<Type>,
     index: BTreeMap<Type, TypeId>,
 }
@@ -244,13 +269,42 @@ impl TypeTable {
         Self::default()
     }
 
+    /// Adds a structure whose field names are distinct, and computes its
+    /// [`StructFacts`].
     pub fn add_struct(&mut self, def: StructDef) -> StructId {
+        let mut f = StructFacts::default();
+        for (i, field) in def.fields.iter().enumerate() {
+            f.offsets.push(f.components);
+            f.by_name.insert(field.name, i as u32);
+            f.contains_array |= self.contains_array(field.ty);
+            f.contains_sampler |= self.contains_sampler(field.ty);
+            f.components = f.components.saturating_add(self.components(field.ty));
+            f.leaves = f.leaves.saturating_add(self.leaves(field.ty));
+            let depth = match field.ty.base {
+                Base::Struct(inner) => self.facts(inner).depth.saturating_add(1),
+                _ => 1,
+            };
+            f.depth = f.depth.max(depth);
+        }
         self.structs.push(def);
+        self.facts.push(f);
         StructId(self.structs.len() as u32 - 1)
     }
 
     pub fn get_struct(&self, id: StructId) -> &StructDef {
         &self.structs[id.0 as usize]
+    }
+
+    pub fn facts(&self, id: StructId) -> &StructFacts {
+        &self.facts[id.0 as usize]
+    }
+
+    /// The field of structure `id` named `name`: its index, its first
+    /// component within a value, and its declaration.
+    pub fn field(&self, id: StructId, name: Symbol) -> Option<(usize, u64, &Field)> {
+        let facts = self.facts(id);
+        let i = *facts.by_name.get(&name)? as usize;
+        Some((i, facts.offsets[i], &self.get_struct(id).fields[i]))
     }
 
     pub fn intern(&mut self, ty: Type) -> TypeId {
@@ -275,33 +329,32 @@ impl TypeTable {
     /// Whether `ty` is or contains (through structure fields, at any
     /// depth) an array.
     pub fn contains_array(&self, ty: Type) -> bool {
-        ty.is_array() || self.fields_any(ty, |t| t.is_array())
+        ty.is_array() || matches!(ty.base, Base::Struct(id) if self.facts(id).contains_array)
     }
 
     /// Whether `ty` is or contains a sampler.
     pub fn contains_sampler(&self, ty: Type) -> bool {
-        ty.is_sampler() || self.fields_any(ty, |t| t.is_sampler())
+        ty.is_sampler() || matches!(ty.base, Base::Struct(id) if self.facts(id).contains_sampler)
     }
 
-    /// Whether any type reachable through `ty`'s structure fields
-    /// satisfies `f`. Structure nesting is bounded by the parser, and a
-    /// field's structure is always declared earlier, so the walk ends.
-    fn fields_any(&self, ty: Type, f: impl Fn(Type) -> bool + Copy) -> bool {
-        let Base::Struct(id) = ty.base else {
-            return false;
+    /// The scalar components of a value of type `ty` (saturating).
+    pub fn components(&self, ty: Type) -> u64 {
+        let one = match ty.base {
+            Base::Struct(id) => self.facts(id).components,
+            _ => u64::from(ty.element().components().unwrap_or(0)),
         };
-        let mut stack = Vec::from([id]);
-        while let Some(id) = stack.pop() {
-            for field in &self.get_struct(id).fields {
-                if f(field.ty) {
-                    return true;
-                }
-                if let Base::Struct(inner) = field.ty.base {
-                    stack.push(inner);
-                }
-            }
-        }
-        false
+        one.saturating_mul(u64::from(ty.array.unwrap_or(1)))
+    }
+
+    /// The basic-typed leaves of a value of type `ty`, each array element
+    /// counted (saturating): the uniform locations it takes.
+    pub fn leaves(&self, ty: Type) -> u64 {
+        let one = match ty.base {
+            Base::Struct(id) => self.facts(id).leaves,
+            Base::Void | Base::Error => 0,
+            _ => 1,
+        };
+        one.saturating_mul(u64::from(ty.array.unwrap_or(1)))
     }
 
     /// The type as GLSL spells it, for diagnostics.

@@ -22,14 +22,38 @@
 //!
 //! Folding recurses as the tree does: nesting is bounded by the parser,
 //! and operator chains are folded left to right without recursion.
+//!
+//! Values are shared (`Rc<[Value]>`): a `const` variable's value is not
+//! copied where it is named. Nested structures make large values from
+//! little source (each level of `struct S1 { S0 a, b; }` doubles them),
+//! so a value has at most [`MAX_CONSTANT_COMPONENTS`] components, and
+//! the components folding creates in one shader are charged against
+//! [`MAX_FOLDED_COMPONENTS`]. Both are implementation limits, reported as
+//! errors that name them.
 
+use alloc::format;
+use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::ast::{BinaryOp, Callee, Chain, Expr, ExprKind, Target, UnaryOp, VarId};
 use crate::builtins::BuiltinId;
 use crate::check::Checker;
-use crate::types::{Base, Scalar, Type, TypeTable};
+use crate::source::SourceLoc;
+use crate::types::{Base, Scalar, Type};
+
+/// The most scalar components a constant value has: 256 `mat4`s. A larger
+/// constant (only a structure can be one) is an error (implementation
+/// limit).
+pub const MAX_CONSTANT_COMPONENTS: u64 = 4096;
+
+/// The most components constant folding creates in one shader (32 MiB of
+/// values, far beyond any real shader's constants); folding past it is an
+/// error (implementation limit).
+pub const MAX_FOLDED_COMPONENTS: usize = 1 << 22;
+
+/// A constant's components, shared.
+pub type Values = Rc<[Value]>;
 
 /// One component of a constant.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,20 +100,6 @@ impl Value {
             Scalar::Bool => Value::Bool(self.as_bool()),
         }
     }
-}
-
-/// The number of components of a value of type `ty`.
-pub fn component_count(types: &TypeTable, ty: Type) -> usize {
-    let one = match ty.base {
-        Base::Struct(id) => types
-            .get_struct(id)
-            .fields
-            .iter()
-            .map(|f| component_count(types, f.ty))
-            .sum(),
-        _ => ty.element().components().unwrap_or(0) as usize,
-    };
-    one * ty.array.unwrap_or(1) as usize
 }
 
 fn int_div(a: i32, b: i32) -> i32 {
@@ -215,7 +225,7 @@ fn componentwise(op: BinaryOp, lhs: &[Value], rhs: &[Value], result: Type) -> Op
 
 /// A basic type's constructor applied to constant arguments (§5.4.1,
 /// §5.4.2).
-pub fn construct(ty: Type, args: &[(Type, Vec<Value>)]) -> Option<Vec<Value>> {
+pub fn construct(ty: Type, args: &[(Type, Values)]) -> Option<Vec<Value>> {
     let s = ty.scalar_type()?;
     let n = ty.components()? as usize;
     let first = args.first()?;
@@ -259,7 +269,7 @@ pub fn construct(ty: Type, args: &[(Type, Vec<Value>)]) -> Option<Vec<Value>> {
 
 /// A built-in function of §8.1–§8.6 applied to constant arguments.
 /// Texture lookups are not constant (§5.10).
-pub fn builtin(id: BuiltinId, args: &[Vec<Value>]) -> Option<Vec<Value>> {
+pub fn builtin(id: BuiltinId, args: &[Values]) -> Option<Vec<Value>> {
     use libm::*;
     let t = id.template();
     let n = usize::from(id.size()).max(1);
@@ -286,7 +296,7 @@ pub fn builtin(id: BuiltinId, args: &[Vec<Value>]) -> Option<Vec<Value>> {
     let rel = |g: fn(core::cmp::Ordering) -> bool| -> Option<Vec<Value>> {
         args[0]
             .iter()
-            .zip(&args[1])
+            .zip(args[1].iter())
             .map(|(a, b)| {
                 let ord = match (a, b) {
                     (Value::Float(x), Value::Float(y)) => x.partial_cmp(y),
@@ -388,7 +398,7 @@ pub fn builtin(id: BuiltinId, args: &[Vec<Value>]) -> Option<Vec<Value>> {
         }
         "matrixCompMult" => args[0]
             .iter()
-            .zip(&args[1])
+            .zip(args[1].iter())
             .map(|(a, b)| Value::Float(a.as_float() * b.as_float()))
             .collect(),
         "lessThan" => return rel(|o| o.is_lt()),
@@ -397,12 +407,12 @@ pub fn builtin(id: BuiltinId, args: &[Vec<Value>]) -> Option<Vec<Value>> {
         "greaterThanEqual" => return rel(|o| o.is_ge()),
         "equal" => args[0]
             .iter()
-            .zip(&args[1])
+            .zip(args[1].iter())
             .map(|(a, b)| Value::Bool(a == b))
             .collect(),
         "notEqual" => args[0]
             .iter()
-            .zip(&args[1])
+            .zip(args[1].iter())
             .map(|(a, b)| Value::Bool(a != b))
             .collect(),
         "any" => vec![Value::Bool(args[0].iter().any(|v| v.as_bool()))],
@@ -413,21 +423,46 @@ pub fn builtin(id: BuiltinId, args: &[Vec<Value>]) -> Option<Vec<Value>> {
 }
 
 impl Checker<'_> {
+    /// Charges `n` new components to the shader's folding budget
+    /// ([`MAX_FOLDED_COMPONENTS`]). `None`, and one error, once it is
+    /// spent.
+    fn charge_fold(&mut self, n: usize, loc: SourceLoc) -> Option<()> {
+        self.fold_spent = self.fold_spent.saturating_add(n);
+        if self.fold_spent <= MAX_FOLDED_COMPONENTS {
+            return Some(());
+        }
+        if !self.fold_exhausted {
+            self.fold_exhausted = true;
+            self.error(
+                loc,
+                format!(
+                    "constant folding creates more than {MAX_FOLDED_COMPONENTS} components in \
+                     this shader (implementation limit)"
+                ),
+            );
+        }
+        None
+    }
+
     /// The value of the checked constant expression `e` (§5.10), or `None`
-    /// if `e` is not one.
-    pub(crate) fn constant(&mut self, e: &Expr) -> Option<Vec<Value>> {
+    /// if `e` is not one, or its value would have more than
+    /// [`MAX_CONSTANT_COMPONENTS`] components.
+    pub(crate) fn constant(&mut self, e: &Expr) -> Option<Values> {
         let ty = self.type_of(e);
-        if ty.is_error() {
+        if ty.is_error()
+            || self.fold_exhausted
+            || self.types.components(ty) > MAX_CONSTANT_COMPONENTS
+        {
             return None;
         }
-        match &e.kind {
-            ExprKind::IntConstant(v) => Some(vec![Value::Int(*v as i32)]),
-            ExprKind::FloatConstant(v) => Some(vec![Value::Float(*v)]),
-            ExprKind::BoolConstant(v) => Some(vec![Value::Bool(*v)]),
+        let made: Vec<Value> = match &e.kind {
+            ExprKind::IntConstant(v) => vec![Value::Int(*v as i32)],
+            ExprKind::FloatConstant(v) => vec![Value::Float(*v)],
+            ExprKind::BoolConstant(v) => vec![Value::Bool(*v)],
             ExprKind::Identifier(_, id) if *id != VarId::NONE => {
-                self.vars[id.0 as usize].value.clone()
+                return self.vars[id.0 as usize].value.clone();
             }
-            ExprKind::Identifier(..) => None,
+            ExprKind::Identifier(..) => return None,
             ExprKind::Index(base, index) => {
                 let bt = self.type_of(base);
                 let i = self.constant(index)?.first()?.as_int()?;
@@ -437,22 +472,18 @@ impl Checker<'_> {
                     _ => 1,
                 };
                 let start = usize::try_from(i).ok()? * width;
-                v.get(start..start + width).map(<[Value]>::to_vec)
+                v.get(start..start + width)?.to_vec()
             }
             ExprKind::Field(base, name) => {
                 let bt = self.type_of(base);
                 let v = self.constant(base)?;
                 match bt.base {
                     Base::Struct(id) => {
-                        let mut offset = 0;
-                        for f in &self.types.get_struct(id).fields {
-                            let n = component_count(&self.types, f.ty);
-                            if f.name == name.sym {
-                                return v.get(offset..offset + n).map(<[Value]>::to_vec);
-                            }
-                            offset += n;
-                        }
-                        None
+                        let (_, offset, field) = self.types.field(id, name.sym)?;
+                        let n = self.types.components(field.ty);
+                        let (start, end) =
+                            (usize::try_from(offset).ok()?, usize::try_from(n).ok()?);
+                        v.get(start..start.checked_add(end)?)?.to_vec()
                     }
                     _ => {
                         let text = &self.symbols[name.sym];
@@ -462,39 +493,38 @@ impl Checker<'_> {
                                 let i = sets.iter().find_map(|s| s.iter().position(|x| *x == c))?;
                                 v.get(i).copied()
                             })
-                            .collect()
+                            .collect::<Option<Vec<Value>>>()?
                     }
                 }
             }
             ExprKind::Unary(op, operand) => {
                 let v = self.constant(operand)?;
                 match op {
-                    UnaryOp::Plus => Some(v),
-                    UnaryOp::Minus => Some(
-                        v.into_iter()
-                            .map(|c| match c {
-                                Value::Float(x) => Value::Float(-x),
-                                Value::Int(x) => Value::Int(x.wrapping_neg()),
-                                b => b,
-                            })
-                            .collect(),
-                    ),
-                    UnaryOp::Not => Some(vec![Value::Bool(!v.first()?.as_bool())]),
-                    _ => None,
+                    UnaryOp::Plus => return Some(v),
+                    UnaryOp::Minus => v
+                        .iter()
+                        .map(|c| match *c {
+                            Value::Float(x) => Value::Float(-x),
+                            Value::Int(x) => Value::Int(x.wrapping_neg()),
+                            b => b,
+                        })
+                        .collect(),
+                    UnaryOp::Not => vec![Value::Bool(!v.first()?.as_bool())],
+                    _ => return None,
                 }
             }
-            ExprKind::Binary(chain) => self.constant_chain(chain),
+            ExprKind::Binary(chain) => return self.constant_chain(chain, e.loc),
             ExprKind::Conditional(c, a, b) => {
                 let c = self.constant(c)?.first()?.as_bool();
                 let (a, b) = (self.constant(a)?, self.constant(b)?);
-                Some(if c { a } else { b })
+                return Some(if c { a } else { b });
             }
             ExprKind::Comma(list) => {
                 let mut last = None;
                 for x in list {
                     last = Some(self.constant(x)?);
                 }
-                last
+                return last;
             }
             ExprKind::Call(call) => {
                 let mut args = Vec::with_capacity(call.args.len());
@@ -502,34 +532,37 @@ impl Checker<'_> {
                     args.push((self.type_of(a), self.constant(a)?));
                 }
                 match (call.target, call.callee) {
-                    (Target::Constructor, Callee::Constructor(_)) => construct(ty, &args),
+                    (Target::Constructor, Callee::Constructor(_)) => construct(ty, &args)?,
                     (Target::Constructor, Callee::Name(_)) => {
-                        Some(args.into_iter().flat_map(|(_, v)| v).collect())
+                        args.iter().flat_map(|(_, v)| v.iter().copied()).collect()
                     }
                     (Target::Builtin(id), _) => {
-                        let values: Vec<Vec<Value>> = args.into_iter().map(|(_, v)| v).collect();
-                        builtin(BuiltinId(id), &values)
+                        let values: Vec<Values> = args.into_iter().map(|(_, v)| v).collect();
+                        builtin(BuiltinId(id), &values)?
                     }
-                    _ => None,
+                    _ => return None,
                 }
             }
-            ExprKind::Assign(..) => None,
-        }
+            ExprKind::Assign(..) => return None,
+        };
+        self.charge_fold(made.len(), e.loc)?;
+        Some(Rc::from(made))
     }
 
-    fn constant_chain(&mut self, chain: &Chain) -> Option<Vec<Value>> {
+    fn constant_chain(&mut self, chain: &Chain, loc: SourceLoc) -> Option<Values> {
         let mut lt = self.type_of(&chain.first);
         let mut acc = self.constant(&chain.first)?;
         for link in &chain.rest {
             let rt = self.type_of(&link.operand);
             let rv = self.constant(&link.operand)?;
             let result = self.chain_result(lt, rt, link.op);
-            acc = binary(link.op, lt, &acc, rt, &rv, result)?;
+            let v = binary(link.op, lt, &acc, rt, &rv, result)?;
+            self.charge_fold(v.len(), loc)?;
+            acc = Rc::from(v);
             lt = result;
         }
         Some(acc)
     }
-
     /// The type of `lt op rt`, for operands that already checked.
     fn chain_result(&self, lt: Type, rt: Type, op: BinaryOp) -> Type {
         use BinaryOp::*;

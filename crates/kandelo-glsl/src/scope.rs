@@ -5,7 +5,9 @@
 //! constants, the `gl_DepthRangeParameters` structure and (implicitly)
 //! the built-in functions live; scope 1 is the global scope (§4.2.5).
 //! A function definition opens a scope for its parameters, and its body
-//! shares it (`compound_statement_no_new_scope`, §4.2.2).
+//! is a scope nested in that one, as the §4.2.2 prose and dEQP's
+//! `local_variable_hides_function_parameter` require (the Chapter 9
+//! grammar's `compound_statement_no_new_scope` would share it).
 //!
 //! Each scope is one name space (§4.2.6): a name is a variable, a
 //! structure (and its constructor), or a set of function overloads.
@@ -21,7 +23,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::ast::{ParameterDirection, Precision, VarId};
-use crate::fold::Value;
+use crate::fold::Values;
 use crate::source::SourceLoc;
 use crate::symbol::Symbol;
 use crate::types::{PrecisionClass, StructId, Type};
@@ -52,8 +54,9 @@ pub struct Variable {
     /// Assignments are refused (const, attributes, uniforms, fragment
     /// varyings, read-only built-ins, `const` parameters).
     pub read_only: bool,
-    /// A `const` variable's value (§4.3.2), folded at its declaration.
-    pub value: Option<Vec<Value>>,
+    /// A `const` variable's value (§4.3.2), folded at its declaration;
+    /// shared, so naming the variable does not copy it.
+    pub value: Option<Values>,
     /// `invariant` (§4.6.1), declared or by `#pragma STDGL invariant(all)`.
     pub invariant: bool,
     pub global: bool,
@@ -110,13 +113,6 @@ pub struct Function {
     /// The user functions this one calls (the static call graph, §6.1).
     pub calls: Vec<u32>,
     pub loc: SourceLoc,
-}
-
-impl Function {
-    /// Signatures match on parameter types only (§6.1).
-    pub fn same_signature(&self, params: &[Type]) -> bool {
-        self.params.len() == params.len() && self.params.iter().zip(params).all(|(p, t)| p.ty == *t)
-    }
 }
 
 /// What a name denotes in one scope.

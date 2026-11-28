@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 
 use crate::Stage;
 use crate::ast::*;
-use crate::fold::Value;
+use crate::fold::{MAX_CONSTANT_COMPONENTS, Value, Values};
 use crate::log::{Diagnostics, Quoted};
 use crate::pp::{Pragma, PragmaKind};
 use crate::scope::{
@@ -93,8 +93,13 @@ pub(crate) struct Checker<'a> {
     pub(crate) types: TypeTable,
     pub(crate) vars: Vec<Variable>,
     pub(crate) funcs: Vec<Function>,
-    /// The user function overloads of each name.
-    pub(crate) func_names: BTreeMap<Symbol, Vec<u32>>,
+    /// The user function overloads of each name, by parameter types
+    /// (§6.1: signatures differ in parameter types only).
+    pub(crate) func_names: BTreeMap<Symbol, BTreeMap<Vec<Type>, u32>>,
+    /// Components constant folding has created ([`crate::fold`]).
+    pub(crate) fold_spent: usize,
+    /// The folding budget ran out, and that was reported.
+    pub(crate) fold_exhausted: bool,
     pub(crate) scopes: Scopes,
     /// The function whose body is being checked.
     pub(crate) current_fn: Option<u32>,
@@ -131,6 +136,8 @@ pub fn check(
         vars: Vec::new(),
         funcs: Vec::new(),
         func_names: BTreeMap::new(),
+        fold_spent: 0,
+        fold_exhausted: false,
         scopes: Scopes::new(),
         current_fn: None,
         loops: 0,
@@ -289,7 +296,7 @@ impl Checker<'_> {
             ("gl_MaxDrawBuffers", MAX_DRAW_BUFFERS),
         ] {
             let id = self.builtin_var(name, Type::INT, Some(Medium), Storage::Const, true);
-            self.vars[id.0 as usize].value = Some(Vec::from([Value::Int(value)]));
+            self.vars[id.0 as usize].value = Some(Values::from([Value::Int(value)]));
         }
         // §7.5: the depth range uniform and its structure, highp in both
         // stages (this implementation supports highp fragment precision,
@@ -357,6 +364,7 @@ impl Checker<'_> {
     /// Declares a structure (§4.1.8) and returns its type.
     fn struct_specifier(&mut self, s: &mut StructSpecifier) -> Type {
         let mut fields: Vec<Field> = Vec::new();
+        let mut names = BTreeSet::new();
         for field in &mut s.fields {
             let ty = self.specified_type(&mut field.ty, Some("another structure"));
             if ty.base == Base::Void {
@@ -368,7 +376,7 @@ impl Checker<'_> {
                     Some(size) => ty.array_of(self.array_size(size)),
                     None => ty,
                 };
-                if fields.iter().any(|f| f.name == d.name.sym) {
+                if !names.insert(d.name.sym) {
                     let message = format!(
                         "field {} is declared twice in one structure (§4.1.8)",
                         self.quote(d.name.sym)
@@ -755,7 +763,7 @@ impl Checker<'_> {
         init: &mut Expr,
         storage: Storage,
         global: bool,
-    ) -> Option<Vec<Value>> {
+    ) -> Option<Values> {
         let init_ty = self.expr(init);
         if init_ty.is_error() || ty.is_error() {
             return None;
@@ -771,6 +779,16 @@ impl Checker<'_> {
             return None;
         }
         if storage == Storage::Const || global {
+            let components = self.types.components(ty);
+            if components > MAX_CONSTANT_COMPONENTS {
+                let message = format!(
+                    "a constant of type {} has {components} components, more than the limit of \
+                     {MAX_CONSTANT_COMPONENTS} (implementation limit)",
+                    self.type_name(ty)
+                );
+                self.error(init.loc, message);
+                return None;
+            }
             let value = self.constant(init);
             if value.is_none() {
                 let message = if storage == Storage::Const {
@@ -858,13 +876,10 @@ impl Checker<'_> {
             }
         }
         let overloads = self.func_names.entry(name.sym).or_default();
-        let existing = overloads
-            .iter()
-            .copied()
-            .find(|&i| self.funcs[i as usize].same_signature(&types));
+        let existing = overloads.get(&types).copied();
         let Some(index) = existing else {
             let index = self.funcs.len() as u32;
-            overloads.push(index);
+            overloads.insert(types, index);
             self.funcs.push(Function {
                 name: name.sym,
                 params,
@@ -1220,7 +1235,7 @@ impl Checker<'_> {
         let main_defined = self
             .func_names
             .get(&self.main)
-            .is_some_and(|fs| fs.iter().any(|&i| self.funcs[i as usize].defined));
+            .is_some_and(|fs| fs.values().any(|&i| self.funcs[i as usize].defined));
         if !main_defined && !self.diags.full() {
             self.error(end, "the shader does not define 'void main()' (§6.1)");
         }

@@ -568,16 +568,7 @@ fn lvalue_rules() {
         ("T t; T w; t = w;", "array"),
         ("float x; ++(x + 1.0);", "l-value"),
         ("u++;", "read-only"),
-        (
-            "float f(out float y) { return 1.0; } float x = f(1.0);",
-            "l-value",
-        ),
     ] {
-        // `float f(...)` inside main is a syntax error, so out arguments
-        // are checked with a global function below.
-        if body.starts_with("float f") {
-            continue;
-        }
         fails(&main_with(s, body), fragment);
     }
     fails(
@@ -721,7 +712,7 @@ fn const_value(decls: &str, name: &str) -> alloc::vec::Vec<crate::fold::Value> {
         .variables
         .iter()
         .find(|v| c.name(v.name) == name);
-    v.and_then(|v| v.value.clone())
+    v.and_then(|v| v.value.as_deref().map(<[_]>::to_vec))
         .unwrap_or_else(|| panic!("{name} has no value"))
 }
 
@@ -1130,4 +1121,79 @@ fn nesting_limit_compiles_in_bounded_stack() {
             assert!(c.ok(), "{}", c.log());
         }
     });
+}
+
+/// Task 3 review: `==` and `!=` are not defined for void (§5.9).
+#[test]
+fn void_operands_do_not_compare() {
+    for body in ["bool b = f() == f();", "bool b = f() != f();"] {
+        fails(&main_with("void f() {}", body), "void");
+    }
+}
+
+/// Task 3 review: a sampler, or a value holding one, is not an l-value
+/// (§4.1.7), but the other fields of a structure parameter that holds
+/// one are; and a failed assignment marks nothing written.
+#[test]
+fn sampler_lvalues_and_static_assignment() {
+    let decls = "struct T { sampler2D s; float x; };";
+    ok(&main_with(decls, ""));
+    ok(&main_with(
+        &format!("{decls} void f(T p) {{ p.x = 1.0; }}"),
+        "",
+    ));
+    fails(
+        &main_with(&format!("{decls} void f(T p, T q) {{ p = q; }}"), ""),
+        "contains a sampler",
+    );
+    fails(
+        &main_with(
+            &format!("{decls} void f(T p, sampler2D t) {{ p.s = t; }}"),
+            "",
+        ),
+        "is a sampler",
+    );
+    fails(
+        &main_with("void f(sampler2D a, sampler2D b) { a = b; }", ""),
+        "is a sampler",
+    );
+    // The first assignment fails to type-check, so it does not count as
+    // a static assignment of gl_FragColor (§7.2).
+    let c = compile(
+        Stage::Fragment,
+        &[&main_with(
+            "",
+            "gl_FragColor = 1.0; gl_FragData[0] = vec4(1.0);",
+        )],
+    );
+    let log = c.log();
+    assert!(!c.ok());
+    assert!(!log.contains("both gl_FragColor and gl_FragData"), "{log}");
+}
+
+/// Task 3 review: a constant's size is capped, by its type, before any
+/// folding (each level of nesting doubles it).
+#[test]
+fn constant_size_is_capped() {
+    let mut decls = String::from("struct S0 { float x; }; const S0 c0 = S0(1.0);");
+    for k in 1..=13 {
+        decls.push_str(&format!(
+            " struct S{k} {{ S{j} a, b; }}; const S{k} c{k} = S{k}(c{j}, c{j});",
+            j = k - 1
+        ));
+    }
+    // S12 has 4,096 components, the limit; S13 has 8,192.
+    fails(
+        &main_with(&decls, ""),
+        "a constant of type 'struct S13' has 8192 components, more than the limit of 4096",
+    );
+    let mut decls = String::from("struct S0 { float x; }; const S0 c0 = S0(1.0);");
+    for k in 1..=12 {
+        decls.push_str(&format!(
+            " struct S{k} {{ S{j} a, b; }}; const S{k} c{k} = S{k}(c{j}, c{j});",
+            j = k - 1
+        ));
+    }
+    let v = const_value(&decls.replace("precision mediump float;", ""), "c12");
+    assert_eq!(v.len(), 4096);
 }

@@ -202,21 +202,18 @@ impl Checker<'_> {
         }
         let text = &self.symbols[name.sym];
         match (base_ty.array, base_ty.base) {
-            (None, Base::Struct(id)) => {
-                let def = self.types.get_struct(id);
-                match def.fields.iter().find(|f| f.name == name.sym) {
-                    Some(f) => f.ty,
-                    None => {
-                        let message = format!(
-                            "{} has no field {} (§5.7)",
-                            self.type_name(base_ty),
-                            self.quote(name.sym)
-                        );
-                        self.error(name.loc, message);
-                        Type::ERROR
-                    }
+            (None, Base::Struct(id)) => match self.types.field(id, name.sym) {
+                Some((_, _, f)) => f.ty,
+                None => {
+                    let message = format!(
+                        "{} has no field {} (§5.7)",
+                        self.type_name(base_ty),
+                        self.quote(name.sym)
+                    );
+                    self.error(name.loc, message);
+                    Type::ERROR
                 }
-            }
+            },
             (None, Base::Vector(s, n)) => match swizzle(text) {
                 Ok((components, _)) => {
                     if let Some(c) = components.iter().find(|&&c| c >= n) {
@@ -372,6 +369,9 @@ impl Checker<'_> {
                 )
             }
             BinaryOp::Equal | BinaryOp::NotEqual => {
+                if lhs == Type::VOID || rhs == Type::VOID {
+                    return mismatch(self, "it is not defined for void, §5.9");
+                }
                 if self.types.contains_array(lhs) || self.types.contains_array(rhs) {
                     return mismatch(self, "it is not defined for arrays, §5.9");
                 }
@@ -431,10 +431,13 @@ impl Checker<'_> {
         if lty.is_error() {
             return Type::ERROR;
         }
-        if let Err(message) = self.lvalue(lhs) {
-            self.error(lhs.loc, format!("cannot assign: {message}"));
-            return Type::ERROR;
-        }
+        let root = match self.lvalue_check(lhs) {
+            Ok(root) => root,
+            Err(message) => {
+                self.error(lhs.loc, format!("cannot assign: {message}"));
+                return Type::ERROR;
+            }
+        };
         if self.types.contains_array(lty) {
             let message = if lty.is_array() {
                 "an array cannot be assigned (§5.8)"
@@ -463,60 +466,94 @@ impl Checker<'_> {
             self.error(rhs.loc, message);
             return Type::ERROR;
         }
+        // A static assignment only once the assignment is valid (§7.2).
+        if let Some(id) = root {
+            self.mark_written(id, lhs.loc);
+        }
         lty
     }
 
     /// Whether `e` can be written (§5.8), and if so marks the variable it
-    /// writes statically assigned. `Err` says why not.
+    /// writes statically assigned (and a loop index modified). `Err` says
+    /// why not, and then nothing is marked.
     pub(crate) fn lvalue(&mut self, e: &Expr) -> Result<(), String> {
-        match &e.kind {
-            ExprKind::Identifier(sym, id) => {
-                if *id == VarId::NONE {
-                    return Ok(());
-                }
-                let v = &self.vars[id.0 as usize];
-                if v.read_only {
-                    let what = match v.storage {
-                        Storage::Const => "a const variable",
-                        Storage::Attribute => "an attribute",
-                        Storage::Uniform => "a uniform",
-                        Storage::Varying => "a varying in the fragment shader",
-                        _ => "a read-only built-in variable",
-                    };
-                    return Err(format!(
-                        "{} is read-only: it is {what} (§4.3, §7)",
-                        self.quote(*sym)
-                    ));
-                }
-                if let Some(l) = self.loop_indices.iter_mut().find(|l| l.var == *id) {
-                    l.modified = true;
-                }
-                if self.types.contains_sampler(v.ty) {
-                    return Err(format!(
-                        "{} is a sampler, which is not an l-value (§4.1.7)",
-                        self.quote(*sym)
-                    ));
-                }
-                let v = &mut self.vars[id.0 as usize];
-                if v.builtin && !v.written {
-                    self.builtin_writes.push((*id, e.loc));
-                }
-                v.written = true;
-                Ok(())
-            }
-            ExprKind::Index(base, _) => self.lvalue(base),
-            ExprKind::Field(base, name) => {
-                if self.type_of(base).is_vector() {
-                    if let Ok((_, true)) = swizzle(&self.symbols[name.sym]) {
+        if let Some(id) = self.lvalue_check(e)? {
+            self.mark_written(id, e.loc);
+        }
+        Ok(())
+    }
+
+    /// Whether `e` can be written (§5.8): the variable it writes (`None`
+    /// for a name that did not resolve), or why not.
+    fn lvalue_check(&self, e: &Expr) -> Result<Option<VarId>, String> {
+        let root = self.lvalue_root(e)?;
+        // §4.1.7: a sampler is not an l-value, nor is a value holding
+        // one; the other fields of a structure parameter holding one are.
+        let ty = self.type_of(e);
+        if self.types.contains_sampler(ty) {
+            let name = self.type_name(ty);
+            return Err(if ty.is_sampler() {
+                format!("a value of type {name} is a sampler, which is not an l-value (§4.1.7)")
+            } else {
+                format!("{name} contains a sampler, so it is not an l-value (§4.1.7)")
+            });
+        }
+        Ok(root)
+    }
+
+    /// Marks variable `id` statically assigned at `loc`, and a loop index
+    /// modified.
+    fn mark_written(&mut self, id: VarId, loc: SourceLoc) {
+        if let Some(l) = self.loop_indices.iter_mut().find(|l| l.var == id) {
+            l.modified = true;
+        }
+        let v = &mut self.vars[id.0 as usize];
+        if v.builtin && !v.written {
+            self.builtin_writes.push((id, loc));
+        }
+        v.written = true;
+    }
+
+    /// The variable an l-value expression writes (`None` for one whose
+    /// name did not resolve), if `e` is an l-value of a writable variable.
+    fn lvalue_root(&self, e: &Expr) -> Result<Option<VarId>, String> {
+        let mut e = e;
+        loop {
+            match &e.kind {
+                ExprKind::Identifier(sym, id) => {
+                    if *id == VarId::NONE {
+                        return Ok(None);
+                    }
+                    let v = &self.vars[id.0 as usize];
+                    if v.read_only {
+                        let what = match v.storage {
+                            Storage::Const => "a const variable",
+                            Storage::Attribute => "an attribute",
+                            Storage::Uniform => "a uniform",
+                            Storage::Varying => "a varying in the fragment shader",
+                            _ => "a read-only built-in variable",
+                        };
                         return Err(format!(
-                            "swizzle {} repeats a component, so it is not an l-value (§5.5)",
-                            self.quote(name.sym)
+                            "{} is read-only: it is {what} (§4.3, §7)",
+                            self.quote(*sym)
                         ));
                     }
+                    return Ok(Some(*id));
                 }
-                self.lvalue(base)
+                ExprKind::Index(base, _) => e = base,
+                ExprKind::Field(base, name) => {
+                    if self.type_of(base).is_vector() {
+                        if let Ok((_, true)) = swizzle(&self.symbols[name.sym]) {
+                            return Err(format!(
+                                "swizzle {} repeats a component, so it is not an l-value (§5.5)",
+                                self.quote(name.sym)
+                            ));
+                        }
+                    }
+                    e = base;
+                }
+                _ => return Err(String::from("the expression is not an l-value (§5.8)")),
             }
-            _ => Err(String::from("the expression is not an l-value (§5.8)")),
         }
     }
 
@@ -559,11 +596,10 @@ impl Checker<'_> {
     fn function_call(&mut self, call: &mut Call, args: &[Type], name: Name) -> Type {
         // User overloads first, then the built-ins of the outer scope,
         // which a user function overloads rather than hides (issue 10.10).
-        let user = self.func_names.get(&name.sym).and_then(|fs| {
-            fs.iter()
-                .copied()
-                .find(|&i| self.funcs[i as usize].same_signature(args))
-        });
+        let user = self
+            .func_names
+            .get(&name.sym)
+            .and_then(|fs| fs.get(args).copied());
         if let Some(index) = user {
             call.target = Target::Function(index);
             if let Some(caller) = self.current_fn {
