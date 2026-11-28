@@ -101,6 +101,12 @@ fn hostile_sources_have_bounded_heap() {
         ("many declarations", sized("", "float a;", "")),
         ("one wide call", sized("float a = f(b", ",b", ");")),
         ("many blocks", sized("void main() {", "{}", "}")),
+        // Ruling E7: chains are flat lists, however long.
+        ("one operator chain", sized("float a = 1.0", "+1.0", ";")),
+        (
+            "one else-if chain",
+            sized("void main() { if (a) ;", " else if (a) ;", " }"),
+        ),
     ];
     let mut report = String::new();
     let mut over = Vec::new();

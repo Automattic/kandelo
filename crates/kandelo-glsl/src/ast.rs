@@ -12,7 +12,15 @@
 //!
 //! Every node keeps the position of its first token for diagnostics.
 //! Nesting is bounded ([`crate::parse::MAX_NESTING`]), so recursive walks
-//! and the recursive drop of the boxes cannot exhaust the stack.
+//! and the recursive drop of the boxes cannot exhaust the stack. Chains
+//! that real shaders make long are flat lists rather than nested nodes
+//! (ruling E7): a binary operator chain at one precedence level
+//! ([`Chain`]), the sequence operator ([`ExprKind::Comma`]) and an `if`
+//! with its `else if` branches ([`StmtKind::If`]). A walk over a list
+//! iterates, so their length costs no stack. Between two nesting levels
+//! there are at most seven chain levels, one per binary precedence
+//! level, so the tree's depth stays within a constant multiple of the
+//! limit.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -246,11 +254,14 @@ pub enum StmtKind {
     /// `;`. An empty statement in a statement list does nothing and is not
     /// kept; it is kept where it is a whole branch or loop body.
     Empty,
-    /// `if ( expression ) statement_with_scope [ else statement_with_scope ]`.
-    /// Each branch is its own scope.
+    /// `if ( expression ) statement_with_scope [ else statement_with_scope ]`,
+    /// with the `else if` chain flattened: `if (a) s1 else if (b) s2 else
+    /// s3` has the branches `(a, s1)` and `(b, s2)`, tested in order, and
+    /// the else branch `s3`. Each statement is its own scope, and no
+    /// condition can declare a variable, so the flat form scopes exactly
+    /// as the nested one.
     If {
-        condition: Box<Expr>,
-        then_branch: Box<Stmt>,
+        branches: Vec<Branch>,
         else_branch: Option<Box<Stmt>>,
     },
     /// `while ( condition ) statement_no_new_scope`.
@@ -278,6 +289,15 @@ pub enum StmtKind {
     Discard,
 }
 
+/// One `if ( condition ) statement` of an [`StmtKind::If`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Branch {
+    pub condition: Expr,
+    pub body: Stmt,
+    /// The `if` keyword.
+    pub loc: SourceLoc,
+}
+
 /// `condition`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Condition {
@@ -294,8 +314,10 @@ pub enum Condition {
 pub struct Expr {
     pub kind: ExprKind,
     pub loc: SourceLoc,
-    /// Levels below this node, counting operators, calls, subscripts,
-    /// field selections and parentheses ([`crate::parse::MAX_NESTING`]).
+    /// Nesting levels below this node ([`crate::parse::MAX_NESTING`]):
+    /// parentheses, unary operators, calls and constructors,
+    /// conditionals, assignments, subscripts and field selections. A
+    /// [`Chain`] or a sequence takes the depth of its deepest operand.
     pub(crate) depth: u16,
 }
 
@@ -316,12 +338,33 @@ pub enum ExprKind {
     Field(Box<Expr>, Name),
     Call(Box<Call>),
     Unary(UnaryOp, Box<Expr>),
-    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    /// Binary operators of one precedence level, left-associative.
+    Binary(Box<Chain>),
     Assign(AssignOp, Box<Expr>, Box<Expr>),
     /// `condition ? if_true : if_false`.
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
-    /// `expression , assignment_expression`.
-    Comma(Box<Expr>, Box<Expr>),
+    /// `expression , assignment_expression`, flattened: the operands of a
+    /// sequence, at least two, evaluated left to right.
+    Comma(Vec<Expr>),
+}
+
+/// `a op b op c ...`: operators of one precedence level (§5.1), applied
+/// left to right, so the value is `((a op b) op c) ...`. An operand is a
+/// higher-precedence expression, possibly a chain of a higher level.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chain {
+    pub first: Expr,
+    /// At least one.
+    pub rest: Vec<Link>,
+}
+
+/// One `op operand` of a [`Chain`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Link {
+    pub op: BinaryOp,
+    /// The operator.
+    pub loc: SourceLoc,
+    pub operand: Expr,
 }
 
 #[derive(Clone, Debug, PartialEq)]

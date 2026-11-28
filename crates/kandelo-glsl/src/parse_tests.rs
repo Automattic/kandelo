@@ -422,12 +422,10 @@ fn literal_forms() {
 
 /// Runs `f` on a thread with `stack` bytes of stack, so a test shows the
 /// parser's worst-case nesting fits in a known stack.
-///
-/// Measured on aarch64-apple-darwin at the limit (2026-11-28): the
-/// deepest single shape (256 nested calls or parentheses) takes about
-/// 270 KB optimized and 1.4 MB in this unoptimized test build, and 256
-/// statement levels about 190 KB optimized.
-fn with_stack<T: Send + 'static>(stack: usize, f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn with_stack<T: Send + 'static>(
+    stack: usize,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> T {
     std::thread::Builder::new()
         .stack_size(stack)
         .spawn(f)
@@ -439,20 +437,20 @@ fn with_stack<T: Send + 'static>(stack: usize, f: impl FnOnce() -> T + Send + 's
 #[test]
 fn nesting_limit_is_an_error() {
     let n = MAX_NESTING;
+    assert_eq!(n, 64, "ruling E7");
     // Each shape with `levels` levels of nesting.
     type Shape = fn(usize) -> String;
     let shapes: &[(&str, Shape)] = &[
-        // Expressions: each parenthesized expression, operator, call,
-        // subscript and field selection is a level.
+        // Expressions: each parenthesized expression, unary operator,
+        // call or constructor, conditional, assignment, subscript and
+        // field selection is a level. Binary operator chains and the
+        // sequence operator are not (see operator_chains_are_not_nesting).
         ("parentheses", |k| {
             format!("float a = {}1.0{};", "(".repeat(k), ")".repeat(k))
         }),
         // `- ` with a space: `--` is one (decrement) token.
         ("unary operators", |k| {
             format!("float a = {}1.0;", "- ".repeat(k))
-        }),
-        ("left-nested binary operators", |k| {
-            format!("float a = 1.0{};", " + 1.0".repeat(k))
         }),
         ("right-nested assignments", |k| {
             format!("void main() {{ {}x; }}", "x = ".repeat(k))
@@ -463,12 +461,20 @@ fn nesting_limit_is_an_error() {
         ("calls", |k| {
             format!("float a = {}1.0{};", "f(".repeat(k), ")".repeat(k))
         }),
+        ("constructors", |k| {
+            format!("float a = {}1.0{};", "float(".repeat(k), ")".repeat(k))
+        }),
         ("subscripts", |k| format!("float a = b{};", "[0]".repeat(k))),
         ("field selections", |k| {
             format!("float a = b{};", ".x".repeat(k))
         }),
-        ("comma operators", |k| {
-            format!("void main() {{ x{}; }}", ", x".repeat(k))
+        // Parentheses around operator chains: only the parentheses count.
+        ("parenthesized chains", |k| {
+            format!(
+                "float a = {}1.0{};",
+                "(1.0 + 2.0 * ".repeat(k),
+                ")".repeat(k)
+            )
         }),
         // Statements: the function body is the first level, and each
         // statement inside it one more (a block's statements, a branch, a
@@ -478,12 +484,6 @@ fn nesting_limit_is_an_error() {
         }),
         ("if statements", |k| {
             format!("void main() {{{} ; }}", " if (true)".repeat(k - 2))
-        }),
-        ("else-if chains", |k| {
-            format!(
-                "void main() {{ if (true) ;{} }}",
-                " else if (true) ;".repeat(k - 3)
-            )
         }),
         ("loops", |k| {
             format!("void main() {{{} ; }}", " while (true)".repeat(k - 2))
@@ -496,17 +496,18 @@ fn nesting_limit_is_an_error() {
     for (name, shape) in shapes {
         let src = shape(n);
         let worst = src.clone();
-        // The limit itself parses, on a 4 MiB stack in this unoptimized
+        // The limit itself parses, on a 1 MiB stack in this unoptimized
         // build; one more level is an error that names the limit.
-        let parsed = with_stack(4 << 20, move || {
+        let parsed = with_stack(1 << 20, move || {
             compile(Stage::Fragment, &worst).map(|_| ())
         });
         if let Err(log) = parsed {
             panic!("{name}: {n} levels should parse:\n{log}");
         }
-        let log = fails(&shape(n + 1));
+        let over = shape(n + 1);
+        let log = with_stack(1 << 20, move || fails(&over));
         assert!(log.contains("nest"), "{name}: {log}");
-        assert!(log.contains("256"), "{name}: {log}");
+        assert!(log.contains("64"), "{name}: {log}");
         assert_eq!(log.lines().count(), 1, "{name}: {log}");
     }
     // Statement and expression nesting together.
@@ -517,28 +518,99 @@ fn nesting_limit_is_an_error() {
         ")".repeat(n - 1),
         "}".repeat(n - 1)
     );
-    with_stack(4 << 20, move || compile(Stage::Fragment, &both).map(|_| ()))
+    with_stack(1 << 20, move || compile(Stage::Fragment, &both).map(|_| ()))
         .expect("statement and expression limits are separate");
 
     // Hostile 1 MiB shapes end in one compile error, without exhausting
-    // the stack.
+    // the stack. An unoptimized build takes about 5 KB of stack per
+    // expression level (parentheses), so the limit needs about 350 KB
+    // here; optimized builds need a fifth of that.
     const MIB: usize = 1 << 20;
     for src in [
         "(".repeat(MIB),
         format!("float a = {}", "(".repeat(MIB)),
         format!("float a = {}1.0;", "- ".repeat(MIB / 2)),
         format!("float a = {}1.0;", "!".repeat(MIB)),
-        format!("float a = 1.0{};", "+1.0".repeat(MIB / 4)),
         format!("void main() {}", "{".repeat(MIB)),
         format!("void main() {{{}", " if (true)".repeat(MIB / 10)),
         format!("{}", "struct {".repeat(MIB / 8)),
         format!("float a = {}", "f(".repeat(MIB / 2)),
         format!("float a = b{};", "[0]".repeat(MIB / 3)),
         format!("void main() {{ {}x; }}", "x=".repeat(MIB / 2)),
+        format!("float a = {}1.0;", "(1.0+".repeat(MIB / 5)),
     ] {
-        let log = fails(&src);
+        let log = with_stack(1 << 20, move || fails(&src));
         assert_eq!(log.lines().count(), 1, "{log}");
     }
+}
+
+/// Ruling E7: binary operator chains, at every precedence level, the
+/// sequence operator and `else if` chains are parsed iteratively. They
+/// take no nesting level and no stack, however long they are.
+#[test]
+fn operator_chains_are_not_nesting() {
+    // Run on a 256 KiB stack, in this unoptimized build.
+    const STACK: usize = 256 << 10;
+    let sum = with_stack(STACK, || {
+        let tu = ok(&format!("float a = 1.0{};", " + 1.0".repeat(9_999)));
+        match &last_initializer(&tu).kind {
+            ExprKind::Binary(chain) => chain.rest.len(),
+            other => panic!("{other:?}"),
+        }
+    });
+    assert_eq!(sum, 9_999);
+
+    // Every precedence level, repeated: each level is one chain whose
+    // operands are the next level's chains.
+    with_stack(STACK, || {
+        let term = "a || b ^^ c && d == e < f + g * h";
+        let tu = ok(&format!("bool x = {};", [term; 2_000].join(" || ")));
+        let ExprKind::Binary(or) = &last_initializer(&tu).kind else {
+            panic!()
+        };
+        assert_eq!(or.rest.len(), 2 * 2_000 - 1);
+        assert!(or.rest.iter().all(|l| l.op == BinaryOp::LogicalOr));
+    });
+
+    let branches = with_stack(STACK, || {
+        let tu = ok(&format!(
+            "void main() {{ if (a) x = 0.0;{} else x = 2.0; }}",
+            " else if (a) x = 1.0;".repeat(1_999)
+        ));
+        match &main_body(&tu)[0].kind {
+            StmtKind::If {
+                branches,
+                else_branch,
+            } => {
+                assert!(else_branch.is_some());
+                branches.len()
+            }
+            other => panic!("{other:?}"),
+        }
+    });
+    assert_eq!(branches, 2_000);
+
+    let commas = with_stack(STACK, || {
+        let tu = ok(&format!("void main() {{ x{}; }}", ", x".repeat(9_999)));
+        match &main_body(&tu)[0].kind {
+            StmtKind::Expr(Expr {
+                kind: ExprKind::Comma(list),
+                ..
+            }) => list.len(),
+            other => panic!("{other:?}"),
+        }
+    });
+    assert_eq!(commas, 10_000);
+
+    // A 1 MiB chain, and a 1 MiB else-if chain, parse in the same stack.
+    const MIB: usize = 1 << 20;
+    with_stack(STACK, || {
+        ok(&format!("float a = 1.0{};", "+1.0".repeat(MIB / 4)));
+        ok(&format!(
+            "void main() {{ if (a) ;{} }}",
+            " else if (a) ;".repeat(MIB / 14)
+        ));
+    });
 }
 
 #[test]
@@ -650,10 +722,22 @@ fn expression_precedence_and_associativity() {
                 format!("{name}({})", args.join(", "))
             }
             ExprKind::Unary(op, a) => format!("({op:?} {})", sub(a)),
-            ExprKind::Binary(op, a, b) => format!("({} {op:?} {})", sub(a), sub(b)),
+            ExprKind::Binary(chain) => {
+                let mut out = sub(&chain.first);
+                for link in &chain.rest {
+                    out = format!("({out} {:?} {})", link.op, sub(&link.operand));
+                }
+                out
+            }
             ExprKind::Assign(op, a, b) => format!("({} {op:?}= {})", sub(a), sub(b)),
             ExprKind::Conditional(c, a, b) => format!("({} ? {} : {})", sub(c), sub(a), sub(b)),
-            ExprKind::Comma(a, b) => format!("({}, {})", sub(a), sub(b)),
+            ExprKind::Comma(list) => {
+                let mut out = sub(&list[0]);
+                for e in &list[1..] {
+                    out = format!("({out}, {})", sub(e));
+                }
+                out
+            }
         }
     }
     let check = |src: &str, expected: &str| {

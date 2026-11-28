@@ -22,19 +22,24 @@
 //! later phases' recursive walks and for dropping it. Nesting deeper
 //! than [`MAX_NESTING`] is an error:
 //!
-//! - **Expressions**: each operator, call, subscript, field selection and
-//!   parenthesized expression is one level above its operands (a leaf is
-//!   level 0), so a left-nested `a + a + ...` counts as deeply as a
-//!   right-nested one. The parser also counts its recursion into
-//!   operands as it descends, so a megabyte of `(` fails before it
-//!   recurses past the limit.
+//! - **Expressions**: each parenthesized expression, unary operator,
+//!   call or constructor, conditional, assignment, subscript and field
+//!   selection is one level above its operands (a leaf is level 0). The
+//!   parser also counts its recursion into operands as it descends, so a
+//!   megabyte of `(` fails before it recurses past the limit.
 //! - **Statements and declarations**: a function body is one level, and
 //!   every statement inside it one more: a block's statements, an `if`
 //!   branch, a loop body. A structure specifier is one level above the
 //!   declaration that contains it.
 //!
-//! Chrome's ANGLE applies a similar limit (expression complexity 256) to
-//! WebGL shaders.
+//! Chains are not nesting (ruling E7). A binary operator chain, at any
+//! precedence level, is parsed by precedence climbing over an explicit
+//! stack into flat [`Chain`]s; the sequence operator into one list; and
+//! an `if` with its `else if` branches into one [`StmtKind::If`]. None of
+//! them recurses or takes a level, so a generated shader's 10,000-term
+//! sum or 2,000-branch `else if` chain is limited only by the input's
+//! size. That keeps the limit for real nesting low: the parser's stack
+//! at 64 levels stays small on a guest thread.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -50,8 +55,8 @@ use crate::source::SourceLoc;
 use crate::symbol::Symbols;
 
 /// Expressions, statements or structures nested deeper than this are a
-/// compile error.
-pub const MAX_NESTING: usize = 256;
+/// compile error (ruling E7). Operator and `else if` chains do not count.
+pub const MAX_NESTING: usize = 64;
 
 /// Parses one compilation unit's tokens. Returns `None` when an error was
 /// reported to `diags`.
@@ -356,10 +361,23 @@ impl Parser<'_, '_> {
             | ExprKind::IntConstant(_)
             | ExprKind::FloatConstant(_)
             | ExprKind::BoolConstant(_) => 0,
-            ExprKind::Index(a, b)
-            | ExprKind::Binary(_, a, b)
-            | ExprKind::Assign(_, a, b)
-            | ExprKind::Comma(a, b) => depth(a).max(depth(b)),
+            ExprKind::Index(a, b) | ExprKind::Assign(_, a, b) => depth(a).max(depth(b)),
+            // A chain or a sequence is no level of its own.
+            ExprKind::Binary(c) => {
+                let d = c.rest.iter().map(|l| depth(&l.operand)).max();
+                return Ok(Expr {
+                    depth: d.unwrap_or(0).max(depth(&c.first)),
+                    kind,
+                    loc,
+                });
+            }
+            ExprKind::Comma(list) => {
+                return Ok(Expr {
+                    depth: list.iter().map(depth).max().unwrap_or(0),
+                    kind,
+                    loc,
+                });
+            }
             ExprKind::Field(a, _) | ExprKind::Unary(_, a) => depth(a),
             ExprKind::Call(c) => c.args.iter().map(depth).max().unwrap_or(0),
             ExprKind::Conditional(a, b, c) => depth(a).max(depth(b)).max(depth(c)),
@@ -706,19 +724,30 @@ impl Parser<'_, '_> {
                 StmtKind::Empty
             }
             Some(Lexeme::Keyword(Keyword::If)) => {
-                self.bump();
-                self.expect_punct(Punct::LeftParen)?;
-                let condition = Box::new(self.expression()?);
-                self.expect_punct(Punct::RightParen)?;
-                let then_branch = Box::new(self.statement(false)?);
-                let else_branch = if self.eat_keyword(Keyword::Else) {
-                    Some(Box::new(self.statement(false)?))
-                } else {
-                    None
-                };
+                // `else if` continues the chain at this level (ruling E7).
+                let mut branches = Vec::new();
+                let mut else_branch = None;
+                loop {
+                    let loc = self.bump().loc;
+                    self.expect_punct(Punct::LeftParen)?;
+                    let condition = self.expression()?;
+                    self.expect_punct(Punct::RightParen)?;
+                    let body = self.statement(false)?;
+                    branches.push(Branch {
+                        condition,
+                        body,
+                        loc,
+                    });
+                    if !self.eat_keyword(Keyword::Else) {
+                        break;
+                    }
+                    if !self.is_keyword(Keyword::If) {
+                        else_branch = Some(Box::new(self.statement(false)?));
+                        break;
+                    }
+                }
                 StmtKind::If {
-                    condition,
-                    then_branch,
+                    branches,
                     else_branch,
                 }
             }
@@ -864,13 +893,16 @@ impl Parser<'_, '_> {
 
     /// `expression`: assignment expressions separated by `,`.
     fn expression(&mut self) -> PResult<Expr> {
-        let mut e = self.assignment()?;
-        while self.eat_punct(Punct::Comma) {
-            let rhs = self.assignment()?;
-            let loc = e.loc;
-            e = self.node(ExprKind::Comma(Box::new(e), Box::new(rhs)), loc)?;
+        let first = self.assignment()?;
+        if !self.is_punct(Punct::Comma) {
+            return Ok(first);
         }
-        Ok(e)
+        let loc = first.loc;
+        let mut list = Vec::from([first]);
+        while self.eat_punct(Punct::Comma) {
+            list.push(self.assignment()?);
+        }
+        self.node(ExprKind::Comma(list), loc)
     }
 
     /// `assignment_expression`. Its left side must be a
@@ -899,7 +931,7 @@ impl Parser<'_, '_> {
     }
 
     fn conditional_rest(&mut self, first: Expr) -> PResult<Expr> {
-        let condition = self.binary_rest(first, 1)?;
+        let condition = self.binary_chain(first)?;
         if !self.eat_punct(Punct::Question) {
             return Ok(condition);
         }
@@ -922,26 +954,52 @@ impl Parser<'_, '_> {
         }
     }
 
-    /// Binary operators of precedence `min` or higher after `lhs`, by
-    /// precedence climbing. The recursion is bounded by the number of
-    /// precedence levels, not by the input.
-    fn binary_rest(&mut self, mut lhs: Expr, min: u8) -> PResult<Expr> {
-        while let Some((op, prec)) = self.next_binary_op()? {
-            if prec < min {
-                break;
+    /// The binary operators after `first`, by precedence climbing over an
+    /// explicit stack (ruling E7): no recursion, and no nesting level.
+    ///
+    /// The stack holds the open chains, their precedences strictly rising
+    /// from bottom to top. After each operand, the next operator's
+    /// precedence `q` closes every open chain above `q` (the operand
+    /// completes the top one, which becomes the operand of the one below),
+    /// then extends the chain at `q` or opens one.
+    fn binary_chain(&mut self, first: Expr) -> PResult<Expr> {
+        let mut open: Vec<(u8, Chain, SourceLoc)> = Vec::new();
+        let mut operand = first;
+        loop {
+            let next = self.next_binary_op()?;
+            let q = next.map_or(0, |(_, prec)| prec);
+            while open.last().is_some_and(|(prec, _, _)| *prec > q) {
+                let (_, mut chain, loc) = open.pop().unwrap();
+                chain.rest.last_mut().unwrap().operand = operand;
+                operand = self.node(ExprKind::Binary(Box::new(chain)), loc)?;
             }
-            self.bump();
-            let mut rhs = self.unary()?;
-            while let Some((_, next)) = self.next_binary_op()? {
-                if next <= prec {
-                    break;
+            let Some((op, prec)) = next else {
+                return Ok(operand);
+            };
+            let loc = self.bump().loc;
+            // The operand placeholder is replaced when the chain grows or
+            // closes.
+            let link = Link {
+                op,
+                loc,
+                operand: Self::leaf(ExprKind::BoolConstant(false), loc),
+            };
+            match open.last_mut() {
+                Some((top, chain, _)) if *top == prec => {
+                    chain.rest.last_mut().unwrap().operand = operand;
+                    chain.rest.push(link);
                 }
-                rhs = self.binary_rest(rhs, prec + 1)?;
+                _ => {
+                    let at = operand.loc;
+                    let chain = Chain {
+                        first: operand,
+                        rest: Vec::from([link]),
+                    };
+                    open.push((prec, chain, at));
+                }
             }
-            let loc = lhs.loc;
-            lhs = self.node(ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), loc)?;
+            operand = self.unary()?;
         }
-        Ok(lhs)
     }
 
     /// `unary_expression`.
