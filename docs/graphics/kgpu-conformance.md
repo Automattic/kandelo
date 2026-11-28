@@ -75,36 +75,54 @@ three engines:
 | `glCreateProgram` | 6 | 5 |
 | `glIsProgram` | 0 | 2 |
 
-**WebKit `color_clear`: 7 failures, cause not found.** `masked_rgb`,
-`masked_rgba`, `masked_scissored_rgb`, `masked_scissored_rgba`,
-`scissored_rgb`, `scissored_rgba` and `short_scissored_rgb` fail their
-image comparison. Each result is one color over the whole 512x512 buffer:
-the last clear's color, as if its scissor box and color mask were
-ignored. What is known:
+**WebKit `color_clear`: 7 failures, a suspected JavaScriptCore defect.**
+`masked_rgb`, `masked_rgba`, `masked_scissored_rgb`,
+`masked_scissored_rgba`, `scissored_rgb`, `scissored_rgba` and
+`short_scissored_rgb` fail their image comparison. Each result is one
+color over the whole 512x512 buffer: the last clear's. A rerun at
+`19949ed744` (2026-11-28) gave the same: WebKit 12 Pass and the same 7
+Fail, Firefox and Chromium 19 Pass. The cases need history: in the
+family's order `masked_rgb` fails only after the six cases before it, and
+every later masked or scissored case in the chunk fails too.
 
-- It is deterministic in the family's order (alphabetical): a second run
-  of the family failed the same seven. It needs history.
-  `short_scissored_rgb` passes alone and after the eight cases that
-  precede it in upstream's order. `masked_rgb` passes after any one of
-  `complex_rgb`, `long_masked_rgb` and `long_rgb`, after both
-  `long_masked_*` cases, and after `complex_*` with `long_masked_*` or
-  `long_masked_*` with `long_*`. It fails only after all six cases before
-  it (`complex_*`, `long_masked_*`, `long_*`). Once it fails, every later
-  masked or scissored case in the chunk fails too.
-- With a 1x1 `readPixels` after every clear in the WebGL 2 backend, the
-  failing case passes. That probe was a temporary diagnostic and is not in
-  the tree.
-- The driver sends the same stream to every engine. A standalone WebGL 2
-  page with no Kandelo code, using the backend's exact call sequence per
-  clear (an RGBA8 and D24S8 framebuffer object on a 1x1
-  `OffscreenCanvas` in a worker, with dEQP's random scissor boxes and
-  masks, and 6,000 earlier masked and scissored clears), reads back
-  correctly on WebKit 26.6.
+The guest driver never sent those clears' scissor or color mask:
 
-So the defect is not located. It may be in WebKit or in how the GPU worker
-drives it, and no WebKit defect is claimed. Evidence is in
-`.context/s3t7-kgpu-cts/webkit-color-clear/` of the producing worktree:
-the reproductions, images and bisection case tables.
+- **The stream lacks the state.** Decoded where the GPU worker receives
+  it, WebKit's stream for `masked_rgb`'s first iteration holds each
+  `ClearColor` and `Clear` but no `SetState`. Chromium's stream, from the
+  same `deqp-gles2.wasm`, has a `SetState` with the color mask before each
+  clear. So the GPU worker and WebGL never saw the masks.
+- **The driver's memory shows the change.** The GPU worker read the
+  driver's state out of the memory group, without changing guest code.
+  After that iteration the context's `color_mask` is `[0,0,0,0]` on both
+  engines. The copy last sent (`sent_clear_state.color_mask`) is
+  `[1,1,1,1]` on WebKit and `[0,0,0,0]` on Chromium. At the 37 earlier
+  readbacks the state was the same on both engines. So on WebKit
+  `glClear`, which inlines `State::sync_clear_state`, answered "unchanged"
+  for different values and skipped the update that follows.
+- **It depends on the compiled code, not its inputs.** A driver build with
+  a few counters added passed on WebKit. `glClear` was taken out of
+  `deqp-gles2.wasm`, with stubs for the functions it calls, and called in
+  a loop with a new mask each time. On Playwright WebKit 26.6 it stops
+  updating the sent mask after about 36,000 calls (first wrong answer at
+  call 35,968, and 35,899 in a second run). Chromium 153 answers correctly
+  for 3,000,000 calls. Without the fork instrumentation's
+  `try_table`/`loop` wrapper, WebKit answers correctly for 3,000,000 calls.
+  Most single deletions of other statements also make it pass, including
+  code that never runs. The `jsc` shell of macOS 27.2.1 answers correctly
+  for 5,000,000 calls, but it is not known which tier it reached.
+
+The extracted function is compiled Kandelo code. The
+[registry](../../tests/runtime-workarounds/README.md) needs a
+reproduction without Kandelo code before calling a runtime defect
+confirmed, and hand-written reductions did not reproduce it. So this is a
+*suspected* defect in JavaScriptCore's WebAssembly compilation, not a
+confirmed one. There is no workaround in the tree, and therefore no
+registry entry. An earlier note that a 1x1 read after each clear hid the
+defect is withdrawn: that run had only `short_scissored_rgb`, which passes
+alone anyway. Evidence is in `.context/d-wk1/` of the producing worktree:
+the decoded streams, the state dumps, and the extracted reproduction with
+its harness.
 
 **`GL_OES_rgb8_rgba8` (Ruling S16)** changes dEQP's expectations, not
 these counts. Firefox at `d4bedd42e6` gave the same 303 Pass and 69
@@ -207,8 +225,9 @@ body had run with sane values; that record is in this file's history.
 
 These are open limits of the stack or of this record, not results.
 
-- **WebKit `color_clear`.** Seven cases fail on WebKit only, with the
-  cause not found (above).
+- **WebKit `color_clear`.** Seven cases fail on WebKit only. The guest
+  driver's `glClear` runs wrongly there after a long history: a suspected
+  JavaScriptCore defect, with no workaround (above).
 - **Stream retention is bounded by polling, not capped.** The driver keeps
   each submitted stream and upload staging copy until it retires. A flush
   holding eight streams, or more than 16 MiB of staging, polls the oldest;
