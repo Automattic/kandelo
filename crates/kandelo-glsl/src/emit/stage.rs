@@ -264,8 +264,25 @@ impl Emitter<'_> {
         }
     }
 
-    /// What the shader declares before its own text.
+    /// What the shader declares before its own text: the built-in
+    /// constants it uses, as `const` declarations with their precision
+    /// (mediump, §7.4), and the stage's inputs and outputs.
     fn header(&mut self, out: &mut String) {
+        for v in self.c.variables.iter() {
+            if !(v.builtin && v.storage == Storage::Const && v.used) {
+                continue;
+            }
+            let (Some([x]), Some(rest)) =
+                (v.value.as_deref(), self.sym(v.name).strip_prefix("gl_"))
+            else {
+                continue;
+            };
+            let mut decl = String::new();
+            self.declaration(v.ty, v.precision, &format!("_g{rest}"), &mut decl);
+            let mut value = String::new();
+            literal(*x, &mut value);
+            let _ = writeln!(out, "const {decl} = {value};");
+        }
         match self.stage {
             Stage::Vertex => {
                 for v in self.c.variables.iter().filter(|v| v.builtin && v.invariant) {

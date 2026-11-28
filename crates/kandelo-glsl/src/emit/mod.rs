@@ -32,17 +32,29 @@
 //!   `_gFragData[1]`, which GLSL ES 3.00 may index dynamically and an
 //!   output array may not; the user's `main` becomes `_kmain`, and a new
 //!   `main` calls it and copies the array to the output at the end.
-//! - **Constants.** Built-in constants (`gl_MaxDrawBuffers`, ...) and the
-//!   initializers of `const` and global variables are written as the
-//!   values the front end folded, so GLSL ES 3.00's narrower constant
-//!   expressions (no sequence operator) never matter. Non-finite floats
-//!   are `intBitsToFloat` of their bits.
+//! - **Constants.** The initializers of `const` and global variables are
+//!   written as the values the front end folded, so GLSL ES 3.00's
+//!   narrower constant expressions (no sequence operator) never matter.
+//!   Floats a decimal cannot carry unchanged are `intBitsToFloat` of their
+//!   bits (`stage::float_literal`). The built-in constants a shader uses
+//!   are declared as `const mediump int _gMax<...> = N;` (§7.4), so they
+//!   keep the precision they give the expressions they are in.
 //! - **Texture functions** take their GLSL ES 3.00 names: `texture2D` and
 //!   `textureCube` → `texture`, `*Proj` → `textureProj`, `*Lod` →
 //!   `textureLod`, `*ProjLod` → `textureProjLod`.
 //! - **Precision.** Every declaration states its resolved precision; the
 //!   shader's own default precision statements are kept, for the
-//!   expressions whose precision comes from them (§4.5.2).
+//!   expressions whose precision comes from them (§4.5.2). A temporary
+//!   or helper parameter takes the precision of what it stands for: a
+//!   stored value its l-value's, an argument its parameter's, a result its
+//!   function's, a sampler array its declaration's. Where the IR keeps no
+//!   precision, the emitter writes highp, which only raises it (a
+//!   qualifier sets a minimum, §4.5.2): index temporaries (an index's
+//!   precision comes from its operands), the value of a compound store
+//!   (the operation's precision depends on it), the value of a sequence
+//!   or selection the forwarders carry, and a built-in function's
+//!   arguments and result in an F1 helper. The fragment output and the
+//!   F3 shared inputs are highp too; see below.
 //! - **Invariance** is written on vertex outputs only (GLSL ES 3.00.6
 //!   §4.6.1 refuses `invariant` on inputs); the fragment side's matched
 //!   declaration has no meaning there.

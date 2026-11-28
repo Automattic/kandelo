@@ -184,7 +184,8 @@ fn fragdata_dynamic_index_via_temp() {
         [
             "void _kmain() {",
             "highp int _gt0;",
-            "highp vec4 _gt1;",
+            // gl_FragData is mediump (§7.2), and so is the value stored.
+            "mediump vec4 _gt1;",
             "(_gt0 = _ki, _gt1 = vec4(1.0), \
              ((_gt0 >= 0 && _gt0 < 1) ? (_gFragData[_gt0] = _gt1) : _gFragData[clamp(_gt0, 0, 0)]));",
             "if ((_ki > 2)) {",
@@ -207,7 +208,7 @@ fn sampler_loop_index_select_chain() {
     // an index past the end selects the last element.
     has(
         t,
-        "highp vec4 _gh0(highp sampler2D _gr0[3], highp int _gi0_0, highp vec2 _gp1) {",
+        "highp vec4 _gh0(lowp sampler2D _gr0[3], highp int _gi0_0, highp vec2 _gp1) {",
     );
     has(
         t,
@@ -223,7 +224,7 @@ fn sampler_loop_index_select_chain() {
         }
     }
     // The helper comes before the function that calls it.
-    assert!(t.find("_gh0(highp").unwrap() < t.find("void main()").unwrap());
+    assert!(t.find("_gh0(lowp").unwrap() < t.find("void main()").unwrap());
 }
 
 #[test]
@@ -435,7 +436,12 @@ fn constants_are_literals() {
     has(t, "const highp vec2 _kw = vec2(6.0, (-1.0));");
     has(t, "highp float _kg = 7.0;");
     has(t, "const _gsS _kk = _gsS(0.5, vec2(6.0, (-1.0)));");
-    has(t, "(1 + 16)");
+    // Built-in constants keep their mediump precision (§7.4), which a bare
+    // literal would lose in the expressions they take part in.
+    has(t, "const mediump int _gMaxDrawBuffers = 1;\n");
+    has(t, "const mediump int _gMaxVertexAttribs = 16;\n");
+    lacks(t, "_gMaxTextureImageUnits");
+    has(t, "(_gMaxDrawBuffers + _gMaxVertexAttribs)");
     lacks(t, "gl_Max");
 }
 
@@ -895,4 +901,52 @@ fn float_literals_round_trip() {
             assert!(f == 0.0 || (1e-37..1e38).contains(&f.abs()), "{text}");
         }
     }
+}
+
+#[test]
+fn temporaries_take_the_precision_they_stand_for() {
+    // A stored value takes its l-value's precision, an argument its
+    // parameter's, a result its function's. Indices, compound values and
+    // built-ins' arguments have no knowable precision and are highp.
+    let f = "precision mediump float;\nuniform int i;\nuniform lowp sampler2D s[2];\n\
+             lowp float set(out lowp float x, float z) { x = z; return z; }\n\
+             void main() { lowp float t[3]; mediump vec4 v; highp float h[2]; \
+             t[i] = 1.0; v[i] = 2.0; h[i] += 1.0; float r = set(t[i], 1.0); \
+             for (int k = 0; k < 2; k++) { v += texture2D(s[k], v.xy); } \
+             gl_FragColor = v + vec4(t[0], h[0], r, 0.0); }\n";
+    let e = emitted(VS, f);
+    let t = &e.fragment;
+    let last = "mediump float _kr = (_gt7 = _ki, _gp8 = 1.0, _gp9 = _kset(_gp6, _gp8), \
+                ((_gt7 >= 0 && _gt7 < 3) ? (_kt[_gt7] = _gp6) : _gp6), _gp9);";
+    assert_eq!(
+        lines_between(t, "lowp float _kt[3];", last),
+        [
+            "lowp float _kt[3];",
+            "mediump vec4 _kv;",
+            "highp float _kh[2];",
+            "highp int _gt0;",
+            "lowp float _gt1;",
+            "(_gt0 = _ki, _gt1 = 1.0, \
+             ((_gt0 >= 0 && _gt0 < 3) ? (_kt[_gt0] = _gt1) : _kt[clamp(_gt0, 0, 2)]));",
+            "highp int _gt2;",
+            "mediump float _gt3;",
+            "(_gt2 = _ki, _gt3 = 2.0, \
+             ((_gt2 >= 0 && _gt2 < 4) ? (_kv[_gt2] = _gt3) : _kv[clamp(_gt2, 0, 3)]));",
+            "highp int _gt4;",
+            "highp float _gt5;",
+            "(_gt4 = _ki, _gt5 = 1.0, \
+             ((_gt4 >= 0 && _gt4 < 2) ? (_kh[_gt4] += _gt5) : _kh[clamp(_gt4, 0, 1)]));",
+            "lowp float _gp6;",
+            "highp int _gt7;",
+            "mediump float _gp8;",
+            "lowp float _gp9;",
+            last,
+        ]
+    );
+    // The sampler array keeps its precision in the helper; the built-in's
+    // coordinate and result have none to keep.
+    has(
+        t,
+        "highp vec4 _gh0(lowp sampler2D _gr0[2], highp int _gi0_0, highp vec2 _gp1) {",
+    );
 }

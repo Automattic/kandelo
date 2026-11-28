@@ -86,6 +86,9 @@ enum Step {
 struct Path {
     root: VarId,
     steps: Vec<Step>,
+    /// The precision of what the path names: its root's, or the last
+    /// structure field's on the way.
+    precision: Option<Precision>,
 }
 
 /// An argument of a call the emitter rewrites.
@@ -386,18 +389,28 @@ impl Emitter<'_> {
         out.push(')');
     }
 
-    /// A variable where an expression names it: a built-in constant as its
-    /// value, an aliased attribute as its view of the shared inputs.
+    /// A variable where an expression names it: a built-in constant as the
+    /// declaration the header makes of it (`_gMaxDrawBuffers`, ...), an
+    /// aliased attribute as its view of the shared inputs.
     fn reference(&mut self, id: VarId, out: &mut String) {
         if id == VarId::NONE {
             return;
         }
         let v = self.var(id);
         if v.builtin && v.storage == Storage::Const {
-            if let Some([x]) = v.value.as_deref() {
-                literal(*x, out);
-                return;
+            let name = &self.unit.symbols[v.name];
+            match (v.value.as_deref(), name.strip_prefix("gl_")) {
+                (Some([_]), Some(rest)) => {
+                    out.push_str("_g");
+                    out.push_str(rest);
+                }
+                (Some([x]), None) => literal(*x, out),
+                _ => {
+                    debug_assert!(false, "a built-in constant without one value");
+                    out.push_str(name);
+                }
             }
+            return;
         }
         if v.storage == Storage::Attribute && self.stage == Stage::Vertex {
             let name = &self.unit.symbols[v.name];
@@ -470,6 +483,11 @@ impl Emitter<'_> {
             }
         };
         let mut steps = Vec::with_capacity(chain.len());
+        let mut precision = if root == VarId::NONE {
+            None
+        } else {
+            self.var(root).precision
+        };
         for x in chain.into_iter().rev() {
             match &x.kind {
                 ExprKind::Index(base, index, kind) => match kind {
@@ -484,7 +502,14 @@ impl Emitter<'_> {
                 ExprKind::Field(base, name) => {
                     let mut t = String::new();
                     match self.type_of(base).base {
-                        Base::Struct(id) => self.member_name(id, name.sym, &mut t),
+                        Base::Struct(id) => {
+                            self.member_name(id, name.sym, &mut t);
+                            precision = self
+                                .c
+                                .types
+                                .field(id, name.sym)
+                                .and_then(|(_, _, f)| f.precision);
+                        }
                         _ => t.push_str(&self.unit.symbols[name.sym]),
                     }
                     steps.push(Step::Field(t));
@@ -492,7 +517,11 @@ impl Emitter<'_> {
                 _ => unreachable!(),
             }
         }
-        Some(Path { root, steps })
+        Some(Path {
+            root,
+            steps,
+            precision,
+        })
     }
 
     /// Moves each dynamic index of `path` into a new int temporary,
@@ -546,8 +575,15 @@ impl Emitter<'_> {
         };
         let mut items = Vec::new();
         let test = self.index_temps(&mut path, &mut items);
+        // A stored value takes the l-value's precision, as the store
+        // converts it; a compound operation's precision also depends on
+        // the value's, which is not knowable, so it is highp.
+        let precision = match store {
+            Store::Assign(AssignOp::Assign) => path.precision,
+            _ => None,
+        };
         let value = rhs.map(|r| {
-            let t = self.temp("_gt", self.type_of(r), None);
+            let t = self.temp("_gt", self.type_of(r), precision);
             let mut text = String::new();
             self.expr(r, &mut text);
             items.push(format!("{t} = {text}"));
@@ -598,6 +634,7 @@ impl Emitter<'_> {
     fn call(&mut self, e: &Expr, call: &Call, out: &mut String, valued: bool) {
         let mut name = String::new();
         let mut params: Vec<(ParameterDirection, Option<Precision>)> = Vec::new();
+        let mut ret_precision = None;
         let mut function = None;
         match call.target {
             Target::Constructor => self.type_name(self.type_of(e), &mut name),
@@ -614,6 +651,7 @@ impl Emitter<'_> {
                     .iter()
                     .map(|p| (p.direction, p.precision))
                     .collect();
+                ret_precision = f.ret_precision;
                 function = Some(i);
             }
             Target::Unresolved => debug_assert!(false, "an unresolved call in a checked shader"),
@@ -686,7 +724,7 @@ impl Emitter<'_> {
                 });
                 continue;
             }
-            let t = self.temp("_gp", ty, None);
+            let t = self.temp("_gp", ty, p);
             let path = if dir != ParameterDirection::In && self.has_dynamic_index(a) {
                 let path = self.path(a);
                 debug_assert!(path.is_some(), "a dynamically indexed l-value with no root");
@@ -732,7 +770,7 @@ impl Emitter<'_> {
         }
 
         let core = if select {
-            self.select_helpers(&name, ret, &slots, int_result)
+            self.select_helpers(&name, ret, ret_precision, &slots, int_result)
         } else {
             if let (true, Some(i)) = (int_result, function) {
                 name = self.forwarder(Forward::Void(i));
@@ -753,7 +791,7 @@ impl Emitter<'_> {
             out.push_str(&core);
             return;
         }
-        let result = (ret != Type::VOID).then(|| self.temp("_gp", ret, None));
+        let result = (ret != Type::VOID).then(|| self.temp("_gp", ret, ret_precision));
         out.push('(');
         for item in &items {
             out.push_str(item);
@@ -831,6 +869,7 @@ impl Emitter<'_> {
         &mut self,
         name: &str,
         ret: Type,
+        ret_precision: Option<Precision>,
         slots: &[Slot],
         int_result: bool,
     ) -> String {
@@ -846,7 +885,8 @@ impl Emitter<'_> {
         if ret == Type::VOID {
             ret_text.push_str(if int_result { "lowp int" } else { "void" });
         } else {
-            self.declaration(ret, Some(Precision::High), "", &mut ret_text);
+            let p = ret_precision.unwrap_or(Precision::High);
+            self.declaration(ret, Some(p), "", &mut ret_text);
             ret_text.truncate(ret_text.trim_end().len());
         }
         // The last helper first: each calls the next.
@@ -869,23 +909,14 @@ impl Emitter<'_> {
                     Slot::Sampler { ty, path } => {
                         let resolved = dynamic.iter().position(|&x| x == j).unwrap() < t;
                         if resolved {
-                            self.param(
-                                ParameterDirection::In,
-                                *ty,
-                                None,
-                                &format!("_gp{j}"),
-                                &mut p,
-                            );
+                            let name = format!("_gp{j}");
+                            self.param(ParameterDirection::In, *ty, path.precision, &name, &mut p);
                             params.push(p);
                         } else {
-                            let root = self.var(path.root).ty;
-                            self.param(
-                                ParameterDirection::In,
-                                root,
-                                None,
-                                &format!("_gr{j}"),
-                                &mut p,
-                            );
+                            let root = self.var(path.root);
+                            let (ty, precision) = (root.ty, root.precision);
+                            let name = format!("_gr{j}");
+                            self.param(ParameterDirection::In, ty, precision, &name, &mut p);
                             params.push(p);
                             let mut k = 0;
                             for step in &path.steps {
