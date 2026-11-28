@@ -5294,6 +5294,8 @@ export async function centralizedThreadWorkerMain(
     tlsPtr,
     ctidPtr,
   } = initData;
+  const { startupPermit } = initData;
+  if (isProcessWorkerStartupCanceled(startupPermit)) return;
   const memory = grouped?.source ?? physicalMemory;
   const { offset: tlsOffset, byteLength: tlsByteLength } = initData.tls;
   const ptrWidth = initData.ptrWidth ?? 4;
@@ -6032,6 +6034,11 @@ export async function centralizedThreadWorkerMain(
         `pid=${pid} tid=${tid}: fork-capable program is missing ` +
           "wpk_fork_resume_thread",
       );
+    }
+    if (!beginProcessWorkerExecution(startupPermit)) {
+      threadExternrefTokens?.clear();
+      threadHostImportRuntime?.clear();
+      return;
     }
     // WHY: clone success must not let the parent immediately exit while a
     // published sibling is still asynchronously initializing its instance.

@@ -143,6 +143,8 @@ export interface CentralizedThreadInitMessage {
   type: "centralized_thread_init";
   pid: number;
   tid: number;
+  /** Per-thread startup arbitration when its process exits during loading. */
+  startupPermit?: Int32Array;
   programBytes: ArrayBuffer;
   programModule?: WebAssembly.Module;
   memory: WebAssembly.Memory;

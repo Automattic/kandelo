@@ -393,6 +393,7 @@ interface ThreadWorkerInfo {
   tid: number;
   basePage: number;
   quiescent: boolean;
+  startupPermit: Int32Array;
   workerAbsence: WorkerAbsence;
   workerQuiescence: WorkerQuiescence;
   execRetirement: WorkerQuiescence;
@@ -424,11 +425,9 @@ async function terminateExitedThreadWorkers(pid: number): Promise<void> {
 
 async function waitForWorkerQuiescence(
   quiescence: WorkerQuiescence,
+  timeoutMs = PROCESS_WORKER_QUIESCENCE_WAIT_MS,
 ): Promise<boolean> {
-  const quiescent = await waitForWorkerQuiescenceFence(
-    quiescence,
-    PROCESS_WORKER_QUIESCENCE_WAIT_MS,
-  );
+  const quiescent = await waitForWorkerQuiescenceFence(quiescence, timeoutMs);
   // The timeout is not evidence that terminate completed. It only bounds
   // teardown latency; a missing explicit terminal message uses the forced
   // retirement path.
@@ -540,17 +539,22 @@ async function terminateThreadWorkers(
   threadWorkers.delete(pid);
   // Stop pending clone admissions without manufacturing a Worker/memory fence.
   for (const thread of threads) thread.readiness.retire();
-  await Promise.all(
-    threads.map((thread) =>
-      thread.workerAbsence.seal()
-        ? Promise.resolve(true)
-        : requireExecRetirement
-        ? waitForExecRetirement(
-            thread.execRetirement,
-            thread.workerQuiescence,
-          )
-        : waitForWorkerQuiescence(thread.workerQuiescence)),
-  );
+  await Promise.all(threads.map(async (thread) => {
+    if (thread.workerAbsence.seal()) return;
+    if (requireExecRetirement) {
+      await waitForExecRetirement(
+        thread.execRetirement,
+        thread.workerQuiescence,
+      );
+      return;
+    }
+    // A Worker still loading its entry or building its instance has no
+    // blocked syscall to wake. It must return and publish its own fence.
+    const timeoutMs = cancelProcessWorkerStartup(thread.startupPermit)
+      ? EXEC_WORKER_RETIREMENT_WAIT_MS
+      : PROCESS_WORKER_QUIESCENCE_WAIT_MS;
+    await waitForWorkerQuiescence(thread.workerQuiescence, timeoutMs);
+  }));
   for (const thread of threads) {
     intentionallyTerminated.add(thread.worker as object);
   }
@@ -3629,10 +3633,12 @@ async function handleClone(
       }
     },
   });
+  const startupPermit = createProcessWorkerStartupPermit();
   const threadInitData: CentralizedThreadInitMessage = {
     type: "centralized_thread_init",
     pid,
     tid,
+    startupPermit,
     programBytes: processInfo.programBytes,
     programModule: threadModule,
     memory,
@@ -3664,6 +3670,7 @@ async function handleClone(
     channelOffset: alloc.channelOffset,
     tid,
     basePage: alloc.slotStartPage,
+    startupPermit,
     quiescent: false,
     workerAbsence: createWorkerAbsence(threadWorker, () =>
       generationObservations.threadAbsent(processInfo, threadEntry)),
