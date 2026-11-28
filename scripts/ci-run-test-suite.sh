@@ -575,7 +575,16 @@ case "$suite" in
         # default wasm32-unknown-unknown target has no host test runner, and
         # host-only deps (getrandom; xtask's ring/zstd) do not cross-compile.
         HOST_TARGET="$(host_target)"
-        cargo test --workspace --exclude xtask --target "$HOST_TARGET"
+        # kandelo-glsl's dEQP shader-corpus test fails loudly without its
+        # corpus, which is derived from the pinned VK-GL-CTS archive and
+        # never committed. Stage it first; xtask fetches the archive
+        # through the sha256-verified source cache local builds share
+        # (KANDELO_SOURCE_CACHE_ROOT, else ~/.cache/kandelo/source-only).
+        deqp_glsl_corpus="$REPO_ROOT/target/deqp-glsl-corpus"
+        cargo run -q -p xtask --target "$HOST_TARGET" -- \
+            deqp-glsl-corpus "$deqp_glsl_corpus"
+        KANDELO_DEQP_GLSL_CORPUS="$deqp_glsl_corpus" \
+            cargo test --workspace --exclude xtask --target "$HOST_TARGET"
         ;;
     cargo-xtask)
         # Package-system automation unit tests (tools/xtask/**): package

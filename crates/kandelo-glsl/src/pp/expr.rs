@@ -19,7 +19,9 @@ use alloc::format;
 use alloc::string::String;
 
 use super::token::{Punct, Token, TokenKind};
+use crate::log::Quoted;
 use crate::source::SourceLoc;
+use crate::symbol::Symbols;
 
 /// Parentheses and unary operators nested deeper than this are an error.
 pub const MAX_EXPRESSION_DEPTH: usize = 64;
@@ -31,6 +33,7 @@ pub(crate) struct ExprError {
 
 pub(crate) struct ExprParser<'t> {
     tokens: &'t [Token],
+    symbols: &'t Symbols,
     pos: usize,
     depth: usize,
     /// Where an error at the end of the tokens is reported.
@@ -105,9 +108,10 @@ impl BinOp {
 }
 
 impl<'t> ExprParser<'t> {
-    pub(crate) fn new(tokens: &'t [Token], end_loc: SourceLoc) -> Self {
+    pub(crate) fn new(tokens: &'t [Token], symbols: &'t Symbols, end_loc: SourceLoc) -> Self {
         Self {
             tokens,
+            symbols,
             pos: 0,
             depth: 0,
             end_loc,
@@ -133,7 +137,10 @@ impl<'t> ExprParser<'t> {
     pub(crate) fn expect_end(&self, what: &str) -> Result<(), ExprError> {
         match self.peek() {
             None => Ok(()),
-            Some(t) => Err(self.error_here(format!("unexpected '{}' after {what}", t.text))),
+            Some(t) => Err(self.error_here(format!(
+                "unexpected '{}' after {what}",
+                Quoted(&self.symbols[t.sym])
+            ))),
         }
     }
 
@@ -213,14 +220,14 @@ impl<'t> ExprParser<'t> {
                     _ => Err(self.error_here("expected ')' in preprocessor expression")),
                 }
             }
-            TokenKind::Number => match parse_integer(&t.text) {
+            TokenKind::Number => match parse_integer(&self.symbols[t.sym]) {
                 Some(v) => {
                     self.pos += 1;
                     Ok(v)
                 }
                 None => Err(self.error_here(format!(
                     "'{}' is not an integer constant; preprocessor expressions are integer only",
-                    t.text
+                    Quoted(&self.symbols[t.sym])
                 ))),
             },
             TokenKind::Identifier if !eval => {
@@ -229,11 +236,11 @@ impl<'t> ExprParser<'t> {
             }
             TokenKind::Identifier => Err(self.error_here(format!(
                 "undefined identifier '{}' in preprocessor expression",
-                t.text
+                Quoted(&self.symbols[t.sym])
             ))),
             _ => Err(self.error_here(format!(
                 "unexpected '{}' in preprocessor expression",
-                t.text
+                Quoted(&self.symbols[t.sym])
             ))),
         }
     }

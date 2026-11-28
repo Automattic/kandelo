@@ -6,7 +6,7 @@ use super::*;
 use crate::Stage;
 use crate::log::{Diagnostics, Severity};
 
-fn run(stage: Stage, sources: &[&str]) -> (Option<Vec<Token>>, Diagnostics) {
+fn run(stage: Stage, sources: &[&str]) -> (Option<Preprocessed>, Diagnostics) {
     let mut diags = Diagnostics::new();
     let tokens = preprocess(stage, sources, &mut diags);
     assert_eq!(
@@ -18,10 +18,10 @@ fn run(stage: Stage, sources: &[&str]) -> (Option<Vec<Token>>, Diagnostics) {
     (tokens, diags)
 }
 
-fn spell(tokens: &[Token]) -> String {
-    tokens
+fn spell(pp: &Preprocessed) -> String {
+    pp.tokens
         .iter()
-        .map(|t| t.text.as_str())
+        .map(|t| &pp.symbols[t.sym])
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -371,7 +371,10 @@ fn expansion_limits_are_errors() {
     const MIB: usize = 1 << 20;
     let plain = "x ".repeat(MIB / 2);
     let (tokens, _) = run(Stage::Fragment, &[&plain]);
-    assert_eq!(tokens.expect("plain text preprocesses").len(), MIB / 2);
+    assert_eq!(
+        tokens.expect("plain text preprocesses").tokens.len(),
+        MIB / 2
+    );
     fails(&format!(
         "#if {}1{}\n#endif\n",
         "(".repeat(MIB / 2),
@@ -385,6 +388,26 @@ fn expansion_limits_are_errors() {
         log.lines().count() <= crate::log::MAX_DIAGNOSTICS + 1,
         "the log is bounded"
     );
+
+    // Function-like replacement that multiplies its argument: the
+    // substituted output is charged to the budget before it is built, so
+    // ~2 KB of source cannot allocate 10^8 tokens (Task 1 review).
+    let multiply = format!(
+        "#define A(x) {}\n#define B(x) {}\nB(A(A(A(A(A(1))))))\n",
+        "x ".repeat(10),
+        "x ".repeat(1000)
+    );
+    let log = fails(&multiply);
+    assert!(log.contains("tokens"), "{log}");
+    // A 1 MiB identifier copied by nested replacement: a token holds a
+    // symbol, not its text, so each copy costs one token of the budget.
+    let copy = format!(
+        "#define F(x) x x x x x x x x x x\nF(F(F(F(F(F(F({})))))))\n",
+        "y".repeat(MIB)
+    );
+    let log = fails(&copy);
+    assert!(log.contains("tokens"), "{log}");
+    assert!(log.len() < 400, "{log}");
 }
 
 #[test]
@@ -561,5 +584,131 @@ fn conditional_directive_errors() {
         "#line -1\n",
     ] {
         fails(bad);
+    }
+}
+
+#[test]
+fn warnings_do_not_truncate_output() {
+    // 150 warnings (more than the log keeps) before a valid shader: the
+    // output is complete and the compile succeeds (Task 1 review).
+    let mut src = String::new();
+    for i in 0..150 {
+        src.push_str(&format!("#extension GL_X{i} : enable\n"));
+    }
+    src.push_str("void main() { x; }\n");
+    let (tokens, diags) = run(Stage::Fragment, &[&src]);
+    let log = diags.log();
+    assert_eq!(
+        spell(&tokens.expect("warnings are not errors")),
+        "void main ( ) { x ; }"
+    );
+    assert!(!log.contains("ERROR"), "{log}");
+    let warnings = log.lines().filter(|l| l.starts_with("WARNING: ")).count();
+    assert_eq!(
+        warnings,
+        crate::log::MAX_DIAGNOSTICS + 1,
+        "the kept warnings, then one note for the rest:\n{log}"
+    );
+    assert!(
+        log.ends_with("50 more warnings were not recorded\n"),
+        "{log}"
+    );
+}
+
+#[test]
+fn errors_stop_at_the_cap() {
+    let log = fails(&"@ ".repeat(500));
+    let errors = log.lines().filter(|l| l.starts_with("ERROR: ")).count();
+    // The compiler stops once the log holds the cap's worth of errors.
+    assert_eq!(errors, crate::log::MAX_DIAGNOSTICS, "{log}");
+    assert_eq!(log.lines().count(), errors, "{log}");
+}
+
+#[test]
+fn quoted_token_text_is_capped() {
+    // A diagnostic quotes at most 64 bytes of a token's spelling, so a
+    // hostile log stays bounded (Task 1 review).
+    let long = "z".repeat(10_000);
+    for src in [
+        format!("#if {long}\n#endif\n"),
+        format!("#ifdef A {long}\n#endif\n"),
+        format!("#undef A {long}\n"),
+        format!("#extension {long} : require\n"),
+        format!("#version {long}\n"),
+        format!("#line 1 2 {long}\n"),
+    ] {
+        let log = fails(&src);
+        assert!(log.len() < 400, "{log}");
+        assert!(log.contains(&format!("{}...", "z".repeat(64))), "{log}");
+    }
+}
+
+#[test]
+fn pragmas_and_extensions_are_recorded() {
+    // Ruling E6: the semantic phase gets the pragma state and the
+    // #extension directives, with their positions.
+    let (pp, _) = run(
+        Stage::Vertex,
+        &[
+            "#extension all : warn\n#extension GL_OES_foo : enable\n#pragma STDGL invariant(all)\n\
+           float a;\n#pragma optimize(off)\n#pragma debug(on)\n#pragma optimize(maybe)\n\
+           #pragma STDGL other\n#pragma whatever\n#if 0\n#pragma debug(off)\n#endif\n",
+        ],
+    );
+    let pp = pp.expect("compiles");
+    let kinds: Vec<_> = pp
+        .pragmas
+        .iter()
+        .map(|p| (p.kind, p.token_index, p.loc.line))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (PragmaKind::InvariantAll, 0, 3),
+            (PragmaKind::Optimize(false), 3, 5),
+            (PragmaKind::Debug(true), 3, 6),
+        ]
+    );
+    let exts: Vec<_> = pp
+        .extensions
+        .iter()
+        .map(|e| (&pp.symbols[e.name], e.behavior))
+        .collect();
+    assert_eq!(
+        exts,
+        [
+            ("all", ExtensionBehavior::Warn),
+            ("GL_OES_foo", ExtensionBehavior::Enable),
+        ]
+    );
+}
+
+#[test]
+fn token_storage_is_bounded() {
+    // Ruling E6: tokens own no heap memory (Token is Copy), so token
+    // storage is a fixed number of bytes per token plus the interned
+    // spellings, each held once.
+    const MIB: usize = 1 << 20;
+    let mut distinct = String::new();
+    let mut i = 0;
+    while distinct.len() < MIB - 16 {
+        distinct.push_str(&format!("v{i} "));
+        i += 1;
+    }
+    for src in [
+        ";".repeat(MIB),
+        "x ".repeat(MIB / 2),
+        "x".repeat(MIB),
+        distinct,
+    ] {
+        let (pp, _) = run(Stage::Fragment, &[&src]);
+        let pp = pp.expect("preprocesses");
+        let bytes = pp.tokens.len() * core::mem::size_of::<Token>() + pp.symbols.heap_bytes();
+        let per_source_byte = bytes as f64 / src.len() as f64;
+        assert!(
+            per_source_byte <= 17.0,
+            "{} tokens: {bytes} bytes, {per_source_byte:.1} per source byte",
+            pp.tokens.len()
+        );
     }
 }

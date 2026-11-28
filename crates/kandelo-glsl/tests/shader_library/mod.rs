@@ -54,8 +54,6 @@ impl Expect {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Requirement {
-    /// Any one of these extensions, optionally only for some stages.
-    Extension(Vec<String>),
     /// `limit "<GL enum>" > N`.
     Limit(String, i64),
     /// A build failure means the implementation lacks optional GLSL ES
@@ -541,23 +539,15 @@ fn parse_requirement(p: &mut Parser) -> Result<Requirement, String> {
     };
     p.advance()?;
     Ok(match what.as_str() {
+        // No GLES2 shader corpus case requires an extension at the pinned
+        // revision, and the driver exposes none (plan: global
+        // constraints). Reading one is an error until the harness has to
+        // decide what such a case means (Task 1 review).
         "extension" => {
-            p.expect_punct('{')?;
-            let mut names = vec![p.expect_str()?];
-            while p.tok == Tok::Punct('|') {
-                p.advance()?;
-                names.push(p.expect_str()?);
-            }
-            p.expect_punct('}')?;
-            if p.is_word("in") {
-                p.advance()?;
-                p.expect_punct('{')?;
-                while p.tok != Tok::Punct('}') {
-                    p.advance()?;
-                }
-                p.advance()?;
-            }
-            Requirement::Extension(names)
+            return Err(p.error(
+                "'require extension' is not supported by this harness; decide how such a case \
+                 is judged before accepting it",
+            ));
         }
         "limit" => {
             let name = p.expect_str()?;

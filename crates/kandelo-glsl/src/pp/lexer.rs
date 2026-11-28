@@ -12,12 +12,16 @@ use alloc::string::String;
 use super::token::{Punct, Token, TokenKind};
 use crate::log::Diagnostics;
 use crate::source::SourceReader;
+use crate::symbol::{NEWLINE, Symbol, Symbols};
 
 pub(crate) struct Lexer<'a> {
     reader: SourceReader<'a>,
     /// White space or a comment came before the next token on its line.
     space: bool,
     done: bool,
+    /// The spelling being read; reused, so a token costs no allocation of
+    /// its own (its text is interned).
+    scratch: String,
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -34,6 +38,7 @@ impl<'a> Lexer<'a> {
             reader: SourceReader::new(sources),
             space: false,
             done: false,
+            scratch: String::new(),
         }
     }
 
@@ -43,7 +48,7 @@ impl<'a> Lexer<'a> {
 
     /// The next token, or `None` at the end of input (or after an
     /// unterminated comment, which is reported).
-    pub(crate) fn next(&mut self, diags: &mut Diagnostics) -> Option<Token> {
+    pub(crate) fn next(&mut self, symbols: &mut Symbols, diags: &mut Diagnostics) -> Option<Token> {
         if self.done {
             return None;
         }
@@ -93,21 +98,22 @@ impl<'a> Lexer<'a> {
                     self.space = false;
                     return Some(Token {
                         kind: TokenKind::Newline,
-                        text: String::new(),
+                        sym: NEWLINE,
                         loc,
                         leading_space: false,
                         no_expand: false,
                     });
                 }
-                _ => return Some(self.token(c)),
+                _ => return Some(self.token(c, symbols)),
             }
         }
     }
 
-    fn token(&mut self, c: char) -> Token {
+    fn token(&mut self, c: char, symbols: &mut Symbols) -> Token {
         let loc = self.reader.loc();
         let leading_space = core::mem::replace(&mut self.space, false);
-        let mut text = String::new();
+        let mut text = core::mem::take(&mut self.scratch);
+        text.clear();
         let kind = if is_ident_start(c) {
             while let Some(c) = self.reader.peek().filter(|&c| is_ident_continue(c)) {
                 text.push(c);
@@ -135,16 +141,24 @@ impl<'a> Lexer<'a> {
             for _ in 0..p.as_str().len() {
                 self.reader.bump();
             }
-            text.push_str(p.as_str());
-            TokenKind::Punct(p)
+            self.scratch = text;
+            return Token {
+                kind: TokenKind::Punct(p),
+                sym: Symbol::of_punct(p),
+                loc,
+                leading_space,
+                no_expand: false,
+            };
         } else {
             text.push(c);
             self.reader.bump();
             TokenKind::Invalid
         };
+        let sym = symbols.intern(&text);
+        self.scratch = text;
         Token {
             kind,
-            text,
+            sym,
             loc,
             leading_space,
             no_expand: false,

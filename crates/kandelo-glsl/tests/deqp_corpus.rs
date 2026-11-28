@@ -17,12 +17,20 @@
 //!
 //! - **agree** when the implemented phases decide its expectation and match
 //!   it: a failing case fails in the phase whose allowlist
-//!   (`tests/deqp-allowlist/<phase>.txt`) names it, or, once every phase
-//!   exists, a passing case passes;
+//!   (`tests/deqp-allowlist/<phase>.txt`) names it, with the message the
+//!   entry expects, or, once every phase exists, a passing case passes;
 //! - **disagree** when they contradict it: a case expected to build fails,
-//!   a listed case does not fail where listed, or an unlisted case fails
-//!   (the allowlists must name exactly the failures each phase decides);
+//!   a listed case does not fail where listed or fails for another reason
+//!   (its first error lacks the entry's message fragment), or an unlisted
+//!   case fails (the allowlists must name exactly the failures each phase
+//!   decides);
+//! - **unsupported** when a case that requires `full_glsl_es_100_support`
+//!   fails to build: dEQP reports "not supported" for it, not a failure;
 //! - **not yet checked** otherwise. Later tasks widen the allowlists.
+//!
+//! An allowlist line is `<case name> | <message fragment>`; a line that
+//! starts with `#` is a comment (a fragment may contain `#`). The fragment
+//! must occur in the case's first error message.
 //!
 //! The test asserts there is no disagreement. Cases are never removed.
 
@@ -127,9 +135,20 @@ fn corpus_dir() -> PathBuf {
     dir
 }
 
-/// `tests/deqp-allowlist/<phase>.txt`: case names, one per line; `#`
-/// starts a comment.
-fn allowlists() -> BTreeMap<String, Phase> {
+/// The staged corpus at the pinned revision.
+const CORPUS_FILES: usize = 19;
+const CORPUS_CASES: usize = 2793;
+
+#[derive(Clone, Debug)]
+struct Listed {
+    phase: Phase,
+    /// Text the case's first error message must contain.
+    fragment: String,
+}
+
+/// `tests/deqp-allowlist/<phase>.txt`: `<case name> | <message fragment>`,
+/// one per line; lines starting with `#` are comments.
+fn allowlists() -> BTreeMap<String, Listed> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/deqp-allowlist");
     let mut listed = BTreeMap::new();
     for phase in PHASES {
@@ -143,15 +162,33 @@ fn allowlists() -> BTreeMap<String, Phase> {
             path.display(),
             phase.name()
         );
-        for line in text.lines() {
-            let name = line.split('#').next().unwrap().trim();
-            if name.is_empty() {
+        for (n, line) in text.lines().enumerate() {
+            let entry = line.trim();
+            if entry.is_empty() || entry.starts_with('#') {
                 continue;
             }
-            if let Some(previous) = listed.insert(name.to_string(), phase) {
+            let Some((name, fragment)) = entry.split_once('|') else {
+                panic!(
+                    "{}:{}: expected '<case name> | <message fragment>'",
+                    path.display(),
+                    n + 1
+                );
+            };
+            let (name, fragment) = (name.trim(), fragment.trim());
+            assert!(
+                !fragment.is_empty(),
+                "{}:{}: {name} has an empty message fragment",
+                path.display(),
+                n + 1
+            );
+            let entry = Listed {
+                phase,
+                fragment: fragment.to_string(),
+            };
+            if let Some(previous) = listed.insert(name.to_string(), entry) {
                 panic!(
                     "{name} is listed for both {} and {}",
-                    previous.name(),
+                    previous.phase.name(),
                     phase.name()
                 );
             }
@@ -164,6 +201,7 @@ fn allowlists() -> BTreeMap<String, Phase> {
 enum Verdict {
     Agree,
     Disagree,
+    Unsupported,
     NotYetChecked,
 }
 
@@ -171,6 +209,7 @@ enum Verdict {
 struct Counts {
     agree: usize,
     disagree: usize,
+    unsupported: usize,
     not_yet_checked: usize,
 }
 
@@ -194,17 +233,7 @@ fn log_is_well_formed(log: &str) -> bool {
     })
 }
 
-fn judge(case: &Case, listed: Option<Phase>) -> (Verdict, String) {
-    if case
-        .requirements
-        .iter()
-        .any(|r| matches!(r, Requirement::Extension(_)))
-    {
-        return (
-            Verdict::NotYetChecked,
-            "requires an extension that is not exposed".into(),
-        );
-    }
+fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
     let mut failed: Option<Phase> = None;
     let mut first_error = String::new();
     for (stage, source) in &case.shaders {
@@ -250,8 +279,8 @@ fn judge(case: &Case, listed: Option<Phase>) -> (Verdict, String) {
             {
                 // dEQP reports "not supported" for this build failure.
                 (
-                    Verdict::NotYetChecked,
-                    "full GLSL ES 1.00 support is optional".into(),
+                    Verdict::Unsupported,
+                    format!("optional full GLSL ES 1.00 support, {}", fail_text(failed)),
                 )
             }
             Some(_) => (
@@ -276,10 +305,20 @@ fn judge(case: &Case, listed: Option<Phase>) -> (Verdict, String) {
                 );
             }
             match (listed, failed) {
-                (Some(l), Some(f)) if l == f => (Verdict::Agree, String::new()),
+                (Some(l), Some(f)) if l.phase == f && first_error.contains(&l.fragment) => {
+                    (Verdict::Agree, String::new())
+                }
+                (Some(l), Some(f)) if l.phase == f => (
+                    Verdict::Disagree,
+                    format!(
+                        "listed for {} with '{}', but the first error differs: {first_error}",
+                        l.phase.name(),
+                        l.fragment
+                    ),
+                ),
                 (Some(l), f) => (
                     Verdict::Disagree,
-                    format!("listed for {}, {}", l.name(), fail_text(f)),
+                    format!("listed for {}, {}", l.phase.name(), fail_text(f)),
                 ),
                 (None, Some(f)) => (
                     Verdict::Disagree,
@@ -329,9 +368,10 @@ fn deqp_gles2_shader_corpus() {
                 "duplicate case name {}",
                 case.name
             );
-            let (verdict, why) = judge(case, listed.get(&case.name).copied());
+            let (verdict, why) = judge(case, listed.get(&case.name));
             match verdict {
                 Verdict::Agree => counts.agree += 1,
+                Verdict::Unsupported => counts.unsupported += 1,
                 Verdict::Disagree => {
                     counts.disagree += 1;
                     let _ = writeln!(
@@ -347,6 +387,7 @@ fn deqp_gles2_shader_corpus() {
         total.agree += counts.agree;
         total.disagree += counts.disagree;
         total.not_yet_checked += counts.not_yet_checked;
+        total.unsupported += counts.unsupported;
         per_file.insert(stem, (cases.len(), counts));
     }
 
@@ -357,32 +398,41 @@ fn deqp_gles2_shader_corpus() {
     );
 
     let mut table = format!(
-        "dEQP GLES2 shader corpus through the {} phase:\n{:<32} {:>6} {:>6} {:>9} {:>15}\n",
+        "dEQP GLES2 shader corpus through the {} phase:\n{:<32} {:>6} {:>6} {:>9} {:>11} {:>15}\n",
         Phase::IMPLEMENTED.name(),
         "file",
         "cases",
         "agree",
         "disagree",
+        "unsupported",
         "not-yet-checked"
     );
     for (stem, (n, c)) in &per_file {
         let _ = writeln!(
             table,
-            "{stem:<32} {n:>6} {:>6} {:>9} {:>15}",
-            c.agree, c.disagree, c.not_yet_checked
+            "{stem:<32} {n:>6} {:>6} {:>9} {:>11} {:>15}",
+            c.agree, c.disagree, c.unsupported, c.not_yet_checked
         );
     }
     let _ = writeln!(
         table,
-        "{:<32} {:>6} {:>6} {:>9} {:>15}",
+        "{:<32} {:>6} {:>6} {:>9} {:>11} {:>15}",
         "total",
         seen.len(),
         total.agree,
         total.disagree,
+        total.unsupported,
         total.not_yet_checked
     );
     println!("{table}");
 
+    assert_eq!(
+        (files.len(), seen.len()),
+        (CORPUS_FILES, CORPUS_CASES),
+        "the staged corpus holds {CORPUS_FILES} files and {CORPUS_CASES} cases at the pinned \
+         revision. Restage: {}",
+        stage_command()
+    );
     assert_eq!(
         per_file.get("preprocessor").map(|(n, _)| *n),
         Some(532),

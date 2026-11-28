@@ -25,7 +25,15 @@
 //! [`MAX_MACRO_EXPANSION_DEPTH`], [`MAX_EXPANDED_TOKENS`],
 //! [`MAX_CONDITIONAL_NESTING`], [`expr::MAX_EXPRESSION_DEPTH`] and the
 //! diagnostic cap ([`crate::log::MAX_DIAGNOSTICS`]); reaching any of them
-//! stops preprocessing.
+//! stops preprocessing. Macro replacement charges each replacement to
+//! [`MAX_EXPANDED_TOKENS`] before it builds it, so the budget bounds the
+//! memory replacement uses: a token is a fixed-size value whose spelling
+//! is interned (crate::symbol), so copying even a 1 MiB identifier costs
+//! one token.
+//!
+//! Besides the tokens, [`preprocess`] returns the `#pragma` and
+//! `#extension` directives it executed ([`Preprocessed`]), for the
+//! semantic phase (plan ruling E6).
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -34,8 +42,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::Stage;
-use crate::log::Diagnostics;
+use crate::log::{Diagnostics, Quoted};
 use crate::source::SourceLoc;
+use crate::symbol::{Symbol, Symbols};
 
 mod expr;
 mod lexer;
@@ -58,36 +67,102 @@ pub const MAX_CONDITIONAL_NESTING: usize = 64;
 /// The only language version (§3.4 `#version`).
 const VERSION: i32 = 100;
 
-/// Preprocesses one compilation unit. Returns the tokens for the parser, or
-/// `None` when an error was reported to `diags`.
+/// What preprocessing one compilation unit produced.
+#[derive(Clone, Debug)]
+pub struct Preprocessed {
+    /// The tokens for the parser: identifiers, pp-numbers and
+    /// punctuators, fully macro-replaced.
+    pub tokens: Vec<Token>,
+    /// The spellings the tokens refer to.
+    pub symbols: Symbols,
+    /// The recognized `#pragma` directives, in order.
+    pub pragmas: Vec<Pragma>,
+    /// The `#extension` directives, in order.
+    pub extensions: Vec<ExtensionDirective>,
+}
+
+/// A `#pragma` the language defines (§3.4, §4.6.1). Other pragmas are
+/// ignored, as §3.4 requires, and not recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pragma {
+    pub kind: PragmaKind,
+    pub loc: SourceLoc,
+    /// How many output tokens precede the directive. §4.6.1 requires
+    /// `STDGL invariant(all)` before all declarations, and §3.4 allows
+    /// `optimize` and `debug` only outside function definitions; the
+    /// semantic phase decides both from this position.
+    pub token_index: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PragmaKind {
+    /// `#pragma STDGL invariant(all)`.
+    InvariantAll,
+    /// `#pragma optimize(on)` / `optimize(off)`.
+    Optimize(bool),
+    /// `#pragma debug(on)` / `debug(off)`.
+    Debug(bool),
+}
+
+/// An `#extension name : behavior` directive that was well formed. Its
+/// diagnostics (require of an unsupported extension fails, the other
+/// behaviors warn) were already reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtensionDirective {
+    /// The extension name, or `all`.
+    pub name: Symbol,
+    pub behavior: ExtensionBehavior,
+    pub loc: SourceLoc,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionBehavior {
+    Require,
+    Enable,
+    Warn,
+    Disable,
+}
+
+/// Preprocesses one compilation unit. Returns its tokens and directive
+/// state for the parser, or `None` when an error was reported to `diags`.
 ///
 /// `GL_FRAGMENT_PRECISION_HIGH` is defined in both stages: the driver
 /// supports `highp` in fragment shaders, and §4.5.4 makes the macro
 /// "available in both the vertex and fragment languages" when it is. No
 /// shader extension is exposed, so no extension macro is defined.
-pub fn preprocess(_stage: Stage, sources: &[&str], diags: &mut Diagnostics) -> Option<Vec<Token>> {
+pub fn preprocess(
+    _stage: Stage,
+    sources: &[&str],
+    diags: &mut Diagnostics,
+) -> Option<Preprocessed> {
     let mut pp = Preprocessor::new(sources, diags);
-    let mut out = Vec::new();
     while let Some(t) = pp.next_expanded(false) {
         match t.kind {
             TokenKind::Invalid => {
-                let message = format!("'{}' is not in the GLSL ES character set", t.text);
+                let message = format!(
+                    "'{}' is not in the GLSL ES character set",
+                    Quoted(pp.text(&t))
+                );
                 pp.error(t.loc, message);
             }
             TokenKind::Punct(Punct::Hash) => {
                 pp.error(t.loc, "'#' must begin a directive line");
             }
-            _ => out.push(t),
+            _ => pp.out.push(t),
         }
         if pp.diags.full() {
             pp.aborted = true;
         }
     }
     if pp.diags.has_errors() {
-        None
-    } else {
-        Some(out)
+        return None;
     }
+    Some(Preprocessed {
+        tokens: pp.out,
+        symbols: pp.symbols,
+        pragmas: pp.pragmas,
+        extensions: pp.extensions,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +174,7 @@ enum Dynamic {
 #[derive(Clone, Debug)]
 struct Macro {
     /// `Some` for a function-like macro.
-    params: Option<Vec<String>>,
+    params: Option<Vec<Symbol>>,
     body: Vec<Token>,
     /// `__LINE__`, `__FILE__`, `__VERSION__`, `GL_ES` and
     /// `GL_FRAGMENT_PRECISION_HIGH`: they may not be redefined or undefined.
@@ -120,7 +195,7 @@ impl Macro {
                 .enumerate()
                 .all(|(i, (a, b))| {
                     a.kind == b.kind
-                        && a.text == b.text
+                        && a.sym == b.sym
                         && (i == 0 || a.leading_space == b.leading_space)
                 })
     }
@@ -131,7 +206,7 @@ struct Context {
     tokens: Vec<Token>,
     /// The macro whose replacement this is; disabled while the context is
     /// on the stack.
-    macro_name: Option<String>,
+    macro_name: Option<Symbol>,
     /// Reading past the end of a barrier yields the end of input instead of
     /// the tokens below it.
     barrier: bool,
@@ -153,7 +228,12 @@ struct Cond {
 struct Preprocessor<'a, 'd> {
     lexer: Lexer<'a>,
     diags: &'d mut Diagnostics,
-    macros: BTreeMap<String, Macro>,
+    symbols: Symbols,
+    /// The output so far.
+    out: Vec<Token>,
+    pragmas: Vec<Pragma>,
+    extensions: Vec<ExtensionDirective>,
+    macros: BTreeMap<Symbol, Macro>,
     conds: Vec<Cond>,
     contexts: Vec<Context>,
     /// The next token from the lexer begins a line.
@@ -168,34 +248,82 @@ struct Preprocessor<'a, 'd> {
     aborted: bool,
 }
 
-fn number(text: &str, loc: SourceLoc) -> Token {
+fn number(symbols: &mut Symbols, text: &str, loc: SourceLoc) -> Token {
     Token {
         kind: TokenKind::Number,
-        text: text.to_string(),
+        sym: symbols.intern(text),
         loc,
         leading_space: false,
         no_expand: false,
     }
 }
 
-fn spell(tokens: &[Token]) -> String {
+/// The tokens' spelling, for `#error`, cut like any quoted text.
+fn spell(symbols: &Symbols, tokens: &[Token]) -> String {
     let mut s = String::new();
     for (i, t) in tokens.iter().enumerate() {
         if i > 0 && t.leading_space {
             s.push(' ');
         }
-        s.push_str(&t.text);
+        s.push_str(&symbols[t.sym]);
+        if s.len() > crate::log::MAX_QUOTED_BYTES {
+            break;
+        }
     }
-    s
+    format!("{}", Quoted(&s))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Directive {
+    If,
+    Ifdef,
+    Ifndef,
+    Elif,
+    Else,
+    Endif,
+    Define,
+    Undef,
+    Error,
+    Pragma,
+    Extension,
+    Version,
+    Line,
+    /// Not an identifier.
+    Invalid,
+    Unknown,
+}
+
+impl Directive {
+    fn of(name: &str) -> Directive {
+        match name {
+            "if" => Directive::If,
+            "ifdef" => Directive::Ifdef,
+            "ifndef" => Directive::Ifndef,
+            "elif" => Directive::Elif,
+            "else" => Directive::Else,
+            "endif" => Directive::Endif,
+            "define" => Directive::Define,
+            "undef" => Directive::Undef,
+            "error" => Directive::Error,
+            "pragma" => Directive::Pragma,
+            "extension" => Directive::Extension,
+            "version" => Directive::Version,
+            "line" => Directive::Line,
+            _ => Directive::Unknown,
+        }
+    }
 }
 
 impl<'a, 'd> Preprocessor<'a, 'd> {
     fn new(sources: &'a [&'a str], diags: &'d mut Diagnostics) -> Self {
+        let mut symbols = Symbols::new();
         let mut macros = BTreeMap::new();
         let loc = SourceLoc::default();
+        let v100 = number(&mut symbols, "100", loc);
+        let one = number(&mut symbols, "1", loc);
         let mut predefine = |name: &str, body: Vec<Token>, dynamic: Option<Dynamic>| {
             macros.insert(
-                name.to_string(),
+                symbols.intern(name),
                 Macro {
                     params: None,
                     body,
@@ -206,12 +334,16 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         };
         predefine("__LINE__", Vec::new(), Some(Dynamic::Line));
         predefine("__FILE__", Vec::new(), Some(Dynamic::File));
-        predefine("__VERSION__", vec![number("100", loc)], None);
-        predefine("GL_ES", vec![number("1", loc)], None);
-        predefine("GL_FRAGMENT_PRECISION_HIGH", vec![number("1", loc)], None);
+        predefine("__VERSION__", vec![v100], None);
+        predefine("GL_ES", vec![one], None);
+        predefine("GL_FRAGMENT_PRECISION_HIGH", vec![one], None);
         Self {
             lexer: Lexer::new(sources),
             diags,
+            symbols,
+            out: Vec::new(),
+            pragmas: Vec::new(),
+            extensions: Vec::new(),
             macros,
             conds: Vec::new(),
             contexts: Vec::new(),
@@ -221,6 +353,16 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             expanded_tokens: 0,
             aborted: false,
         }
+    }
+
+    /// A token's spelling.
+    fn text(&self, t: &Token) -> &str {
+        &self.symbols[t.sym]
+    }
+
+    /// A token's spelling, cut for quoting in a diagnostic.
+    fn quoted(&self, t: &Token) -> String {
+        format!("{}", Quoted(self.text(t)))
     }
 
     fn error(&mut self, loc: SourceLoc, message: impl Into<String>) {
@@ -249,7 +391,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             if self.aborted {
                 return None;
             }
-            let Some(t) = self.lexer.next(self.diags) else {
+            let Some(t) = self.lexer.next(&mut self.symbols, self.diags) else {
                 if let Some(open) = self.conds.last() {
                     let loc = open.loc;
                     self.conds.clear();
@@ -280,7 +422,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
     /// The rest of the current line, consuming its new-line.
     fn read_line(&mut self) -> Vec<Token> {
         let mut line = Vec::new();
-        while let Some(t) = self.lexer.next(self.diags) {
+        while let Some(t) = self.lexer.next(&mut self.symbols, self.diags) {
             if t.kind == TokenKind::Newline {
                 break;
             }
@@ -295,40 +437,59 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         };
         let args = &line[1..];
         let loc = name.loc;
-        let name = if name.is_identifier() {
-            name.text.as_str()
+        let directive = if name.is_identifier() {
+            Directive::of(self.text(name))
         } else {
-            ""
+            Directive::Invalid
         };
-        match name {
-            "if" | "ifdef" | "ifndef" => self.directive_if(name, loc, args),
-            "elif" => self.directive_elif(loc, args),
-            "else" | "endif" => self.directive_else_endif(name, loc, args),
+        match directive {
+            Directive::If => self.directive_if("if", loc, args),
+            Directive::Ifdef => self.directive_if("ifdef", loc, args),
+            Directive::Ifndef => self.directive_if("ifndef", loc, args),
+            Directive::Elif => self.directive_elif(loc, args),
+            Directive::Else => self.directive_else_endif("else", loc, args),
+            Directive::Endif => self.directive_else_endif("endif", loc, args),
             _ if !self.active() => {}
-            "define" => self.directive_define(loc, args),
-            "undef" => self.directive_undef(loc, args),
-            "error" => {
+            Directive::Define => self.directive_define(loc, args),
+            Directive::Undef => self.directive_undef(loc, args),
+            Directive::Error => {
                 let message = if args.is_empty() {
                     String::from("#error")
                 } else {
-                    format!("#error {}", spell(args))
+                    format!("#error {}", spell(&self.symbols, args))
                 };
                 self.error(loc, message);
             }
-            "pragma" => {
-                // Not macro expanded; an unrecognized pragma is ignored
-                // (§3.4). `optimize`, `debug` and `STDGL` have no effect on
-                // compile status.
-            }
-            "extension" => self.directive_extension(loc, args),
-            "version" => self.directive_version(hash_loc, loc, args, first),
-            "line" => self.directive_line(loc, args),
-            "" => self.error(loc, "invalid preprocessor directive"),
-            other => {
-                let message = format!("unknown preprocessor directive '#{other}'");
+            Directive::Pragma => self.directive_pragma(loc, args),
+            Directive::Extension => self.directive_extension(loc, args),
+            Directive::Version => self.directive_version(hash_loc, loc, args, first),
+            Directive::Line => self.directive_line(loc, args),
+            Directive::Invalid => self.error(loc, "invalid preprocessor directive"),
+            Directive::Unknown => {
+                let message = format!("unknown preprocessor directive '#{}'", self.quoted(name));
                 self.error(loc, message);
             }
         }
+    }
+
+    /// `#pragma`, not macro expanded (§3.4). The pragmas the language
+    /// defines are recorded for the semantic phase; any other pragma,
+    /// including other `STDGL` ones and malformed forms of these, is
+    /// ignored, as §3.4 requires of a pragma the implementation does not
+    /// recognize.
+    fn directive_pragma(&mut self, loc: SourceLoc, args: &[Token]) {
+        let words: Vec<&str> = args.iter().map(|t| self.text(t)).collect();
+        let kind = match words.as_slice() {
+            ["STDGL", "invariant", "(", "all", ")"] => PragmaKind::InvariantAll,
+            ["optimize", "(", on @ ("on" | "off"), ")"] => PragmaKind::Optimize(*on == "on"),
+            ["debug", "(", on @ ("on" | "off"), ")"] => PragmaKind::Debug(*on == "on"),
+            _ => return,
+        };
+        self.pragmas.push(Pragma {
+            kind,
+            loc,
+            token_index: self.out.len(),
+        });
     }
 
     fn directive_if(&mut self, name: &str, loc: SourceLoc, args: &[Token]) {
@@ -346,7 +507,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             self.condition(loc, args)
         } else {
             match self.single_identifier(name, loc, args) {
-                Some(id) => self.macros.contains_key(id.as_str()) == (name == "ifdef"),
+                Some(id) => self.macros.contains_key(&id) == (name == "ifdef"),
                 None => false,
             }
         };
@@ -408,7 +569,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         directive: &str,
         loc: SourceLoc,
         args: &[Token],
-    ) -> Option<String> {
+    ) -> Option<Symbol> {
         match args {
             [] => {
                 let message = format!("#{directive} requires an identifier");
@@ -416,13 +577,16 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
                 None
             }
             [id, ..] if !id.is_identifier() => {
-                let message = format!("#{directive} requires an identifier, not '{}'", id.text);
+                let message = format!(
+                    "#{directive} requires an identifier, not '{}'",
+                    self.quoted(id)
+                );
                 self.error(id.loc, message);
                 None
             }
-            [id] => Some(id.text.clone()),
+            [id] => Some(id.sym),
             [_, extra, ..] => {
-                let message = format!("unexpected '{}' after #{directive}", extra.text);
+                let message = format!("unexpected '{}' after #{directive}", self.quoted(extra));
                 self.error(extra.loc, message);
                 None
             }
@@ -436,11 +600,11 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         if self.diags.error_count() != errors || self.aborted {
             return false;
         }
-        let mut parser = ExprParser::new(&tokens, loc);
-        match parser
+        let mut parser = ExprParser::new(&tokens, &self.symbols, loc);
+        let result = parser
             .expression()
-            .and_then(|v| parser.expect_end("the #if expression").map(|()| v))
-        {
+            .and_then(|v| parser.expect_end("the #if expression").map(|()| v));
+        match result {
             Ok(v) => v != 0,
             Err(ExprError { loc, message }) => {
                 self.error(loc, message);
@@ -451,17 +615,20 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
 
     fn check_macro_name(&mut self, directive: &str, t: &Token) -> bool {
         if !t.is_identifier() {
-            let message = format!("#{directive} requires a macro name, not '{}'", t.text);
+            let message = format!(
+                "#{directive} requires a macro name, not '{}'",
+                self.quoted(t)
+            );
             self.error(t.loc, message);
             return false;
         }
-        let name = t.text.as_str();
+        let name = self.text(t);
         if name == "defined" {
             self.error(t.loc, "'defined' cannot be used as a macro name");
             return false;
         }
-        if self.macros.get(name).is_some_and(|m| m.predefined) {
-            let message = format!("#{directive} of the predefined macro '{name}'");
+        if self.macros.get(&t.sym).is_some_and(|m| m.predefined) {
+            let message = format!("#{directive} of the predefined macro '{}'", self.quoted(t));
             self.error(t.loc, message);
             return false;
         }
@@ -469,7 +636,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             // §3.4: "All macro names prefixed with "GL_" ... are also
             // reserved."
             if name.starts_with("GL_") {
-                let message = format!("macro name '{name}' is reserved (GL_ prefix)");
+                let message = format!("macro name '{}' is reserved (GL_ prefix)", self.quoted(t));
                 self.error(t.loc, message);
                 return false;
             }
@@ -478,7 +645,10 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             // preprocessor.basic.identifier_with_double_underscore must
             // compile, so this warns.
             if name.contains("__") {
-                let message = format!("macro name '{name}' is reserved (contains '__')");
+                let message = format!(
+                    "macro name '{}' is reserved (contains '__')",
+                    self.quoted(t)
+                );
                 self.diags.warning(t.loc, message);
             }
         }
@@ -499,7 +669,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             .first()
             .filter(|t| t.is_punct(Punct::LeftParen) && !t.leading_space)
         {
-            let mut list: Vec<String> = Vec::new();
+            let mut list: Vec<Symbol> = Vec::new();
             let mut i = 1;
             let mut expect_param = true;
             loop {
@@ -515,17 +685,18 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
                         break;
                     }
                     (TokenKind::Identifier, true) => {
-                        if list.contains(&t.text) {
-                            let message = format!("duplicate macro parameter '{}'", t.text);
+                        if list.contains(&t.sym) {
+                            let message = format!("duplicate macro parameter '{}'", self.quoted(t));
                             self.error(t.loc, message);
                             return;
                         }
-                        list.push(t.text.clone());
+                        list.push(t.sym);
                         expect_param = false;
                     }
                     (TokenKind::Punct(Punct::Comma), false) => expect_param = true,
                     _ => {
-                        let message = format!("unexpected '{}' in macro parameter list", t.text);
+                        let message =
+                            format!("unexpected '{}' in macro parameter list", self.quoted(t));
                         self.error(t.loc, message);
                         return;
                     }
@@ -540,14 +711,14 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             predefined: false,
             dynamic: None,
         };
-        if let Some(old) = self.macros.get(&name_tok.text) {
+        if let Some(old) = self.macros.get(&name_tok.sym) {
             if !old.same_definition(&new) {
-                let message = format!("macro '{}' redefined differently", name_tok.text);
+                let message = format!("macro '{}' redefined differently", self.quoted(name_tok));
                 self.error(name_tok.loc, message);
                 return;
             }
         }
-        self.macros.insert(name_tok.text.clone(), new);
+        self.macros.insert(name_tok.sym, new);
     }
 
     fn directive_undef(&mut self, loc: SourceLoc, args: &[Token]) {
@@ -559,11 +730,11 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             return;
         }
         if let Some(extra) = args.get(1) {
-            let message = format!("unexpected '{}' after #undef", extra.text);
+            let message = format!("unexpected '{}' after #undef", self.quoted(extra));
             self.error(extra.loc, message);
             return;
         }
-        self.macros.remove(&name_tok.text);
+        self.macros.remove(&name_tok.sym);
     }
 
     /// `#extension name : behavior`, not macro expanded (§3.4). No
@@ -582,7 +753,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
                 return;
             }
             [name, ..] if !name.is_identifier() => {
-                let message = format!("invalid extension name '{}'", name.text);
+                let message = format!("invalid extension name '{}'", self.quoted(name));
                 self.error(name.loc, message);
                 return;
             }
@@ -593,7 +764,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             [_, colon, ..] if !colon.is_punct(Punct::Colon) => {
                 let message = format!(
                     "expected ':' after the #extension name, not '{}'",
-                    colon.text
+                    self.quoted(colon)
                 );
                 self.error(colon.loc, message);
                 return;
@@ -603,22 +774,27 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
                 return;
             }
             [_, _, behavior] => {
-                let message = format!("invalid #extension behavior '{}'", behavior.text);
+                let message = format!("invalid #extension behavior '{}'", self.quoted(behavior));
                 self.error(behavior.loc, message);
                 return;
             }
             [_, _, _, extra, ..] => {
-                let message = format!("unexpected '{}' after #extension", extra.text);
+                let message = format!("unexpected '{}' after #extension", self.quoted(extra));
                 self.error(extra.loc, message);
                 return;
             }
         };
-        let b = behavior.text.as_str();
-        if !matches!(b, "require" | "enable" | "warn" | "disable") {
-            let message = format!("invalid #extension behavior '{b}'");
-            self.error(behavior.loc, message);
-            return;
-        }
+        let b = match self.text(behavior) {
+            "require" => ExtensionBehavior::Require,
+            "enable" => ExtensionBehavior::Enable,
+            "warn" => ExtensionBehavior::Warn,
+            "disable" => ExtensionBehavior::Disable,
+            _ => {
+                let message = format!("invalid #extension behavior '{}'", self.quoted(behavior));
+                self.error(behavior.loc, message);
+                return;
+            }
+        };
         if self.seen_text {
             self.error(
                 loc,
@@ -626,18 +802,26 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             );
             return;
         }
-        if name.text == "all" {
-            if matches!(b, "require" | "enable") {
-                let message = format!("#extension all : {b} is not allowed");
+        let is_all = self.text(name) == "all";
+        if is_all {
+            if matches!(b, ExtensionBehavior::Require | ExtensionBehavior::Enable) {
+                let message = format!("#extension all : {} is not allowed", self.text(behavior));
                 self.error(behavior.loc, message);
+                return;
             }
-        } else if b == "require" {
-            let message = format!("extension '{}' is not supported", name.text);
+        } else if b == ExtensionBehavior::Require {
+            let message = format!("extension '{}' is not supported", self.quoted(name));
             self.error(name.loc, message);
+            return;
         } else {
-            let message = format!("extension '{}' is not supported", name.text);
+            let message = format!("extension '{}' is not supported", self.quoted(name));
             self.diags.warning(name.loc, message);
         }
+        self.extensions.push(ExtensionDirective {
+            name: name.sym,
+            behavior: b,
+            loc,
+        });
     }
 
     /// `#version 100`, first in the compilation unit and not macro
@@ -661,16 +845,19 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             return;
         };
         let value = (v.kind == TokenKind::Number)
-            .then(|| parse_integer(&v.text))
+            .then(|| parse_integer(self.text(v)))
             .flatten();
         match value {
             None => {
-                let message = format!("invalid version number '{}'", v.text);
+                let message = format!("invalid version number '{}'", self.quoted(v));
                 self.error(v.loc, message);
             }
             Some(VERSION) => {
                 if let Some(extra) = args.get(1) {
-                    let message = format!("unexpected '{}' after #version {VERSION}", extra.text);
+                    let message = format!(
+                        "unexpected '{}' after #version {VERSION}",
+                        self.quoted(extra)
+                    );
                     self.error(extra.loc, message);
                 }
             }
@@ -688,7 +875,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         if self.diags.error_count() != errors || self.aborted {
             return;
         }
-        let mut parser = ExprParser::new(&tokens, loc);
+        let mut parser = ExprParser::new(&tokens, &self.symbols, loc);
         let parsed = (|| {
             let line = parser.expression()?;
             let string = if parser.at_end() {
@@ -754,10 +941,8 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             .count()
     }
 
-    fn is_disabled(&self, name: &str) -> bool {
-        self.contexts
-            .iter()
-            .any(|c| c.macro_name.as_deref() == Some(name))
+    fn is_disabled(&self, name: Symbol) -> bool {
+        self.contexts.iter().any(|c| c.macro_name == Some(name))
     }
 
     /// Checks the depth limit before pushing one more nested context.
@@ -781,13 +966,13 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             if t.kind != TokenKind::Identifier || t.no_expand {
                 return Some(t);
             }
-            if in_if && t.text == "defined" {
+            if in_if && self.text(&t) == "defined" {
                 return Some(self.defined(t));
             }
-            if !self.macros.contains_key(&t.text) {
+            if !self.macros.contains_key(&t.sym) {
                 return Some(t);
             }
-            if self.is_disabled(&t.text) {
+            if self.is_disabled(t.sym) {
                 t.no_expand = true;
                 return Some(t);
             }
@@ -801,29 +986,27 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
     fn defined(&mut self, op: Token) -> Token {
         let mut value = None;
         match self.next_raw() {
-            Some(t) if t.is_identifier() => value = Some(self.macros.contains_key(&t.text)),
+            Some(t) if t.is_identifier() => value = Some(self.macros.contains_key(&t.sym)),
             Some(t) if t.is_punct(Punct::LeftParen) => {
                 if let Some(id) = self.next_raw().filter(|t| t.is_identifier()) {
                     if self
                         .next_raw()
                         .is_some_and(|t| t.is_punct(Punct::RightParen))
                     {
-                        value = Some(self.macros.contains_key(&id.text));
+                        value = Some(self.macros.contains_key(&id.sym));
                     }
                 }
             }
             _ => {}
         }
-        match value {
-            Some(v) => number(if v { "1" } else { "0" }, op.loc),
-            None => {
-                self.error(
-                    op.loc,
-                    "'defined' requires an identifier or '( identifier )'",
-                );
-                number("0", op.loc)
-            }
-        }
+        let v = value.unwrap_or_else(|| {
+            self.error(
+                op.loc,
+                "'defined' requires an identifier or '( identifier )'",
+            );
+            false
+        });
+        number(&mut self.symbols, if v { "1" } else { "0" }, op.loc)
     }
 
     fn count_expanded(&mut self, n: usize, loc: SourceLoc) -> bool {
@@ -838,14 +1021,19 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         true
     }
 
-    fn push_replacement(&mut self, name: &str, mut tokens: Vec<Token>, loc: SourceLoc) {
-        if !self.enter(loc) || !self.count_expanded(tokens.len(), loc) {
-            return;
-        }
+    /// Charges a replacement of `n` tokens against the depth and token
+    /// limits. It must be called before the replacement is built, so the
+    /// budget bounds the memory replacement allocates.
+    fn charge(&mut self, n: usize, loc: SourceLoc) -> bool {
+        self.enter(loc) && self.count_expanded(n, loc)
+    }
+
+    /// Pushes a replacement that [`charge`](Self::charge) has accepted.
+    fn push_replacement(&mut self, name: Symbol, mut tokens: Vec<Token>) {
         tokens.reverse();
         self.contexts.push(Context {
             tokens,
-            macro_name: Some(name.to_string()),
+            macro_name: Some(name),
             barrier: false,
         });
     }
@@ -854,24 +1042,31 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
     /// invocation (a function-like macro's name without `(`) and the token
     /// a dynamic macro produces; otherwise pushes the replacement.
     fn replace(&mut self, t: Token, in_if: bool) -> Option<Token> {
-        let m = self.macros.get(&t.text).unwrap();
-        match m.dynamic {
-            Some(Dynamic::Line) => return Some(number(&t.loc.line.to_string(), t.loc)),
-            Some(Dynamic::File) => return Some(number(&t.loc.string.to_string(), t.loc)),
-            None => {}
+        let m = self.macros.get(&t.sym).unwrap();
+        let dynamic = match m.dynamic {
+            Some(Dynamic::Line) => Some(t.loc.line),
+            Some(Dynamic::File) => Some(t.loc.string),
+            None => None,
+        };
+        let (params, n) = (m.params.clone(), m.body.len());
+        if let Some(n) = dynamic {
+            return Some(number(&mut self.symbols, &n.to_string(), t.loc));
         }
-        let Some(params) = m.params.clone() else {
-            let mut body = m.body.clone();
+        let Some(params) = params else {
+            if !self.charge(n, t.loc) {
+                return None;
+            }
+            let mut body = self.macros[&t.sym].body.clone();
             for (i, b) in body.iter_mut().enumerate() {
                 b.loc = t.loc;
                 if i == 0 {
                     b.leading_space = t.leading_space;
                 }
             }
-            self.push_replacement(&t.text, body, t.loc);
+            self.push_replacement(t.sym, body);
             return None;
         };
-        let body = m.body.clone();
+        let body = self.macros[&t.sym].body.clone();
 
         // A function-like macro is invoked only when '(' follows.
         match self.next_raw() {
@@ -887,7 +1082,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         let close = loop {
             let Some(a) = self.next_raw() else {
                 if !self.aborted {
-                    let message = format!("unterminated invocation of macro '{}'", t.text);
+                    let message = format!("unterminated invocation of macro '{}'", self.quoted(&t));
                     self.error(t.loc, message);
                 }
                 return None;
@@ -912,7 +1107,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         if !arity_ok {
             let message = format!(
                 "macro '{}' takes {} argument(s), {} given",
-                t.text,
+                self.quoted(&t),
                 params.len(),
                 args.len()
             );
@@ -929,12 +1124,22 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
                 return None;
             }
         }
-        let mut out = Vec::with_capacity(body.len());
+        let param_of = |b: &Token| {
+            b.is_identifier()
+                .then(|| params.iter().position(|p| *p == b.sym))
+                .flatten()
+        };
+        // Charge the substituted length before building it: a parameter
+        // used many times multiplies its argument (Task 1 review).
+        let len = body.iter().fold(0usize, |n, b| {
+            n.saturating_add(param_of(b).map_or(1, |i| expanded[i].len()))
+        });
+        if !self.charge(len, t.loc) {
+            return None;
+        }
+        let mut out = Vec::with_capacity(len);
         for b in &body {
-            let param = b
-                .is_identifier()
-                .then(|| params.iter().position(|p| *p == b.text))
-                .flatten();
+            let param = param_of(b);
             match param {
                 Some(i) => {
                     let start = out.len();
@@ -947,7 +1152,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
                     // A replacement-list token is placed where the
                     // invocation ends, so a __LINE__ in it reports that
                     // line (dEQP predefined_macros.line_2).
-                    let mut b = b.clone();
+                    let mut b = *b;
                     b.loc = close.loc;
                     out.push(b);
                 }
@@ -956,7 +1161,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         if let Some(first) = out.first_mut() {
             first.leading_space = t.leading_space;
         }
-        self.push_replacement(&t.text, out, t.loc);
+        self.push_replacement(t.sym, out);
         None
     }
 

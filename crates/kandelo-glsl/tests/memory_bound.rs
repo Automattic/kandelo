@@ -1,0 +1,149 @@
+//! The front end's heap use on hostile input is bounded (plan review
+//! focus 1; ruling E6).
+//!
+//! A counting global allocator measures the peak heap bytes live while
+//! `check_shader` runs, above what was live before it started. Each
+//! hostile 1 MiB source must stay within a fixed multiple of its size,
+//! and a macro-expansion bomb within a fixed absolute budget. The
+//! allocator also refuses any allocation that would take the live total
+//! past [`HARD_CAP`], so a regression fails this test (the process aborts
+//! with "memory allocation failed") instead of exhausting the machine.
+//!
+//! This binary holds one `#[test]`, so nothing else allocates while it
+//! measures.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use kandelo_glsl::{Stage, check_shader};
+
+const HARD_CAP: usize = 512 << 20;
+
+struct Counting;
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
+        if live > HARD_CAP {
+            LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+            return std::ptr::null_mut();
+        }
+        PEAK.fetch_max(live, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// Peak heap bytes above the starting level while `check_shader` runs, and
+/// whether the shader failed.
+fn peak_during(src: &str) -> (usize, bool) {
+    let base = LIVE.load(Ordering::Relaxed);
+    PEAK.store(base, Ordering::Relaxed);
+    let check = check_shader(Stage::Fragment, &[src]);
+    let failed = check.failed.is_some();
+    drop(check);
+    (PEAK.load(Ordering::Relaxed) - base, failed)
+}
+
+const MIB: usize = 1 << 20;
+
+/// A 1 MiB source of distinct identifiers, which the interner must hold.
+fn distinct_identifiers() -> String {
+    let mut s = String::with_capacity(MIB);
+    let mut i = 0usize;
+    while s.len() < MIB - 16 {
+        s.push_str(&format!("v{i} "));
+        i += 1;
+    }
+    s
+}
+
+#[test]
+fn hostile_sources_have_bounded_heap() {
+    // Each 1 MiB shape and the bound on its peak heap, as a multiple of
+    // its size. A token is 16 bytes, and a source of one-byte tokens makes
+    // one token per byte; the output vector's growth can briefly hold its
+    // old and new buffers (3x), and the later phases add their own
+    // structures. The multiple is a regression guard, not a target.
+    let shapes: Vec<(&str, String)> = vec![
+        ("one-byte tokens", ";".repeat(MIB)),
+        ("identifiers and spaces", "x ".repeat(MIB / 2)),
+        ("distinct identifiers", distinct_identifiers()),
+        ("one huge identifier", "x".repeat(MIB)),
+        ("invalid characters", "@".repeat(MIB)),
+        ("comment", format!("/*{}*/", "*".repeat(MIB - 4))),
+        (
+            "nested parentheses",
+            format!("{}1{}", "(".repeat(MIB / 2), ")".repeat(MIB / 2)),
+        ),
+    ];
+    let mut report = String::new();
+    let mut over = Vec::new();
+    for (name, src) in &shapes {
+        let (peak, _) = peak_during(src);
+        let ratio = peak as f64 / src.len() as f64;
+        report.push_str(&format!(
+            "  {name}: {peak} bytes peak, {ratio:.1}x the source\n"
+        ));
+        if ratio > 64.0 {
+            over.push(*name);
+        }
+    }
+
+    // Macro-replacement bombs: a few hundred bytes of source that would
+    // expand to 10^8 tokens, or copy a 1 MiB identifier many times. Each
+    // must fail to compile within the expansion budget
+    // (MAX_EXPANDED_TOKENS tokens of 16 bytes, with the same growth slack).
+    let budget = 64 * kandelo_glsl::MAX_EXPANDED_TOKENS;
+    let bombs: Vec<(&str, String)> = vec![
+        (
+            "function-like multiplication",
+            format!(
+                "#define A(x) {}\n#define B(x) {}\nB(A(A(A(A(A(1))))))\n",
+                "x ".repeat(10),
+                "x ".repeat(1000)
+            ),
+        ),
+        (
+            "copied huge identifier",
+            format!(
+                "#define F(x) x x x x x x x x x x\nF(F(F(F(F(F(F({})))))))\n",
+                "y".repeat(MIB)
+            ),
+        ),
+        ("object-like doubling", {
+            let mut s = String::from("#define A0 x x\n");
+            for i in 1..=40 {
+                s.push_str(&format!("#define A{i} A{} A{}\n", i - 1, i - 1));
+            }
+            s.push_str("A40\n");
+            s
+        }),
+    ];
+    for (name, src) in &bombs {
+        let (peak, failed) = peak_during(src);
+        report.push_str(&format!(
+            "  {name}: {peak} bytes peak from {} bytes of source\n",
+            src.len()
+        ));
+        if !failed {
+            over.push(*name);
+            report.push_str("    (compiled, expected a compile error)\n");
+        }
+        if peak > budget + 64 * src.len() {
+            over.push(*name);
+        }
+    }
+    println!("heap peaks:\n{report}");
+    assert!(over.is_empty(), "over the bound: {over:?}\n{report}");
+}

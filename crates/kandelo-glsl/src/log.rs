@@ -10,15 +10,40 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::Write;
+use core::fmt::{self, Write};
 
 use crate::source::SourceLoc;
 
-/// At most this many diagnostics are kept. A hostile source (a megabyte
-/// of invalid characters, say) would otherwise grow the log without bound;
-/// once the cap is reached the compiler stops (see [`Diagnostics::full`]),
-/// and the log says the rest were dropped.
+/// At most this many errors, and separately this many warnings, are kept.
+/// A hostile source (a megabyte of invalid characters, say) would
+/// otherwise grow the log without bound. Once the errors reach the cap
+/// the compiler stops (see [`Diagnostics::full`]); warnings past their cap
+/// are counted, not stored, and never stop compilation, so a shader with
+/// many warnings still compiles in full. The log ends with one note per
+/// kind for the ones it dropped.
 pub const MAX_DIAGNOSTICS: usize = 100;
+
+/// At most this many bytes of a token's spelling are quoted in a
+/// diagnostic, so a hostile 1 MiB identifier cannot inflate the log.
+pub const MAX_QUOTED_BYTES: usize = 64;
+
+/// Displays `text` cut to [`MAX_QUOTED_BYTES`] (at a character boundary),
+/// with `...` when it was cut. Messages quote token text through this.
+pub struct Quoted<'a>(pub &'a str);
+
+impl fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.len() <= MAX_QUOTED_BYTES {
+            return f.write_str(self.0);
+        }
+        let mut end = MAX_QUOTED_BYTES;
+        while !self.0.is_char_boundary(end) {
+            end -= 1;
+        }
+        f.write_str(&self.0[..end])?;
+        f.write_str("...")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
@@ -33,13 +58,20 @@ pub struct Diagnostic {
     pub message: String,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct Dropped {
+    count: usize,
+    first: Option<SourceLoc>,
+}
+
 /// Ordered errors and warnings for one compilation.
 #[derive(Clone, Debug, Default)]
 pub struct Diagnostics {
     items: Vec<Diagnostic>,
     errors: usize,
-    dropped: usize,
-    first_dropped: Option<SourceLoc>,
+    warnings: usize,
+    dropped_errors: Dropped,
+    dropped_warnings: Dropped,
 }
 
 impl Diagnostics {
@@ -49,24 +81,30 @@ impl Diagnostics {
 
     pub fn error(&mut self, loc: SourceLoc, message: impl Into<String>) {
         self.errors += 1;
-        self.push(Severity::Error, loc, message.into());
+        if self.errors <= MAX_DIAGNOSTICS {
+            self.push(Severity::Error, loc, message.into());
+        } else {
+            self.dropped_errors.count += 1;
+            self.dropped_errors.first.get_or_insert(loc);
+        }
     }
 
     pub fn warning(&mut self, loc: SourceLoc, message: impl Into<String>) {
-        self.push(Severity::Warning, loc, message.into());
+        self.warnings += 1;
+        if self.warnings <= MAX_DIAGNOSTICS {
+            self.push(Severity::Warning, loc, message.into());
+        } else {
+            self.dropped_warnings.count += 1;
+            self.dropped_warnings.first.get_or_insert(loc);
+        }
     }
 
     fn push(&mut self, severity: Severity, loc: SourceLoc, message: String) {
-        if self.items.len() < MAX_DIAGNOSTICS {
-            self.items.push(Diagnostic {
-                severity,
-                loc,
-                message,
-            });
-        } else {
-            self.dropped += 1;
-            self.first_dropped.get_or_insert(loc);
-        }
+        self.items.push(Diagnostic {
+            severity,
+            loc,
+            message,
+        });
     }
 
     pub fn has_errors(&self) -> bool {
@@ -78,10 +116,10 @@ impl Diagnostics {
         self.errors
     }
 
-    /// True once the cap is reached. The compiler stops at that point: the
-    /// shader has already failed and nothing more will be recorded.
+    /// True once the errors reach the cap. The compiler stops at that
+    /// point: the shader has already failed. Warnings never make it true.
     pub fn full(&self) -> bool {
-        self.items.len() >= MAX_DIAGNOSTICS
+        self.errors >= MAX_DIAGNOSTICS
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Diagnostic> {
@@ -98,11 +136,16 @@ impl Diagnostics {
             };
             let _ = writeln!(out, "{tag}: {}:{}: {}", d.loc.string, d.loc.line, d.message);
         }
-        if let Some(loc) = self.first_dropped {
-            out.push_str(&format!(
-                "ERROR: {}:{}: {} more diagnostics were not recorded\n",
-                loc.string, loc.line, self.dropped
-            ));
+        for (tag, kind, dropped) in [
+            ("ERROR", "errors", self.dropped_errors),
+            ("WARNING", "warnings", self.dropped_warnings),
+        ] {
+            if let Some(loc) = dropped.first {
+                out.push_str(&format!(
+                    "{tag}: {}:{}: {} more {kind} were not recorded\n",
+                    loc.string, loc.line, dropped.count
+                ));
+            }
         }
         out
     }

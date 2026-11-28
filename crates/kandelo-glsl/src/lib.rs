@@ -10,7 +10,8 @@
 //! exists, and [`check_shader`] runs every implemented phase:
 //!
 //! 1. [`preprocess`]: source strings to preprocessing tokens, directives,
-//!    macro expansion (§3.1–§3.5).
+//!    macro expansion (§3.1–§3.5). Tokens carry interned spellings
+//!    ([`Symbols`]) and own no heap memory.
 //!
 //! The crate is `no_std` + `alloc` so it builds for the Kandelo guest
 //! target inside `libkandelo_gl.a`; native `cargo test` runs it over dEQP's
@@ -22,11 +23,16 @@ extern crate alloc;
 pub mod log;
 pub mod pp;
 pub mod source;
+pub mod symbol;
 
 pub use log::{Diagnostic, Diagnostics, Severity};
 pub use pp::token::{Punct, Token, TokenKind};
-pub use pp::{MAX_CONDITIONAL_NESTING, MAX_EXPANDED_TOKENS, MAX_MACRO_EXPANSION_DEPTH, preprocess};
+pub use pp::{
+    ExtensionBehavior, ExtensionDirective, MAX_CONDITIONAL_NESTING, MAX_EXPANDED_TOKENS,
+    MAX_MACRO_EXPANSION_DEPTH, Pragma, PragmaKind, Preprocessed, preprocess,
+};
 pub use source::SourceLoc;
+pub use symbol::{Symbol, Symbols};
 
 /// The shader stage a compilation unit belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

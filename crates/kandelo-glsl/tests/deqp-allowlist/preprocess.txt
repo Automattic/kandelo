@@ -3,8 +3,11 @@
 #
 # The list must name exactly the cases that fail in the preprocessor: a
 # listed case that does not fail there, or an unlisted case that does, is
-# a disagreement. Each entry was checked against the specification; the
-# comment after a group names the rule.
+# a disagreement. Each line is `<case name> | <message fragment>`, and the
+# case's first error message must contain the fragment, so a listed case
+# that fails for another reason is a disagreement too. Each entry was
+# checked against the specification; the comment before a group names the
+# rule.
 #
 # The other compile_fail cases of preprocessor.test fail in later phases:
 # basic.correct_phases and basic.invalid_identifier (`1e`, `1xyz` are
@@ -15,269 +18,269 @@
 # rejects; an empty argument is valid, C++ [cpp.replace]).
 
 # basic: unknown directive; #define without a name (§3.4)
-preprocessor.basic.invalid_directive_vertex
-preprocessor.basic.invalid_directive_fragment
-preprocessor.basic.missing_identifier_vertex
-preprocessor.basic.missing_identifier_fragment
+preprocessor.basic.invalid_directive_vertex | unknown preprocessor directive '#defin'
+preprocessor.basic.invalid_directive_fragment | unknown preprocessor directive '#defin'
+preprocessor.basic.missing_identifier_vertex | #define requires a macro name
+preprocessor.basic.missing_identifier_fragment | #define requires a macro name
 
 # definitions: #undef syntax; predefined macros cannot be undefined (§3.4, C++ [cpp.predefined])
-preprocessor.definitions.undefine_object_invalid_syntax_vertex
-preprocessor.definitions.undefine_object_invalid_syntax_fragment
-preprocessor.definitions.undefine_invalid_object_1_vertex
-preprocessor.definitions.undefine_invalid_object_1_fragment
-preprocessor.definitions.undefine_invalid_object_2_vertex
-preprocessor.definitions.undefine_invalid_object_2_fragment
-preprocessor.definitions.undefine_invalid_object_3_vertex
-preprocessor.definitions.undefine_invalid_object_3_fragment
-preprocessor.definitions.undefine_invalid_object_4_vertex
-preprocessor.definitions.undefine_invalid_object_4_fragment
+preprocessor.definitions.undefine_object_invalid_syntax_vertex | unexpected 'sdflkjfds' after #undef
+preprocessor.definitions.undefine_object_invalid_syntax_fragment | unexpected 'sdflkjfds' after #undef
+preprocessor.definitions.undefine_invalid_object_1_vertex | #undef of the predefined macro '__LINE__'
+preprocessor.definitions.undefine_invalid_object_1_fragment | #undef of the predefined macro '__LINE__'
+preprocessor.definitions.undefine_invalid_object_2_vertex | #undef of the predefined macro '__FILE__'
+preprocessor.definitions.undefine_invalid_object_2_fragment | #undef of the predefined macro '__FILE__'
+preprocessor.definitions.undefine_invalid_object_3_vertex | #undef of the predefined macro '__VERSION__'
+preprocessor.definitions.undefine_invalid_object_3_fragment | #undef of the predefined macro '__VERSION__'
+preprocessor.definitions.undefine_invalid_object_4_vertex | #undef of the predefined macro 'GL_ES'
+preprocessor.definitions.undefine_invalid_object_4_fragment | #undef of the predefined macro 'GL_ES'
 
 # invalid_definitions: macro names are identifiers (C++ [cpp.replace])
-preprocessor.invalid_definitions.define_non_identifier_vertex
-preprocessor.invalid_definitions.define_non_identifier_fragment
-preprocessor.invalid_definitions.undef_non_identifier_1_vertex
-preprocessor.invalid_definitions.undef_non_identifier_1_fragment
-preprocessor.invalid_definitions.undef_non_identifier_2_vertex
-preprocessor.invalid_definitions.undef_non_identifier_2_fragment
+preprocessor.invalid_definitions.define_non_identifier_vertex | #define requires a macro name, not '123'
+preprocessor.invalid_definitions.define_non_identifier_fragment | #define requires a macro name, not '123'
+preprocessor.invalid_definitions.undef_non_identifier_1_vertex | #undef requires a macro name, not '123'
+preprocessor.invalid_definitions.undef_non_identifier_1_fragment | #undef requires a macro name, not '123'
+preprocessor.invalid_definitions.undef_non_identifier_2_vertex | unexpected '.' after #undef
+preprocessor.invalid_definitions.undef_non_identifier_2_fragment | unexpected '.' after #undef
 
 # object_redefinitions: a redefinition must be identical, white space included (C++ [cpp.replace])
-preprocessor.object_redefinitions.invalid_object_ident_vertex
-preprocessor.object_redefinitions.invalid_object_ident_fragment
-preprocessor.object_redefinitions.invalid_object_whitespace_vertex
-preprocessor.object_redefinitions.invalid_object_whitespace_fragment
-preprocessor.object_redefinitions.invalid_object_op_vertex
-preprocessor.object_redefinitions.invalid_object_op_fragment
-preprocessor.object_redefinitions.invalid_object_floatval_1_vertex
-preprocessor.object_redefinitions.invalid_object_floatval_1_fragment
-preprocessor.object_redefinitions.invalid_object_floatval_2_vertex
-preprocessor.object_redefinitions.invalid_object_floatval_2_fragment
-preprocessor.object_redefinitions.invalid_object_intval_1_vertex
-preprocessor.object_redefinitions.invalid_object_intval_1_fragment
-preprocessor.object_redefinitions.invalid_object_intval_2_vertex
-preprocessor.object_redefinitions.invalid_object_intval_2_fragment
+preprocessor.object_redefinitions.invalid_object_ident_vertex | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_ident_fragment | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_whitespace_vertex | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_whitespace_fragment | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_op_vertex | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_op_fragment | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_floatval_1_vertex | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_floatval_1_fragment | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_floatval_2_vertex | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_floatval_2_fragment | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_intval_1_vertex | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_intval_1_fragment | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_intval_2_vertex | macro 'VALUE' redefined differently
+preprocessor.object_redefinitions.invalid_object_intval_2_fragment | macro 'VALUE' redefined differently
 
 # invalid_redefinitions: GL_-prefixed macro names are reserved (§3.4)
-preprocessor.invalid_redefinitions.invalid_identifier_2_vertex
-preprocessor.invalid_redefinitions.invalid_identifier_2_fragment
+preprocessor.invalid_redefinitions.invalid_identifier_2_vertex | macro name 'GL_VALUE' is reserved (GL_ prefix)
+preprocessor.invalid_redefinitions.invalid_identifier_2_fragment | macro name 'GL_VALUE' is reserved (GL_ prefix)
 
 # comments: an unterminated comment (§3.5)
-preprocessor.comments.unterminated_comment_1_vertex
-preprocessor.comments.unterminated_comment_1_fragment
-preprocessor.comments.unterminated_comment_2_vertex
-preprocessor.comments.unterminated_comment_2_fragment
+preprocessor.comments.unterminated_comment_1_vertex | unterminated comment
+preprocessor.comments.unterminated_comment_1_fragment | unterminated comment
+preprocessor.comments.unterminated_comment_2_vertex | unterminated comment
+preprocessor.comments.unterminated_comment_2_fragment | unterminated comment
 
 # function_redefinitions: a redefinition must be identical, parameters included (C++ [cpp.replace])
-preprocessor.function_redefinitions.invalid_function_redefinition_param_1_vertex
-preprocessor.function_redefinitions.invalid_function_redefinition_param_1_fragment
-preprocessor.function_redefinitions.invalid_function_redefinition_param_2_vertex
-preprocessor.function_redefinitions.invalid_function_redefinition_param_2_fragment
-preprocessor.function_redefinitions.invalid_function_redefinition_param_3_vertex
-preprocessor.function_redefinitions.invalid_function_redefinition_param_3_fragment
+preprocessor.function_redefinitions.invalid_function_redefinition_param_1_vertex | macro 'FUNC' redefined differently
+preprocessor.function_redefinitions.invalid_function_redefinition_param_1_fragment | macro 'FUNC' redefined differently
+preprocessor.function_redefinitions.invalid_function_redefinition_param_2_vertex | macro 'FUNC' redefined differently
+preprocessor.function_redefinitions.invalid_function_redefinition_param_2_fragment | macro 'FUNC' redefined differently
+preprocessor.function_redefinitions.invalid_function_redefinition_param_3_vertex | macro 'FUNC' redefined differently
+preprocessor.function_redefinitions.invalid_function_redefinition_param_3_fragment | macro 'FUNC' redefined differently
 
 # invalid_function_definitions: parameter lists and argument counts (C++ [cpp.replace]); an unterminated invocation
-preprocessor.invalid_function_definitions.arguments_2_vertex
-preprocessor.invalid_function_definitions.arguments_2_fragment
-preprocessor.invalid_function_definitions.arguments_3_vertex
-preprocessor.invalid_function_definitions.arguments_3_fragment
-preprocessor.invalid_function_definitions.arguments_5_vertex
-preprocessor.invalid_function_definitions.arguments_5_fragment
-preprocessor.invalid_function_definitions.arguments_8_vertex
-preprocessor.invalid_function_definitions.arguments_8_fragment
-preprocessor.invalid_function_definitions.unique_param_name_vertex
-preprocessor.invalid_function_definitions.unique_param_name_fragment
-preprocessor.invalid_function_definitions.argument_list_1_vertex
-preprocessor.invalid_function_definitions.argument_list_1_fragment
-preprocessor.invalid_function_definitions.argument_list_2_vertex
-preprocessor.invalid_function_definitions.argument_list_2_fragment
-preprocessor.invalid_function_definitions.argument_list_3_vertex
-preprocessor.invalid_function_definitions.argument_list_3_fragment
-preprocessor.invalid_function_definitions.no_closing_parenthesis_1_vertex
-preprocessor.invalid_function_definitions.no_closing_parenthesis_1_fragment
-preprocessor.invalid_function_definitions.no_closing_parenthesis_2_vertex
-preprocessor.invalid_function_definitions.no_closing_parenthesis_2_fragment
-preprocessor.invalid_function_definitions.no_closing_parenthesis_3_vertex
-preprocessor.invalid_function_definitions.no_closing_parenthesis_3_fragment
-preprocessor.invalid_function_definitions.no_closing_parenthesis_4_vertex
-preprocessor.invalid_function_definitions.no_closing_parenthesis_4_fragment
+preprocessor.invalid_function_definitions.arguments_2_vertex | macro 'FUNC' takes 2 argument(s), 1 given
+preprocessor.invalid_function_definitions.arguments_2_fragment | macro 'FUNC' takes 2 argument(s), 1 given
+preprocessor.invalid_function_definitions.arguments_3_vertex | unterminated invocation of macro 'FUNC'
+preprocessor.invalid_function_definitions.arguments_3_fragment | unterminated invocation of macro 'FUNC'
+preprocessor.invalid_function_definitions.arguments_5_vertex | macro 'FUNC' takes 2 argument(s), 1 given
+preprocessor.invalid_function_definitions.arguments_5_fragment | macro 'FUNC' takes 2 argument(s), 1 given
+preprocessor.invalid_function_definitions.arguments_8_vertex | macro 'FUNC' takes 2 argument(s), 3 given
+preprocessor.invalid_function_definitions.arguments_8_fragment | macro 'FUNC' takes 2 argument(s), 3 given
+preprocessor.invalid_function_definitions.unique_param_name_vertex | duplicate macro parameter 'a'
+preprocessor.invalid_function_definitions.unique_param_name_fragment | duplicate macro parameter 'a'
+preprocessor.invalid_function_definitions.argument_list_1_vertex | unexpected 'b' in macro parameter list
+preprocessor.invalid_function_definitions.argument_list_1_fragment | unexpected 'b' in macro parameter list
+preprocessor.invalid_function_definitions.argument_list_2_vertex | unexpected '+' in macro parameter list
+preprocessor.invalid_function_definitions.argument_list_2_fragment | unexpected '+' in macro parameter list
+preprocessor.invalid_function_definitions.argument_list_3_vertex | unexpected ',' in macro parameter list
+preprocessor.invalid_function_definitions.argument_list_3_fragment | unexpected ',' in macro parameter list
+preprocessor.invalid_function_definitions.no_closing_parenthesis_1_vertex | missing ')' in macro parameter list
+preprocessor.invalid_function_definitions.no_closing_parenthesis_1_fragment | missing ')' in macro parameter list
+preprocessor.invalid_function_definitions.no_closing_parenthesis_2_vertex | unexpected 'a' in macro parameter list
+preprocessor.invalid_function_definitions.no_closing_parenthesis_2_fragment | unexpected 'a' in macro parameter list
+preprocessor.invalid_function_definitions.no_closing_parenthesis_3_vertex | unexpected 'a' in macro parameter list
+preprocessor.invalid_function_definitions.no_closing_parenthesis_3_fragment | unexpected 'a' in macro parameter list
+preprocessor.invalid_function_definitions.no_closing_parenthesis_4_vertex | missing ')' in macro parameter list
+preprocessor.invalid_function_definitions.no_closing_parenthesis_4_fragment | missing ')' in macro parameter list
 
 # invalid_ops: #if operators are those of §3.4 only; defined takes an identifier
-preprocessor.invalid_ops.invalid_op_1_vertex
-preprocessor.invalid_ops.invalid_op_1_fragment
-preprocessor.invalid_ops.invalid_op_2_vertex
-preprocessor.invalid_ops.invalid_op_2_fragment
-preprocessor.invalid_ops.invalid_defined_expected_identifier_1_vertex
-preprocessor.invalid_ops.invalid_defined_expected_identifier_1_fragment
-preprocessor.invalid_ops.invalid_defined_expected_identifier_2_vertex
-preprocessor.invalid_ops.invalid_defined_expected_identifier_2_fragment
-preprocessor.invalid_ops.invalid_defined_expected_identifier_3_vertex
-preprocessor.invalid_ops.invalid_defined_expected_identifier_3_fragment
-preprocessor.invalid_ops.invalid_defined_expected_identifier_4_vertex
-preprocessor.invalid_ops.invalid_defined_expected_identifier_4_fragment
-preprocessor.invalid_ops.invalid_defined_expected_identifier_5_vertex
-preprocessor.invalid_ops.invalid_defined_expected_identifier_5_fragment
-preprocessor.invalid_ops.invalid_defined_expected_rparen_vertex
-preprocessor.invalid_ops.invalid_defined_expected_rparen_fragment
+preprocessor.invalid_ops.invalid_op_1_vertex | unexpected '++' in preprocessor expression
+preprocessor.invalid_ops.invalid_op_1_fragment | unexpected '++' in preprocessor expression
+preprocessor.invalid_ops.invalid_op_2_vertex | unexpected '--' in preprocessor expression
+preprocessor.invalid_ops.invalid_op_2_fragment | unexpected '--' in preprocessor expression
+preprocessor.invalid_ops.invalid_defined_expected_identifier_1_vertex | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_identifier_1_fragment | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_identifier_2_vertex | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_identifier_2_fragment | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_identifier_3_vertex | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_identifier_3_fragment | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_identifier_4_vertex | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_identifier_4_fragment | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_identifier_5_vertex | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_identifier_5_fragment | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_rparen_vertex | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_ops.invalid_defined_expected_rparen_fragment | 'defined' requires an identifier or '( identifier )'
 
 # undefined_identifiers: an evaluated undefined identifier in #if is an error (§3.4)
-preprocessor.undefined_identifiers.undefined_identifier_1_vertex
-preprocessor.undefined_identifiers.undefined_identifier_1_fragment
-preprocessor.undefined_identifiers.undefined_identifier_2_vertex
-preprocessor.undefined_identifiers.undefined_identifier_2_fragment
-preprocessor.undefined_identifiers.undefined_identifier_3_vertex
-preprocessor.undefined_identifiers.undefined_identifier_3_fragment
-preprocessor.undefined_identifiers.undefined_identifier_4_vertex
-preprocessor.undefined_identifiers.undefined_identifier_4_fragment
-preprocessor.undefined_identifiers.undefined_identifier_5_vertex
-preprocessor.undefined_identifiers.undefined_identifier_5_fragment
-preprocessor.undefined_identifiers.undefined_identifier_6_vertex
-preprocessor.undefined_identifiers.undefined_identifier_6_fragment
-preprocessor.undefined_identifiers.undefined_identifier_7_vertex
-preprocessor.undefined_identifiers.undefined_identifier_7_fragment
-preprocessor.undefined_identifiers.undefined_identifier_8_vertex
-preprocessor.undefined_identifiers.undefined_identifier_8_fragment
-preprocessor.undefined_identifiers.undefined_identifier_9_vertex
-preprocessor.undefined_identifiers.undefined_identifier_9_fragment
-preprocessor.undefined_identifiers.undefined_identifier_10_vertex
-preprocessor.undefined_identifiers.undefined_identifier_10_fragment
-preprocessor.undefined_identifiers.undefined_identifier_11_vertex
-preprocessor.undefined_identifiers.undefined_identifier_11_fragment
-preprocessor.undefined_identifiers.undefined_identifier_12_vertex
-preprocessor.undefined_identifiers.undefined_identifier_12_fragment
+preprocessor.undefined_identifiers.undefined_identifier_1_vertex | undefined identifier 'CCC' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_1_fragment | undefined identifier 'CCC' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_2_vertex | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_2_fragment | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_3_vertex | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_3_fragment | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_4_vertex | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_4_fragment | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_5_vertex | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_5_fragment | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_6_vertex | undefined identifier 'B' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_6_fragment | undefined identifier 'B' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_7_vertex | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_7_fragment | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_8_vertex | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_8_fragment | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_9_vertex | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_9_fragment | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_10_vertex | undefined identifier 'B' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_10_fragment | undefined identifier 'B' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_11_vertex | undefined identifier 'B' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_11_fragment | undefined identifier 'B' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_12_vertex | undefined identifier 'A' in preprocessor expression
+preprocessor.undefined_identifiers.undefined_identifier_12_fragment | undefined identifier 'A' in preprocessor expression
 
 # invalid_conditionals: #if/#ifdef/#ifndef/#elif/#else/#endif structure and syntax (§3.4, C++ [cpp.cond])
-preprocessor.invalid_conditionals.empty_if_vertex
-preprocessor.invalid_conditionals.empty_if_fragment
-preprocessor.invalid_conditionals.empty_ifdef_vertex
-preprocessor.invalid_conditionals.empty_ifdef_fragment
-preprocessor.invalid_conditionals.empty_ifndef_vertex
-preprocessor.invalid_conditionals.empty_ifndef_fragment
-preprocessor.invalid_conditionals.empty_if_defined_vertex
-preprocessor.invalid_conditionals.empty_if_defined_fragment
-preprocessor.invalid_conditionals.unterminated_if_1_vertex
-preprocessor.invalid_conditionals.unterminated_if_1_fragment
-preprocessor.invalid_conditionals.unterminated_if_2_vertex
-preprocessor.invalid_conditionals.unterminated_if_2_fragment
-preprocessor.invalid_conditionals.unterminated_ifdef_vertex
-preprocessor.invalid_conditionals.unterminated_ifdef_fragment
-preprocessor.invalid_conditionals.unterminated_ifndef_vertex
-preprocessor.invalid_conditionals.unterminated_ifndef_fragment
-preprocessor.invalid_conditionals.unterminated_else_1_vertex
-preprocessor.invalid_conditionals.unterminated_else_1_fragment
-preprocessor.invalid_conditionals.unterminated_else_2_vertex
-preprocessor.invalid_conditionals.unterminated_else_2_fragment
-preprocessor.invalid_conditionals.unterminated_elif_1_vertex
-preprocessor.invalid_conditionals.unterminated_elif_1_fragment
-preprocessor.invalid_conditionals.unterminated_elif_2_vertex
-preprocessor.invalid_conditionals.unterminated_elif_2_fragment
-preprocessor.invalid_conditionals.unterminated_elif_3_vertex
-preprocessor.invalid_conditionals.unterminated_elif_3_fragment
-preprocessor.invalid_conditionals.elif_after_else_vertex
-preprocessor.invalid_conditionals.elif_after_else_fragment
-preprocessor.invalid_conditionals.else_without_if_vertex
-preprocessor.invalid_conditionals.else_without_if_fragment
-preprocessor.invalid_conditionals.elif_without_if_vertex
-preprocessor.invalid_conditionals.elif_without_if_fragment
-preprocessor.invalid_conditionals.endif_without_if_vertex
-preprocessor.invalid_conditionals.endif_without_if_fragment
-preprocessor.invalid_conditionals.else_after_else_vertex
-preprocessor.invalid_conditionals.else_after_else_fragment
-preprocessor.invalid_conditionals.nested_elif_without_if_vertex
-preprocessor.invalid_conditionals.nested_elif_without_if_fragment
-preprocessor.invalid_conditionals.if_float_vertex
-preprocessor.invalid_conditionals.if_float_fragment
-preprocessor.invalid_conditionals.tokens_after_if_vertex
-preprocessor.invalid_conditionals.tokens_after_if_fragment
-preprocessor.invalid_conditionals.tokens_after_elif_vertex
-preprocessor.invalid_conditionals.tokens_after_elif_fragment
-preprocessor.invalid_conditionals.tokens_after_else_vertex
-preprocessor.invalid_conditionals.tokens_after_else_fragment
-preprocessor.invalid_conditionals.tokens_after_endif_vertex
-preprocessor.invalid_conditionals.tokens_after_endif_fragment
-preprocessor.invalid_conditionals.tokens_after_ifdef_vertex
-preprocessor.invalid_conditionals.tokens_after_ifdef_fragment
-preprocessor.invalid_conditionals.tokens_after_ifndef_vertex
-preprocessor.invalid_conditionals.tokens_after_ifndef_fragment
+preprocessor.invalid_conditionals.empty_if_vertex | expected an expression
+preprocessor.invalid_conditionals.empty_if_fragment | expected an expression
+preprocessor.invalid_conditionals.empty_ifdef_vertex | #ifdef requires an identifier
+preprocessor.invalid_conditionals.empty_ifdef_fragment | #ifdef requires an identifier
+preprocessor.invalid_conditionals.empty_ifndef_vertex | #ifndef requires an identifier
+preprocessor.invalid_conditionals.empty_ifndef_fragment | #ifndef requires an identifier
+preprocessor.invalid_conditionals.empty_if_defined_vertex | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_conditionals.empty_if_defined_fragment | 'defined' requires an identifier or '( identifier )'
+preprocessor.invalid_conditionals.unterminated_if_1_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_if_1_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_if_2_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_if_2_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_ifdef_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_ifdef_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_ifndef_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_ifndef_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_else_1_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_else_1_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_else_2_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_else_2_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_elif_1_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_elif_1_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_elif_2_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_elif_2_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_elif_3_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.unterminated_elif_3_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.invalid_conditionals.elif_after_else_vertex | #elif after #else
+preprocessor.invalid_conditionals.elif_after_else_fragment | #elif after #else
+preprocessor.invalid_conditionals.else_without_if_vertex | #else without #if
+preprocessor.invalid_conditionals.else_without_if_fragment | #else without #if
+preprocessor.invalid_conditionals.elif_without_if_vertex | #elif without #if
+preprocessor.invalid_conditionals.elif_without_if_fragment | #elif without #if
+preprocessor.invalid_conditionals.endif_without_if_vertex | #endif without #if
+preprocessor.invalid_conditionals.endif_without_if_fragment | #endif without #if
+preprocessor.invalid_conditionals.else_after_else_vertex | #else after #else
+preprocessor.invalid_conditionals.else_after_else_fragment | #else after #else
+preprocessor.invalid_conditionals.nested_elif_without_if_vertex | #endif without #if
+preprocessor.invalid_conditionals.nested_elif_without_if_fragment | #endif without #if
+preprocessor.invalid_conditionals.if_float_vertex | '1.231' is not an integer constant; preprocessor expressions are integer only
+preprocessor.invalid_conditionals.if_float_fragment | '1.231' is not an integer constant; preprocessor expressions are integer only
+preprocessor.invalid_conditionals.tokens_after_if_vertex | unexpected 'foobar' after the #if expression
+preprocessor.invalid_conditionals.tokens_after_if_fragment | unexpected 'foobar' after the #if expression
+preprocessor.invalid_conditionals.tokens_after_elif_vertex | undefined identifier 'foobar' in preprocessor expression
+preprocessor.invalid_conditionals.tokens_after_elif_fragment | undefined identifier 'foobar' in preprocessor expression
+preprocessor.invalid_conditionals.tokens_after_else_vertex | unexpected tokens after #else
+preprocessor.invalid_conditionals.tokens_after_else_fragment | unexpected tokens after #else
+preprocessor.invalid_conditionals.tokens_after_endif_vertex | unexpected tokens after #endif
+preprocessor.invalid_conditionals.tokens_after_endif_fragment | unexpected tokens after #endif
+preprocessor.invalid_conditionals.tokens_after_ifdef_vertex | unexpected 'foobar' after #ifdef
+preprocessor.invalid_conditionals.tokens_after_ifdef_fragment | unexpected 'foobar' after #ifdef
+preprocessor.invalid_conditionals.tokens_after_ifndef_vertex | unexpected ',' after #ifndef
+preprocessor.invalid_conditionals.tokens_after_ifndef_fragment | unexpected ',' after #ifndef
 
 # conditionals: #if structure; #ifdef takes an identifier (§3.4)
-preprocessor.conditionals.unterminated_nested_blocks_vertex
-preprocessor.conditionals.unterminated_nested_blocks_fragment
-preprocessor.conditionals.invalid_ifdef_vertex
-preprocessor.conditionals.invalid_ifdef_fragment
-preprocessor.conditionals.invalid_ifndef_vertex
-preprocessor.conditionals.invalid_ifndef_fragment
+preprocessor.conditionals.unterminated_nested_blocks_vertex | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.conditionals.unterminated_nested_blocks_fragment | unterminated #if, #ifdef or #ifndef (no #endif)
+preprocessor.conditionals.invalid_ifdef_vertex | #ifdef requires an identifier, not '1'
+preprocessor.conditionals.invalid_ifdef_fragment | #ifdef requires an identifier, not '1'
+preprocessor.conditionals.invalid_ifndef_vertex | #ifndef requires an identifier, not '1'
+preprocessor.conditionals.invalid_ifndef_fragment | #ifndef requires an identifier, not '1'
 
 # directive: #version 100 only, first, with no extra tokens; #error (§3.4)
-preprocessor.directive.version_is_less_vertex
-preprocessor.directive.version_is_less_fragment
-preprocessor.directive.version_is_more_vertex
-preprocessor.directive.version_is_more_fragment
-preprocessor.directive.version_missing_vertex
-preprocessor.directive.version_missing_fragment
-preprocessor.directive.version_not_first_statement_1_vertex
-preprocessor.directive.version_not_first_statement_1_fragment
-preprocessor.directive.version_not_first_statement_2_vertex
-preprocessor.directive.version_not_first_statement_2_fragment
-preprocessor.directive.version_invalid_token_1_vertex
-preprocessor.directive.version_invalid_token_1_fragment
-preprocessor.directive.version_invalid_token_2_vertex
-preprocessor.directive.version_invalid_token_2_fragment
-preprocessor.directive.invalid_version_vertex
-preprocessor.directive.invalid_version_fragment
-preprocessor.directive.additional_tokens_vertex
-preprocessor.directive.additional_tokens_fragment
-preprocessor.directive.error_with_no_tokens_vertex
-preprocessor.directive.error_with_no_tokens_fragment
-preprocessor.directive.error_vertex
-preprocessor.directive.error_fragment
+preprocessor.directive.version_is_less_vertex | GLSL ES version 99 is not supported (only 100)
+preprocessor.directive.version_is_less_fragment | GLSL ES version 99 is not supported (only 100)
+preprocessor.directive.version_is_more_vertex | GLSL ES version 101 is not supported (only 100)
+preprocessor.directive.version_is_more_fragment | GLSL ES version 101 is not supported (only 100)
+preprocessor.directive.version_missing_vertex | #version requires a version number
+preprocessor.directive.version_missing_fragment | #version requires a version number
+preprocessor.directive.version_not_first_statement_1_vertex | #version must come before anything else except comments and white space
+preprocessor.directive.version_not_first_statement_1_fragment | #version must come before anything else except comments and white space
+preprocessor.directive.version_not_first_statement_2_vertex | #version must come before anything else except comments and white space
+preprocessor.directive.version_not_first_statement_2_fragment | #version must come before anything else except comments and white space
+preprocessor.directive.version_invalid_token_1_vertex | invalid version number '100.0'
+preprocessor.directive.version_invalid_token_1_fragment | invalid version number '100.0'
+preprocessor.directive.version_invalid_token_2_vertex | invalid version number 'foobar'
+preprocessor.directive.version_invalid_token_2_fragment | invalid version number 'foobar'
+preprocessor.directive.invalid_version_vertex | invalid version number 'AAA'
+preprocessor.directive.invalid_version_fragment | invalid version number 'AAA'
+preprocessor.directive.additional_tokens_vertex | unexpected 'foobar' after #version 100
+preprocessor.directive.additional_tokens_fragment | unexpected 'foobar' after #version 100
+preprocessor.directive.error_with_no_tokens_vertex | #error
+preprocessor.directive.error_with_no_tokens_fragment | #error
+preprocessor.directive.error_vertex | #error 1 * AAA
+preprocessor.directive.error_fragment | #error 1 * AAA
 
 # builtin: #line takes one or two integer expressions (§3.4)
-preprocessor.builtin.empty_line_vertex
-preprocessor.builtin.empty_line_fragment
-preprocessor.builtin.invalid_line_file_1_vertex
-preprocessor.builtin.invalid_line_file_1_fragment
-preprocessor.builtin.invalid_line_file_3_vertex
-preprocessor.builtin.invalid_line_file_3_fragment
-preprocessor.builtin.invalid_line_file_4_vertex
-preprocessor.builtin.invalid_line_file_4_fragment
+preprocessor.builtin.empty_line_vertex | expected an expression
+preprocessor.builtin.empty_line_fragment | expected an expression
+preprocessor.builtin.invalid_line_file_1_vertex | '1.234' is not an integer constant; preprocessor expressions are integer only
+preprocessor.builtin.invalid_line_file_1_fragment | '1.234' is not an integer constant; preprocessor expressions are integer only
+preprocessor.builtin.invalid_line_file_3_vertex | unexpected '2' after #line
+preprocessor.builtin.invalid_line_file_3_fragment | unexpected '2' after #line
+preprocessor.builtin.invalid_line_file_4_vertex | undefined identifier 'foobar' in preprocessor expression
+preprocessor.builtin.invalid_line_file_4_fragment | undefined identifier 'foobar' in preprocessor expression
 
 # extensions: #extension syntax, behaviors, "all", position (§3.4)
-preprocessor.extensions.missing_extension_name_vertex
-preprocessor.extensions.missing_extension_name_fragment
-preprocessor.extensions.invalid_extension_name_vertex
-preprocessor.extensions.invalid_extension_name_fragment
-preprocessor.extensions.missing_colon_vertex
-preprocessor.extensions.missing_colon_fragment
-preprocessor.extensions.expected_colon_vertex
-preprocessor.extensions.expected_colon_fragment
-preprocessor.extensions.missing_behavior_vertex
-preprocessor.extensions.missing_behavior_fragment
-preprocessor.extensions.invalid_behavior_1_vertex
-preprocessor.extensions.invalid_behavior_1_fragment
-preprocessor.extensions.invalid_behavior_2_vertex
-preprocessor.extensions.invalid_behavior_2_fragment
-preprocessor.extensions.invalid_char_in_name_vertex
-preprocessor.extensions.invalid_char_in_name_fragment
-preprocessor.extensions.invalid_char_in_behavior_vertex
-preprocessor.extensions.invalid_char_in_behavior_fragment
-preprocessor.extensions.unterminated_comment_vertex
-preprocessor.extensions.unterminated_comment_fragment
-preprocessor.extensions.after_non_preprocessing_tokens_vertex
-preprocessor.extensions.after_non_preprocessing_tokens_fragment
+preprocessor.extensions.missing_extension_name_vertex | #extension requires 'name : behavior'
+preprocessor.extensions.missing_extension_name_fragment | #extension requires 'name : behavior'
+preprocessor.extensions.invalid_extension_name_vertex | invalid extension name '2'
+preprocessor.extensions.invalid_extension_name_fragment | invalid extension name '2'
+preprocessor.extensions.missing_colon_vertex | expected ':' after the #extension name
+preprocessor.extensions.missing_colon_fragment | expected ':' after the #extension name
+preprocessor.extensions.expected_colon_vertex | expected ':' after the #extension name, not ';'
+preprocessor.extensions.expected_colon_fragment | expected ':' after the #extension name, not ';'
+preprocessor.extensions.missing_behavior_vertex | #extension requires a behavior
+preprocessor.extensions.missing_behavior_fragment | #extension requires a behavior
+preprocessor.extensions.invalid_behavior_1_vertex | invalid #extension behavior 'WARN'
+preprocessor.extensions.invalid_behavior_1_fragment | invalid #extension behavior 'WARN'
+preprocessor.extensions.invalid_behavior_2_vertex | #extension all : require is not allowed
+preprocessor.extensions.invalid_behavior_2_fragment | #extension all : require is not allowed
+preprocessor.extensions.invalid_char_in_name_vertex | expected ':' after the #extension name, not '¤'
+preprocessor.extensions.invalid_char_in_name_fragment | expected ':' after the #extension name, not '¤'
+preprocessor.extensions.invalid_char_in_behavior_vertex | unexpected '¤' after #extension
+preprocessor.extensions.invalid_char_in_behavior_fragment | unexpected '¤' after #extension
+preprocessor.extensions.unterminated_comment_vertex | unterminated comment
+preprocessor.extensions.unterminated_comment_fragment | unterminated comment
+preprocessor.extensions.after_non_preprocessing_tokens_vertex | #extension must come before any non-preprocessor tokens
+preprocessor.extensions.after_non_preprocessing_tokens_fragment | #extension must come before any non-preprocessor tokens
 
 # invalid_expressions: malformed #if expressions (§3.4)
-preprocessor.invalid_expressions.invalid_unary_expr_vertex
-preprocessor.invalid_expressions.invalid_unary_expr_fragment
-preprocessor.invalid_expressions.invalid_binary_expr_vertex
-preprocessor.invalid_expressions.invalid_binary_expr_fragment
-preprocessor.invalid_expressions.missing_expr_vertex
-preprocessor.invalid_expressions.missing_expr_fragment
-preprocessor.invalid_expressions.invalid_expr_1_vertex
-preprocessor.invalid_expressions.invalid_expr_1_fragment
-preprocessor.invalid_expressions.invalid_expr_2_vertex
-preprocessor.invalid_expressions.invalid_expr_2_fragment
-preprocessor.invalid_expressions.invalid_expr_3_vertex
-preprocessor.invalid_expressions.invalid_expr_3_fragment
-preprocessor.invalid_expressions.unopened_parenthesis_vertex
-preprocessor.invalid_expressions.unopened_parenthesis_fragment
-preprocessor.invalid_expressions.unclosed_parenthesis_vertex
-preprocessor.invalid_expressions.unclosed_parenthesis_fragment
+preprocessor.invalid_expressions.invalid_unary_expr_vertex | expected an expression
+preprocessor.invalid_expressions.invalid_unary_expr_fragment | expected an expression
+preprocessor.invalid_expressions.invalid_binary_expr_vertex | expected an expression
+preprocessor.invalid_expressions.invalid_binary_expr_fragment | expected an expression
+preprocessor.invalid_expressions.missing_expr_vertex | expected an expression
+preprocessor.invalid_expressions.missing_expr_fragment | expected an expression
+preprocessor.invalid_expressions.invalid_expr_1_vertex | unexpected '4' after the #if expression
+preprocessor.invalid_expressions.invalid_expr_1_fragment | unexpected '4' after the #if expression
+preprocessor.invalid_expressions.invalid_expr_2_vertex | unexpected '*' in preprocessor expression
+preprocessor.invalid_expressions.invalid_expr_2_fragment | unexpected '*' in preprocessor expression
+preprocessor.invalid_expressions.invalid_expr_3_vertex | unexpected '(' after the #if expression
+preprocessor.invalid_expressions.invalid_expr_3_fragment | unexpected '(' after the #if expression
+preprocessor.invalid_expressions.unopened_parenthesis_vertex | unexpected ')' after the #if expression
+preprocessor.invalid_expressions.unopened_parenthesis_fragment | unexpected ')' after the #if expression
+preprocessor.invalid_expressions.unclosed_parenthesis_vertex | expected ')' in preprocessor expression
+preprocessor.invalid_expressions.unclosed_parenthesis_fragment | expected ')' in preprocessor expression
