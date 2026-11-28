@@ -1,6 +1,6 @@
 use wasm_posix_shared::{
     Errno, abi::WasmIndirectCallTrap,
-    signal::{NSIG, SIGILL},
+    signal::{NSIG, SA_RESETHAND, SIGILL},
 };
 extern crate alloc;
 
@@ -343,6 +343,11 @@ pub fn dequeue_caught_signal_for_task(
                 }
                 let (_, si_value_bits, si_code, siginfo_word_1, siginfo_word_2) =
                     dequeue_signal_for(proc, tid, signum);
+                if action.flags & SA_RESETHAND != 0 {
+                    // Reset the shared disposition before publishing the catcher.
+                    // The delivery record still uses the captured action.
+                    proc.signals.actions[signum as usize].handler = SignalHandler::Default;
+                }
                 crate::dri::forget_vblank_waits(proc, tid);
                 crate::dri::syncobj::forget_task(proc.pid, tid);
                 // Preserve the current ppoll/pselect/sigsuspend mask across

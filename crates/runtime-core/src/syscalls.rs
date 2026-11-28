@@ -32927,6 +32927,31 @@ mod tests {
     }
 
     #[test]
+    fn test_sigaction_resethand_resets_disposition_before_delivery() {
+        use crate::signal::{SignalHandler, dequeue_caught_signal_for_task};
+        use wasm_posix_shared::signal::{SA_RESETHAND, SA_SIGINFO, SIGTERM};
+
+        for (flags, next_disposition) in [
+            (SA_SIGINFO | SA_RESETHAND, SignalHandler::Default),
+            (SA_SIGINFO, SignalHandler::Handler(42)),
+        ] {
+            let mut proc = Process::new(41);
+            let mut locks = AdvisoryLockManager::new();
+            let mut host = MockHostIO::new();
+            sys_sigaction(&mut proc, SIGTERM, 42, flags, 0).unwrap();
+            proc.signals.raise(SIGTERM);
+
+            let delivery = dequeue_caught_signal_for_task(&mut proc, &mut locks, &mut host, 41)
+                .unwrap()
+                .expect("catcher should receive the signal");
+            assert_eq!(delivery.signum, SIGTERM);
+            assert_eq!(delivery.handler, 42);
+            assert_eq!(delivery.flags, flags);
+            assert_eq!(proc.signals.get_handler(SIGTERM), next_disposition);
+        }
+    }
+
+    #[test]
     fn test_sigaction_cannot_change_sigkill() {
         let mut proc = Process::new(1);
         let result = sys_sigaction(&mut proc, 9, 1, 0, 0); // SIGKILL, SIG_IGN
