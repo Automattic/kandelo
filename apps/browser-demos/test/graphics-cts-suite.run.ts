@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "../playwright-test";
 import { chunkFileName } from "../../../tests/graphics/cts-plan.mjs";
 import { runChunk } from "../../../tests/graphics/cts-accounting.mjs";
-import { ctsAttemptCeilingMs, ctsDeadlineConfig, CtsHostDeadlineError,
+import { ctsAttemptCeilingMs, ctsChunkTimeoutMs, ctsDeadlineConfig, CtsHostDeadlineError, MAX_TIMER_MS,
   withCtsHostDeadline, watchCtsPageLiveness } from "../../../tests/graphics/cts-progress.mjs";
 import { buildCtsGuest, ctsArguments, ctsCaselist, CTS_CASELIST_PATH, CTS_KGPU_GROUP_PAGES, CTS_QPA_MAX_BYTES,
   CTS_QPA_PATH, type CtsGuest } from "../../../tests/graphics/cts-guest";
@@ -52,7 +52,9 @@ for (const chunk of plan.chunks) {
     // (tests/graphics/cts-progress.mjs); the ceiling bounds an attempt in
     // which every case used its whole per-case limit.
     const ceiling = ctsAttemptCeilingMs(chunk.cases.length, deadlines);
-    test.setTimeout((ceiling + 60_000) * maxAttempts + 120_000);
+    // Bounded: an unbounded product of a long ceiling and many attempts
+    // overflowed the timer and timed the chunk out at once.
+    test.setTimeout(ctsChunkTimeoutMs(chunk.cases.length, deadlines, maxAttempts));
     const guest = await (guestPromise ??= buildCtsGuest(plan.suite, stack));
     const engineDir = resolve(outDir, browserName), qpaDir = join(engineDir, "qpa");
     mkdirSync(qpaDir, { recursive: true });
@@ -136,7 +138,7 @@ for (const chunk of plan.chunks) {
           if (!state) return false;
           if (state.exit !== null || state.error !== null) return { exit: state.exit, error: state.error };
           return state.progress.expired() ? { stalled: state.progress.snapshot() } : false;
-        }, undefined, { timeout: ceiling + 60_000, polling: 250 }), liveness.failure]);
+        }, undefined, { timeout: Math.min(ceiling + 60_000, MAX_TIMER_MS), polling: 250 }), liveness.failure]);
         const result = await withCtsHostDeadline(settled.jsonValue(), 30_000, "outcome snapshot") as {
           exit?: number | null; error?: string | null; stalled?: unknown };
         if (result.stalled) { outcome = { kind: "timeout" }; deadlineEvidence.push({ deadline: result.stalled }); }
