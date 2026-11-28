@@ -115,7 +115,19 @@ fn hostile_sources_have_bounded_heap() {
         }),
         (
             "many checked statements",
-            sized("precision mediump float; void main() { float x;", "x=x;", "}"),
+            sized(
+                "precision mediump float; void main() { float x;",
+                "x=x;",
+                "}",
+            ),
+        ),
+        (
+            "one folded constant chain",
+            sized(
+                "precision mediump float; const float k = 1.0",
+                "+1.0",
+                "; void main() {}",
+            ),
         ),
         // Ruling E7: chains are flat lists, however long.
         ("one operator chain", sized("float a = 1.0", "+1.0", ";")),

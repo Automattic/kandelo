@@ -469,8 +469,10 @@ fn implicit_conversion_is_an_error() {
     fails(&with_vars("f = v2 ? 1.0 : 2.0;"), "scalar boolean");
     fails(&with_vars("b = tex == tex;"), "sampler");
     fails(&with_vars("if (i) {}"), "must be a boolean");
-    fails(&with_vars("while (f) {}"), "must be a boolean");
-    fails(&with_vars("for (;v2;) {}"), "must be a boolean");
+    fails(
+        &with_vars("for (int k = 0; v2; k++) {}"),
+        "must be a boolean",
+    );
 }
 
 #[test]
@@ -892,4 +894,181 @@ fn const_folding_matches_spec_examples() {
         "constant expression",
     );
     ok(&main_with("float g = sin(1.0) * 2.0;", ""));
+}
+
+#[test]
+fn jump_and_return_rules() {
+    // §6.4: break and continue only in loops; discard only in fragments.
+    fails(&main_with("", "break;"), "break");
+    fails(&main_with("", "if (true) continue;"), "continue");
+    fails(&main_with("void f() { break; }", ""), "break");
+    ok(&main_with(
+        "",
+        "for (int i = 0; i < 2; i++) { if (i == 1) break; continue; }",
+    ));
+    ok(&main_with("", "discard;"));
+    fails_in(Stage::Vertex, "void main() { discard; }", "discard");
+    // §6.1: return values match the declared return type.
+    fails(&main_with("void f() { return 1.0; }", ""), "void");
+    fails(&main_with("float f() { return; }", ""), "must return");
+    fails(
+        &main_with("float f() { return 1; }", ""),
+        "no implicit conversions",
+    );
+    ok(&main_with(
+        "float f() { return 1.0; } vec2 g(vec2 v) { return v.yx; }",
+        "return;",
+    ));
+    fails(&main_with("", "return 1.0;"), "void");
+}
+
+#[test]
+fn recursion_is_an_error() {
+    // §6.1: no static recursion, even in functions never called.
+    fails(
+        &main_with("float f(float x) { return f(x); }", ""),
+        "recursion",
+    );
+    fails(
+        &main_with(
+            "float g(float x); float f(float x) { return g(x); } float g(float x) { return f(x); }",
+            "",
+        ),
+        "recursion",
+    );
+    fails(
+        &main_with(
+            "void c(); void b() { c(); } void a() { b(); } void c() { a(); }",
+            "",
+        ),
+        "recursion",
+    );
+    ok(&main_with(
+        "float g(float x) { return x; } float f(float x) { return g(x) + g(x); }",
+        "float y = f(1.0);",
+    ));
+    // A deep chain of calls is fine, and is checked without recursion.
+    let mut decls = String::from("void f0() {}");
+    for i in 1..2000 {
+        decls.push_str(&format!(" void f{i}() {{ f{}(); }}", i - 1));
+    }
+    let src = main_with(&decls, "f1999();");
+    crate::parse::tests::with_stack(256 << 10, move || ok(&src));
+}
+
+#[test]
+fn appendix_a_loops_and_indexing() {
+    // §A.4: for loops of one form only; no while or do-while.
+    for body in [
+        "for (int i = 0; i < 4; i++) {}",
+        "for (int i = 4; i > 0; i--) {}",
+        "for (float f = 0.0; f <= 1.0; f += 0.25) {}",
+        "for (int i = 10; i != 0; i -= 2) {}",
+        "for (int i = 0; i >= -1; --i) {}",
+        "for (highp int i = 0; i < 3 * 2; ++i) {}",
+        "const int n = 3; for (int i = n; i < n + 4; i++) {}",
+    ] {
+        ok(&main_with("", body));
+    }
+    let a4 = "Appendix A";
+    for body in [
+        "int i = 0; while (i < 4) { i++; }",
+        "int i = 0; do { i++; } while (i < 4);",
+        "int i; for (i = 0; i < 4; i++) {}",
+        "for (;;) { break; }",
+        "for (int i = 0, j = 0; i < 4; i++) {}",
+        "for (bool b = true; b == true; b = false) {}",
+        "for (const int i = 0; i < 4; i++) {}",
+        "int n = 4; for (int i = 0; i < n; i++) {}",
+        "for (int i = 0; 4 > i; i++) {}",
+        "for (int i = 0; i < 4 && true; i++) {}",
+        "for (int i = 0; i < 4; i *= 2) {}",
+        "int k = 1; for (int i = 0; i < 4; i += k) {}",
+        "for (int i = 0; i < 4;) {}",
+        "for (int i = 0; i < 4; i++) { i = 2; }",
+        "for (int i = 0; i < 4; i++) { i++; }",
+        "float x; for (int i = 0; i < 4; i++) { x = float(i); } int i = 0; for (int j = 0; j < 4; i++) {}",
+    ] {
+        fails(&main_with("", body), a4);
+    }
+    fails(
+        &main_with(
+            "void g(inout int x) {}",
+            "for (int i = 0; i < 4; i++) { g(i); }",
+        ),
+        a4,
+    );
+    // §A.5: indexing with constant-index expressions (constants, loop
+    // indices and expressions of both), except uniforms in vertex
+    // shaders.
+    let decls =
+        "uniform vec4 u[4]; varying vec4 v[4]; uniform sampler2D s[2]; const vec4 k = vec4(1.0);";
+    ok(&main_with(
+        decls,
+        "float a[4]; vec4 w; for (int i = 0; i < 4; i++) {\n\
+         a[i] = u[i].x + v[3 - i].y + k[i] + w[i / 2]; gl_FragColor = texture2D(s[i / 2], vec2(a[i]));\n\
+         a[int(sin(float(i)))] = 1.0; }",
+    ));
+    for body in [
+        "int j = 1; float a[4]; a[j] = 1.0;",
+        "int j = 1; vec4 x = u[j];",
+        "int j = 1; vec4 x = v[j];",
+        "int j = 1; vec4 w; float x = w[j];",
+        "int j = 1; vec4 x = texture2D(s[j], vec2(0.0));",
+        "int j = 1; float x = k[j];",
+        "float a[4]; for (int i = 0; i < 4; i++) { int j = i; a[j] = 1.0; }",
+    ] {
+        fails(&main_with(decls, body), a4);
+    }
+    let v = Stage::Vertex;
+    let vdecls = "uniform vec4 u[4]; uniform mat4 m[2]; uniform sampler2D s[2]; attribute vec4 at; uniform int n;";
+    ok_in(
+        v,
+        &format!("{vdecls} void main() {{ gl_Position = u[n] + m[n][n] * at; }}"),
+    );
+    fails_in(
+        v,
+        &format!("{vdecls} void main() {{ gl_Position = texture2DLod(s[n], vec2(0.0), 0.0); }}"),
+        a4,
+    );
+    fails_in(
+        v,
+        &format!("{vdecls} void main() {{ gl_Position = vec4(at[n]); }}"),
+        a4,
+    );
+}
+
+/// Ruling E7: a 10,000-term sum and a 2,000-branch else-if chain compile,
+/// through every phase, on a 256 KiB stack in this unoptimized build.
+#[test]
+fn long_chains_compile_in_bounded_stack() {
+    const STACK: usize = 256 << 10;
+    let sum = format!(
+        "precision mediump float;\nconst float k = 1.0{};\nvoid main() {{ float x = k{}; }}\n",
+        " + 1.0".repeat(9_999),
+        " + k * 2.0".repeat(9_999)
+    );
+    let chain = main_with(
+        "uniform float u;",
+        &format!(
+            "float x; if (u < 0.0) x = 0.0;{} else x = 2.0; gl_FragColor = vec4(x);",
+            " else if (u < 1.0) x = 1.0;".repeat(1_999)
+        ),
+    );
+    crate::parse::tests::with_stack(STACK, move || {
+        let c = compile(Stage::Fragment, &[&sum]);
+        assert!(c.ok(), "{}", c.log());
+        let k = c
+            .checked
+            .as_ref()
+            .unwrap()
+            .variables
+            .iter()
+            .find(|v| c.name(v.name) == "k");
+        assert_eq!(
+            k.unwrap().value.as_deref(),
+            Some(&[crate::fold::Value::Float(10_000.0)][..])
+        );
+        ok(&chain);
+    });
 }

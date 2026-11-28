@@ -1170,4 +1170,4 @@ impl Parser<'_, '_> {
 
 #[cfg(test)]
 #[path = "parse_tests.rs"]
-mod tests;
+pub(crate) mod tests;

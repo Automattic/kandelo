@@ -10,8 +10,10 @@
 //! tables in [`Checked`]: the typed tree plus those tables are the checked
 //! IR the linker (Task 4) and the GLSL ES 3.00 emitter (slice 4b) read.
 //!
-//! This module holds declarations, scopes and statements; expressions are
-//! in `crate::expr`.
+//! This module holds declarations, scopes and the statement walk.
+//! Expressions and calls are in `crate::expr`, constant folding in
+//! [`crate::fold`], and the jump rules, Appendix A's limits and the
+//! whole-unit rules (no recursion) in `crate::rules`.
 //!
 //! Errors do not stop the walk: an expression whose checking failed has
 //! the error type ([`Type::ERROR`]), which matches anything, so each
@@ -86,6 +88,10 @@ pub(crate) struct Checker<'a> {
     pub(crate) current_fn: Option<u32>,
     /// Loops enclosing the statement being checked.
     pub(crate) loops: u32,
+    /// The loop indices of the enclosing `for` loops (Appendix A §4),
+    /// and whether the loop's body, where the index is frozen, is being
+    /// checked.
+    pub(crate) loop_indices: Vec<(VarId, bool)>,
     pub(crate) builtins_used: BTreeSet<u32>,
     /// The first static write of each built-in variable written.
     pub(crate) builtin_writes: Vec<(VarId, SourceLoc)>,
@@ -117,6 +123,7 @@ pub fn check(
         scopes: Scopes::new(),
         current_fn: None,
         loops: 0,
+        loop_indices: Vec::new(),
         builtins_used: BTreeSet::new(),
         builtin_writes: Vec::new(),
         specials: Vec::new(),
@@ -744,8 +751,8 @@ impl Checker<'_> {
         }
         if init_ty != ty {
             let message = format!(
-                "cannot initialize a variable of type {} with a value of type {} (§4.1.10: no \
-                 implicit conversions)",
+                "cannot initialize a variable of type {} with a value of type {} (no implicit \
+                 conversions, §5.8)",
                 self.type_name(ty),
                 self.type_name(init_ty)
             );
@@ -993,7 +1000,6 @@ impl Checker<'_> {
         self.scopes.push();
         self.block_contents(&mut f.body);
         self.scopes.pop();
-        self.function_end(&f.body);
         self.current_fn = None;
         self.scopes.pop();
     }
@@ -1059,20 +1065,20 @@ impl Checker<'_> {
                 }
             }
             StmtKind::While { condition, body } => {
+                self.unsupported_loop(s.loc, "while");
                 self.scopes.push();
                 self.condition(condition, "a while loop");
                 self.loops += 1;
                 self.unscoped(body);
                 self.loops -= 1;
                 self.scopes.pop();
-                self.loop_statement(s);
             }
             StmtKind::DoWhile { body, condition } => {
+                self.unsupported_loop(s.loc, "do-while");
                 self.loops += 1;
                 self.scoped(body);
                 self.loops -= 1;
                 self.condition_expr(condition, "a do-while loop");
-                self.loop_statement(s);
             }
             StmtKind::For {
                 init,
@@ -1082,17 +1088,27 @@ impl Checker<'_> {
             } => {
                 self.scopes.push();
                 self.statement(init);
+                let index = self.loop_index(init);
+                if let Some(id) = index {
+                    self.loop_indices.push((id, false));
+                }
                 if let Some(c) = condition {
                     self.condition(c, "a for loop");
                 }
                 if let Some(e) = step {
                     self.expr(e);
                 }
+                self.for_loop_form(s.loc, index, condition.as_deref(), step.as_deref());
+                if let Some(last) = self.loop_indices.last_mut().filter(|_| index.is_some()) {
+                    last.1 = true;
+                }
                 self.loops += 1;
                 self.unscoped(body);
                 self.loops -= 1;
+                if index.is_some() {
+                    self.loop_indices.pop();
+                }
                 self.scopes.pop();
-                self.loop_statement(s);
             }
             StmtKind::Continue | StmtKind::Break | StmtKind::Discard => {
                 self.jump(s);

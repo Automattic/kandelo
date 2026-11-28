@@ -367,11 +367,14 @@ fn corpus() -> Vec<(String, Vec<Case>)> {
 const FULLY_DECIDED: &[&str] = &["keywords", "reserved_operators"];
 
 /// Every case dEQP expects to build passes the implemented phases: the
-/// 1,774 `pass` cases and the 4 `build_successful` ones, with no
-/// exception for optional features.
+/// 1,774 `pass` cases and the 4 `build_successful` ones. The exceptions
+/// are the cases that require `full_glsl_es_100_support`, which use the
+/// `while` loops and general `for` loops Appendix A §4 does not mandate:
+/// they must fail, in the semantic phase, on an Appendix A limit.
 #[test]
-fn parse_every_corpus_case_that_is_expected_to_pass() {
+fn every_corpus_case_expected_to_build_compiles() {
     let mut checked = (0, 0);
+    let mut optional = 0;
     let mut failures = String::new();
     for (_, cases) in corpus() {
         for case in cases {
@@ -380,8 +383,22 @@ fn parse_every_corpus_case_that_is_expected_to_pass() {
                 Expect::BuildSuccessful => checked.1 += 1,
                 _ => continue,
             }
+            let full = case
+                .requirements
+                .contains(&Requirement::FullGlslEs100Support);
+            let mut appendix_a = false;
             for (stage, source) in &case.shaders {
                 let check = check_shader(*stage, &[source.as_str()]);
+                let log = check.diagnostics.log();
+                if full
+                    && check.failed == Some(Phase::Semantic)
+                    && log
+                        .lines()
+                        .all(|l| !l.starts_with("ERROR") || l.contains("Appendix A"))
+                {
+                    appendix_a = true;
+                    continue;
+                }
                 if let Some(phase) = check.failed {
                     let _ = writeln!(
                         failures,
@@ -392,9 +409,24 @@ fn parse_every_corpus_case_that_is_expected_to_pass() {
                     );
                 }
             }
+            if full {
+                optional += 1;
+                if !appendix_a {
+                    let _ = writeln!(
+                        failures,
+                        "  {} requires full GLSL ES 1.00 support and should fail on an \
+                         Appendix A limit",
+                        case.name
+                    );
+                }
+            }
         }
     }
     assert_eq!(checked, (1774, 4), "pass and build_successful cases");
+    assert_eq!(
+        optional, 6,
+        "full_glsl_es_100_support cases (both cases count twice)"
+    );
     assert!(
         failures.is_empty(),
         "cases expected to build fail through the {} phase:\n{failures}",

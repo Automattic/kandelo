@@ -39,6 +39,7 @@ pub mod lex;
 pub mod log;
 pub mod parse;
 pub mod pp;
+mod rules;
 pub mod scope;
 pub mod source;
 pub mod symbol;

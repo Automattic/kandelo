@@ -3,6 +3,12 @@
 # message cites is the rule. Each line is `<case> | <fragment>`: the
 # fragment occurs in the case's first error message.
 
+# X can be used only in a loop (§6.4)
+functions.invalid.break_in_body_fragment | 'break' can be used only in a loop (§6.4)
+functions.invalid.break_in_body_vertex | 'break' can be used only in a loop (§6.4)
+functions.invalid.continue_in_body_fragment | 'continue' can be used only in a loop (§6.4)
+functions.invalid.continue_in_body_vertex | 'continue' can be used only in a loop (§6.4)
+
 # X is declared again with different parameter const qualifiers (§6.1)
 functions.invalid.const_overload_fragment | 'func' is declared again with different parameter const qualifiers (§6.1)
 functions.invalid.const_overload_vertex | 'func' is declared again with different parameter const qualifiers (§6.1)
@@ -26,6 +32,12 @@ functions.invalid.prototype_mismatch_return_type_fragment | 'func' is declared a
 functions.invalid.prototype_mismatch_return_type_vertex | 'func' is declared again with different return type (§6.1)
 functions.invalid.return_type_overload_fragment | 'func' is declared again with different return type (§6.1)
 functions.invalid.return_type_overload_vertex | 'func' is declared again with different return type (§6.1)
+
+# X loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
+scoping.invalid.redeclare_while_condition_variable_fragment | 'while' loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
+scoping.invalid.redeclare_while_condition_variable_vertex | 'while' loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
+scoping.invalid.use_variable_from_while_condition_in_outer_scope_fragment | 'while' loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
+scoping.invalid.use_variable_from_while_condition_in_outer_scope_vertex | 'while' loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
 
 # X redeclares a built-in function: built-in functions can be overloaded but not redeclared or redefined (§4.2.6, §8)
 scoping.invalid.redeclare_builtin_fragment | 'sin' redeclares a built-in function: built-in functions can be overloaded but not redeclared or redefined (§4.2.6, §8)
@@ -54,6 +66,14 @@ functions.invalid.local_function_prototype_vertex | a function can be declared o
 # a function cannot return an array or a structure containing one (§6.1)
 functions.invalid.return_array_in_struct_fragment | a function cannot return an array or a structure containing one (§6.1)
 functions.invalid.return_array_in_struct_vertex | a function cannot return an array or a structure containing one (§6.1)
+
+# a function declared to return X must return a value (§6.1)
+functions.invalid.return_without_value_fragment | a function declared to return 'float' must return a value (§6.1)
+functions.invalid.return_without_value_vertex | a function declared to return 'float' must return a value (§6.1)
+
+# a function declared void cannot return a value (§6.1)
+functions.invalid.return_value_from_void_function_fragment | a function declared void cannot return a value (§6.1)
+functions.invalid.return_value_from_void_function_vertex | a function declared void cannot return a value (§6.1)
 
 # a function parameter can take only the const storage qualifier (§4.3)
 functions.invalid.attribute_argument_fragment | a function parameter can take only the const storage qualifier (§4.3)
@@ -111,13 +131,11 @@ declarations.invalid_declarations.attribute_in_fragment | attributes can be decl
 functions.invalid.modify_const_arg_fragment | cannot assign: 'a' is read-only: it is a const variable (§4.3, §7)
 functions.invalid.modify_const_arg_vertex | cannot assign: 'a' is read-only: it is a const variable (§4.3, §7)
 
-# cannot initialize a variable of type X with a value of type X (§4.1.10: no implicit conversions)
-scoping.invalid.redeclare_for_condition_variable_fragment | cannot initialize a variable of type 'int' with a value of type 'bool' (§4.1.10: no implicit conversions)
-scoping.invalid.redeclare_for_condition_variable_vertex | cannot initialize a variable of type 'int' with a value of type 'bool' (§4.1.10: no implicit conversions)
-scoping.invalid.redeclare_for_init_statement_variable_in_for_condition_fragment | cannot initialize a variable of type 'int' with a value of type 'bool' (§4.1.10: no implicit conversions)
-scoping.invalid.redeclare_for_init_statement_variable_in_for_condition_vertex | cannot initialize a variable of type 'int' with a value of type 'bool' (§4.1.10: no implicit conversions)
-scoping.invalid.redeclare_while_condition_variable_fragment | cannot initialize a variable of type 'int' with a value of type 'bool' (§4.1.10: no implicit conversions)
-scoping.invalid.redeclare_while_condition_variable_vertex | cannot initialize a variable of type 'int' with a value of type 'bool' (§4.1.10: no implicit conversions)
+# cannot initialize a variable of type X with a value of type X (no implicit conversions, §5.8)
+scoping.invalid.redeclare_for_condition_variable_fragment | cannot initialize a variable of type 'int' with a value of type 'bool' (no implicit conversions, §5.8)
+scoping.invalid.redeclare_for_condition_variable_vertex | cannot initialize a variable of type 'int' with a value of type 'bool' (no implicit conversions, §5.8)
+scoping.invalid.redeclare_for_init_statement_variable_in_for_condition_fragment | cannot initialize a variable of type 'int' with a value of type 'bool' (no implicit conversions, §5.8)
+scoping.invalid.redeclare_for_init_statement_variable_in_for_condition_vertex | cannot initialize a variable of type 'int' with a value of type 'bool' (no implicit conversions, §5.8)
 
 # function X is already declared by a prototype (§4.2.7)
 functions.invalid.double_declare_fragment | function 'func' is already declared by a prototype (§4.2.7)
@@ -565,8 +583,6 @@ scoping.invalid.use_variable_from_if_in_else_fragment | undeclared identifier 'b
 scoping.invalid.use_variable_from_if_in_else_vertex | undeclared identifier 'b'
 scoping.invalid.use_variable_from_if_in_outer_scope_fragment | undeclared identifier 'a'
 scoping.invalid.use_variable_from_if_in_outer_scope_vertex | undeclared identifier 'a'
-scoping.invalid.use_variable_from_while_condition_in_outer_scope_fragment | undeclared identifier 'b'
-scoping.invalid.use_variable_from_while_condition_in_outer_scope_vertex | undeclared identifier 'b'
 scoping.invalid.variable_not_visible_in_own_initializer_fragment | undeclared identifier 'x'
 scoping.invalid.variable_not_visible_in_own_initializer_vertex | undeclared identifier 'x'
 

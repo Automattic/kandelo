@@ -176,7 +176,11 @@ impl Checker<'_> {
             }
         };
         // A constant index must be in range (§4.1.9, §5.5, §5.6).
-        if let Some([v]) = self.constant(index).as_deref() {
+        let value = self.constant(index);
+        if value.is_none() {
+            self.dynamic_index(base, index);
+        }
+        if let Some([v]) = value.as_deref() {
             if let Some(i) = v.as_int() {
                 if i < 0 || i as u32 >= len {
                     let message = format!(
@@ -484,6 +488,17 @@ impl Checker<'_> {
                         self.quote(*sym)
                     ));
                 }
+                if self
+                    .loop_indices
+                    .iter()
+                    .any(|(i, frozen)| *i == *id && *frozen)
+                {
+                    return Err(format!(
+                        "the loop index {} cannot be assigned or passed as an out or inout \
+                         argument in the loop body (Appendix A §4)",
+                        self.quote(*sym)
+                    ));
+                }
                 if self.types.contains_sampler(v.ty) {
                     return Err(format!(
                         "{} is a sampler, which is not an l-value (§4.1.7)",
@@ -788,36 +803,6 @@ impl Checker<'_> {
                 self.type_name(ty)
             );
             self.error(e.loc, message);
-        }
-    }
-
-    pub(crate) fn loop_statement(&mut self, _s: &Stmt) {}
-
-    pub(crate) fn jump(&mut self, _s: &Stmt) {}
-
-    pub(crate) fn function_end(&mut self, _body: &Block) {}
-
-    /// Rules over the whole unit, checked at its end.
-    pub(crate) fn finish_rules(&mut self) {
-        // §7.2: a shader writes gl_FragColor or gl_FragData, not both.
-        if self.stage == Stage::Fragment {
-            let written = |c: &Self, n: &str| {
-                c.vars
-                    .iter()
-                    .any(|v| v.builtin && v.written && &c.symbols[v.name] == n)
-            };
-            if written(self, "gl_FragColor") && written(self, "gl_FragData") {
-                let loc = self
-                    .builtin_writes
-                    .iter()
-                    .map(|(_, loc)| *loc)
-                    .max_by_key(|l| (l.string, l.line))
-                    .unwrap_or_default();
-                self.error(
-                    loc,
-                    "a shader cannot assign both gl_FragColor and gl_FragData (§7.2)",
-                );
-            }
         }
     }
 }
