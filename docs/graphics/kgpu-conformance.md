@@ -24,83 +24,126 @@ attempts (default 8).
 
 ## Current results
 
-Run 2026-11-28 at commit `66a9773d00` (framebuffers and renderbuffers), on
-Firefox 155.0 (Playwright, headless). Artifacts: `deqp-gles2` `7fe8c16a…`
-(16,196,320 B), kernel `4fdd19a4…`, GPU executor `87197271…`, data
-`fdfc40b9…`, `libkandelo_gl.a` `949cf8f0…` (946,246 B). Every run used the
-default 100-case chunks with `KANDELO_CTS_MAX_ATTEMPTS=60`. Chromium and
-WebKit were not run for these families.
+Slice 3's acceptance run, 2026-11-28 at commit `f2f0e5e5a9` (all of
+slice 3: the state model, buffers, textures, framebuffers,
+`GL_OES_rgb8_rgba8` and copies between component sizes), on Playwright
+1.63.0 headless: Firefox 155.0, WebKit 26.6 and Chromium 153.0.8010.12,
+one engine at a time. Artifacts: `deqp-gles2` `aa82c127…`
+(16,197,444 B), kernel `fdf62d27…`, GPU executor `045821a5…` (51,576 B),
+data `fdfc40b9…`, `libkandelo_gl.a` `89c884ab…` (947,654 B). Every run
+used the default 100-case chunks with `KANDELO_CTS_MAX_ATTEMPTS=60`. The
+selection is slice 3's: 1,031 cases.
 
-| Family | Engine | Cases | Pass | Fail | NotSupported | Crash | Missing |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `functional.fbo.api` | Firefox | 20 | 20 | 0 | 0 | 0 | 0 |
-| `functional.fbo.completeness` | Firefox | 372 | 303 | 0 | 69 | 0 | 0 |
-| `functional.state_query.fbo` | Firefox | 3 | 3 | 0 | 0 | 0 | 0 |
-| `functional.state_query.rbo` | Firefox | 4 | 4 | 0 | 0 | 0 | 0 |
-| `functional.negative_api.buffer` (whole group) | Firefox | 19 | 19 | 0 | 0 | 0 | 0 |
-| `functional.state_query` (all nine groups) | Firefox | 396 | 364 | 0 | 0 | 32 | 0 |
-| `functional.negative_api.state` | Firefox | 31 | 20 | 0 | 0 | 11 | 0 |
+| Family | Cases | Firefox P / F / NS / C | WebKit P / F / NS / C | Chromium P / F / NS / C |
+|---|---:|---|---|---|
+| `info` | 6 | 6 / 0 / 0 / 0 | 6 / 0 / 0 / 0 | 6 / 0 / 0 / 0 |
+| `functional.prerequisite` | 3 | 3 / 0 / 0 / 0 | 3 / 0 / 0 / 0 | 3 / 0 / 0 / 0 |
+| `functional.implementation_limits` | 16 | 16 / 0 / 0 / 0 | 16 / 0 / 0 / 0 | 16 / 0 / 0 / 0 |
+| `functional.color_clear` | 19 | 19 / 0 / 0 / 0 | **12 / 7** / 0 / 0 | 19 / 0 / 0 / 0 |
+| `functional.state_query` (all nine groups) | 396 | 364 / 0 / 0 / 32 | 364 / 0 / 0 / 32 | 364 / 0 / 0 / 32 |
+| `functional.negative_api.state` | 31 | 20 / 0 / 0 / 11 | 20 / 0 / 0 / 11 | 20 / 0 / 0 / 11 |
+| `functional.negative_api.buffer` | 19 | 19 / 0 / 0 / 0 | 19 / 0 / 0 / 0 | 19 / 0 / 0 / 0 |
+| `functional.negative_api.texture` | 134 | 125 / 0 / 9 / 0 | 125 / 0 / 9 / 0 | 125 / 0 / 9 / 0 |
+| `functional.negative_api.fragment` | 15 | 15 / 0 / 0 / 0 | 15 / 0 / 0 / 0 | 15 / 0 / 0 / 0 |
+| `functional.fbo.api` | 20 | 20 / 0 / 0 / 0 | 20 / 0 / 0 / 0 | 20 / 0 / 0 / 0 |
+| `functional.fbo.completeness` | 372 | 303 / 0 / 69 / 0 | 303 / 0 / 69 / 0 | 303 / 0 / 69 / 0 |
+| **Total** | 1,031 | 910 / 0 / 78 / 43 | 903 / 7 / 78 / 43 | 910 / 0 / 78 / 43 |
 
-Every row but `functional.state_query` is that group's cases selected by
-name, since the runner's families are one level up (`functional.fbo`
-also holds render cases, which need shaders).
+P is Pass, F Fail, NS NotSupported and C Crash. No case timed out or went
+missing on any engine. `functional.state_query` by group, the same on all
+three: boolean 48/48, floats 27/27, integers 249/252, string 5/5, texture
+16/16, buffer_object 2/2, fbo 3/3, rbo 4/4, shader 10/39. The
+`negative_api` and `fbo` rows are those groups' cases selected by name,
+since the runner's families are one level up.
 
-No case fails. The 69 NotSupported cases are all
-`completeness.attachment_combinations`: 81 combinations of none,
-renderbuffer and texture at color 0, the other color points, depth and
-stencil, of which upstream runs the 12 that core GLES 2.0 can express. It
-refuses the rest with NotSupportedError: more than one color attachment
-needs `GL_NV_fbo_color_attachments`, and a depth or stencil texture needs
-`GL_OES_depth_texture` or `GL_OES_texture_stencil8`, none of which the
-driver exposes. All 12, `exists_supported`, every `renderable` case and
-both `size` cases pass.
+**NotSupported, with dEQP's reasons.** `negative_api.texture`'s nine are
+`compressedtexsubimage2d_*`: "No suitable compressed formats found"
+(`GL_NUM_COMPRESSED_TEXTURE_FORMATS` is 0). `fbo.completeness`'s 69 are
+all `attachment_combinations`: upstream runs the 12 of 81 that core GLES
+2.0 can express and refuses the rest, since more than one color
+attachment needs `GL_NV_fbo_color_attachments` and a depth or stencil
+texture needs `GL_OES_depth_texture` or `GL_OES_texture_stencil8`.
 
-Completeness is reported per §4.4.5, as the
-[architecture](../architecture.md) describes (userspace driver,
-framebuffer objects). Two choices are visible in these results:
+**Crashes: every one needs slice 4.** Each is the driver's loud abort in a
+shader or program function (slice 3 plan, decision D3), identical on all
+three engines:
 
-- **RGBA and RGB textures of bytes are incomplete attachments.** Table 4.5
-  lists only renderbuffer formats; dEQP, after Khronos bug 7333, takes
-  the unsized RGBA/4444, RGBA/5551 and RGB/565 textures as
-  color-renderable and requires RGBA/UNSIGNED_BYTE and RGB/UNSIGNED_BYTE
-  textures to be incomplete unless `GL_OES_rgb8_rgba8` is exposed. The
-  driver follows that. Programs that render into byte textures, which is
-  most GLES 2 programs that render to textures, need that extension;
-  WebGL 2 renders to RGBA8 and RGB8, so exposing it is possible.
-- **Depth and stencil attached together are `FRAMEBUFFER_UNSUPPORTED`.**
-  WebGL 2 makes different depth and stencil images unsupported, and no
-  GLES 2.0 format is both, so the driver reports every such framebuffer
-  unsupported, which §4.4.5 allows and dEQP accepts.
+| Function not implemented yet | `state_query` | `negative_api.state` |
+|---|---:|---:|
+| `glCreateShader` | 14 | 3 |
+| `glGetShaderPrecisionFormat` | 12 | 1 |
+| `glCreateProgram` | 6 | 5 |
+| `glIsProgram` | 0 | 2 |
 
-`negative_api.buffer.read_pixels`, which failed at `ce8edac302`, passes:
-`glReadPixels` with `LUMINANCE` or `LUMINANCE_ALPHA` is now
-`GL_INVALID_OPERATION` (Ruling S14). Its renderbuffer, attachment and
-storage cases, which crashed in unimplemented functions, pass.
+**WebKit `color_clear`: 7 failures, cause not found.** `masked_rgb`,
+`masked_rgba`, `masked_scissored_rgb`, `masked_scissored_rgba`,
+`scissored_rgb`, `scissored_rgba` and `short_scissored_rgb` fail their
+image comparison. Each result is one color over the whole 512x512 buffer:
+the last clear's color, as if its scissor box and color mask were
+ignored. What is known:
 
-`functional.state_query` by group: boolean 48/48, floats 27/27, integers
-249/252, string 5/5, texture 16/16, shader 10/39, buffer_object 2/2, fbo
-3/3, rbo 4/4. Against the buffers run, ten more pass: `fbo` 3, `rbo` 4
-and the three `renderbuffer_binding_*` integer cases. In
-`negative_api.state`, `get_framebuffer_attachment_parameteriv`,
-`get_renderbuffer_parameteriv` and `is_renderbuffer` now pass.
+- It is deterministic in the family's order (alphabetical): a second run
+  of the family failed the same seven. It needs history.
+  `short_scissored_rgb` passes alone and after the eight cases that
+  precede it in upstream's order. `masked_rgb` passes after any one of
+  `complex_rgb`, `long_masked_rgb` and `long_rgb`, after both
+  `long_masked_*` cases, and after `complex_*` with `long_masked_*` or
+  `long_masked_*` with `long_*`. It fails only after all six cases before
+  it (`complex_*`, `long_masked_*`, `long_*`). Once it fails, every later
+  masked or scissored case in the chunk fails too.
+- With a 1x1 `readPixels` after every clear in the WebGL 2 backend, the
+  failing case passes. That probe was a temporary diagnostic and is not in
+  the tree.
+- The driver sends the same stream to every engine. A standalone WebGL 2
+  page with no Kandelo code, using the backend's exact call sequence per
+  clear (an RGBA8 and D24S8 framebuffer object on a 1x1
+  `OffscreenCanvas` in a worker, with dEQP's random scissor boxes and
+  masks, and 6,000 earlier masked and scissored clears), reads back
+  correctly on WebKit 26.6.
 
-Every remaining crash is the driver's loud abort in a shader or program
-function, which slice 4 implements (plan decision D3):
+So the defect is not located. It may be in WebKit or in how the GPU worker
+drives it, and no WebKit defect is claimed. Evidence is in
+`.context/s3t7-kgpu-cts/webkit-color-clear/` of the producing worktree:
+the reproductions, images and bisection case tables.
 
-| Function not implemented yet | Crashed cases | Owner |
-|---|---:|---|
-| `glCreateShader` | 14 (`state_query`), 3 (`negative_api.state`) | slice 4 |
-| `glCreateProgram`, `glIsProgram` | 6 + 5 + 2 | slice 4 |
-| `glGetShaderPrecisionFormat` | 12 + 1 | slice 4 |
+**`GL_OES_rgb8_rgba8` (Ruling S16)** changes dEQP's expectations, not
+these counts. Firefox at `d4bedd42e6` gave the same 303 Pass and 69
+NotSupported in `fbo.completeness` as before the extension. With the
+extension, `renderable.renderbuffer.color0.rgba8` expects "one of
+GL_FRAMEBUFFER_UNSUPPORTED or GL_FRAMEBUFFER_COMPLETE" and receives
+`COMPLETE`. Without it, the case expected `GL_INVALID_ENUM` from
+`glRenderbufferStorage`, and received it. RGBA and RGB byte textures are
+now complete attachments where they were `INCOMPLETE_ATTACHMENT`. The 69
+NotSupported cases need other extensions, so the count does not change.
 
-Framebuffer objects also clear and read on a real renderer in
-`apps/browser-demos/test/kgpu-egl-clear.spec.ts`
-(`programs/kgpu-egl-fbo.c`), which dEQP's `fbo.api` and `completeness`
-families do not do: they only check errors, queries and statuses.
+**Copies between component sizes (Ruling S17)** are not in these
+families; dEQP copies textures only in its shader-based texture families.
+`programs/kgpu-egl-fbo.c` covers them in `kgpu-egl-clear.spec.ts`, and
+passes on all three engines. It passed on all three *before* the executor
+converted these copies too: the engines accept the single copy that ES
+3.0.6 §3.8.5 refuses ([architecture](../architecture.md), textures).
 
-Evidence for these runs is kept in `.context/s3t6-kgpu-cts/` of the
-producing worktree (selector lists, the run script, and each run's summary
-and per-case table).
+**WebKit completed the whole selection.** Each crash restarts its chunk in
+a fresh kernel, which on JavaScriptCore provisions the memory group's
+whole 1 GiB backing again
+([`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)).
+The 43 crash attempts all fit; `maximumPages` stays 16384. The runner's
+`page.route` delivery of the GPU executor module works on WebKit.
+
+Evidence for these runs is kept in `.context/s3t7-kgpu-cts/` of the
+producing worktree: the selectors, `runs.sh`, and each run's
+`summary.json` and `cases.tsv`.
+
+### Results with framebuffers
+
+Run 2026-11-28 at commit `66a9773d00`, on Firefox 155.0 only, with the
+same settings. Superseded above, with the same counts on Firefox:
+`functional.fbo.api` 20/20, `functional.fbo.completeness` 303 Pass and 69
+NotSupported, `functional.state_query.fbo` 3/3 and `.rbo` 4/4,
+`functional.negative_api.buffer` 19/19, `functional.state_query` 364 Pass
+and 32 Crash, and `functional.negative_api.state` 20 Pass and 11 Crash.
+`negative_api.buffer.read_pixels`, which failed at `ce8edac302`, passed
+from then on (Ruling S14). Evidence is in `.context/s3t6-kgpu-cts/`.
 
 ### Results with buffers
 
@@ -164,6 +207,8 @@ body had run with sane values; that record is in this file's history.
 
 These are open limits of the stack or of this record, not results.
 
+- **WebKit `color_clear`.** Seven cases fail on WebKit only, with the
+  cause not found (above).
 - **Stream retention is bounded by polling, not capped.** The driver keeps
   each submitted stream and upload staging copy until it retires. A flush
   holding eight streams, or more than 16 MiB of staging, polls the oldest;
@@ -172,16 +217,18 @@ These are open limits of the stack or of this record, not results.
   destroyed with unretired work is not leaked: it waits on the driver's
   retiring list until its work retires, then is freed and destroyed
   (ruling S13, [architecture](../architecture.md), command buffers).
-- **The per-flush poll cost is unmeasured.** Past eight held streams each
-  flush makes one zero-timeout `kgpu wait`. No benchmark has measured it.
-- **WebKit is not run yet.** Each runner attempt provisions the memory
-  group's whole 1 GiB backing up front on JavaScriptCore
-  ([`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)),
-  and whether repeated attempts fit WebKit's reservation budget is
-  untested. Slice 3's last task runs WebKit.
-- **Executor routing on WebKit.** The runner serves the GPU executor
-  module through Playwright's `page.route`. Chromium's `info` and
-  `prerequisite` runs above show it works there; WebKit is not run.
+- **Two costs are unmeasured.** Past eight held streams each flush makes
+  one zero-timeout `kgpu wait`. The GPU worker reads WebGL's `getError`
+  after each texture image, copy, blit, parameter, buffer fill, storage,
+  attachment and framebuffer-object clear, and each is a synchronous round
+  trip to the renderer. Neither has been benchmarked, so no performance
+  claim is made.
+- **`./run.sh test browser-memory` is waived** for slice 3 (Ruling R20):
+  no shipped image opens the kgpu device yet. Slice 3 added GPU-worker
+  objects with their own lifetimes, so it is due when slice 6 moves the
+  demos.
+- **Drawing is slice 4.** Every shader, program, uniform and draw entry
+  point aborts (decision D3), so dEQP's rendering families are not run.
 
 ## Defects found and fixed
 

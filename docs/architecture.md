@@ -7854,9 +7854,10 @@ size, such as the RGBA8 surface into an `UNSIGNED_SHORT_4_4_4_4` image or
 a 4444 buffer into a `LUMINANCE_ALPHA` one (§3.7.2). ES 3.0.6 §3.8.5,
 which WebGL 2 follows, refuses one: an unsized image's type checks use its
 sized effective format (Table 3.12), whose component sizes must exactly
-match the source's, luminance counted as red. Firefox 155, Chromium 153
-and WebKit accept these copies anyway, but the executor does not rely on
-that (Ruling S17). When `kgpu_stream::tex::copy_converts` finds a size
+match the source's, luminance counted as red. Firefox 155.0, Chromium
+153.0.8010.12 and WebKit 26.6 (Playwright) accept these copies anyway:
+`programs/kgpu-egl-fbo.c`'s copies passed on all three before the executor
+converted them. The executor does not rely on that (Ruling S17). When `kgpu_stream::tex::copy_converts` finds a size
 that differs, it makes the copy in steps every conformant WebGL 2 takes,
 with no guest wait: into an `RGB` or `RGBA` image, a blit of the
 rectangle from the bound color buffer into the image, attached for the
@@ -8310,6 +8311,18 @@ over a fake device that decodes every submitted stream and, at every submit
 and wait, checks that each unretired stream still holds the bytes submitted.
 `programs/kgpu-egl-clear.c` uses only the Khronos headers. It clears a 16x8
 pbuffer and reads it back on Node and in each browser engine.
+`programs/kgpu-egl-fbo.c` does the same through framebuffer objects, and
+copies between component sizes (Ruling S17).
+
+Upstream dEQP-GLES2 runs on the driver too (slice 3 plan, decision D1):
+the test-support package
+[`graphics-cts-kgpu`](../packages/registry/graphics-cts-kgpu/README.md)
+links the pinned VK-GL-CTS to `libkandelo_gl.a` through a surfaceless and
+pbuffer dEQP platform, and `scripts/run-graphics-cts.sh gles2 <engine>
+<selector> --stack kgpu` runs it in a trusted memory group with the kgpu
+GPU worker, in Firefox, WebKit and Chromium (Node has no WebGL 2 without
+an embedder). The results per family and engine, and what each crash is,
+are in [kgpu conformance](graphics/kgpu-conformance.md).
 
 ### Known gaps
 
@@ -8324,10 +8337,25 @@ pbuffer and reads it back on Node and in each browser engine.
   works only while the machine has a single memory-group backing.
 - **Exit waits for the GPU.** A process's exit is not published until its
   in-flight work retires or the device resets. Linux decouples the two.
-- **Error attribution.** The WebGL 2 backend reads `getError()` only when
-  it creates a surface and after read pixels. A GL error left by one
-  context can therefore fault another context's readback, and errors from
-  clears are never reported.
+- **Error attribution and its cost.** The WebGL 2 backend reads
+  `getError()` after each call whose refusal it must report: surface
+  creation, reads, texture images, copies and blits, parameters, mipmaps,
+  buffer fills, renderbuffer storage, attachments and clears into
+  framebuffer objects. Clears of a surface are not checked, so an error
+  one leaves would fault the next checked call, which may be another
+  context's. Each check is a synchronous round trip to the renderer in
+  the GPU worker (not a guest wait), and none has been measured.
+- **The per-flush poll is unmeasured.** A flush that holds eight submitted
+  streams, or more than 16 MiB of upload staging, makes one zero-timeout
+  `kgpu wait` to retire the oldest. No benchmark has measured it.
+- **WebKit clears after a long history.** Seven dEQP `color_clear` cases
+  fail on WebKit 26.6 only: after enough earlier clears in the same
+  context, clears there behave as if the scissor box and color mask were
+  ignored. The cause is not found ([kgpu conformance](graphics/kgpu-conformance.md)).
+- **No drawing yet.** Shaders, programs, uniforms and draws are slice 4
+  (the slice 3 plan's decisions D2 and D3): each of those entry points
+  writes `kandelo-gl: <function> not implemented` and aborts, and dEQP
+  records that case as a crash.
 - **Lost-context status.** The executor's errno for a lost context is not
   passed on. A wait reports only `-5`.
 - **Bounds not yet tightened.** Context ids are never reused, so 2^32
@@ -8335,8 +8363,10 @@ pbuffer and reads it back on Node and in each browser engine.
   budgeted, but no production caller checks the machine's declared
   reservation against it.
 - **Evidence not yet gathered.** `./run.sh test browser-memory` has not
-  run against kgpu. It was waived for slices 1 and 2, because no shipped
-  image opens the device. In the browser, pins are checked only after each
+  run against kgpu. It was waived for slices 1 to 3 (Ruling R20), because
+  no shipped image opens the device; slice 3 added GPU-worker objects with
+  lifetimes of their own (textures, buffers, renderbuffers, framebuffers,
+  the blit framebuffer), so it is due when slice 6 moves the demos. In the browser, pins are checked only after each
   exit, not while work is held; Node covers the held case. Native Safari
   and iOS are unverified.
 - **Surfaceless and pbuffer only.** The driver has no GBM or Wayland

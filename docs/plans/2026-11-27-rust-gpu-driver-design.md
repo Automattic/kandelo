@@ -317,6 +317,31 @@ reviewed series.
    See the [slice 2 plan](2026-11-28-rust-gpu-slice2-plan.md).
 3. **State model by area,** driven by conformance families: buffers, textures
    and formats, framebuffers, draw state, drawing, queries and errors.
+   *As built (2026-11-28):* the whole GLES 2.0 context state, buffers,
+   textures and formats, renderbuffers and framebuffers (with
+   `GL_OES_rgb8_rgba8`), queries and errors, executed on the GPU worker
+   where they need the GPU. Two changes to the plan
+   ([slice 3 plan](2026-11-28-rust-gpu-slice3-plan.md), decisions D1-D4):
+   - **D1: the dEQP runner moved here from slice 6.** A state model
+     "driven by conformance families" needs the families to run on it, so
+     a test-support dEQP GLES2 build (`graphics-cts-kgpu`) links
+     `libkandelo_gl.a` on a surfaceless/pbuffer platform and runs in a
+     memory group in Firefox, WebKit and Chromium
+     ([results](../graphics/kgpu-conformance.md)). The demos still move in
+     slice 6, and the old-stack runner is unchanged until slice 8.
+   - **D2: drawing moved to slice 4.** Draws need linked programs, which
+     need the GLSL front end. Slice 3 models vertex-attribute and program
+     binding state, so queries and dEQP's per-case reset work, and every
+     shader, program, uniform and draw entry point aborts loudly as not
+     implemented (D3).
+
+   Slice 4 also owes the buffer twins of Ruling S15: WebGL 2 fixes a
+   buffer's type (element or other data) at its first bind (WebGL 2.0
+   §5.1), and GLES 2.0 does not, so each GLES buffer gets a WebGL buffer of
+   each kind it is used as, created at first use of that kind; the second
+   is seeded by `getBufferSubData` in the GPU worker (no guest wait), every
+   data call updates all of them, and the element twin is filled through
+   `ELEMENT_ARRAY_BUFFER` under an upload vertex array of its own.
 4. **GLSL ES 1.00 front end,** link rules, reflection and GLSL ES 3.00 output.
 5. **Presentation and KMS** in the GPU worker; fences from completions;
    EGL on GBM and Wayland (moved from slice 2).
