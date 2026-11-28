@@ -114,7 +114,7 @@ impl Emitter<'_> {
     /// Emits `e`.
     pub(super) fn expr(&mut self, e: &Expr, out: &mut String) {
         match &e.kind {
-            ExprKind::Identifier(_, id) => self.reference(*id, out),
+            ExprKind::Identifier(sym, id) => self.reference(*sym, *id, out),
             ExprKind::IntConstant(v) => int_literal(*v as i32, out),
             ExprKind::FloatConstant(f) => float_literal(*f, out),
             ExprKind::BoolConstant(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -392,8 +392,12 @@ impl Emitter<'_> {
     /// A variable where an expression names it: a built-in constant as the
     /// declaration the header makes of it (`_gMaxDrawBuffers`, ...), an
     /// aliased attribute as its view of the shared inputs.
-    fn reference(&mut self, id: VarId, out: &mut String) {
+    fn reference(&mut self, sym: crate::symbol::Symbol, id: VarId, out: &mut String) {
         if id == VarId::NONE {
+            // The checker resolves every identifier of a shader that
+            // compiles; should one be left, it keeps its renamed name.
+            debug_assert!(false, "an unresolved identifier in a checked shader");
+            self.long.user(out, &self.unit.symbols[sym]);
             return;
         }
         let v = self.var(id);
@@ -570,7 +574,39 @@ impl Emitter<'_> {
     /// expression's value is the clamped element's.
     fn guarded_store(&mut self, lv: &Expr, store: Store, rhs: Option<&Expr>, out: &mut String) {
         let Some(mut path) = self.path(lv) else {
-            self.expr(lv, out);
+            // Every l-value roots at a variable (§5.8), so this cannot
+            // happen in a checked shader. Should it, the store is kept,
+            // through clamped indices, rather than dropped.
+            debug_assert!(false, "a dynamically indexed l-value with no root variable");
+            let mut target = String::new();
+            self.expr(lv, &mut target);
+            out.push('(');
+            match store {
+                Store::Assign(op) => {
+                    out.push_str(&target);
+                    out.push_str(assign_text(op));
+                    if let Some(r) = rhs {
+                        self.expr(r, out);
+                    }
+                }
+                Store::Unary(op @ (UnaryOp::PostIncrement | UnaryOp::PostDecrement)) => {
+                    out.push_str(&target);
+                    out.push_str(if op == UnaryOp::PostIncrement {
+                        "++"
+                    } else {
+                        "--"
+                    });
+                }
+                Store::Unary(op) => {
+                    out.push_str(if op == UnaryOp::PreIncrement {
+                        "++"
+                    } else {
+                        "--"
+                    });
+                    out.push_str(&target);
+                }
+            }
+            out.push(')');
             return;
         };
         let mut items = Vec::new();

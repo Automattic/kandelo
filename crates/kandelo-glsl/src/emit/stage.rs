@@ -593,6 +593,10 @@ impl Emitter<'_> {
                         let _ = writeln!(out, "layout(location={at}) in {decl};");
                     }
                     None => {
+                        // The linker reports every attribute a shader uses
+                        // as active, with a location. Should one have none,
+                        // the driver assigns it, and the map lacks it.
+                        debug_assert!(false, "a used attribute the linker did not place");
                         let _ = writeln!(out, "in {decl};");
                     }
                 }
