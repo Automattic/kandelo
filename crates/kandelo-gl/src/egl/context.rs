@@ -50,6 +50,9 @@ pub struct Context {
     pub(crate) cmds: CommandBuffer,
     /// The OpenGL ES state, errors included.
     pub(crate) gl: gles::State,
+    /// The entry point that last queued or flushed work, which names the
+    /// retiring-list poll its submission triggers (`gles::with_context`).
+    pub(crate) call: &'static str,
 }
 
 impl Context {
@@ -73,7 +76,8 @@ impl Context {
 
     /// Queues `command`. A lost context queues nothing, and a failed
     /// submission on the way (a full stream) loses the context.
-    pub(crate) fn push(&mut self, dev: &mut impl Device, call: &str, command: Command) {
+    pub(crate) fn push(&mut self, dev: &mut impl Device, call: &'static str, command: Command) {
+        self.call = call;
         if self.lost {
             return;
         }
@@ -87,10 +91,11 @@ impl Context {
     pub(crate) fn push_upload(
         &mut self,
         dev: &mut impl Device,
-        call: &str,
+        call: &'static str,
         command: impl FnOnce(u32) -> Command,
         staging: Vec<u8>,
     ) {
+        self.call = call;
         if self.lost {
             return;
         }
@@ -117,7 +122,7 @@ impl Context {
 
     /// Queues what brings the executor's viewport and clear color to the GL
     /// state, if a surface is bound.
-    pub(crate) fn sync_gl(&mut self, dev: &mut impl Device, call: &str) {
+    pub(crate) fn sync_gl(&mut self, dev: &mut impl Device, call: &'static str) {
         for command in self.gl.sync().into_iter().flatten() {
             self.push(dev, call, command);
         }
@@ -135,7 +140,8 @@ impl Context {
     /// Submits the queued commands without waiting and returns the
     /// submission's sequence number, `None` if nothing was queued. `Err`
     /// means the context is lost (now or before); its queue is discarded.
-    pub fn flush(&mut self, dev: &mut impl Device, call: &str) -> core::result::Result<Option<u64>, ()> {
+    pub fn flush(&mut self, dev: &mut impl Device, call: &'static str) -> core::result::Result<Option<u64>, ()> {
+        self.call = call;
         if self.lost {
             self.cmds.discard();
             return Err(());
@@ -143,7 +149,7 @@ impl Context {
         self.cmds.flush(dev).map_err(|errno| self.fail(call, "submit", errno))
     }
 
-    fn bind_name(&mut self, dev: &mut impl Device, call: &str, name: u32) {
+    fn bind_name(&mut self, dev: &mut impl Device, call: &'static str, name: u32) {
         if self.bound_name != name {
             self.push(dev, call, Command::SurfaceBind { surface: name });
             self.bound_name = name;
@@ -278,6 +284,7 @@ impl Driver {
                 storage_count: 0,
                 cmds: CommandBuffer::new(kgpu),
                 gl: gles::State::new(),
+                call: "eglCreateContext",
             });
             Ok(handle)
         });
@@ -319,7 +326,7 @@ impl Driver {
     /// `eglMakeCurrent`.
     pub fn make_current(&mut self, dev: &mut impl Device, dpy: usize, draw: usize, read: usize, context: usize) -> EGLBoolean {
         let result = self.make_current_inner(dev, dpy, draw, read, context);
-        self.poll_retiring(dev);
+        self.poll_retiring(dev, "eglMakeCurrent");
         thread::report(result.map(|()| EGL_TRUE as EGLBoolean), EGL_FALSE as EGLBoolean)
     }
 
@@ -460,7 +467,7 @@ impl Driver {
     /// Releases the calling thread's current context, if any: it is flushed
     /// and marked no longer current, and anything marked for deletion that
     /// is now unused is destroyed (§3.7.3, §3.2).
-    pub(crate) fn release_current(&mut self, dev: &mut impl Device, call: &str) {
+    pub(crate) fn release_current(&mut self, dev: &mut impl Device, call: &'static str) {
         let Some(p) = self.current() else {
             thread::set_current(None);
             return;
@@ -483,7 +490,7 @@ impl Driver {
     /// current: a surface's storage is released into its context's stream
     /// (then the context is flushed if no thread has it current), and a
     /// context's kgpu context is destroyed with every surface it holds.
-    pub(crate) fn reap(&mut self, dev: &mut impl Device, call: &str) {
+    pub(crate) fn reap(&mut self, dev: &mut impl Device, call: &'static str) {
         let dead_surfaces: Vec<usize> =
             self.surfaces.values().filter(|s| s.deleted && s.thread.is_none()).map(|s| s.handle).collect();
         for handle in dead_surfaces {
@@ -518,7 +525,12 @@ impl Driver {
             // only once they retire (Ruling S13, `gles::cmdbuf`).
             match c.cmds.poll_retired(dev) {
                 Ok(true) => destroy_kgpu(dev, call, c.kgpu),
-                Ok(false) => self.retiring.push(c.cmds),
+                Ok(false) => {
+                    // Only submitted work can still be read by the GPU;
+                    // what was never submitted is dropped now.
+                    c.cmds.trim_for_retiring();
+                    self.retiring.push(c.cmds);
+                }
                 Err(errno) => {
                     crate::diag(format_args!("{call}: kgpu wait failed: {}", crate::Errno(errno)));
                     destroy_kgpu(dev, call, c.kgpu);
@@ -556,7 +568,7 @@ impl Driver {
             let current = self.current().filter(|c| c.surface == surface).ok_or(EGL_BAD_SURFACE)?;
             let c = self.contexts.get_mut(&current.context).expect("current");
             let flushed = c.flush(dev, "eglSwapBuffers");
-            self.poll_retiring(dev);
+            self.poll_retiring(dev, "eglSwapBuffers");
             flushed.map_err(|()| EGL_CONTEXT_LOST)?;
             Ok(EGL_TRUE as EGLBoolean)
         });
@@ -587,7 +599,7 @@ impl Driver {
                 } else {
                     let c = self.contexts.get_mut(&current.context).expect("current");
                     let flushed = c.flush(dev, "eglWaitClient");
-                    self.poll_retiring(dev);
+                    self.poll_retiring(dev, "eglWaitClient");
                     flushed.map(|_| EGL_TRUE as EGLBoolean).map_err(|()| EGL_CONTEXT_LOST)
                 }
             }
@@ -634,7 +646,7 @@ impl Driver {
     /// the bound API. It cannot fail.
     pub fn release_thread(&mut self, dev: &mut impl Device) -> EGLBoolean {
         self.release_current(dev, "eglReleaseThread");
-        self.poll_retiring(dev);
+        self.poll_retiring(dev, "eglReleaseThread");
         thread::reset_api();
         thread::set_error(EGL_SUCCESS);
         EGL_TRUE as EGLBoolean

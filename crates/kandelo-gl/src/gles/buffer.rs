@@ -32,10 +32,19 @@
 //!   leaves it undefined.
 //!
 //! GLES 2.0 lets one buffer serve as both a vertex and an index buffer;
-//! WebGL 2 fixes a buffer's type the first time it is bound to either
-//! target (WebGL 2.0 §5.1). The stream therefore carries no target: the
-//! executor's backend fills stores through a copy binding, which fixes no
-//! type, and slice 4's draws own that lowering.
+//! WebGL 2 fixes a buffer's type at its first bind (WebGL 2.0 §5.1): an
+//! `ELEMENT_ARRAY_BUFFER` bind makes it element data, and any other,
+//! `COPY_READ_BUFFER` and `COPY_WRITE_BUFFER` included, other data, which
+//! can never be bound as indices. The stream carries no target. The
+//! executor's WebGL 2 backend fills stores through `COPY_WRITE_BUFFER`, so
+//! every executor buffer is other data; slice 3 binds no index buffer.
+//! Slice 4's plan (Ruling S15): up to two WebGL buffers per GLES2 buffer,
+//! an element twin and an other-data twin, each created lazily at its
+//! first use of that kind. When the second is created, the GPU worker
+//! copies its contents from the first with `getBufferSubData`, with no
+//! guest wait; data ops update every twin that exists; the element twin
+//! is filled through `ELEMENT_ARRAY_BUFFER` with a dedicated upload VAO
+//! bound, so the application's VAO state is untouched.
 
 use super::state::ExecNames;
 use super::*;

@@ -237,7 +237,7 @@ fn texture_call<G: Gpu>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) -> 
 }
 
 /// Queues `commands`, in order.
-fn push_all(c: &mut Context, dev: &mut impl Device, call: &str, commands: Vec<Command>) {
+fn push_all(c: &mut Context, dev: &mut impl Device, call: &'static str, commands: Vec<Command>) {
     for command in commands {
         c.push(dev, call, command);
     }

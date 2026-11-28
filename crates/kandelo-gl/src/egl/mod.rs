@@ -331,8 +331,9 @@ impl Driver {
     /// destroyed (Ruling S13). Any other errno is a defect: it is reported,
     /// the memory the GPU might still read is never freed, and the kgpu
     /// context is destroyed. Called after any submission, by
-    /// `eglMakeCurrent` and by `eglTerminate`.
-    pub(crate) fn poll_retiring(&mut self, dev: &mut impl Device) {
+    /// `eglMakeCurrent` and by `eglTerminate`; `call` is that entry point,
+    /// which a diagnostic names.
+    pub(crate) fn poll_retiring(&mut self, dev: &mut impl Device, call: &str) {
         let mut i = 0;
         while i < self.retiring.len() {
             match self.retiring[i].poll_retired(dev) {
@@ -341,10 +342,10 @@ impl Driver {
                     let cmds = self.retiring.swap_remove(i);
                     let kgpu = cmds.kgpu();
                     if let Err(errno) = done {
-                        crate::diag(format_args!("eglDestroyContext: kgpu wait failed: {}", crate::Errno(errno)));
+                        crate::diag(format_args!("{call}: kgpu wait failed: {}", crate::Errno(errno)));
                     }
                     drop(cmds);
-                    context::destroy_kgpu(dev, "eglDestroyContext", kgpu);
+                    context::destroy_kgpu(dev, call, kgpu);
                 }
             }
         }
@@ -354,6 +355,13 @@ impl Driver {
     #[cfg(test)]
     pub(crate) fn retiring_for_test(&self) -> usize {
         self.retiring.len()
+    }
+
+    /// The bytes the retiring command buffers hold beyond their submitted
+    /// work: unsubmitted records and staging, and spare allocations.
+    #[cfg(test)]
+    pub(crate) fn retiring_extra_for_test(&self) -> usize {
+        self.retiring.iter().map(gles::CommandBuffer::extra_for_test).sum()
     }
 
     /// The fork child's reset (`entry`'s `pthread_atfork` child handler).

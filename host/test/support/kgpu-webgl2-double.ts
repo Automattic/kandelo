@@ -13,8 +13,12 @@
 // image (size, format, type and bytes, as WebGL 2 stores the ES 2 unsized
 // formats), the four sampling parameters, UNPACK_ALIGNMENT, copies from the
 // bound framebuffer and generateMipmap's level sizes. And it models buffers:
-// stores, usages, sub-data bounds and WebGL 2's buffer type, which the first
-// ARRAY_BUFFER or ELEMENT_ARRAY_BUFFER bind fixes (WebGL 2.0 §5.1).
+// stores, usages, sub-data bounds and WebGL 2's buffer type (WebGL 2.0
+// §5.1): the first bind of an undefined-type buffer fixes it, to element
+// data at ELEMENT_ARRAY_BUFFER and to other data at any other target,
+// COPY_READ_BUFFER and COPY_WRITE_BUFFER included; an element buffer may
+// still bind to the copy targets, and an other-data buffer never to
+// ELEMENT_ARRAY_BUFFER.
 // Anything else throws, so a backend that starts using more of WebGL fails
 // loudly here instead of passing against a no-op. Browsers verify the real
 // thing.
@@ -56,8 +60,8 @@ export interface DoubleTexture {
   target: number; images: Map<string, DoubleImage>; params: Map<number, number>; deleted: boolean;
 }
 
-/** A buffer: its store, its usage, and its WebGL buffer type once an
- * ARRAY_BUFFER or ELEMENT_ARRAY_BUFFER bind has fixed it. */
+/** A buffer: its store, its usage, and its WebGL buffer type once its
+ * first bind has fixed it (WebGL 2.0 §5.1). */
 export interface DoubleBuffer { data: Uint8Array; usage: number; type: 'element' | 'other' | null; deleted: boolean }
 
 /** A renderbuffer: RGBA8 `pixels`, or `depth` (and, for DEPTH24_STENCIL8,
@@ -193,10 +197,20 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     bindBuffer(target: number, buffer: DoubleBuffer | null) {
       if (![ARRAY_BUFFER, ELEMENT_ARRAY_BUFFER, COPY_READ_BUFFER, COPY_WRITE_BUFFER].includes(target)) return fail(INVALID_ENUM);
       if (buffer?.deleted) return fail(INVALID_OPERATION);
-      if (buffer && (target === ARRAY_BUFFER || target === ELEMENT_ARRAY_BUFFER)) {
-        const type = target === ELEMENT_ARRAY_BUFFER ? 'element' : 'other';
-        if (buffer.type !== null && buffer.type !== type) return fail(INVALID_OPERATION);
-        buffer.type = type;
+      if (buffer) {
+        // WebGL 2.0 §5.1: an element buffer binds to ELEMENT_ARRAY_BUFFER
+        // and the copy targets only; an other-data buffer anywhere but
+        // ELEMENT_ARRAY_BUFFER; an undefined-type buffer takes its type
+        // from this bind, the copy targets giving other data.
+        const copy = target === COPY_READ_BUFFER || target === COPY_WRITE_BUFFER;
+        if (target === ELEMENT_ARRAY_BUFFER) {
+          if (buffer.type === 'other') return fail(INVALID_OPERATION);
+          buffer.type = 'element';
+        } else if (buffer.type === 'element') {
+          if (!copy) return fail(INVALID_OPERATION);
+        } else {
+          buffer.type = 'other';
+        }
       }
       bufferBindings.set(target, buffer);
     },

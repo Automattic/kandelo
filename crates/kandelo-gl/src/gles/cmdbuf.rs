@@ -326,11 +326,30 @@ impl CommandBuffer {
         Ok(Some(seqno))
     }
 
+    /// Before the command buffer joins the driver's retiring list: drops
+    /// what the GPU can never read (the unsubmitted records and their
+    /// staging, and the spare stream allocation), keeping only the
+    /// submitted streams and uploads still in flight.
+    pub fn trim_for_retiring(&mut self) {
+        self.discard();
+        self.bytes = Vec::new();
+        self.buffers = Vec::new();
+        self.staging = Vec::new();
+        self.spare = Vec::new();
+    }
+
     /// Drops the queued records without submitting them.
     pub fn discard(&mut self) {
         self.bytes.clear();
         self.buffers.clear();
         self.staging.clear();
+    }
+
+    /// What the command buffer holds beyond its submitted work, for tests:
+    /// unsubmitted record and staging bytes, and the spare's capacity.
+    #[cfg(test)]
+    pub(crate) fn extra_for_test(&self) -> usize {
+        self.bytes.capacity() + self.buffers.len() + self.staging.iter().map(Vec::len).sum::<usize>() + self.spare.capacity()
     }
 
     /// The bytes a flush would submit now, header included, for tests.

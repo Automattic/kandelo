@@ -7859,10 +7859,20 @@ upload). An unknown or duplicate name, a usage other than `STREAM_DRAW`,
 the store, and a source that is not READ or holds fewer than the size
 each fault the context. The stream carries no buffer target: GLES 2.0 lets
 one buffer hold vertices and indices, while WebGL 2 fixes a buffer's type
-at its first `ARRAY_BUFFER` or `ELEMENT_ARRAY_BUFFER` bind (WebGL 2.0
-§5.1). So the WebGL 2 backend fills stores through the `COPY_WRITE_BUFFER`
-binding, which fixes no type, and checks `getError` after each fill;
-binding for draws is slice 4's. Destroying a context deletes its buffers.
+at its first bind (WebGL 2.0 §5.1): `ELEMENT_ARRAY_BUFFER` makes it
+element data, and any other target, `COPY_READ_BUFFER` and
+`COPY_WRITE_BUFFER` included, makes it other data, which can never be
+bound as indices. The WebGL 2 backend fills stores through
+`COPY_WRITE_BUFFER` and checks `getError` after each fill, so every
+executor buffer is other data; slice 3 binds no index buffer. Slice 4's
+plan (Ruling S15) gives each GLES2 buffer up to two WebGL buffers, an
+element twin and an other-data twin, each created lazily at its first use
+of that kind. When the second is created, the GPU worker copies its
+contents from the first with `getBufferSubData`, with no guest wait; data
+ops update every twin that exists; and the element twin is filled through
+`ELEMENT_ARRAY_BUFFER` with a dedicated upload VAO bound, so the
+application's VAO state is untouched. Destroying a context deletes its
+buffers.
 
 The executor accepts a context only from a renderer that meets every
 limit behind the driver's fixed implementation values

@@ -413,6 +413,8 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     bufferData(context, name, size, usage, data) {
       const buffer = contexts.get(context)?.buffers.get(name);
       if (!buffer) return -ENOENT;
+      // WebGL 2.0 §5.1: this bind makes the buffer other data, never an
+      // index buffer; slice 4's element twins (Ruling S15) lower indices.
       gl.bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
       // Without data WebGL 2 zero-fills the store.
       gl.bufferData(GL.COPY_WRITE_BUFFER, data ?? size, usage);

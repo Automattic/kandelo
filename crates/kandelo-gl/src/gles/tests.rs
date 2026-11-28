@@ -745,7 +745,7 @@ fn a_retiring_context_lost_to_eio_is_freed() {
 }
 
 #[test]
-fn terminate_drains_retiring_contexts() {
+fn terminate_polls_retiring_contexts() {
     let mut g = Gl::init();
     let (c, kgpu) = context_with_uploads(&mut g);
     assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
@@ -768,6 +768,86 @@ fn terminate_drains_retiring_contexts() {
     assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
     assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
     assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test(), g.dev.unread_of(kgpu)), (1, 0, 0));
+}
+
+#[test]
+fn a_failed_poll_at_destroy_never_frees_and_destroys_once() {
+    // A wait answering an errno other than ETIME or EIO is a defect whose
+    // effect on the GPU's reads is unknown: the held memory is never
+    // freed, the failure is reported once, and the kgpu context is
+    // destroyed once.
+    const EINVAL: i32 = -22;
+    let mut g = Gl::init();
+    let (c, kgpu) = context_with_uploads(&mut g);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    let unread = g.dev.unread_of(kgpu);
+    g.dev.fail_next(FakeOp::Wait, EINVAL);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (1, 0));
+    assert_eq!(diags(), ["kandelo-gl: eglDestroyContext: kgpu wait failed: EINVAL\n"]);
+    // Churn the allocator: freed streams or uploads would be reused, and
+    // the fake checks every unread one at the next submit and wait.
+    let churn: Vec<Vec<u8>> = (0..2000).map(|i| vec![0xA5; 16 + (i % 64) * 16]).collect();
+    let (c2, s2) = (g.context(), g.pbuffer(4, 4));
+    assert_eq!(g.make_current(s2, c2), 1);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    finish(&mut g);
+    drop(churn);
+    assert_eq!(g.dev.unread_of(kgpu), unread, "the GPU may still read all of it");
+    assert_eq!(destroys(&g, kgpu), 1);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn a_failed_retiring_poll_never_frees_and_destroys_once() {
+    const EINVAL: i32 = -22;
+    let mut g = Gl::init();
+    let (c, kgpu) = context_with_uploads(&mut g);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    let unread = g.dev.unread_of(kgpu);
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (0, 1));
+    // The next poll, from another context's flush, fails: reported once,
+    // naming the call that polled, and destroyed once, unfreed.
+    let (c2, s2) = (g.context(), g.pbuffer(4, 4));
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(g.make_current(s2, c2), 1);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    g.dev.fail_next(FakeOp::Wait, EINVAL);
+    flush(&mut g);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (1, 0));
+    assert_eq!(diags(), ["kandelo-gl: glFlush: kgpu wait failed: EINVAL\n"]);
+    let churn: Vec<Vec<u8>> = (0..2000).map(|i| vec![0xA5; 16 + (i % 64) * 16]).collect();
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    finish(&mut g);
+    assert_eq!(g.drv.terminate(&mut g.dev, DISPLAY), 1);
+    drop(churn);
+    assert_eq!(g.dev.unread_of(kgpu), unread, "the GPU may still read all of it");
+    assert_eq!(destroys(&g, kgpu), 1);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn a_retiring_context_keeps_only_its_submitted_work() {
+    // Destroyed while current, with records queued: releasing it reaps it
+    // before any flush, so its queue is never submitted. The retiring
+    // entry holds only what the GPU may still read.
+    let mut g = Gl::init();
+    let (c, kgpu) = context_with_uploads(&mut g);
+    let texels = [9u8; 16];
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.as_ptr()) };
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+    // Pending at the reap's poll and at the make-current's.
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (0, 1));
+    assert_eq!(g.drv.retiring_extra_for_test(), 0);
+    assert_eq!(g.drv.terminate(&mut g.dev, DISPLAY), 1);
+    assert_eq!((destroys(&g, kgpu), g.drv.retiring_for_test()), (1, 0));
+    assert!(diags().is_empty());
 }
 
 #[test]
@@ -1071,9 +1151,23 @@ fn fork_child_forgets_state_without_destroys_or_frees() {
             drv.choose_config(DISPLAY, &PBUFFER_ES2, Some(&mut configs), Some(&mut n));
             configs[0]
         };
+        // A destroyed context whose work has not retired: the child
+        // inherits a non-empty retiring list and must neither free nor
+        // destroy it.
+        let pbuffer = [egl::EGL_WIDTH, 4, egl::EGL_HEIGHT, 4, egl::EGL_NONE];
+        let dying = drv.create_context(&mut dev, DISPLAY, config, NO_HANDLE, &ES2);
+        let ds = drv.create_pbuffer_surface(DISPLAY, config, &pbuffer);
+        assert_eq!(drv.make_current(&mut dev, DISPLAY, ds, ds, dying), 1);
+        let _ = drv.context_mut(egl::current().unwrap().1).unwrap().flush(&mut dev, "test");
+        assert_eq!(drv.make_current(&mut dev, DISPLAY, NO_HANDLE, NO_HANDLE, NO_HANDLE), 1);
+        dev.fail_next(FakeOp::Wait, ETIME);
+        assert_eq!(drv.destroy_context(&mut dev, DISPLAY, dying), 1);
+        assert_eq!(drv.retiring_for_test(), 1);
         c = drv.create_context(&mut dev, DISPLAY, config, NO_HANDLE, &ES2);
-        s = drv.create_pbuffer_surface(DISPLAY, config, &[egl::EGL_WIDTH, 4, egl::EGL_HEIGHT, 4, egl::EGL_NONE]);
+        s = drv.create_pbuffer_surface(DISPLAY, config, &pbuffer);
+        dev.fail_next(FakeOp::Wait, ETIME);
         assert_eq!(drv.make_current(&mut dev, DISPLAY, s, s, c), 1);
+        assert_eq!(drv.retiring_for_test(), 1, "the make-current's poll found it pending");
     }
     assert!(egl::current().is_some());
     let calls = dev.calls();
@@ -1096,7 +1190,11 @@ fn fork_child_forgets_state_without_destroys_or_frees() {
     assert_eq!(drv.initialize(&mut dev, DISPLAY, None, None), 1);
     assert_eq!(drv.make_current(&mut dev, DISPLAY, s, s, c), 0);
     assert_eq!(egl::thread::get_error(), egl::EGL_BAD_CONTEXT);
-    assert!(!dev.log().iter().any(|call| matches!(call, Call::ContextDestroy { context: 1 })));
+    // Neither the destroyed context (1) nor the current one (2); the
+    // child's eglInitialize probe creates and destroys its own.
+    assert!(!dev.log().iter().any(|call| matches!(call, Call::ContextDestroy { context: 1 | 2 })));
+    assert_eq!(drv.retiring_for_test(), 0, "the child starts with no retiring list");
+    assert_eq!(dev.unread_of(1), 1, "the parent's in-flight stream is not the child's to free");
     drop(drv);
     // And a child whose lock was free forgets its state the same way.
     let drops = egl::driver_drops_for_test();

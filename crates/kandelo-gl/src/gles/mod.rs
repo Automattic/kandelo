@@ -331,8 +331,8 @@ fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) 
         }
         let before = c.cmds.submissions();
         let out = f(c, dev);
-        if drv.context_mut(r).is_some_and(|c| c.cmds.submissions() != before) {
-            drv.poll_retiring(dev);
+        if let Some(call) = drv.context_mut(r).filter(|c| c.cmds.submissions() != before).map(|c| c.call) {
+            drv.poll_retiring(dev, call);
         }
         Some(out)
     })
@@ -462,7 +462,7 @@ pub fn finish(g: &mut impl Gpu) {
 /// failed one loses the context with one diagnostic (`-EIO` is the
 /// renderer's loss; `-ETIMEDOUT` cannot occur with an infinite timeout, so
 /// it, like any other errno, is a defect).
-fn apply_wait(g: &mut impl Gpu, call: &str, seqno: u64, result: Result<(), i32>) -> bool {
+fn apply_wait(g: &mut impl Gpu, call: &'static str, seqno: u64, result: Result<(), i32>) -> bool {
     match result {
         Ok(()) => {
             with_context(g, |c, _| c.cmds.retire(seqno));

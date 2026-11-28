@@ -397,7 +397,7 @@ describe("WebGL 2 backend", () => {
   }
   const STREAM_DRAW = 0x88e0, STATIC_DRAW = 0x88e4, DYNAMIC_DRAW = 0x88e8;
 
-  it("fills each context's buffers without fixing their WebGL buffer type", () => {
+  it("fills each context's buffers through COPY_WRITE_BUFFER, which makes them other data", () => {
     const { context, buffers } = bufferDouble();
     const backend = createWebgl2Backend(context);
     expect(backend.createContext(1)).toBe(0);
@@ -410,10 +410,11 @@ describe("WebGL 2 backend", () => {
     expect(backend.bufferData(1, 3, 4, STATIC_DRAW, Uint8Array.of(1, 2, 3, 4))).toBe(0);
     expect(backend.bufferSubData(1, 3, 2, Uint8Array.of(9, 8))).toBe(0);
     expect([Array.from(buffers[0]!.data), buffers[0]!.usage]).toEqual([[1, 2, 9, 8], STATIC_DRAW]);
-    // GLES 2.0 lets one buffer hold vertices and indices; WebGL 2 fixes a
-    // buffer's type at its first ARRAY_BUFFER or ELEMENT_ARRAY_BUFFER
-    // bind, so filling one must not bind either.
-    expect(buffers[0]!.type).toBe(null);
+    // WebGL 2.0 §5.1: binding an undefined-type buffer to
+    // COPY_WRITE_BUFFER makes it other data, so a filled store can never
+    // be an index buffer. Slice 3 binds no element buffers; slice 4's
+    // element twins (Ruling S15) own that lowering.
+    expect(buffers[0]!.type).toBe("other");
     // What the renderer refuses faults that command: a region outside.
     expect(backend.bufferSubData(1, 3, 3, Uint8Array.of(0, 0))).toBe(-EIO);
     expect(backend.bufferData(1, 3, 1, DYNAMIC_DRAW, null)).toBe(0);
@@ -424,6 +425,28 @@ describe("WebGL 2 backend", () => {
     expect(backend.createBuffer(1, 4)).toBe(0);
     backend.destroyContext(1);
     expect(buffers[1]!.deleted).toBe(true);
+  });
+
+  it("models WebGL 2's buffer types as §5.1 gives them", () => {
+    const { context, buffers } = bufferDouble();
+    const gl = context.gl as unknown as {
+      createBuffer(): unknown; bindBuffer(target: number, buffer: unknown): void; getError(): number;
+    };
+    const ARRAY = 0x8892, ELEMENT = 0x8893, COPY_READ = 0x8f36, COPY_WRITE = 0x8f37, INVALID_OPERATION = 0x0502;
+    const [copied, element, array] = [gl.createBuffer(), gl.createBuffer(), gl.createBuffer()];
+    gl.bindBuffer(COPY_READ, copied);
+    expect(buffers[0]!.type).toBe("other");
+    gl.bindBuffer(ELEMENT, copied);
+    expect(gl.getError()).toBe(INVALID_OPERATION);
+    gl.bindBuffer(ELEMENT, element);
+    gl.bindBuffer(COPY_WRITE, element);
+    gl.bindBuffer(COPY_READ, element);
+    expect([buffers[1]!.type, gl.getError()]).toEqual(["element", 0]);
+    gl.bindBuffer(ARRAY, element);
+    expect(gl.getError()).toBe(INVALID_OPERATION);
+    gl.bindBuffer(ARRAY, array);
+    gl.bindBuffer(COPY_WRITE, array);
+    expect([buffers[2]!.type, gl.getError()]).toEqual(["other", 0]);
   });
 
   it("releases every surface of a destroyed context, and only its own", () => {
