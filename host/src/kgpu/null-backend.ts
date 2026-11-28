@@ -28,6 +28,14 @@ export function createNullBackend(): KgpuBackend {
     clearStencil: () => {},
     clear: () => {},
     readPixels: () => -ENODEV,
+    createTexture: () => -ENODEV,
+    destroyTexture: () => {},
+    textureImage: () => -ENODEV,
+    textureSubImage: () => -ENODEV,
+    textureCopy: () => -ENODEV,
+    textureCopySub: () => -ENODEV,
+    textureParam: () => {},
+    generateMipmap: () => -ENODEV,
     // Not "lost": there was never a renderer, and creation says so (ENODEV).
     isLost: () => false,
     // No renderer, no parameters.

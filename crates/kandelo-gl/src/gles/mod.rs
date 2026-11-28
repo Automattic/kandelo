@@ -23,15 +23,26 @@
 
 pub mod cmdbuf;
 mod entry;
+pub mod format;
+pub mod framebuffer;
 pub mod state;
 pub mod stubs;
+pub mod texture;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod texture_tests;
 
 pub use cmdbuf::CommandBuffer;
 pub use entry::*;
 pub use state::State;
 pub use stubs::*;
+pub use framebuffer::{check_framebuffer_status, delete_framebuffers, gen_framebuffers, is_framebuffer};
+pub use texture::{
+    compressed_tex_image_2d, compressed_tex_sub_image_2d, copy_tex_image_2d, copy_tex_sub_image_2d, delete_textures,
+    gen_textures, generate_mipmap_target, get_tex_parameter, is_texture, tex_image_2d, tex_parameter_f,
+    tex_parameter_i, tex_sub_image_2d,
+};
 
 use crate::egl::{self, Context, Driver};
 use crate::kgpu::{Buffer, Device, KGPU_ACCESS_WRITE, KgpuDevice};
@@ -239,6 +250,25 @@ gl_tokens! {
     GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING = 0x889F;
     GL_FRAMEBUFFER = 0x8D40;
     GL_RENDERBUFFER = 0x8D41;
+    GL_TEXTURE_CUBE_MAP_POSITIVE_X = 0x8515;
+    GL_TEXTURE_CUBE_MAP_NEGATIVE_X = 0x8516;
+    GL_TEXTURE_CUBE_MAP_POSITIVE_Y = 0x8517;
+    GL_TEXTURE_CUBE_MAP_NEGATIVE_Y = 0x8518;
+    GL_TEXTURE_CUBE_MAP_POSITIVE_Z = 0x8519;
+    GL_TEXTURE_CUBE_MAP_NEGATIVE_Z = 0x851A;
+    GL_TEXTURE_MAG_FILTER = 0x2800;
+    GL_TEXTURE_MIN_FILTER = 0x2801;
+    GL_TEXTURE_WRAP_S = 0x2802;
+    GL_TEXTURE_WRAP_T = 0x2803;
+    GL_NEAREST = 0x2600;
+    GL_LINEAR = 0x2601;
+    GL_NEAREST_MIPMAP_NEAREST = 0x2700;
+    GL_LINEAR_MIPMAP_NEAREST = 0x2701;
+    GL_NEAREST_MIPMAP_LINEAR = 0x2702;
+    GL_LINEAR_MIPMAP_LINEAR = 0x2703;
+    GL_REPEAT = 0x2901;
+    GL_CLAMP_TO_EDGE = 0x812F;
+    GL_MIRRORED_REPEAT = 0x8370;
 }
 
 pub const VENDOR: &CStr = c"Kandelo";

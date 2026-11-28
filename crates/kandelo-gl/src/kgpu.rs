@@ -167,8 +167,11 @@ mod fake {
         script: VecDeque<(FakeOp, i32)>,
         next_context: u32,
         next_seqno: u64,
-        /// Unretired submissions: (context, seqno, stream address, bytes).
+        /// Unretired submissions' streams and READ buffers: (context,
+        /// seqno, address, bytes).
         unread: Vec<(u32, u64, usize, Vec<u8>)>,
+        /// Every READ buffer's bytes at its submit, in order.
+        reads: Vec<Vec<u8>>,
     }
 
     impl FakeDevice {
@@ -183,9 +186,16 @@ mod fake {
             self.script.push_back((op, errno));
         }
 
-        /// How many of `context`'s submissions the GPU has not read yet.
+        /// How many of `context`'s streams and uploads the GPU has not read
+        /// yet.
         pub fn unread_of(&self, context: u32) -> usize {
             self.unread.iter().filter(|&&(c, _, _, _)| c == context).count()
+        }
+
+        /// The bytes of every READ buffer submitted, as the GPU will read
+        /// them, in submission order.
+        pub fn reads(&self) -> &[Vec<u8>] {
+            &self.reads
         }
 
         /// How many kgpu trips the driver has made.
@@ -204,7 +214,7 @@ mod fake {
                 // allocated and unchanged until the submission retires;
                 // reading it is how the fake tests that contract.
                 let now = unsafe { core::slice::from_raw_parts(*addr as *const u8, bytes.len()) };
-                assert!(now == &bytes[..], "the driver changed context {context}'s stream {seqno} before it retired");
+                assert!(now == &bytes[..], "the driver changed context {context}'s stream or upload {seqno} before it retired");
             }
         }
 
@@ -246,6 +256,13 @@ mod fake {
             self.scripted(FakeOp::Submit)?;
             self.next_seqno += 1;
             self.unread.push((context, self.next_seqno, stream.as_ptr() as usize, stream.to_vec()));
+            for b in buffers.iter().filter(|b| b.access & super::KGPU_ACCESS_READ != 0) {
+                // SAFETY: the driver hands the kernel only live ranges it
+                // owns; the fake reads them as the GPU would.
+                let bytes = unsafe { core::slice::from_raw_parts(b.addr as usize as *const u8, b.len as usize) }.to_vec();
+                self.unread.push((context, self.next_seqno, b.addr as usize, bytes.clone()));
+                self.reads.push(bytes);
+            }
             Ok(self.next_seqno)
         }
 

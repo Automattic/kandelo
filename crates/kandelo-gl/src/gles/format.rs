@@ -1,0 +1,164 @@
+//! Pixel formats and the client-memory layout of pixel rectangles
+//! (GLES 2.0.25 §3.6.2, Tables 3.2-3.7).
+//!
+//! Ownership: the GL calls that take a format and type (`texture`) validate
+//! them here, and lower client rows to what the stream carries: every
+//! upload is repacked to tight rows (`kgpu_stream::tex`), so the executor
+//! always uploads with `UNPACK_ALIGNMENT` 1 and never learns the client's
+//! alignment. A sub-image whose type differs from its image's is converted
+//! to the image's type here, since WebGL 2 accepts only the image's own
+//! (GLES 2.0 allows any type that matches the format, §3.7.2).
+//!
+//! The table of valid pairs is `kgpu_stream::tex::PIXEL_FORMATS`, which the
+//! executor checks against too.
+
+use super::*;
+use alloc::vec::Vec;
+use kgpu_stream::tex;
+
+/// The bytes per pixel of `format` and `type_`, or the error a pixel
+/// command records (§2.5, §3.6.2): `GL_INVALID_ENUM` for a format or type
+/// that is not one of Tables 3.2 and 3.3, `GL_INVALID_OPERATION` for a
+/// pair Table 3.4 does not list (a packed type of the wrong format).
+pub fn pixel_size(format: GLenum, type_: GLenum) -> Result<usize, GLenum> {
+    if !tex::FORMATS.contains(&format) || !tex::TYPES.contains(&type_) {
+        return Err(GL_INVALID_ENUM);
+    }
+    tex::bytes_per_pixel(format, type_).map(|b| b as usize).ok_or(GL_INVALID_OPERATION)
+}
+
+/// The distance in bytes between rows of `row` bytes in client memory
+/// under `alignment` (§3.6.2, equation 3.10). Elements are 1 or 2 bytes
+/// and alignments 1, 2, 4 or 8, so the row is padded up to a multiple of
+/// the alignment whenever the element is smaller than it, and is one
+/// already otherwise.
+pub fn client_stride(row: usize, alignment: i32) -> usize {
+    row.next_multiple_of(alignment as usize)
+}
+
+/// Copies a `width`x`height` rectangle of `bpp`-byte pixels from client
+/// memory laid out under `alignment` into tight rows, or `None` if the
+/// staging buffer cannot be allocated.
+///
+/// # Safety
+/// `pixels` is readable for `height` rows of `width * bpp` bytes, each but
+/// the last padded to `alignment`, as GLES requires of the caller.
+pub unsafe fn repack(pixels: *const u8, width: usize, height: usize, bpp: usize, alignment: i32) -> Option<Vec<u8>> {
+    let row = width * bpp;
+    let stride = client_stride(row, alignment);
+    let mut tight = Vec::new();
+    tight.try_reserve_exact(row * height).ok()?;
+    for r in 0..height {
+        // SAFETY: row r starts r strides in, and holds `row` bytes.
+        let src = unsafe { core::slice::from_raw_parts(pixels.add(r * stride), row) };
+        tight.extend_from_slice(src);
+    }
+    Some(tight)
+}
+
+/// The components of one pixel of an RGB or RGBA `type_`, each as
+/// (value, bits), from its little-endian bytes. A packed type's first
+/// component is in the most significant bits (Table 3.6).
+fn unpack(type_: GLenum, components: usize, p: &[u8]) -> [(u32, u32); 4] {
+    let mut out = [(0, 8); 4];
+    let fields: &[u32] = match type_ {
+        GL_UNSIGNED_SHORT_5_6_5 => &[5, 6, 5],
+        GL_UNSIGNED_SHORT_4_4_4_4 => &[4, 4, 4, 4],
+        GL_UNSIGNED_SHORT_5_5_5_1 => &[5, 5, 5, 1],
+        _ => {
+            for (i, slot) in out.iter_mut().enumerate().take(components) {
+                *slot = (u32::from(p[i]), 8);
+            }
+            return out;
+        }
+    };
+    let packed = u32::from(u16::from_le_bytes([p[0], p[1]]));
+    let mut shift = 16;
+    for (slot, &bits) in out.iter_mut().zip(fields) {
+        shift -= bits;
+        *slot = ((packed >> shift) & ((1 << bits) - 1), bits);
+    }
+    out
+}
+
+/// `value` of `from` bits as the nearest value of `to` bits, both unsigned
+/// normalized (§2.1.2 to float, then §3.7.1's round to nearest).
+fn rescale(value: u32, from: u32, to: u32) -> u32 {
+    let (max_from, max_to) = ((1u32 << from) - 1, (1u32 << to) - 1);
+    (value * max_to * 2 + max_from) / (max_from * 2)
+}
+
+/// Converts tight `format` pixels of type `from` to type `to`. Only RGB and
+/// RGBA have more than one type; their pairs are Table 3.4's.
+pub fn convert(tight: &[u8], format: GLenum, from: GLenum, to: GLenum) -> Option<Vec<u8>> {
+    let components = if format == GL_RGBA { 4 } else { 3 };
+    let (src_bpp, dst_bpp) = (pixel_size(format, from).ok()?, pixel_size(format, to).ok()?);
+    let fields: &[u32] = match to {
+        GL_UNSIGNED_SHORT_5_6_5 => &[5, 6, 5],
+        GL_UNSIGNED_SHORT_4_4_4_4 => &[4, 4, 4, 4],
+        GL_UNSIGNED_SHORT_5_5_5_1 => &[5, 5, 5, 1],
+        _ => &[8, 8, 8, 8],
+    };
+    let pixels = tight.len() / src_bpp;
+    let mut out = Vec::new();
+    out.try_reserve_exact(pixels * dst_bpp).ok()?;
+    for p in tight.chunks_exact(src_bpp) {
+        let c = unpack(from, components, p);
+        if to == GL_UNSIGNED_BYTE {
+            for &(v, bits) in &c[..components] {
+                out.push(rescale(v, bits, 8) as u8);
+            }
+        } else {
+            let mut packed = 0u32;
+            let mut shift = 16;
+            for (&(v, bits), &to_bits) in c.iter().zip(fields) {
+                shift -= to_bits;
+                packed |= rescale(v, bits, to_bits) << shift;
+            }
+            out.extend_from_slice(&(packed as u16).to_le_bytes());
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pixel_size_follows_tables_3_2_to_3_4() {
+        assert_eq!(pixel_size(GL_RGB, GL_UNSIGNED_BYTE), Ok(3));
+        assert_eq!(pixel_size(GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1), Ok(2));
+        assert_eq!(pixel_size(GL_RGB, GL_UNSIGNED_SHORT_4_4_4_4), Err(GL_INVALID_OPERATION));
+        assert_eq!(pixel_size(GL_ALPHA, GL_UNSIGNED_SHORT_5_6_5), Err(GL_INVALID_OPERATION));
+        assert_eq!(pixel_size(0, GL_UNSIGNED_BYTE), Err(GL_INVALID_ENUM));
+        assert_eq!(pixel_size(GL_RGB, GL_FLOAT), Err(GL_INVALID_ENUM));
+    }
+
+    #[test]
+    fn strides_follow_equation_3_10() {
+        // RGB bytes: 3 per pixel.
+        assert_eq!([1, 2, 4, 8].map(|a| client_stride(3, a)), [3, 4, 4, 8]);
+        assert_eq!([1, 2, 4, 8].map(|a| client_stride(15, a)), [15, 16, 16, 16]);
+        // A packed type's 2-byte elements: a 3-wide row is 6 bytes.
+        assert_eq!([1, 2, 4, 8].map(|a| client_stride(6, a)), [6, 6, 8, 8]);
+    }
+
+    #[test]
+    fn conversions_round_to_nearest() {
+        // Every 4-bit value through bytes and back is itself.
+        for v in 0..16u16 {
+            let packed = (v << 12 | v << 8 | v << 4 | v).to_le_bytes();
+            let bytes = convert(&packed, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, GL_UNSIGNED_BYTE).unwrap();
+            assert_eq!(bytes, [v as u8 * 17; 4]);
+            let back = convert(&bytes, GL_RGBA, GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT_4_4_4_4).unwrap();
+            assert_eq!(back, packed);
+        }
+        // 5551's one-bit alpha.
+        let px = convert(&[0, 0, 0, 127, 0, 0, 0, 128], GL_RGBA, GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT_5_5_5_1).unwrap();
+        assert_eq!(px, [0, 0, 1, 0]);
+        // 565 to bytes: 31 -> 255, 32 of 63 -> 130, 0 -> 0.
+        let rgb = ((31u16 << 11) | (32 << 5)).to_le_bytes();
+        assert_eq!(convert(&rgb, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, GL_UNSIGNED_BYTE).unwrap(), [255, 130, 0]);
+    }
+}

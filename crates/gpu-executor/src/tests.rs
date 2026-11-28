@@ -1217,3 +1217,192 @@ fn reserved_payload_bytes_fault_with_eproto() {
     state[payload + 4] = 1;
     assert_faults_before_running(&state, EPROTO);
 }
+
+// ---------------------------------------------------------------------
+// Textures (stream version 4).
+
+use kgpu_stream::{TextureCopy, TextureImage, TextureSubImage, tex};
+
+fn image(texture: u32, face: u32, width: i32, height: i32, buffer: u32) -> TextureImage {
+    TextureImage {
+        texture,
+        face,
+        level: 0,
+        internalformat: tex::RGB,
+        width,
+        height,
+        format: tex::RGB,
+        type_: tex::UNSIGNED_BYTE,
+        buffer,
+    }
+}
+
+/// Submit `s` for context 7 with `buffers` and return the completion.
+fn run_with(
+    exec: &mut Executor<RecordingBackend>,
+    seqno: u64,
+    s: &[u8],
+    buffers: &[(u32, &[Extent])],
+) -> Completion {
+    exec.handle_record(&submit(7, seqno, s.len(), buffers), s)
+}
+
+#[test]
+fn texture_upload_reads_src_once() {
+    // A 3x5 RGB upload is 45 tight bytes. The backend is handed exactly
+    // the extents that hold them, once: the shell copies each byte once.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let src = [ext(0x3000, 40), ext(0x9000, 64)];
+    let s = stream(7, |e| {
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.texture_image(&image(5, tex::TEXTURE_2D, 3, 5, 0)).unwrap();
+        e.texture_image(&TextureImage { level: 1, width: 1, height: 2, ..image(5, tex::TEXTURE_2D, 0, 0, tex::NO_BUFFER) })
+            .unwrap();
+    });
+    assert_eq!(
+        run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]),
+        completion(CompletionKind::Retired, 7, 1, 0)
+    );
+    assert_eq!(
+        exec.backend().calls[1..],
+        [
+            Call::CreateTexture { context: 7, texture: 5, target: tex::TEXTURE_2D },
+            Call::TextureImage {
+                context: 7,
+                image: image(5, tex::TEXTURE_2D, 3, 5, 0),
+                src: Some(vec![ext(0x3000, 40), ext(0x9000, 5)]),
+            },
+            Call::TextureImage {
+                context: 7,
+                image: TextureImage { level: 1, width: 1, height: 2, ..image(5, tex::TEXTURE_2D, 0, 0, tex::NO_BUFFER) },
+                src: None,
+            },
+        ]
+    );
+    // A source the stream says is shorter than the image faults, as does
+    // one the submission may only write.
+    let short = [ext(0x3000, 44)];
+    let s = stream(7, |e| {
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.texture_image(&image(5, tex::TEXTURE_2D, 3, 5, 0)).unwrap();
+    });
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(
+        run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &short)]),
+        completion(CompletionKind::ContextLost, 7, 1, EINVAL)
+    );
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(
+        run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_WRITE, &src)]),
+        completion(CompletionKind::ContextLost, 7, 1, EINVAL)
+    );
+    // Nothing ran before either fault.
+    assert_eq!(exec.backend().calls, [Call::CreateContext { context: 7 }, Call::DestroyContext { context: 7 }]);
+}
+
+#[test]
+fn texture_image_size_above_limit_faults() {
+    let max = kgpu_stream::limits::MAX_TEXTURE_SIZE;
+    let faults = |t: TextureImage, target: u32| {
+        let s = stream(7, |e| {
+            e.texture_create(1, target).unwrap();
+            e.texture_image(&t).unwrap();
+        });
+        assert_faults_before_running(&s, EINVAL);
+    };
+    let none = tex::NO_BUFFER;
+    faults(image(1, tex::TEXTURE_2D, max + 1, 1, none), tex::TEXTURE_2D);
+    faults(image(1, tex::TEXTURE_2D, 1, max + 1, none), tex::TEXTURE_2D);
+    faults(TextureImage { level: 1, ..image(1, tex::TEXTURE_2D, max / 2 + 1, 1, none) }, tex::TEXTURE_2D);
+    faults(TextureImage { level: 13, ..image(1, tex::TEXTURE_2D, 1, 1, none) }, tex::TEXTURE_2D);
+    faults(TextureImage { level: -1, ..image(1, tex::TEXTURE_2D, 1, 1, none) }, tex::TEXTURE_2D);
+    faults(image(1, tex::TEXTURE_2D, -1, 1, none), tex::TEXTURE_2D);
+    // A cube face must be square, and a face of a 2D texture is wrong.
+    faults(image(1, tex::CUBE_MAP_POSITIVE_X, 4, 2, none), tex::TEXTURE_CUBE_MAP);
+    faults(image(1, tex::TEXTURE_2D, 4, 4, none), tex::TEXTURE_CUBE_MAP);
+    faults(image(1, tex::CUBE_MAP_POSITIVE_X, 4, 4, none), tex::TEXTURE_2D);
+    // Formats: internal format = format, and a Table 3.4 pair.
+    faults(TextureImage { internalformat: tex::RGBA, ..image(1, tex::TEXTURE_2D, 1, 1, none) }, tex::TEXTURE_2D);
+    faults(TextureImage { type_: tex::UNSIGNED_SHORT_4_4_4_4, ..image(1, tex::TEXTURE_2D, 1, 1, none) }, tex::TEXTURE_2D);
+    // The largest allowed image is accepted.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = stream(7, |e| {
+        e.texture_create(1, tex::TEXTURE_2D).unwrap();
+        e.texture_image(&image(1, tex::TEXTURE_2D, max, max, none)).unwrap();
+        e.texture_image(&TextureImage { level: 12, ..image(1, tex::TEXTURE_2D, 1, 1, none) }).unwrap();
+    });
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+}
+
+#[test]
+fn texture_names_follow_the_context_table() {
+    // An unknown name, a duplicate, name 0 and a bad target each fault.
+    let none = tex::NO_BUFFER;
+    assert_faults_before_running(&stream(7, |e| e.texture_image(&image(1, tex::TEXTURE_2D, 1, 1, none)).unwrap()), ENOENT);
+    assert_faults_before_running(&stream(7, |e| e.texture_destroy(1).unwrap()), ENOENT);
+    assert_faults_before_running(
+        &stream(7, |e| {
+            e.texture_create(1, tex::TEXTURE_2D).unwrap();
+            e.texture_create(1, tex::TEXTURE_2D).unwrap();
+        }),
+        EEXIST,
+    );
+    assert_faults_before_running(&stream(7, |e| e.texture_create(0, tex::TEXTURE_2D).unwrap()), EINVAL);
+    assert_faults_before_running(&stream(7, |e| e.texture_create(1, tex::CUBE_MAP_POSITIVE_X).unwrap()), EINVAL);
+    assert_faults_before_running(
+        &stream(7, |e| {
+            e.texture_create(1, tex::TEXTURE_2D).unwrap();
+            e.texture_param(1, tex::TEXTURE_MAG_FILTER, tex::NEAREST_MIPMAP_LINEAR).unwrap();
+        }),
+        EINVAL,
+    );
+    // A copy reads the bound surface, so it needs one.
+    assert_faults_before_running(
+        &stream(7, |e| {
+            e.texture_create(1, tex::TEXTURE_2D).unwrap();
+            e.texture_copy(&TextureCopy {
+                texture: 1,
+                face: tex::TEXTURE_2D,
+                level: 0,
+                internalformat: tex::RGBA,
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            })
+            .unwrap();
+        }),
+        EINVAL,
+    );
+    // The table persists across streams, and dies with a destroy.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = stream(7, |e| e.texture_create(1, tex::TEXTURE_CUBE_MAP).unwrap());
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let s = stream(7, |e| {
+        e.texture_param(1, tex::TEXTURE_WRAP_S, tex::CLAMP_TO_EDGE).unwrap();
+        e.texture_sub_image(&TextureSubImage {
+            texture: 1,
+            face: tex::CUBE_MAP_NEGATIVE_Z,
+            level: 0,
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            format: tex::ALPHA,
+            type_: tex::UNSIGNED_BYTE,
+            buffer: 0,
+        })
+        .unwrap();
+        e.generate_mipmap(1).unwrap();
+        e.texture_destroy(1).unwrap();
+    });
+    let src = [ext(0x3000, 1)];
+    assert_eq!(run_with(&mut exec, 2, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 2, 0));
+    let s = stream(7, |e| e.generate_mipmap(1).unwrap());
+    assert_eq!(run(&mut exec, 7, 3, &s), completion(CompletionKind::ContextLost, 7, 3, ENOENT));
+}

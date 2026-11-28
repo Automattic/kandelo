@@ -377,3 +377,213 @@ pub unsafe extern "C" fn glGetVertexAttribPointerv(index: GLuint, pname: GLenum,
         unsafe { pointer.write(p as *mut c_void) }
     }
 }
+
+// Textures (GLES 2.0.25 §3.7): each GL call goes to `gles::texture`.
+
+/// # Safety
+/// `textures` is NULL or writable for `n` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGenTextures(n: GLsizei, textures: *mut GLuint) {
+    unsafe { gen_textures(&mut Global, n, textures) }
+}
+
+/// # Safety
+/// `textures` is NULL or readable for `n` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glDeleteTextures(n: GLsizei, textures: *const GLuint) {
+    unsafe { delete_textures(&mut Global, n, textures) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glIsTexture(texture: GLuint) -> GLboolean {
+    is_texture(&mut Global, texture)
+}
+
+/// # Safety
+/// `pixels` is NULL or readable for the image GLES 2.0 §3.6.2 describes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glTexImage2D(
+    target: GLenum,
+    level: GLint,
+    internalformat: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    border: GLint,
+    format: GLenum,
+    type_: GLenum,
+    pixels: *const c_void,
+) {
+    unsafe {
+        tex_image_2d(&mut Global, target, level, internalformat, width, height, border, format, type_, pixels.cast())
+    }
+}
+
+/// # Safety
+/// `pixels` is NULL or readable for the image GLES 2.0 §3.6.2 describes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glTexSubImage2D(
+    target: GLenum,
+    level: GLint,
+    xoffset: GLint,
+    yoffset: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    format: GLenum,
+    type_: GLenum,
+    pixels: *const c_void,
+) {
+    unsafe {
+        tex_sub_image_2d(&mut Global, target, level, xoffset, yoffset, width, height, format, type_, pixels.cast())
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glCopyTexImage2D(
+    target: GLenum,
+    level: GLint,
+    internalformat: GLenum,
+    x: GLint,
+    y: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    border: GLint,
+) {
+    unsafe { copy_tex_image_2d(&mut Global, target, level, internalformat, x, y, width, height, border) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glCopyTexSubImage2D(
+    target: GLenum,
+    level: GLint,
+    xoffset: GLint,
+    yoffset: GLint,
+    x: GLint,
+    y: GLint,
+    width: GLsizei,
+    height: GLsizei,
+) {
+    unsafe { copy_tex_sub_image_2d(&mut Global, target, level, xoffset, yoffset, x, y, width, height) }
+}
+
+/// Never reads `data`: no compressed format is supported.
+#[unsafe(no_mangle)]
+pub extern "C" fn glCompressedTexImage2D(
+    target: GLenum,
+    level: GLint,
+    internalformat: GLenum,
+    width: GLsizei,
+    height: GLsizei,
+    border: GLint,
+    image_size: GLsizei,
+    data: *const c_void,
+) {
+    unsafe {
+        compressed_tex_image_2d(&mut Global, target, level, internalformat, width, height, border, image_size, data.cast())
+    }
+}
+
+/// Never reads `data`: no compressed format is supported.
+#[unsafe(no_mangle)]
+pub extern "C" fn glCompressedTexSubImage2D(
+    target: GLenum,
+    level: GLint,
+    xoffset: GLint,
+    yoffset: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    format: GLenum,
+    image_size: GLsizei,
+    data: *const c_void,
+) {
+    unsafe {
+        compressed_tex_sub_image_2d(
+            &mut Global, target, level, xoffset, yoffset, width, height, format, image_size, data.cast(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glTexParameteri(target: GLenum, pname: GLenum, param: GLint) {
+    tex_parameter_i(&mut Global, target, pname, param)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glTexParameterf(target: GLenum, pname: GLenum, param: GLfloat) {
+    tex_parameter_f(&mut Global, target, pname, param)
+}
+
+/// # Safety
+/// `params` is NULL or readable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glTexParameteriv(target: GLenum, pname: GLenum, params: *const GLint) {
+    // A NULL array is undefined in GLES; the driver never reads through
+    // one (a Kandelo choice, as glReadPixels').
+    if params.is_null() {
+        return null_array(&mut Global);
+    }
+    tex_parameter_i(&mut Global, target, pname, unsafe { params.read_unaligned() })
+}
+
+/// # Safety
+/// `params` is NULL or readable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glTexParameterfv(target: GLenum, pname: GLenum, params: *const GLfloat) {
+    if params.is_null() {
+        return null_array(&mut Global);
+    }
+    tex_parameter_f(&mut Global, target, pname, unsafe { params.read_unaligned() })
+}
+
+/// # Safety
+/// `params` is NULL or writable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetTexParameteriv(target: GLenum, pname: GLenum, params: *mut GLint) {
+    if let Some(v) = get_tex_parameter(&mut Global, target, pname) {
+        unsafe { store(params, v.integers()) }
+    }
+}
+
+/// # Safety
+/// `params` is NULL or writable for one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetTexParameterfv(target: GLenum, pname: GLenum, params: *mut GLfloat) {
+    if let Some(v) = get_tex_parameter(&mut Global, target, pname) {
+        unsafe { store(params, v.floats()) }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glGenerateMipmap(target: GLenum) {
+    generate_mipmap_target(&mut Global, target)
+}
+
+/// Records `GL_INVALID_VALUE` for a NULL array argument.
+fn null_array(g: &mut impl Gpu) {
+    state(g, |s| s.set_error(GL_INVALID_VALUE));
+}
+
+// Framebuffer names and status (`gles::framebuffer`).
+
+/// # Safety
+/// `framebuffers` is NULL or writable for `n` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGenFramebuffers(n: GLsizei, framebuffers: *mut GLuint) {
+    unsafe { gen_framebuffers(&mut Global, n, framebuffers) }
+}
+
+/// # Safety
+/// `framebuffers` is NULL or readable for `n` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glDeleteFramebuffers(n: GLsizei, framebuffers: *const GLuint) {
+    unsafe { delete_framebuffers(&mut Global, n, framebuffers) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glIsFramebuffer(framebuffer: GLuint) -> GLboolean {
+    is_framebuffer(&mut Global, framebuffer)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glCheckFramebufferStatus(target: GLenum) -> GLenum {
+    check_framebuffer_status(&mut Global, target)
+}

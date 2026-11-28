@@ -8,7 +8,11 @@
 // backend uses -- framebuffer/renderbuffer objects, the clear values, the
 // scissor test and box, the color, depth and stencil write masks, clear and
 // readPixels -- with WebGL's conversion of a clear color to unsigned
-// normalized bytes, and the getParameter limits the executor checks.
+// normalized bytes, and the getParameter limits the executor checks. It
+// also models textures: objects with a target, each face and level's
+// image (size, format, type and bytes, as WebGL 2 stores the ES 2 unsized
+// formats), the four sampling parameters, UNPACK_ALIGNMENT, copies from the
+// bound framebuffer and generateMipmap's level sizes.
 // Anything else throws, so a backend that starts using more of WebGL fails
 // loudly here instead of passing against a no-op. Browsers verify the real
 // thing.
@@ -23,6 +27,30 @@ const RGBA = 0x1908, UNSIGNED_BYTE = 0x1401;
 const COLOR_BUFFER_BIT = 0x4000, DEPTH_BUFFER_BIT = 0x100, STENCIL_BUFFER_BIT = 0x400;
 const SCISSOR_TEST = 0x0c11, DITHER = 0x0bd0, FRONT = 0x0404, BACK = 0x0405;
 const NO_ERROR = 0, INVALID_ENUM = 0x0500, INVALID_OPERATION = 0x0502, INVALID_VALUE = 0x0501;
+const TEXTURE_2D = 0x0de1, TEXTURE_CUBE_MAP = 0x8513, CUBE_POSITIVE_X = 0x8515, CUBE_NEGATIVE_Z = 0x851a;
+const UNPACK_ALIGNMENT = 0x0cf5, PACK_ALIGNMENT = 0x0d05;
+const ALPHA = 0x1906, RGB = 0x1907, LUMINANCE = 0x1909, LUMINANCE_ALPHA = 0x190a;
+const US_565 = 0x8363, US_4444 = 0x8033, US_5551 = 0x8034;
+/** ES 2.0 Table 3.4, which WebGL 2 accepts as unsized formats: format/type
+ * -> bytes per pixel. */
+const PIXEL_FORMATS: Record<string, number> = {
+  [`${RGBA}/${UNSIGNED_BYTE}`]: 4, [`${RGB}/${UNSIGNED_BYTE}`]: 3, [`${RGBA}/${US_4444}`]: 2,
+  [`${RGBA}/${US_5551}`]: 2, [`${RGB}/${US_565}`]: 2, [`${LUMINANCE_ALPHA}/${UNSIGNED_BYTE}`]: 2,
+  [`${LUMINANCE}/${UNSIGNED_BYTE}`]: 1, [`${ALPHA}/${UNSIGNED_BYTE}`]: 1,
+};
+const PARAM_VALUES: Record<number, number[]> = {
+  0x2801: [0x2600, 0x2601, 0x2700, 0x2701, 0x2702, 0x2703], // MIN_FILTER
+  0x2800: [0x2600, 0x2601], // MAG_FILTER
+  0x2802: [0x2901, 0x812f, 0x8370], // WRAP_S
+  0x2803: [0x2901, 0x812f, 0x8370], // WRAP_T
+};
+
+/** One texture image: its size, format, type and bytes in tight rows. */
+export interface DoubleImage { width: number; height: number; format: number; type: number; data: Uint8Array }
+/** A texture: its target once bound, `${face}:${level}` images, params. */
+export interface DoubleTexture {
+  target: number; images: Map<string, DoubleImage>; params: Map<number, number>; deleted: boolean;
+}
 
 /** A renderbuffer: RGBA8 `pixels`, or `depth` (and, for DEPTH24_STENCIL8,
  * `stencil`) values, once it has storage. */
@@ -71,6 +99,14 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   const stencilMask = { [FRONT]: 0xffffffff, [BACK]: 0xffffffff } as Record<number, number>;
   let error = NO_ERROR;
   let lost = false;
+  let unpackAlignment = 4;
+  const textureBindings = new Map<number, DoubleTexture | null>();
+  /** The texture a face or texture target addresses, and its key's face. */
+  const boundFor = (target: number): [DoubleTexture | null, number] => {
+    if (target === TEXTURE_2D) return [textureBindings.get(TEXTURE_2D) ?? null, target];
+    if (target >= CUBE_POSITIVE_X && target <= CUBE_NEGATIVE_Z) return [textureBindings.get(TEXTURE_CUBE_MAP) ?? null, target];
+    return [null, 0];
+  };
   const fail = (code: number) => { if (error === NO_ERROR) error = code; };
   const unorm = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
   const gl = {
@@ -135,7 +171,121 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (face !== FRONT && face !== BACK) return fail(INVALID_ENUM);
       stencilMask[face] = mask >>> 0;
     },
-    pixelStorei(_name: number, _value: number) {},
+    pixelStorei(name: number, value: number) {
+      if (name === UNPACK_ALIGNMENT) unpackAlignment = value;
+      else if (name !== PACK_ALIGNMENT) fail(INVALID_ENUM);
+    },
+    createTexture: (): DoubleTexture => ({ target: 0, images: new Map(), params: new Map(), deleted: false }),
+    deleteTexture(texture: DoubleTexture | null) {
+      if (!texture) return;
+      texture.deleted = true;
+      for (const [target, bound] of textureBindings) if (bound === texture) textureBindings.set(target, null);
+    },
+    bindTexture(target: number, texture: DoubleTexture | null) {
+      if (target !== TEXTURE_2D && target !== TEXTURE_CUBE_MAP) return fail(INVALID_ENUM);
+      if (texture?.deleted || (texture && texture.target !== 0 && texture.target !== target)) return fail(INVALID_OPERATION);
+      if (texture && texture.target === 0) {
+        texture.target = target;
+        texture.params.set(0x2801, 0x2702).set(0x2800, 0x2601).set(0x2802, 0x2901).set(0x2803, 0x2901);
+      }
+      textureBindings.set(target, texture);
+    },
+    texImage2D(target: number, level: number, internalformat: number, width: number, height: number, border: number,
+      format: number, type: number, pixels: ArrayBufferView | null) {
+      const [texture, face] = boundFor(target);
+      if (!texture) return fail(face === 0 ? INVALID_ENUM : INVALID_OPERATION);
+      const bpp = PIXEL_FORMATS[`${format}/${type}`];
+      if (bpp === undefined || internalformat !== format) return fail(INVALID_OPERATION);
+      if (width < 0 || height < 0 || border !== 0) return fail(INVALID_VALUE);
+      const packed = type !== UNSIGNED_BYTE;
+      if (pixels && (packed ? !(pixels instanceof Uint16Array) : !(pixels instanceof Uint8Array))) return fail(INVALID_OPERATION);
+      const data = new Uint8Array(width * height * bpp);
+      if (pixels && !gl.unpack(pixels, width, height, bpp, data)) return fail(INVALID_OPERATION);
+      texture.images.set(`${face}:${level}`, { width, height, format, type, data });
+    },
+    /** Reads `pixels` as GL does under UNPACK_ALIGNMENT into tight `out`. */
+    unpack(pixels: ArrayBufferView, width: number, height: number, bpp: number, out: Uint8Array): boolean {
+      const bytes = new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+      const row = width * bpp, stride = Math.ceil(row / unpackAlignment) * unpackAlignment;
+      if (height > 0 && bytes.byteLength < stride * (height - 1) + row) return false;
+      for (let r = 0; r < height; r++) out.set(bytes.subarray(r * stride, r * stride + row), r * row);
+      return true;
+    },
+    texSubImage2D(target: number, level: number, x: number, y: number, width: number, height: number,
+      format: number, type: number, pixels: ArrayBufferView) {
+      const [texture, face] = boundFor(target);
+      const image = texture?.images.get(`${face}:${level}`);
+      if (!texture || !image) return fail(INVALID_OPERATION);
+      const bpp = PIXEL_FORMATS[`${format}/${type}`];
+      // WebGL 2 takes the image's own format and type.
+      if (bpp === undefined || format !== image.format || type !== image.type) return fail(INVALID_OPERATION);
+      if (x < 0 || y < 0 || x + width > image.width || y + height > image.height) return fail(INVALID_VALUE);
+      const packed = type !== UNSIGNED_BYTE;
+      if (packed ? !(pixels instanceof Uint16Array) : !(pixels instanceof Uint8Array)) return fail(INVALID_OPERATION);
+      const tight = new Uint8Array(width * height * bpp);
+      if (!gl.unpack(pixels, width, height, bpp, tight)) return fail(INVALID_OPERATION);
+      for (let r = 0; r < height; r++) {
+        image.data.set(tight.subarray(r * width * bpp, (r + 1) * width * bpp), ((y + r) * image.width + x) * bpp);
+      }
+    },
+    /** The bound framebuffer's color pixel at (x, y), or zeros outside. */
+    sourcePixel(x: number, y: number): number[] {
+      const color = framebuffer?.color;
+      if (!color?.pixels || x < 0 || y < 0 || x >= color.width || y >= color.height) return [0, 0, 0, 0];
+      return Array.from(color.pixels.subarray((y * color.width + x) * 4, (y * color.width + x) * 4 + 4));
+    },
+    /** RGBA bytes as an unsized format keeps them. */
+    keep(rgba: number[], format: number): number[] {
+      if (format === RGBA) return rgba;
+      if (format === RGB) return rgba.slice(0, 3);
+      if (format === LUMINANCE) return [rgba[0]!];
+      if (format === LUMINANCE_ALPHA) return [rgba[0]!, rgba[3]!];
+      return [rgba[3]!];
+    },
+    copyTexImage2D(target: number, level: number, internalformat: number, x: number, y: number, width: number,
+      height: number, border: number) {
+      const [texture, face] = boundFor(target);
+      const bpp = PIXEL_FORMATS[`${internalformat}/${UNSIGNED_BYTE}`];
+      if (!texture || bpp === undefined || !framebuffer?.color?.pixels) return fail(INVALID_OPERATION);
+      if (width < 0 || height < 0 || border !== 0) return fail(INVALID_VALUE);
+      const data = new Uint8Array(width * height * bpp);
+      for (let r = 0; r < height; r++) for (let c = 0; c < width; c++) {
+        data.set(gl.keep(gl.sourcePixel(x + c, y + r), internalformat), (r * width + c) * bpp);
+      }
+      texture.images.set(`${face}:${level}`, { width, height, format: internalformat, type: UNSIGNED_BYTE, data });
+    },
+    copyTexSubImage2D(target: number, level: number, xoffset: number, yoffset: number, x: number, y: number,
+      width: number, height: number) {
+      const [texture, face] = boundFor(target);
+      const image = texture?.images.get(`${face}:${level}`);
+      if (!texture || !image || !framebuffer?.color?.pixels) return fail(INVALID_OPERATION);
+      if (xoffset < 0 || yoffset < 0 || xoffset + width > image.width || yoffset + height > image.height) return fail(INVALID_VALUE);
+      const bpp = PIXEL_FORMATS[`${image.format}/${image.type}`]!;
+      for (let r = 0; r < height; r++) for (let c = 0; c < width; c++) {
+        image.data.set(gl.keep(gl.sourcePixel(x + c, y + r), image.format), ((yoffset + r) * image.width + xoffset + c) * bpp);
+      }
+    },
+    texParameteri(target: number, pname: number, value: number) {
+      const texture = textureBindings.get(target);
+      if (!texture) return fail(INVALID_OPERATION);
+      if (!PARAM_VALUES[pname]?.includes(value)) return fail(INVALID_ENUM);
+      texture.params.set(pname, value);
+    },
+    generateMipmap(target: number) {
+      const texture = textureBindings.get(target);
+      if (!texture) return fail(INVALID_OPERATION);
+      const faces = target === TEXTURE_CUBE_MAP ? [0, 1, 2, 3, 4, 5].map(i => CUBE_POSITIVE_X + i) : [TEXTURE_2D];
+      for (const face of faces) {
+        const base = texture.images.get(`${face}:0`);
+        if (!base || base.width === 0 || base.height === 0) return fail(INVALID_OPERATION);
+        const bpp = PIXEL_FORMATS[`${base.format}/${base.type}`]!;
+        for (let level = 1, w = base.width, h = base.height; w > 1 || h > 1; level++) {
+          w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
+          // Contents are a filter's choice; sizes and format are GL's.
+          texture.images.set(`${face}:${level}`, { width: w, height: h, format: base.format, type: base.type, data: new Uint8Array(w * h * bpp) });
+        }
+      }
+    },
     clearColor(r: number, g: number, b: number, a: number) { clear = [r, g, b, a]; },
     clearDepth(depth: number) { clearDepth = Math.min(1, Math.max(0, depth)); },
     clearStencil(s: number) { clearStencil = s; },

@@ -82,6 +82,23 @@ impl Context {
         }
     }
 
+    /// Queues the upload record `command` builds from its buffer index, with
+    /// `staging` as its source; as `push` otherwise.
+    pub(crate) fn push_upload(
+        &mut self,
+        dev: &mut impl Device,
+        call: &str,
+        command: impl FnOnce(u32) -> Command,
+        staging: Vec<u8>,
+    ) {
+        if self.lost {
+            return;
+        }
+        if let Err(errno) = self.cmds.record_upload(dev, command, staging) {
+            self.fail(call, "submit", errno);
+        }
+    }
+
     /// Queues what brings the executor's viewport and clear color to the GL
     /// state, if a surface is bound.
     pub(crate) fn sync_gl(&mut self, dev: &mut impl Device, call: &str) {

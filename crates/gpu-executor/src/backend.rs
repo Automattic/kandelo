@@ -19,6 +19,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use kgpu_stream::{TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::Extent;
 
@@ -86,6 +87,33 @@ pub trait Backend {
         h: i32,
         dst: &[Extent],
     ) -> Result<(), i32>;
+    /// Create texture `texture` of `target` (`tex::TEXTURE_2D` or
+    /// `tex::TEXTURE_CUBE_MAP`) in the context, with no images and the
+    /// initial parameters. The executor has checked the name is nonzero
+    /// and free. Failure is a negative errno.
+    fn create_texture(&mut self, context: u32, texture: u32, target: u32) -> Result<(), i32>;
+    /// Release one texture.
+    fn destroy_texture(&mut self, context: u32, texture: u32);
+    /// Specify an image of a texture the context holds (`image.buffer` is
+    /// the record's table index, already resolved). `src` is `None` for
+    /// unspecified contents, or exactly the tight-row bytes of the image,
+    /// bottom row first, as byte ranges of the memory group's backing. The
+    /// executor has checked the face against the texture's target, the
+    /// level and size against `kgpu_stream::tex::max_size`, and the
+    /// formats against `tex::PIXEL_FORMATS`. Failure (the platform refused
+    /// it) is a negative errno.
+    fn texture_image(&mut self, context: u32, image: &TextureImage, src: Option<&[Extent]>) -> Result<(), i32>;
+    /// Replace a region of an image from exactly its tight-row bytes.
+    fn texture_sub_image(&mut self, context: u32, image: &TextureSubImage, src: &[Extent]) -> Result<(), i32>;
+    /// Specify an image from the bound surface's color buffer (a surface
+    /// is bound).
+    fn texture_copy(&mut self, context: u32, copy: &TextureCopy) -> Result<(), i32>;
+    /// Replace a region of an image from the bound surface's color buffer.
+    fn texture_copy_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32>;
+    /// Set one of `tex::PARAMS` to a value `tex::param_valid` accepts.
+    fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32);
+    /// Derive levels 1.. from level 0.
+    fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32>;
     /// The platform device is gone (for WebGL 2, `webglcontextlost`).
     fn is_lost(&self) -> bool;
     /// Component `index` of the renderer's value of `pname` (a WebGL 2
@@ -134,6 +162,27 @@ impl Backend for NullBackend {
     ) -> Result<(), i32> {
         // Unreachable through the executor (no context can exist), but a
         // backend must not report success for work it did not do.
+        Err(ENODEV)
+    }
+    // Unreachable through the executor, as for `read_pixels`.
+    fn create_texture(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn destroy_texture(&mut self, _: u32, _: u32) {}
+    fn texture_image(&mut self, _: u32, _: &TextureImage, _: Option<&[Extent]>) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn texture_sub_image(&mut self, _: u32, _: &TextureSubImage, _: &[Extent]) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn texture_copy(&mut self, _: u32, _: &TextureCopy) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn texture_copy_sub(&mut self, _: u32, _: &TextureCopySub) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn texture_param(&mut self, _: u32, _: u32, _: u32, _: u32) {}
+    fn generate_mipmap(&mut self, _: u32, _: u32) -> Result<(), i32> {
         Err(ENODEV)
     }
     fn is_lost(&self) -> bool {
@@ -224,6 +273,43 @@ pub enum Call {
         w: i32,
         h: i32,
         dst: Vec<Extent>,
+    },
+    CreateTexture {
+        context: u32,
+        texture: u32,
+        target: u32,
+    },
+    DestroyTexture {
+        context: u32,
+        texture: u32,
+    },
+    TextureImage {
+        context: u32,
+        image: TextureImage,
+        src: Option<Vec<Extent>>,
+    },
+    TextureSubImage {
+        context: u32,
+        image: TextureSubImage,
+        src: Vec<Extent>,
+    },
+    TextureCopy {
+        context: u32,
+        copy: TextureCopy,
+    },
+    TextureCopySub {
+        context: u32,
+        copy: TextureCopySub,
+    },
+    TextureParam {
+        context: u32,
+        texture: u32,
+        pname: u32,
+        value: u32,
+    },
+    GenerateMipmap {
+        context: u32,
+        texture: u32,
     },
 }
 
@@ -359,6 +445,36 @@ impl Backend for RecordingBackend {
             h,
             dst: dst.to_vec(),
         });
+        Ok(())
+    }
+    fn create_texture(&mut self, context: u32, texture: u32, target: u32) -> Result<(), i32> {
+        self.calls.push(Call::CreateTexture { context, texture, target });
+        Ok(())
+    }
+    fn destroy_texture(&mut self, context: u32, texture: u32) {
+        self.calls.push(Call::DestroyTexture { context, texture });
+    }
+    fn texture_image(&mut self, context: u32, image: &TextureImage, src: Option<&[Extent]>) -> Result<(), i32> {
+        self.calls.push(Call::TextureImage { context, image: *image, src: src.map(<[Extent]>::to_vec) });
+        Ok(())
+    }
+    fn texture_sub_image(&mut self, context: u32, image: &TextureSubImage, src: &[Extent]) -> Result<(), i32> {
+        self.calls.push(Call::TextureSubImage { context, image: *image, src: src.to_vec() });
+        Ok(())
+    }
+    fn texture_copy(&mut self, context: u32, copy: &TextureCopy) -> Result<(), i32> {
+        self.calls.push(Call::TextureCopy { context, copy: *copy });
+        Ok(())
+    }
+    fn texture_copy_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32> {
+        self.calls.push(Call::TextureCopySub { context, copy: *copy });
+        Ok(())
+    }
+    fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) {
+        self.calls.push(Call::TextureParam { context, texture, pname, value });
+    }
+    fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
+        self.calls.push(Call::GenerateMipmap { context, texture });
         Ok(())
     }
     fn is_lost(&self) -> bool {

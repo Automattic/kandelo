@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { KgpuHost, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { createWebgl2Backend } from "../src/kgpu/webgl2-backend";
-import { createWebGL2Context, type DoubleRenderbuffer } from "./support/kgpu-webgl2-double";
+import { createWebGL2Context, type DoubleRenderbuffer, type DoubleTexture } from "./support/kgpu-webgl2-double";
 import { EEXIST, EINVAL, EIO, ENOENT } from "../src/kgpu/backend";
 
 const SCISSOR_TEST = 0x0c11, RGBA8 = 0x8058, DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0;
@@ -306,6 +306,76 @@ describe("WebGL 2 backend", () => {
     expect(backend.getParameter(0x846d, 0)).toBe(1);
     expect(backend.getParameter(0x846d, 1)).toBe(64);
     expect(backend.getParameter(0x846d, 2)).toBeNaN();
+  });
+
+  /** The double, with every texture it creates recorded. */
+  function textureDouble() {
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const inner = context.gl as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const textures: DoubleTexture[] = [];
+    const gl = new Proxy(inner, {
+      get(target, key) {
+        if (key === "createTexture") return () => { const t = inner.createTexture!() as DoubleTexture; textures.push(t); return t; };
+        return Reflect.get(target, key);
+      },
+    });
+    return { context: { gl: gl as unknown as typeof context.gl, canvas: context.canvas }, textures };
+  }
+  const TEXTURE_2D = 0x0de1, TEXTURE_CUBE_MAP = 0x8513, CUBE_NEGATIVE_Y = 0x8518;
+  const RGB = 0x1907, RGBA = 0x1908, LUMINANCE = 0x1909, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
+
+  it("uploads tight rows into each context's textures, at UNPACK_ALIGNMENT 1", () => {
+    const { context, textures } = textureDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    expect(backend.createTexture(1, 5, TEXTURE_2D)).toBe(-EEXIST);
+    expect(backend.createTexture(2, 5, TEXTURE_2D)).toBe(-ENOENT);
+    // A 3x2 RGB image is 9-byte rows; at the default alignment of 4 the
+    // double would read the second row from byte 12.
+    const rgb = Uint8Array.from({ length: 18 }, (_, i) => i);
+    expect(backend.textureImage(1, 5, TEXTURE_2D, 0, RGB, 3, 2, RGB, UNSIGNED_BYTE, rgb)).toBe(0);
+    const image = textures[0]!.images.get(`${TEXTURE_2D}:0`)!;
+    expect([image.width, image.height, image.format, image.type]).toEqual([3, 2, RGB, UNSIGNED_BYTE]);
+    expect(Array.from(image.data)).toEqual(Array.from(rgb));
+    expect(backend.textureSubImage(1, 5, TEXTURE_2D, 0, 1, 1, 2, 1, RGB, UNSIGNED_BYTE, Uint8Array.of(90, 91, 92, 93, 94, 95))).toBe(0);
+    expect(Array.from(image.data.subarray(12))).toEqual([90, 91, 92, 93, 94, 95]);
+    // Unspecified contents, and a packed type handed on as 16-bit pixels.
+    expect(backend.textureImage(1, 5, TEXTURE_2D, 1, RGB, 1, 1, RGB, US_565, null)).toBe(0);
+    expect(backend.textureSubImage(1, 5, TEXTURE_2D, 1, 0, 0, 1, 1, RGB, US_565, Uint8Array.of(0x1f, 0xf8))).toBe(0);
+    expect(Array.from(textures[0]!.images.get(`${TEXTURE_2D}:1`)!.data)).toEqual([0x1f, 0xf8]);
+    // What the renderer refuses faults the call: a region outside the image.
+    expect(backend.textureSubImage(1, 5, TEXTURE_2D, 1, 1, 0, 1, 1, RGB, US_565, Uint8Array.of(0, 0))).toBe(-EIO);
+    // Parameters, mipmaps and deletion.
+    backend.textureParam(1, 5, 0x2802, 0x812f);
+    expect(textures[0]!.params.get(0x2802)).toBe(0x812f);
+    expect(backend.textureImage(1, 5, TEXTURE_2D, 0, RGBA, 4, 2, RGBA, UNSIGNED_BYTE, null)).toBe(0);
+    expect(backend.generateMipmap(1, 5)).toBe(0);
+    expect([1, 2].map(l => textures[0]!.images.get(`${TEXTURE_2D}:${l}`)).map(i => [i!.width, i!.height])).toEqual([[2, 1], [1, 1]]);
+    backend.destroyTexture(1, 5);
+    expect(textures[0]!.deleted).toBe(true);
+    expect(backend.generateMipmap(1, 5)).toBe(-ENOENT);
+  });
+
+  it("copies textures from the context's bound surface, and releases them with it", () => {
+    const { context, textures } = textureDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createSurface(1, 1, 2, 2, 0, 0)).toBe(0);
+    expect(backend.createTexture(1, 7, TEXTURE_CUBE_MAP)).toBe(0);
+    // No surface bound: the copy has nothing to read.
+    expect(backend.textureCopy(1, 7, CUBE_NEGATIVE_Y, 0, LUMINANCE, 0, 0, 2, 2)).toBe(-ENOENT);
+    backend.bindSurface(1, 1);
+    backend.clearColor(1, 1, 0.5, 0, 1);
+    backend.clear(1, 0x4000);
+    expect(backend.textureCopy(1, 7, CUBE_NEGATIVE_Y, 0, LUMINANCE, 0, 0, 2, 2)).toBe(0);
+    const face = textures[0]!.images.get(`${CUBE_NEGATIVE_Y}:0`)!;
+    expect([face.format, face.type, ...face.data]).toEqual([LUMINANCE, UNSIGNED_BYTE, 255, 255, 255, 255]);
+    expect(backend.textureCopySub(1, 7, CUBE_NEGATIVE_Y, 0, 1, 1, 5, 5, 1, 1)).toBe(0);
+    // Outside the surface WebGL 2 reads zeros.
+    expect(Array.from(face.data)).toEqual([255, 255, 255, 0]);
+    backend.destroyContext(1);
+    expect(textures[0]!.deleted).toBe(true);
   });
 
   it("releases every surface of a destroyed context, and only its own", () => {

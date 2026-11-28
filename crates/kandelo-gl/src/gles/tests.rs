@@ -16,9 +16,9 @@ const ES2: [EGLint; 3] = [egl::EGL_CONTEXT_CLIENT_VERSION, 2, egl::EGL_NONE];
 
 /// The driver over a fake device, with the lock modeled: `waits` counts the
 /// waits made through `Gpu::wait`, which cannot run inside `locked`.
-struct Gl {
-    drv: Driver,
-    dev: FakeDevice,
+pub(super) struct Gl {
+    pub(super) drv: Driver,
+    pub(super) dev: FakeDevice,
     waits: usize,
 }
 
@@ -79,7 +79,7 @@ impl Gl {
     }
 
     /// A context current with a `width`x`height` pbuffer: its surface name.
-    fn current_pbuffer(width: EGLint, height: EGLint) -> (Self, u32) {
+    pub(super) fn current_pbuffer(width: EGLint, height: EGLint) -> (Self, u32) {
         let mut g = Self::init();
         let (c, s) = (g.context(), g.pbuffer(width, height));
         assert_eq!(g.make_current(s, c), 1);
@@ -87,7 +87,7 @@ impl Gl {
         (g, name)
     }
 
-    fn current_surfaceless() -> Self {
+    pub(super) fn current_surfaceless() -> Self {
         let mut g = Self::init();
         let c = g.context();
         assert_eq!(g.make_current(NO_HANDLE, c), 1);
@@ -96,7 +96,7 @@ impl Gl {
 
     /// Every context's submissions. The eglInitialize device probe's empty
     /// one is not a context's, and is left out.
-    fn submits(&self) -> Vec<(Vec<Command>, Vec<Buffer>)> {
+    pub(super) fn submits(&self) -> Vec<(Vec<Command>, Vec<Buffer>)> {
         self.dev
             .log()
             .iter()
@@ -116,7 +116,7 @@ impl Gl {
     }
 }
 
-fn ints(g: &mut impl Gpu, pname: GLenum) -> Vec<i32> {
+pub(super) fn ints(g: &mut impl Gpu, pname: GLenum) -> Vec<i32> {
     let (v, n) = get(g, pname).expect("a value").integers();
     v[..n].to_vec()
 }
@@ -136,7 +136,7 @@ fn is_context_wait(c: &Call) -> bool {
     matches!(c, Call::Wait { context: 2.., .. })
 }
 
-fn diags() -> Vec<String> {
+pub(super) fn diags() -> Vec<String> {
     crate::sys::take_diagnostics()
 }
 

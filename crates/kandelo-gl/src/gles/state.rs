@@ -20,10 +20,13 @@
 //! vertex attributes, a type WebGL's `vertexAttribPointer` does not
 //! accept.
 //!
-//! Object names are only bound here. Binding an unused nonzero name
-//! creates the object (§2.9, §3.7.13, §4.4.1, §4.4.3); later tasks give
-//! the objects contents and add gen, delete and is.
+//! Object names are bound here. Binding an unused nonzero name creates
+//! the object (§2.9, §3.7.13, §4.4.1, §4.4.3). Textures have their whole
+//! model (`texture::Texture`), with the two default textures and the
+//! names `glGenTextures` reserved; later tasks give buffers, renderbuffers
+//! and framebuffers contents and add their gen, delete and is.
 
+use super::texture::Texture;
 use super::*;
 use alloc::collections::{BTreeMap, BTreeSet};
 use kgpu_stream::{StateBlock, limits};
@@ -442,12 +445,23 @@ pub struct State {
     // 6.23, 6.24.
     renderbuffer: GLuint,
     framebuffer: GLuint,
-    /// The object names in use, by kind; a texture's is the target it was
-    /// first bound to.
+    /// The object names in use, by kind.
     buffers: BTreeSet<GLuint>,
-    textures: BTreeMap<GLuint, GLenum>,
+    /// Named textures, each the target it was first bound to (§3.7.13).
+    textures: BTreeMap<GLuint, Texture>,
+    /// The default 2D and cube map textures (name 0), shared by every unit.
+    default_textures: [Texture; 2],
+    /// Names `glGenTextures` returned that are not bound yet.
+    reserved_textures: BTreeSet<GLuint>,
+    /// Where `glGenTextures` looks for its next unused name.
+    next_texture_name: GLuint,
+    /// The next executor texture name; never reused in the context.
+    next_exec_texture: u32,
     renderbuffers: BTreeSet<GLuint>,
     framebuffers: BTreeSet<GLuint>,
+    /// Names `glGenFramebuffers` returned that are not bound yet.
+    reserved_framebuffers: BTreeSet<GLuint>,
+    next_framebuffer_name: GLuint,
     /// The draw surface while one is bound, `None` surfaceless.
     surface: Option<SurfaceInfo>,
     /// What the context's executor state holds, as encoded so far.
@@ -509,8 +523,14 @@ impl State {
             framebuffer: 0,
             buffers: BTreeSet::new(),
             textures: BTreeMap::new(),
+            default_textures: [Texture::new(GL_TEXTURE_2D), Texture::new(GL_TEXTURE_CUBE_MAP)],
+            reserved_textures: BTreeSet::new(),
+            next_texture_name: 1,
+            next_exec_texture: 1,
             renderbuffers: BTreeSet::new(),
             framebuffers: BTreeSet::new(),
+            reserved_framebuffers: BTreeSet::new(),
+            next_framebuffer_name: 1,
             surface: None,
             sent_viewport: EXECUTOR_VIEWPORT,
             sent_clear_color: EXECUTOR_CLEAR_COLOR,
@@ -546,6 +566,98 @@ impl State {
     /// `GL_PACK_ALIGNMENT`.
     pub fn pack_alignment(&self) -> i32 {
         self.pack_alignment
+    }
+
+    /// `GL_UNPACK_ALIGNMENT`.
+    pub fn unpack_alignment(&self) -> i32 {
+        self.unpack_alignment
+    }
+
+    /// The texture bound to `target` (`GL_TEXTURE_2D` or
+    /// `GL_TEXTURE_CUBE_MAP`) on the active unit.
+    pub fn bound_texture(&self, target: GLenum) -> &Texture {
+        let (name, default) = self.binding(target);
+        if name == 0 { &self.default_textures[default] } else { &self.textures[&name] }
+    }
+
+    pub fn bound_texture_mut(&mut self, target: GLenum) -> &mut Texture {
+        self.bound_texture_and_names(target).0
+    }
+
+    /// The bound texture, and the context's next executor texture name.
+    pub fn bound_texture_and_names(&mut self, target: GLenum) -> (&mut Texture, &mut u32) {
+        let (name, default) = self.binding(target);
+        let texture = if name == 0 {
+            &mut self.default_textures[default]
+        } else {
+            self.textures.get_mut(&name).expect("a bound name is a texture")
+        };
+        (texture, &mut self.next_exec_texture)
+    }
+
+    /// The active unit's binding of `target`, and its default texture's
+    /// index.
+    fn binding(&self, target: GLenum) -> (GLuint, usize) {
+        let unit = self.active_texture;
+        if target == GL_TEXTURE_CUBE_MAP { (self.texture_cube_map[unit], 1) } else { (self.texture_2d[unit], 0) }
+    }
+
+    /// A name no texture uses and no earlier `glGenTextures` returned,
+    /// marked as used for `glGenTextures` only (§3.7.13).
+    pub fn reserve_texture_name(&mut self) -> GLuint {
+        let mut name = self.next_texture_name;
+        while name == 0 || self.textures.contains_key(&name) || self.reserved_textures.contains(&name) {
+            name = name.wrapping_add(1);
+        }
+        self.next_texture_name = name.wrapping_add(1);
+        self.reserved_textures.insert(name);
+        name
+    }
+
+    /// `glDeleteTextures` of one name (§3.7.13): unbinds it from every
+    /// unit, frees the name, and returns its executor texture, if any.
+    pub fn delete_texture(&mut self, name: GLuint) -> Option<u32> {
+        self.reserved_textures.remove(&name);
+        let texture = self.textures.remove(&name)?;
+        let bindings = if texture.target == GL_TEXTURE_CUBE_MAP { &mut self.texture_cube_map } else { &mut self.texture_2d };
+        for b in bindings.iter_mut().filter(|b| **b == name) {
+            *b = 0;
+        }
+        texture.exec()
+    }
+
+    /// A framebuffer name no object uses and no earlier
+    /// `glGenFramebuffers` returned, reserved for it (§4.4.1).
+    pub fn reserve_framebuffer_name(&mut self) -> GLuint {
+        let mut name = self.next_framebuffer_name;
+        while name == 0 || self.framebuffers.contains(&name) || self.reserved_framebuffers.contains(&name) {
+            name = name.wrapping_add(1);
+        }
+        self.next_framebuffer_name = name.wrapping_add(1);
+        self.reserved_framebuffers.insert(name);
+        name
+    }
+
+    /// `glDeleteFramebuffers` of one name: deleting the bound one binds 0.
+    pub fn delete_framebuffer(&mut self, name: GLuint) {
+        self.reserved_framebuffers.remove(&name);
+        if self.framebuffers.remove(&name) && self.framebuffer == name {
+            self.framebuffer = 0;
+        }
+    }
+
+    pub fn framebuffer_exists(&self, name: GLuint) -> bool {
+        self.framebuffers.contains(&name)
+    }
+
+    /// `GL_FRAMEBUFFER_BINDING`.
+    pub fn framebuffer_binding(&self) -> GLuint {
+        self.framebuffer
+    }
+
+    /// `name` is a texture object: bound at least once, and not deleted.
+    pub fn texture_exists(&self, name: GLuint) -> bool {
+        self.textures.contains_key(&name)
     }
 
     /// The framebuffer a clear or read targets is complete: the default
@@ -836,10 +948,11 @@ impl State {
         }
         if texture != 0 {
             match self.textures.get(&texture) {
-                Some(&t) if t != target => return self.set_error(GL_INVALID_OPERATION),
+                Some(t) if t.target != target => return self.set_error(GL_INVALID_OPERATION),
                 Some(_) => {}
                 None => {
-                    self.textures.insert(texture, target);
+                    self.reserved_textures.remove(&texture);
+                    self.textures.insert(texture, Texture::new(target));
                 }
             }
         }
@@ -858,6 +971,7 @@ impl State {
         }
         self.framebuffer = framebuffer;
         if framebuffer != 0 {
+            self.reserved_framebuffers.remove(&framebuffer);
             self.framebuffers.insert(framebuffer);
         }
     }

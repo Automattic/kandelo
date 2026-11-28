@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x3u)
+#define KGPU_STREAM_VERSION (0x4u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -17,6 +17,14 @@
 #define KGPU_OP_SURFACE_DESTROY (6u)
 #define KGPU_OP_SURFACE_BIND (7u)
 #define KGPU_OP_SET_STATE (8u)
+#define KGPU_OP_TEXTURE_CREATE (9u)
+#define KGPU_OP_TEXTURE_DESTROY (10u)
+#define KGPU_OP_TEXTURE_IMAGE (11u)
+#define KGPU_OP_TEXTURE_SUB_IMAGE (12u)
+#define KGPU_OP_TEXTURE_COPY (13u)
+#define KGPU_OP_TEXTURE_COPY_SUB (14u)
+#define KGPU_OP_TEXTURE_PARAM (15u)
+#define KGPU_OP_GENERATE_MIPMAP (16u)
 #define KGPU_MAX_SURFACE_DIM (4096u)
 #define KGPU_CLEAR_COLOR_BIT (0x4000u)
 #define KGPU_CLEAR_DEPTH_BIT (0x100u)
@@ -32,6 +40,7 @@
 #define KGPU_FLAG_SCISSOR_TEST (0x1u)
 #define KGPU_FLAG_DITHER (0x2u)
 #define KGPU_FLAG_DEPTH_MASK (0x40u)
+#define KGPU_TEXTURE_NO_BUFFER (0xffffffffu)
 #define KGPU_FLAG_COLOR_MASK_SHIFT (2u) /* red, green, blue, alpha upward */
 
 struct __attribute__((packed)) kgpu_stream_header {
@@ -76,6 +85,36 @@ struct __attribute__((packed)) kgpu_set_state {
 	float clear_depth;
 	int32_t clear_stencil;
 };
+/* Textures: nonzero names unique in the context; targets, faces, formats,
+ * types and parameters are the GLES 2.0 enumerants; uploads are tight rows
+ * from entry `buffer` of the buffer table (KGPU_TEXTURE_NO_BUFFER = none). */
+struct __attribute__((packed)) kgpu_texture_create { uint32_t texture, target; };
+struct __attribute__((packed)) kgpu_texture_destroy { uint32_t texture; };
+struct __attribute__((packed)) kgpu_texture_image {
+	uint32_t texture, face;
+	int32_t level;
+	uint32_t internalformat;
+	int32_t width, height;
+	uint32_t format, type, buffer;
+};
+struct __attribute__((packed)) kgpu_texture_sub_image {
+	uint32_t texture, face;
+	int32_t level, x, y, width, height;
+	uint32_t format, type, buffer;
+};
+/* From the bound surface's color buffer. */
+struct __attribute__((packed)) kgpu_texture_copy {
+	uint32_t texture, face;
+	int32_t level;
+	uint32_t internalformat;
+	int32_t x, y, width, height;
+};
+struct __attribute__((packed)) kgpu_texture_copy_sub {
+	uint32_t texture, face;
+	int32_t level, xoffset, yoffset, x, y, width, height;
+};
+struct __attribute__((packed)) kgpu_texture_param { uint32_t texture, pname, value; };
+struct __attribute__((packed)) kgpu_generate_mipmap { uint32_t texture; };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct kgpu_stream_header) == 16, "kgpu_stream_header ABI size");
@@ -88,6 +127,14 @@ _Static_assert(sizeof(struct kgpu_surface_create) == 16, "kgpu_surface_create AB
 _Static_assert(sizeof(struct kgpu_surface_destroy) == 4, "kgpu_surface_destroy ABI size");
 _Static_assert(sizeof(struct kgpu_surface_bind) == 4, "kgpu_surface_bind ABI size");
 _Static_assert(sizeof(struct kgpu_set_state) == 40, "kgpu_set_state ABI size");
+_Static_assert(sizeof(struct kgpu_texture_create) == 8, "kgpu_texture_create ABI size");
+_Static_assert(sizeof(struct kgpu_texture_destroy) == 4, "kgpu_texture_destroy ABI size");
+_Static_assert(sizeof(struct kgpu_texture_image) == 36, "kgpu_texture_image ABI size");
+_Static_assert(sizeof(struct kgpu_texture_sub_image) == 40, "kgpu_texture_sub_image ABI size");
+_Static_assert(sizeof(struct kgpu_texture_copy) == 32, "kgpu_texture_copy ABI size");
+_Static_assert(sizeof(struct kgpu_texture_copy_sub) == 36, "kgpu_texture_copy_sub ABI size");
+_Static_assert(sizeof(struct kgpu_texture_param) == 12, "kgpu_texture_param ABI size");
+_Static_assert(sizeof(struct kgpu_generate_mipmap) == 4, "kgpu_generate_mipmap ABI size");
 #endif
 
 #endif /* KANDELO_KGPU_STREAM_H */

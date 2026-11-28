@@ -31,6 +31,7 @@ use wasm_posix_shared::kgpu::{
 
 use crate::Executor;
 use crate::backend::Backend;
+use kgpu_stream::{TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 
 // The backend's `read_pixels` import reads the extent array in place, in the
 // record wire layout.
@@ -87,8 +88,76 @@ unsafe extern "C" {
         extents_ptr: u32,
         extent_count: u32,
     ) -> i32;
+    #[link_name = "create_texture"]
+    fn import_create_texture(context: u32, texture: u32, target: u32) -> i32;
+    #[link_name = "destroy_texture"]
+    fn import_destroy_texture(context: u32, texture: u32);
+    /// `has_src` 0: unspecified contents, and the extent arguments are 0.
+    #[link_name = "texture_image"]
+    fn import_texture_image(
+        context: u32,
+        texture: u32,
+        face: u32,
+        level: i32,
+        internalformat: u32,
+        width: i32,
+        height: i32,
+        format: u32,
+        type_: u32,
+        has_src: u32,
+        extents_ptr: u32,
+        extent_count: u32,
+    ) -> i32;
+    #[link_name = "texture_sub_image"]
+    fn import_texture_sub_image(
+        context: u32,
+        texture: u32,
+        face: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        format: u32,
+        type_: u32,
+        extents_ptr: u32,
+        extent_count: u32,
+    ) -> i32;
+    #[link_name = "texture_copy"]
+    fn import_texture_copy(
+        context: u32,
+        texture: u32,
+        face: u32,
+        level: i32,
+        internalformat: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
+    #[link_name = "texture_copy_sub"]
+    fn import_texture_copy_sub(
+        context: u32,
+        texture: u32,
+        face: u32,
+        level: i32,
+        xoffset: i32,
+        yoffset: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
+    #[link_name = "texture_param"]
+    fn import_texture_param(context: u32, texture: u32, pname: u32, value: u32);
+    #[link_name = "generate_mipmap"]
+    fn import_generate_mipmap(context: u32, texture: u32) -> i32;
     #[link_name = "is_lost"]
     fn import_is_lost() -> i32;
+}
+
+fn status(code: i32) -> Result<(), i32> {
+    if code == 0 { Ok(()) } else { Err(code) }
 }
 
 /// The backend the GPU worker supplies through `kgpu_backend` imports.
@@ -169,6 +238,91 @@ impl Backend for ImportBackend {
             import_read_pixels(context, x, y, w, h, dst.as_ptr() as u32, dst.len() as u32)
         };
         if status == 0 { Ok(()) } else { Err(status) }
+    }
+    fn create_texture(&mut self, context: u32, texture: u32, target: u32) -> Result<(), i32> {
+        status(unsafe { import_create_texture(context, texture, target) })
+    }
+    fn destroy_texture(&mut self, context: u32, texture: u32) {
+        unsafe { import_destroy_texture(context, texture) }
+    }
+    fn texture_image(
+        &mut self,
+        context: u32,
+        t: &TextureImage,
+        src: Option<&[Extent]>,
+    ) -> Result<(), i32> {
+        let (has, ptr, count) = match src {
+            Some(src) => (1, src.as_ptr() as u32, src.len() as u32),
+            None => (0, 0, 0),
+        };
+        status(unsafe {
+            import_texture_image(
+                context,
+                t.texture,
+                t.face,
+                t.level,
+                t.internalformat,
+                t.width,
+                t.height,
+                t.format,
+                t.type_,
+                has,
+                ptr,
+                count,
+            )
+        })
+    }
+    fn texture_sub_image(
+        &mut self,
+        context: u32,
+        t: &TextureSubImage,
+        src: &[Extent],
+    ) -> Result<(), i32> {
+        status(unsafe {
+            import_texture_sub_image(
+                context,
+                t.texture,
+                t.face,
+                t.level,
+                t.x,
+                t.y,
+                t.width,
+                t.height,
+                t.format,
+                t.type_,
+                src.as_ptr() as u32,
+                src.len() as u32,
+            )
+        })
+    }
+    fn texture_copy(&mut self, context: u32, t: &TextureCopy) -> Result<(), i32> {
+        status(unsafe {
+            import_texture_copy(
+                context,
+                t.texture,
+                t.face,
+                t.level,
+                t.internalformat,
+                t.x,
+                t.y,
+                t.width,
+                t.height,
+            )
+        })
+    }
+    fn texture_copy_sub(&mut self, context: u32, t: &TextureCopySub) -> Result<(), i32> {
+        status(unsafe {
+            import_texture_copy_sub(
+                context, t.texture, t.face, t.level, t.xoffset, t.yoffset, t.x, t.y, t.width,
+                t.height,
+            )
+        })
+    }
+    fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) {
+        unsafe { import_texture_param(context, texture, pname, value) }
+    }
+    fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
+        status(unsafe { import_generate_mipmap(context, texture) })
     }
     fn is_lost(&self) -> bool {
         unsafe { import_is_lost() != 0 }

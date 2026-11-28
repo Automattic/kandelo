@@ -23,6 +23,12 @@ use crate::gles::{
     glVertexAttrib2f, glVertexAttrib2fv, glVertexAttrib3f, glVertexAttrib3fv, glVertexAttrib4f, glVertexAttrib4fv,
     glVertexAttribPointer, glViewport,
 };
+use crate::gles::{
+    glCompressedTexImage2D, glCompressedTexSubImage2D, glCopyTexImage2D, glCopyTexSubImage2D, glDeleteTextures,
+    glGenTextures, glGenerateMipmap, glGetTexParameterfv, glGetTexParameteriv, glIsTexture, glTexImage2D,
+    glTexParameterf, glTexParameterfv, glTexParameteri, glTexParameteriv, glTexSubImage2D,
+};
+use crate::gles::{glCheckFramebufferStatus, glDeleteFramebuffers, glGenFramebuffers, glIsFramebuffer};
 use crate::kgpu::KgpuDevice;
 use core::ffi::{CStr, c_char, c_void};
 
@@ -415,7 +421,11 @@ procs! {
     glPixelStorei, glPolygonOffset, glSampleCoverage, glScissor, glStencilFunc, glStencilFuncSeparate,
     glStencilMask, glStencilMaskSeparate, glStencilOp, glStencilOpSeparate, glUseProgram, glVertexAttrib1f,
     glVertexAttrib1fv, glVertexAttrib2f, glVertexAttrib2fv, glVertexAttrib3f, glVertexAttrib3fv,
-    glVertexAttrib4f, glVertexAttrib4fv, glVertexAttribPointer,
+    glVertexAttrib4f, glVertexAttrib4fv, glVertexAttribPointer, glGenTextures, glDeleteTextures, glIsTexture,
+    glTexImage2D, glTexSubImage2D, glCopyTexImage2D, glCopyTexSubImage2D, glCompressedTexImage2D,
+    glCompressedTexSubImage2D, glTexParameteri, glTexParameterf, glTexParameteriv, glTexParameterfv,
+    glGetTexParameteriv, glGetTexParameterfv, glGenerateMipmap, glGenFramebuffers, glDeleteFramebuffers,
+    glIsFramebuffer, glCheckFramebufferStatus,
 }
 
 /// `eglGetProcAddress` over a name without its terminator: the address of

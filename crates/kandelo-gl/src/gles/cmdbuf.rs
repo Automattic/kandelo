@@ -19,6 +19,11 @@
 //! held). A submission retires in order on its context, so retiring one
 //! retires every earlier one.
 //!
+//! Upload staging copies (`record_upload`, the tight rows of a texture
+//! upload in the driver's heap) follow the same rule: each is a READ entry
+//! of its submission's buffer table, travels with its stream into
+//! `in_flight`, and is released only with it.
+//!
 //! Destroying the context does not retire its streams: the kernel queues
 //! the destroy after them, so the GPU worker may still copy one after the
 //! driver's destroy returns. Were its memory freed and reused, the copy
@@ -32,6 +37,7 @@
 use crate::kgpu::{Buffer, Device, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+use crate::kgpu::KGPU_ACCESS_READ;
 use kgpu_stream::{Command, Encoder, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE};
 
 /// The offset of the stream header's `record_bytes` field (the layout in
@@ -39,9 +45,8 @@ use kgpu_stream::{Command, Encoder, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE};
 /// writes to the one `Encoder::finish` writes for the same records.
 const RECORD_BYTES_OFFSET: usize = 12;
 
-/// The largest record: `SetState`.
-const MAX_RECORD: usize = RECORD_HEADER_SIZE + kgpu_stream::SET_STATE_PAYLOAD_SIZE as usize;
-const _: () = assert!(kgpu_stream::SET_STATE_PAYLOAD_SIZE >= kgpu_stream::READ_PIXELS_PAYLOAD_SIZE);
+/// The largest record.
+const MAX_RECORD: usize = RECORD_HEADER_SIZE + kgpu_stream::MAX_PAYLOAD_SIZE as usize;
 
 /// How many submitted streams a flush holds before it polls for retired
 /// ones. A program that waits (glFinish, glReadPixels) before this many
@@ -53,6 +58,15 @@ pub(crate) const RECLAIM_AT: usize = 8;
 /// retired the context's work by then.
 const EIO: i32 = -5;
 
+/// One submission the GPU may not have read yet.
+struct InFlight {
+    seqno: u64,
+    stream: Vec<u8>,
+    /// Held only so the memory stays allocated; dropped at retirement.
+    #[allow(dead_code)]
+    staging: Vec<Vec<u8>>,
+}
+
 pub struct CommandBuffer {
     kgpu: u32,
     /// The stream header's space, then every queued record; empty when no
@@ -62,9 +76,12 @@ pub struct CommandBuffer {
     buffers: Vec<Buffer>,
     /// The sequence number of the last successful submission.
     last_seqno: Option<u64>,
+    /// The upload staging copies the queued records' READ buffers name.
+    staging: Vec<Vec<u8>>,
     /// Submitted streams not yet known to be retired, oldest first, with
-    /// their sequence numbers. Their bytes must not change (module docs).
-    in_flight: VecDeque<(u64, Vec<u8>)>,
+    /// their sequence numbers and staging copies. Their bytes must not
+    /// change (module docs).
+    in_flight: VecDeque<InFlight>,
     /// One released stream's allocation, reused for the next stream.
     spare: Vec<u8>,
 }
@@ -75,6 +92,7 @@ impl CommandBuffer {
             kgpu,
             bytes: Vec::new(),
             buffers: Vec::new(),
+            staging: Vec::new(),
             last_seqno: None,
             in_flight: VecDeque::new(),
             spare: Vec::new(),
@@ -84,8 +102,8 @@ impl CommandBuffer {
     /// Records that every submission up to `seqno` has retired (a wait on
     /// it succeeded), releasing their streams.
     pub fn retire(&mut self, seqno: u64) {
-        while self.in_flight.front().is_some_and(|&(s, _)| s <= seqno) {
-            let (_, mut stream) = self.in_flight.pop_front().expect("checked above");
+        while self.in_flight.front().is_some_and(|f| f.seqno <= seqno) {
+            let InFlight { mut stream, .. } = self.in_flight.pop_front().expect("checked above");
             if stream.capacity() > self.spare.capacity() {
                 stream.clear();
                 self.spare = stream;
@@ -99,7 +117,7 @@ impl CommandBuffer {
     /// reported by the next submit or wait, which owns that diagnostic.
     fn reclaim(&mut self, dev: &mut impl Device) {
         while self.in_flight.len() >= RECLAIM_AT {
-            let seqno = self.in_flight.front().expect("checked above").0;
+            let seqno = self.in_flight.front().expect("checked above").seqno;
             match dev.wait(self.kgpu, seqno, 0) {
                 Ok(()) => self.retire(seqno),
                 Err(_) => break,
@@ -114,13 +132,13 @@ impl CommandBuffer {
     /// after the destroy (module docs). After `-EIO` the kernel has
     /// retired the context's work, so its streams are released.
     pub fn release_for_destroy(&mut self, dev: &mut impl Device) {
-        let Some(&(last, _)) = self.in_flight.back() else { return };
+        let Some(last) = self.in_flight.back().map(|f| f.seqno) else { return };
         match dev.wait(self.kgpu, last, 0) {
             Ok(()) | Err(EIO) => self.retire(last),
             Err(_) => {}
         }
-        for (_, stream) in self.in_flight.drain(..) {
-            core::mem::forget(stream);
+        for held in self.in_flight.drain(..) {
+            core::mem::forget(held);
         }
     }
 
@@ -146,19 +164,7 @@ impl CommandBuffer {
     pub fn record(&mut self, dev: &mut impl Device, command: Command) -> Result<(), i32> {
         let mut scratch = [0u8; STREAM_HEADER_SIZE + MAX_RECORD];
         let mut e = Encoder::new(&mut scratch, self.kgpu);
-        let r = match command {
-            Command::Viewport { x, y, w, h } => e.viewport(x, y, w, h),
-            Command::ClearColor { r, g, b, a } => e.clear_color(r, g, b, a),
-            Command::Clear { mask } => e.clear(mask),
-            Command::ReadPixels { x, y, w, h, buffer } => e.read_pixels(x, y, w, h, buffer),
-            Command::SurfaceCreate { surface, width, height, depth_bits, stencil_bits } => {
-                e.surface_create(surface, width, height, depth_bits, stencil_bits)
-            }
-            Command::SurfaceDestroy { surface } => e.surface_destroy(surface),
-            Command::SurfaceBind { surface } => e.surface_bind(surface),
-            Command::SetState(block) => e.set_state(&block),
-        };
-        r.expect("the scratch buffer holds the largest record");
+        e.command(&command).expect("the scratch buffer holds the largest record");
         let end = e.finish().expect("the scratch buffer holds the largest record");
         let record = &scratch[STREAM_HEADER_SIZE..end];
         self.make_room(dev, record.len())?;
@@ -185,6 +191,26 @@ impl CommandBuffer {
         self.make_room(dev, MAX_RECORD)?;
         self.record(dev, Command::ReadPixels { x, y, w, h, buffer: self.buffers.len() as u32 })?;
         self.buffers.push(target);
+        Ok(())
+    }
+
+    /// Queues the record `command` builds from its buffer table index, with
+    /// `staging` (an upload's tight bytes, not empty) as that READ entry.
+    /// `staging` is held until the submission retires (module docs).
+    pub fn record_upload(
+        &mut self,
+        dev: &mut impl Device,
+        command: impl FnOnce(u32) -> Command,
+        staging: Vec<u8>,
+    ) -> Result<(), i32> {
+        let len = u32::try_from(staging.len()).expect("an upload fits a kgpu buffer");
+        if self.buffers.len() == KGPU_MAX_BUFFERS as usize {
+            self.flush(dev)?;
+        }
+        self.make_room(dev, MAX_RECORD)?;
+        self.record(dev, command(self.buffers.len() as u32))?;
+        self.buffers.push(Buffer { addr: staging.as_ptr() as usize as u64, len, access: KGPU_ACCESS_READ });
+        self.staging.push(staging);
         Ok(())
     }
 
@@ -219,7 +245,8 @@ impl CommandBuffer {
             return result.map(Some);
         };
         let next = core::mem::take(&mut self.spare);
-        self.in_flight.push_back((seqno, core::mem::replace(&mut self.bytes, next)));
+        let stream = core::mem::replace(&mut self.bytes, next);
+        self.in_flight.push_back(InFlight { seqno, stream, staging: core::mem::take(&mut self.staging) });
         self.buffers.clear();
         self.last_seqno = Some(seqno);
         Ok(Some(seqno))
@@ -229,6 +256,7 @@ impl CommandBuffer {
     pub fn discard(&mut self) {
         self.bytes.clear();
         self.buffers.clear();
+        self.staging.clear();
     }
 
     /// The bytes a flush would submit now, header included, for tests.

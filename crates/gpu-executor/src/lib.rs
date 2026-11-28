@@ -38,6 +38,20 @@
 //!   configs (`kgpu_stream::SURFACE_DEPTH_STENCIL`), else `EINVAL`.
 //! - `SetState` gives a non-negative scissor size and a clear depth in
 //!   [0, 1] (the driver clamps it, as GLES requires), else `EINVAL`.
+//! - Texture commands keep the context's texture table consistent, in
+//!   stream order as for surfaces: `TextureCreate` names a free nonzero
+//!   name (`EEXIST`, `EINVAL` for 0) of a 2D or cube target, with room in
+//!   the table (`MAX_TEXTURES_PER_CONTEXT`, else `ENOSPC`); every other
+//!   texture command names a live texture (`ENOENT`). A face must belong
+//!   to the texture's target; a level and size must fit
+//!   `kgpu_stream::tex::max_size` (a cube face is square); formats must be
+//!   a `tex::PIXEL_FORMATS` pair with the internal format equal to the
+//!   format; offsets and sizes are non-negative; a parameter value must be
+//!   legal (`tex::param_valid`); upload data must be a READ buffer holding
+//!   at least the image's tight bytes; and a copy needs a bound surface.
+//!   Each violation is `EINVAL`. Whether a region fits an image the
+//!   executor does not track: the guest driver models image sizes, and a
+//!   platform refusal faults the context (`EIO`).
 //!
 //! A context is accepted only if the renderer meets every limit behind the
 //! guest driver's fixed implementation values
@@ -61,24 +75,30 @@ pub mod backend;
 #[cfg(all(target_arch = "wasm32", feature = "standalone"))]
 pub mod wasm;
 
+use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use backend::Backend;
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
-    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock,
+    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, tex,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
-    Completion, CompletionKind, Extent, KGPU_ACCESS_WRITE, KGPU_MAX_STREAM, SubmissionHeader,
-    SubmissionKind, SubmissionView, decode_submission,
+    Completion, CompletionKind, Extent, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_STREAM,
+    SubmissionHeader, SubmissionKind, SubmissionView, decode_submission,
 };
 
 /// The most surfaces one context may hold at once. A guest driver needs one
 /// per EGL surface it has made current with the context; 64 is far above
 /// that and bounds what one context can make the backend allocate.
 pub const MAX_SURFACES_PER_CONTEXT: usize = 64;
+
+/// The most textures one context may hold at once: far above what GLES 2
+/// programs use, and a bound on the objects one context can make the
+/// backend create.
+pub const MAX_TEXTURES_PER_CONTEXT: usize = 16384;
 
 const fn neg(errno: Errno) -> i32 {
     -(errno as i32)
@@ -157,21 +177,134 @@ impl Surfaces {
                 }
                 self.bound = surface;
             }
-            Command::Clear { .. } | Command::ReadPixels { .. } => {
+            Command::Clear { .. }
+            | Command::ReadPixels { .. }
+            | Command::TextureCopy(_)
+            | Command::TextureCopySub(_) => {
                 if self.bound == 0 {
                     return Err(EINVAL);
                 }
             }
-            Command::Viewport { .. } | Command::ClearColor { .. } | Command::SetState(_) => {}
+            Command::Viewport { .. }
+            | Command::ClearColor { .. }
+            | Command::SetState(_)
+            | Command::TextureCreate { .. }
+            | Command::TextureDestroy { .. }
+            | Command::TextureImage(_)
+            | Command::TextureSubImage(_)
+            | Command::TextureParam { .. }
+            | Command::GenerateMipmap { .. } => {}
         }
         Ok(())
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// A context's textures: name -> target.
+type Textures = BTreeMap<u32, u32>;
+
+/// The target of live texture `texture`.
+fn texture_target(textures: &Textures, texture: u32) -> Result<u32, i32> {
+    textures.get(&texture).copied().ok_or(ENOENT)
+}
+
+/// `face` belongs to `texture`'s target, and `level` exists for it.
+fn check_face(textures: &Textures, texture: u32, face: u32, level: i32) -> Result<i32, i32> {
+    let target = texture_target(textures, texture)?;
+    if tex::face_target(face) != Some(target) {
+        return Err(EINVAL);
+    }
+    tex::max_size(target, level).ok_or(EINVAL)
+}
+
+/// Check one texture command against the table and apply its effect on
+/// it; the table is copied only when a command changes it.
+fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<(), i32> {
+    let non_negative = |values: &[i32]| values.iter().all(|&v| v >= 0);
+    match *command {
+        Command::TextureCreate { texture, target } => {
+            if texture == 0 || (target != tex::TEXTURE_2D && target != tex::TEXTURE_CUBE_MAP) {
+                return Err(EINVAL);
+            }
+            if textures.contains_key(&texture) {
+                return Err(EEXIST);
+            }
+            if textures.len() == MAX_TEXTURES_PER_CONTEXT {
+                return Err(ENOSPC);
+            }
+            textures.to_mut().insert(texture, target);
+        }
+        Command::TextureDestroy { texture } => {
+            texture_target(textures, texture)?;
+            textures.to_mut().remove(&texture);
+        }
+        Command::TextureImage(t) => {
+            let max = check_face(textures, t.texture, t.face, t.level)?;
+            let square = t.face == tex::TEXTURE_2D || t.width == t.height;
+            if !(0..=max).contains(&t.width)
+                || !(0..=max).contains(&t.height)
+                || !square
+                || t.internalformat != t.format
+                || tex::bytes_per_pixel(t.format, t.type_).is_none()
+            {
+                return Err(EINVAL);
+            }
+        }
+        Command::TextureSubImage(t) => {
+            let max = check_face(textures, t.texture, t.face, t.level)?;
+            if !non_negative(&[t.x, t.y, t.width, t.height])
+                || i64::from(t.x) + i64::from(t.width) > i64::from(max)
+                || i64::from(t.y) + i64::from(t.height) > i64::from(max)
+                || tex::bytes_per_pixel(t.format, t.type_).is_none()
+            {
+                return Err(EINVAL);
+            }
+        }
+        Command::TextureCopy(t) => {
+            let max = check_face(textures, t.texture, t.face, t.level)?;
+            let square = t.face == tex::TEXTURE_2D || t.width == t.height;
+            if !(0..=max).contains(&t.width)
+                || !(0..=max).contains(&t.height)
+                || !square
+                || !tex::FORMATS.contains(&t.internalformat)
+            {
+                return Err(EINVAL);
+            }
+        }
+        Command::TextureCopySub(t) => {
+            let max = check_face(textures, t.texture, t.face, t.level)?;
+            if !non_negative(&[t.xoffset, t.yoffset, t.width, t.height])
+                || i64::from(t.xoffset) + i64::from(t.width) > i64::from(max)
+                || i64::from(t.yoffset) + i64::from(t.height) > i64::from(max)
+            {
+                return Err(EINVAL);
+            }
+        }
+        Command::TextureParam { texture, pname, value } => {
+            texture_target(textures, texture)?;
+            if !tex::param_valid(pname, value) {
+                return Err(EINVAL);
+            }
+        }
+        Command::GenerateMipmap { texture } => {
+            texture_target(textures, texture)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// What the backend holds for a live context.
+#[derive(Clone, Debug)]
+struct Live {
+    surfaces: Surfaces,
+    textures: Textures,
+}
+
+#[derive(Clone, Debug)]
 enum State {
-    /// The backend holds the context and the surfaces in the table.
-    Live(Surfaces),
+    /// The backend holds the context, the surfaces and the textures in its
+    /// tables.
+    Live(Live),
     /// Faulted, or creation failed: the backend holds nothing for it, and
     /// every record fails until the kernel's destroy removes the entry.
     Lost,
@@ -247,8 +380,13 @@ impl<B: Backend> Executor<B> {
         };
         match result {
             Ok(()) => {
-                self.contexts
-                    .insert(h.context, State::Live(Surfaces::EMPTY));
+                self.contexts.insert(
+                    h.context,
+                    State::Live(Live {
+                        surfaces: Surfaces::EMPTY,
+                        textures: Textures::new(),
+                    }),
+                );
                 completion(CompletionKind::ContextReady, h, 0)
             }
             Err(status) => {
@@ -291,15 +429,13 @@ impl<B: Backend> Executor<B> {
 
     fn submit(&mut self, view: &SubmissionView<'_>, stream: &[u8]) -> Completion {
         let h = view.header;
-        let surfaces = match self.contexts.get(&h.context) {
+        let planned = match self.contexts.get(&h.context) {
             None => return completion(CompletionKind::ContextLost, h, ENOENT),
             Some(State::Lost) => return completion(CompletionKind::ContextLost, h, EIO),
-            Some(State::Live(surfaces)) => *surfaces,
+            Some(State::Live(_)) if self.backend.is_lost() => Err(EIO),
+            Some(State::Live(live)) => plan(view, stream, live),
         };
-        if self.backend.is_lost() {
-            return self.fault(h.context, h.seqno, EIO);
-        }
-        let (commands, after) = match plan(view, stream, surfaces) {
+        let (commands, surfaces, textures) = match planned {
             Ok(planned) => planned,
             Err(status) => return self.fault(h.context, h.seqno, status),
         };
@@ -309,7 +445,12 @@ impl<B: Backend> Executor<B> {
         if self.backend.is_lost() {
             return self.fault(h.context, h.seqno, EIO);
         }
-        self.contexts.insert(h.context, State::Live(after));
+        if let Some(State::Live(live)) = self.contexts.get_mut(&h.context) {
+            live.surfaces = surfaces;
+            if let Some(textures) = textures {
+                live.textures = textures;
+            }
+        }
         completion(CompletionKind::Retired, h, 0)
     }
 
@@ -324,7 +465,7 @@ impl<B: Backend> Executor<B> {
                 }
                 Command::Clear { mask } => self.backend.clear(context, mask),
                 Command::ReadPixels { x, y, w, h, buffer } => {
-                    destination(view, buffer, pixel_bytes(w, h)?, &mut dst)?;
+                    covering(view, buffer, pixel_bytes(w, h)?, &mut dst)?;
                     self.backend
                         .read_pixels(context, x, y, w, h, &dst)
                         .map_err(errno)?;
@@ -344,6 +485,49 @@ impl<B: Backend> Executor<B> {
                     self.backend.destroy_surface(context, surface)
                 }
                 Command::SurfaceBind { surface } => self.backend.bind_surface(context, surface),
+                Command::TextureCreate { texture, target } => self
+                    .backend
+                    .create_texture(context, texture, target)
+                    .map_err(errno)?,
+                Command::TextureDestroy { texture } => {
+                    self.backend.destroy_texture(context, texture)
+                }
+                Command::TextureImage(t) => {
+                    let src = if t.buffer == tex::NO_BUFFER {
+                        None
+                    } else {
+                        let need = tex::tight_bytes(t.width, t.height, t.format, t.type_)
+                            .ok_or(EINVAL)?;
+                        covering(view, t.buffer, need, &mut dst)?;
+                        Some(&dst[..])
+                    };
+                    self.backend
+                        .texture_image(context, &t, src)
+                        .map_err(errno)?;
+                }
+                Command::TextureSubImage(t) => {
+                    let need =
+                        tex::tight_bytes(t.width, t.height, t.format, t.type_).ok_or(EINVAL)?;
+                    covering(view, t.buffer, need, &mut dst)?;
+                    self.backend
+                        .texture_sub_image(context, &t, &dst)
+                        .map_err(errno)?;
+                }
+                Command::TextureCopy(t) => {
+                    self.backend.texture_copy(context, &t).map_err(errno)?
+                }
+                Command::TextureCopySub(t) => {
+                    self.backend.texture_copy_sub(context, &t).map_err(errno)?
+                }
+                Command::TextureParam {
+                    texture,
+                    pname,
+                    value,
+                } => self.backend.texture_param(context, texture, pname, value),
+                Command::GenerateMipmap { texture } => self
+                    .backend
+                    .generate_mipmap(context, texture)
+                    .map_err(errno)?,
             }
         }
         Ok(())
@@ -445,17 +629,27 @@ fn command_op(command: &Command) -> Op {
         Command::SurfaceDestroy { .. } => Op::SurfaceDestroy,
         Command::SurfaceBind { .. } => Op::SurfaceBind,
         Command::SetState(_) => Op::SetState,
+        Command::TextureCreate { .. } => Op::TextureCreate,
+        Command::TextureDestroy { .. } => Op::TextureDestroy,
+        Command::TextureImage(_) => Op::TextureImage,
+        Command::TextureSubImage(_) => Op::TextureSubImage,
+        Command::TextureCopy(_) => Op::TextureCopy,
+        Command::TextureCopySub(_) => Op::TextureCopySub,
+        Command::TextureParam { .. } => Op::TextureParam,
+        Command::GenerateMipmap { .. } => Op::GenerateMipmap,
     }
 }
 
+/// The planned commands, the surface table they leave, and the texture
+/// table if they change it.
+type Planned = (Vec<Command>, Surfaces, Option<Textures>);
+
 /// Decode and validate a whole stream into commands, or refuse it.
-/// `surfaces` is the context's table before the stream; the table the
-/// stream leaves is returned for the caller to keep once it has run.
-fn plan(
-    view: &SubmissionView<'_>,
-    stream: &[u8],
-    mut surfaces: Surfaces,
-) -> Result<(Vec<Command>, Surfaces), i32> {
+/// `live` holds the context's tables before the stream; the tables the
+/// stream leaves are returned for the caller to keep once it has run.
+fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned, i32> {
+    let mut surfaces = live.surfaces;
+    let mut textures = Cow::Borrowed(&live.textures);
     if stream.len() > KGPU_MAX_STREAM as usize {
         return Err(EPROTO);
     }
@@ -486,11 +680,16 @@ fn plan(
         }
         check(view, &command)?;
         surfaces.apply(&command)?;
+        apply_texture(&mut textures, &command)?;
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
         at += RECORD_HEADER_SIZE + command_op(&command).payload_size() as usize;
     }
-    Ok((commands, surfaces))
+    let textures = match textures {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(textures) => Some(textures),
+    };
+    Ok((commands, surfaces, textures))
 }
 
 fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
@@ -501,7 +700,23 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         Command::ClearColor { .. }
         | Command::SurfaceCreate { .. }
         | Command::SurfaceDestroy { .. }
-        | Command::SurfaceBind { .. } => {}
+        | Command::SurfaceBind { .. }
+        | Command::TextureCreate { .. }
+        | Command::TextureDestroy { .. }
+        | Command::TextureCopy(_)
+        | Command::TextureCopySub(_)
+        | Command::TextureParam { .. }
+        | Command::GenerateMipmap { .. } => {}
+        Command::TextureImage(t) => {
+            if t.buffer != tex::NO_BUFFER {
+                let need = tex::tight_bytes(t.width, t.height, t.format, t.type_).ok_or(EINVAL)?;
+                source_holds(view, t.buffer, need)?;
+            }
+        }
+        Command::TextureSubImage(t) => {
+            let need = tex::tight_bytes(t.width, t.height, t.format, t.type_).ok_or(EINVAL)?;
+            source_holds(view, t.buffer, need)?;
+        }
         Command::Clear { mask } => {
             if mask & !(CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT) != 0 {
                 return Err(EINVAL);
@@ -533,9 +748,23 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
     Ok(())
 }
 
+/// Entry `buffer` of the table may be read and holds `need` bytes.
+fn source_holds(view: &SubmissionView<'_>, buffer: u32, need: u64) -> Result<(), i32> {
+    let source = view.buffer(buffer).ok_or(EINVAL)?;
+    if source.access & KGPU_ACCESS_READ == 0 {
+        return Err(EINVAL);
+    }
+    let mut have: u64 = 0;
+    for i in 0..source.extent_count() {
+        have = have.saturating_add(u64::from(source.extent(i).ok_or(EPROTO)?.len));
+    }
+    if have < need { Err(EINVAL) } else { Ok(()) }
+}
+
 /// The extents of `buffer` that cover exactly its first `need` bytes, so a
-/// backend is handed no more of the guest's memory than the read writes.
-fn destination(
+/// backend is handed no more of the guest's memory than a read writes or
+/// an upload reads.
+fn covering(
     view: &SubmissionView<'_>,
     buffer: u32,
     need: u64,

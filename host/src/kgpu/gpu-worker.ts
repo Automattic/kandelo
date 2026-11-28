@@ -59,7 +59,8 @@ import { createOffscreenWebgl2, createWebgl2Backend, type KgpuWebgl2Context } fr
 
 const F = KGPU_RECORD_FIELDS;
 const RENDERER_LOST = "WebGL context lost";
-/** The largest pixel readback the shell stages; larger answers ENOMEM. */
+/** The largest pixel readback or upload the shell stages; larger answers
+ * ENOMEM. A 4096x4096 RGBA8 image is exactly this. */
 const MAX_READBACK_BYTES = 64 * 1024 * 1024;
 
 interface ExecutorExports {
@@ -195,29 +196,86 @@ class GpuShell {
       clear: (context: number, mask: number) => b.clear(context >>> 0, mask >>> 0),
       read_pixels: (context: number, x: number, y: number, w: number, h: number, extents: number, count: number) =>
         this.#readPixels(context >>> 0, x, y, w, h, extents >>> 0, count >>> 0),
+      create_texture: (context: number, texture: number, target: number) =>
+        b.createTexture(context >>> 0, texture >>> 0, target >>> 0),
+      destroy_texture: (context: number, texture: number) => b.destroyTexture(context >>> 0, texture >>> 0),
+      texture_image: (context: number, texture: number, face: number, level: number, internalformat: number,
+        width: number, height: number, format: number, type: number, hasSrc: number, extents: number, count: number) => {
+        let pixels: Uint8Array | null = null;
+        if (hasSrc !== 0) {
+          const src = this.#gather(extents >>> 0, count >>> 0);
+          if (typeof src === "number") return src;
+          pixels = src;
+        }
+        return b.textureImage(context >>> 0, texture >>> 0, face >>> 0, level, internalformat >>> 0, width, height,
+          format >>> 0, type >>> 0, pixels);
+      },
+      texture_sub_image: (context: number, texture: number, face: number, level: number, x: number, y: number,
+        width: number, height: number, format: number, type: number, extents: number, count: number) => {
+        const src = this.#gather(extents >>> 0, count >>> 0);
+        if (typeof src === "number") return src;
+        return b.textureSubImage(context >>> 0, texture >>> 0, face >>> 0, level, x, y, width, height, format >>> 0,
+          type >>> 0, src);
+      },
+      texture_copy: (context: number, texture: number, face: number, level: number, internalformat: number,
+        x: number, y: number, width: number, height: number) =>
+        b.textureCopy(context >>> 0, texture >>> 0, face >>> 0, level, internalformat >>> 0, x, y, width, height),
+      texture_copy_sub: (context: number, texture: number, face: number, level: number, xoffset: number,
+        yoffset: number, x: number, y: number, width: number, height: number) =>
+        b.textureCopySub(context >>> 0, texture >>> 0, face >>> 0, level, xoffset, yoffset, x, y, width, height),
+      texture_param: (context: number, texture: number, pname: number, value: number) =>
+        b.textureParam(context >>> 0, texture >>> 0, pname >>> 0, value >>> 0),
+      generate_mipmap: (context: number, texture: number) => b.generateMipmap(context >>> 0, texture >>> 0),
       is_lost: () => (b.isLost() ? 1 : 0),
     };
+  }
+
+  /** The extent table at `extentsPtr` of executor memory: each extent
+   * checked against the group backing, or a negative errno. */
+  #extents(extentsPtr: number, count: number): { offset: number; length: number }[] | number {
+    if (count > KGPU_MAX_EXTENTS) return -EINVAL;
+    if (extentsPtr + count * KGPU_EXTENT_SIZE > this.memory.buffer.byteLength) return -EFAULT;
+    const table = new DataView(this.memory.buffer, extentsPtr, count * KGPU_EXTENT_SIZE);
+    const groupBytes = this.init.groupMemory.buffer.byteLength;
+    const extents: { offset: number; length: number }[] = [];
+    for (let i = 0; i < count; i++) {
+      const offset = Number(table.getBigUint64(i * KGPU_EXTENT_SIZE + F.extent.offset, true));
+      const length = table.getUint32(i * KGPU_EXTENT_SIZE + F.extent.len, true);
+      if (offset + length > groupBytes) return -EFAULT;
+      extents.push({ offset, length });
+    }
+    return extents;
+  }
+
+  /** Copy an upload's bytes, extent by extent, out of the group backing
+   * into a fresh buffer: the only read of them, so the guest cannot change
+   * what the renderer receives after this point. */
+  #gather(extentsPtr: number, count: number): Uint8Array | number {
+    const extents = this.#extents(extentsPtr, count);
+    if (typeof extents === "number") return extents;
+    const total = extents.reduce((sum, e) => sum + e.length, 0);
+    if (total > MAX_READBACK_BYTES) return -ENOMEM;
+    const group = new Uint8Array(this.init.groupMemory.buffer);
+    const bytes = new Uint8Array(total);
+    let at = 0;
+    for (const { offset, length } of extents) {
+      bytes.set(group.subarray(offset, offset + length), at);
+      at += length;
+    }
+    return bytes;
   }
 
   /** Read pixels into a scratch buffer, then write them across the
    * destination extents of the group backing. Every extent is checked
    * before any byte is written. */
   #readPixels(context: number, x: number, y: number, w: number, h: number, extentsPtr: number, count: number): number {
-    if (w < 0 || h < 0 || count > KGPU_MAX_EXTENTS) return -EINVAL;
+    if (w < 0 || h < 0) return -EINVAL;
     const bytes = w * h * 4;
     if (bytes > MAX_READBACK_BYTES) return -ENOMEM;
-    if (extentsPtr + count * KGPU_EXTENT_SIZE > this.memory.buffer.byteLength) return -EFAULT;
-    const table = new DataView(this.memory.buffer, extentsPtr, count * KGPU_EXTENT_SIZE);
+    const extents = this.#extents(extentsPtr, count);
+    if (typeof extents === "number") return extents;
     const group = new Uint8Array(this.init.groupMemory.buffer);
-    const extents: { offset: number; length: number }[] = [];
-    let total = 0;
-    for (let i = 0; i < count; i++) {
-      const offset = Number(table.getBigUint64(i * KGPU_EXTENT_SIZE + F.extent.offset, true));
-      const length = table.getUint32(i * KGPU_EXTENT_SIZE + F.extent.len, true);
-      if (offset + length > group.byteLength) return -EFAULT;
-      extents.push({ offset, length });
-      total += length;
-    }
+    const total = extents.reduce((sum, e) => sum + e.length, 0);
     // The executor hands exactly the bytes the read writes.
     if (total !== bytes) return -EINVAL;
     if (this.#scratch.byteLength < bytes) this.#scratch = new Uint8Array(bytes);

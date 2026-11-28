@@ -1,0 +1,673 @@
+//! Texture objects (GLES 2.0.25 §3.7): the per-object model, and the GL
+//! calls that specify, update, copy, parameterize, generate, create and
+//! delete them.
+//!
+//! Ownership: each `Texture` holds what GLES makes it hold (§3.7.12): its
+//! target, every image's width, height, format and type for each face and
+//! level, and its parameters. The model is authoritative: every error is
+//! decided here, every query is answered from it with no kgpu call, and
+//! completeness (§3.7.10, §3.8.2) is computed from it for slice 4's draws.
+//!
+//! What reaches the executor is lowered here (Rust policy, not the host's):
+//!
+//! - Each texture gets an executor name of the driver's choosing the first
+//!   time the executor must hold something for it: an image with an area,
+//!   or a copy into one. Until then nothing is encoded, so dEQP's per-case
+//!   reset (0x0 images and the initial parameters on every unit's default
+//!   textures) encodes nothing. A new executor texture has the initial
+//!   parameters, and only the ones that differ are encoded after its
+//!   `TextureCreate`, and after that only changes.
+//! - Uploads are repacked to tight rows in a staging copy in the driver's
+//!   heap (`format`), so the caller may reuse its memory once the call
+//!   returns. The staging copy is a READ entry of the submission's buffer
+//!   table and is held with its stream until the submission retires, and
+//!   leaked, never freed, if the context is destroyed first
+//!   (`CommandBuffer`).
+//! - A sub-image of a type other than its image's is converted to the
+//!   image's type.
+//! - Copies read the bound surface (`TextureCopy`, `TextureCopySub`).
+//!
+//! The default textures (name 0) are two objects of the context shared by
+//! every unit (§3.7.13); named textures live in `State` by GL name.
+
+use super::format;
+use super::*;
+use alloc::vec::Vec;
+use kgpu_stream::{TextureCopy, TextureCopySub, TextureImage, TextureSubImage, tex};
+
+/// Levels 0 through log2(`GL_MAX_TEXTURE_SIZE`).
+pub const LEVELS: usize = tex::MAX_LEVEL_2D as usize + 1;
+const _: () = assert!(tex::MAX_LEVEL_CUBE <= tex::MAX_LEVEL_2D);
+
+/// One specified image (§3.7.12). A 0x0 image is specified; its texture is
+/// incomplete (§3.7.10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Level {
+    pub width: i32,
+    pub height: i32,
+    /// The base internal format, which is also its format (§3.7.1).
+    pub format: GLenum,
+    pub type_: GLenum,
+}
+
+/// A texture object's state, and what its executor texture holds.
+#[derive(Clone, Debug)]
+pub struct Texture {
+    /// `GL_TEXTURE_2D` or `GL_TEXTURE_CUBE_MAP`.
+    pub target: GLenum,
+    /// By face (one for 2D, six for a cube map, +X first), then level.
+    images: [[Option<Level>; LEVELS]; 6],
+    /// `tex::PARAMS` order: min filter, mag filter, wrap S, wrap T.
+    params: [GLenum; 4],
+    /// The executor's name for it, once it has one.
+    exec: Option<u32>,
+    /// The parameters the executor texture has.
+    sent: [GLenum; 4],
+}
+
+const INITIAL_PARAMS: [GLenum; 4] = [tex::PARAMS[0].1, tex::PARAMS[1].1, tex::PARAMS[2].1, tex::PARAMS[3].1];
+
+impl Texture {
+    pub fn new(target: GLenum) -> Self {
+        Self { target, images: [[None; LEVELS]; 6], params: INITIAL_PARAMS, exec: None, sent: INITIAL_PARAMS }
+    }
+
+    fn faces(&self) -> usize {
+        if self.target == GL_TEXTURE_CUBE_MAP { 6 } else { 1 }
+    }
+
+    /// Image `level` of face `face` (0 for 2D, 0..6 for a cube map).
+    pub fn level(&self, face: usize, level: usize) -> Option<Level> {
+        self.images[face][level]
+    }
+
+    /// The sizes of face `face`'s images from level 0 while each is
+    /// specified, for tests.
+    pub fn levels(&self, face: usize) -> Vec<(i32, i32)> {
+        self.images[face].iter().map_while(|l| l.map(|l| (l.width, l.height))).collect()
+    }
+
+    /// The value of parameter `pname`, or `None` if it is not one.
+    pub fn param(&self, pname: GLenum) -> Option<GLenum> {
+        tex::PARAMS.iter().position(|&(p, _)| p == pname).map(|i| self.params[i])
+    }
+
+    fn min_filter(&self) -> GLenum {
+        self.params[0]
+    }
+
+    /// The minification filter uses mipmaps (§3.7.7).
+    pub fn needs_mipmaps(&self) -> bool {
+        !matches!(self.min_filter(), GL_NEAREST | GL_LINEAR)
+    }
+
+    /// Face `face`'s mipmap arrays 0 through q are specified with level
+    /// 0's format and type and the sizes §3.7.7 requires, and level 0 has
+    /// an area (§3.7.10).
+    fn mipmap_complete(&self, face: usize) -> bool {
+        let Some(base) = self.images[face][0] else { return false };
+        if base.width <= 0 || base.height <= 0 {
+            return false;
+        }
+        let q = (base.width.max(base.height) as u32).ilog2() as usize;
+        (1..=q).all(|i| {
+            let want = ((base.width >> i).max(1), (base.height >> i).max(1));
+            self.images[face][i]
+                .is_some_and(|l| (l.width, l.height) == want && (l.format, l.type_) == (base.format, base.type_))
+        })
+    }
+
+    /// The cube map's six level 0 arrays are specified with identical,
+    /// positive, square sizes and the same format and type (§3.7.10).
+    pub fn cube_complete(&self) -> bool {
+        let Some(base) = self.images[0][0] else { return false };
+        base.width > 0
+            && base.width == base.height
+            && self.images.iter().all(|face| face[0] == Some(base))
+    }
+
+    /// Cube complete, and each face mipmap complete (§3.7.10).
+    pub fn mipmap_cube_complete(&self) -> bool {
+        self.cube_complete() && (0..6).all(|f| self.mipmap_complete(f))
+    }
+
+    /// Any image a sampler would use is not a power of two in some
+    /// dimension (§3.7.7: a non-power-of-two texture).
+    pub fn npot(&self) -> bool {
+        let faces = self.faces();
+        self.images[..faces].iter().flatten().flatten().any(|l| {
+            !(l.width as u32).is_power_of_two() || !(l.height as u32).is_power_of_two()
+        })
+    }
+
+    /// A sampler of this texture returns its texels rather than (0, 0, 0,
+    /// 1) (§3.8.2): it is complete for its filter, and an NPOT texture
+    /// also clamps to the edge in both directions and needs no mipmaps.
+    /// Not queryable; slice 4's draws use it.
+    pub fn sampling_complete(&self) -> bool {
+        let complete = if self.target == GL_TEXTURE_CUBE_MAP {
+            if self.needs_mipmaps() { self.mipmap_cube_complete() } else { self.cube_complete() }
+        } else if self.needs_mipmaps() {
+            self.mipmap_complete(0)
+        } else {
+            self.images[0][0].is_some_and(|l| l.width > 0 && l.height > 0)
+        };
+        let clamps = self.params[2] == GL_CLAMP_TO_EDGE && self.params[3] == GL_CLAMP_TO_EDGE;
+        complete && (!self.npot() || (clamps && !self.needs_mipmaps()))
+    }
+
+    /// Its executor texture's name, if it has one.
+    pub fn exec(&self) -> Option<u32> {
+        self.exec
+    }
+
+    /// The commands that give the texture its executor texture, named
+    /// `next` (advanced), if it has none yet: `TextureCreate`, then each
+    /// parameter that differs from the initial ones.
+    fn ensure_exec(&mut self, next: &mut u32, out: &mut Vec<Command>) -> u32 {
+        if let Some(exec) = self.exec {
+            return exec;
+        }
+        let exec = *next;
+        *next = next.checked_add(1).expect("fewer than 2^32 textures per context");
+        self.exec = Some(exec);
+        self.sent = INITIAL_PARAMS;
+        out.push(Command::TextureCreate { texture: exec, target: self.target });
+        self.sync_params(out);
+        exec
+    }
+
+    /// The `TextureParam` records that bring the executor texture to the
+    /// model's parameters, if it has one.
+    fn sync_params(&mut self, out: &mut Vec<Command>) {
+        let Some(exec) = self.exec else { return };
+        for (i, &(pname, _)) in tex::PARAMS.iter().enumerate() {
+            if self.sent[i] != self.params[i] {
+                out.push(Command::TextureParam { texture: exec, pname, value: self.params[i] });
+                self.sent[i] = self.params[i];
+            }
+        }
+    }
+}
+
+/// The texture target an image target belongs to, and the face index:
+/// `GL_TEXTURE_2D` itself, or one of the six cube faces (§3.7.1).
+fn image_target(target: GLenum) -> Option<(GLenum, usize)> {
+    match target {
+        GL_TEXTURE_2D => Some((GL_TEXTURE_2D, 0)),
+        GL_TEXTURE_CUBE_MAP_POSITIVE_X..=GL_TEXTURE_CUBE_MAP_NEGATIVE_Z => {
+            Some((GL_TEXTURE_CUBE_MAP, (target - GL_TEXTURE_CUBE_MAP_POSITIVE_X) as usize))
+        }
+        _ => None,
+    }
+}
+
+/// The largest image size at `level` of `target`, or `GL_INVALID_VALUE`
+/// for a level outside 0..=log2(max) (§3.7.1, §3.7.2).
+fn max_size(target: GLenum, level: GLint) -> Result<i32, GLenum> {
+    tex::max_size(target, level).ok_or(GL_INVALID_VALUE)
+}
+
+/// §3.7.1's size rules for a new image: non-negative and at most the
+/// level's maximum; a power of two above level 0; square for a cube face.
+fn check_image_size(target: GLenum, level: GLint, width: GLsizei, height: GLsizei) -> Result<(), GLenum> {
+    let max = max_size(target, level)?;
+    if !(0..=max).contains(&width) || !(0..=max).contains(&height) {
+        return Err(GL_INVALID_VALUE);
+    }
+    let pot = |v: i32| v == 0 || (v as u32).is_power_of_two();
+    if level > 0 && (!pot(width) || !pot(height)) {
+        return Err(GL_INVALID_VALUE);
+    }
+    Ok(())
+}
+
+/// The calling thread's current context, and the call's error if `f`
+/// returns one.
+fn texture_call<G: Gpu>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) -> Result<(), GLenum>) {
+    with_context(g, |c, dev| {
+        if let Err(error) = f(c, dev) {
+            c.gl.set_error(error);
+        }
+    });
+}
+
+/// Queues `commands`, in order.
+fn push_all(c: &mut Context, dev: &mut impl Device, call: &str, commands: Vec<Command>) {
+    for command in commands {
+        c.push(dev, call, command);
+    }
+}
+
+/// `glTexImage2D` (§3.7.1). `pixels` is NULL for unspecified contents.
+///
+/// # Safety
+/// `pixels` is NULL or readable for `height` rows of `width` pixels of
+/// `format`/`type_`, each but the last padded to `GL_UNPACK_ALIGNMENT`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn tex_image_2d(
+    g: &mut impl Gpu,
+    target: GLenum,
+    level: GLint,
+    internalformat: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    border: GLint,
+    format: GLenum,
+    type_: GLenum,
+    pixels: *const u8,
+) {
+    const CALL: &str = "glTexImage2D";
+    texture_call(g, |c, dev| {
+        let (object, face) = image_target(target).ok_or(GL_INVALID_ENUM)?;
+        if !tex::FORMATS.contains(&format) || !tex::TYPES.contains(&type_) {
+            return Err(GL_INVALID_ENUM);
+        }
+        let internalformat = internalformat as GLenum;
+        if !tex::FORMATS.contains(&internalformat) {
+            return Err(GL_INVALID_VALUE);
+        }
+        check_image_size(object, level, width, height)?;
+        if border != 0 || (object == GL_TEXTURE_CUBE_MAP && width != height) {
+            return Err(GL_INVALID_VALUE);
+        }
+        let bpp = format::pixel_size(format, type_)?;
+        if internalformat != format {
+            return Err(GL_INVALID_OPERATION);
+        }
+        let area = width as usize * height as usize;
+        let staging = if pixels.is_null() || area == 0 {
+            None
+        } else {
+            let alignment = c.gl.unpack_alignment();
+            // SAFETY: the caller's rectangle, as the safety contract says.
+            let tight = unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
+            Some(tight.ok_or(GL_OUT_OF_MEMORY)?)
+        };
+        let (texture, next) = c.gl.bound_texture_and_names(object);
+        texture.images[face][level as usize] = Some(Level { width, height, format, type_ });
+        // Nothing to give the executor: it holds no texture for this one,
+        // and an image without an area changes nothing it could sample.
+        if texture.exec.is_none() && area == 0 {
+            return Ok(());
+        }
+        let mut commands = Vec::new();
+        let exec = texture.ensure_exec(next, &mut commands);
+        push_all(c, dev, CALL, commands);
+        let image = |buffer| {
+            Command::TextureImage(TextureImage {
+                texture: exec,
+                face: target,
+                level,
+                internalformat: format,
+                width,
+                height,
+                format,
+                type_,
+                buffer,
+            })
+        };
+        match staging {
+            None => c.push(dev, CALL, image(tex::NO_BUFFER)),
+            Some(bytes) => c.push_upload(dev, CALL, image, bytes),
+        }
+        Ok(())
+    });
+}
+
+/// `glTexSubImage2D` (§3.7.2).
+///
+/// # Safety
+/// As `tex_image_2d`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn tex_sub_image_2d(
+    g: &mut impl Gpu,
+    target: GLenum,
+    level: GLint,
+    xoffset: GLint,
+    yoffset: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    format: GLenum,
+    type_: GLenum,
+    pixels: *const u8,
+) {
+    const CALL: &str = "glTexSubImage2D";
+    texture_call(g, |c, dev| {
+        let (object, face) = image_target(target).ok_or(GL_INVALID_ENUM)?;
+        if !tex::FORMATS.contains(&format) || !tex::TYPES.contains(&type_) {
+            return Err(GL_INVALID_ENUM);
+        }
+        max_size(object, level)?;
+        if xoffset < 0 || yoffset < 0 || width < 0 || height < 0 {
+            return Err(GL_INVALID_VALUE);
+        }
+        let bpp = format::pixel_size(format, type_)?;
+        // An image must be specified first (as ES 3.0 says outright).
+        let image = c.gl.bound_texture(object).level(face, level as usize).ok_or(GL_INVALID_OPERATION)?;
+        if i64::from(xoffset) + i64::from(width) > i64::from(image.width)
+            || i64::from(yoffset) + i64::from(height) > i64::from(image.height)
+        {
+            return Err(GL_INVALID_VALUE);
+        }
+        if format != image.format {
+            return Err(GL_INVALID_OPERATION);
+        }
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        // GLES leaves a NULL source undefined; the driver never reads
+        // through one (a Kandelo choice, as glReadPixels').
+        if pixels.is_null() {
+            return Err(GL_INVALID_VALUE);
+        }
+        let alignment = c.gl.unpack_alignment();
+        // SAFETY: the caller's rectangle, as the safety contract says.
+        let tight = unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
+        let mut tight = tight.ok_or(GL_OUT_OF_MEMORY)?;
+        if type_ != image.type_ {
+            tight = format::convert(&tight, format, type_, image.type_).ok_or(GL_OUT_OF_MEMORY)?;
+        }
+        let exec = c.gl.bound_texture(object).exec.expect("an image with an area has an executor texture");
+        let sub = |buffer| {
+            Command::TextureSubImage(TextureSubImage {
+                texture: exec,
+                face: target,
+                level,
+                x: xoffset,
+                y: yoffset,
+                width,
+                height,
+                format,
+                type_: image.type_,
+                buffer,
+            })
+        };
+        c.push_upload(dev, CALL, sub, tight);
+        Ok(())
+    });
+}
+
+/// `glCopyTexImage2D` (§3.7.2). The read framebuffer is the default one
+/// (an RGBA8 surface, so Table 3.9 allows every internal format) or an
+/// incomplete framebuffer object.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn copy_tex_image_2d(
+    g: &mut impl Gpu,
+    target: GLenum,
+    level: GLint,
+    internalformat: GLenum,
+    x: GLint,
+    y: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    border: GLint,
+) {
+    const CALL: &str = "glCopyTexImage2D";
+    texture_call(g, |c, dev| {
+        let (object, face) = image_target(target).ok_or(GL_INVALID_ENUM)?;
+        if !tex::FORMATS.contains(&internalformat) {
+            return Err(GL_INVALID_VALUE);
+        }
+        check_image_size(object, level, width, height)?;
+        if border != 0 || (object == GL_TEXTURE_CUBE_MAP && width != height) {
+            return Err(GL_INVALID_VALUE);
+        }
+        if !c.gl.framebuffer_complete() {
+            return Err(GL_INVALID_FRAMEBUFFER_OPERATION);
+        }
+        let (texture, next) = c.gl.bound_texture_and_names(object);
+        // The color buffer is RGBA8: the copy's components are bytes.
+        texture.images[face][level as usize] =
+            Some(Level { width, height, format: internalformat, type_: GL_UNSIGNED_BYTE });
+        if texture.exec.is_none() && (width == 0 || height == 0) {
+            return Ok(());
+        }
+        let mut commands = Vec::new();
+        let exec = texture.ensure_exec(next, &mut commands);
+        commands.push(Command::TextureCopy(TextureCopy {
+            texture: exec,
+            face: target,
+            level,
+            internalformat,
+            x,
+            y,
+            width,
+            height,
+        }));
+        push_all(c, dev, CALL, commands);
+        Ok(())
+    });
+}
+
+/// `glCopyTexSubImage2D` (§3.7.2).
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn copy_tex_sub_image_2d(
+    g: &mut impl Gpu,
+    target: GLenum,
+    level: GLint,
+    xoffset: GLint,
+    yoffset: GLint,
+    x: GLint,
+    y: GLint,
+    width: GLsizei,
+    height: GLsizei,
+) {
+    const CALL: &str = "glCopyTexSubImage2D";
+    texture_call(g, |c, dev| {
+        let (object, face) = image_target(target).ok_or(GL_INVALID_ENUM)?;
+        max_size(object, level)?;
+        if xoffset < 0 || yoffset < 0 || width < 0 || height < 0 {
+            return Err(GL_INVALID_VALUE);
+        }
+        let image = c.gl.bound_texture(object).level(face, level as usize).ok_or(GL_INVALID_OPERATION)?;
+        if i64::from(xoffset) + i64::from(width) > i64::from(image.width)
+            || i64::from(yoffset) + i64::from(height) > i64::from(image.height)
+        {
+            return Err(GL_INVALID_VALUE);
+        }
+        if !c.gl.framebuffer_complete() {
+            return Err(GL_INVALID_FRAMEBUFFER_OPERATION);
+        }
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let exec = c.gl.bound_texture(object).exec.expect("an image with an area has an executor texture");
+        let copy = TextureCopySub { texture: exec, face: target, level, xoffset, yoffset, x, y, width, height };
+        c.push(dev, CALL, Command::TextureCopySub(copy));
+        Ok(())
+    });
+}
+
+/// `glCompressedTexImage2D` and `glCompressedTexSubImage2D` (§3.7.3): the
+/// implementation has no compressed formats
+/// (`GL_NUM_COMPRESSED_TEXTURE_FORMATS` is 0), so every internal format
+/// or format is unsupported: `GL_INVALID_ENUM`.
+pub fn compressed_unsupported(g: &mut impl Gpu) {
+    texture_call(g, |_, _| Err(GL_INVALID_ENUM));
+}
+
+/// `glCompressedTexImage2D`.
+///
+/// # Safety
+/// Never reads `data`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn compressed_tex_image_2d(
+    g: &mut impl Gpu,
+    _target: GLenum,
+    _level: GLint,
+    _internalformat: GLenum,
+    _width: GLsizei,
+    _height: GLsizei,
+    _border: GLint,
+    _image_size: GLsizei,
+    _data: *const u8,
+) {
+    compressed_unsupported(g)
+}
+
+/// `glCompressedTexSubImage2D`.
+///
+/// # Safety
+/// Never reads `data`.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn compressed_tex_sub_image_2d(
+    g: &mut impl Gpu,
+    _target: GLenum,
+    _level: GLint,
+    _xoffset: GLint,
+    _yoffset: GLint,
+    _width: GLsizei,
+    _height: GLsizei,
+    _format: GLenum,
+    _image_size: GLsizei,
+    _data: *const u8,
+) {
+    compressed_unsupported(g)
+}
+
+/// The texture target `glTexParameter*`, `glGetTexParameter*` and
+/// `glGenerateMipmap` take (§3.7.4, §3.7.11, §6.1.3).
+fn object_target(target: GLenum) -> Result<GLenum, GLenum> {
+    match target {
+        GL_TEXTURE_2D | GL_TEXTURE_CUBE_MAP => Ok(target),
+        _ => Err(GL_INVALID_ENUM),
+    }
+}
+
+/// `glTexParameter{if}[v]` with the value as an integer, or `None` for a
+/// float that is not one (which names no legal value).
+fn tex_parameter(g: &mut impl Gpu, target: GLenum, pname: GLenum, value: Option<i64>) {
+    const CALL: &str = "glTexParameter";
+    texture_call(g, |c, dev| {
+        let target = object_target(target)?;
+        if c.gl.bound_texture(target).param(pname).is_none() {
+            return Err(GL_INVALID_ENUM);
+        }
+        let value = value.and_then(|v| u32::try_from(v).ok()).ok_or(GL_INVALID_ENUM)?;
+        if !tex::param_valid(pname, value) {
+            return Err(GL_INVALID_ENUM);
+        }
+        let texture = c.gl.bound_texture_mut(target);
+        let i = tex::PARAMS.iter().position(|&(p, _)| p == pname).expect("checked above");
+        texture.params[i] = value;
+        let mut commands = Vec::new();
+        texture.sync_params(&mut commands);
+        push_all(c, dev, CALL, commands);
+        Ok(())
+    });
+}
+
+/// `glTexParameteri` and `glTexParameteriv`.
+pub fn tex_parameter_i(g: &mut impl Gpu, target: GLenum, pname: GLenum, param: GLint) {
+    tex_parameter(g, target, pname, Some(i64::from(param)));
+}
+
+/// `glTexParameterf` and `glTexParameterfv`: every legal value is an enum,
+/// so a float names one only when it is that integer.
+pub fn tex_parameter_f(g: &mut impl Gpu, target: GLenum, pname: GLenum, param: GLfloat) {
+    // `as` saturates and maps NaN to 0, so only an integral value
+    // survives the round trip.
+    let integral = (param == (param as i64) as f32).then(|| param as i64);
+    tex_parameter(g, target, pname, integral);
+}
+
+/// `glGetTexParameter{if}v` (§6.1.3): the bound texture's parameter, or
+/// `None` after recording `GL_INVALID_ENUM`.
+pub fn get_tex_parameter(g: &mut impl Gpu, target: GLenum, pname: GLenum) -> Option<state::Value> {
+    with_context(g, |c, _| {
+        let value = object_target(target).ok().and_then(|t| c.gl.bound_texture(t).param(pname));
+        match value {
+            Some(v) => Some(state::Value::Ints { n: 1, v: [v as i32, 0, 0, 0] }),
+            None => {
+                c.gl.set_error(GL_INVALID_ENUM);
+                None
+            }
+        }
+    })
+    .flatten()
+}
+
+/// `glGenerateMipmap` (§3.7.11).
+pub fn generate_mipmap_target(g: &mut impl Gpu, target: GLenum) {
+    const CALL: &str = "glGenerateMipmap";
+    texture_call(g, |c, dev| {
+        let target = object_target(target)?;
+        let texture = c.gl.bound_texture_mut(target);
+        if target == GL_TEXTURE_CUBE_MAP && !texture.cube_complete() {
+            return Err(GL_INVALID_OPERATION);
+        }
+        // Level 0's sizes must be powers of two; zero, or no level 0, is
+        // not one.
+        let base = texture.images[0][0].ok_or(GL_INVALID_OPERATION)?;
+        let pot = |v: i32| v > 0 && (v as u32).is_power_of_two();
+        if !pot(base.width) || !pot(base.height) {
+            return Err(GL_INVALID_OPERATION);
+        }
+        let q = (base.width.max(base.height) as u32).ilog2() as usize;
+        for face in 0..texture.faces() {
+            let base = texture.images[face][0].expect("cube complete");
+            for i in 1..=q {
+                let (width, height) = ((base.width >> i).max(1), (base.height >> i).max(1));
+                texture.images[face][i] = Some(Level { width, height, ..base });
+            }
+        }
+        let exec = texture.exec.expect("an image with an area has an executor texture");
+        c.push(dev, CALL, Command::GenerateMipmap { texture: exec });
+        Ok(())
+    });
+}
+
+/// `glGenTextures` (§3.7.13): `n` names in use by no texture and returned
+/// by no earlier call.
+///
+/// # Safety
+/// `textures` is NULL or writable for `n` names.
+pub unsafe fn gen_textures(g: &mut impl Gpu, n: GLsizei, textures: *mut GLuint) {
+    texture_call(g, |c, _| {
+        if n < 0 {
+            return Err(GL_INVALID_VALUE);
+        }
+        // GLES leaves a NULL array undefined; the driver never writes
+        // through one (a Kandelo choice, as glReadPixels').
+        if textures.is_null() && n > 0 {
+            return Err(GL_INVALID_VALUE);
+        }
+        for i in 0..n as usize {
+            let name = c.gl.reserve_texture_name();
+            // SAFETY: the caller's array holds n names.
+            unsafe { textures.add(i).write(name) };
+        }
+        Ok(())
+    });
+}
+
+/// `glDeleteTextures` (§3.7.13): unused names and 0 are ignored; a
+/// deleted texture bound to any unit is unbound from it.
+///
+/// # Safety
+/// `textures` is NULL or readable for `n` names.
+pub unsafe fn delete_textures(g: &mut impl Gpu, n: GLsizei, textures: *const GLuint) {
+    const CALL: &str = "glDeleteTextures";
+    texture_call(g, |c, dev| {
+        if n < 0 {
+            return Err(GL_INVALID_VALUE);
+        }
+        if textures.is_null() && n > 0 {
+            return Err(GL_INVALID_VALUE);
+        }
+        for i in 0..n as usize {
+            // SAFETY: the caller's array holds n names.
+            let name = unsafe { textures.add(i).read_unaligned() };
+            if let Some(exec) = c.gl.delete_texture(name) {
+                c.push(dev, CALL, Command::TextureDestroy { texture: exec });
+            }
+        }
+        Ok(())
+    });
+}
+
+/// `glIsTexture` (§6.1.4): a name bound at least once and not deleted.
+pub fn is_texture(g: &mut impl Gpu, texture: GLuint) -> GLboolean {
+    with_context(g, |c, _| c.gl.texture_exists(texture)).map_or(GL_FALSE, |e| if e { GL_TRUE } else { GL_FALSE })
+}

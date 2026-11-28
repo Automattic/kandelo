@@ -7684,7 +7684,8 @@ command stream. The kernel pins the memory the submission names and queues
 it. A kernel-owned GPU worker then runs it through a Rust executor on
 WebGL 2, and the kernel retires it. The commands are surface create, bind
 and destroy, viewport, clear color, the clear-time state (`SetState`),
-clear and read pixels (stream version 3). Slice 2 adds a userspace EGL 1.5 and GLES 2.0 driver skeleton over
+clear, read pixels, and texture objects with their images, copies,
+parameters and mipmaps (stream version 4). Slice 2 adds a userspace EGL 1.5 and GLES 2.0 driver skeleton over
 kgpu, `crates/kandelo-gl`, which only its own test programs link (see
 [the userspace driver](#userspace-driver-slice-2)). There is no
 presentation and no fences from kgpu work. No shipped program, image or
@@ -7699,11 +7700,11 @@ described under
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 3`) |
-| Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface table, per-context isolation, backend calls, and one completion per record |
-| GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, and writing read-back pixels at the extents a record names |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 4`) |
+| Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface and texture tables, per-context isolation, backend calls, and one completion per record |
+| GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and writing read-back pixels at the extents a record names |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
-| WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
+| WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface and texture, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
 | Userspace driver (`crates/kandelo-gl`, `local-binaries/libkandelo_gl.a`) | In the guest process: the EGL and GLES2 entry points, EGL and GL state, validation and errors, each context's command buffer, and its kgpu calls |
 
 The host moves records; Rust decides what they mean. The kernel validates a
@@ -7816,6 +7817,32 @@ WebGL 2 backend gives each surface its own framebuffer with an RGBA8
 renderbuffer of its size and, for a depth config, a `DEPTH_COMPONENT24`
 or `DEPTH24_STENCIL8` renderbuffer, and applies the context's state at
 each clear.
+
+Textures (stream version 4) are named the same way, within the context,
+by the driver: `TextureCreate` makes a 2D or cube map texture with no
+images and GL's initial parameters, and `TextureImage`, `TextureSubImage`,
+`TextureCopy`, `TextureCopySub`, `TextureParam`, `GenerateMipmap` and
+`TextureDestroy` name a live one. Targets, faces, formats, types and
+parameters are the GLES 2.0 enumerants, and the tables both sides check
+(the eight Table 3.4 format and type pairs, the parameter values, the
+level and size limits) are `kgpu_stream::tex`. Upload data is a READ
+entry of the submission's buffer table holding the image in tight rows,
+bottom row first; `TextureImage` may name none (`KGPU_TEXTURE_NO_BUFFER`)
+for unspecified contents. The executor checks each texture command against
+the context's texture table in stream order, as for surfaces (at most
+16,384 textures, `MAX_TEXTURES_PER_CONTEXT`): an unknown or duplicate
+name, a face of the other target, a level past log2(4096), a size above
+that level's maximum, a non-square cube face, an internal format other
+than the format, an invalid pair or parameter value, a source buffer that
+is not READ or holds fewer than the image's bytes, and a copy with no
+surface bound each fault the context. It does not track image sizes: the
+driver does, and a region the renderer refuses faults the context with
+`EIO`. The GPU worker copies an upload's bytes out of the group backing
+once, into a buffer of its own, before handing them to the backend. The
+WebGL 2 backend gives each texture a WebGL texture of its target, uploads
+with `UNPACK_ALIGNMENT` 1, hands packed 16-bit types on as `Uint16Array`,
+copies from the context's bound surface, and checks `getError` after each
+image, copy and mipmap call. Destroying a context deletes its textures.
 
 The executor accepts a context only from a renderer that meets every
 limit behind the driver's fixed implementation values
@@ -7949,6 +7976,59 @@ object (§2.9, §3.7.13, §4.4); a texture keeps the target it was first
 bound to. Framebuffer objects have no attachments yet, so one that is
 bound is incomplete and has no bits. `glUseProgram(0)` is valid, and every
 nonzero name is `GL_INVALID_VALUE`, since no program objects exist yet.
+
+Textures have their whole model (`gles/texture.rs`, `gles/format.rs`): each
+object's target, every face and level's width, height, format and type,
+and its four parameters, with the two default textures (name 0) shared by
+every unit and the names `glGenTextures` reserved until bound. The calls
+validate in the order GLES 2.0.25 §3.7 gives (enums, then values, then
+operations): an image target other than `TEXTURE_2D` and the six cube
+faces, or a format or type outside Tables 3.2 and 3.3, is
+`GL_INVALID_ENUM`; an internal format outside Table 3.8, a level outside
+0 to 12, a size above 4096 shifted by the level, a non-power-of-two size
+above level 0, a nonzero border or a non-square cube face is
+`GL_INVALID_VALUE`; a pair Table 3.4 does not list, or an internal format
+that is not the format, is `GL_INVALID_OPERATION`. `glTexSubImage2D` and
+`glCopyTexSubImage2D` on a level never specified are
+`GL_INVALID_OPERATION`, a region outside the image is `GL_INVALID_VALUE`,
+and copies from an incomplete framebuffer are
+`GL_INVALID_FRAMEBUFFER_OPERATION`. The read framebuffer is an RGBA8
+surface, so every internal format may be copied (Table 3.9), and a copied
+image's type is `UNSIGNED_BYTE`. There are no compressed formats, so both
+compressed calls are `GL_INVALID_ENUM`. `glGenerateMipmap` is
+`GL_INVALID_OPERATION` for a cube map that is not cube complete, and for a
+level 0 that is missing, empty or not a power of two in both dimensions;
+it gives levels 1 to q level 0's format and type. Deleting a texture
+unbinds it from every unit that has it bound. Completeness (§3.7.10) and
+§3.8.2's rule that a non-power-of-two texture samples only with
+`CLAMP_TO_EDGE` and a filter without mipmaps are computed from the model
+for slice 4's draws; neither is queryable. `glGetTexParameter*`,
+`glIsTexture` and `glGenTextures` make no kgpu call.
+
+What a texture call encodes is lowered by the driver. A texture gets an
+executor name the first time the executor must hold something for it (an
+image with an area, or a copy), and only the parameters that differ from
+the initial ones follow its `TextureCreate`, so dEQP's per-case reset (0x0
+images and the initial parameters on every unit's default textures)
+encodes nothing. An upload is repacked from `GL_UNPACK_ALIGNMENT` rows to
+tight rows in a staging copy in the driver's heap at the call, so the
+program may reuse its memory once the call returns; the copy is held with
+its stream until the submission retires, and leaked rather than freed if
+the context is destroyed first (ruling S12). A sub-image of another type
+than its image's is converted to the image's type, since WebGL 2 accepts
+only the image's own; GLES 2.0 allows any type that matches the format.
+A NULL source for a sub-image with an area is `GL_INVALID_VALUE`, a
+Kandelo choice like `glReadPixels`'.
+
+Framebuffer objects have names and a status only, as far as texture
+copies need them: `glGenFramebuffers` reserves names, `glDeleteFramebuffers`
+frees them and binds 0 if the bound one is deleted, `glIsFramebuffer` is
+true once a name is bound, and `glCheckFramebufferStatus` answers from the
+model: `GL_FRAMEBUFFER_COMPLETE` for the default framebuffer with a
+surface, `GL_FRAMEBUFFER_UNDEFINED_OES` without one, and
+`GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT` for an object, which has no
+attachments yet. Attachments, renderbuffers and buffers stay
+unimplemented.
 Only the state a clear obeys is encoded, as one `SetState` before a clear
 that follows a change; the scissor box is sent only while the scissor test
 is on. Draw-only state is modeled and queryable, not encoded, until draws

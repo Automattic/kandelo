@@ -18,7 +18,15 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
-//! Version 3 gives a surface depth and stencil buffers (`SurfaceCreate`
+//! Version 4 adds texture objects (`tex`): `TextureCreate`,
+//! `TextureDestroy`, `TextureImage`, `TextureSubImage`, `TextureCopy`,
+//! `TextureCopySub`, `TextureParam` and `GenerateMipmap`, each naming a
+//! texture by a nonzero name the guest driver chooses within its context.
+//! Upload data is an entry of the submission's buffer table, in tight rows
+//! (no row padding), bottom row first. Version 3 streams are refused, since
+//! their executor knew no textures.
+//!
+//! Version 3 gave a surface depth and stencil buffers (`SurfaceCreate`
 //! carries their bit counts) and adds `SetState`, the rasterization state
 //! a clear obeys (see `StateBlock`). Version 2 streams are refused: their
 //! `SurfaceCreate` payload is 4 bytes shorter.
@@ -33,7 +41,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 3;
+pub const KGPU_STREAM_VERSION: u16 = 4;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -52,6 +60,16 @@ pub const SURFACE_CREATE_PAYLOAD_SIZE: u32 = 16;
 pub const SURFACE_DESTROY_PAYLOAD_SIZE: u32 = 4;
 pub const SURFACE_BIND_PAYLOAD_SIZE: u32 = 4;
 pub const SET_STATE_PAYLOAD_SIZE: u32 = 40;
+pub const TEXTURE_CREATE_PAYLOAD_SIZE: u32 = 8;
+pub const TEXTURE_DESTROY_PAYLOAD_SIZE: u32 = 4;
+pub const TEXTURE_IMAGE_PAYLOAD_SIZE: u32 = 36;
+pub const TEXTURE_SUB_IMAGE_PAYLOAD_SIZE: u32 = 40;
+pub const TEXTURE_COPY_PAYLOAD_SIZE: u32 = 32;
+pub const TEXTURE_COPY_SUB_PAYLOAD_SIZE: u32 = 36;
+pub const TEXTURE_PARAM_PAYLOAD_SIZE: u32 = 12;
+pub const GENERATE_MIPMAP_PAYLOAD_SIZE: u32 = 4;
+/// The largest payload of any op (`SetState`).
+pub const MAX_PAYLOAD_SIZE: u32 = SET_STATE_PAYLOAD_SIZE;
 
 /// `SetState` presence bits: which fields of the block the record sets.
 pub const STATE_SCISSOR_BOX: u32 = 1 << 0;
@@ -269,6 +287,133 @@ pub mod limits {
     pub const ALIASED_LINE_WIDTH_RANGE: [i32; 2] = [1, 1];
 }
 
+/// Texture objects as the stream carries them: targets, faces, the pixel
+/// formats and types an upload may use, and the parameters a texture has.
+/// Every value is the OpenGL ES 2.0 enumerant, which WebGL 2 shares.
+///
+/// WHY here: the guest driver validates every GL call against GLES 2.0 and
+/// the executor checks every record against the same tables before a
+/// backend sees it, so both read one definition.
+pub mod tex {
+    pub const TEXTURE_2D: u32 = 0x0DE1;
+    pub const TEXTURE_CUBE_MAP: u32 = 0x8513;
+    /// The six cube faces are consecutive: +X, -X, +Y, -Y, +Z, -Z.
+    pub const CUBE_MAP_POSITIVE_X: u32 = 0x8515;
+    pub const CUBE_MAP_NEGATIVE_Z: u32 = 0x851A;
+
+    pub const ALPHA: u32 = 0x1906;
+    pub const RGB: u32 = 0x1907;
+    pub const RGBA: u32 = 0x1908;
+    pub const LUMINANCE: u32 = 0x1909;
+    pub const LUMINANCE_ALPHA: u32 = 0x190A;
+    pub const UNSIGNED_BYTE: u32 = 0x1401;
+    pub const UNSIGNED_SHORT_4_4_4_4: u32 = 0x8033;
+    pub const UNSIGNED_SHORT_5_5_5_1: u32 = 0x8034;
+    pub const UNSIGNED_SHORT_5_6_5: u32 = 0x8363;
+
+    /// GLES 2.0.25 Table 3.4: every valid (format, type) pair and its bytes
+    /// per pixel. A texture's internal format is its format (§3.7.1); WebGL
+    /// 2 accepts these unsized formats with the same pairs.
+    pub const PIXEL_FORMATS: [(u32, u32, u32); 8] = [
+        (RGBA, UNSIGNED_BYTE, 4),
+        (RGB, UNSIGNED_BYTE, 3),
+        (RGBA, UNSIGNED_SHORT_4_4_4_4, 2),
+        (RGBA, UNSIGNED_SHORT_5_5_5_1, 2),
+        (RGB, UNSIGNED_SHORT_5_6_5, 2),
+        (LUMINANCE_ALPHA, UNSIGNED_BYTE, 2),
+        (LUMINANCE, UNSIGNED_BYTE, 1),
+        (ALPHA, UNSIGNED_BYTE, 1),
+    ];
+    /// The five base internal formats (Table 3.8).
+    pub const FORMATS: [u32; 5] = [ALPHA, LUMINANCE, LUMINANCE_ALPHA, RGB, RGBA];
+    /// The four types (Table 3.2).
+    pub const TYPES: [u32; 4] = [UNSIGNED_BYTE, UNSIGNED_SHORT_5_6_5, UNSIGNED_SHORT_4_4_4_4, UNSIGNED_SHORT_5_5_5_1];
+
+    /// Bytes per pixel of a valid pair, `None` for any other.
+    pub fn bytes_per_pixel(format: u32, type_: u32) -> Option<u32> {
+        PIXEL_FORMATS.iter().find(|&&(f, t, _)| (f, t) == (format, type_)).map(|&(_, _, b)| b)
+    }
+
+    /// The bytes of a `width`x`height` image of a valid pair in tight rows,
+    /// as the stream carries uploads. `None` for a negative size or an
+    /// invalid pair.
+    pub fn tight_bytes(width: i32, height: i32, format: u32, type_: u32) -> Option<u64> {
+        if width < 0 || height < 0 {
+            return None;
+        }
+        Some(u64::from(bytes_per_pixel(format, type_)?) * width as u64 * height as u64)
+    }
+
+    pub const TEXTURE_MAG_FILTER: u32 = 0x2800;
+    pub const TEXTURE_MIN_FILTER: u32 = 0x2801;
+    pub const TEXTURE_WRAP_S: u32 = 0x2802;
+    pub const TEXTURE_WRAP_T: u32 = 0x2803;
+    pub const NEAREST: u32 = 0x2600;
+    pub const LINEAR: u32 = 0x2601;
+    pub const NEAREST_MIPMAP_NEAREST: u32 = 0x2700;
+    pub const LINEAR_MIPMAP_NEAREST: u32 = 0x2701;
+    pub const NEAREST_MIPMAP_LINEAR: u32 = 0x2702;
+    pub const LINEAR_MIPMAP_LINEAR: u32 = 0x2703;
+    pub const REPEAT: u32 = 0x2901;
+    pub const CLAMP_TO_EDGE: u32 = 0x812F;
+    pub const MIRRORED_REPEAT: u32 = 0x8370;
+
+    /// The texture parameters (Table 3.10), in `TextureParam` order, with
+    /// their initial values (§3.7.12), which are also a new WebGL 2
+    /// texture's.
+    pub const PARAMS: [(u32, u32); 4] = [
+        (TEXTURE_MIN_FILTER, NEAREST_MIPMAP_LINEAR),
+        (TEXTURE_MAG_FILTER, LINEAR),
+        (TEXTURE_WRAP_S, REPEAT),
+        (TEXTURE_WRAP_T, REPEAT),
+    ];
+
+    /// Whether `value` is a legal value of parameter `pname` (Table 3.10).
+    pub fn param_valid(pname: u32, value: u32) -> bool {
+        match pname {
+            TEXTURE_MIN_FILTER => matches!(
+                value,
+                NEAREST | LINEAR | NEAREST_MIPMAP_NEAREST | LINEAR_MIPMAP_NEAREST | NEAREST_MIPMAP_LINEAR | LINEAR_MIPMAP_LINEAR
+            ),
+            TEXTURE_MAG_FILTER => matches!(value, NEAREST | LINEAR),
+            TEXTURE_WRAP_S | TEXTURE_WRAP_T => matches!(value, REPEAT | CLAMP_TO_EDGE | MIRRORED_REPEAT),
+            _ => false,
+        }
+    }
+
+    /// The largest level a 2D texture may have: log2 of `MAX_TEXTURE_SIZE`.
+    pub const MAX_LEVEL_2D: i32 = super::limits::MAX_TEXTURE_SIZE.trailing_zeros() as i32;
+    /// The largest level a cube map may have.
+    pub const MAX_LEVEL_CUBE: i32 = super::limits::MAX_CUBE_MAP_TEXTURE_SIZE.trailing_zeros() as i32;
+    const _: () = assert!((super::limits::MAX_TEXTURE_SIZE as u32).is_power_of_two());
+    const _: () = assert!((super::limits::MAX_CUBE_MAP_TEXTURE_SIZE as u32).is_power_of_two());
+
+    /// The largest width and height an image of `target`'s level `level`
+    /// may have, `None` past the last level (§3.7.1).
+    pub fn max_size(target: u32, level: i32) -> Option<i32> {
+        let (max, last) = if target == TEXTURE_CUBE_MAP {
+            (super::limits::MAX_CUBE_MAP_TEXTURE_SIZE, MAX_LEVEL_CUBE)
+        } else {
+            (super::limits::MAX_TEXTURE_SIZE, MAX_LEVEL_2D)
+        };
+        (0..=last).contains(&level).then(|| max >> level)
+    }
+
+    /// The texture target a face names: `TEXTURE_2D` for itself, the cube
+    /// map for its six faces.
+    pub fn face_target(face: u32) -> Option<u32> {
+        match face {
+            TEXTURE_2D => Some(TEXTURE_2D),
+            CUBE_MAP_POSITIVE_X..=CUBE_MAP_NEGATIVE_Z => Some(TEXTURE_CUBE_MAP),
+            _ => None,
+        }
+    }
+
+    /// `TextureImage.buffer` when the image has no data: its storage is
+    /// allocated with unspecified contents.
+    pub const NO_BUFFER: u32 = u32::MAX;
+}
+
 /// How a renderer value must compare with the driver's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bound {
@@ -343,6 +488,25 @@ pub enum Op {
     SurfaceBind = 7,
     /// Set the context's clear-time rasterization state (`StateBlock`).
     SetState = 8,
+    /// Create texture `texture` of `target` (`tex::TEXTURE_2D` or
+    /// `tex::TEXTURE_CUBE_MAP`), with no images and the initial parameters.
+    TextureCreate = 9,
+    TextureDestroy = 10,
+    /// Specify image `level` of `face` with `internalformat` (= `format`),
+    /// from entry `buffer` of the buffer table in tight rows, or with
+    /// unspecified contents for `tex::NO_BUFFER`.
+    TextureImage = 11,
+    /// Replace a `width`x`height` region at `x, y` of an image, from entry
+    /// `buffer` in tight rows.
+    TextureSubImage = 12,
+    /// Specify an image from the bound surface's color buffer.
+    TextureCopy = 13,
+    /// Replace a region of an image from the bound surface's color buffer.
+    TextureCopySub = 14,
+    /// Set one of `tex::PARAMS`.
+    TextureParam = 15,
+    /// Derive levels 1.. of a texture from level 0.
+    GenerateMipmap = 16,
 }
 
 impl Op {
@@ -356,6 +520,14 @@ impl Op {
             6 => Some(Op::SurfaceDestroy),
             7 => Some(Op::SurfaceBind),
             8 => Some(Op::SetState),
+            9 => Some(Op::TextureCreate),
+            10 => Some(Op::TextureDestroy),
+            11 => Some(Op::TextureImage),
+            12 => Some(Op::TextureSubImage),
+            13 => Some(Op::TextureCopy),
+            14 => Some(Op::TextureCopySub),
+            15 => Some(Op::TextureParam),
+            16 => Some(Op::GenerateMipmap),
             _ => None,
         }
     }
@@ -370,6 +542,14 @@ impl Op {
             Op::SurfaceDestroy => SURFACE_DESTROY_PAYLOAD_SIZE,
             Op::SurfaceBind => SURFACE_BIND_PAYLOAD_SIZE,
             Op::SetState => SET_STATE_PAYLOAD_SIZE,
+            Op::TextureCreate => TEXTURE_CREATE_PAYLOAD_SIZE,
+            Op::TextureDestroy => TEXTURE_DESTROY_PAYLOAD_SIZE,
+            Op::TextureImage => TEXTURE_IMAGE_PAYLOAD_SIZE,
+            Op::TextureSubImage => TEXTURE_SUB_IMAGE_PAYLOAD_SIZE,
+            Op::TextureCopy => TEXTURE_COPY_PAYLOAD_SIZE,
+            Op::TextureCopySub => TEXTURE_COPY_SUB_PAYLOAD_SIZE,
+            Op::TextureParam => TEXTURE_PARAM_PAYLOAD_SIZE,
+            Op::GenerateMipmap => GENERATE_MIPMAP_PAYLOAD_SIZE,
         }
     }
 }
@@ -384,6 +564,73 @@ pub enum Command {
     SurfaceDestroy { surface: u32 },
     SurfaceBind { surface: u32 },
     SetState(StateBlock),
+    TextureCreate { texture: u32, target: u32 },
+    TextureDestroy { texture: u32 },
+    TextureImage(TextureImage),
+    TextureSubImage(TextureSubImage),
+    TextureCopy(TextureCopy),
+    TextureCopySub(TextureCopySub),
+    TextureParam { texture: u32, pname: u32, value: u32 },
+    GenerateMipmap { texture: u32 },
+}
+
+/// `TextureImage`'s payload: nine little-endian words in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureImage {
+    pub texture: u32,
+    /// `tex::TEXTURE_2D` or a cube face.
+    pub face: u32,
+    pub level: i32,
+    pub internalformat: u32,
+    pub width: i32,
+    pub height: i32,
+    pub format: u32,
+    pub type_: u32,
+    /// A buffer table index, or `tex::NO_BUFFER`.
+    pub buffer: u32,
+}
+
+/// `TextureSubImage`'s payload: ten words in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureSubImage {
+    pub texture: u32,
+    pub face: u32,
+    pub level: i32,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub format: u32,
+    pub type_: u32,
+    pub buffer: u32,
+}
+
+/// `TextureCopy`'s payload: eight words in this order. `x, y, width,
+/// height` is the source rectangle in the bound surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureCopy {
+    pub texture: u32,
+    pub face: u32,
+    pub level: i32,
+    pub internalformat: u32,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// `TextureCopySub`'s payload: nine words in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureCopySub {
+    pub texture: u32,
+    pub face: u32,
+    pub level: i32,
+    pub xoffset: i32,
+    pub yoffset: i32,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -496,6 +743,88 @@ impl<'a> Encoder<'a> {
 
     pub fn set_state(&mut self, block: &StateBlock) -> Result<(), StreamError> {
         self.record(Op::SetState, &block.encode())
+    }
+
+    /// A record whose payload is `words`, little-endian.
+    fn words(&mut self, op: Op, words: &[u32]) -> Result<(), StreamError> {
+        let mut b = [0u8; MAX_PAYLOAD_SIZE as usize];
+        let len = words.len() * 4;
+        for (i, w) in words.iter().enumerate() {
+            b[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        self.record(op, &b[..len])
+    }
+
+    pub fn texture_create(&mut self, texture: u32, target: u32) -> Result<(), StreamError> {
+        self.words(Op::TextureCreate, &[texture, target])
+    }
+
+    pub fn texture_destroy(&mut self, texture: u32) -> Result<(), StreamError> {
+        self.words(Op::TextureDestroy, &[texture])
+    }
+
+    pub fn texture_image(&mut self, t: &TextureImage) -> Result<(), StreamError> {
+        let w = [
+            t.texture, t.face, t.level as u32, t.internalformat, t.width as u32, t.height as u32, t.format, t.type_,
+            t.buffer,
+        ];
+        self.words(Op::TextureImage, &w)
+    }
+
+    pub fn texture_sub_image(&mut self, t: &TextureSubImage) -> Result<(), StreamError> {
+        let w = [
+            t.texture, t.face, t.level as u32, t.x as u32, t.y as u32, t.width as u32, t.height as u32, t.format,
+            t.type_, t.buffer,
+        ];
+        self.words(Op::TextureSubImage, &w)
+    }
+
+    pub fn texture_copy(&mut self, t: &TextureCopy) -> Result<(), StreamError> {
+        let w = [
+            t.texture, t.face, t.level as u32, t.internalformat, t.x as u32, t.y as u32, t.width as u32,
+            t.height as u32,
+        ];
+        self.words(Op::TextureCopy, &w)
+    }
+
+    pub fn texture_copy_sub(&mut self, t: &TextureCopySub) -> Result<(), StreamError> {
+        let w = [
+            t.texture, t.face, t.level as u32, t.xoffset as u32, t.yoffset as u32, t.x as u32, t.y as u32,
+            t.width as u32, t.height as u32,
+        ];
+        self.words(Op::TextureCopySub, &w)
+    }
+
+    pub fn texture_param(&mut self, texture: u32, pname: u32, value: u32) -> Result<(), StreamError> {
+        self.words(Op::TextureParam, &[texture, pname, value])
+    }
+
+    pub fn generate_mipmap(&mut self, texture: u32) -> Result<(), StreamError> {
+        self.words(Op::GenerateMipmap, &[texture])
+    }
+
+    /// Encodes any command.
+    pub fn command(&mut self, command: &Command) -> Result<(), StreamError> {
+        match *command {
+            Command::Viewport { x, y, w, h } => self.viewport(x, y, w, h),
+            Command::ClearColor { r, g, b, a } => self.clear_color(r, g, b, a),
+            Command::Clear { mask } => self.clear(mask),
+            Command::ReadPixels { x, y, w, h, buffer } => self.read_pixels(x, y, w, h, buffer),
+            Command::SurfaceCreate { surface, width, height, depth_bits, stencil_bits } => {
+                self.surface_create(surface, width, height, depth_bits, stencil_bits)
+            }
+            Command::SurfaceDestroy { surface } => self.surface_destroy(surface),
+            Command::SurfaceBind { surface } => self.surface_bind(surface),
+            Command::SetState(ref block) => self.set_state(block),
+            Command::TextureCreate { texture, target } => self.texture_create(texture, target),
+            Command::TextureDestroy { texture } => self.texture_destroy(texture),
+            Command::TextureImage(ref t) => self.texture_image(t),
+            Command::TextureSubImage(ref t) => self.texture_sub_image(t),
+            Command::TextureCopy(ref t) => self.texture_copy(t),
+            Command::TextureCopySub(ref t) => self.texture_copy_sub(t),
+            Command::TextureParam { texture, pname, value } => self.texture_param(texture, pname, value),
+            Command::GenerateMipmap { texture } => self.generate_mipmap(texture),
+        }
     }
 
     pub fn surface_destroy(&mut self, surface: u32) -> Result<(), StreamError> {
@@ -639,6 +968,56 @@ impl<'a> RecordIter<'a> {
             Op::SurfaceDestroy => Command::SurfaceDestroy { surface: u32_at(p, 0) },
             Op::SurfaceBind => Command::SurfaceBind { surface: u32_at(p, 0) },
             Op::SetState => Command::SetState(StateBlock::decode(p).ok_or(StreamError::BadField { op })?),
+            Op::TextureCreate => Command::TextureCreate { texture: u32_at(p, 0), target: u32_at(p, 4) },
+            Op::TextureDestroy => Command::TextureDestroy { texture: u32_at(p, 0) },
+            Op::TextureImage => Command::TextureImage(TextureImage {
+                texture: u32_at(p, 0),
+                face: u32_at(p, 4),
+                level: i32_at(p, 8),
+                internalformat: u32_at(p, 12),
+                width: i32_at(p, 16),
+                height: i32_at(p, 20),
+                format: u32_at(p, 24),
+                type_: u32_at(p, 28),
+                buffer: u32_at(p, 32),
+            }),
+            Op::TextureSubImage => Command::TextureSubImage(TextureSubImage {
+                texture: u32_at(p, 0),
+                face: u32_at(p, 4),
+                level: i32_at(p, 8),
+                x: i32_at(p, 12),
+                y: i32_at(p, 16),
+                width: i32_at(p, 20),
+                height: i32_at(p, 24),
+                format: u32_at(p, 28),
+                type_: u32_at(p, 32),
+                buffer: u32_at(p, 36),
+            }),
+            Op::TextureCopy => Command::TextureCopy(TextureCopy {
+                texture: u32_at(p, 0),
+                face: u32_at(p, 4),
+                level: i32_at(p, 8),
+                internalformat: u32_at(p, 12),
+                x: i32_at(p, 16),
+                y: i32_at(p, 20),
+                width: i32_at(p, 24),
+                height: i32_at(p, 28),
+            }),
+            Op::TextureCopySub => Command::TextureCopySub(TextureCopySub {
+                texture: u32_at(p, 0),
+                face: u32_at(p, 4),
+                level: i32_at(p, 8),
+                xoffset: i32_at(p, 12),
+                yoffset: i32_at(p, 16),
+                x: i32_at(p, 20),
+                y: i32_at(p, 24),
+                width: i32_at(p, 28),
+                height: i32_at(p, 32),
+            }),
+            Op::TextureParam => {
+                Command::TextureParam { texture: u32_at(p, 0), pname: u32_at(p, 4), value: u32_at(p, 8) }
+            }
+            Op::GenerateMipmap => Command::GenerateMipmap { texture: u32_at(p, 0) },
         };
         self.rest = &b[total..];
         Ok(cmd)
@@ -860,6 +1239,81 @@ mod tests {
         assert!(point_low.met_by(0.5) && !point_low.met_by(1.5));
         // A renderer that answers nothing usable meets no limit.
         assert!(!max_texture.met_by(f64::NAN) && !point_low.met_by(f64::NAN));
+    }
+
+    #[test]
+    fn texture_ops_round_trip() {
+        let image = TextureImage {
+            texture: 3,
+            face: tex::CUBE_MAP_POSITIVE_X + 2,
+            level: 1,
+            internalformat: tex::RGB,
+            width: 8,
+            height: 8,
+            format: tex::RGB,
+            type_: tex::UNSIGNED_SHORT_5_6_5,
+            buffer: tex::NO_BUFFER,
+        };
+        let sub = TextureSubImage {
+            texture: 3, face: tex::TEXTURE_2D, level: 0, x: 1, y: 2, width: 3, height: 4, format: tex::ALPHA,
+            type_: tex::UNSIGNED_BYTE, buffer: 0,
+        };
+        let copy = TextureCopy {
+            texture: 4, face: tex::TEXTURE_2D, level: 2, internalformat: tex::LUMINANCE, x: -1, y: -2, width: 5,
+            height: 6,
+        };
+        let copy_sub = TextureCopySub {
+            texture: 4, face: tex::TEXTURE_2D, level: 0, xoffset: 1, yoffset: 1, x: 7, y: 8, width: 2, height: 2,
+        };
+        let commands = [
+            Command::TextureCreate { texture: 3, target: tex::TEXTURE_CUBE_MAP },
+            Command::TextureImage(image),
+            Command::TextureSubImage(sub),
+            Command::TextureCopy(copy),
+            Command::TextureCopySub(copy_sub),
+            Command::TextureParam { texture: 3, pname: tex::TEXTURE_WRAP_T, value: tex::CLAMP_TO_EDGE },
+            Command::GenerateMipmap { texture: 3 },
+            Command::TextureDestroy { texture: 3 },
+        ];
+        let mut buf = [0u8; 512];
+        let mut e = Encoder::new(&mut buf, 9);
+        for c in &commands {
+            e.command(c).unwrap();
+        }
+        let n = e.finish().unwrap();
+        let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(decoded, commands);
+        let payloads: u32 = [8, 36, 40, 32, 36, 12, 4, 4].iter().sum();
+        assert_eq!(n, STREAM_HEADER_SIZE + commands.len() * RECORD_HEADER_SIZE + payloads as usize);
+    }
+
+    #[test]
+    fn texture_tables_follow_gles2() {
+        // Table 3.4's eight pairs, and nothing else.
+        let valid: usize = tex::FORMATS.iter().flat_map(|&f| tex::TYPES.map(|t| (f, t))).filter(|&(f, t)| tex::bytes_per_pixel(f, t).is_some()).count();
+        assert_eq!(valid, 8);
+        assert_eq!(tex::bytes_per_pixel(tex::RGB, tex::UNSIGNED_SHORT_4_4_4_4), None);
+        assert_eq!(tex::tight_bytes(3, 5, tex::RGB, tex::UNSIGNED_BYTE), Some(45));
+        assert_eq!(tex::tight_bytes(-1, 5, tex::RGB, tex::UNSIGNED_BYTE), None);
+        assert_eq!((tex::MAX_LEVEL_2D, tex::MAX_LEVEL_CUBE), (12, 12));
+        assert_eq!(tex::max_size(tex::TEXTURE_2D, 0), Some(4096));
+        assert_eq!(tex::max_size(tex::TEXTURE_2D, 12), Some(1));
+        assert_eq!(tex::max_size(tex::TEXTURE_2D, 13), None);
+        assert_eq!(tex::max_size(tex::TEXTURE_2D, -1), None);
+        assert!(tex::PARAMS.iter().all(|&(p, v)| tex::param_valid(p, v)));
+        assert!(!tex::param_valid(tex::TEXTURE_MAG_FILTER, tex::NEAREST_MIPMAP_NEAREST));
+        assert!(!tex::param_valid(tex::TEXTURE_WRAP_S, tex::NEAREST));
+        assert_eq!(tex::face_target(tex::CUBE_MAP_NEGATIVE_Z), Some(tex::TEXTURE_CUBE_MAP));
+        assert_eq!(tex::face_target(tex::TEXTURE_CUBE_MAP), None);
+    }
+
+    #[test]
+    fn rejects_version_3_stream() {
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v3 = buf[..n].to_vec();
+        v3[4..6].copy_from_slice(&3u16.to_le_bytes());
+        assert_eq!(decode(&v3).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

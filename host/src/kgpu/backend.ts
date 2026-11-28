@@ -42,6 +42,28 @@ export interface KgpuBackend {
   /** Read `w`x`h` RGBA8 pixels of the context's bound surface into `out`
    * (`w*h*4` bytes, rows bottom to top as GL reads them). */
   readPixels(context: number, x: number, y: number, w: number, h: number, out: Uint8Array): number;
+  /** Create texture `texture` of `target` (TEXTURE_2D 0x0de1 or
+   * TEXTURE_CUBE_MAP 0x8513) in the context, with no images and GL's
+   * initial parameters. */
+  createTexture(context: number, texture: number, target: number): number;
+  destroyTexture(context: number, texture: number): void;
+  /** Specify an image of `face` (TEXTURE_2D or a cube face) from tight-row
+   * `pixels`, bottom row first, or with unspecified contents for null. The
+   * executor has checked every argument against GLES 2.0 and WebGL 2. */
+  textureImage(context: number, texture: number, face: number, level: number, internalformat: number,
+    width: number, height: number, format: number, type: number, pixels: Uint8Array | null): number;
+  /** Replace a region of an image from tight-row `pixels`. */
+  textureSubImage(context: number, texture: number, face: number, level: number, x: number, y: number,
+    width: number, height: number, format: number, type: number, pixels: Uint8Array): number;
+  /** Specify an image from the bound surface's color buffer. */
+  textureCopy(context: number, texture: number, face: number, level: number, internalformat: number,
+    x: number, y: number, width: number, height: number): number;
+  /** Replace a region of an image from the bound surface's color buffer. */
+  textureCopySub(context: number, texture: number, face: number, level: number, xoffset: number, yoffset: number,
+    x: number, y: number, width: number, height: number): number;
+  /** Set MIN_FILTER, MAG_FILTER, WRAP_S or WRAP_T to a legal value. */
+  textureParam(context: number, texture: number, pname: number, value: number): void;
+  generateMipmap(context: number, texture: number): number;
   /** The renderer itself is gone (for WebGL, the context was lost). */
   isLost(): boolean;
   /** Component `index` of the renderer's `getParameter(pname)`, or NaN.

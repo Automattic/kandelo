@@ -7,7 +7,10 @@
  * `(context, surface)`, is a framebuffer object with an RGBA8 renderbuffer
  * of its size and, for the depth configs, a DEPTH_COMPONENT24 or
  * DEPTH24_STENCIL8 renderbuffer; binding a surface makes it the target of
- * that context's clears and reads. The 1x1 canvas is never drawn to.
+ * that context's clears and reads. Each kgpu texture, keyed by `(context,
+ * texture)`, is a WebGL texture of its target; uploads arrive in tight rows
+ * and are made with UNPACK_ALIGNMENT 1, and copies read the context's bound
+ * surface. The 1x1 canvas is never drawn to.
  *
  * WHY per-context state is kept here: all kgpu contexts share one GL
  * context, whose clear values, viewport, scissor, write masks, dither and
@@ -45,6 +48,12 @@ const GL = {
   DEPTH_ATTACHMENT: 0x8d00,
   DEPTH_STENCIL_ATTACHMENT: 0x821a,
   PACK_ALIGNMENT: 0x0d05,
+  UNPACK_ALIGNMENT: 0x0cf5,
+  TEXTURE_2D: 0x0de1,
+  TEXTURE_CUBE_MAP: 0x8513,
+  UNSIGNED_SHORT_5_6_5: 0x8363,
+  UNSIGNED_SHORT_4_4_4_4: 0x8033,
+  UNSIGNED_SHORT_5_5_5_1: 0x8034,
   NO_ERROR: 0,
 } as const;
 
@@ -75,6 +84,24 @@ export interface KgpuGl {
   readPixels(x: number, y: number, w: number, h: number, format: number, type: number, out: Uint8Array): void;
   getError(): number;
   isContextLost(): boolean;
+  createTexture(): unknown;
+  deleteTexture(texture: unknown): void;
+  bindTexture(target: number, texture: unknown): void;
+  texImage2D(target: number, level: number, internalformat: number, width: number, height: number, border: number,
+    format: number, type: number, pixels: ArrayBufferView | null): void;
+  texSubImage2D(target: number, level: number, x: number, y: number, width: number, height: number,
+    format: number, type: number, pixels: ArrayBufferView): void;
+  copyTexImage2D(target: number, level: number, internalformat: number, x: number, y: number, width: number,
+    height: number, border: number): void;
+  copyTexSubImage2D(target: number, level: number, xoffset: number, yoffset: number, x: number, y: number,
+    width: number, height: number): void;
+  texParameteri(target: number, pname: number, value: number): void;
+  generateMipmap(target: number): void;
+}
+
+interface Texture {
+  texture: unknown;
+  target: number;
 }
 
 interface Surface {
@@ -89,6 +116,7 @@ interface Surface {
  * until the guest driver sets them from the first surface it binds. */
 interface Context {
   surfaces: Map<number, Surface>;
+  textures: Map<number, Texture>;
   bound: Surface | null;
   viewport: [number, number, number, number];
   clearColor: [number, number, number, number];
@@ -105,7 +133,7 @@ interface Context {
 
 function newContext(): Context {
   return {
-    surfaces: new Map(), bound: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
+    surfaces: new Map(), textures: new Map(), bound: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
     scissor: [0, 0, 0, 0], scissorTest: false, dither: true, colorMask: [true, true, true, true],
     depthMask: true, stencilMask: [0xffffffff, 0xffffffff], clearDepth: 1, clearStencil: 0,
   };
@@ -163,6 +191,24 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     gl.bindFramebuffer(GL.FRAMEBUFFER, state.bound.framebuffer);
     return state;
   };
+  /** Bind the context's texture `name` to its target for GL work. */
+  const bindTexture = (context: number, name: number): Texture | null => {
+    const texture = contexts.get(context)?.textures.get(name);
+    if (!texture) return null;
+    gl.bindTexture(texture.target, texture.texture);
+    return texture;
+  };
+  /** WebGL 2 takes 16-bit packed pixels only as a Uint16Array. */
+  const typed = (pixels: Uint8Array, type: number): ArrayBufferView => {
+    const packed = type === GL.UNSIGNED_SHORT_5_6_5 || type === GL.UNSIGNED_SHORT_4_4_4_4
+      || type === GL.UNSIGNED_SHORT_5_5_5_1;
+    if (!packed) return pixels;
+    // The shell hands each upload in a buffer of its own, at offset 0.
+    return new Uint16Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >> 1);
+  };
+  /** The executor validated the call, so a GL error means the renderer
+   * refused it: the context faults (EIO). */
+  const status = () => (gl.getError() === GL.NO_ERROR && !isLost() ? 0 : -EIO);
   return {
     createContext(context) {
       if (contexts.has(context)) return -EEXIST;
@@ -175,6 +221,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (!state) return;
       contexts.delete(context);
       for (const surface of state.surfaces.values()) release(surface);
+      for (const texture of state.textures.values()) gl.deleteTexture(texture.texture);
     },
     createSurface(context, name, width, height, depthBits, stencilBits) {
       const state = contexts.get(context);
@@ -281,6 +328,60 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       gl.pixelStorei(GL.PACK_ALIGNMENT, 4);
       gl.readPixels(x, y, w, h, GL.RGBA, GL.UNSIGNED_BYTE, out);
       return gl.getError() === GL.NO_ERROR && !isLost() ? 0 : -EIO;
+    },
+    createTexture(context, name, target) {
+      const state = contexts.get(context);
+      if (!state) return -ENOENT;
+      if (state.textures.has(name)) return -EEXIST;
+      if (target !== GL.TEXTURE_2D && target !== GL.TEXTURE_CUBE_MAP) return -EINVAL;
+      if (isLost()) return -EIO;
+      const texture = gl.createTexture();
+      if (!texture) return -ENOMEM;
+      state.textures.set(name, { texture, target });
+      return 0;
+    },
+    destroyTexture(context, name) {
+      const state = contexts.get(context);
+      const texture = state?.textures.get(name);
+      if (!state || !texture) return;
+      state.textures.delete(name);
+      gl.deleteTexture(texture.texture);
+    },
+    textureImage(context, name, face, level, internalformat, width, height, format, type, pixels) {
+      const texture = bindTexture(context, name);
+      if (!texture) return -ENOENT;
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(face, level, internalformat, width, height, 0, format, type, pixels && typed(pixels, type));
+      return status();
+    },
+    textureSubImage(context, name, face, level, x, y, width, height, format, type, pixels) {
+      const texture = bindTexture(context, name);
+      if (!texture) return -ENOENT;
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      gl.texSubImage2D(face, level, x, y, width, height, format, type, typed(pixels, type));
+      return status();
+    },
+    textureCopy(context, name, face, level, internalformat, x, y, width, height) {
+      const texture = bindTexture(context, name);
+      if (!texture || !target(context)) return -ENOENT;
+      gl.copyTexImage2D(face, level, internalformat, x, y, width, height, 0);
+      return status();
+    },
+    textureCopySub(context, name, face, level, xoffset, yoffset, x, y, width, height) {
+      const texture = bindTexture(context, name);
+      if (!texture || !target(context)) return -ENOENT;
+      gl.copyTexSubImage2D(face, level, xoffset, yoffset, x, y, width, height);
+      return status();
+    },
+    textureParam(context, name, pname, value) {
+      const texture = bindTexture(context, name);
+      if (texture) gl.texParameteri(texture.target, pname, value);
+    },
+    generateMipmap(context, name) {
+      const texture = bindTexture(context, name);
+      if (!texture) return -ENOENT;
+      gl.generateMipmap(texture.target);
+      return status();
     },
     isLost,
     getParameter(pname, index) {

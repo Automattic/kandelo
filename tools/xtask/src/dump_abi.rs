@@ -6083,6 +6083,14 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_SURFACE_DESTROY", Op::SurfaceDestroy as u32),
         ("KGPU_OP_SURFACE_BIND", Op::SurfaceBind as u32),
         ("KGPU_OP_SET_STATE", Op::SetState as u32),
+        ("KGPU_OP_TEXTURE_CREATE", Op::TextureCreate as u32),
+        ("KGPU_OP_TEXTURE_DESTROY", Op::TextureDestroy as u32),
+        ("KGPU_OP_TEXTURE_IMAGE", Op::TextureImage as u32),
+        ("KGPU_OP_TEXTURE_SUB_IMAGE", Op::TextureSubImage as u32),
+        ("KGPU_OP_TEXTURE_COPY", Op::TextureCopy as u32),
+        ("KGPU_OP_TEXTURE_COPY_SUB", Op::TextureCopySub as u32),
+        ("KGPU_OP_TEXTURE_PARAM", Op::TextureParam as u32),
+        ("KGPU_OP_GENERATE_MIPMAP", Op::GenerateMipmap as u32),
         ("KGPU_MAX_SURFACE_DIM", MAX_SURFACE_DIM),
     ] {
         out.push_str(&format!("#define {name} ({value}u)\n"));
@@ -6102,6 +6110,7 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_FLAG_SCISSOR_TEST", FLAG_SCISSOR_TEST),
         ("KGPU_FLAG_DITHER", FLAG_DITHER),
         ("KGPU_FLAG_DEPTH_MASK", FLAG_DEPTH_MASK),
+        ("KGPU_TEXTURE_NO_BUFFER", tex::NO_BUFFER),
     ] {
         out.push_str(&format!("#define {name} (0x{value:x}u)\n"));
     }
@@ -6152,6 +6161,36 @@ fn render_kgpu_stream_header() -> String {
          \tfloat clear_depth;\n\
          \tint32_t clear_stencil;\n\
          };\n\
+         /* Textures: nonzero names unique in the context; targets, faces, formats,\n\
+         \x20* types and parameters are the GLES 2.0 enumerants; uploads are tight rows\n\
+         \x20* from entry `buffer` of the buffer table (KGPU_TEXTURE_NO_BUFFER = none). */\n\
+         struct __attribute__((packed)) kgpu_texture_create { uint32_t texture, target; };\n\
+         struct __attribute__((packed)) kgpu_texture_destroy { uint32_t texture; };\n\
+         struct __attribute__((packed)) kgpu_texture_image {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level;\n\
+         \tuint32_t internalformat;\n\
+         \tint32_t width, height;\n\
+         \tuint32_t format, type, buffer;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_texture_sub_image {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level, x, y, width, height;\n\
+         \tuint32_t format, type, buffer;\n\
+         };\n\
+         /* From the bound surface's color buffer. */\n\
+         struct __attribute__((packed)) kgpu_texture_copy {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level;\n\
+         \tuint32_t internalformat;\n\
+         \tint32_t x, y, width, height;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_texture_copy_sub {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level, xoffset, yoffset, x, y, width, height;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_texture_param { uint32_t texture, pname, value; };\n\
+         struct __attribute__((packed)) kgpu_generate_mipmap { uint32_t texture; };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -6166,6 +6205,14 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_surface_destroy", SURFACE_DESTROY_PAYLOAD_SIZE),
         ("kgpu_surface_bind", SURFACE_BIND_PAYLOAD_SIZE),
         ("kgpu_set_state", SET_STATE_PAYLOAD_SIZE),
+        ("kgpu_texture_create", TEXTURE_CREATE_PAYLOAD_SIZE),
+        ("kgpu_texture_destroy", TEXTURE_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_texture_image", TEXTURE_IMAGE_PAYLOAD_SIZE),
+        ("kgpu_texture_sub_image", TEXTURE_SUB_IMAGE_PAYLOAD_SIZE),
+        ("kgpu_texture_copy", TEXTURE_COPY_PAYLOAD_SIZE),
+        ("kgpu_texture_copy_sub", TEXTURE_COPY_SUB_PAYLOAD_SIZE),
+        ("kgpu_texture_param", TEXTURE_PARAM_PAYLOAD_SIZE),
+        ("kgpu_generate_mipmap", GENERATE_MIPMAP_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"
