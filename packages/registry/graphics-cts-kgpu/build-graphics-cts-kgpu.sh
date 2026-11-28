@@ -42,6 +42,10 @@ for source_patch in "$shared_dir"/patches/*.patch; do
 done
 WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot graphics-cts-kgpu "$repo_root/sysroot" libcxx)"
 export WASM_POSIX_SYSROOT
+# The private sysroot is this build's own copy. Removing the old-stack EGL
+# and GLESv2 archives from it makes linking either one impossible, so every
+# GL and EGL symbol can only come from libkandelo_gl.a.
+rm -f "$WASM_POSIX_SYSROOT/lib/libEGL.a" "$WASM_POSIX_SYSROOT/lib/libGLESv2.a"
 export SOURCE_DATE_EPOCH=0 TZ=UTC LC_ALL=C
 export CFLAGS="-ffile-prefix-map=$work=/usr/src/graphics-cts-kgpu"
 export CXXFLAGS="-fwasm-exceptions -isystem $WASM_POSIX_SYSROOT/include/c++/v1 -ffile-prefix-map=$work=/usr/src/graphics-cts-kgpu"
@@ -56,6 +60,66 @@ cmake -S "$src" -B "$build" \
     -DJSONCPP_LIBRARY="$WASM_POSIX_DEP_JSONCPP_DIR/lib/libjsoncpp.a" \
     -DJSONCPP_INCLUDE_DIR="$WASM_POSIX_DEP_JSONCPP_DIR/include"
 cmake --build "$build" --target deqp-gles2 --parallel "$build_jobs"
+# The linked program reaches the GPU only through the Rust driver: its
+# imports are the kernel's, the C runtime's env imports, and the one
+# kandelo.kgpu.v1 entry point, and no import names GL or EGL.
+python3 - "$build/modules/gles2/deqp-gles2.wasm" <<'PY'
+import re
+import sys
+data = open(sys.argv[1], "rb").read()
+assert data[:8] == b"\0asm\1\0\0\0", "not a wasm module"
+def leb(at):
+    value = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return value, at
+def name(at):
+    n, at = leb(at)
+    return data[at:at + n].decode(), at + n
+at, imports = 8, []
+while at < len(data):
+    section, at = data[at], at + 1
+    size, at = leb(at)
+    if section == 2:
+        count, p = leb(at)
+        for _ in range(count):
+            module, p = name(p)
+            field, p = name(p)
+            kind, p = data[p], p + 1
+            if kind == 0:
+                _, p = leb(p)
+            elif kind == 1:
+                p += 1
+                flags, p = leb(p)
+                _, p = leb(p)
+                if flags & 1:
+                    _, p = leb(p)
+            elif kind == 2:
+                flags, p = leb(p)
+                _, p = leb(p)
+                if flags & 1:
+                    _, p = leb(p)
+            elif kind == 3:
+                p += 2
+            elif kind == 4:
+                p += 1
+                _, p = leb(p)
+            else:
+                raise SystemExit(f"unknown import kind {kind}")
+            imports.append((module, field))
+    at += size
+modules = {module for module, _ in imports}
+bad = sorted(modules - {"env", "kernel", "kandelo.kgpu.v1"})
+gl = sorted(f"{m}.{f}" for m, f in imports if re.search(r"(^|[._])e?gl", f, re.I) and m != "kandelo.kgpu.v1")
+kgpu = sorted(f for m, f in imports if m == "kandelo.kgpu.v1")
+if bad or gl or kgpu != ["__kandelo_kgpu_v1"]:
+    raise SystemExit(f"deqp-gles2.wasm GPU imports are not the Rust driver's: modules {bad}, GL names {gl}, kgpu {kgpu}")
+print(f"deqp-gles2.wasm: {len(imports)} imports; GPU only through kandelo.kgpu.v1")
+PY
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 source "$repo_root/scripts/install-local-binary.sh"
 # As in graphics-cts: GLES2 exhausts the optional sink analysis work

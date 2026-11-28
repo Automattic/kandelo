@@ -51,8 +51,9 @@ public:
     }
 };
 
-// eglGetPlatformDisplay is the only way to reach the surfaceless platform:
-// the driver has no default native display for eglGetDisplay, and it does
+// Only eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, ...) is used, so
+// the runner exercises the surfaceless platform path. The driver also
+// answers eglGetDisplay(EGL_DEFAULT_DISPLAY) with the same display; it does
 // not advertise EGL_EXT_platform_base.
 constexpr eglu::NativeDisplay::Capability displayCaps = eglu::NativeDisplay::CAPABILITY_GET_DISPLAY_PLATFORM;
 

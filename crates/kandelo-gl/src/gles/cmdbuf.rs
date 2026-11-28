@@ -17,9 +17,17 @@
 //! submission retired: a wait on it or a later one succeeded (`retire`),
 //! or a zero-timeout poll says so (`reclaim`, once `RECLAIM_AT` streams are
 //! held). A submission retires in order on its context, so retiring one
-//! retires every earlier one. Dropping the buffer (the context is
-//! destroyed) releases them all: after its destroy a stream the GPU worker
-//! has yet to read can only fault the destroyed context.
+//! retires every earlier one.
+//!
+//! Destroying the context does not retire its streams: the kernel queues
+//! the destroy after them, so the GPU worker may still copy one after the
+//! driver's destroy returns. Were its memory freed and reused, the copy
+//! would read other bytes and fault the dying context with a spurious
+//! diagnostic. So before the destroy, `release_for_destroy` polls the last
+//! submission once without waiting and leaks, never frees, any stream
+//! still held (Ruling S12): up to `RECLAIM_AT - 1` streams per context
+//! destroyed with unretired work (more only if the GPU lagged further),
+//! which is rare since programs usually finish or swap first.
 
 use crate::kgpu::{Buffer, Device, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM};
 use alloc::collections::VecDeque;
@@ -40,6 +48,10 @@ const _: () = assert!(kgpu_stream::SET_STATE_PAYLOAD_SIZE >= kgpu_stream::READ_P
 /// flushes makes no poll at all; one that only flushes makes about one
 /// zero-timeout wait per flush once it holds this many.
 pub(crate) const RECLAIM_AT: usize = 8;
+
+/// The errno of a wait on a context the renderer lost: the kernel has
+/// retired the context's work by then.
+const EIO: i32 = -5;
 
 pub struct CommandBuffer {
     kgpu: u32,
@@ -92,6 +104,23 @@ impl CommandBuffer {
                 Ok(()) => self.retire(seqno),
                 Err(_) => break,
             }
+        }
+    }
+
+    /// Before the context's kgpu destroy: polls the last submission once
+    /// with a zero timeout (it never parks, so this may run under the
+    /// driver lock) and releases what it shows retired. A stream still
+    /// held after that is leaked, never freed: the GPU worker may copy it
+    /// after the destroy (module docs). After `-EIO` the kernel has
+    /// retired the context's work, so its streams are released.
+    pub fn release_for_destroy(&mut self, dev: &mut impl Device) {
+        let Some(&(last, _)) = self.in_flight.back() else { return };
+        match dev.wait(self.kgpu, last, 0) {
+            Ok(()) | Err(EIO) => self.retire(last),
+            Err(_) => {}
+        }
+        for (_, stream) in self.in_flight.drain(..) {
+            core::mem::forget(stream);
         }
     }
 

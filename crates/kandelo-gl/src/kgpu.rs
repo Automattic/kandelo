@@ -183,6 +183,11 @@ mod fake {
             self.script.push_back((op, errno));
         }
 
+        /// How many of `context`'s submissions the GPU has not read yet.
+        pub fn unread_of(&self, context: u32) -> usize {
+            self.unread.iter().filter(|&&(c, _, _, _)| c == context).count()
+        }
+
         /// How many kgpu trips the driver has made.
         pub fn calls(&self) -> usize {
             self.log.len()
@@ -222,9 +227,9 @@ mod fake {
         fn context_destroy(&mut self, context: u32) -> Result<(), i32> {
             self.log.push(Call::ContextDestroy { context });
             self.scripted(FakeOp::ContextDestroy)?;
-            // A destroyed context's unread streams can no longer reach a
-            // live context, so the driver may release them.
-            self.unread.retain(|&(c, _, _, _)| c != context);
+            // A destroyed context's unread streams stay unread: the GPU
+            // worker may still copy one after the destroy (Ruling S12), so
+            // the driver must keep them unchanged for good.
             Ok(())
         }
 
@@ -247,7 +252,14 @@ mod fake {
         fn wait(&mut self, context: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32> {
             self.log.push(Call::Wait { context, seqno, timeout_ns });
             self.check_unread();
-            self.scripted(FakeOp::Wait)?;
+            if let Err(errno) = self.scripted(FakeOp::Wait) {
+                // -EIO: the renderer lost the context, and the kernel has
+                // retired all of its work; the GPU reads none of it now.
+                if errno == -5 {
+                    self.unread.retain(|&(c, _, _, _)| c != context);
+                }
+                return Err(errno);
+            }
             self.unread.retain(|&(c, s, _, _)| c != context || s > seqno);
             Ok(())
         }

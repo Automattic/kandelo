@@ -548,19 +548,18 @@ pub unsafe fn read_pixels(
     .flatten();
     let Some(read) = pending else { return };
     let result = g.wait(read.kgpu, read.seqno);
-    if let Err(errno) = result {
+    let done = apply_wait(g, "glReadPixels", read.seqno, result);
+    if !done {
         // After -EIO the kernel has retired the context's work. Any other
         // failure leaves the readback possibly in flight, so the GPU may
         // still write the staging buffer: it is leaked, never freed.
-        if errno != -EIO
+        if result != Err(-EIO)
             && let Some((staging, _)) = read.staging
         {
             core::mem::forget(staging);
         }
-        apply_wait(g, "glReadPixels", read.seqno, result);
         return;
     }
-    apply_wait(g, "glReadPixels", read.seqno, result);
     if let Some((staging, clip)) = read.staging {
         let row = clip.w as usize * 4;
         for j in 0..clip.h as usize {

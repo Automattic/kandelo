@@ -7882,7 +7882,8 @@ Queries (`glGet*`, `glGetError`, `glGetString`, `eglQuery*`,
 and `eglSwapBuffers` submit without waiting. A flush that holds eight or more
 unretired streams also polls the oldest with a zero timeout (see command
 buffers below). One spin lock guards the shared state, and no thread holds it
-across a wait.
+across a blocking wait; a zero-timeout poll never parks, so it may run under
+the lock.
 
 **EGL.** There is one display, the surfaceless platform: both
 `eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY,
@@ -7990,8 +7991,15 @@ until it knows the submission retired, and starts the next stream in other
 memory. A successful wait retires its submission and every earlier one on
 the context. A flush holding eight or more streams polls the oldest
 (`timeout_ns` 0) and releases those that retired; `ETIME` keeps them.
-Destroying the context releases the rest, since after its destroy a stream
-the GPU worker has yet to read can only fault that context. Reusing the
+Destroying the context does not retire them: the kernel queues the destroy
+after the context's work, so the GPU worker may still copy a stream after
+the driver's destroy returns, and a freed and reused buffer would fault the
+dying context with a spurious diagnostic. Before the destroy the driver polls
+the last submission once (`timeout_ns` 0), releases what retired, and leaks
+any stream still held (ruling S12): up to seven per context destroyed with
+unretired work, more only if the GPU lagged further behind. Retention has no
+hard cap otherwise: a context that is kept but never flushed again holds its
+last streams (up to seven) until a wait or its destroy. Reusing the
 buffer at once let the next stream overwrite one in flight, and the
 executor faulted the context with `EPROTO` (found by dEQP's
 `functional.prerequisite.clear_color`).

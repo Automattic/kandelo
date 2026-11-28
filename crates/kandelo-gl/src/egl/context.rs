@@ -465,12 +465,15 @@ impl Driver {
         let dead_contexts: Vec<usize> =
             self.contexts.values().filter(|c| c.deleted && c.thread.is_none()).map(|c| c.handle).collect();
         for handle in dead_contexts {
-            let c = self.contexts.remove(&handle).expect("listed");
+            let mut c = self.contexts.remove(&handle).expect("listed");
             for s in self.surfaces.values_mut() {
                 if s.storage == Storage::In(handle) {
                     s.storage = Storage::Lost;
                 }
             }
+            // Streams the GPU worker may still read outlive the context
+            // (`CommandBuffer::release_for_destroy`, Ruling S12).
+            c.cmds.release_for_destroy(dev);
             // A lost context is already gone from the executor; the kernel
             // still holds its id until destroyed.
             if let Err(errno) = dev.context_destroy(c.kgpu) {

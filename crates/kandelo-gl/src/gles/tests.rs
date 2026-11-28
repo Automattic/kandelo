@@ -611,6 +611,97 @@ fn flushing_alone_polls_and_releases_retired_streams() {
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
 
+/// The streams the calling thread's current context holds, lost or not.
+fn held_even_if_lost(g: &mut Gl) -> usize {
+    let (_, r) = egl::current().expect("current");
+    g.drv.context_mut(r).unwrap().cmds.in_flight()
+}
+
+const ETIME: i32 = -62;
+
+#[test]
+fn a_failed_wait_keeps_held_streams() {
+    // A wait that fails proves nothing retired, so nothing is released.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    for _ in 0..3 {
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        flush(&mut g);
+    }
+    let before = held_even_if_lost(&mut g);
+    assert!(before >= 3);
+    diags();
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    g.dev.fail_next(FakeOp::Wait, EIO);
+    finish(&mut g);
+    assert_eq!(diags(), ["kandelo-gl: glFinish: GPU context lost\n"]);
+    assert_eq!(held_even_if_lost(&mut g), before + 1, "the finish's own stream is held too");
+
+    // A poll that answers -EIO stops polling without releasing; the next
+    // submit, which the kernel refuses the same way, loses the context.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    while held(&mut g) < cmdbuf::RECLAIM_AT {
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        flush(&mut g);
+    }
+    let held_now = held(&mut g);
+    diags();
+    let polls = g.dev.log().iter().filter(|c| is_context_wait(c)).count();
+    g.dev.fail_next(FakeOp::Wait, EIO);
+    g.dev.fail_next(FakeOp::Submit, EIO);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    assert_eq!(g.dev.log().iter().filter(|c| is_context_wait(c)).count(), polls + 1, "one poll, then it stops");
+    assert_eq!(held_even_if_lost(&mut g), held_now, "nothing released, and the refused stream is not held");
+    assert_eq!(diags(), ["kandelo-gl: glFlush: GPU context lost\n"]);
+    let calls = g.dev.calls();
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    assert_eq!(g.dev.calls(), calls, "the context is lost");
+}
+
+#[test]
+fn destroy_leaks_streams_the_gpu_may_still_read() {
+    // Ruling S12: the GPU worker may copy a stream after the context's
+    // destroy, so one that has not retired is never freed or reused.
+    // FakeDevice keeps checking a destroyed context's unread streams.
+    let mut g = Gl::init();
+    let (c, s) = (g.context(), g.pbuffer(4, 4));
+    assert_eq!(g.make_current(s, c), 1);
+    for i in 0..3 {
+        clear_color(&mut g, i as f32 / 4.0, 0.0, 0.0, 1.0);
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        flush(&mut g);
+    }
+    // The destroy's poll finds the last submission still pending.
+    g.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+    let log = g.dev.log();
+    let destroy = log.iter().rposition(|c| matches!(c, Call::ContextDestroy { context: 2 })).expect("destroyed");
+    assert!(
+        matches!(log[destroy - 1], Call::Wait { context: 2, timeout_ns: 0, .. }),
+        "one zero-timeout poll just before the destroy: {:?}",
+        &log[destroy.saturating_sub(2)..=destroy]
+    );
+    // Churn the allocator with blocks of every stream size, then make the
+    // fake check the destroyed context's unread streams: a freed one would
+    // most likely have been reused and overwritten.
+    let churn: Vec<Vec<u8>> = (0..2000).map(|i| vec![0x5A; 16 + (i % 64) * 16]).collect();
+    let c2 = g.context();
+    let s2 = g.pbuffer(4, 4);
+    assert_eq!(g.make_current(s2, c2), 1);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    drop(churn);
+    assert!(diags().is_empty());
+
+    // A destroy whose poll shows the work retired leaks nothing: the fake
+    // has nothing of that context left unread.
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c2), 1);
+    assert!(g.dev.unread_of(3) == 0, "the poll retired context 3's streams");
+}
+
 #[test]
 fn stream_auto_flushes_before_1mib() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);

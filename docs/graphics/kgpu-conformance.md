@@ -73,6 +73,27 @@ The state-query and negative-API checks of Task 2 choices (the stencil-mask
 conversions, the scissor box set at first make-current, `glUseProgram(n)`
 answering `GL_INVALID_VALUE`) are in other families and were not run.
 
+## Known gaps
+
+These are open limits of the stack or of this record, not results.
+
+- **Stream retention has no hard cap.** The driver keeps each submitted
+  stream until it retires. A flush holding eight or more polls the oldest;
+  a context that is kept but never flushed again holds up to seven
+  (`RECLAIM_AT - 1`) until a wait or its destroy, and a context destroyed
+  with unretired work leaks those streams by design (ruling S12,
+  [architecture](../architecture.md), command buffers).
+- **The per-flush poll cost is unmeasured.** Past eight held streams each
+  flush makes one zero-timeout `kgpu wait`. No benchmark has measured it.
+- **WebKit is not run yet.** Each runner attempt provisions the memory
+  group's whole 1 GiB backing up front on JavaScriptCore
+  ([`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md)),
+  and whether repeated attempts fit WebKit's reservation budget is
+  untested. Slice 3's last task runs WebKit.
+- **Executor routing on Chromium and WebKit.** The runner serves the GPU
+  executor module through Playwright's `page.route`. Only Firefox runs are
+  recorded below unless an engine is named.
+
 ## Defects found and fixed
 
 - **A submitted stream was overwritten before the GPU read it** (fixed in
