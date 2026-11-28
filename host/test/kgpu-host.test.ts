@@ -56,6 +56,7 @@ beforeAll(async () => {
     for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork']) {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }
+    fs.writeFile('/bin/kgpu-egl-state', grouped(new URL('./fixtures/kgpu-egl-state.c', import.meta.url), [glArchive]), 0o755);
     writeFileSync(image, await fs.saveImage());
   } finally { fs.reset(); }
 }, 300_000);
@@ -65,7 +66,7 @@ afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true
  * `program` replaces the fixture for the `run` scenarios; a case that
  * expects driver diagnostics checks stderr itself (`stderr: 'any'`). */
 async function scenario(name: string, renderer: 'webgl2' | 'null' = 'webgl2',
-  { program, stderr = 'empty' }: { program?: string; stderr?: 'empty' | 'any' } = {}): Promise<any> {
+  { program, stderr = 'empty', double = '' }: { program?: string; stderr?: 'empty' | 'any'; double?: string } = {}): Promise<any> {
   const registration = new URL('../node_modules/tsx/dist/esm/api/index.mjs', import.meta.url).href;
   const entry = new URL('./fixtures/kgpu-host-worker.ts', import.meta.url).href;
   const worker = new Worker(`import{register}from ${JSON.stringify(registration)};register();await import(${JSON.stringify(entry)});`, {
@@ -73,7 +74,7 @@ async function scenario(name: string, renderer: 'webgl2' | 'null' = 'webgl2',
     workerData: {
       scenario: name, renderer, image, program,
       kernel: resolveBinary('kernel.wasm'),
-      webgl2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
+      webgl2Factory: new URL(`./support/kgpu-webgl2-double.ts${double}`, import.meta.url).href,
     },
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -244,15 +245,42 @@ describe('kandelo-gl on the kgpu host', () => {
     expect(r.status.workersStarted).toBe(0);
   }, 240_000);
 
-  it('egl_worker_crash_loses_context', async () => {
+  it('egl_scissored_masked_clear_reads_back', async () => {
+    const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-state' });
+    expect(r.code, r.stdout).toBe(0);
+    expect(lines(r.stdout, 'bits')).toEqual([[24, 8]]);
+    // Inside the scissor box (1,1)-(2,2) only green and alpha were
+    // written; everywhere else the first clear's red remains.
+    const inside = (i: number) => [1, 2].includes(i % 4) && [1, 2].includes(Math.floor(i / 4));
+    expect(lines(r.stdout, 'pixel')).toEqual(Array.from({ length: 16 }, (_, i) =>
+      [i, ...(inside(i) ? [255, 255, 0, 255] : [255, 0, 0, 255])]));
+    expect(r.stdout.endsWith('egl ok\n')).toBe(true);
+    expect(r.status.resets).toBe(0);
+  }, 240_000);
+
+  it('egl_on_a_renderer_below_the_limits_fails_initialize', async () => {
+    // The double reports the WebGL 2 minimum texture size (2048), below
+    // the 4096 kandelo-gl reports, so the executor refuses every context
+    // (ENOTSUP) and the probe's wait sees the context lost.
+    const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-clear', stderr: 'any', double: '?limits=low' });
+    expect(r.stderr).toBe('kandelo-gl: eglInitialize: GPU context lost\n');
+    expect(r.stdout).toBe('kgpu-egl-clear: eglInitialize failed: 0x3001\n');
+    expect(r.code).toBe(1);
+    expect(r.status.resets).toBe(0);
+  }, 240_000);
+
+  it('egl_worker_crash_during_the_probe_fails_initialize', async () => {
     const r = await scenario('run-crash', 'webgl2', { program: '/bin/kgpu-egl-clear', stderr: 'any' });
-    // Parked: glReadPixels submitted its readback and waits on it.
+    // Parked: eglInitialize's device probe submitted its empty stream and
+    // waits on it; the held GPU worker never answers. (A lost wait in a GL
+    // call is the native eio_wait_loses_context case and, at the kgpu
+    // level, worker_crash_loses_contexts.)
     expect(r.pinnedWhileHeld).toBeGreaterThan(0);
     expect(r.exitedWhileHeld).toBe(false);
-    // The wait fails with EIO: one diagnostic, the context is lost, the
-    // swap reports it, and the program exits.
-    expect(r.stderr).toBe('kandelo-gl: glReadPixels: GPU context lost\n');
-    expect(r.stdout).toBe('kgpu-egl-clear: eglSwapBuffers failed: 0x300e\n');
+    // The wait fails with EIO: one diagnostic, EGL stays uninitialized,
+    // and the program exits.
+    expect(r.stderr).toBe('kandelo-gl: eglInitialize: GPU context lost\n');
+    expect(r.stdout).toBe('kgpu-egl-clear: eglInitialize failed: 0x3001\n');
     expect(r.code).toBe(1);
     expect(r.status.resets).toBe(1);
     expect(r.pinnedAfter).toBe(0);

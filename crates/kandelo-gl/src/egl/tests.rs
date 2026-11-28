@@ -31,7 +31,8 @@ impl Egl {
     fn config(&mut self) -> usize {
         let (mut configs, mut n) = ([0usize; 4], 0);
         assert_eq!(self.drv.choose_config(DISPLAY, &PBUFFER_ES2, Some(&mut configs), Some(&mut n)), T);
-        assert_eq!(n, 1);
+        // Three configs; the one without depth or stencil sorts first.
+        assert_eq!(n, 3);
         configs[0]
     }
 
@@ -57,12 +58,14 @@ impl Egl {
         self.make_current(NO_HANDLE, NO_HANDLE)
     }
 
+    /// Every context's submissions; the device probe's empty one is left
+    /// out.
     fn submits(&self) -> Vec<Vec<Command>> {
         self.dev
             .log()
             .iter()
             .filter_map(|c| match c {
-                Call::Submit { commands, .. } => Some(commands.clone()),
+                Call::Submit { commands, .. } if !commands.is_empty() => Some(commands.clone()),
                 _ => None,
             })
             .collect()
@@ -71,6 +74,11 @@ impl Egl {
 
 fn error() -> EGLint {
     thread::get_error()
+}
+
+/// A wait on a context's work, not the eglInitialize probe's (context 1).
+fn is_context_wait(c: &Call) -> bool {
+    matches!(c, Call::Wait { context: 2.., .. })
 }
 
 /// The diagnostic lines this thread wrote since the last call.
@@ -84,13 +92,19 @@ fn initialize_reports_1_5() {
     let (mut major, mut minor) = (0, 0);
     assert_eq!(e.drv.initialize(&mut e.dev, DISPLAY, Some(&mut major), Some(&mut minor)), T);
     assert_eq!((major, minor, error()), (1, 5, EGL_SUCCESS));
-    // The probe creates and destroys one kgpu context.
-    assert_eq!(e.dev.log(), [Call::ContextCreate, Call::ContextDestroy { context: 1 }]);
+    // The probe creates one kgpu context, waits for an empty submission
+    // on it (a renderer that refuses contexts loses it), and destroys it.
+    assert_eq!(e.dev.log(), [
+        Call::ContextCreate,
+        Call::Submit { context: 1, stream_context: 1, commands: vec![], buffers: vec![] },
+        Call::Wait { context: 1, seqno: 1, timeout_ns: -1 },
+        Call::ContextDestroy { context: 1 },
+    ]);
     // A repeat call only reports the version again.
     let (mut major, mut minor) = (0, 0);
     assert_eq!(e.drv.initialize(&mut e.dev, DISPLAY, Some(&mut major), Some(&mut minor)), T);
     assert_eq!((major, minor), (1, 5));
-    assert_eq!(e.dev.calls(), 2);
+    assert_eq!(e.dev.calls(), 4);
     // Any handle but the display is EGL_BAD_DISPLAY.
     assert_eq!(e.drv.initialize(&mut e.dev, 7, None, None), F);
     assert_eq!(error(), EGL_BAD_DISPLAY);
@@ -115,6 +129,26 @@ fn initialize_without_renderer_is_not_initialized() {
         assert_eq!(error(), EGL_NOT_INITIALIZED);
         assert_eq!(e.dev.log(), [Call::ContextCreate]);
         assert_eq!(diags(), line.into_iter().collect::<Vec<_>>(), "errno {errno}");
+    }
+}
+
+#[test]
+fn initialize_fails_when_the_renderer_refuses_the_probe_context() {
+    // A renderer that cannot meet the driver's fixed limits refuses every
+    // context; the kernel reports that to the probe's wait as -EIO.
+    for (op, line) in [
+        (FakeOp::Wait, "kandelo-gl: eglInitialize: GPU context lost\n"),
+        (FakeOp::Submit, "kandelo-gl: eglInitialize: GPU context lost\n"),
+    ] {
+        diags();
+        let mut e = Egl::new();
+        e.dev.fail_next(op, -5);
+        assert_eq!(e.drv.initialize(&mut e.dev, DISPLAY, None, None), F);
+        assert_eq!(error(), EGL_NOT_INITIALIZED);
+        assert_eq!(e.dev.log().last(), Some(&Call::ContextDestroy { context: 1 }), "the probe context is released");
+        assert_eq!(diags(), [line], "{op:?}");
+        // A later initialize probes again.
+        assert_eq!(e.drv.initialize(&mut e.dev, DISPLAY, None, None), T);
     }
 }
 
@@ -164,70 +198,88 @@ fn displays_are_the_one_surfaceless_display() {
 }
 
 #[test]
-fn one_config_with_exact_attribs() {
+fn three_configs_with_exact_attribs() {
     let mut e = Egl::init();
     let mut n = 0;
     assert_eq!(e.drv.get_configs(DISPLAY, None, Some(&mut n)), T);
-    assert_eq!(n, 1);
+    assert_eq!(n, 3);
     let mut configs = [0usize; 4];
     assert_eq!(e.drv.get_configs(DISPLAY, Some(&mut configs), Some(&mut n)), T);
-    assert_eq!(n, 1);
-    let config = configs[0];
-    assert_ne!(config, NO_HANDLE);
+    assert_eq!(n, 3);
     assert_eq!(e.drv.get_configs(DISPLAY, Some(&mut configs), None), F);
     assert_eq!(error(), EGL_BAD_PARAMETER);
-    let expected = [
-        (EGL_BUFFER_SIZE, 32),
-        (EGL_RED_SIZE, 8),
-        (EGL_GREEN_SIZE, 8),
-        (EGL_BLUE_SIZE, 8),
-        (EGL_ALPHA_SIZE, 8),
-        (EGL_LUMINANCE_SIZE, 0),
-        (EGL_ALPHA_MASK_SIZE, 0),
-        (EGL_DEPTH_SIZE, 0),
-        (EGL_STENCIL_SIZE, 0),
-        (EGL_SAMPLES, 0),
-        (EGL_SAMPLE_BUFFERS, 0),
-        (EGL_CONFIG_ID, 1),
-        (EGL_SURFACE_TYPE, EGL_PBUFFER_BIT),
-        (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT),
-        (EGL_CONFORMANT, EGL_OPENGL_ES2_BIT),
-        (EGL_COLOR_BUFFER_TYPE, EGL_RGB_BUFFER),
-        (EGL_CONFIG_CAVEAT, EGL_NONE),
-        (EGL_MAX_PBUFFER_WIDTH, 4096),
-        (EGL_MAX_PBUFFER_HEIGHT, 4096),
-        (EGL_MAX_PBUFFER_PIXELS, 4096 * 4096),
-        (EGL_MIN_SWAP_INTERVAL, 0),
-        (EGL_MAX_SWAP_INTERVAL, 1),
-        (EGL_BIND_TO_TEXTURE_RGB, EGL_FALSE),
-        (EGL_BIND_TO_TEXTURE_RGBA, EGL_FALSE),
-        (EGL_LEVEL, 0),
-        (EGL_NATIVE_RENDERABLE, EGL_FALSE),
-        (EGL_NATIVE_VISUAL_ID, 0),
-        (EGL_NATIVE_VISUAL_TYPE, EGL_NONE),
-        (EGL_TRANSPARENT_TYPE, EGL_NONE),
-    ];
-    for (attribute, want) in expected {
-        let mut v = -99;
-        assert_eq!(e.drv.get_config_attrib(DISPLAY, config, attribute, Some(&mut v)), T, "{attribute:#x}");
-        assert_eq!(v, want, "{attribute:#x}");
+    for (i, (id, depth, stencil)) in [(1, 0, 0), (2, 24, 0), (3, 24, 8)].into_iter().enumerate() {
+        let config = configs[i];
+        assert_ne!(config, NO_HANDLE);
+        let expected = [
+            (EGL_BUFFER_SIZE, 32),
+            (EGL_RED_SIZE, 8),
+            (EGL_GREEN_SIZE, 8),
+            (EGL_BLUE_SIZE, 8),
+            (EGL_ALPHA_SIZE, 8),
+            (EGL_LUMINANCE_SIZE, 0),
+            (EGL_ALPHA_MASK_SIZE, 0),
+            (EGL_DEPTH_SIZE, depth),
+            (EGL_STENCIL_SIZE, stencil),
+            (EGL_SAMPLES, 0),
+            (EGL_SAMPLE_BUFFERS, 0),
+            (EGL_CONFIG_ID, id),
+            // Ruling S9: a pbuffer keeps its contents, so preserving can
+            // be requested.
+            (EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT),
+            (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT),
+            (EGL_CONFORMANT, EGL_OPENGL_ES2_BIT),
+            (EGL_COLOR_BUFFER_TYPE, EGL_RGB_BUFFER),
+            (EGL_CONFIG_CAVEAT, EGL_NONE),
+            (EGL_MAX_PBUFFER_WIDTH, 4096),
+            (EGL_MAX_PBUFFER_HEIGHT, 4096),
+            (EGL_MAX_PBUFFER_PIXELS, 4096 * 4096),
+            (EGL_MIN_SWAP_INTERVAL, 0),
+            (EGL_MAX_SWAP_INTERVAL, 1),
+            (EGL_BIND_TO_TEXTURE_RGB, EGL_FALSE),
+            (EGL_BIND_TO_TEXTURE_RGBA, EGL_FALSE),
+            (EGL_LEVEL, 0),
+            (EGL_NATIVE_RENDERABLE, EGL_FALSE),
+            (EGL_NATIVE_VISUAL_ID, 0),
+            (EGL_NATIVE_VISUAL_TYPE, EGL_NONE),
+            (EGL_TRANSPARENT_TYPE, EGL_NONE),
+        ];
+        for (attribute, want) in expected {
+            let mut v = -99;
+            assert_eq!(e.drv.get_config_attrib(DISPLAY, config, attribute, Some(&mut v)), T, "{id} {attribute:#x}");
+            assert_eq!(v, want, "config {id} {attribute:#x}");
+        }
     }
+    let config = configs[0];
     let mut v = -99;
     // EGL_MATCH_NATIVE_PIXMAP is selection-only (§3.4.3).
     assert_eq!(e.drv.get_config_attrib(DISPLAY, config, EGL_MATCH_NATIVE_PIXMAP, Some(&mut v)), F);
     assert_eq!(error(), EGL_BAD_ATTRIBUTE);
-    assert_eq!(e.drv.get_config_attrib(DISPLAY, config + 4, EGL_RED_SIZE, Some(&mut v)), F);
+    assert_eq!(e.drv.get_config_attrib(DISPLAY, config_handle(4), EGL_RED_SIZE, Some(&mut v)), F);
     assert_eq!(error(), EGL_BAD_CONFIG);
     assert_eq!(v, -99);
 }
 
 #[test]
-fn choose_config_rejects_depth_request() {
+fn depth_stencil_configs_choose() {
     let mut e = Egl::init();
     let choose = |e: &mut Egl, attribs: &[EGLint]| {
-        let (mut configs, mut n) = ([0usize; 2], -1);
+        let (mut configs, mut n) = ([0usize; 4], -1);
         let r = e.drv.choose_config(DISPLAY, attribs, Some(&mut configs), Some(&mut n));
         (r, n)
+    };
+    // The chosen configs' IDs, in the §3.4.1.2 order.
+    let ids = |e: &mut Egl, attribs: &[EGLint]| {
+        let (mut configs, mut n) = ([0usize; 4], -1);
+        assert_eq!(e.drv.choose_config(DISPLAY, attribs, Some(&mut configs), Some(&mut n)), T);
+        configs[..n as usize]
+            .iter()
+            .map(|&c| {
+                let mut id = 0;
+                e.drv.get_config_attrib(DISPLAY, c, EGL_CONFIG_ID, Some(&mut id));
+                id
+            })
+            .collect::<Vec<_>>()
     };
     let with = |extra: &[EGLint]| -> Vec<EGLint> {
         let mut list = PBUFFER_ES2[..4].to_vec();
@@ -235,23 +287,31 @@ fn choose_config_rejects_depth_request() {
         list.push(EGL_NONE);
         list
     };
-    assert_eq!(choose(&mut e, &with(&[EGL_DEPTH_SIZE, 1])), (T, 0));
-    assert_eq!(choose(&mut e, &with(&[EGL_STENCIL_SIZE, 1])), (T, 0));
+    // Smaller depth, then stencil, sorts first; sizes are minimums.
+    assert_eq!(ids(&mut e, &with(&[])), [1, 2, 3]);
+    assert_eq!(ids(&mut e, &with(&[EGL_DEPTH_SIZE, 1])), [2, 3]);
+    assert_eq!(ids(&mut e, &with(&[EGL_DEPTH_SIZE, 24])), [2, 3]);
+    assert_eq!(ids(&mut e, &with(&[EGL_STENCIL_SIZE, 1])), [3]);
+    assert_eq!(ids(&mut e, &with(&[EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8])), [3]);
+    assert_eq!(ids(&mut e, &with(&[EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT])), [1, 2, 3]);
+    assert_eq!(choose(&mut e, &with(&[EGL_DEPTH_SIZE, 25])), (T, 0));
+    assert_eq!(choose(&mut e, &with(&[EGL_STENCIL_SIZE, 9])), (T, 0));
     assert_eq!(choose(&mut e, &with(&[EGL_SAMPLE_BUFFERS, 1])), (T, 0));
-    assert_eq!(choose(&mut e, &with(&[EGL_RED_SIZE, 8, EGL_ALPHA_SIZE, 8])), (T, 1));
+    assert_eq!(choose(&mut e, &with(&[EGL_RED_SIZE, 8, EGL_ALPHA_SIZE, 8])), (T, 3));
     assert_eq!(choose(&mut e, &with(&[EGL_RED_SIZE, 9])), (T, 0));
-    assert_eq!(choose(&mut e, &with(&[EGL_DEPTH_SIZE, EGL_DONT_CARE])), (T, 1));
+    assert_eq!(choose(&mut e, &with(&[EGL_DEPTH_SIZE, EGL_DONT_CARE])), (T, 3));
     // The Table 3.4 defaults ask for a window (EGL_SURFACE_TYPE) and
     // OpenGL ES 1.x (EGL_RENDERABLE_TYPE): the config offers neither.
     assert_eq!(choose(&mut e, &[EGL_NONE]), (T, 0));
     assert_eq!(choose(&mut e, &[EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE]), (T, 0));
     assert_eq!(choose(&mut e, &[EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE]), (T, 0));
     // EGL_CONFIG_ID overrides every other attribute.
-    assert_eq!(choose(&mut e, &[EGL_CONFIG_ID, 1, EGL_DEPTH_SIZE, 24, EGL_NONE]), (T, 1));
-    assert_eq!(choose(&mut e, &[EGL_CONFIG_ID, 2, EGL_NONE]), (T, 0));
+    assert_eq!(ids(&mut e, &[EGL_CONFIG_ID, 1, EGL_DEPTH_SIZE, 24, EGL_NONE]), [1]);
+    assert_eq!(ids(&mut e, &[EGL_CONFIG_ID, 3, EGL_NONE]), [3]);
+    assert_eq!(choose(&mut e, &[EGL_CONFIG_ID, 4, EGL_NONE]), (T, 0));
     // Ignored attributes still need their value.
-    assert_eq!(choose(&mut e, &with(&[EGL_MAX_PBUFFER_WIDTH, 99999])), (T, 1));
-    assert_eq!(choose(&mut e, &with(&[EGL_TRANSPARENT_RED_VALUE, 5])), (T, 1));
+    assert_eq!(choose(&mut e, &with(&[EGL_MAX_PBUFFER_WIDTH, 99999])), (T, 3));
+    assert_eq!(choose(&mut e, &with(&[EGL_TRANSPARENT_RED_VALUE, 5])), (T, 3));
     // Unknown attributes and unrecognized values.
     for bad in [
         &[0x1234, 0][..],
@@ -273,11 +333,11 @@ fn choose_config_rejects_depth_request() {
     // no native pixmaps (§3.1.2).
     assert_eq!(choose(&mut e, &[EGL_MATCH_NATIVE_PIXMAP, 0x1000, EGL_NONE]).0, F);
     assert_eq!(error(), EGL_BAD_NATIVE_PIXMAP);
-    assert_eq!(choose(&mut e, &with(&[EGL_MATCH_NATIVE_PIXMAP, EGL_NONE])), (T, 1));
+    assert_eq!(choose(&mut e, &with(&[EGL_MATCH_NATIVE_PIXMAP, EGL_NONE])), (T, 3));
     // configs = NULL counts.
     let mut n = 0;
     assert_eq!(e.drv.choose_config(DISPLAY, &PBUFFER_ES2, None, Some(&mut n)), T);
-    assert_eq!(n, 1);
+    assert_eq!(n, 3);
 }
 
 #[test]
@@ -369,7 +429,7 @@ fn pbuffer_bounds() {
         assert_eq!(create(&mut e, attribs), NO_HANDLE, "{attribs:x?}");
         assert_eq!(error(), want, "{attribs:x?}");
     }
-    assert_eq!(e.drv.create_pbuffer_surface(DISPLAY, config + 4, &[EGL_NONE]), NO_HANDLE);
+    assert_eq!(e.drv.create_pbuffer_surface(DISPLAY, config_handle(4), &[EGL_NONE]), NO_HANDLE);
     assert_eq!(error(), EGL_BAD_CONFIG);
     // EGL 1.5 §3.5.2: the default size is 0x0, and it is valid.
     let s = create(&mut e, &[EGL_NONE]);
@@ -455,11 +515,11 @@ fn first_bind_gives_the_surface_size_once() {
     assert_eq!(e.release(), T);
     let (n, n2) = (e.drv.surface(s).unwrap().name(), e.drv.surface(s2).unwrap().name());
     assert_eq!(e.submits(), [vec![
-        Command::SurfaceCreate { surface: n, width: 16, height: 8 },
+        Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
         Command::SurfaceBind { surface: n },
         // The executor's viewport starts at 0,0,0,0 (plan ruling S6).
         Command::Viewport { x: 0, y: 0, w: 16, h: 8 },
-        Command::SurfaceCreate { surface: n2, width: 3, height: 2 },
+        Command::SurfaceCreate { surface: n2, width: 3, height: 2, depth_bits: 0, stencil_bits: 0 },
         Command::SurfaceBind { surface: n2 },
     ]]);
 }
@@ -535,7 +595,7 @@ fn destroy_current_surface_deferred() {
     assert!(e.submits().is_empty(), "nothing is destroyed while current");
     assert_eq!(e.release(), T);
     assert_eq!(e.submits(), [vec![
-        Command::SurfaceCreate { surface: name, width: 4, height: 4 },
+        Command::SurfaceCreate { surface: name, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
         Command::SurfaceBind { surface: name },
         Command::Viewport { x: 0, y: 0, w: 4, h: 4 },
         Command::SurfaceDestroy { surface: name },
@@ -610,11 +670,11 @@ fn swap_pbuffer_submits_without_wait() {
     let name = e.drv.surface(s).unwrap().name();
     assert_eq!(e.drv.swap_buffers(&mut e.dev, DISPLAY, s), T);
     assert_eq!(e.submits(), [vec![
-        Command::SurfaceCreate { surface: name, width: 16, height: 8 },
+        Command::SurfaceCreate { surface: name, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
         Command::SurfaceBind { surface: name },
         Command::Viewport { x: 0, y: 0, w: 16, h: 8 },
     ]]);
-    assert!(!e.dev.log().iter().any(|c| matches!(c, Call::Wait { .. })));
+    assert!(!e.dev.log().iter().any(is_context_wait));
     assert!(e.dev.log().iter().any(|call| matches!(call, Call::Submit { context: 2, stream_context: 2, .. })));
     // Nothing queued: no submission.
     let calls = e.dev.calls();
@@ -1060,13 +1120,14 @@ fn surface_attrib_follows_3_5_6() {
     assert_eq!(error(), EGL_BAD_MATCH);
     assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_MULTISAMPLE_RESOLVE, EGL_MULTISAMPLE_RESOLVE_DEFAULT), T);
     assert_eq!(query(&mut e, EGL_MULTISAMPLE_RESOLVE), EGL_MULTISAMPLE_RESOLVE_DEFAULT);
-    // The config has no EGL_SWAP_BEHAVIOR_PRESERVED_BIT, so preserving
-    // cannot be requested; destroying can, and is then reported.
+    // Ruling S9: every config has EGL_SWAP_BEHAVIOR_PRESERVED_BIT (a
+    // pbuffer keeps its contents), so either behavior may be set.
     assert_eq!(query(&mut e, EGL_SWAP_BEHAVIOR), EGL_BUFFER_PRESERVED);
-    assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED), F);
-    assert_eq!(error(), EGL_BAD_MATCH);
     assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_SWAP_BEHAVIOR, EGL_BUFFER_DESTROYED), T);
     assert_eq!((error(), query(&mut e, EGL_SWAP_BEHAVIOR)), (EGL_SUCCESS, EGL_BUFFER_DESTROYED));
+    assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED), T);
+    assert_eq!((error(), query(&mut e, EGL_SWAP_BEHAVIOR)), (EGL_SUCCESS, EGL_BUFFER_PRESERVED));
+    assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_SWAP_BEHAVIOR, EGL_BUFFER_DESTROYED), T);
     // An unrecognized value, and an attribute that cannot be set.
     for (attribute, value) in [
         (EGL_SWAP_BEHAVIOR, EGL_NONE),
@@ -1092,7 +1153,7 @@ fn wait_gl_is_wait_client_for_opengl_es() {
     // Queued work is submitted, never waited for.
     assert_eq!(e.drv.wait_gl(&mut e.dev), T);
     assert_eq!(e.submits().len(), 1);
-    assert!(!e.dev.log().iter().any(|c| matches!(c, Call::Wait { .. })));
+    assert!(!e.dev.log().iter().any(is_context_wait));
     assert_eq!(e.drv.destroy_surface(&mut e.dev, DISPLAY, s), T);
     assert_eq!(e.drv.wait_gl(&mut e.dev), F);
     assert_eq!(error(), EGL_BAD_CURRENT_SURFACE);

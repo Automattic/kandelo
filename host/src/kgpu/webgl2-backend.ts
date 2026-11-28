@@ -5,15 +5,18 @@
  * `OffscreenCanvas(1, 1)` in browsers, or an embedder's factory on Node) and
  * this backend owns every GL object in it. Each kgpu surface, keyed by
  * `(context, surface)`, is a framebuffer object with an RGBA8 renderbuffer
- * of its size; binding a surface makes it the target of that context's
- * clears and reads. The 1x1 canvas is never drawn to.
+ * of its size and, for the depth configs, a DEPTH_COMPONENT24 or
+ * DEPTH24_STENCIL8 renderbuffer; binding a surface makes it the target of
+ * that context's clears and reads. The 1x1 canvas is never drawn to.
  *
  * WHY per-context state is kept here: all kgpu contexts share one GL
- * context, whose clear color, viewport and framebuffer binding are global,
- * so each kgpu context's values are recorded and applied whenever that
- * context's work runs. Nothing a guest can observe is decided here; the
- * executor (crates/gpu-executor) validated every call before making it,
- * including that a surface is bound before a clear or read.
+ * context, whose clear values, viewport, scissor, write masks, dither and
+ * framebuffer binding are global, so each kgpu context's values are
+ * recorded and applied whenever that context's work runs. Nothing a guest
+ * can observe is decided here; the executor (crates/gpu-executor) validated
+ * every call before making it, including that a surface is bound before a
+ * clear or read, and it compares `getParameter` with the limits the guest
+ * driver reports.
  *
  * A `webglcontextlost` event makes `isLost()` true for good and calls
  * `onLost` once. The GPU worker treats that as the death of its renderer:
@@ -21,7 +24,7 @@
  * the device (every context lost, no renderer until a restart) instead of
  * leaving a device that claims a renderer it no longer has.
  */
-import { EEXIST, EIO, ENOENT, ENOMEM, type KgpuBackend } from "./backend.ts";
+import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM, type KgpuBackend } from "./backend.ts";
 
 // WebGL 2 enumerants (the WebGL 2 specification's values), named here so the
 // backend does not depend on the context object exposing them.
@@ -34,6 +37,13 @@ const GL = {
   RGBA: 0x1908,
   UNSIGNED_BYTE: 0x1401,
   SCISSOR_TEST: 0x0c11,
+  DITHER: 0x0bd0,
+  FRONT: 0x0404,
+  BACK: 0x0405,
+  DEPTH_COMPONENT24: 0x81a6,
+  DEPTH24_STENCIL8: 0x88f0,
+  DEPTH_ATTACHMENT: 0x8d00,
+  DEPTH_STENCIL_ATTACHMENT: 0x821a,
   PACK_ALIGNMENT: 0x0d05,
   NO_ERROR: 0,
 } as const;
@@ -50,11 +60,18 @@ export interface KgpuGl {
   framebufferRenderbuffer(target: number, attachment: number, renderbufferTarget: number, renderbuffer: unknown): void;
   checkFramebufferStatus(target: number): number;
   viewport(x: number, y: number, w: number, h: number): void;
+  enable(capability: number): void;
   disable(capability: number): void;
+  scissor(x: number, y: number, w: number, h: number): void;
   colorMask(r: boolean, g: boolean, b: boolean, a: boolean): void;
+  depthMask(flag: boolean): void;
+  stencilMaskSeparate(face: number, mask: number): void;
   pixelStorei(name: number, value: number): void;
   clearColor(r: number, g: number, b: number, a: number): void;
+  clearDepth(depth: number): void;
+  clearStencil(stencil: number): void;
   clear(mask: number): void;
+  getParameter(name: number): unknown;
   readPixels(x: number, y: number, w: number, h: number, format: number, type: number, out: Uint8Array): void;
   getError(): number;
   isContextLost(): boolean;
@@ -63,15 +80,43 @@ export interface KgpuGl {
 interface Surface {
   framebuffer: unknown;
   renderbuffer: unknown;
+  /** The depth or depth-stencil renderbuffer, if the config has one. */
+  depthStencil: unknown;
 }
 
-/** One kgpu context's GL state. The viewport starts empty: the guest
- * driver sets it from the surface size when it first binds one. */
+/** One kgpu context's GL state, as `kgpu_stream::StateBlock` documents a new
+ * context's: GL's initial values, with the viewport and scissor box empty
+ * until the guest driver sets them from the first surface it binds. */
 interface Context {
   surfaces: Map<number, Surface>;
   bound: Surface | null;
   viewport: [number, number, number, number];
   clearColor: [number, number, number, number];
+  scissor: [number, number, number, number];
+  scissorTest: boolean;
+  dither: boolean;
+  colorMask: [boolean, boolean, boolean, boolean];
+  depthMask: boolean;
+  /** Front, back. */
+  stencilMask: [number, number];
+  clearDepth: number;
+  clearStencil: number;
+}
+
+function newContext(): Context {
+  return {
+    surfaces: new Map(), bound: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
+    scissor: [0, 0, 0, 0], scissorTest: false, dither: true, colorMask: [true, true, true, true],
+    depthMask: true, stencilMask: [0xffffffff, 0xffffffff], clearDepth: 1, clearStencil: 0,
+  };
+}
+
+/** The depth renderbuffer format and attachment of each config's bits. */
+function depthStencilFormat(depthBits: number, stencilBits: number): [number, number] | null | undefined {
+  if (depthBits === 0 && stencilBits === 0) return null;
+  if (depthBits === 24 && stencilBits === 0) return [GL.DEPTH_COMPONENT24, GL.DEPTH_ATTACHMENT];
+  if (depthBits === 24 && stencilBits === 8) return [GL.DEPTH24_STENCIL8, GL.DEPTH_STENCIL_ATTACHMENT];
+  return undefined;
 }
 
 /** What a WebGL 2 factory returns: the context, and the canvas whose
@@ -109,6 +154,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   const release = (surface: Surface) => {
     gl.deleteFramebuffer(surface.framebuffer);
     gl.deleteRenderbuffer(surface.renderbuffer);
+    if (surface.depthStencil) gl.deleteRenderbuffer(surface.depthStencil);
   };
   /** Bind the context's bound surface's framebuffer for GL work. */
   const target = (context: number): Context | null => {
@@ -121,7 +167,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     createContext(context) {
       if (contexts.has(context)) return -EEXIST;
       if (isLost()) return -EIO;
-      contexts.set(context, { surfaces: new Map(), bound: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0] });
+      contexts.set(context, newContext());
       return 0;
     },
     destroyContext(context) {
@@ -130,24 +176,36 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       contexts.delete(context);
       for (const surface of state.surfaces.values()) release(surface);
     },
-    createSurface(context, name, width, height) {
+    createSurface(context, name, width, height, depthBits, stencilBits) {
       const state = contexts.get(context);
       if (!state) return -ENOENT;
       if (state.surfaces.has(name)) return -EEXIST;
+      const depth = depthStencilFormat(depthBits, stencilBits);
+      if (depth === undefined) return -EINVAL;
       if (isLost()) return -EIO;
       const framebuffer = gl.createFramebuffer();
       const renderbuffer = gl.createRenderbuffer();
-      if (!framebuffer || !renderbuffer) return -ENOMEM;
+      const depthStencil = depth ? gl.createRenderbuffer() : null;
+      const surface = { framebuffer, renderbuffer, depthStencil };
+      if (!framebuffer || !renderbuffer || (depth && !depthStencil)) {
+        release(surface);
+        return -ENOMEM;
+      }
       gl.bindRenderbuffer(GL.RENDERBUFFER, renderbuffer);
       gl.renderbufferStorage(GL.RENDERBUFFER, GL.RGBA8, width, height);
       gl.bindFramebuffer(GL.FRAMEBUFFER, framebuffer);
       gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, renderbuffer);
+      if (depth) {
+        gl.bindRenderbuffer(GL.RENDERBUFFER, depthStencil);
+        gl.renderbufferStorage(GL.RENDERBUFFER, depth[0], width, height);
+        gl.framebufferRenderbuffer(GL.FRAMEBUFFER, depth[1], GL.RENDERBUFFER, depthStencil);
+      }
       const complete = gl.checkFramebufferStatus(GL.FRAMEBUFFER) === GL.FRAMEBUFFER_COMPLETE;
       if (!complete || gl.getError() !== GL.NO_ERROR) {
-        release({ framebuffer, renderbuffer });
+        release(surface);
         return -EIO;
       }
-      state.surfaces.set(name, { framebuffer, renderbuffer });
+      state.surfaces.set(name, surface);
       return 0;
     },
     destroySurface(context, name) {
@@ -170,16 +228,52 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       const state = contexts.get(context);
       if (state) state.clearColor = [r, g, b, a];
     },
+    scissor(context, x, y, w, h) {
+      const state = contexts.get(context);
+      if (state) state.scissor = [x, y, w, h];
+    },
+    setEnabled(context, cap, on) {
+      const state = contexts.get(context);
+      if (!state) return;
+      if (cap === GL.SCISSOR_TEST) state.scissorTest = on !== 0;
+      else if (cap === GL.DITHER) state.dither = on !== 0;
+    },
+    colorMask(context, r, g, b, a) {
+      const state = contexts.get(context);
+      if (state) state.colorMask = [r !== 0, g !== 0, b !== 0, a !== 0];
+    },
+    depthMask(context, on) {
+      const state = contexts.get(context);
+      if (state) state.depthMask = on !== 0;
+    },
+    stencilMask(context, front, back) {
+      const state = contexts.get(context);
+      if (state) state.stencilMask = [front >>> 0, back >>> 0];
+    },
+    clearDepth(context, depth) {
+      const state = contexts.get(context);
+      if (state) state.clearDepth = depth;
+    },
+    clearStencil(context, stencil) {
+      const state = contexts.get(context);
+      if (state) state.clearStencil = stencil;
+    },
     clear(context, mask) {
       const state = target(context);
       if (!state) return;
-      // Clears ignore the viewport but obey the scissor and color mask,
-      // which this backend never changes from their defaults; set them
-      // anyway so a future draw path cannot leak state into a clear.
-      gl.disable(GL.SCISSOR_TEST);
-      gl.colorMask(true, true, true, true);
+      // Clears ignore the viewport but obey the scissor, the write masks
+      // and dither, so every one of the context's values is applied.
+      (state.scissorTest ? gl.enable : gl.disable).call(gl, GL.SCISSOR_TEST);
+      gl.scissor(...state.scissor);
+      (state.dither ? gl.enable : gl.disable).call(gl, GL.DITHER);
+      gl.colorMask(...state.colorMask);
+      gl.depthMask(state.depthMask);
+      gl.stencilMaskSeparate(GL.FRONT, state.stencilMask[0]);
+      gl.stencilMaskSeparate(GL.BACK, state.stencilMask[1]);
       gl.viewport(...state.viewport);
       gl.clearColor(...state.clearColor);
+      gl.clearDepth(state.clearDepth);
+      gl.clearStencil(state.clearStencil);
       gl.clear(mask);
     },
     readPixels(context, x, y, w, h, out) {
@@ -189,5 +283,14 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       return gl.getError() === GL.NO_ERROR && !isLost() ? 0 : -EIO;
     },
     isLost,
+    getParameter(pname, index) {
+      const value = gl.getParameter(pname);
+      if (typeof value === "number" || typeof value === "boolean") return index === 0 ? Number(value) : NaN;
+      if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
+        const component = (value as unknown as ArrayLike<number | bigint>)[index];
+        return component === undefined ? NaN : Number(component);
+      }
+      return NaN;
+    },
   };
 }

@@ -1,39 +1,42 @@
-//! A context's OpenGL ES 2.0 state and the simple queries over it
-//! (GLES 2.0.25 §2.5, §2.12.1, §4.2.3, §6.1).
+//! A context's OpenGL ES 2.0 state: GLES 2.0.25 tables 6.2-6.24, except
+//! the contents of objects (buffers, textures, renderbuffers, framebuffers,
+//! shaders and programs), and the queries over it (§6.1).
 //!
-//! Ownership: `State` is the GL state the model answers queries from,
+//! Ownership: `State` is the GL state the model answers every query from,
 //! without a kgpu call, and the executor state it has already encoded, so
 //! a change is encoded once and only when it differs. It lives in the EGL
 //! context (`egl::Context::gl`), so GL errors and state are per context.
+//!
+//! What is encoded: the viewport and clear color (`sync`), and the state a
+//! clear obeys (scissor, write masks, dither, clear depth and stencil),
+//! which `sync_clear_state` encodes as one `SetState` record before a
+//! clear that follows a change. State that only affects draws (blending,
+//! depth and stencil tests, culling, polygon offset, sample coverage,
+//! line width, depth range, vertex arrays, bindings) is modeled and
+//! queryable but not encoded: slice 4 brings draws, and encodes it then.
+//! Slice 4 must also lower two GLES 2.0 behaviours WebGL 2 refuses: blend
+//! factors that combine a constant color with a constant alpha, and
+//! client-memory vertex arrays (WebGL 2 §6.2, §6.13).
+//!
+//! Object names are only bound here. Binding an unused nonzero name
+//! creates the object (§2.9, §3.7.13, §4.4.1, §4.4.3); later tasks give
+//! the objects contents and add gen, delete and is.
 
 use super::*;
+use alloc::collections::{BTreeMap, BTreeSet};
+use kgpu_stream::{StateBlock, limits};
 
-/// The `glGet*` pnames this skeleton answers.
-pub const MODELED_PNAMES: &[GLenum] = &[
-    GL_VIEWPORT,
-    GL_COLOR_CLEAR_VALUE,
-    GL_MAX_VIEWPORT_DIMS,
-    GL_RED_BITS,
-    GL_GREEN_BITS,
-    GL_BLUE_BITS,
-    GL_ALPHA_BITS,
-    GL_DEPTH_BITS,
-    GL_STENCIL_BITS,
-    GL_IMPLEMENTATION_COLOR_READ_FORMAT,
-    GL_IMPLEMENTATION_COLOR_READ_TYPE,
-];
-
-/// Every other pname GLES 2.0.25 lets `glGet*` query: the state tables
-/// (§6.2, tables 6.2-6.24) with a Get command of GetBooleanv, GetIntegerv
-/// or GetFloatv, and the IsEnabled capabilities, which §6.2 says those
-/// commands also return. `GL_BLEND_COLOR` is set by `glBlendColor`
-/// (§4.1.6) and is in `gl2.h`, though 2.0.25's tables omit it. A query of
-/// one of these is not implemented yet, never invalid.
-pub const UNMODELED_PNAMES: &[GLenum] = &[
+/// Every pname `glGetBooleanv`, `glGetIntegerv` and `glGetFloatv` answer:
+/// the state tables' (§6.2, tables 6.2-6.24) with one of those Get
+/// commands, and the IsEnabled capabilities, which §6.2 says they return
+/// too. `GL_BLEND_COLOR` is set by `glBlendColor` (§4.1.6) and is in
+/// `gl2.h`, though 2.0.25's tables omit it.
+pub const PNAMES: &[GLenum] = &[
     // 6.2 Vertex array data.
     GL_ARRAY_BUFFER_BINDING,
     GL_ELEMENT_ARRAY_BUFFER_BINDING,
     // 6.4 Transformation.
+    GL_VIEWPORT,
     GL_DEPTH_RANGE,
     // 6.5 Rasterization.
     GL_LINE_WIDTH,
@@ -85,6 +88,7 @@ pub const UNMODELED_PNAMES: &[GLenum] = &[
     GL_DEPTH_WRITEMASK,
     GL_STENCIL_WRITEMASK,
     GL_STENCIL_BACK_WRITEMASK,
+    GL_COLOR_CLEAR_VALUE,
     GL_DEPTH_CLEAR_VALUE,
     GL_STENCIL_CLEAR_VALUE,
     // 6.13 Pixels.
@@ -98,6 +102,7 @@ pub const UNMODELED_PNAMES: &[GLenum] = &[
     GL_SUBPIXEL_BITS,
     GL_MAX_TEXTURE_SIZE,
     GL_MAX_CUBE_MAP_TEXTURE_SIZE,
+    GL_MAX_VIEWPORT_DIMS,
     GL_ALIASED_POINT_SIZE_RANGE,
     GL_ALIASED_LINE_WIDTH_RANGE,
     GL_SAMPLE_BUFFERS,
@@ -115,6 +120,15 @@ pub const UNMODELED_PNAMES: &[GLenum] = &[
     GL_MAX_TEXTURE_IMAGE_UNITS,
     GL_MAX_FRAGMENT_UNIFORM_VECTORS,
     GL_MAX_RENDERBUFFER_SIZE,
+    // 6.21 Implementation-dependent pixel depths.
+    GL_RED_BITS,
+    GL_GREEN_BITS,
+    GL_BLUE_BITS,
+    GL_ALPHA_BITS,
+    GL_DEPTH_BITS,
+    GL_STENCIL_BITS,
+    GL_IMPLEMENTATION_COLOR_READ_TYPE,
+    GL_IMPLEMENTATION_COLOR_READ_FORMAT,
     // 6.23, 6.24 Renderbuffer and framebuffer bindings.
     GL_RENDERBUFFER_BINDING,
     GL_FRAMEBUFFER_BINDING,
@@ -122,21 +136,56 @@ pub const UNMODELED_PNAMES: &[GLenum] = &[
 
 /// The largest viewport (and surface) dimension: what every WebGL 2
 /// implementation can allocate, and the executor's `MAX_SURFACE_DIM`.
-pub const MAX_VIEWPORT_DIM: i32 = kgpu_stream::MAX_SURFACE_DIM as i32;
+pub const MAX_VIEWPORT_DIM: i32 = limits::MAX_VIEWPORT_DIM;
+pub const MAX_VERTEX_ATTRIBS: usize = limits::MAX_VERTEX_ATTRIBS as usize;
+/// Texture units: `GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS`.
+pub const TEXTURE_UNITS: usize = limits::MAX_COMBINED_TEXTURE_IMAGE_UNITS as usize;
 
 /// The executor's state for a new kgpu context (plan ruling S6; the WebGL 2
 /// backend starts each context there): viewport 0,0,0,0, clear color
-/// 0,0,0,0.
+/// 0,0,0,0, and `CLEAR_STATE_AT_CREATE`.
 const EXECUTOR_VIEWPORT: [i32; 4] = [0; 4];
 const EXECUTOR_CLEAR_COLOR: [f32; 4] = [0.0; 4];
+
+/// The state a clear obeys, as `kgpu_stream::StateBlock` carries it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ClearState {
+    scissor_box: [i32; 4],
+    scissor_test: bool,
+    dither: bool,
+    color_mask: [bool; 4],
+    depth_mask: bool,
+    stencil_mask: [u32; 2],
+    clear_depth: f32,
+    clear_stencil: i32,
+}
+
+/// A new context's clear state in the executor (`kgpu_stream::StateBlock`):
+/// GL's initial values, with the scissor box at 0,0,0,0.
+const CLEAR_STATE_AT_CREATE: ClearState = ClearState {
+    scissor_box: [0; 4],
+    scissor_test: false,
+    dither: true,
+    color_mask: [true; 4],
+    depth_mask: true,
+    stencil_mask: [u32::MAX; 2],
+    clear_depth: 1.0,
+    clear_stencil: 0,
+};
 
 /// A queried state value before §6.1.2 converts it to the type asked for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Value {
-    /// `n` integers.
+    /// `n` integers or enums.
     Ints { n: usize, v: [i32; 4] },
-    /// An RGBA color, whose integer form follows the color rule.
-    Color([f32; 4]),
+    /// A Z+ value that can exceed `i32` (a stencil mask).
+    Uint(u32),
+    /// `n` floats, rounded to the nearest integer for GetIntegerv.
+    Floats { n: usize, v: [f32; 4] },
+    /// `n` color components, depth range values or a depth clear value,
+    /// which GetIntegerv converts by Table 4.4's INT rule.
+    Normalized { n: usize, v: [f32; 4] },
+    Bools { n: usize, v: [bool; 4] },
 }
 
 impl Value {
@@ -144,27 +193,58 @@ impl Value {
         Value::Ints { n: 1, v: [v, 0, 0, 0] }
     }
 
-    fn len(&self) -> usize {
-        match *self {
-            Value::Ints { n, .. } => n,
-            Value::Color(_) => 4,
-        }
+    fn enumerant(v: GLenum) -> Self {
+        Value::int(v as i32)
     }
 
-    /// `glGetIntegerv`: an RGBA component converts by the INT entry of
-    /// Table 4.4 (§6.1.2).
+    fn ints<const N: usize>(values: [i32; N]) -> Self {
+        let mut v = [0; 4];
+        v[..N].copy_from_slice(&values);
+        Value::Ints { n: N, v }
+    }
+
+    fn float(v: f32) -> Self {
+        Value::Floats { n: 1, v: [v, 0.0, 0.0, 0.0] }
+    }
+
+    fn float_array<const N: usize>(values: [f32; N]) -> Self {
+        let mut v = [0.0; 4];
+        v[..N].copy_from_slice(&values);
+        Value::Floats { n: N, v }
+    }
+
+    fn normalized<const N: usize>(values: [f32; N]) -> Self {
+        let mut v = [0.0; 4];
+        v[..N].copy_from_slice(&values);
+        Value::Normalized { n: N, v }
+    }
+
+    fn bool(b: bool) -> Self {
+        Value::Bools { n: 1, v: [b, false, false, false] }
+    }
+
+    /// `glGetIntegerv` (§6.1.2): a boolean is 1 or 0, a float is rounded to
+    /// the nearest integer except the normalized kinds, which follow
+    /// Table 4.4's INT entry, and a value too large is the nearest one an
+    /// integer can hold.
     pub fn integers(&self) -> ([i32; 4], usize) {
         match *self {
             Value::Ints { n, v } => (v, n),
-            Value::Color(c) => (c.map(color_to_int), 4),
+            Value::Uint(u) => ([u.min(i32::MAX as u32) as i32, 0, 0, 0], 1),
+            Value::Floats { n, v } => (v.map(round_to_int), n),
+            Value::Normalized { n, v } => (v.map(color_to_int), n),
+            Value::Bools { n, v } => (v.map(i32::from), n),
         }
     }
 
-    /// `glGetFloatv`: an integer is coerced to floating point (§6.1.2).
+    /// `glGetFloatv` (§6.1.2): an integer is coerced to floating point, a
+    /// boolean is 1.0 or 0.0.
     pub fn floats(&self) -> ([f32; 4], usize) {
         match *self {
             Value::Ints { n, v } => (v.map(|i| i as f32), n),
-            Value::Color(c) => (c, 4),
+            Value::Uint(u) => ([u as f32, 0.0, 0.0, 0.0], 1),
+            Value::Floats { n, v } | Value::Normalized { n, v } => (v, n),
+            Value::Bools { n, v } => (v.map(|b| if b { 1.0 } else { 0.0 }), n),
         }
     }
 
@@ -174,13 +254,15 @@ impl Value {
         let b = |nonzero: bool| if nonzero { GL_TRUE } else { GL_FALSE };
         match *self {
             Value::Ints { n, v } => (v.map(|i| b(i != 0)), n),
-            Value::Color(c) => (c.map(|f| b(f != 0.0)), self.len()),
+            Value::Uint(u) => ([b(u != 0), GL_FALSE, GL_FALSE, GL_FALSE], 1),
+            Value::Floats { n, v } | Value::Normalized { n, v } => (v.map(|f| b(f != 0.0)), n),
+            Value::Bools { n, v } => (v.map(b), n),
         }
     }
 }
 
 /// The INT entry of GLES 2.0.25 Table 4.4: `c = ((2^32 - 1) f - 1) / 2`,
-/// for `f` in [0, 1] (clear colors are clamped there). The result is
+/// for `f` in [0, 1] (these values are clamped there). The result is
 /// rounded to the nearest integer, halves up, so 0.0 is 0 and 1.0 is
 /// `i32::MAX`.
 fn color_to_int(f: f32) -> i32 {
@@ -189,32 +271,186 @@ fn color_to_int(f: f32) -> i32 {
     ((c + 0.5) as i64).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
+/// A float rounded to the nearest integer, halves away from zero, and
+/// clamped to `i32` (§6.1.2's nearest representable value). NaN, which
+/// has no nearest integer, is 0.
+fn round_to_int(f: f32) -> i32 {
+    let f = f64::from(f);
+    // `as` truncates toward zero and saturates, so offsetting by a half
+    // away from zero rounds.
+    let r = if f >= 0.0 { (f + 0.5) as i64 } else { -((-f + 0.5) as i64) };
+    r.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 /// Clamps a `clampf` argument to [0, 1]; NaN, for which the spec gives
 /// no result, and -0.0 become 0.0.
 fn clampf(v: f32) -> f32 {
     if v > 0.0 { v.min(1.0) } else { 0.0 }
 }
 
-/// What a `glGet*` of a pname is.
-pub enum Query {
-    Value(Value),
-    /// Not a GLES 2.0 pname: `GL_INVALID_ENUM`.
-    Invalid,
-    /// A GLES 2.0 pname the skeleton does not model yet.
-    NotImplemented,
+fn boolean(b: GLboolean) -> bool {
+    b != GL_FALSE
+}
+
+/// §4.1.4 and §4.1.5's comparison functions.
+const COMPARE_FUNCS: [GLenum; 8] =
+    [GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS];
+/// §4.1.4's stencil operations.
+const STENCIL_OPS: [GLenum; 8] =
+    [GL_KEEP, GL_ZERO, GL_REPLACE, GL_INCR, GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP];
+/// Table 4.2's blend factors. `GL_SRC_ALPHA_SATURATE` is a source factor
+/// only.
+const BLEND_FACTORS: [GLenum; 14] = [
+    GL_ZERO,
+    GL_ONE,
+    GL_SRC_COLOR,
+    GL_ONE_MINUS_SRC_COLOR,
+    GL_DST_COLOR,
+    GL_ONE_MINUS_DST_COLOR,
+    GL_SRC_ALPHA,
+    GL_ONE_MINUS_SRC_ALPHA,
+    GL_DST_ALPHA,
+    GL_ONE_MINUS_DST_ALPHA,
+    GL_CONSTANT_COLOR,
+    GL_ONE_MINUS_CONSTANT_COLOR,
+    GL_CONSTANT_ALPHA,
+    GL_ONE_MINUS_CONSTANT_ALPHA,
+];
+/// §4.1.6's blend equations (MIN and MAX are ES 3.0).
+const BLEND_EQUATIONS: [GLenum; 3] = [GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT];
+/// §2.8's vertex attribute array types.
+const ATTRIB_TYPES: [GLenum; 6] = [GL_BYTE, GL_UNSIGNED_BYTE, GL_SHORT, GL_UNSIGNED_SHORT, GL_FIXED, GL_FLOAT];
+
+/// One generic vertex attribute (tables 6.2 and 6.16).
+#[derive(Clone, Copy, Debug)]
+struct Attrib {
+    enabled: bool,
+    size: i32,
+    type_: GLenum,
+    normalized: bool,
+    stride: i32,
+    /// The pointer argument: an offset into `buffer`, or a client address
+    /// when `buffer` is 0.
+    pointer: usize,
+    buffer: GLuint,
+    current: [f32; 4],
+}
+
+const ATTRIB: Attrib = Attrib {
+    enabled: false,
+    size: 4,
+    type_: GL_FLOAT,
+    normalized: false,
+    stride: 0,
+    pointer: 0,
+    buffer: 0,
+    current: [0.0, 0.0, 0.0, 1.0],
+};
+
+/// One face's stencil state (table 6.10, table 6.12's writemasks).
+#[derive(Clone, Copy, Debug)]
+struct Stencil {
+    func: GLenum,
+    /// As given; queries and tests clamp it to the stencil bits (§4.1.4).
+    reference: GLint,
+    value_mask: GLuint,
+    fail: GLenum,
+    depth_fail: GLenum,
+    depth_pass: GLenum,
+    writemask: GLuint,
+}
+
+const STENCIL: Stencil = Stencil {
+    func: GL_ALWAYS,
+    reference: 0,
+    value_mask: u32::MAX,
+    fail: GL_KEEP,
+    depth_fail: GL_KEEP,
+    depth_pass: GL_KEEP,
+    writemask: u32::MAX,
+};
+
+/// The draw surface while one is bound: its EGL size and its config's
+/// depth and stencil bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurfaceInfo {
+    pub width: i32,
+    pub height: i32,
+    pub depth_bits: i32,
+    pub stencil_bits: i32,
 }
 
 pub struct State {
     /// The sticky error flag (§2.5): the first error since the last
     /// `glGetError`.
     error: GLenum,
+    // 6.2 Vertex array data.
+    attribs: [Attrib; MAX_VERTEX_ATTRIBS],
+    array_buffer: GLuint,
+    element_array_buffer: GLuint,
+    // 6.4 Transformation.
     viewport: [i32; 4],
+    depth_range: [f32; 2],
+    // 6.5 Rasterization.
+    line_width: f32,
+    cull_face: bool,
+    cull_face_mode: GLenum,
+    front_face: GLenum,
+    polygon_offset: [f32; 2],
+    polygon_offset_fill: bool,
+    // 6.6 Multisampling.
+    sample_alpha_to_coverage: bool,
+    sample_coverage: bool,
+    sample_coverage_value: f32,
+    sample_coverage_invert: bool,
+    // 6.7, 6.9 Textures: the bindings of each unit, and the active one.
+    texture_2d: [GLuint; TEXTURE_UNITS],
+    texture_cube_map: [GLuint; TEXTURE_UNITS],
+    active_texture: usize,
+    // 6.10 Pixel operations.
+    scissor_test: bool,
+    scissor_box: [i32; 4],
+    stencil_test: bool,
+    /// Front, back.
+    stencil: [Stencil; 2],
+    depth_test: bool,
+    depth_func: GLenum,
+    // 6.11 Pixel operations (cont.): (RGB, alpha) pairs.
+    blend: bool,
+    blend_src: [GLenum; 2],
+    blend_dst: [GLenum; 2],
+    blend_equation: [GLenum; 2],
+    blend_color: [f32; 4],
+    dither: bool,
+    // 6.12 Framebuffer control.
+    color_mask: [bool; 4],
+    depth_mask: bool,
     clear_color: [f32; 4],
-    /// The draw surface's EGL size while one is bound, `None` surfaceless.
-    surface: Option<(i32, i32)>,
+    clear_depth: f32,
+    /// As given; a clear masks it to the stencil bits (§4.2.3).
+    clear_stencil: GLint,
+    // 6.13 Pixels.
+    unpack_alignment: i32,
+    pack_alignment: i32,
+    // 6.15 Program object state.
+    current_program: GLuint,
+    // 6.17 Hints.
+    generate_mipmap_hint: GLenum,
+    // 6.23, 6.24.
+    renderbuffer: GLuint,
+    framebuffer: GLuint,
+    /// The object names in use, by kind; a texture's is the target it was
+    /// first bound to.
+    buffers: BTreeSet<GLuint>,
+    textures: BTreeMap<GLuint, GLenum>,
+    renderbuffers: BTreeSet<GLuint>,
+    framebuffers: BTreeSet<GLuint>,
+    /// The draw surface while one is bound, `None` surfaceless.
+    surface: Option<SurfaceInfo>,
     /// What the context's executor state holds, as encoded so far.
     sent_viewport: [i32; 4],
     sent_clear_color: [f32; 4],
+    sent_clear_state: ClearState,
 }
 
 impl Default for State {
@@ -224,14 +460,58 @@ impl Default for State {
 }
 
 impl State {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             error: GL_NO_ERROR,
+            attribs: [ATTRIB; MAX_VERTEX_ATTRIBS],
+            array_buffer: 0,
+            element_array_buffer: 0,
             viewport: [0; 4],
+            depth_range: [0.0, 1.0],
+            line_width: 1.0,
+            cull_face: false,
+            cull_face_mode: GL_BACK,
+            front_face: GL_CCW,
+            polygon_offset: [0.0; 2],
+            polygon_offset_fill: false,
+            sample_alpha_to_coverage: false,
+            sample_coverage: false,
+            sample_coverage_value: 1.0,
+            sample_coverage_invert: false,
+            texture_2d: [0; TEXTURE_UNITS],
+            texture_cube_map: [0; TEXTURE_UNITS],
+            active_texture: 0,
+            scissor_test: false,
+            scissor_box: [0; 4],
+            stencil_test: false,
+            stencil: [STENCIL; 2],
+            depth_test: false,
+            depth_func: GL_LESS,
+            blend: false,
+            blend_src: [GL_ONE; 2],
+            blend_dst: [GL_ZERO; 2],
+            blend_equation: [GL_FUNC_ADD; 2],
+            blend_color: [0.0; 4],
+            dither: true,
+            color_mask: [true; 4],
+            depth_mask: true,
             clear_color: [0.0; 4],
+            clear_depth: 1.0,
+            clear_stencil: 0,
+            unpack_alignment: 4,
+            pack_alignment: 4,
+            current_program: 0,
+            generate_mipmap_hint: GL_DONT_CARE,
+            renderbuffer: 0,
+            framebuffer: 0,
+            buffers: BTreeSet::new(),
+            textures: BTreeMap::new(),
+            renderbuffers: BTreeSet::new(),
+            framebuffers: BTreeSet::new(),
             surface: None,
             sent_viewport: EXECUTOR_VIEWPORT,
             sent_clear_color: EXECUTOR_CLEAR_COLOR,
+            sent_clear_state: CLEAR_STATE_AT_CREATE,
         }
     }
 
@@ -247,6 +527,11 @@ impl State {
         core::mem::replace(&mut self.error, GL_NO_ERROR)
     }
 
+    /// Records `error` for a refused call, which changes nothing else.
+    fn refuse(&mut self, error: GLenum) {
+        self.set_error(error);
+    }
+
     pub fn viewport(&self) -> [i32; 4] {
         self.viewport
     }
@@ -257,25 +542,47 @@ impl State {
 
     /// The draw surface's EGL size, or `None` without one.
     pub fn surface(&self) -> Option<(i32, i32)> {
-        self.surface
+        self.surface.map(|s| (s.width, s.height))
+    }
+
+    /// `GL_PACK_ALIGNMENT`.
+    pub fn pack_alignment(&self) -> i32 {
+        self.pack_alignment
+    }
+
+    /// The framebuffer a clear or read targets is complete: the default
+    /// one with a surface. A framebuffer object has no attachments until
+    /// they are modeled, so it is incomplete (§4.4.5).
+    pub fn framebuffer_complete(&self) -> bool {
+        self.framebuffer == 0 && self.surface.is_some()
     }
 
     /// EGL 1.5 §3.7.3: the first time the context is made current, the
-    /// viewport becomes the draw surface's size, or 0x0 surfaceless.
+    /// viewport and scissor box become the draw surface's size, or 0x0
+    /// surfaceless.
     pub fn first_bind(&mut self, width: i32, height: i32) {
         self.viewport = [0, 0, width, height];
+        self.scissor_box = [0, 0, width, height];
     }
 
-    /// The context is now current with a draw surface of this EGL size, or
-    /// surfaceless.
-    pub fn bind_surface(&mut self, surface: Option<(i32, i32)>) {
+    /// The context is now current with this draw surface, or surfaceless.
+    pub fn bind_surface(&mut self, surface: Option<SurfaceInfo>) {
         self.surface = surface;
     }
 
-    /// `glViewport`, after the no-context check.
+    /// The current framebuffer's bits: the surface's for the default one,
+    /// none for a framebuffer object (it has no attachments yet).
+    fn bits(&self) -> SurfaceInfo {
+        let none = SurfaceInfo { width: 0, height: 0, depth_bits: 0, stencil_bits: 0 };
+        if self.framebuffer != 0 { none } else { self.surface.unwrap_or(none) }
+    }
+
+    // --- Setters (§2-§4), each after the no-context check. -------------
+
+    /// `glViewport`.
     pub fn set_viewport(&mut self, x: i32, y: i32, w: i32, h: i32) {
         if w < 0 || h < 0 {
-            return self.set_error(GL_INVALID_VALUE);
+            return self.refuse(GL_INVALID_VALUE);
         }
         // §2.12.1: clamped to GL_MAX_VIEWPORT_DIMS when specified.
         self.viewport = [x, y, w.min(MAX_VIEWPORT_DIM), h.min(MAX_VIEWPORT_DIM)];
@@ -285,6 +592,378 @@ impl State {
     pub fn set_clear_color(&mut self, r: f32, g: f32, b: f32, a: f32) {
         self.clear_color = [r, g, b, a].map(clampf);
     }
+
+    /// `glEnable` (`on`) and `glDisable` (§2.11, §3.4-§4.1).
+    pub fn enable(&mut self, cap: GLenum, on: bool) {
+        match self.capability(cap) {
+            Some(flag) => *flag = on,
+            None => self.refuse(GL_INVALID_ENUM),
+        }
+    }
+
+    /// `glIsEnabled` (§6.1.1).
+    pub fn is_enabled(&mut self, cap: GLenum) -> GLboolean {
+        match self.capability(cap) {
+            Some(flag) => {
+                if *flag {
+                    GL_TRUE
+                } else {
+                    GL_FALSE
+                }
+            }
+            None => {
+                self.refuse(GL_INVALID_ENUM);
+                GL_FALSE
+            }
+        }
+    }
+
+    fn capability(&mut self, cap: GLenum) -> Option<&mut bool> {
+        Some(match cap {
+            GL_CULL_FACE => &mut self.cull_face,
+            GL_POLYGON_OFFSET_FILL => &mut self.polygon_offset_fill,
+            GL_SAMPLE_ALPHA_TO_COVERAGE => &mut self.sample_alpha_to_coverage,
+            GL_SAMPLE_COVERAGE => &mut self.sample_coverage,
+            GL_SCISSOR_TEST => &mut self.scissor_test,
+            GL_STENCIL_TEST => &mut self.stencil_test,
+            GL_DEPTH_TEST => &mut self.depth_test,
+            GL_BLEND => &mut self.blend,
+            GL_DITHER => &mut self.dither,
+            _ => return None,
+        })
+    }
+
+    /// `glBlendColor` (§4.1.6): clamped to [0, 1].
+    pub fn blend_color(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.blend_color = [r, g, b, a].map(clampf);
+    }
+
+    /// `glBlendEquation` and `glBlendEquationSeparate`.
+    pub fn blend_equation_separate(&mut self, rgb: GLenum, alpha: GLenum) {
+        if !BLEND_EQUATIONS.contains(&rgb) || !BLEND_EQUATIONS.contains(&alpha) {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        self.blend_equation = [rgb, alpha];
+    }
+
+    /// `glBlendFunc` and `glBlendFuncSeparate` (Table 4.2).
+    pub fn blend_func_separate(&mut self, src_rgb: GLenum, dst_rgb: GLenum, src_alpha: GLenum, dst_alpha: GLenum) {
+        let src = |f: GLenum| BLEND_FACTORS.contains(&f) || f == GL_SRC_ALPHA_SATURATE;
+        let dst = |f: GLenum| BLEND_FACTORS.contains(&f);
+        if !src(src_rgb) || !src(src_alpha) || !dst(dst_rgb) || !dst(dst_alpha) {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        self.blend_src = [src_rgb, src_alpha];
+        self.blend_dst = [dst_rgb, dst_alpha];
+    }
+
+    /// `glCullFace` (§3.5.1).
+    pub fn cull_face(&mut self, mode: GLenum) {
+        if ![GL_FRONT, GL_BACK, GL_FRONT_AND_BACK].contains(&mode) {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        self.cull_face_mode = mode;
+    }
+
+    /// `glFrontFace` (§3.5.1).
+    pub fn front_face(&mut self, mode: GLenum) {
+        if mode != GL_CW && mode != GL_CCW {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        self.front_face = mode;
+    }
+
+    /// `glDepthFunc` (§4.1.5).
+    pub fn depth_func(&mut self, func: GLenum) {
+        if !COMPARE_FUNCS.contains(&func) {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        self.depth_func = func;
+    }
+
+    /// `glDepthMask` (§4.2.2).
+    pub fn depth_mask(&mut self, flag: GLboolean) {
+        self.depth_mask = boolean(flag);
+    }
+
+    /// `glColorMask` (§4.2.2).
+    pub fn color_mask(&mut self, r: GLboolean, g: GLboolean, b: GLboolean, a: GLboolean) {
+        self.color_mask = [r, g, b, a].map(boolean);
+    }
+
+    /// `glDepthRangef` (§2.12.1): each clamped to [0, 1].
+    pub fn depth_range(&mut self, near: f32, far: f32) {
+        self.depth_range = [clampf(near), clampf(far)];
+    }
+
+    /// `glClearDepthf` (§4.2.3): clamped to [0, 1].
+    pub fn clear_depth(&mut self, depth: f32) {
+        self.clear_depth = clampf(depth);
+    }
+
+    /// `glClearStencil` (§4.2.3).
+    pub fn clear_stencil(&mut self, s: GLint) {
+        self.clear_stencil = s;
+    }
+
+    /// The faces `face` names: `[front, back]`.
+    fn faces(face: GLenum) -> Option<[bool; 2]> {
+        match face {
+            GL_FRONT => Some([true, false]),
+            GL_BACK => Some([false, true]),
+            GL_FRONT_AND_BACK => Some([true, true]),
+            _ => None,
+        }
+    }
+
+    fn for_faces(&mut self, face: GLenum, valid: bool, f: impl Fn(&mut Stencil)) {
+        let Some(faces) = Self::faces(face) else {
+            return self.refuse(GL_INVALID_ENUM);
+        };
+        if !valid {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        for (stencil, on) in self.stencil.iter_mut().zip(faces) {
+            if on {
+                f(stencil);
+            }
+        }
+    }
+
+    /// `glStencilFunc` (`GL_FRONT_AND_BACK`) and `glStencilFuncSeparate`
+    /// (§4.1.4).
+    pub fn stencil_func_separate(&mut self, face: GLenum, func: GLenum, reference: GLint, mask: GLuint) {
+        self.for_faces(face, COMPARE_FUNCS.contains(&func), |s| {
+            s.func = func;
+            s.reference = reference;
+            s.value_mask = mask;
+        });
+    }
+
+    /// `glStencilOp` (`GL_FRONT_AND_BACK`) and `glStencilOpSeparate`.
+    pub fn stencil_op_separate(&mut self, face: GLenum, fail: GLenum, depth_fail: GLenum, depth_pass: GLenum) {
+        let valid = [fail, depth_fail, depth_pass].iter().all(|op| STENCIL_OPS.contains(op));
+        self.for_faces(face, valid, |s| {
+            s.fail = fail;
+            s.depth_fail = depth_fail;
+            s.depth_pass = depth_pass;
+        });
+    }
+
+    /// `glStencilMask` (`GL_FRONT_AND_BACK`) and `glStencilMaskSeparate`
+    /// (§4.2.2).
+    pub fn stencil_mask_separate(&mut self, face: GLenum, mask: GLuint) {
+        self.for_faces(face, true, |s| s.writemask = mask);
+    }
+
+    /// `glLineWidth` (§3.4): not positive is `GL_INVALID_VALUE`. The value
+    /// is kept as given; rasterization clamps it to the aliased range.
+    pub fn line_width(&mut self, width: f32) {
+        // NaN is not greater than zero either.
+        if !(width > 0.0) {
+            return self.refuse(GL_INVALID_VALUE);
+        }
+        self.line_width = width;
+    }
+
+    /// `glPolygonOffset` (§3.5.2).
+    pub fn polygon_offset(&mut self, factor: f32, units: f32) {
+        self.polygon_offset = [factor, units];
+    }
+
+    /// `glSampleCoverage` (§4.1.3): the value clamped to [0, 1].
+    pub fn sample_coverage(&mut self, value: f32, invert: bool) {
+        self.sample_coverage_value = clampf(value);
+        self.sample_coverage_invert = invert;
+    }
+
+    /// `glScissor` (§4.1.2).
+    pub fn scissor(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if w < 0 || h < 0 {
+            return self.refuse(GL_INVALID_VALUE);
+        }
+        self.scissor_box = [x, y, w, h];
+    }
+
+    /// `glHint` (§5.2).
+    pub fn hint(&mut self, target: GLenum, mode: GLenum) {
+        if target != GL_GENERATE_MIPMAP_HINT || ![GL_FASTEST, GL_NICEST, GL_DONT_CARE].contains(&mode) {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        self.generate_mipmap_hint = mode;
+    }
+
+    /// `glPixelStorei` (§3.6.1, §4.3.1).
+    pub fn pixel_store(&mut self, pname: GLenum, param: GLint) {
+        let slot = match pname {
+            GL_PACK_ALIGNMENT => &mut self.pack_alignment,
+            GL_UNPACK_ALIGNMENT => &mut self.unpack_alignment,
+            _ => return self.refuse(GL_INVALID_ENUM),
+        };
+        if ![1, 2, 4, 8].contains(&param) {
+            return self.refuse(GL_INVALID_VALUE);
+        }
+        *slot = param;
+    }
+
+    /// `glActiveTexture` (§3.7): a unit below
+    /// `GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS`.
+    pub fn active_texture(&mut self, texture: GLenum) {
+        let unit = texture.wrapping_sub(GL_TEXTURE0) as usize;
+        if unit >= TEXTURE_UNITS {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        self.active_texture = unit;
+    }
+
+    /// `glBindBuffer` (§2.9): binding an unused name creates the buffer.
+    pub fn bind_buffer(&mut self, target: GLenum, buffer: GLuint) {
+        let slot = match target {
+            GL_ARRAY_BUFFER => &mut self.array_buffer,
+            GL_ELEMENT_ARRAY_BUFFER => &mut self.element_array_buffer,
+            _ => return self.refuse(GL_INVALID_ENUM),
+        };
+        *slot = buffer;
+        if buffer != 0 {
+            self.buffers.insert(buffer);
+        }
+    }
+
+    /// `glBindTexture` (§3.7.13): binding an unused name creates a texture
+    /// of that target; a texture bound to the other target is
+    /// `GL_INVALID_OPERATION`.
+    pub fn bind_texture(&mut self, target: GLenum, texture: GLuint) {
+        if target != GL_TEXTURE_2D && target != GL_TEXTURE_CUBE_MAP {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        if texture != 0 {
+            match self.textures.get(&texture) {
+                Some(&t) if t != target => return self.refuse(GL_INVALID_OPERATION),
+                Some(_) => {}
+                None => {
+                    self.textures.insert(texture, target);
+                }
+            }
+        }
+        let unit = self.active_texture;
+        if target == GL_TEXTURE_2D {
+            self.texture_2d[unit] = texture;
+        } else {
+            self.texture_cube_map[unit] = texture;
+        }
+    }
+
+    /// `glBindFramebuffer` (§4.4.1).
+    pub fn bind_framebuffer(&mut self, target: GLenum, framebuffer: GLuint) {
+        if target != GL_FRAMEBUFFER {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        self.framebuffer = framebuffer;
+        if framebuffer != 0 {
+            self.framebuffers.insert(framebuffer);
+        }
+    }
+
+    /// `glBindRenderbuffer` (§4.4.3).
+    pub fn bind_renderbuffer(&mut self, target: GLenum, renderbuffer: GLuint) {
+        if target != GL_RENDERBUFFER {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        self.renderbuffer = renderbuffer;
+        if renderbuffer != 0 {
+            self.renderbuffers.insert(renderbuffer);
+        }
+    }
+
+    /// `glUseProgram` (§2.10.3). No program objects exist until shaders
+    /// are modeled (slice 4), so every nonzero name is not a program:
+    /// `GL_INVALID_VALUE`.
+    pub fn use_program(&mut self, program: GLuint) {
+        if program != 0 {
+            return self.refuse(GL_INVALID_VALUE);
+        }
+        self.current_program = 0;
+    }
+
+    /// Attribute `index`, or `None` after `GL_INVALID_VALUE` for one at or
+    /// past `GL_MAX_VERTEX_ATTRIBS` (§2.7, §2.8, §6.1.8).
+    fn attrib_mut(&mut self, index: GLuint) -> Option<&mut Attrib> {
+        if index as usize >= MAX_VERTEX_ATTRIBS {
+            self.refuse(GL_INVALID_VALUE);
+            return None;
+        }
+        Some(&mut self.attribs[index as usize])
+    }
+
+    /// `glEnableVertexAttribArray` (`on`) and `glDisableVertexAttribArray`
+    /// (§2.8).
+    pub fn enable_vertex_attrib_array(&mut self, index: GLuint, on: bool) {
+        if let Some(a) = self.attrib_mut(index) {
+            a.enabled = on;
+        }
+    }
+
+    /// `glVertexAttribPointer` (§2.8). The array's buffer is the
+    /// `GL_ARRAY_BUFFER` binding now; with buffer 0, `pointer` is a client
+    /// address, kept as state.
+    pub fn vertex_attrib_pointer(
+        &mut self,
+        index: GLuint,
+        size: GLint,
+        type_: GLenum,
+        normalized: bool,
+        stride: GLsizei,
+        pointer: usize,
+    ) {
+        if index as usize >= MAX_VERTEX_ATTRIBS || !(1..=4).contains(&size) || stride < 0 {
+            return self.refuse(GL_INVALID_VALUE);
+        }
+        if !ATTRIB_TYPES.contains(&type_) {
+            return self.refuse(GL_INVALID_ENUM);
+        }
+        let buffer = self.array_buffer;
+        let a = &mut self.attribs[index as usize];
+        *a = Attrib { size, type_, normalized, stride, pointer, buffer, ..*a };
+    }
+
+    /// `glVertexAttrib{1234}f[v]` (§2.7): the value with missing
+    /// components already filled with 0, 0, 1.
+    pub fn vertex_attrib(&mut self, index: GLuint, value: [f32; 4]) {
+        if let Some(a) = self.attrib_mut(index) {
+            a.current = value;
+        }
+    }
+
+    /// `glGetVertexAttrib{fi}v` (§6.1.8).
+    pub fn vertex_attrib_query(&mut self, index: GLuint, pname: GLenum) -> Option<Value> {
+        let a = *self.attrib_mut(index)?;
+        let v = match pname {
+            GL_VERTEX_ATTRIB_ARRAY_ENABLED => Value::bool(a.enabled),
+            GL_VERTEX_ATTRIB_ARRAY_SIZE => Value::int(a.size),
+            GL_VERTEX_ATTRIB_ARRAY_STRIDE => Value::int(a.stride),
+            GL_VERTEX_ATTRIB_ARRAY_TYPE => Value::enumerant(a.type_),
+            GL_VERTEX_ATTRIB_ARRAY_NORMALIZED => Value::bool(a.normalized),
+            GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING => Value::int(a.buffer as i32),
+            GL_CURRENT_VERTEX_ATTRIB => Value::float_array(a.current),
+            _ => {
+                self.refuse(GL_INVALID_ENUM);
+                return None;
+            }
+        };
+        Some(v)
+    }
+
+    /// `glGetVertexAttribPointerv` (§6.1.8).
+    pub fn vertex_attrib_pointer_query(&mut self, index: GLuint, pname: GLenum) -> Option<usize> {
+        let a = *self.attrib_mut(index)?;
+        if pname != GL_VERTEX_ATTRIB_ARRAY_POINTER {
+            self.refuse(GL_INVALID_ENUM);
+            return None;
+        }
+        Some(a.pointer)
+    }
+
+    // --- What is encoded. -----------------------------------------------
 
     /// The commands that bring the executor's viewport and clear color to
     /// the GL state, and records them as sent. Nothing is encoded without
@@ -307,24 +986,141 @@ impl State {
         out
     }
 
-    /// `glGet*` of `pname`.
-    pub fn query(&self, pname: GLenum) -> Query {
-        let bits = |b: i32| Query::Value(Value::int(if self.surface.is_some() { b } else { 0 }));
-        match pname {
-            GL_VIEWPORT => Query::Value(Value::Ints { n: 4, v: self.viewport }),
-            GL_COLOR_CLEAR_VALUE => Query::Value(Value::Color(self.clear_color)),
-            GL_MAX_VIEWPORT_DIMS => {
-                Query::Value(Value::Ints { n: 2, v: [MAX_VIEWPORT_DIM, MAX_VIEWPORT_DIM, 0, 0] })
-            }
-            // §4.4.6: implementation defined for the default framebuffer.
-            // The config is RGBA8888 without depth or stencil; surfaceless
-            // there is no color buffer.
-            GL_RED_BITS | GL_GREEN_BITS | GL_BLUE_BITS | GL_ALPHA_BITS => bits(8),
-            GL_DEPTH_BITS | GL_STENCIL_BITS => bits(0),
-            GL_IMPLEMENTATION_COLOR_READ_FORMAT => Query::Value(Value::int(GL_RGBA as i32)),
-            GL_IMPLEMENTATION_COLOR_READ_TYPE => Query::Value(Value::int(GL_UNSIGNED_BYTE as i32)),
-            p if UNMODELED_PNAMES.contains(&p) => Query::NotImplemented,
-            _ => Query::Invalid,
+    /// The `SetState` that brings the executor's clear state to the GL
+    /// state before a clear, with only the fields that differ, or `None`
+    /// if none does; records it as sent. The scissor box matters only
+    /// while the scissor test is on, so it is sent only then.
+    pub fn sync_clear_state(&mut self) -> Option<kgpu_stream::Command> {
+        let want = ClearState {
+            scissor_box: self.scissor_box,
+            scissor_test: self.scissor_test,
+            dither: self.dither,
+            color_mask: self.color_mask,
+            depth_mask: self.depth_mask,
+            stencil_mask: [self.stencil[0].writemask, self.stencil[1].writemask],
+            clear_depth: self.clear_depth,
+            clear_stencil: self.clear_stencil,
+        };
+        let sent = &mut self.sent_clear_state;
+        let changed = |differs: bool| differs.then_some(());
+        let block = StateBlock {
+            scissor_box: changed(want.scissor_test && want.scissor_box != sent.scissor_box).map(|()| want.scissor_box),
+            scissor_test: changed(want.scissor_test != sent.scissor_test).map(|()| want.scissor_test),
+            dither: changed(want.dither != sent.dither).map(|()| want.dither),
+            color_mask: changed(want.color_mask != sent.color_mask).map(|()| want.color_mask),
+            depth_mask: changed(want.depth_mask != sent.depth_mask).map(|()| want.depth_mask),
+            stencil_mask: changed(want.stencil_mask != sent.stencil_mask).map(|()| want.stencil_mask),
+            // Bitwise, so a changed value is never taken for the same.
+            clear_depth: changed(want.clear_depth.to_bits() != sent.clear_depth.to_bits()).map(|()| want.clear_depth),
+            clear_stencil: changed(want.clear_stencil != sent.clear_stencil).map(|()| want.clear_stencil),
+        };
+        if block.is_empty() {
+            return None;
         }
+        let scissor_box = if block.scissor_box.is_some() { want.scissor_box } else { sent.scissor_box };
+        *sent = ClearState { scissor_box, ..want };
+        Some(kgpu_stream::Command::SetState(block))
+    }
+
+    // --- Queries (§6.1). ------------------------------------------------
+
+    /// `glGet*` of `pname`, or `None` if it is not one (`GL_INVALID_ENUM`
+    /// for the caller to record).
+    pub fn query(&self, pname: GLenum) -> Option<Value> {
+        let bits = self.bits();
+        let color_bits = |b: i32| Value::int(if self.framebuffer_complete() { b } else { 0 });
+        let stencil_max = (1i64 << bits.stencil_bits) - 1;
+        // §4.1.4: queries of ref clamp it to [0, 2^s - 1].
+        let reference = |s: &Stencil| Value::int(i64::from(s.reference).clamp(0, stencil_max) as i32);
+        let [front, back] = &self.stencil;
+        let unit = self.active_texture;
+        Some(match pname {
+            GL_ARRAY_BUFFER_BINDING => Value::int(self.array_buffer as i32),
+            GL_ELEMENT_ARRAY_BUFFER_BINDING => Value::int(self.element_array_buffer as i32),
+            GL_VIEWPORT => Value::ints(self.viewport),
+            GL_DEPTH_RANGE => Value::normalized(self.depth_range),
+            GL_LINE_WIDTH => Value::float(self.line_width),
+            GL_CULL_FACE => Value::bool(self.cull_face),
+            GL_CULL_FACE_MODE => Value::enumerant(self.cull_face_mode),
+            GL_FRONT_FACE => Value::enumerant(self.front_face),
+            GL_POLYGON_OFFSET_FACTOR => Value::float(self.polygon_offset[0]),
+            GL_POLYGON_OFFSET_UNITS => Value::float(self.polygon_offset[1]),
+            GL_POLYGON_OFFSET_FILL => Value::bool(self.polygon_offset_fill),
+            GL_SAMPLE_ALPHA_TO_COVERAGE => Value::bool(self.sample_alpha_to_coverage),
+            GL_SAMPLE_COVERAGE => Value::bool(self.sample_coverage),
+            GL_SAMPLE_COVERAGE_VALUE => Value::float(self.sample_coverage_value),
+            GL_SAMPLE_COVERAGE_INVERT => Value::bool(self.sample_coverage_invert),
+            GL_TEXTURE_BINDING_2D => Value::int(self.texture_2d[unit] as i32),
+            GL_TEXTURE_BINDING_CUBE_MAP => Value::int(self.texture_cube_map[unit] as i32),
+            GL_ACTIVE_TEXTURE => Value::enumerant(GL_TEXTURE0 + unit as GLenum),
+            GL_SCISSOR_TEST => Value::bool(self.scissor_test),
+            GL_SCISSOR_BOX => Value::ints(self.scissor_box),
+            GL_STENCIL_TEST => Value::bool(self.stencil_test),
+            GL_STENCIL_FUNC => Value::enumerant(front.func),
+            GL_STENCIL_VALUE_MASK => Value::Uint(front.value_mask),
+            GL_STENCIL_REF => reference(front),
+            GL_STENCIL_FAIL => Value::enumerant(front.fail),
+            GL_STENCIL_PASS_DEPTH_FAIL => Value::enumerant(front.depth_fail),
+            GL_STENCIL_PASS_DEPTH_PASS => Value::enumerant(front.depth_pass),
+            GL_STENCIL_BACK_FUNC => Value::enumerant(back.func),
+            GL_STENCIL_BACK_VALUE_MASK => Value::Uint(back.value_mask),
+            GL_STENCIL_BACK_REF => reference(back),
+            GL_STENCIL_BACK_FAIL => Value::enumerant(back.fail),
+            GL_STENCIL_BACK_PASS_DEPTH_FAIL => Value::enumerant(back.depth_fail),
+            GL_STENCIL_BACK_PASS_DEPTH_PASS => Value::enumerant(back.depth_pass),
+            GL_DEPTH_TEST => Value::bool(self.depth_test),
+            GL_DEPTH_FUNC => Value::enumerant(self.depth_func),
+            GL_BLEND => Value::bool(self.blend),
+            GL_BLEND_SRC_RGB => Value::enumerant(self.blend_src[0]),
+            GL_BLEND_SRC_ALPHA => Value::enumerant(self.blend_src[1]),
+            GL_BLEND_DST_RGB => Value::enumerant(self.blend_dst[0]),
+            GL_BLEND_DST_ALPHA => Value::enumerant(self.blend_dst[1]),
+            GL_BLEND_EQUATION_RGB => Value::enumerant(self.blend_equation[0]),
+            GL_BLEND_EQUATION_ALPHA => Value::enumerant(self.blend_equation[1]),
+            GL_BLEND_COLOR => Value::normalized(self.blend_color),
+            GL_DITHER => Value::bool(self.dither),
+            GL_COLOR_WRITEMASK => Value::Bools { n: 4, v: self.color_mask },
+            GL_DEPTH_WRITEMASK => Value::bool(self.depth_mask),
+            GL_STENCIL_WRITEMASK => Value::Uint(front.writemask),
+            GL_STENCIL_BACK_WRITEMASK => Value::Uint(back.writemask),
+            GL_COLOR_CLEAR_VALUE => Value::normalized(self.clear_color),
+            GL_DEPTH_CLEAR_VALUE => Value::normalized([self.clear_depth]),
+            GL_STENCIL_CLEAR_VALUE => Value::int(self.clear_stencil),
+            GL_UNPACK_ALIGNMENT => Value::int(self.unpack_alignment),
+            GL_PACK_ALIGNMENT => Value::int(self.pack_alignment),
+            GL_CURRENT_PROGRAM => Value::int(self.current_program as i32),
+            GL_GENERATE_MIPMAP_HINT => Value::enumerant(self.generate_mipmap_hint),
+            GL_SUBPIXEL_BITS => Value::int(limits::SUBPIXEL_BITS),
+            GL_MAX_TEXTURE_SIZE => Value::int(limits::MAX_TEXTURE_SIZE),
+            GL_MAX_CUBE_MAP_TEXTURE_SIZE => Value::int(limits::MAX_CUBE_MAP_TEXTURE_SIZE),
+            GL_MAX_VIEWPORT_DIMS => Value::ints([MAX_VIEWPORT_DIM; 2]),
+            GL_ALIASED_POINT_SIZE_RANGE => Value::float_array(limits::ALIASED_POINT_SIZE_RANGE.map(|v| v as f32)),
+            GL_ALIASED_LINE_WIDTH_RANGE => Value::float_array(limits::ALIASED_LINE_WIDTH_RANGE.map(|v| v as f32)),
+            // Surfaces are single-sampled renderbuffers.
+            GL_SAMPLE_BUFFERS | GL_SAMPLES => Value::int(0),
+            // No compressed texture or shader binary formats: zero values.
+            GL_COMPRESSED_TEXTURE_FORMATS | GL_SHADER_BINARY_FORMATS => Value::ints([]),
+            GL_NUM_COMPRESSED_TEXTURE_FORMATS | GL_NUM_SHADER_BINARY_FORMATS => Value::int(0),
+            GL_SHADER_COMPILER => Value::bool(true),
+            GL_MAX_VERTEX_ATTRIBS => Value::int(limits::MAX_VERTEX_ATTRIBS),
+            GL_MAX_VERTEX_UNIFORM_VECTORS => Value::int(limits::MAX_VERTEX_UNIFORM_VECTORS),
+            GL_MAX_VARYING_VECTORS => Value::int(limits::MAX_VARYING_VECTORS),
+            GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS => Value::int(limits::MAX_COMBINED_TEXTURE_IMAGE_UNITS),
+            GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS => Value::int(limits::MAX_VERTEX_TEXTURE_IMAGE_UNITS),
+            GL_MAX_TEXTURE_IMAGE_UNITS => Value::int(limits::MAX_TEXTURE_IMAGE_UNITS),
+            GL_MAX_FRAGMENT_UNIFORM_VECTORS => Value::int(limits::MAX_FRAGMENT_UNIFORM_VECTORS),
+            GL_MAX_RENDERBUFFER_SIZE => Value::int(limits::MAX_RENDERBUFFER_SIZE),
+            // §4.4.6: the default framebuffer's are the config's (RGBA8888
+            // and its depth and stencil); surfaceless there is no color
+            // buffer, and a framebuffer object has no attachments yet.
+            GL_RED_BITS | GL_GREEN_BITS | GL_BLUE_BITS | GL_ALPHA_BITS => color_bits(8),
+            GL_DEPTH_BITS => Value::int(bits.depth_bits),
+            GL_STENCIL_BITS => Value::int(bits.stencil_bits),
+            GL_IMPLEMENTATION_COLOR_READ_FORMAT => Value::enumerant(GL_RGBA),
+            GL_IMPLEMENTATION_COLOR_READ_TYPE => Value::enumerant(GL_UNSIGNED_BYTE),
+            GL_RENDERBUFFER_BINDING => Value::int(self.renderbuffer as i32),
+            GL_FRAMEBUFFER_BINDING => Value::int(self.framebuffer as i32),
+            _ => return None,
+        })
     }
 }

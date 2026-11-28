@@ -22,6 +22,11 @@ use alloc::vec::Vec;
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::Extent;
 
+/// The capabilities `Backend::set_enabled` switches, by their WebGL 2
+/// enumerants.
+pub const CAP_SCISSOR_TEST: u32 = 0x0C11;
+pub const CAP_DITHER: u32 = 0x0BD0;
+
 pub trait Backend {
     /// Accept a new context, which holds no surface yet. A backend that
     /// cannot render refuses here (`NullBackend` answers `ENODEV`), so a
@@ -32,15 +37,19 @@ pub trait Backend {
     /// per context the backend accepted, on destroy or on a fault.
     fn destroy_context(&mut self, context: u32);
     /// Allocate a `width`x`height` RGBA8 surface named `surface` in the
-    /// context. The executor has checked the name is nonzero and free and
-    /// both dimensions are in `1..=MAX_SURFACE_DIM`. Failure is a negative
-    /// errno.
+    /// context, with a depth buffer of `depth_bits` and a stencil buffer of
+    /// `stencil_bits` (0 = none). The executor has checked the name is
+    /// nonzero and free, both dimensions are in `1..=MAX_SURFACE_DIM` and
+    /// the bit counts are one of `kgpu_stream::SURFACE_DEPTH_STENCIL`.
+    /// Failure is a negative errno.
     fn create_surface(
         &mut self,
         context: u32,
         surface: u32,
         width: u32,
         height: u32,
+        depth_bits: u8,
+        stencil_bits: u8,
     ) -> Result<(), i32>;
     /// Release one surface. If it is bound, the context has none bound.
     fn destroy_surface(&mut self, context: u32, surface: u32);
@@ -49,6 +58,19 @@ pub trait Backend {
     fn bind_surface(&mut self, context: u32, surface: u32);
     fn viewport(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32);
     fn clear_color(&mut self, context: u32, rgba: [f32; 4]);
+    /// The rest of the context's clear-time state (`kgpu_stream::StateBlock`),
+    /// one field per call; each persists until changed. `w` and `h` are
+    /// non-negative and `depth` is in [0, 1].
+    fn scissor(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32);
+    /// `cap` is `CAP_SCISSOR_TEST` or `CAP_DITHER`.
+    fn set_enabled(&mut self, context: u32, cap: u32, on: bool);
+    fn color_mask(&mut self, context: u32, rgba: [bool; 4]);
+    fn depth_mask(&mut self, context: u32, on: bool);
+    fn stencil_mask(&mut self, context: u32, front: u32, back: u32);
+    fn clear_depth(&mut self, context: u32, depth: f32);
+    fn clear_stencil(&mut self, context: u32, stencil: i32);
+    /// Clear the bound surface's buffers in `mask` under the context's
+    /// state. A buffer the surface lacks is not cleared.
     fn clear(&mut self, context: u32, mask: u32);
     /// Read `w*h` RGBA8 pixels of the bound surface and write them across
     /// `dst`, byte ranges of the memory group's shared backing. The
@@ -66,6 +88,9 @@ pub trait Backend {
     ) -> Result<(), i32>;
     /// The platform device is gone (for WebGL 2, `webglcontextlost`).
     fn is_lost(&self) -> bool;
+    /// Component `index` of the renderer's value of `pname` (a WebGL 2
+    /// `getParameter`), or NaN if it has none.
+    fn parameter(&mut self, pname: u32, index: u32) -> f64;
 }
 
 /// The backend for a host with no renderer (Node without an
@@ -82,7 +107,7 @@ impl Backend for NullBackend {
         Err(ENODEV)
     }
     fn destroy_context(&mut self, _: u32) {}
-    fn create_surface(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+    fn create_surface(&mut self, _: u32, _: u32, _: u32, _: u32, _: u8, _: u8) -> Result<(), i32> {
         // Unreachable through the executor, as for `read_pixels`.
         Err(ENODEV)
     }
@@ -90,6 +115,13 @@ impl Backend for NullBackend {
     fn bind_surface(&mut self, _: u32, _: u32) {}
     fn viewport(&mut self, _: u32, _: i32, _: i32, _: i32, _: i32) {}
     fn clear_color(&mut self, _: u32, _: [f32; 4]) {}
+    fn scissor(&mut self, _: u32, _: i32, _: i32, _: i32, _: i32) {}
+    fn set_enabled(&mut self, _: u32, _: u32, _: bool) {}
+    fn color_mask(&mut self, _: u32, _: [bool; 4]) {}
+    fn depth_mask(&mut self, _: u32, _: bool) {}
+    fn stencil_mask(&mut self, _: u32, _: u32, _: u32) {}
+    fn clear_depth(&mut self, _: u32, _: f32) {}
+    fn clear_stencil(&mut self, _: u32, _: i32) {}
     fn clear(&mut self, _: u32, _: u32) {}
     fn read_pixels(
         &mut self,
@@ -107,6 +139,9 @@ impl Backend for NullBackend {
     fn is_lost(&self) -> bool {
         false
     }
+    fn parameter(&mut self, _: u32, _: u32) -> f64 {
+        f64::NAN
+    }
 }
 
 /// One backend call, as `RecordingBackend` saw it.
@@ -123,6 +158,8 @@ pub enum Call {
         surface: u32,
         width: u32,
         height: u32,
+        depth_bits: u8,
+        stencil_bits: u8,
     },
     DestroySurface {
         context: u32,
@@ -143,6 +180,39 @@ pub enum Call {
         context: u32,
         rgba: [f32; 4],
     },
+    Scissor {
+        context: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
+    SetEnabled {
+        context: u32,
+        cap: u32,
+        on: bool,
+    },
+    ColorMask {
+        context: u32,
+        rgba: [bool; 4],
+    },
+    DepthMask {
+        context: u32,
+        on: bool,
+    },
+    StencilMask {
+        context: u32,
+        front: u32,
+        back: u32,
+    },
+    ClearDepth {
+        context: u32,
+        depth: f32,
+    },
+    ClearStencil {
+        context: u32,
+        stencil: i32,
+    },
     Clear {
         context: u32,
         mask: u32,
@@ -160,13 +230,18 @@ pub enum Call {
 /// Records every call so native tests can assert the exact sequence the
 /// executor issues. `lost`, `create_context_result` and
 /// `create_surface_result` let a test model a lost device, a refused
-/// context and a failing allocation.
+/// context and a failing allocation. Its renderer meets every required
+/// limit exactly unless `parameters` overrides a value; parameter queries
+/// are counted, not recorded as calls.
 #[derive(Debug)]
 pub struct RecordingBackend {
     pub calls: Vec<Call>,
     pub lost: bool,
     pub create_context_result: Result<(), i32>,
     pub create_surface_result: Result<(), i32>,
+    /// `((pname, index), value)` answers that replace the default.
+    pub parameters: Vec<((u32, u32), f64)>,
+    pub parameter_queries: usize,
 }
 
 impl RecordingBackend {
@@ -176,6 +251,8 @@ impl RecordingBackend {
             lost: false,
             create_context_result: Ok(()),
             create_surface_result: Ok(()),
+            parameters: Vec::new(),
+            parameter_queries: 0,
         }
     }
 }
@@ -200,12 +277,16 @@ impl Backend for RecordingBackend {
         surface: u32,
         width: u32,
         height: u32,
+        depth_bits: u8,
+        stencil_bits: u8,
     ) -> Result<(), i32> {
         self.calls.push(Call::CreateSurface {
             context,
             surface,
             width,
             height,
+            depth_bits,
+            stencil_bits,
         });
         self.create_surface_result
     }
@@ -226,6 +307,37 @@ impl Backend for RecordingBackend {
     }
     fn clear_color(&mut self, context: u32, rgba: [f32; 4]) {
         self.calls.push(Call::ClearColor { context, rgba });
+    }
+    fn scissor(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32) {
+        self.calls.push(Call::Scissor {
+            context,
+            x,
+            y,
+            w,
+            h,
+        });
+    }
+    fn set_enabled(&mut self, context: u32, cap: u32, on: bool) {
+        self.calls.push(Call::SetEnabled { context, cap, on });
+    }
+    fn color_mask(&mut self, context: u32, rgba: [bool; 4]) {
+        self.calls.push(Call::ColorMask { context, rgba });
+    }
+    fn depth_mask(&mut self, context: u32, on: bool) {
+        self.calls.push(Call::DepthMask { context, on });
+    }
+    fn stencil_mask(&mut self, context: u32, front: u32, back: u32) {
+        self.calls.push(Call::StencilMask {
+            context,
+            front,
+            back,
+        });
+    }
+    fn clear_depth(&mut self, context: u32, depth: f32) {
+        self.calls.push(Call::ClearDepth { context, depth });
+    }
+    fn clear_stencil(&mut self, context: u32, stencil: i32) {
+        self.calls.push(Call::ClearStencil { context, stencil });
     }
     fn clear(&mut self, context: u32, mask: u32) {
         self.calls.push(Call::Clear { context, mask });
@@ -251,5 +363,15 @@ impl Backend for RecordingBackend {
     }
     fn is_lost(&self) -> bool {
         self.lost
+    }
+    fn parameter(&mut self, pname: u32, index: u32) -> f64 {
+        self.parameter_queries += 1;
+        if let Some(&(_, v)) = self.parameters.iter().find(|(k, _)| *k == (pname, index)) {
+            return v;
+        }
+        kgpu_stream::REQUIRED_LIMITS
+            .iter()
+            .find(|l| (l.pname, l.index) == (pname, index))
+            .map_or(f64::NAN, |l| f64::from(l.value))
     }
 }

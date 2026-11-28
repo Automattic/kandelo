@@ -19,9 +19,18 @@ export function createNullBackend(): KgpuBackend {
     bindSurface: () => {},
     viewport: () => {},
     clearColor: () => {},
+    scissor: () => {},
+    setEnabled: () => {},
+    colorMask: () => {},
+    depthMask: () => {},
+    stencilMask: () => {},
+    clearDepth: () => {},
+    clearStencil: () => {},
     clear: () => {},
     readPixels: () => -ENODEV,
     // Not "lost": there was never a renderer, and creation says so (ENODEV).
     isLost: () => false,
+    // No renderer, no parameters.
+    getParameter: () => NaN,
   };
 }

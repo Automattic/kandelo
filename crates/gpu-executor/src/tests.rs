@@ -7,7 +7,9 @@
 
 use super::*;
 use crate::backend::{Call, NullBackend, RecordingBackend};
-use kgpu_stream::{CLEAR_COLOR_BIT, Encoder, MAX_SURFACE_DIM};
+use kgpu_stream::{
+    CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Encoder, MAX_SURFACE_DIM, StateBlock,
+};
 use wasm_posix_shared::kgpu::{
     BufferSpec, Extent, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, SubmissionHeader, SubmissionKind,
     encode_submission,
@@ -20,6 +22,7 @@ const EEXIST: i32 = -17;
 const ENOSPC: i32 = -28;
 const EIO: i32 = -5;
 const ENOENT: i32 = -2;
+const ENOTSUP: i32 = -95;
 
 fn ext(offset: u64, len: u32) -> Extent {
     Extent {
@@ -88,7 +91,7 @@ const SURFACE: u32 = 1;
 /// first stream a context submits.
 fn clear_and_read(context: u32) -> Vec<u8> {
     stream(context, |e| {
-        e.surface_create(SURFACE, 4, 4).unwrap();
+        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.viewport(0, 0, 4, 4).unwrap();
         e.clear_color(0.2, 0.4, 0.6, 1.0).unwrap();
@@ -113,6 +116,8 @@ fn clear_and_read_calls(context: u32, dst: &[Extent]) -> Vec<Call> {
             surface: SURFACE,
             width: 4,
             height: 4,
+            depth_bits: 0,
+            stencil_bits: 0,
         },
         Call::BindSurface {
             context,
@@ -269,7 +274,7 @@ fn readpixels_into_read_only_buffer_faults() {
     let mut exec = recording();
     create(&mut exec, 7);
     let neg = stream(7, |e| {
-        e.surface_create(SURFACE, 4, 4).unwrap();
+        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.read_pixels(0, 0, -1, -1, 0).unwrap();
     });
@@ -427,7 +432,9 @@ fn failed_surface_allocation_faults_with_its_errno() {
                 context: 7,
                 surface: SURFACE,
                 width: 4,
-                height: 4
+                height: 4,
+                depth_bits: 0,
+                stencil_bits: 0
             },
             Call::DestroyContext { context: 7 },
         ]
@@ -617,8 +624,8 @@ fn surface_create_bind_clear_read() {
         vec![Call::CreateContext { context: 7 }]
     );
     let s = stream(7, |e| {
-        e.surface_create(3, 16, 8).unwrap();
-        e.surface_create(4, MAX_SURFACE_DIM, 1).unwrap();
+        e.surface_create(3, 16, 8, 0, 0).unwrap();
+        e.surface_create(4, MAX_SURFACE_DIM, 1, 0, 0).unwrap();
         e.surface_bind(3).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
         e.read_pixels(0, 0, 16, 1, 0).unwrap();
@@ -644,13 +651,17 @@ fn surface_create_bind_clear_read() {
                 context: 7,
                 surface: 3,
                 width: 16,
-                height: 8
+                height: 8,
+                depth_bits: 0,
+                stencil_bits: 0
             },
             Call::CreateSurface {
                 context: 7,
                 surface: 4,
                 width: MAX_SURFACE_DIM,
-                height: 1
+                height: 1,
+                depth_bits: 0,
+                stencil_bits: 0
             },
             Call::BindSurface {
                 context: 7,
@@ -696,7 +707,7 @@ fn clear_without_bound_surface_faults() {
     // Created but not bound.
     assert_faults_before_running(
         &stream(7, |e| {
-            e.surface_create(1, 4, 4).unwrap();
+            e.surface_create(1, 4, 4, 0, 0).unwrap();
             e.clear(CLEAR_COLOR_BIT).unwrap();
         }),
         EINVAL,
@@ -704,7 +715,7 @@ fn clear_without_bound_surface_faults() {
     // Bound, then unbound with name 0.
     assert_faults_before_running(
         &stream(7, |e| {
-            e.surface_create(1, 4, 4).unwrap();
+            e.surface_create(1, 4, 4, 0, 0).unwrap();
             e.surface_bind(1).unwrap();
             e.surface_bind(0).unwrap();
             e.read_pixels(0, 0, 4, 4, 0).unwrap();
@@ -725,8 +736,8 @@ fn duplicate_surface_name_faults() {
     // Within one stream.
     assert_faults_before_running(
         &stream(7, |e| {
-            e.surface_create(2, 4, 4).unwrap();
-            e.surface_create(2, 8, 8).unwrap();
+            e.surface_create(2, 4, 4, 0, 0).unwrap();
+            e.surface_create(2, 8, 8, 0, 0).unwrap();
         }),
         EEXIST,
     );
@@ -737,7 +748,7 @@ fn duplicate_surface_name_faults() {
         run(&mut exec, 7, 1, &clear_and_read(7)).kind,
         CompletionKind::Retired
     );
-    let again = stream(7, |e| e.surface_create(SURFACE, 4, 4).unwrap());
+    let again = stream(7, |e| e.surface_create(SURFACE, 4, 4, 0, 0).unwrap());
     assert_eq!(
         run(&mut exec, 7, 2, &again),
         completion(CompletionKind::ContextLost, 7, 2, EEXIST)
@@ -771,7 +782,7 @@ fn surface_dim_above_max_faults() {
     ] {
         let mut exec = recording();
         create(&mut exec, 7);
-        let s = stream(7, |e| e.surface_create(1, w, h).unwrap());
+        let s = stream(7, |e| e.surface_create(1, w, h, 0, 0).unwrap());
         assert_eq!(
             run(&mut exec, 7, 1, &s),
             completion(CompletionKind::ContextLost, 7, 1, EINVAL),
@@ -783,7 +794,10 @@ fn surface_dim_above_max_faults() {
 
 #[test]
 fn surface_zero_name_faults() {
-    assert_faults_before_running(&stream(7, |e| e.surface_create(0, 4, 4).unwrap()), EINVAL);
+    assert_faults_before_running(
+        &stream(7, |e| e.surface_create(0, 4, 4, 0, 0).unwrap()),
+        EINVAL,
+    );
     // 0 is "no surface" to bind, never a name to destroy.
     assert_faults_before_running(&stream(7, |e| e.surface_destroy(0).unwrap()), ENOENT);
     // Binding or destroying a name that was never created.
@@ -792,7 +806,7 @@ fn surface_zero_name_faults() {
     // Destroyed names are gone.
     assert_faults_before_running(
         &stream(7, |e| {
-            e.surface_create(9, 4, 4).unwrap();
+            e.surface_create(9, 4, 4, 0, 0).unwrap();
             e.surface_destroy(9).unwrap();
             e.surface_bind(9).unwrap();
         }),
@@ -820,7 +834,7 @@ fn destroy_bound_surface_unbinds() {
     let mut exec = recording();
     create(&mut exec, 7);
     let s = stream(7, |e| {
-        e.surface_create(1, 4, 4).unwrap();
+        e.surface_create(1, 4, 4, 0, 0).unwrap();
         e.surface_bind(1).unwrap();
         e.surface_destroy(1).unwrap();
     });
@@ -835,7 +849,9 @@ fn destroy_bound_surface_unbinds() {
                 context: 7,
                 surface: 1,
                 width: 4,
-                height: 4
+                height: 4,
+                depth_bits: 0,
+                stencil_bits: 0
             },
             Call::BindSurface {
                 context: 7,
@@ -861,8 +877,8 @@ fn destroy_bound_surface_unbinds() {
     let mut exec = recording();
     create(&mut exec, 7);
     let s = stream(7, |e| {
-        e.surface_create(1, 4, 4).unwrap();
-        e.surface_create(2, 4, 4).unwrap();
+        e.surface_create(1, 4, 4, 0, 0).unwrap();
+        e.surface_create(2, 4, 4, 0, 0).unwrap();
         e.surface_bind(1).unwrap();
         e.surface_destroy(2).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
@@ -875,8 +891,8 @@ fn destroy_context_releases_surfaces() {
     let mut exec = recording();
     create(&mut exec, 7);
     let s = stream(7, |e| {
-        e.surface_create(1, 4, 4).unwrap();
-        e.surface_create(2, 8, 8).unwrap();
+        e.surface_create(1, 4, 4, 0, 0).unwrap();
+        e.surface_create(2, 8, 8, 0, 0).unwrap();
         e.surface_bind(2).unwrap();
     });
     assert_eq!(run(&mut exec, 7, 1, &s).kind, CompletionKind::Retired);
@@ -928,18 +944,18 @@ fn sixty_fifth_surface_faults() {
     create(&mut exec, 7);
     let fill = stream(7, |e| {
         for name in 1..=MAX_SURFACES_PER_CONTEXT as u32 {
-            e.surface_create(name, 1, 1).unwrap();
+            e.surface_create(name, 1, 1, 0, 0).unwrap();
         }
     });
     assert_eq!(run(&mut exec, 7, 1, &fill).kind, CompletionKind::Retired);
     // Destroying one makes room for one more.
     let swap = stream(7, |e| {
         e.surface_destroy(1).unwrap();
-        e.surface_create(1000, 1, 1).unwrap();
+        e.surface_create(1000, 1, 1, 0, 0).unwrap();
     });
     assert_eq!(run(&mut exec, 7, 2, &swap).kind, CompletionKind::Retired);
     let before = exec.backend().calls.len();
-    let over = stream(7, |e| e.surface_create(1001, 1, 1).unwrap());
+    let over = stream(7, |e| e.surface_create(1001, 1, 1, 0, 0).unwrap());
     assert_eq!(
         run(&mut exec, 7, 3, &over),
         completion(CompletionKind::ContextLost, 7, 3, ENOSPC)
@@ -952,8 +968,230 @@ fn sixty_fifth_surface_faults() {
     create(&mut exec, 8);
     let fill8 = stream(8, |e| {
         for name in 1..=MAX_SURFACES_PER_CONTEXT as u32 {
-            e.surface_create(name, 1, 1).unwrap();
+            e.surface_create(name, 1, 1, 0, 0).unwrap();
         }
     });
     assert_eq!(run(&mut exec, 8, 4, &fill8).kind, CompletionKind::Retired);
+}
+
+#[test]
+fn scissor_limits_clear() {
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let state = StateBlock {
+        scissor_box: Some([1, 1, 2, 2]),
+        scissor_test: Some(true),
+        color_mask: Some([true, false, true, true]),
+        stencil_mask: Some([0x0F, 0xF0]),
+        ..StateBlock::default()
+    };
+    let s = stream(7, |e| {
+        e.surface_create(1, 4, 4, 0, 0).unwrap();
+        e.surface_bind(1).unwrap();
+        e.set_state(&state).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+        // Turning the test off later leaves the box as it was.
+        e.set_state(&StateBlock {
+            scissor_test: Some(false),
+            dither: Some(false),
+            ..StateBlock::default()
+        })
+        .unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    });
+    assert_eq!(
+        run(&mut exec, 7, 1, &s),
+        completion(CompletionKind::Retired, 7, 1, 0)
+    );
+    assert_eq!(
+        exec.backend().calls[3..],
+        [
+            Call::Scissor {
+                context: 7,
+                x: 1,
+                y: 1,
+                w: 2,
+                h: 2
+            },
+            Call::SetEnabled {
+                context: 7,
+                cap: backend::CAP_SCISSOR_TEST,
+                on: true
+            },
+            Call::ColorMask {
+                context: 7,
+                rgba: [true, false, true, true]
+            },
+            Call::StencilMask {
+                context: 7,
+                front: 0x0F,
+                back: 0xF0
+            },
+            Call::Clear {
+                context: 7,
+                mask: 0x4000
+            },
+            Call::SetEnabled {
+                context: 7,
+                cap: backend::CAP_SCISSOR_TEST,
+                on: false
+            },
+            Call::SetEnabled {
+                context: 7,
+                cap: backend::CAP_DITHER,
+                on: false
+            },
+            Call::Clear {
+                context: 7,
+                mask: 0x4000
+            },
+        ]
+    );
+    // A negative scissor size is refused before anything runs.
+    let bad = stream(7, |e| {
+        e.set_state(&StateBlock {
+            scissor_box: Some([0, 0, -1, 2]),
+            ..StateBlock::default()
+        })
+        .unwrap();
+    });
+    assert_faults_before_running(&bad, EINVAL);
+}
+
+#[test]
+fn depth_clear_reads_back_via_stencil_free_path() {
+    // A depth-only surface (config 2): depth is cleared with the color
+    // buffer, and the color readback is unaffected by the depth buffer.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = stream(7, |e| {
+        e.surface_create(1, 4, 4, 24, 0).unwrap();
+        e.surface_create(2, 4, 4, 24, 8).unwrap();
+        e.surface_bind(1).unwrap();
+        e.set_state(&StateBlock {
+            depth_mask: Some(true),
+            clear_depth: Some(0.25),
+            clear_stencil: Some(-3),
+            ..StateBlock::default()
+        })
+        .unwrap();
+        // A stencil clear of a surface without stencil is no error (GLES
+        // 2.0 §4.2.3 clears only the buffers present).
+        e.clear(CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT)
+            .unwrap();
+        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+    });
+    assert_eq!(
+        run(&mut exec, 7, 1, &s),
+        completion(CompletionKind::Retired, 7, 1, 0)
+    );
+    assert_eq!(
+        exec.backend().calls[1..],
+        [
+            Call::CreateSurface {
+                context: 7,
+                surface: 1,
+                width: 4,
+                height: 4,
+                depth_bits: 24,
+                stencil_bits: 0
+            },
+            Call::CreateSurface {
+                context: 7,
+                surface: 2,
+                width: 4,
+                height: 4,
+                depth_bits: 24,
+                stencil_bits: 8
+            },
+            Call::BindSurface {
+                context: 7,
+                surface: 1
+            },
+            Call::DepthMask {
+                context: 7,
+                on: true
+            },
+            Call::ClearDepth {
+                context: 7,
+                depth: 0.25
+            },
+            Call::ClearStencil {
+                context: 7,
+                stencil: -3
+            },
+            Call::Clear {
+                context: 7,
+                mask: 0x4500
+            },
+            Call::ReadPixels {
+                context: 7,
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 4,
+                dst: vec![ext(0x2000, 64)]
+            },
+        ]
+    );
+    // Only the three configs' depth and stencil sizes exist.
+    for (depth, stencil) in [(16, 0), (0, 8), (24, 24), (32, 8)] {
+        let bad = stream(7, |e| {
+            e.surface_create(1, 4, 4, depth, stencil).unwrap();
+        });
+        assert_faults_before_running(&bad, EINVAL);
+    }
+    // A clear depth outside [0, 1] (the driver clamps) is refused.
+    for depth in [-0.5, 1.5, f32::NAN] {
+        let bad = stream(7, |e| {
+            e.set_state(&StateBlock {
+                clear_depth: Some(depth),
+                ..StateBlock::default()
+            })
+            .unwrap();
+        });
+        assert_faults_before_running(&bad, EINVAL);
+    }
+}
+
+#[test]
+fn renderer_below_the_driver_s_limits_refuses_contexts() {
+    let mut backend = RecordingBackend::new();
+    // Firefox on Apple GPUs reports points up to 64; one short of the
+    // driver's value is not enough.
+    backend
+        .parameters
+        .push(((kgpu_stream::limits::GL_ALIASED_POINT_SIZE_RANGE, 1), 63.0));
+    let mut exec = Executor::new(backend);
+    assert_eq!(
+        create(&mut exec, 7),
+        completion(CompletionKind::ContextLost, 7, 0, ENOTSUP)
+    );
+    // The context the backend accepted is released, and it stays lost.
+    assert_eq!(
+        exec.backend().calls,
+        vec![
+            Call::CreateContext { context: 7 },
+            Call::DestroyContext { context: 7 },
+        ]
+    );
+    assert_eq!(
+        run(&mut exec, 7, 1, &clear_and_read(7)),
+        completion(CompletionKind::ContextLost, 7, 1, EIO)
+    );
+    // Every later context is refused the same way.
+    assert_eq!(
+        create(&mut exec, 8),
+        completion(CompletionKind::ContextLost, 8, 0, ENOTSUP)
+    );
+}
+
+#[test]
+fn limits_are_checked_once_per_renderer() {
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let queried = exec.backend().parameter_queries;
+    assert_eq!(queried, kgpu_stream::REQUIRED_LIMITS.len());
+    create(&mut exec, 8);
+    assert_eq!(exec.backend().parameter_queries, queried);
 }

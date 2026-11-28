@@ -43,7 +43,14 @@ unsafe extern "C" {
     #[link_name = "destroy_context"]
     fn import_destroy_context(context: u32);
     #[link_name = "create_surface"]
-    fn import_create_surface(context: u32, surface: u32, width: u32, height: u32) -> i32;
+    fn import_create_surface(
+        context: u32,
+        surface: u32,
+        width: u32,
+        height: u32,
+        depth_bits: u32,
+        stencil_bits: u32,
+    ) -> i32;
     #[link_name = "destroy_surface"]
     fn import_destroy_surface(context: u32, surface: u32);
     #[link_name = "bind_surface"]
@@ -52,6 +59,22 @@ unsafe extern "C" {
     fn import_viewport(context: u32, x: i32, y: i32, w: i32, h: i32);
     #[link_name = "clear_color"]
     fn import_clear_color(context: u32, r: f32, g: f32, b: f32, a: f32);
+    #[link_name = "scissor"]
+    fn import_scissor(context: u32, x: i32, y: i32, w: i32, h: i32);
+    #[link_name = "set_enabled"]
+    fn import_set_enabled(context: u32, cap: u32, on: u32);
+    #[link_name = "color_mask"]
+    fn import_color_mask(context: u32, r: u32, g: u32, b: u32, a: u32);
+    #[link_name = "depth_mask"]
+    fn import_depth_mask(context: u32, on: u32);
+    #[link_name = "stencil_mask"]
+    fn import_stencil_mask(context: u32, front: u32, back: u32);
+    #[link_name = "clear_depth"]
+    fn import_clear_depth(context: u32, depth: f32);
+    #[link_name = "clear_stencil"]
+    fn import_clear_stencil(context: u32, stencil: i32);
+    #[link_name = "get_parameter"]
+    fn import_get_parameter(pname: u32, index: u32) -> f64;
     #[link_name = "clear"]
     fn import_clear(context: u32, mask: u32);
     #[link_name = "read_pixels"]
@@ -88,8 +111,11 @@ impl Backend for ImportBackend {
         surface: u32,
         width: u32,
         height: u32,
+        depth_bits: u8,
+        stencil_bits: u8,
     ) -> Result<(), i32> {
-        match unsafe { import_create_surface(context, surface, width, height) } {
+        let (depth, stencil) = (u32::from(depth_bits), u32::from(stencil_bits));
+        match unsafe { import_create_surface(context, surface, width, height, depth, stencil) } {
             0 => Ok(()),
             status => Err(status),
         }
@@ -105,6 +131,27 @@ impl Backend for ImportBackend {
     }
     fn clear_color(&mut self, context: u32, rgba: [f32; 4]) {
         unsafe { import_clear_color(context, rgba[0], rgba[1], rgba[2], rgba[3]) }
+    }
+    fn scissor(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32) {
+        unsafe { import_scissor(context, x, y, w, h) }
+    }
+    fn set_enabled(&mut self, context: u32, cap: u32, on: bool) {
+        unsafe { import_set_enabled(context, cap, u32::from(on)) }
+    }
+    fn color_mask(&mut self, context: u32, [r, g, b, a]: [bool; 4]) {
+        unsafe { import_color_mask(context, r.into(), g.into(), b.into(), a.into()) }
+    }
+    fn depth_mask(&mut self, context: u32, on: bool) {
+        unsafe { import_depth_mask(context, u32::from(on)) }
+    }
+    fn stencil_mask(&mut self, context: u32, front: u32, back: u32) {
+        unsafe { import_stencil_mask(context, front, back) }
+    }
+    fn clear_depth(&mut self, context: u32, depth: f32) {
+        unsafe { import_clear_depth(context, depth) }
+    }
+    fn clear_stencil(&mut self, context: u32, stencil: i32) {
+        unsafe { import_clear_stencil(context, stencil) }
     }
     fn clear(&mut self, context: u32, mask: u32) {
         unsafe { import_clear(context, mask) }
@@ -125,6 +172,9 @@ impl Backend for ImportBackend {
     }
     fn is_lost(&self) -> bool {
         unsafe { import_is_lost() != 0 }
+    }
+    fn parameter(&mut self, pname: u32, index: u32) -> f64 {
+        unsafe { import_get_parameter(pname, index) }
     }
 }
 

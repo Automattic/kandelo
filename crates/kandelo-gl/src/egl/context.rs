@@ -351,7 +351,7 @@ impl Driver {
                     if self.contexts[&context].storage_count >= MAX_SURFACES_PER_CONTEXT {
                         return Err(EGL_BAD_ALLOC);
                     }
-                    create = Some((s.name(), s.storage_size()));
+                    create = Some((s.name(), s.storage_size(), s.depth_stencil()));
                 }
             }
         }
@@ -365,30 +365,37 @@ impl Driver {
                 self.release_current(dev, "eglMakeCurrent");
             }
         }
-        let size = (draw != NO_HANDLE).then(|| {
+        let info = (draw != NO_HANDLE).then(|| {
             let s = &self.surfaces[&draw];
-            (s.width, s.height)
+            let (depth, stencil) = s.depth_stencil();
+            gles::state::SurfaceInfo {
+                width: s.width,
+                height: s.height,
+                depth_bits: i32::from(depth),
+                stencil_bits: i32::from(stencil),
+            }
         });
         let name = if draw == NO_HANDLE { 0 } else { self.surfaces[&draw].name() };
         let c = self.contexts.get_mut(&context).expect("live");
-        if let Some((name, (width, height))) = create {
-            c.push(dev, "eglMakeCurrent", Command::SurfaceCreate { surface: name, width, height });
+        if let Some((name, (width, height), (depth_bits, stencil_bits))) = create {
+            let command = Command::SurfaceCreate { surface: name, width, height, depth_bits, stencil_bits };
+            c.push(dev, "eglMakeCurrent", command);
             c.storage_count += 1;
         }
         c.bind_name(dev, "eglMakeCurrent", name);
         c.thread = Some(me);
         c.surface = draw;
         if !c.made_current {
-            // §3.7.3: the first time, the viewport becomes the draw
-            // surface's size, or 0x0 surfaceless.
+            // §3.7.3: the first time, the viewport and scissor box become
+            // the draw surface's size, or 0x0 surfaceless.
             c.made_current = true;
-            let (width, height) = size.unwrap_or((0, 0));
+            let (width, height) = info.map_or((0, 0), |s| (s.width, s.height));
             c.gl.first_bind(width, height);
         }
         // The executor starts every context at viewport 0,0,0,0 (plan
         // ruling S6), so binding a surface encodes the GL viewport even
         // when it is the GL default.
-        c.gl.bind_surface(size);
+        c.gl.bind_surface(info);
         c.sync_gl(dev, "eglMakeCurrent");
         let kgpu = c.kgpu;
         if draw != NO_HANDLE {

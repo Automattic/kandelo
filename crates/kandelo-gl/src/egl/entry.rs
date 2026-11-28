@@ -12,8 +12,16 @@
 use super::thread::{self, DriverLock};
 use super::*;
 use crate::gles::{
-    glClear, glClearColor, glFinish, glFlush, glGetBooleanv, glGetError, glGetFloatv, glGetIntegerv, glGetString,
-    glReadPixels, glViewport,
+    glActiveTexture, glBindBuffer, glBindFramebuffer, glBindRenderbuffer, glBindTexture, glBlendColor,
+    glBlendEquation, glBlendEquationSeparate, glBlendFunc, glBlendFuncSeparate, glClear, glClearColor,
+    glClearDepthf, glClearStencil, glColorMask, glCullFace, glDepthFunc, glDepthMask, glDepthRangef, glDisable,
+    glDisableVertexAttribArray, glEnable, glEnableVertexAttribArray, glFinish, glFlush, glFrontFace,
+    glGetBooleanv, glGetError, glGetFloatv, glGetIntegerv, glGetString, glGetVertexAttribPointerv,
+    glGetVertexAttribfv, glGetVertexAttribiv, glHint, glIsEnabled, glLineWidth, glPixelStorei, glPolygonOffset,
+    glReadPixels, glSampleCoverage, glScissor, glStencilFunc, glStencilFuncSeparate, glStencilMask,
+    glStencilMaskSeparate, glStencilOp, glStencilOpSeparate, glUseProgram, glVertexAttrib1f, glVertexAttrib1fv,
+    glVertexAttrib2f, glVertexAttrib2fv, glVertexAttrib3f, glVertexAttrib3fv, glVertexAttrib4f, glVertexAttrib4fv,
+    glVertexAttribPointer, glViewport,
 };
 use crate::kgpu::KgpuDevice;
 use core::ffi::{CStr, c_char, c_void};
@@ -399,7 +407,15 @@ procs! {
     eglCreatePixmapSurface, eglCreatePbufferFromClientBuffer, eglBindTexImage, eglReleaseTexImage,
     eglSurfaceAttrib, eglCopyBuffers, eglWaitGL, eglWaitNative,
     glGetError, glGetString, glGetBooleanv, glGetIntegerv, glGetFloatv, glViewport, glClearColor,
-    glClear, glReadPixels, glFlush, glFinish,
+    glClear, glReadPixels, glFlush, glFinish, glActiveTexture, glBindBuffer, glBindFramebuffer,
+    glBindRenderbuffer, glBindTexture, glBlendColor, glBlendEquation, glBlendEquationSeparate, glBlendFunc,
+    glBlendFuncSeparate, glClearDepthf, glClearStencil, glColorMask, glCullFace, glDepthFunc, glDepthMask,
+    glDepthRangef, glDisable, glDisableVertexAttribArray, glEnable, glEnableVertexAttribArray, glFrontFace,
+    glGetVertexAttribfv, glGetVertexAttribiv, glGetVertexAttribPointerv, glHint, glIsEnabled, glLineWidth,
+    glPixelStorei, glPolygonOffset, glSampleCoverage, glScissor, glStencilFunc, glStencilFuncSeparate,
+    glStencilMask, glStencilMaskSeparate, glStencilOp, glStencilOpSeparate, glUseProgram, glVertexAttrib1f,
+    glVertexAttrib1fv, glVertexAttrib2f, glVertexAttrib2fv, glVertexAttrib3f, glVertexAttrib3fv,
+    glVertexAttrib4f, glVertexAttrib4fv, glVertexAttribPointer,
 }
 
 /// `eglGetProcAddress` over a name without its terminator: the address of

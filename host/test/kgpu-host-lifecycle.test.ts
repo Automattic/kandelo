@@ -7,8 +7,10 @@ import { describe, expect, it } from "vitest";
 import { KgpuHost, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { createWebgl2Backend } from "../src/kgpu/webgl2-backend";
-import { createWebGL2Context } from "./support/kgpu-webgl2-double";
-import { EEXIST, EIO, ENOENT } from "../src/kgpu/backend";
+import { createWebGL2Context, type DoubleRenderbuffer } from "./support/kgpu-webgl2-double";
+import { EEXIST, EINVAL, EIO, ENOENT } from "../src/kgpu/backend";
+
+const SCISSOR_TEST = 0x0c11, RGBA8 = 0x8058, DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0;
 
 /** A worker whose termination completes only when the test says so. */
 class HeldWorker extends MockWorkerHandle {
@@ -154,7 +156,7 @@ describe("WebGL 2 backend", () => {
     let losses = 0;
     const backend = createWebgl2Backend(context, () => { losses++; });
     expect(backend.createContext(1)).toBe(0);
-    expect(backend.createSurface(1, 1, 4, 4)).toBe(0);
+    expect(backend.createSurface(1, 1, 4, 4, 0, 0)).toBe(0);
     expect(backend.isLost()).toBe(false);
     context.canvas!.dispatchEvent(new Event("kgpu-test-lose"));
     context.canvas!.dispatchEvent(new Event("webglcontextlost"));
@@ -162,21 +164,28 @@ describe("WebGL 2 backend", () => {
     expect(backend.isLost()).toBe(true);
     // Nothing new is allocated on a lost renderer.
     expect(backend.createContext(2)).toBe(-EIO);
-    expect(backend.createSurface(1, 2, 4, 4)).toBe(-EIO);
+    expect(backend.createSurface(1, 2, 4, 4, 0, 0)).toBe(-EIO);
   });
 
-  /** The double, with every renderbuffer deletion recorded. */
+  /** The double, with every renderbuffer deletion and every renderbuffer
+   * given storage recorded. */
   function recordedDouble() {
     const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
     const inner = context.gl as unknown as Record<string, (...args: unknown[]) => unknown>;
     const deleted: unknown[] = [];
+    const storage: DoubleRenderbuffer[] = [];
+    let bound: DoubleRenderbuffer | null = null;
     const gl = new Proxy(inner, {
       get(target, key) {
         if (key === "deleteRenderbuffer") return (rb: unknown) => { deleted.push(rb); inner.deleteRenderbuffer!(rb); };
+        if (key === "bindRenderbuffer") return (t: number, rb: DoubleRenderbuffer) => { bound = rb; inner.bindRenderbuffer!(t, rb); };
+        if (key === "renderbufferStorage") {
+          return (...args: unknown[]) => { inner.renderbufferStorage!(...args); if (bound) storage.push(bound); };
+        }
         return Reflect.get(target, key);
       },
     });
-    return { context: { gl: gl as unknown as typeof context.gl, canvas: context.canvas }, deleted };
+    return { context: { gl: gl as unknown as typeof context.gl, canvas: context.canvas }, deleted, storage };
   }
 
   const read = (backend: ReturnType<typeof createWebgl2Backend>, context: number, w: number, h: number) => {
@@ -190,12 +199,12 @@ describe("WebGL 2 backend", () => {
     expect(backend.createContext(1)).toBe(0);
     expect(backend.createContext(1)).toBe(-EEXIST);
     expect(backend.createContext(2)).toBe(0);
-    expect(backend.createSurface(1, 5, 2, 2)).toBe(0);
-    expect(backend.createSurface(1, 5, 2, 2)).toBe(-EEXIST);
-    expect(backend.createSurface(1, 6, 3, 1)).toBe(0);
+    expect(backend.createSurface(1, 5, 2, 2, 0, 0)).toBe(0);
+    expect(backend.createSurface(1, 5, 2, 2, 0, 0)).toBe(-EEXIST);
+    expect(backend.createSurface(1, 6, 3, 1, 0, 0)).toBe(0);
     // Names are per context.
-    expect(backend.createSurface(2, 5, 1, 1)).toBe(0);
-    expect(backend.createSurface(3, 5, 1, 1)).toBe(-ENOENT);
+    expect(backend.createSurface(2, 5, 1, 1, 0, 0)).toBe(0);
+    expect(backend.createSurface(3, 5, 1, 1, 0, 0)).toBe(-ENOENT);
 
     backend.bindSurface(1, 5);
     backend.clearColor(1, 1, 0, 0, 1);
@@ -219,7 +228,7 @@ describe("WebGL 2 backend", () => {
     const backend = createWebgl2Backend(context);
     expect(backend.createContext(1)).toBe(0);
     expect(read(backend, 1, 1, 1).status).toBe(-ENOENT);
-    expect(backend.createSurface(1, 1, 1, 1)).toBe(0);
+    expect(backend.createSurface(1, 1, 1, 1, 0, 0)).toBe(0);
     expect(read(backend, 1, 1, 1).status).toBe(-ENOENT);
     backend.bindSurface(1, 1);
     expect(read(backend, 1, 1, 1).status).toBe(0);
@@ -230,7 +239,73 @@ describe("WebGL 2 backend", () => {
     expect(deleted).toHaveLength(1);
     expect(read(backend, 1, 1, 1).status).toBe(-ENOENT);
     // The name is free again.
-    expect(backend.createSurface(1, 1, 1, 1)).toBe(0);
+    expect(backend.createSurface(1, 1, 1, 1, 0, 0)).toBe(0);
+  });
+
+  it("clears only inside the scissor box, through the write masks", () => {
+    const backend = createWebgl2Backend(recordedDouble().context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createSurface(1, 1, 4, 4, 0, 0)).toBe(0);
+    backend.bindSurface(1, 1);
+    backend.clearColor(1, 1, 0, 0, 1);
+    backend.clear(1, 0x4000);
+    backend.scissor(1, 1, 1, 2, 2);
+    backend.setEnabled(1, SCISSOR_TEST, 1);
+    backend.colorMask(1, 0, 1, 0, 1);
+    backend.clearColor(1, 0, 1, 1, 1);
+    backend.clear(1, 0x4000);
+    const inside = (i: number) => [1, 2].includes(i % 4) && [1, 2].includes(Math.floor(i / 4));
+    expect(read(backend, 1, 4, 4)).toEqual({
+      status: 0,
+      pixels: Array.from({ length: 16 }, (_, i) => (inside(i) ? [255, 255, 0, 255] : [255, 0, 0, 255])).flat(),
+    });
+    // The state is the context's: another context clears everything.
+    expect(backend.createContext(2)).toBe(0);
+    expect(backend.createSurface(2, 1, 2, 1, 0, 0)).toBe(0);
+    backend.bindSurface(2, 1);
+    backend.clearColor(2, 0, 0, 1, 1);
+    backend.clear(2, 0x4000);
+    expect(read(backend, 2, 2, 1)).toEqual({ status: 0, pixels: fill([0, 0, 255, 255], 2) });
+    // And turning the test off clears the whole surface again.
+    backend.setEnabled(1, SCISSOR_TEST, 0);
+    backend.colorMask(1, 1, 1, 1, 1);
+    backend.clear(1, 0x4000);
+    expect(read(backend, 1, 4, 4)).toEqual({ status: 0, pixels: fill([0, 255, 255, 255], 16) });
+  });
+
+  it("gives a surface the depth and stencil buffers of its config, and clears them", () => {
+    const { context, storage } = recordedDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createSurface(1, 1, 2, 2, 0, 0)).toBe(0);
+    expect(backend.createSurface(1, 2, 2, 2, 24, 0)).toBe(0);
+    expect(backend.createSurface(1, 3, 2, 2, 24, 8)).toBe(0);
+    // RGBA8 for each, then DEPTH_COMPONENT24 and DEPTH24_STENCIL8.
+    expect(storage.map(s => s.format)).toEqual([RGBA8, RGBA8, DEPTH_COMPONENT24, RGBA8, DEPTH24_STENCIL8]);
+    backend.bindSurface(1, 3);
+    backend.clearDepth(1, 0.25);
+    backend.clearStencil(1, 0x1ff);
+    backend.stencilMask(1, 0x0f, 0xff);
+    backend.clear(1, 0x100 | 0x400);
+    const depthStencil = storage[4]!;
+    expect(Array.from(depthStencil.depth!)).toEqual([0.25, 0.25, 0.25, 0.25]);
+    // The stencil value masked to its 8 bits, through the front writemask.
+    expect(Array.from(depthStencil.stencil!)).toEqual([0x0f, 0x0f, 0x0f, 0x0f]);
+    // A depth mask of false keeps the depth buffer.
+    backend.depthMask(1, 0);
+    backend.clearDepth(1, 1);
+    backend.clear(1, 0x100);
+    expect(Array.from(depthStencil.depth!)).toEqual([0.25, 0.25, 0.25, 0.25]);
+    // The executor never asks for another size, but the backend refuses one.
+    expect(backend.createSurface(1, 4, 2, 2, 16, 0)).toBe(-EINVAL);
+  });
+
+  it("answers the renderer's parameters, one component at a time", () => {
+    const backend = createWebgl2Backend(createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0]);
+    expect(backend.getParameter(0x0d33, 0)).toBeGreaterThanOrEqual(4096);
+    expect(backend.getParameter(0x846d, 0)).toBe(1);
+    expect(backend.getParameter(0x846d, 1)).toBe(64);
+    expect(backend.getParameter(0x846d, 2)).toBeNaN();
   });
 
   it("releases every surface of a destroyed context, and only its own", () => {
@@ -238,8 +313,8 @@ describe("WebGL 2 backend", () => {
     const backend = createWebgl2Backend(context);
     expect(backend.createContext(1)).toBe(0);
     expect(backend.createContext(2)).toBe(0);
-    for (const name of [1, 2, 3]) expect(backend.createSurface(1, name, 1, 1)).toBe(0);
-    expect(backend.createSurface(2, 1, 1, 1)).toBe(0);
+    for (const name of [1, 2, 3]) expect(backend.createSurface(1, name, 1, 1, 0, 0)).toBe(0);
+    expect(backend.createSurface(2, 1, 1, 1, 0, 0)).toBe(0);
     backend.bindSurface(2, 1);
     backend.destroyContext(1);
     expect(deleted).toHaveLength(3);
@@ -247,6 +322,6 @@ describe("WebGL 2 backend", () => {
     expect(read(backend, 2, 1, 1).status).toBe(0);
     // The id may be accepted again, with no surfaces.
     expect(backend.createContext(1)).toBe(0);
-    expect(backend.createSurface(1, 1, 1, 1)).toBe(0);
+    expect(backend.createSurface(1, 1, 1, 1, 0, 0)).toBe(0);
   });
 });

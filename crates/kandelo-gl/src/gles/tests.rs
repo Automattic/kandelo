@@ -93,12 +93,16 @@ impl Gl {
         g
     }
 
+    /// Every context's submissions. The eglInitialize device probe's empty
+    /// one is not a context's, and is left out.
     fn submits(&self) -> Vec<(Vec<Command>, Vec<Buffer>)> {
         self.dev
             .log()
             .iter()
             .filter_map(|c| match c {
-                Call::Submit { commands, buffers, .. } => Some((commands.clone(), buffers.clone())),
+                Call::Submit { commands, buffers, .. } if !commands.is_empty() => {
+                    Some((commands.clone(), buffers.clone()))
+                }
                 _ => None,
             })
             .collect()
@@ -126,6 +130,11 @@ fn booleans(g: &mut impl Gpu, pname: GLenum) -> Vec<GLboolean> {
     v[..n].to_vec()
 }
 
+/// A wait on a context's work, not the eglInitialize probe's (context 1).
+fn is_context_wait(c: &Call) -> bool {
+    matches!(c, Call::Wait { context: 2.., .. })
+}
+
 fn diags() -> Vec<String> {
     crate::sys::take_diagnostics()
 }
@@ -146,7 +155,7 @@ fn clear_and_read_encodes_exact_stream() {
     let buffer = Buffer { addr: pixels.as_ptr() as usize as u64, len: 512, access: crate::kgpu::KGPU_ACCESS_WRITE };
     assert_eq!(g.submits(), [(
         vec![
-            Command::SurfaceCreate { surface: n, width: 16, height: 8 },
+            Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
             Command::SurfaceBind { surface: n },
             Command::Viewport { x: 0, y: 0, w: 16, h: 8 },
             Command::ClearColor { r: 0.2, g: 0.4, b: 0.6, a: 1.0 },
@@ -157,7 +166,7 @@ fn clear_and_read_encodes_exact_stream() {
     )]);
     // The read waited, forever, for exactly that submission, through the
     // unlocked wait.
-    assert_eq!(g.dev.log().last(), Some(&Call::Wait { context: 2, seqno: 1, timeout_ns: -1 }));
+    assert_eq!(g.dev.log().last(), Some(&Call::Wait { context: 2, seqno: 2, timeout_ns: -1 }));
     assert_eq!(g.waits, 1);
     assert!(diags().is_empty());
 }
@@ -207,7 +216,7 @@ fn get_calls_make_no_device_calls() {
     for _ in 0..3 {
         assert_eq!(get_error(&mut g), GL_NO_ERROR);
         assert!(get_string(&mut g, GL_VERSION).is_some());
-        for pname in state::MODELED_PNAMES {
+        for pname in state::PNAMES {
             let _ = (ints(&mut g, *pname), floats(&mut g, *pname), booleans(&mut g, *pname));
         }
         viewport(&mut g, 1, 1, 2, 2);
@@ -294,14 +303,14 @@ fn state_set_surfaceless_is_encoded_at_bind() {
     let name = g.drv.surface(s).unwrap().name();
     assert_eq!(g.submits(), [(
         vec![
-            Command::SurfaceCreate { surface: name, width: 4, height: 4 },
+            Command::SurfaceCreate { surface: name, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
             Command::SurfaceBind { surface: name },
             Command::Viewport { x: 1, y: 1, w: 2, h: 2 },
             Command::ClearColor { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
         ],
         vec![],
     )]);
-    assert!(!g.dev.log().iter().any(|c| matches!(c, Call::Wait { .. })), "glFlush does not wait");
+    assert!(!g.dev.log().iter().any(is_context_wait), "glFlush does not wait");
 }
 
 #[test]
@@ -539,7 +548,7 @@ fn finish_waits_for_the_last_submission() {
     flush(&mut g);
     // Nothing new is queued: finish waits for the flushed submission.
     finish(&mut g);
-    assert_eq!(g.dev.log().last(), Some(&Call::Wait { context: 2, seqno: 1, timeout_ns: -1 }));
+    assert_eq!(g.dev.log().last(), Some(&Call::Wait { context: 2, seqno: 2, timeout_ns: -1 }));
     assert_eq!((g.submits().len(), g.waits), (1, 1));
     // A context that never submitted has nothing to wait for.
     let mut g = Gl::current_surfaceless();
@@ -564,7 +573,8 @@ fn stream_auto_flushes_before_1mib() {
                 .map(|c| {
                     RECORD_HEADER_SIZE
                         + match c {
-                            Command::SurfaceCreate { .. } => 12,
+                            Command::SurfaceCreate { .. } => 16,
+                            Command::SetState(_) => 40,
                             Command::Viewport { .. } | Command::ClearColor { .. } => 16,
                             Command::ReadPixels { .. } => 20,
                             _ => 4,
@@ -577,7 +587,7 @@ fn stream_auto_flushes_before_1mib() {
     assert!(first + RECORD_HEADER_SIZE + 4 > KGPU_MAX_STREAM as usize, "it flushed only when full: {first}");
     let clears = submits.iter().flat_map(|(c, _)| c).filter(|c| matches!(c, Command::Clear { .. })).count();
     assert_eq!(clears, CLEARS, "no record lost at the boundary");
-    assert!(!g.dev.log().iter().any(|c| matches!(c, Call::Wait { .. })));
+    assert!(!g.dev.log().iter().any(is_context_wait));
 }
 
 #[test]
@@ -596,45 +606,6 @@ fn a_failed_auto_flush_loses_the_context() {
     assert_eq!(g.dev.calls(), calls);
     assert!(n > 80_000);
     assert_eq!(diags(), ["kandelo-gl: glClear: GPU context lost\n"]);
-}
-
-#[test]
-#[should_panic(expected = "glGetIntegerv 0x0b21 not implemented")]
-fn unmodeled_valid_pname_aborts() {
-    let (mut g, _) = Gl::current_pbuffer(4, 4);
-    let _ = get(&mut g, "glGetIntegerv", GL_LINE_WIDTH);
-}
-
-#[test]
-fn unmodeled_pname_aborts_after_releasing_the_lock() {
-    // The shared driver's Mutex stands for the driver lock: aborting while
-    // holding it would poison it.
-    let (g, _) = Gl::current_pbuffer(4, 4);
-    let shared = Mutex::new(g);
-    let unmodeled = || get(&mut &shared, "glGetIntegerv", GL_LINE_WIDTH);
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(unmodeled));
-    assert!(r.is_err());
-    assert!(!shared.is_poisoned(), "not_implemented ran under the driver lock");
-    assert_eq!(diags(), ["kandelo-gl: glGetIntegerv 0x0b21 not implemented
-"]);
-}
-
-#[test]
-fn every_unmodeled_pname_is_a_valid_one() {
-    // A pname is modeled or unmodeled, never both, and every one is a GLES
-    // 2.0 token (checked against gl2.h below).
-    for p in state::UNMODELED_PNAMES {
-        assert!(!state::MODELED_PNAMES.contains(p), "{p:#x}");
-        assert!(HEADER_TOKENS.iter().any(|&(_, v)| v == *p), "{p:#x}");
-    }
-    let (mut g, _) = Gl::current_pbuffer(4, 4);
-    for p in state::UNMODELED_PNAMES {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| get(&mut g, "glGetFloatv", *p)));
-        assert!(r.is_err(), "{p:#x} must not be answered");
-    }
-    let lines = diags();
-    assert_eq!(lines.len(), state::UNMODELED_PNAMES.len());
-    assert_eq!(lines[0], format!("kandelo-gl: glGetFloatv {:#06x} not implemented\n", state::UNMODELED_PNAMES[0]));
 }
 
 #[test]
@@ -880,4 +851,640 @@ fn gl_calls_in_a_fork_child_are_noops() {
     clear(&mut g, GL_COLOR_BUFFER_BIT);
     finish(&mut g);
     assert_eq!(g.dev.calls(), calls);
+}
+
+// ---------------------------------------------------------------------
+// The whole context state (GLES 2.0.25 tables 6.2-6.24).
+
+/// Runs `f` on the current context's GL state.
+fn gl<R>(g: &mut impl Gpu, f: impl FnOnce(&mut State) -> R) -> R {
+    state(g, f).expect("a current context")
+}
+
+/// A pname's expected initial value, in the type its table gives it.
+#[derive(Clone, Copy, Debug)]
+enum Initial {
+    I(&'static [i32]),
+    F(&'static [f32]),
+    B(&'static [bool]),
+}
+use Initial::{B, F, I};
+
+const MAXU: i32 = i32::MAX;
+
+/// Every pname tables 6.2-6.24 query with GetBooleanv, GetIntegerv or
+/// GetFloatv (and the IsEnabled capabilities, which §6.2 says those
+/// commands return too), with its initial value for a context first made
+/// current with a 16x8 pbuffer of config 1 (RGBA8888, no depth or
+/// stencil). A Z+ mask of all ones reads back as `i32::MAX` from
+/// GetIntegerv (§6.1.2: the nearest representable value).
+const TABLE: &[(&str, GLenum, Initial)] = &[
+    // 6.2 Vertex array data.
+    ("ARRAY_BUFFER_BINDING", GL_ARRAY_BUFFER_BINDING, I(&[0])),
+    ("ELEMENT_ARRAY_BUFFER_BINDING", GL_ELEMENT_ARRAY_BUFFER_BINDING, I(&[0])),
+    // 6.4 Transformation.
+    ("VIEWPORT", GL_VIEWPORT, I(&[0, 0, 16, 8])),
+    ("DEPTH_RANGE", GL_DEPTH_RANGE, F(&[0.0, 1.0])),
+    // 6.5 Rasterization.
+    ("LINE_WIDTH", GL_LINE_WIDTH, F(&[1.0])),
+    ("CULL_FACE", GL_CULL_FACE, B(&[false])),
+    ("CULL_FACE_MODE", GL_CULL_FACE_MODE, I(&[GL_BACK as i32])),
+    ("FRONT_FACE", GL_FRONT_FACE, I(&[GL_CCW as i32])),
+    ("POLYGON_OFFSET_FACTOR", GL_POLYGON_OFFSET_FACTOR, F(&[0.0])),
+    ("POLYGON_OFFSET_UNITS", GL_POLYGON_OFFSET_UNITS, F(&[0.0])),
+    ("POLYGON_OFFSET_FILL", GL_POLYGON_OFFSET_FILL, B(&[false])),
+    // 6.6 Multisampling.
+    ("SAMPLE_ALPHA_TO_COVERAGE", GL_SAMPLE_ALPHA_TO_COVERAGE, B(&[false])),
+    ("SAMPLE_COVERAGE", GL_SAMPLE_COVERAGE, B(&[false])),
+    ("SAMPLE_COVERAGE_VALUE", GL_SAMPLE_COVERAGE_VALUE, F(&[1.0])),
+    ("SAMPLE_COVERAGE_INVERT", GL_SAMPLE_COVERAGE_INVERT, B(&[false])),
+    // 6.7, 6.9 Textures.
+    ("TEXTURE_BINDING_2D", GL_TEXTURE_BINDING_2D, I(&[0])),
+    ("TEXTURE_BINDING_CUBE_MAP", GL_TEXTURE_BINDING_CUBE_MAP, I(&[0])),
+    ("ACTIVE_TEXTURE", GL_ACTIVE_TEXTURE, I(&[GL_TEXTURE0 as i32])),
+    // 6.10 Pixel operations.
+    ("SCISSOR_TEST", GL_SCISSOR_TEST, B(&[false])),
+    ("SCISSOR_BOX", GL_SCISSOR_BOX, I(&[0, 0, 16, 8])),
+    ("STENCIL_TEST", GL_STENCIL_TEST, B(&[false])),
+    ("STENCIL_FUNC", GL_STENCIL_FUNC, I(&[GL_ALWAYS as i32])),
+    ("STENCIL_VALUE_MASK", GL_STENCIL_VALUE_MASK, I(&[MAXU])),
+    ("STENCIL_REF", GL_STENCIL_REF, I(&[0])),
+    ("STENCIL_FAIL", GL_STENCIL_FAIL, I(&[GL_KEEP as i32])),
+    ("STENCIL_PASS_DEPTH_FAIL", GL_STENCIL_PASS_DEPTH_FAIL, I(&[GL_KEEP as i32])),
+    ("STENCIL_PASS_DEPTH_PASS", GL_STENCIL_PASS_DEPTH_PASS, I(&[GL_KEEP as i32])),
+    ("STENCIL_BACK_FUNC", GL_STENCIL_BACK_FUNC, I(&[GL_ALWAYS as i32])),
+    ("STENCIL_BACK_VALUE_MASK", GL_STENCIL_BACK_VALUE_MASK, I(&[MAXU])),
+    ("STENCIL_BACK_REF", GL_STENCIL_BACK_REF, I(&[0])),
+    ("STENCIL_BACK_FAIL", GL_STENCIL_BACK_FAIL, I(&[GL_KEEP as i32])),
+    ("STENCIL_BACK_PASS_DEPTH_FAIL", GL_STENCIL_BACK_PASS_DEPTH_FAIL, I(&[GL_KEEP as i32])),
+    ("STENCIL_BACK_PASS_DEPTH_PASS", GL_STENCIL_BACK_PASS_DEPTH_PASS, I(&[GL_KEEP as i32])),
+    ("DEPTH_TEST", GL_DEPTH_TEST, B(&[false])),
+    ("DEPTH_FUNC", GL_DEPTH_FUNC, I(&[GL_LESS as i32])),
+    // 6.11 Pixel operations (cont.).
+    ("BLEND", GL_BLEND, B(&[false])),
+    ("BLEND_SRC_RGB", GL_BLEND_SRC_RGB, I(&[GL_ONE as i32])),
+    ("BLEND_SRC_ALPHA", GL_BLEND_SRC_ALPHA, I(&[GL_ONE as i32])),
+    ("BLEND_DST_RGB", GL_BLEND_DST_RGB, I(&[GL_ZERO as i32])),
+    ("BLEND_DST_ALPHA", GL_BLEND_DST_ALPHA, I(&[GL_ZERO as i32])),
+    ("BLEND_EQUATION_RGB", GL_BLEND_EQUATION_RGB, I(&[GL_FUNC_ADD as i32])),
+    ("BLEND_EQUATION_ALPHA", GL_BLEND_EQUATION_ALPHA, I(&[GL_FUNC_ADD as i32])),
+    ("BLEND_COLOR", GL_BLEND_COLOR, F(&[0.0; 4])),
+    ("DITHER", GL_DITHER, B(&[true])),
+    // 6.12 Framebuffer control.
+    ("COLOR_WRITEMASK", GL_COLOR_WRITEMASK, B(&[true; 4])),
+    ("DEPTH_WRITEMASK", GL_DEPTH_WRITEMASK, B(&[true])),
+    ("STENCIL_WRITEMASK", GL_STENCIL_WRITEMASK, I(&[MAXU])),
+    ("STENCIL_BACK_WRITEMASK", GL_STENCIL_BACK_WRITEMASK, I(&[MAXU])),
+    ("COLOR_CLEAR_VALUE", GL_COLOR_CLEAR_VALUE, F(&[0.0; 4])),
+    ("DEPTH_CLEAR_VALUE", GL_DEPTH_CLEAR_VALUE, F(&[1.0])),
+    ("STENCIL_CLEAR_VALUE", GL_STENCIL_CLEAR_VALUE, I(&[0])),
+    // 6.13 Pixels.
+    ("UNPACK_ALIGNMENT", GL_UNPACK_ALIGNMENT, I(&[4])),
+    ("PACK_ALIGNMENT", GL_PACK_ALIGNMENT, I(&[4])),
+    // 6.15 Program object state.
+    ("CURRENT_PROGRAM", GL_CURRENT_PROGRAM, I(&[0])),
+    // 6.17 Hints.
+    ("GENERATE_MIPMAP_HINT", GL_GENERATE_MIPMAP_HINT, I(&[GL_DONT_CARE as i32])),
+    // 6.18-6.20 Implementation-dependent values.
+    ("SUBPIXEL_BITS", GL_SUBPIXEL_BITS, I(&[4])),
+    ("MAX_TEXTURE_SIZE", GL_MAX_TEXTURE_SIZE, I(&[4096])),
+    ("MAX_CUBE_MAP_TEXTURE_SIZE", GL_MAX_CUBE_MAP_TEXTURE_SIZE, I(&[4096])),
+    ("MAX_VIEWPORT_DIMS", GL_MAX_VIEWPORT_DIMS, I(&[4096, 4096])),
+    ("ALIASED_POINT_SIZE_RANGE", GL_ALIASED_POINT_SIZE_RANGE, F(&[1.0, 64.0])),
+    ("ALIASED_LINE_WIDTH_RANGE", GL_ALIASED_LINE_WIDTH_RANGE, F(&[1.0, 1.0])),
+    ("SAMPLE_BUFFERS", GL_SAMPLE_BUFFERS, I(&[0])),
+    ("SAMPLES", GL_SAMPLES, I(&[0])),
+    ("COMPRESSED_TEXTURE_FORMATS", GL_COMPRESSED_TEXTURE_FORMATS, I(&[])),
+    ("NUM_COMPRESSED_TEXTURE_FORMATS", GL_NUM_COMPRESSED_TEXTURE_FORMATS, I(&[0])),
+    ("SHADER_BINARY_FORMATS", GL_SHADER_BINARY_FORMATS, I(&[])),
+    ("NUM_SHADER_BINARY_FORMATS", GL_NUM_SHADER_BINARY_FORMATS, I(&[0])),
+    ("SHADER_COMPILER", GL_SHADER_COMPILER, B(&[true])),
+    ("MAX_VERTEX_ATTRIBS", GL_MAX_VERTEX_ATTRIBS, I(&[16])),
+    ("MAX_VERTEX_UNIFORM_VECTORS", GL_MAX_VERTEX_UNIFORM_VECTORS, I(&[256])),
+    ("MAX_VARYING_VECTORS", GL_MAX_VARYING_VECTORS, I(&[15])),
+    ("MAX_COMBINED_TEXTURE_IMAGE_UNITS", GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, I(&[32])),
+    ("MAX_VERTEX_TEXTURE_IMAGE_UNITS", GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, I(&[16])),
+    ("MAX_TEXTURE_IMAGE_UNITS", GL_MAX_TEXTURE_IMAGE_UNITS, I(&[16])),
+    ("MAX_FRAGMENT_UNIFORM_VECTORS", GL_MAX_FRAGMENT_UNIFORM_VECTORS, I(&[224])),
+    ("MAX_RENDERBUFFER_SIZE", GL_MAX_RENDERBUFFER_SIZE, I(&[4096])),
+    // 6.21 Implementation-dependent pixel depths.
+    ("RED_BITS", GL_RED_BITS, I(&[8])),
+    ("GREEN_BITS", GL_GREEN_BITS, I(&[8])),
+    ("BLUE_BITS", GL_BLUE_BITS, I(&[8])),
+    ("ALPHA_BITS", GL_ALPHA_BITS, I(&[8])),
+    ("DEPTH_BITS", GL_DEPTH_BITS, I(&[0])),
+    ("STENCIL_BITS", GL_STENCIL_BITS, I(&[0])),
+    ("IMPLEMENTATION_COLOR_READ_TYPE", GL_IMPLEMENTATION_COLOR_READ_TYPE, I(&[GL_UNSIGNED_BYTE as i32])),
+    ("IMPLEMENTATION_COLOR_READ_FORMAT", GL_IMPLEMENTATION_COLOR_READ_FORMAT, I(&[GL_RGBA as i32])),
+    // 6.23, 6.24 Renderbuffer and framebuffer bindings.
+    ("RENDERBUFFER_BINDING", GL_RENDERBUFFER_BINDING, I(&[0])),
+    ("FRAMEBUFFER_BINDING", GL_FRAMEBUFFER_BINDING, I(&[0])),
+];
+
+#[test]
+fn every_state_table_pname_is_queryable() {
+    // The table, the model's list and gl2.h agree.
+    let mut table: Vec<GLenum> = TABLE.iter().map(|&(_, p, _)| p).collect();
+    let mut model = state::PNAMES.to_vec();
+    table.sort_unstable();
+    model.sort_unstable();
+    assert_eq!(table, model, "every table pname is modeled, and only those");
+    for &(name, pname, _) in TABLE {
+        assert_eq!(HEADER_TOKENS.iter().find(|&&(n, _)| n == format!("GL_{name}")).map(|&(_, v)| v), Some(pname), "{name}");
+    }
+    // Each answers all three Gets, with the same number of values, and no
+    // error.
+    let (mut g, _) = Gl::current_pbuffer(16, 8);
+    for &(name, pname, initial) in TABLE {
+        let n = match initial {
+            I(v) => v.len(),
+            F(v) => v.len(),
+            B(v) => v.len(),
+        };
+        assert_eq!(ints(&mut g, pname).len(), n, "{name}");
+        assert_eq!(floats(&mut g, pname).len(), n, "{name}");
+        assert_eq!(booleans(&mut g, pname).len(), n, "{name}");
+        assert_eq!(get_error(&mut g), GL_NO_ERROR, "{name}");
+    }
+    // Anything else is not a pname: GL_INVALID_ENUM, nothing written.
+    for bad in [0x1234, GL_TEXTURE_2D, GL_ARRAY_BUFFER, GL_VERTEX_ATTRIB_ARRAY_ENABLED, GL_BLEND_EQUATION + 1] {
+        assert!(get(&mut g, "glGetIntegerv", bad).is_none(), "{bad:#x}");
+        assert_eq!(get_error(&mut g), GL_INVALID_ENUM, "{bad:#x}");
+    }
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn initial_values_match_tables() {
+    let (mut g, _) = Gl::current_pbuffer(16, 8);
+    for &(name, pname, initial) in TABLE {
+        match initial {
+            I(v) => assert_eq!(ints(&mut g, pname), v, "{name}"),
+            F(v) => assert_eq!(floats(&mut g, pname), v, "{name}"),
+            B(v) => {
+                let want: Vec<GLboolean> = v.iter().map(|&b| if b { GL_TRUE } else { GL_FALSE }).collect();
+                assert_eq!(booleans(&mut g, pname), want, "{name}")
+            }
+        }
+    }
+    // §6.1.2 conversions of the non-integer kinds.
+    assert_eq!(floats(&mut g, GL_STENCIL_WRITEMASK), [4_294_967_295.0], "a Z+ mask is unsigned");
+    assert_eq!(ints(&mut g, GL_DEPTH_RANGE), [0, i32::MAX], "Table 4.4's INT rule");
+    assert_eq!(ints(&mut g, GL_DEPTH_CLEAR_VALUE), [i32::MAX]);
+    assert_eq!(ints(&mut g, GL_SAMPLE_COVERAGE_VALUE), [1], "rounded, not the INT rule");
+    assert_eq!(ints(&mut g, GL_COLOR_WRITEMASK), [1; 4]);
+    assert_eq!(floats(&mut g, GL_DITHER), [1.0]);
+    assert_eq!(booleans(&mut g, GL_CULL_FACE_MODE), [GL_TRUE]);
+    // Line width rounds to the nearest integer.
+    gl(&mut g, |s| s.line_width(2.5));
+    assert_eq!((ints(&mut g, GL_LINE_WIDTH), floats(&mut g, GL_LINE_WIDTH)), (vec![3], vec![2.5]));
+    gl(&mut g, |s| s.polygon_offset(-1.5, 1e20));
+    assert_eq!(ints(&mut g, GL_POLYGON_OFFSET_FACTOR), [-2]);
+    assert_eq!(ints(&mut g, GL_POLYGON_OFFSET_UNITS), [i32::MAX], "too large: the nearest representable");
+    // The surfaceless initial viewport and scissor box are 0x0 (EGL 1.5
+    // §3.7.3), and there is no color buffer.
+    let mut g = Gl::current_surfaceless();
+    assert_eq!(ints(&mut g, GL_SCISSOR_BOX), [0, 0, 0, 0]);
+    assert_eq!(ints(&mut g, GL_RED_BITS), [0]);
+}
+
+#[test]
+fn enable_disable_isenabled_all_caps() {
+    let caps = [
+        (GL_CULL_FACE, false),
+        (GL_POLYGON_OFFSET_FILL, false),
+        (GL_SAMPLE_ALPHA_TO_COVERAGE, false),
+        (GL_SAMPLE_COVERAGE, false),
+        (GL_SCISSOR_TEST, false),
+        (GL_STENCIL_TEST, false),
+        (GL_DEPTH_TEST, false),
+        (GL_BLEND, false),
+        (GL_DITHER, true),
+    ];
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let b = |on: bool| if on { GL_TRUE } else { GL_FALSE };
+    for (cap, initial) in caps {
+        assert_eq!(gl(&mut g, |s| s.is_enabled(cap)), b(initial), "{cap:#x}");
+        gl(&mut g, |s| s.enable(cap, true));
+        assert_eq!(gl(&mut g, |s| s.is_enabled(cap)), GL_TRUE, "{cap:#x}");
+        assert_eq!(booleans(&mut g, cap), [GL_TRUE]);
+        // The others are untouched.
+        for (other, initial) in caps {
+            if other != cap {
+                assert_eq!(gl(&mut g, |s| s.is_enabled(other)), b(initial), "{cap:#x} changed {other:#x}");
+            }
+        }
+        gl(&mut g, |s| s.enable(cap, false));
+        assert_eq!(gl(&mut g, |s| s.is_enabled(cap)), GL_FALSE, "{cap:#x}");
+        gl(&mut g, |s| s.enable(cap, initial));
+    }
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    // GL_TEXTURE_2D is an ES 1.x capability, not an ES 2.0 one.
+    for bad in [GL_TEXTURE_2D, 0x1234, GL_SCISSOR_BOX] {
+        gl(&mut g, |s| s.enable(bad, true));
+        assert_eq!(get_error(&mut g), GL_INVALID_ENUM, "{bad:#x}");
+        gl(&mut g, |s| s.enable(bad, false));
+        assert_eq!(get_error(&mut g), GL_INVALID_ENUM, "{bad:#x}");
+        assert_eq!(gl(&mut g, |s| s.is_enabled(bad)), GL_FALSE);
+        assert_eq!(get_error(&mut g), GL_INVALID_ENUM, "{bad:#x}");
+    }
+}
+
+#[test]
+fn invalid_enums_and_values() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let check = |g: &mut Gl, what: &str, f: &dyn Fn(&mut State), error: GLenum| {
+        let before: Vec<Vec<i32>> = TABLE.iter().map(|&(_, p, _)| ints(g, p)).collect();
+        gl(g, |s| f(s));
+        assert_eq!(get_error(g), error, "{what}");
+        let after: Vec<Vec<i32>> = TABLE.iter().map(|&(_, p, _)| ints(g, p)).collect();
+        assert_eq!(before, after, "{what}: a refused call changes nothing");
+    };
+    use GL_INVALID_ENUM as E;
+    use GL_INVALID_VALUE as V;
+    check(&mut g, "blend func bad factor", &|s| s.blend_func_separate(0x1234, GL_ZERO, GL_ONE, GL_ZERO), E);
+    check(&mut g, "blend func bad dst", &|s| s.blend_func_separate(GL_ONE, GL_ONE, GL_ONE, 0x0302 + 0x100), E);
+    // Table 4.2: SRC_ALPHA_SATURATE is a source factor only.
+    check(&mut g, "saturate as destination", &|s| s.blend_func_separate(GL_ONE, GL_SRC_ALPHA_SATURATE, GL_ONE, GL_ZERO), E);
+    check(&mut g, "blend equation MIN (ES 3.0)", &|s| s.blend_equation_separate(0x8007, GL_FUNC_ADD), E);
+    check(&mut g, "blend equation alpha", &|s| s.blend_equation_separate(GL_FUNC_ADD, 0), E);
+    check(&mut g, "cull face", &|s| s.cull_face(GL_CCW), E);
+    check(&mut g, "front face", &|s| s.front_face(GL_BACK), E);
+    check(&mut g, "depth func", &|s| s.depth_func(GL_KEEP), E);
+    check(&mut g, "negative line width", &|s| s.line_width(-1.0), V);
+    check(&mut g, "zero line width", &|s| s.line_width(0.0), V);
+    check(&mut g, "NaN line width", &|s| s.line_width(f32::NAN), V);
+    check(&mut g, "stencil func bad face", &|s| s.stencil_func_separate(GL_CCW, GL_ALWAYS, 0, 1), E);
+    check(&mut g, "stencil func bad func", &|s| s.stencil_func_separate(GL_FRONT, GL_KEEP, 0, 1), E);
+    check(&mut g, "stencil mask bad face", &|s| s.stencil_mask_separate(GL_ZERO, 1), E);
+    check(&mut g, "stencil op bad op", &|s| s.stencil_op_separate(GL_BACK, GL_KEEP, GL_ALWAYS, GL_KEEP), E);
+    check(&mut g, "stencil op bad face", &|s| s.stencil_op_separate(GL_DEPTH_TEST, GL_KEEP, GL_KEEP, GL_KEEP), E);
+    check(&mut g, "hint target", &|s| s.hint(GL_DITHER, GL_NICEST), E);
+    check(&mut g, "hint mode", &|s| s.hint(GL_GENERATE_MIPMAP_HINT, GL_ONE), E);
+    check(&mut g, "pixel store pname", &|s| s.pixel_store(GL_SCISSOR_BOX, 4), E);
+    check(&mut g, "pixel store value", &|s| s.pixel_store(GL_PACK_ALIGNMENT, 3), V);
+    check(&mut g, "pixel store 16", &|s| s.pixel_store(GL_UNPACK_ALIGNMENT, 16), V);
+    check(&mut g, "negative scissor", &|s| s.scissor(0, 0, -1, 1), V);
+    check(&mut g, "active texture past the units", &|s| s.active_texture(GL_TEXTURE0 + 32), E);
+    check(&mut g, "active texture below TEXTURE0", &|s| s.active_texture(GL_TEXTURE0 - 1), E);
+    check(&mut g, "bind buffer target", &|s| s.bind_buffer(GL_TEXTURE_2D, 1), E);
+    check(&mut g, "bind texture target", &|s| s.bind_texture(GL_ARRAY_BUFFER, 1), E);
+    check(&mut g, "bind framebuffer target", &|s| s.bind_framebuffer(GL_RENDERBUFFER, 1), E);
+    check(&mut g, "bind renderbuffer target", &|s| s.bind_renderbuffer(GL_FRAMEBUFFER, 1), E);
+    check(&mut g, "use a program that does not exist", &|s| s.use_program(1), V);
+    check(&mut g, "attrib index", &|s| s.enable_vertex_attrib_array(16, true), V);
+    check(&mut g, "attrib pointer size", &|s| s.vertex_attrib_pointer(0, 5, GL_FLOAT, false, 0, 0), V);
+    check(&mut g, "attrib pointer stride", &|s| s.vertex_attrib_pointer(0, 4, GL_FLOAT, false, -4, 0), V);
+    check(&mut g, "attrib pointer type", &|s| s.vertex_attrib_pointer(0, 4, 0x1404, false, 0, 0), E);
+    check(&mut g, "attrib value index", &|s| s.vertex_attrib(16, [1.0; 4]), V);
+    // Valid calls at the edges are not errors.
+    for f in [
+        &(|s: &mut State| s.blend_func_separate(GL_SRC_ALPHA_SATURATE, GL_ONE_MINUS_CONSTANT_ALPHA, GL_CONSTANT_COLOR, GL_DST_ALPHA))
+            as &dyn Fn(&mut State),
+        &|s| s.active_texture(GL_TEXTURE0 + 31),
+        &|s| s.pixel_store(GL_PACK_ALIGNMENT, 8),
+        &|s| s.stencil_func_separate(GL_FRONT_AND_BACK, GL_NEVER, -5, 0),
+        &|s| s.use_program(0),
+        &|s| s.vertex_attrib_pointer(15, 1, GL_FIXED, true, 0, 0x10),
+        &|s| s.line_width(1e9),
+        &|s| s.scissor(-5, -5, 0, 0),
+    ] {
+        gl(&mut g, f);
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    }
+}
+
+#[test]
+fn setters_store_and_clamp_as_the_spec_says() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    gl(&mut g, |s| {
+        s.blend_color(-1.0, 0.5, 2.0, f32::NAN);
+        s.depth_range(1.5, -0.5);
+        s.clear_depth(2.0);
+        s.sample_coverage(-3.0, true);
+        s.color_mask(GL_FALSE, 7, GL_TRUE, GL_FALSE);
+        s.depth_mask(2);
+        s.clear_stencil(-1);
+        s.stencil_func_separate(GL_BACK, GL_GEQUAL, 3, 0xF0);
+        s.stencil_op_separate(GL_FRONT, GL_INCR_WRAP, GL_INVERT, GL_DECR);
+        s.stencil_mask_separate(GL_FRONT, 0x0F);
+        s.blend_equation_separate(GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT);
+        s.hint(GL_GENERATE_MIPMAP_HINT, GL_NICEST);
+        s.pixel_store(GL_UNPACK_ALIGNMENT, 1);
+    });
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(floats(&mut g, GL_BLEND_COLOR), [0.0, 0.5, 1.0, 0.0], "clampf");
+    assert_eq!(floats(&mut g, GL_DEPTH_RANGE), [1.0, 0.0], "clamped, not reordered");
+    assert_eq!(floats(&mut g, GL_DEPTH_CLEAR_VALUE), [1.0]);
+    assert_eq!(floats(&mut g, GL_SAMPLE_COVERAGE_VALUE), [0.0]);
+    assert_eq!(booleans(&mut g, GL_SAMPLE_COVERAGE_INVERT), [GL_TRUE]);
+    assert_eq!(booleans(&mut g, GL_COLOR_WRITEMASK), [GL_FALSE, GL_TRUE, GL_TRUE, GL_FALSE]);
+    assert_eq!(booleans(&mut g, GL_DEPTH_WRITEMASK), [GL_TRUE]);
+    // The clear value is kept as given; a clear masks it to the buffer.
+    assert_eq!(ints(&mut g, GL_STENCIL_CLEAR_VALUE), [-1]);
+    // Only the back face changed.
+    assert_eq!(ints(&mut g, GL_STENCIL_BACK_FUNC), [GL_GEQUAL as i32]);
+    assert_eq!(ints(&mut g, GL_STENCIL_FUNC), [GL_ALWAYS as i32]);
+    assert_eq!(ints(&mut g, GL_STENCIL_BACK_VALUE_MASK), [0xF0]);
+    // §4.1.4: a query of ref clamps it to the stencil bits, none here.
+    assert_eq!(ints(&mut g, GL_STENCIL_BACK_REF), [0]);
+    assert_eq!(ints(&mut g, GL_STENCIL_FAIL), [GL_INCR_WRAP as i32]);
+    assert_eq!(ints(&mut g, GL_STENCIL_PASS_DEPTH_FAIL), [GL_INVERT as i32]);
+    assert_eq!(ints(&mut g, GL_STENCIL_PASS_DEPTH_PASS), [GL_DECR as i32]);
+    assert_eq!(ints(&mut g, GL_STENCIL_BACK_FAIL), [GL_KEEP as i32]);
+    assert_eq!(ints(&mut g, GL_STENCIL_WRITEMASK), [0x0F]);
+    assert_eq!(ints(&mut g, GL_STENCIL_BACK_WRITEMASK), [i32::MAX]);
+    assert_eq!(ints(&mut g, GL_BLEND_EQUATION_RGB), [GL_FUNC_SUBTRACT as i32]);
+    assert_eq!(ints(&mut g, GL_BLEND_EQUATION_ALPHA), [GL_FUNC_REVERSE_SUBTRACT as i32]);
+    assert_eq!(ints(&mut g, GL_GENERATE_MIPMAP_HINT), [GL_NICEST as i32]);
+    assert_eq!(ints(&mut g, GL_UNPACK_ALIGNMENT), [1]);
+    // The single-face forms set both faces.
+    gl(&mut g, |s| {
+        s.stencil_func_separate(GL_FRONT_AND_BACK, GL_EQUAL, 1, 3);
+        s.stencil_mask_separate(GL_FRONT_AND_BACK, 0x5);
+        s.blend_func_separate(GL_SRC_COLOR, GL_DST_COLOR, GL_SRC_COLOR, GL_DST_COLOR);
+    });
+    for pname in [GL_STENCIL_FUNC, GL_STENCIL_BACK_FUNC] {
+        assert_eq!(ints(&mut g, pname), [GL_EQUAL as i32]);
+    }
+    for pname in [GL_STENCIL_WRITEMASK, GL_STENCIL_BACK_WRITEMASK] {
+        assert_eq!(ints(&mut g, pname), [5]);
+    }
+    for pname in [GL_BLEND_SRC_RGB, GL_BLEND_SRC_ALPHA] {
+        assert_eq!(ints(&mut g, pname), [GL_SRC_COLOR as i32]);
+    }
+}
+
+#[test]
+fn bindings_create_names_and_check_targets() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    gl(&mut g, |s| {
+        s.bind_buffer(GL_ARRAY_BUFFER, 5);
+        s.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 6);
+        s.bind_renderbuffer(GL_RENDERBUFFER, 7);
+        s.bind_texture(GL_TEXTURE_2D, 3);
+        s.active_texture(GL_TEXTURE0 + 31);
+        s.bind_texture(GL_TEXTURE_CUBE_MAP, 4);
+    });
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(ints(&mut g, GL_ARRAY_BUFFER_BINDING), [5]);
+    assert_eq!(ints(&mut g, GL_ELEMENT_ARRAY_BUFFER_BINDING), [6]);
+    assert_eq!(ints(&mut g, GL_RENDERBUFFER_BINDING), [7]);
+    // Texture bindings are per unit.
+    assert_eq!(ints(&mut g, GL_ACTIVE_TEXTURE), [GL_TEXTURE0 as i32 + 31]);
+    assert_eq!((ints(&mut g, GL_TEXTURE_BINDING_2D), ints(&mut g, GL_TEXTURE_BINDING_CUBE_MAP)), (vec![0], vec![4]));
+    gl(&mut g, |s| s.active_texture(GL_TEXTURE0));
+    assert_eq!((ints(&mut g, GL_TEXTURE_BINDING_2D), ints(&mut g, GL_TEXTURE_BINDING_CUBE_MAP)), (vec![3], vec![0]));
+    // §3.7.13: a texture is the target it was first bound to.
+    gl(&mut g, |s| s.bind_texture(GL_TEXTURE_CUBE_MAP, 3));
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    assert_eq!(ints(&mut g, GL_TEXTURE_BINDING_CUBE_MAP), [0]);
+    gl(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, 4));
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    // Binding 0 (dEQP's per-case reset) is always valid.
+    gl(&mut g, |s| {
+        for target in [GL_TEXTURE_2D, GL_TEXTURE_CUBE_MAP] {
+            s.bind_texture(target, 0);
+        }
+        s.bind_buffer(GL_ARRAY_BUFFER, 0);
+        s.bind_framebuffer(GL_FRAMEBUFFER, 0);
+        s.bind_renderbuffer(GL_RENDERBUFFER, 0);
+        s.use_program(0);
+    });
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(ints(&mut g, GL_TEXTURE_BINDING_2D), [0]);
+    // A framebuffer object has no attachments yet: no bits, and it is
+    // incomplete, so clears and reads fail (§4.4.5).
+    gl(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 9));
+    assert_eq!(ints(&mut g, GL_FRAMEBUFFER_BINDING), [9]);
+    assert_eq!(ints(&mut g, GL_RED_BITS), [0]);
+    let queued = g.queued();
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert_eq!(get_error(&mut g), GL_INVALID_FRAMEBUFFER_OPERATION);
+    let mut pixels = [0u8; 4];
+    read(&mut g, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &mut pixels);
+    assert_eq!(get_error(&mut g), GL_INVALID_FRAMEBUFFER_OPERATION);
+    assert_eq!(g.queued(), queued);
+    gl(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 0));
+    assert_eq!(ints(&mut g, GL_RED_BITS), [8]);
+}
+
+#[test]
+fn vertex_attrib_state_round_trip() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let attrib = |g: &mut Gl, index: GLuint, pname: GLenum| -> (Vec<i32>, Vec<f32>) {
+        let v = gl(g, |s| s.vertex_attrib_query(index, pname)).expect("a value");
+        let (i, n) = v.integers();
+        let (f, m) = v.floats();
+        (i[..n].to_vec(), f[..m].to_vec())
+    };
+    // Table 6.2 and 6.16 initial values, for every attribute.
+    for index in 0..16 {
+        assert_eq!(attrib(&mut g, index, GL_VERTEX_ATTRIB_ARRAY_ENABLED).0, [0]);
+        assert_eq!(attrib(&mut g, index, GL_VERTEX_ATTRIB_ARRAY_SIZE).0, [4]);
+        assert_eq!(attrib(&mut g, index, GL_VERTEX_ATTRIB_ARRAY_STRIDE).0, [0]);
+        assert_eq!(attrib(&mut g, index, GL_VERTEX_ATTRIB_ARRAY_TYPE).0, [GL_FLOAT as i32]);
+        assert_eq!(attrib(&mut g, index, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED).0, [0]);
+        assert_eq!(attrib(&mut g, index, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING).0, [0]);
+        assert_eq!(attrib(&mut g, index, GL_CURRENT_VERTEX_ATTRIB).1, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(gl(&mut g, |s| s.vertex_attrib_pointer_query(index, GL_VERTEX_ATTRIB_ARRAY_POINTER)), Some(0));
+    }
+    // A client-memory pointer (buffer 0), then one into buffer 7.
+    gl(&mut g, |s| {
+        s.vertex_attrib_pointer(3, 2, GL_SHORT, true, 12, 0xdead0);
+        s.enable_vertex_attrib_array(3, true);
+        s.bind_buffer(GL_ARRAY_BUFFER, 7);
+        s.vertex_attrib_pointer(15, 3, GL_UNSIGNED_BYTE, false, 0, 16);
+    });
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(attrib(&mut g, 3, GL_VERTEX_ATTRIB_ARRAY_ENABLED).0, [1]);
+    assert_eq!(attrib(&mut g, 3, GL_VERTEX_ATTRIB_ARRAY_SIZE).0, [2]);
+    assert_eq!(attrib(&mut g, 3, GL_VERTEX_ATTRIB_ARRAY_TYPE).0, [GL_SHORT as i32]);
+    assert_eq!(attrib(&mut g, 3, GL_VERTEX_ATTRIB_ARRAY_NORMALIZED).1, [1.0]);
+    assert_eq!(attrib(&mut g, 3, GL_VERTEX_ATTRIB_ARRAY_STRIDE).0, [12]);
+    assert_eq!(attrib(&mut g, 3, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING).0, [0]);
+    assert_eq!(gl(&mut g, |s| s.vertex_attrib_pointer_query(3, GL_VERTEX_ATTRIB_ARRAY_POINTER)), Some(0xdead0));
+    assert_eq!(attrib(&mut g, 15, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING).0, [7]);
+    assert_eq!(gl(&mut g, |s| s.vertex_attrib_pointer_query(15, GL_VERTEX_ATTRIB_ARRAY_POINTER)), Some(16));
+    gl(&mut g, |s| s.enable_vertex_attrib_array(3, false));
+    assert_eq!(attrib(&mut g, 3, GL_VERTEX_ATTRIB_ARRAY_ENABLED).0, [0]);
+    // Current values: missing components are 0, 0, 1 (§2.7), and the
+    // integer query rounds.
+    gl(&mut g, |s| {
+        s.vertex_attrib(0, [2.5, 0.0, 0.0, 1.0]);
+        s.vertex_attrib(1, [1.0, -2.5, 0.0, 1.0]);
+    });
+    assert_eq!(attrib(&mut g, 0, GL_CURRENT_VERTEX_ATTRIB), (vec![3, 0, 0, 1], vec![2.5, 0.0, 0.0, 1.0]));
+    assert_eq!(attrib(&mut g, 1, GL_CURRENT_VERTEX_ATTRIB).0, [1, -3, 0, 1]);
+    // The C entry points fill the missing components.
+    let mut v = [0.0f32; 4];
+    for (f, want) in [
+        (vertex_attrib_1 as fn(&mut Gl), [9.0, 0.0, 0.0, 1.0]),
+        (vertex_attrib_2, [9.0, 8.0, 0.0, 1.0]),
+        (vertex_attrib_3, [9.0, 8.0, 7.0, 1.0]),
+        (vertex_attrib_4, [9.0, 8.0, 7.0, 6.0]),
+    ] {
+        f(&mut g);
+        let value = gl(&mut g, |s| s.vertex_attrib_query(5, GL_CURRENT_VERTEX_ATTRIB)).unwrap();
+        v.copy_from_slice(&value.floats().0);
+        assert_eq!(v, want);
+    }
+    // Errors: a bad index is INVALID_VALUE, a bad pname INVALID_ENUM.
+    assert_eq!(gl(&mut g, |s| s.vertex_attrib_query(16, GL_VERTEX_ATTRIB_ARRAY_SIZE)), None);
+    assert_eq!(get_error(&mut g), GL_INVALID_VALUE);
+    assert_eq!(gl(&mut g, |s| s.vertex_attrib_query(0, GL_VERTEX_ATTRIB_ARRAY_POINTER)), None);
+    assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
+    assert_eq!(gl(&mut g, |s| s.vertex_attrib_pointer_query(0, GL_VERTEX_ATTRIB_ARRAY_SIZE)), None);
+    assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
+    assert_eq!(gl(&mut g, |s| s.vertex_attrib_pointer_query(16, GL_VERTEX_ATTRIB_ARRAY_POINTER)), None);
+    assert_eq!(get_error(&mut g), GL_INVALID_VALUE);
+}
+
+fn vertex_attrib_1(g: &mut Gl) {
+    unsafe { vertex_attrib_v(g, 5, 1, [9.0].as_ptr()) }
+}
+fn vertex_attrib_2(g: &mut Gl) {
+    unsafe { vertex_attrib_v(g, 5, 2, [9.0, 8.0].as_ptr()) }
+}
+fn vertex_attrib_3(g: &mut Gl) {
+    unsafe { vertex_attrib_v(g, 5, 3, [9.0, 8.0, 7.0].as_ptr()) }
+}
+fn vertex_attrib_4(g: &mut Gl) {
+    unsafe { vertex_attrib_v(g, 5, 4, [9.0, 8.0, 7.0, 6.0].as_ptr()) }
+}
+
+#[test]
+fn scissored_masked_clear_encodes_state() {
+    let (mut g, n) = Gl::current_pbuffer(16, 8);
+    gl(&mut g, |s| {
+        s.scissor(2, 1, 4, 3);
+        s.enable(GL_SCISSOR_TEST, true);
+        s.color_mask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+        s.stencil_mask_separate(GL_BACK, 0x3);
+        s.clear_depth(0.5);
+    });
+    // State alone encodes nothing; the clear brings it.
+    let queued = g.queued();
+    gl(&mut g, |s| s.enable(GL_DITHER, true));
+    assert_eq!(g.queued(), queued);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    // A second clear with nothing changed adds no state.
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    // The box changes nothing while the test is off, and is encoded with
+    // the test when it comes back on.
+    gl(&mut g, |s| s.enable(GL_SCISSOR_TEST, false));
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    gl(&mut g, |s| s.scissor(0, 0, 1, 1));
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    gl(&mut g, |s| s.enable(GL_SCISSOR_TEST, true));
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    let mask = Command::Clear { mask: 0x4000 };
+    assert_eq!(g.submits(), [(
+        vec![
+            Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
+            Command::SurfaceBind { surface: n },
+            Command::Viewport { x: 0, y: 0, w: 16, h: 8 },
+            Command::SetState(kgpu_stream::StateBlock {
+                scissor_box: Some([2, 1, 4, 3]),
+                scissor_test: Some(true),
+                color_mask: Some([true, false, true, false]),
+                stencil_mask: Some([u32::MAX, 0x3]),
+                clear_depth: Some(0.5),
+                ..Default::default()
+            }),
+            mask,
+            mask,
+            Command::SetState(kgpu_stream::StateBlock { scissor_test: Some(false), ..Default::default() }),
+            mask,
+            mask,
+            Command::SetState(kgpu_stream::StateBlock {
+                scissor_box: Some([0, 0, 1, 1]),
+                scissor_test: Some(true),
+                ..Default::default()
+            }),
+            mask,
+        ],
+        vec![],
+    )]);
+}
+
+#[test]
+fn depth_stencil_surfaces_report_their_bits() {
+    for (id, depth, stencil) in [(1, 0, 0), (2, 24, 0), (3, 24, 8)] {
+        let mut g = Gl::init();
+        let config = egl::config::by_id(id).map(|c| egl::config_handle(c.id())).unwrap();
+        let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, &ES2);
+        let s = g.drv.create_pbuffer_surface(DISPLAY, config, &[egl::EGL_WIDTH, 4, egl::EGL_HEIGHT, 2, egl::EGL_NONE]);
+        assert_eq!(g.make_current(s, c), 1);
+        assert_eq!((ints(&mut g, GL_DEPTH_BITS), ints(&mut g, GL_STENCIL_BITS)), (vec![depth], vec![stencil]));
+        // §4.1.4: queries of ref clamp it to [0, 2^s - 1].
+        gl(&mut g, |st| st.stencil_func_separate(GL_FRONT_AND_BACK, GL_ALWAYS, 1000, 1));
+        assert_eq!(ints(&mut g, GL_STENCIL_REF), [1000.min((1 << stencil) - 1)]);
+        gl(&mut g, |st| st.stencil_func_separate(GL_FRONT, GL_ALWAYS, -4, 1));
+        assert_eq!(ints(&mut g, GL_STENCIL_REF), [0]);
+        clear(&mut g, GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        flush(&mut g);
+        let name = g.drv.surface(s).unwrap().name();
+        let (commands, _) = g.submits().pop().unwrap();
+        assert_eq!(commands[0], Command::SurfaceCreate {
+            surface: name,
+            width: 4,
+            height: 2,
+            depth_bits: depth as u8,
+            stencil_bits: stencil as u8
+        });
+        assert_eq!(commands.last(), Some(&Command::Clear { mask: 0x500 }));
+    }
+}
+
+#[test]
+fn read_pixels_honours_pack_alignment() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    // Alignment 8, 3 pixels a row: 12 bytes padded to 16.
+    gl(&mut g, |s| s.pixel_store(GL_PACK_ALIGNMENT, 8));
+    let mut pixels = vec![0xAB_u8; 16 + 12];
+    read(&mut g, 0, 0, 3, 2, GL_RGBA, GL_UNSIGNED_BYTE, &mut pixels);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let (commands, buffers) = g.submits().pop().unwrap();
+    assert_eq!(commands.last(), Some(&Command::ReadPixels { x: 0, y: 0, w: 3, h: 2, buffer: 0 }));
+    assert_eq!(buffers[0].len, 24, "the executor writes tight rows");
+    assert_ne!(buffers[0].addr, pixels.as_ptr() as usize as u64, "into a staging buffer");
+    // The rows land 16 bytes apart; the padding is left as it was.
+    let mut expected = vec![0u8; 28];
+    expected[12..16].fill(0xAB);
+    assert_eq!(pixels, expected);
+    // Rows that need no padding are read in place, at any alignment.
+    gl(&mut g, |s| s.pixel_store(GL_PACK_ALIGNMENT, 1));
+    let mut pixels = vec![0xAB_u8; 12];
+    read(&mut g, 0, 0, 3, 1, GL_RGBA, GL_UNSIGNED_BYTE, &mut pixels);
+    let (_, buffers) = g.submits().pop().unwrap();
+    assert_eq!((buffers[0].addr, buffers[0].len), (pixels.as_ptr() as usize as u64, 12));
+}
+
+#[test]
+fn state_queries_make_no_device_calls() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let calls = g.dev.calls();
+    for _ in 0..2 {
+        for &(_, pname, _) in TABLE {
+            let _ = (ints(&mut g, pname), floats(&mut g, pname), booleans(&mut g, pname));
+        }
+        gl(&mut g, |s| {
+            for cap in [GL_BLEND, GL_DITHER, GL_SCISSOR_TEST] {
+                let _ = s.is_enabled(cap);
+                s.enable(cap, true);
+            }
+            let _ = s.vertex_attrib_query(0, GL_CURRENT_VERTEX_ATTRIB);
+            let _ = s.vertex_attrib_pointer_query(0, GL_VERTEX_ATTRIB_ARRAY_POINTER);
+            s.blend_func_separate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+            s.scissor(0, 0, 1, 1);
+            s.color_mask(0, 0, 0, 0);
+            s.bind_texture(GL_TEXTURE_2D, 1);
+            s.bind_framebuffer(GL_FRAMEBUFFER, 0);
+            s.vertex_attrib_pointer(0, 4, GL_FLOAT, false, 0, 0);
+        });
+        let _ = get_error(&mut g);
+    }
+    assert_eq!(g.dev.calls(), calls, "no kgpu trip for any query or setter");
 }

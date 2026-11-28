@@ -177,6 +177,68 @@ gl_tokens! {
     GL_MAX_RENDERBUFFER_SIZE = 0x84E8;
     GL_RENDERBUFFER_BINDING = 0x8CA7;
     GL_FRAMEBUFFER_BINDING = 0x8CA6;
+    GL_ZERO = 0;
+    GL_ONE = 1;
+    GL_SRC_COLOR = 0x0300;
+    GL_ONE_MINUS_SRC_COLOR = 0x0301;
+    GL_SRC_ALPHA = 0x0302;
+    GL_ONE_MINUS_SRC_ALPHA = 0x0303;
+    GL_DST_ALPHA = 0x0304;
+    GL_ONE_MINUS_DST_ALPHA = 0x0305;
+    GL_DST_COLOR = 0x0306;
+    GL_ONE_MINUS_DST_COLOR = 0x0307;
+    GL_SRC_ALPHA_SATURATE = 0x0308;
+    GL_CONSTANT_COLOR = 0x8001;
+    GL_ONE_MINUS_CONSTANT_COLOR = 0x8002;
+    GL_CONSTANT_ALPHA = 0x8003;
+    GL_ONE_MINUS_CONSTANT_ALPHA = 0x8004;
+    GL_FUNC_ADD = 0x8006;
+    GL_BLEND_EQUATION = 0x8009;
+    GL_FUNC_SUBTRACT = 0x800A;
+    GL_FUNC_REVERSE_SUBTRACT = 0x800B;
+    GL_ARRAY_BUFFER = 0x8892;
+    GL_ELEMENT_ARRAY_BUFFER = 0x8893;
+    GL_FRONT = 0x0404;
+    GL_BACK = 0x0405;
+    GL_FRONT_AND_BACK = 0x0408;
+    GL_TEXTURE_2D = 0x0DE1;
+    GL_TEXTURE_CUBE_MAP = 0x8513;
+    GL_TEXTURE0 = 0x84C0;
+    GL_CW = 0x0900;
+    GL_CCW = 0x0901;
+    GL_DONT_CARE = 0x1100;
+    GL_FASTEST = 0x1101;
+    GL_NICEST = 0x1102;
+    GL_BYTE = 0x1400;
+    GL_SHORT = 0x1402;
+    GL_UNSIGNED_SHORT = 0x1403;
+    GL_FLOAT = 0x1406;
+    GL_FIXED = 0x140C;
+    GL_NEVER = 0x0200;
+    GL_LESS = 0x0201;
+    GL_EQUAL = 0x0202;
+    GL_LEQUAL = 0x0203;
+    GL_GREATER = 0x0204;
+    GL_NOTEQUAL = 0x0205;
+    GL_GEQUAL = 0x0206;
+    GL_ALWAYS = 0x0207;
+    GL_KEEP = 0x1E00;
+    GL_REPLACE = 0x1E01;
+    GL_INCR = 0x1E02;
+    GL_DECR = 0x1E03;
+    GL_INVERT = 0x150A;
+    GL_INCR_WRAP = 0x8507;
+    GL_DECR_WRAP = 0x8508;
+    GL_VERTEX_ATTRIB_ARRAY_ENABLED = 0x8622;
+    GL_VERTEX_ATTRIB_ARRAY_SIZE = 0x8623;
+    GL_VERTEX_ATTRIB_ARRAY_STRIDE = 0x8624;
+    GL_VERTEX_ATTRIB_ARRAY_TYPE = 0x8625;
+    GL_CURRENT_VERTEX_ATTRIB = 0x8626;
+    GL_VERTEX_ATTRIB_ARRAY_NORMALIZED = 0x886A;
+    GL_VERTEX_ATTRIB_ARRAY_POINTER = 0x8645;
+    GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING = 0x889F;
+    GL_FRAMEBUFFER = 0x8D40;
+    GL_RENDERBUFFER = 0x8D41;
 }
 
 pub const VENDOR: &CStr = c"Kandelo";
@@ -250,23 +312,44 @@ pub fn get_string(g: &mut impl Gpu, name: GLenum) -> Option<&'static CStr> {
 
 /// `glGetBooleanv`, `glGetIntegerv` and `glGetFloatv` before conversion:
 /// the value of `pname`, or `None` after recording `GL_INVALID_ENUM`.
-/// `function` names the caller in a not-implemented diagnostic.
-pub fn get(g: &mut impl Gpu, function: &str, pname: GLenum) -> Option<state::Value> {
-    let query = with_context(g, |c, _| {
-        let query = c.gl.query(pname);
-        if matches!(query, state::Query::Invalid) {
+/// `function` names the caller for diagnostics.
+pub fn get(g: &mut impl Gpu, _function: &str, pname: GLenum) -> Option<state::Value> {
+    with_context(g, |c, _| {
+        let value = c.gl.query(pname);
+        if value.is_none() {
             c.gl.set_error(GL_INVALID_ENUM);
         }
-        query
-    })?;
-    match query {
-        state::Query::Value(v) => Some(v),
-        state::Query::Invalid => None,
-        // Aborts only after the driver lock is released, so nothing else
-        // in the process (an atexit handler, another thread's report)
-        // spins on it.
-        state::Query::NotImplemented => crate::sys::enum_not_implemented(function, pname),
-    }
+        value
+    })
+    .flatten()
+}
+
+/// Runs `f` on the calling thread's current GL state, for the calls that
+/// only set or query state: they make no kgpu call (plan constraint
+/// "never wait unless the GPU must answer").
+pub fn state<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    with_context(g, |c, _| f(&mut c.gl))
+}
+
+/// `glVertexAttrib{1234}fv`: `n` components from `v`; the missing ones
+/// are 0, 0, 1 (§2.7).
+///
+/// # Safety
+/// `v` is NULL or readable for `n` floats.
+pub unsafe fn vertex_attrib_v(g: &mut impl Gpu, index: GLuint, n: usize, v: *const GLfloat) {
+    state(g, |s| {
+        // GLES leaves a NULL array undefined; the driver never reads
+        // through one (a Kandelo choice, as glReadPixels').
+        if v.is_null() {
+            return s.set_error(GL_INVALID_VALUE);
+        }
+        let mut value = [0.0, 0.0, 0.0, 1.0];
+        for (i, slot) in value.iter_mut().enumerate().take(n) {
+            // SAFETY: the caller's array holds n floats.
+            *slot = unsafe { v.add(i).read_unaligned() };
+        }
+        s.vertex_attrib(index, value);
+    });
 }
 
 /// `glViewport`.
@@ -292,11 +375,15 @@ pub fn clear(g: &mut impl Gpu, mask: GLbitfield) {
             return c.gl.set_error(GL_INVALID_VALUE);
         }
         // §4.4.5: a surfaceless context's framebuffer is incomplete
-        // (EGL_KHR_surfaceless_context), and Clear writes to it.
-        if c.gl.surface().is_none() {
+        // (EGL_KHR_surfaceless_context), as is a framebuffer object until
+        // attachments are modeled, and Clear writes to it.
+        if !c.gl.framebuffer_complete() {
             return c.gl.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
         }
         c.sync_gl(dev, "glClear");
+        if let Some(set_state) = c.gl.sync_clear_state() {
+            c.push(dev, "glClear", set_state);
+        }
         c.push(dev, "glClear", Command::Clear { mask });
     });
 }
@@ -342,6 +429,8 @@ struct PendingRead {
     /// The read covers only part of the request: the clipped rectangle is
     /// read into this staging buffer and copied into place after the wait.
     staging: Option<(Vec<u8>, Clip)>,
+    /// The caller's row stride, `GL_PACK_ALIGNMENT`-aligned.
+    stride: usize,
 }
 
 /// The part of a read that lies inside the surface.
@@ -361,12 +450,14 @@ const EIO: i32 = 5;
 /// kgpu buffer's `u32` length and a Rust slice.
 const MAX_READ_BYTES: u64 = if (u32::MAX as u64) < (isize::MAX as u64) { u32::MAX as u64 } else { isize::MAX as u64 };
 
-/// `glReadPixels` (§4.3.1).
+/// `glReadPixels` (§4.3.1). Rows are `GL_PACK_ALIGNMENT`-aligned in
+/// `pixels`; the executor writes tight rows, so padded rows are read into
+/// a staging buffer and copied into place.
 ///
 /// # Safety
-/// `pixels` is NULL or writable for `width * height * 4` bytes (format
-/// RGBA, type UNSIGNED_BYTE, `GL_PACK_ALIGNMENT` 4), as GLES requires of
-/// the caller.
+/// `pixels` is NULL or writable for `height` rows of `width * 4` bytes,
+/// each but the last padded to `GL_PACK_ALIGNMENT` (format RGBA, type
+/// UNSIGNED_BYTE), as GLES requires of the caller.
 pub unsafe fn read_pixels(
     g: &mut impl Gpu,
     x: GLint,
@@ -399,8 +490,9 @@ pub unsafe fn read_pixels(
             gl.set_error(GL_INVALID_OPERATION);
             return None;
         }
-        // §4.4.5: reading an incomplete (surfaceless) framebuffer.
-        let Some((surface_w, surface_h)) = gl.surface() else {
+        // §4.4.5: reading an incomplete framebuffer (surfaceless, or an
+        // object without attachments).
+        let (Some((surface_w, surface_h)), true) = (gl.surface(), gl.framebuffer_complete()) else {
             gl.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
             return None;
         };
@@ -410,7 +502,9 @@ pub unsafe fn read_pixels(
         // Kandelo choices, since GLES leaves both undefined: the driver
         // never hands the kernel address 0, nor a range no wasm32 buffer
         // can have.
-        let len = width as u64 * height as u64 * 4;
+        let row = width as u64 * 4;
+        let stride = row.next_multiple_of(gl.pack_alignment() as u64);
+        let len = stride * (height as u64 - 1) + row;
         if pixels.is_null() || len > MAX_READ_BYTES {
             gl.set_error(GL_INVALID_VALUE);
             return None;
@@ -426,7 +520,7 @@ pub unsafe fn read_pixels(
             return None;
         }
         let clip = Clip { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-        let (target, staging) = if (clip.x, clip.y, clip.w, clip.h) == (x, y, width, height) {
+        let (target, staging) = if (clip.x, clip.y, clip.w, clip.h) == (x, y, width, height) && stride == row {
             (Buffer { addr: pixels as usize as u64, len: len as u32, access: KGPU_ACCESS_WRITE }, None)
         } else {
             let mut staging = Vec::new();
@@ -445,7 +539,7 @@ pub unsafe fn read_pixels(
             return None;
         }
         let seqno = c.flush(dev, "glReadPixels").ok()??;
-        Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging })
+        Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging, stride: stride as usize })
     })
     .flatten();
     let Some(read) = pending else { return };
@@ -466,9 +560,10 @@ pub unsafe fn read_pixels(
         let row = clip.w as usize * 4;
         for j in 0..clip.h as usize {
             let dst_row = (clip.y - y) as usize + j;
-            let offset = (dst_row * width as usize + (clip.x - x) as usize) * 4;
-            // SAFETY: the caller's buffer holds width * height * 4 bytes,
-            // and the clipped rectangle lies inside the requested one.
+            let offset = dst_row * read.stride + (clip.x - x) as usize * 4;
+            // SAFETY: the caller's buffer holds height rows of `stride`
+            // bytes (the last one width * 4), and the clipped rectangle
+            // lies inside the requested one.
             unsafe { core::ptr::copy_nonoverlapping(staging.as_ptr().add(j * row), pixels.add(offset), row) };
         }
     }

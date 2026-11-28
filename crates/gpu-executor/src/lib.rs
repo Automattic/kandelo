@@ -34,6 +34,17 @@
 //!   `ReadPixels` need a bound surface (`EINVAL`). Destroying the bound
 //!   surface leaves none bound. The table changes only when the whole
 //!   stream has run.
+//! - A surface's depth and stencil bits are one of the guest driver's
+//!   configs (`kgpu_stream::SURFACE_DEPTH_STENCIL`), else `EINVAL`.
+//! - `SetState` gives a non-negative scissor size and a clear depth in
+//!   [0, 1] (the driver clamps it, as GLES requires), else `EINVAL`.
+//!
+//! A context is accepted only if the renderer meets every limit behind the
+//! guest driver's fixed implementation values
+//! (`kgpu_stream::REQUIRED_LIMITS`): otherwise the driver would report a
+//! limit the renderer cannot honour, so the context answers `ContextLost`
+//! with `ENOTSUP`. The renderer is checked once, at the first context it
+//! accepts.
 //!
 //! A violation faults the submitting context: the backend releases it and
 //! every surface it holds, it answers `ContextLost` with a negative errno,
@@ -56,7 +67,7 @@ use alloc::vec::Vec;
 use backend::Backend;
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
-    RECORD_HEADER_SIZE, STREAM_HEADER_SIZE,
+    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -79,6 +90,7 @@ const ENOENT: i32 = neg(Errno::ENOENT);
 const EEXIST: i32 = neg(Errno::EEXIST);
 const ENOMEM: i32 = neg(Errno::ENOMEM);
 const ENOSPC: i32 = neg(Errno::ENOSPC);
+const ENOTSUP: i32 = neg(Errno::ENOTSUP);
 
 /// A context's surface names and which one is bound, in a fixed array so
 /// validating a stream against a scratch copy never allocates.
@@ -109,9 +121,15 @@ impl Surfaces {
                 surface,
                 width,
                 height,
+                depth_bits,
+                stencil_bits,
             } => {
                 let dim = 1..=MAX_SURFACE_DIM;
-                if surface == 0 || !dim.contains(&width) || !dim.contains(&height) {
+                if surface == 0
+                    || !dim.contains(&width)
+                    || !dim.contains(&height)
+                    || !SURFACE_DEPTH_STENCIL.contains(&(depth_bits, stencil_bits))
+                {
                     return Err(EINVAL);
                 }
                 if self.position(surface).is_some() {
@@ -144,7 +162,7 @@ impl Surfaces {
                     return Err(EINVAL);
                 }
             }
-            Command::Viewport { .. } | Command::ClearColor { .. } => {}
+            Command::Viewport { .. } | Command::ClearColor { .. } | Command::SetState(_) => {}
         }
         Ok(())
     }
@@ -162,6 +180,8 @@ enum State {
 pub struct Executor<B: Backend> {
     backend: B,
     contexts: BTreeMap<u32, State>,
+    /// The renderer has been found to meet `REQUIRED_LIMITS`.
+    limits_met: bool,
 }
 
 impl<B: Backend> Executor<B> {
@@ -169,6 +189,7 @@ impl<B: Backend> Executor<B> {
         Executor {
             backend,
             contexts: BTreeMap::new(),
+            limits_met: false,
         }
     }
 
@@ -220,7 +241,9 @@ impl<B: Backend> Executor<B> {
         let result = if self.backend.is_lost() {
             Err(EIO)
         } else {
-            self.backend.create_context(h.context)
+            self.backend
+                .create_context(h.context)
+                .and_then(|()| self.check_limits(h.context))
         };
         match result {
             Ok(()) => {
@@ -233,6 +256,24 @@ impl<B: Backend> Executor<B> {
                 completion(CompletionKind::ContextLost, h, errno(status))
             }
         }
+    }
+
+    /// Refuses the context the backend just accepted if the renderer cannot
+    /// meet the driver's fixed values. A renderer that meets them once
+    /// always does, so the check runs until it first passes.
+    fn check_limits(&mut self, context: u32) -> Result<(), i32> {
+        if self.limits_met {
+            return Ok(());
+        }
+        let met = REQUIRED_LIMITS
+            .iter()
+            .all(|limit| limit.met_by(self.backend.parameter(limit.pname, limit.index)));
+        if !met {
+            self.backend.destroy_context(context);
+            return Err(ENOTSUP);
+        }
+        self.limits_met = true;
+        Ok(())
     }
 
     /// The kernel queues a destroy after the context's work, so everything
@@ -292,10 +333,13 @@ impl<B: Backend> Executor<B> {
                     surface,
                     width,
                     height,
+                    depth_bits,
+                    stencil_bits,
                 } => self
                     .backend
-                    .create_surface(context, surface, width, height)
+                    .create_surface(context, surface, width, height, depth_bits, stencil_bits)
                     .map_err(errno)?,
+                Command::SetState(block) => self.set_state(context, &block),
                 Command::SurfaceDestroy { surface } => {
                     self.backend.destroy_surface(context, surface)
                 }
@@ -303,6 +347,35 @@ impl<B: Backend> Executor<B> {
             }
         }
         Ok(())
+    }
+
+    /// Hands each field the block sets to the backend, in layout order.
+    fn set_state(&mut self, context: u32, block: &StateBlock) {
+        let b = &mut self.backend;
+        if let Some([x, y, w, h]) = block.scissor_box {
+            b.scissor(context, x, y, w, h);
+        }
+        if let Some(on) = block.scissor_test {
+            b.set_enabled(context, backend::CAP_SCISSOR_TEST, on);
+        }
+        if let Some(on) = block.dither {
+            b.set_enabled(context, backend::CAP_DITHER, on);
+        }
+        if let Some(rgba) = block.color_mask {
+            b.color_mask(context, rgba);
+        }
+        if let Some(on) = block.depth_mask {
+            b.depth_mask(context, on);
+        }
+        if let Some([front, back]) = block.stencil_mask {
+            b.stencil_mask(context, front, back);
+        }
+        if let Some(depth) = block.clear_depth {
+            b.clear_depth(context, depth);
+        }
+        if let Some(stencil) = block.clear_stencil {
+            b.clear_stencil(context, stencil);
+        }
     }
 
     /// Fault `context` (if it exists) and answer `ContextLost`.
@@ -371,6 +444,7 @@ fn command_op(command: &Command) -> Op {
         Command::SurfaceCreate { .. } => Op::SurfaceCreate,
         Command::SurfaceDestroy { .. } => Op::SurfaceDestroy,
         Command::SurfaceBind { .. } => Op::SurfaceBind,
+        Command::SetState(_) => Op::SetState,
     }
 }
 
@@ -430,6 +504,14 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         | Command::SurfaceBind { .. } => {}
         Command::Clear { mask } => {
             if mask & !(CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT) != 0 {
+                return Err(EINVAL);
+            }
+        }
+        Command::SetState(block) => {
+            if let Some([_, _, w, h]) = block.scissor_box {
+                pixel_bytes(w, h)?;
+            }
+            if block.clear_depth.is_some_and(|d| !(0.0..=1.0).contains(&d)) {
                 return Err(EINVAL);
             }
         }

@@ -37,6 +37,9 @@ const backend = {
   create_context: "function", destroy_context: "function", create_surface: "function",
   destroy_surface: "function", bind_surface: "function", viewport: "function",
   clear_color: "function", clear: "function", read_pixels: "function", is_lost: "function",
+  scissor: "function", set_enabled: "function", color_mask: "function", depth_mask: "function",
+  stencil_mask: "function", clear_depth: "function", clear_stencil: "function",
+  get_parameter: "function",
 };
 const imports = WebAssembly.Module.imports(module);
 const seen = new Set();

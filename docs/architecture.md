@@ -7683,8 +7683,8 @@ in a memory group creates a kernel GPU context and submits a low-level
 command stream. The kernel pins the memory the submission names and queues
 it. A kernel-owned GPU worker then runs it through a Rust executor on
 WebGL 2, and the kernel retires it. The commands are surface create, bind
-and destroy, viewport, clear color, clear and read pixels (stream version
-2). Slice 2 adds a userspace EGL 1.5 and GLES 2.0 driver skeleton over
+and destroy, viewport, clear color, the clear-time state (`SetState`),
+clear and read pixels (stream version 3). Slice 2 adds a userspace EGL 1.5 and GLES 2.0 driver skeleton over
 kgpu, `crates/kandelo-gl`, which only its own test programs link (see
 [the userspace driver](#userspace-driver-slice-2)). There is no
 presentation and no fences from kgpu work. No shipped program, image or
@@ -7699,11 +7699,11 @@ described under
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 2`) |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 3`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface table, per-context isolation, backend calls, and one completion per record |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, and writing read-back pixels at the extents a record names |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
-| WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface, and each context's bound surface, viewport and clear color; it decides nothing a guest can observe |
+| WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
 | Userspace driver (`crates/kandelo-gl`, `local-binaries/libkandelo_gl.a`) | In the guest process: the EGL and GLES2 entry points, EGL and GL state, validation and errors, each context's command buffer, and its kgpu calls |
 
 The host moves records; Rust decides what they mean. The kernel validates a
@@ -7792,10 +7792,32 @@ surface command against the context's table as the stream's earlier
 commands leave it, so a duplicate or unknown name, a size out of range, a
 full table, or a clear or read with no surface bound faults the context
 before any of its commands run. Destroying the bound surface leaves none
-bound, and destroying a context releases all of its surfaces. Viewport
-and clear color are per context, not per surface, as in GL. The WebGL 2
-backend gives each surface its own framebuffer with an RGBA8
-renderbuffer of its size.
+bound, and destroying a context releases all of its surfaces. A surface
+has a depth and stencil size, 0/0, 24/0 or 24/8 (the driver's three EGL
+configs); any other is `EINVAL`. Viewport, clear color and the clear-time
+state are per context, not per surface, as in GL. `SetState` sets that
+state: one 40-byte record whose presence bits name the fields it changes
+among the scissor box and test, dither, the color, depth and stencil
+write masks, and the clear depth and stencil (`kgpu_stream::StateBlock`).
+Every absent field's bytes must be zero, a negative scissor size or a
+clear depth outside [0, 1] is `EINVAL`, and a new context starts at GL's
+initial values with the scissor box, like the viewport, at 0,0,0,0. The
+WebGL 2 backend gives each surface its own framebuffer with an RGBA8
+renderbuffer of its size and, for a depth config, a `DEPTH_COMPONENT24`
+or `DEPTH24_STENCIL8` renderbuffer, and applies the context's state at
+each clear.
+
+The executor accepts a context only from a renderer that meets every
+limit behind the driver's fixed implementation values
+(`kgpu_stream::REQUIRED_LIMITS`, read with `getParameter` at the first
+context). Otherwise the context answers `ContextLost` with `-95`
+(`ENOTSUP`): the driver would report a limit the renderer cannot honour.
+The values are at or below what Firefox 155, WebKit 26.6 and Chromium 153
+report on the project's test machines: textures, cube maps, renderbuffers
+and viewports of 4096, 16 vertex attributes, 16 texture image units each
+for fragments and vertices and 32 combined, 256 vertex and 224 fragment
+uniform vectors, 15 varying vectors, 4 subpixel bits, points from 1 to 64
+(Firefox on Apple GPUs reports 64, WebKit 511) and lines of width 1.
 
 When the worker exits, throws, reports a fault or breaks the protocol, the
 host terminates it. This includes the loss of its WebGL context. It then
@@ -7823,8 +7845,9 @@ not pretend to draw. `host/test/kgpu-host.test.ts` runs the whole path on
 Node against a WebGL 2 test double. It covers backpressure, pins held
 across exit, worker crash and reset, and the no-renderer answer, and runs
 the userspace driver's programs: a clear and readback, a fork child that
-reinitializes EGL, the no-renderer answer and a worker crash during
-`glReadPixels`.
+reinitializes EGL, the no-renderer answer, a scissored and masked clear
+of a depth-stencil pbuffer, a renderer below the driver's limits, and a
+worker crash during `eglInitialize`'s device probe.
 
 ### Userspace driver (slice 2)
 
@@ -7852,16 +7875,24 @@ state, and no thread holds it across a wait.
 **EGL.** There is one display, the surfaceless platform: both
 `eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY,
 NULL)` and `eglGetDisplay(EGL_DEFAULT_DISPLAY)` return it. `eglInitialize`
-probes the device by creating and destroying one kgpu context. `-ENODEV`
-(no renderer) and `-EOPNOTSUPP` (outside a memory group) leave the display
-uninitialized with `EGL_NOT_INITIALIZED` and no diagnostic. The client
+probes the device: it creates one kgpu context, waits for an empty
+submission on it, and destroys it. `-ENODEV` (no renderer) and
+`-EOPNOTSUPP` (outside a memory group) from the create leave the display
+uninitialized with `EGL_NOT_INITIALIZED` and no diagnostic. A failed wait
+leaves it uninitialized with one diagnostic: the executor refuses every
+context of a renderer below the driver's limits, and the kernel reports
+that loss to the wait as `-EIO` (`kandelo-gl: eglInitialize: GPU context
+lost`). The client
 extensions are `EGL_EXT_client_extensions EGL_MESA_platform_surfaceless`
 and the display extensions `EGL_KHR_surfaceless_context
-EGL_KHR_no_config_context`. The one config is RGBA8 with pbuffer surfaces
-and the ES2 renderable type. `eglChooseConfig` applies the EGL 1.5 Table 3.4
-defaults, which are a window surface and an ES 1 renderable, so a program
-must ask for `EGL_SURFACE_TYPE, EGL_PBUFFER_BIT` and `EGL_RENDERABLE_TYPE,
-EGL_OPENGL_ES2_BIT` to get it. Pbuffers follow §3.5.2: the size defaults to
+EGL_KHR_no_config_context`. There are three configs, all RGBA8 with
+pbuffer surfaces, the ES2 renderable type and conformance, and depth and
+stencil sizes 0/0 (ID 1), 24/0 (ID 2) and 24/8 (ID 3); a pbuffer's
+executor surface has its config's depth and stencil buffers.
+`eglChooseConfig` applies the EGL 1.5 Table 3.4 defaults, which are a
+window surface and an ES 1 renderable, so a program must ask for
+`EGL_SURFACE_TYPE, EGL_PBUFFER_BIT` and `EGL_RENDERABLE_TYPE,
+EGL_OPENGL_ES2_BIT` to get one; the smallest depth and stencil sort first. Pbuffers follow §3.5.2: the size defaults to
 0x0, which is valid and is backed by 1x1 executor storage, and a size over
 4096 is `EGL_BAD_ALLOC` unless `EGL_LARGEST_PBUFFER` clamps it. A pbuffer's
 executor surface is created in the kgpu context it is first made current
@@ -7882,28 +7913,41 @@ are `EGL_BAD_NATIVE_PIXMAP`. `eglCreatePbufferFromClientBuffer` is
 `EGL_BAD_PARAMETER`, since no client buffer type is supported. The config
 binds to no texture, so `eglBindTexImage` and `eglReleaseTexImage` are
 `EGL_BAD_MATCH` (§3.6). `eglSurfaceAttrib` sets `EGL_MIPMAP_LEVEL` (no
-effect without a texture), `EGL_MULTISAMPLE_RESOLVE_DEFAULT` and
-`EGL_BUFFER_DESTROYED`. The config lacks the box-resolve and
-preserved-swap bits, so `EGL_MULTISAMPLE_RESOLVE_BOX` and
-`EGL_BUFFER_PRESERVED` are `EGL_BAD_MATCH` (§3.5.6).
+effect without a texture), `EGL_MULTISAMPLE_RESOLVE_DEFAULT` and either
+swap behavior: every config has `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`, since a
+pbuffer swap changes nothing. The configs lack the box-resolve bit, so
+`EGL_MULTISAMPLE_RESOLVE_BOX` is `EGL_BAD_MATCH` (§3.5.6).
 
 **GLES2.** Every function in `gl2.h` is defined, so a program that links
-all of GLES 2.0, such as dEQP, links. The model implements `glGetError`,
-`glGetString`, `glGetBooleanv`, `glGetIntegerv`, `glGetFloatv`,
-`glViewport`, `glClearColor`, `glClear`, `glReadPixels`, `glFlush` and
-`glFinish`. Calling any other function with a current context writes
-`kandelo-gl: <function> not implemented` and calls `abort()` once the
-driver lock is released (`gles/stubs.rs`). Each context keeps a sticky error
-and its GL state, and answers `glGet*` from that model with the §6.1.2
-conversions. A valid pname the skeleton does not model yet (state tables
-6.2 to 6.24) writes `kandelo-gl: <function> <enum> not implemented` and
-calls `abort()` once the driver lock is released, instead of answering a
-made-up value. With no current context, and on a lost one, every GL call
-does nothing: `glGetError` returns `GL_NO_ERROR` and `glGetString` returns
-NULL. The first make-current of a context sets its viewport to the surface
-size (0x0 if surfaceless) and encodes it even when it equals the executor's
-0x0 start. `glReadPixels` checks its arguments in this order, and none of
-the failures submits:
+all of GLES 2.0, such as dEQP, links. Each context models the whole GLES
+2.0.25 context state, tables 6.2 to 6.24 except the contents of objects:
+every capability, blending, depth, stencil, culling, polygon offset,
+scissor, viewport, depth range, write masks, clear values, line width,
+hints, sample coverage, pixel store alignments, the active texture unit,
+the binding points held as names, each of the 16 vertex attributes, and
+the fixed implementation values. The state calls (`glEnable`,
+`glBlendFunc`, `glStencilFuncSeparate`, `glVertexAttribPointer` and the
+rest) validate as §2-§5 require, and `glGet*`, `glIsEnabled` and
+`glGetVertexAttrib*` answer from the model with the §6.1.2 conversions: a
+Z+ stencil mask of all ones reads back from `glGetIntegerv` as `i32::MAX`,
+the nearest value an integer holds, and a query of a stencil reference
+clamps it to the stencil bits (§4.1.4). Binding an unused name creates the
+object (§2.9, §3.7.13, §4.4); a texture keeps the target it was first
+bound to. Framebuffer objects have no attachments yet, so one that is
+bound is incomplete and has no bits. `glUseProgram(0)` is valid, and every
+nonzero name is `GL_INVALID_VALUE`, since no program objects exist yet.
+Only the state a clear obeys is encoded, as one `SetState` before a clear
+that follows a change; the scissor box is sent only while the scissor test
+is on. Draw-only state is modeled and queryable, not encoded, until draws
+arrive. Calling a function the model does not implement yet with a current
+context writes `kandelo-gl: <function> not implemented` and calls
+`abort()` once the driver lock is released (`gles/stubs.rs`). With no
+current context, and on a lost one, every GL call does nothing:
+`glGetError` returns `GL_NO_ERROR` and `glGetString` returns NULL. The
+first make-current of a context sets its viewport and scissor box to the
+surface size (0x0 if surfaceless) and encodes the viewport even when it
+equals the executor's 0x0 start. `glReadPixels` checks its arguments in
+this order, and none of the failures submits:
 
 1. A negative size is `GL_INVALID_VALUE`.
 2. A format other than `ALPHA`, `RGB` and `RGBA`, or a type other than
@@ -7911,8 +7955,8 @@ the failures submits:
    (§2.5, §4.3.1).
 3. Any other pair than `RGBA`/`UNSIGNED_BYTE`, which is also the
    implementation read pair, is `GL_INVALID_OPERATION`.
-4. With no surface, the framebuffer is incomplete:
-   `GL_INVALID_FRAMEBUFFER_OPERATION` (§4.4.5).
+4. With no surface, or a framebuffer object bound, the framebuffer is
+   incomplete: `GL_INVALID_FRAMEBUFFER_OPERATION` (§4.4.5).
 5. A zero-area read does nothing.
 6. A NULL pointer, or a byte count no kgpu buffer can name, is
    `GL_INVALID_VALUE`. GLES leaves both undefined; the driver never hands
@@ -7920,7 +7964,9 @@ the failures submits:
 
 A read is clipped to the EGL surface. One that lies partly outside reads
 through a staging buffer, and the pixels outside stay as they were, since
-they are undefined (§4.3.1).
+they are undefined (§4.3.1). Rows are `GL_PACK_ALIGNMENT`-aligned in the
+caller's buffer; padded rows are read through a staging buffer too, and
+their padding is left as it was.
 
 **Command buffers.** Each context encodes `kgpu-stream` records into a heap
 buffer as calls are made, and submits it whole. Making another context

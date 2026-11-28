@@ -1,12 +1,15 @@
-//! The display's one EGLConfig and EGL 1.5 §3.4 config selection.
+//! The display's three EGLConfigs and EGL 1.5 §3.4 config selection.
 //!
-//! Ownership: the config table is fixed. Its one entry describes what the
-//! kgpu executor really allocates for a surface: an RGBA8 color buffer with
-//! no depth, stencil or multisample buffer, usable as a pbuffer only (the
-//! skeleton has no window platform) and by OpenGL ES 2.0 only. Matching and
-//! sorting follow Table 3.4 for every attribute even with one config, so a
-//! request the config cannot satisfy gets zero configs rather than a
-//! near miss.
+//! Ownership: the config table is fixed. Each entry describes what the
+//! kgpu executor really allocates for a surface: an RGBA8 color buffer, a
+//! 24-bit depth buffer or none, an 8-bit stencil buffer or none (configs 1,
+//! 2 and 3: 0/0, 24/0, 24/8), and no multisample buffer, usable as a
+//! pbuffer only (the surfaceless platform has no windows) and by OpenGL ES
+//! 2.0 only. Every config also has `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`
+//! (ruling S9): a pbuffer swap changes nothing, so its contents are always
+//! preserved. Matching and sorting follow Table 3.4 for every attribute,
+//! so a request the configs cannot satisfy gets zero configs rather than
+//! a near miss.
 
 use super::*;
 use core::cmp::Ordering;
@@ -14,8 +17,10 @@ use core::cmp::Ordering;
 /// The largest pbuffer side; the executor's `MAX_SURFACE_DIM`.
 pub const MAX_PBUFFER_DIM: EGLint = kgpu_stream::MAX_SURFACE_DIM as EGLint;
 
+const ATTRIBUTE_COUNT: usize = 32;
+
 pub struct Config {
-    attribs: &'static [(EGLint, EGLint)],
+    attribs: [(EGLint, EGLint); ATTRIBUTE_COUNT],
 }
 
 impl Config {
@@ -32,47 +37,63 @@ impl Config {
     pub fn id(&self) -> EGLint {
         self.value(EGL_CONFIG_ID)
     }
+
+    /// The depth and stencil bits its surfaces have.
+    pub fn depth_stencil(&self) -> (u8, u8) {
+        (self.value(EGL_DEPTH_SIZE) as u8, self.value(EGL_STENCIL_SIZE) as u8)
+    }
 }
 
-pub static CONFIGS: [Config; 1] = [Config {
-    attribs: &[
-        (EGL_BUFFER_SIZE, 32),
-        (EGL_RED_SIZE, 8),
-        (EGL_GREEN_SIZE, 8),
-        (EGL_BLUE_SIZE, 8),
-        (EGL_LUMINANCE_SIZE, 0),
-        (EGL_ALPHA_SIZE, 8),
-        (EGL_ALPHA_MASK_SIZE, 0),
-        (EGL_BIND_TO_TEXTURE_RGB, EGL_FALSE),
-        (EGL_BIND_TO_TEXTURE_RGBA, EGL_FALSE),
-        (EGL_COLOR_BUFFER_TYPE, EGL_RGB_BUFFER),
-        (EGL_CONFIG_CAVEAT, EGL_NONE),
-        (EGL_CONFIG_ID, 1),
-        (EGL_CONFORMANT, EGL_OPENGL_ES2_BIT),
-        (EGL_DEPTH_SIZE, 0),
-        (EGL_LEVEL, 0),
-        (EGL_MAX_PBUFFER_WIDTH, MAX_PBUFFER_DIM),
-        (EGL_MAX_PBUFFER_HEIGHT, MAX_PBUFFER_DIM),
-        (EGL_MAX_PBUFFER_PIXELS, MAX_PBUFFER_DIM * MAX_PBUFFER_DIM),
-        // eglSwapInterval clamps to these; a pbuffer swap has no effect.
-        (EGL_MAX_SWAP_INTERVAL, 1),
-        (EGL_MIN_SWAP_INTERVAL, 0),
-        (EGL_NATIVE_RENDERABLE, EGL_FALSE),
-        // No window support, so no native visual (§3.4).
-        (EGL_NATIVE_VISUAL_ID, 0),
-        (EGL_NATIVE_VISUAL_TYPE, EGL_NONE),
-        (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT),
-        (EGL_SAMPLE_BUFFERS, 0),
-        (EGL_SAMPLES, 0),
-        (EGL_STENCIL_SIZE, 0),
-        (EGL_SURFACE_TYPE, EGL_PBUFFER_BIT),
-        (EGL_TRANSPARENT_TYPE, EGL_NONE),
-        // Undefined when EGL_TRANSPARENT_TYPE is EGL_NONE; reported as 0.
-        (EGL_TRANSPARENT_RED_VALUE, 0),
-        (EGL_TRANSPARENT_GREEN_VALUE, 0),
-        (EGL_TRANSPARENT_BLUE_VALUE, 0),
-    ],
-}];
+/// An RGBA8888 pbuffer ES 2.0 config with `depth` and `stencil` bits; its
+/// pair is one of the executor's `kgpu_stream::SURFACE_DEPTH_STENCIL`.
+const fn config(id: EGLint, depth: EGLint, stencil: EGLint) -> Config {
+    Config {
+        attribs: [
+            (EGL_BUFFER_SIZE, 32),
+            (EGL_RED_SIZE, 8),
+            (EGL_GREEN_SIZE, 8),
+            (EGL_BLUE_SIZE, 8),
+            (EGL_LUMINANCE_SIZE, 0),
+            (EGL_ALPHA_SIZE, 8),
+            (EGL_ALPHA_MASK_SIZE, 0),
+            (EGL_BIND_TO_TEXTURE_RGB, EGL_FALSE),
+            (EGL_BIND_TO_TEXTURE_RGBA, EGL_FALSE),
+            (EGL_COLOR_BUFFER_TYPE, EGL_RGB_BUFFER),
+            (EGL_CONFIG_CAVEAT, EGL_NONE),
+            (EGL_CONFIG_ID, id),
+            (EGL_CONFORMANT, EGL_OPENGL_ES2_BIT),
+            (EGL_DEPTH_SIZE, depth),
+            (EGL_LEVEL, 0),
+            (EGL_MAX_PBUFFER_WIDTH, MAX_PBUFFER_DIM),
+            (EGL_MAX_PBUFFER_HEIGHT, MAX_PBUFFER_DIM),
+            (EGL_MAX_PBUFFER_PIXELS, MAX_PBUFFER_DIM * MAX_PBUFFER_DIM),
+            // eglSwapInterval clamps to these; a pbuffer swap has no effect.
+            (EGL_MAX_SWAP_INTERVAL, 1),
+            (EGL_MIN_SWAP_INTERVAL, 0),
+            (EGL_NATIVE_RENDERABLE, EGL_FALSE),
+            // No window support, so no native visual (§3.4).
+            (EGL_NATIVE_VISUAL_ID, 0),
+            (EGL_NATIVE_VISUAL_TYPE, EGL_NONE),
+            (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT),
+            (EGL_SAMPLE_BUFFERS, 0),
+            (EGL_SAMPLES, 0),
+            (EGL_STENCIL_SIZE, stencil),
+            (EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT),
+            (EGL_TRANSPARENT_TYPE, EGL_NONE),
+            // Undefined when EGL_TRANSPARENT_TYPE is EGL_NONE; reported as 0.
+            (EGL_TRANSPARENT_RED_VALUE, 0),
+            (EGL_TRANSPARENT_GREEN_VALUE, 0),
+            (EGL_TRANSPARENT_BLUE_VALUE, 0),
+        ],
+    }
+}
+
+pub static CONFIGS: [Config; 3] = [config(1, 0, 0), config(2, 24, 0), config(3, 24, 8)];
+
+/// The config whose `EGL_CONFIG_ID` is `id`.
+pub fn by_id(id: EGLint) -> Option<&'static Config> {
+    CONFIGS.iter().find(|c| c.id() == id)
+}
 
 /// The config `handle` names.
 pub fn by_handle(handle: usize) -> Option<&'static Config> {

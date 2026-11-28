@@ -17,8 +17,9 @@ use kgpu_stream::{Command, Encoder, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE};
 /// writes to the one `Encoder::finish` writes for the same records.
 const RECORD_BYTES_OFFSET: usize = 12;
 
-/// The largest record: `ReadPixels`.
-const MAX_RECORD: usize = RECORD_HEADER_SIZE + kgpu_stream::READ_PIXELS_PAYLOAD_SIZE as usize;
+/// The largest record: `SetState`.
+const MAX_RECORD: usize = RECORD_HEADER_SIZE + kgpu_stream::SET_STATE_PAYLOAD_SIZE as usize;
+const _: () = assert!(kgpu_stream::SET_STATE_PAYLOAD_SIZE >= kgpu_stream::READ_PIXELS_PAYLOAD_SIZE);
 
 pub struct CommandBuffer {
     kgpu: u32,
@@ -57,9 +58,12 @@ impl CommandBuffer {
             Command::ClearColor { r, g, b, a } => e.clear_color(r, g, b, a),
             Command::Clear { mask } => e.clear(mask),
             Command::ReadPixels { x, y, w, h, buffer } => e.read_pixels(x, y, w, h, buffer),
-            Command::SurfaceCreate { surface, width, height } => e.surface_create(surface, width, height),
+            Command::SurfaceCreate { surface, width, height, depth_bits, stencil_bits } => {
+                e.surface_create(surface, width, height, depth_bits, stencil_bits)
+            }
             Command::SurfaceDestroy { surface } => e.surface_destroy(surface),
             Command::SurfaceBind { surface } => e.surface_bind(surface),
+            Command::SetState(block) => e.set_state(&block),
         };
         r.expect("the scratch buffer holds the largest record");
         let end = e.finish().expect("the scratch buffer holds the largest record");

@@ -74,24 +74,24 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
             s.setUint32(at, 0x4000, true);
             at += 4;
         }
-        // Stream version 2 (crates/kgpu-stream KGPU_STREAM_VERSION).
+        // Stream version 3 (crates/kgpu-stream KGPU_STREAM_VERSION).
         const header = (view: DataView, end: number) => {
             view.setUint32(0, 0x5547_4b4b, true);
-            view.setUint16(4, 2, true);
+            view.setUint16(4, 3, true);
             view.setUint32(8, CONTEXT, true);
             view.setUint32(12, end - 16, true);
         };
         header(s, at);
         const calls = 1 + 2 * PAIRS;
 
-        // Setup: SurfaceCreate(1, 4, 4) and SurfaceBind(1), since a new
-        // context holds no surface.
-        const setup = new Uint8Array(16 + 8 + 12 + 8 + 4);
+        // Setup: SurfaceCreate(1, 4, 4, no depth or stencil) and
+        // SurfaceBind(1), since a new context holds no surface.
+        const setup = new Uint8Array(16 + 8 + 16 + 8 + 4);
         const sv = new DataView(setup.buffer);
-        sv.setUint16(16, 5, true); sv.setUint32(20, 12, true);
+        sv.setUint16(16, 5, true); sv.setUint32(20, 16, true);
         [1, 4, 4].forEach((v, i) => sv.setUint32(24 + i * 4, v, true));
-        sv.setUint16(36, 7, true); sv.setUint32(40, 4, true);
-        sv.setUint32(44, 1, true);
+        sv.setUint16(40, 7, true); sv.setUint32(44, 4, true);
+        sv.setUint32(48, 1, true);
         header(sv, setup.byteLength);
 
         const create = new Uint8Array(abi.KGPU_SUBMISSION_HEADER_SIZE);
@@ -125,12 +125,21 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                 kgpu_backend: {
                     create_context: (ctx: number) => backend.createContext(ctx >>> 0),
                     destroy_context: (ctx: number) => backend.destroyContext(ctx >>> 0),
-                    create_surface: (ctx: number, sf: number, w: number, h: number) =>
-                        backend.createSurface(ctx >>> 0, sf >>> 0, w >>> 0, h >>> 0),
+                    create_surface: (ctx: number, sf: number, w: number, h: number, d: number, st: number) =>
+                        backend.createSurface(ctx >>> 0, sf >>> 0, w >>> 0, h >>> 0, d >>> 0, st >>> 0),
                     destroy_surface: (ctx: number, sf: number) => backend.destroySurface(ctx >>> 0, sf >>> 0),
                     bind_surface: (ctx: number, sf: number) => backend.bindSurface(ctx >>> 0, sf >>> 0),
                     viewport: (ctx: number, x: number, y: number, w: number, h: number) => backend.viewport(ctx >>> 0, x, y, w, h),
                     clear_color: (ctx: number, r: number, g: number, b: number, a: number) => backend.clearColor(ctx >>> 0, r, g, b, a),
+                    scissor: (ctx: number, x: number, y: number, w: number, h: number) => backend.scissor(ctx >>> 0, x, y, w, h),
+                    set_enabled: (ctx: number, cap: number, on: number) => backend.setEnabled(ctx >>> 0, cap >>> 0, on >>> 0),
+                    color_mask: (ctx: number, r: number, g: number, b: number, a: number) =>
+                        backend.colorMask(ctx >>> 0, r >>> 0, g >>> 0, b >>> 0, a >>> 0),
+                    depth_mask: (ctx: number, on: number) => backend.depthMask(ctx >>> 0, on >>> 0),
+                    stencil_mask: (ctx: number, front: number, back: number) => backend.stencilMask(ctx >>> 0, front >>> 0, back >>> 0),
+                    clear_depth: (ctx: number, depth: number) => backend.clearDepth(ctx >>> 0, depth),
+                    clear_stencil: (ctx: number, stencil: number) => backend.clearStencil(ctx >>> 0, stencil),
+                    get_parameter: (pname: number, index: number) => backend.getParameter(pname >>> 0, index >>> 0),
                     clear: (ctx: number, mask: number) => backend.clear(ctx >>> 0, mask >>> 0),
                     read_pixels: () => -abi.ERRNO.EINVAL,
                     is_lost: () => (backend.isLost() ? 1 : 0),

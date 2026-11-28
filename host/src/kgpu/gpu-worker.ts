@@ -177,12 +177,21 @@ class GpuShell {
     return {
       create_context: (context: number) => b.createContext(context >>> 0),
       destroy_context: (context: number) => b.destroyContext(context >>> 0),
-      create_surface: (context: number, surface: number, width: number, height: number) =>
-        b.createSurface(context >>> 0, surface >>> 0, width >>> 0, height >>> 0),
+      create_surface: (context: number, surface: number, width: number, height: number, depth: number, stencil: number) =>
+        b.createSurface(context >>> 0, surface >>> 0, width >>> 0, height >>> 0, depth >>> 0, stencil >>> 0),
       destroy_surface: (context: number, surface: number) => b.destroySurface(context >>> 0, surface >>> 0),
       bind_surface: (context: number, surface: number) => b.bindSurface(context >>> 0, surface >>> 0),
       viewport: (context: number, x: number, y: number, w: number, h: number) => b.viewport(context >>> 0, x, y, w, h),
       clear_color: (context: number, r: number, g: number, bl: number, a: number) => b.clearColor(context >>> 0, r, g, bl, a),
+      scissor: (context: number, x: number, y: number, w: number, h: number) => b.scissor(context >>> 0, x, y, w, h),
+      set_enabled: (context: number, cap: number, on: number) => b.setEnabled(context >>> 0, cap >>> 0, on >>> 0),
+      color_mask: (context: number, r: number, g: number, bl: number, a: number) =>
+        b.colorMask(context >>> 0, r >>> 0, g >>> 0, bl >>> 0, a >>> 0),
+      depth_mask: (context: number, on: number) => b.depthMask(context >>> 0, on >>> 0),
+      stencil_mask: (context: number, front: number, back: number) => b.stencilMask(context >>> 0, front >>> 0, back >>> 0),
+      clear_depth: (context: number, depth: number) => b.clearDepth(context >>> 0, depth),
+      clear_stencil: (context: number, stencil: number) => b.clearStencil(context >>> 0, stencil),
+      get_parameter: (pname: number, index: number) => b.getParameter(pname >>> 0, index >>> 0),
       clear: (context: number, mask: number) => b.clear(context >>> 0, mask >>> 0),
       read_pixels: (context: number, x: number, y: number, w: number, h: number, extents: number, count: number) =>
         this.#readPixels(context >>> 0, x, y, w, h, extents >>> 0, count >>> 0),

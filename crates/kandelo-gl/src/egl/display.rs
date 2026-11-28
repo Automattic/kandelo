@@ -1,10 +1,16 @@
 //! The one display: the surfaceless platform (EGL 1.5 §3.2, §3.3).
 //!
 //! Ownership: `EGL_DEFAULT_DISPLAY` and `EGL_PLATFORM_SURFACELESS_MESA` name
-//! the same display. Initializing it probes the device once by creating and
-//! destroying one kgpu context; a machine without a renderer answers
-//! `-ENODEV`, a task outside a memory group `-EOPNOTSUPP`, and either leaves
-//! EGL uninitialized, truthfully.
+//! the same display. Initializing it probes the device once: it creates one
+//! kgpu context, waits for an empty submission on it, and destroys it. A
+//! machine without a renderer answers the create `-ENODEV`, a task outside
+//! a memory group `-EOPNOTSUPP`, and either leaves EGL uninitialized,
+//! truthfully. The wait is what learns that the renderer refused the
+//! context: the executor refuses every context of a renderer that cannot
+//! meet the driver's fixed limits (`kgpu_stream::REQUIRED_LIMITS`, answered
+//! `ENOTSUP`), and the kernel reports that loss to the wait as `-EIO`, so
+//! eglInitialize fails with one diagnostic rather than every later context
+//! being lost at its first wait.
 
 use super::*;
 use crate::kgpu::Device;
@@ -127,8 +133,9 @@ impl Driver {
     }
 }
 
-/// Creates and destroys one kgpu context, to learn whether the machine can
-/// render at all.
+/// Creates a kgpu context, waits for an empty submission on it and
+/// destroys it, to learn whether the machine can render at all and whether
+/// its renderer accepts contexts.
 fn probe(dev: &mut impl Device) -> Result<()> {
     let context = dev.context_create().map_err(|errno| {
         if -errno != ENODEV && -errno != EOPNOTSUPP {
@@ -136,8 +143,14 @@ fn probe(dev: &mut impl Device) -> Result<()> {
         }
         EGL_NOT_INITIALIZED
     })?;
-    dev.context_destroy(context).map_err(|errno| {
+    let mut header = [0u8; kgpu_stream::STREAM_HEADER_SIZE];
+    let len = kgpu_stream::Encoder::new(&mut header, context).finish().expect("a header fits its size");
+    let accepted = dev
+        .submit(context, &header[..len], &[])
+        .and_then(|seqno| dev.wait(context, seqno, -1))
+        .map_err(|errno| super::context::report_kgpu_failure("eglInitialize", "probe", errno));
+    let destroyed = dev.context_destroy(context).map_err(|errno| {
         crate::diag(format_args!("eglInitialize: kgpu context destroy failed: {}", crate::Errno(errno)));
-        EGL_NOT_INITIALIZED
-    })
+    });
+    accepted.and(destroyed).map_err(|()| EGL_NOT_INITIALIZED)
 }

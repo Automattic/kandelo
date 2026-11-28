@@ -6078,6 +6078,7 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_SURFACE_CREATE", Op::SurfaceCreate as u32),
         ("KGPU_OP_SURFACE_DESTROY", Op::SurfaceDestroy as u32),
         ("KGPU_OP_SURFACE_BIND", Op::SurfaceBind as u32),
+        ("KGPU_OP_SET_STATE", Op::SetState as u32),
         ("KGPU_MAX_SURFACE_DIM", MAX_SURFACE_DIM),
     ] {
         out.push_str(&format!("#define {name} ({value}u)\n"));
@@ -6086,9 +6087,23 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_CLEAR_COLOR_BIT", CLEAR_COLOR_BIT),
         ("KGPU_CLEAR_DEPTH_BIT", CLEAR_DEPTH_BIT),
         ("KGPU_CLEAR_STENCIL_BIT", CLEAR_STENCIL_BIT),
+        ("KGPU_STATE_SCISSOR_BOX", STATE_SCISSOR_BOX),
+        ("KGPU_STATE_SCISSOR_TEST", STATE_SCISSOR_TEST),
+        ("KGPU_STATE_DITHER", STATE_DITHER),
+        ("KGPU_STATE_COLOR_MASK", STATE_COLOR_MASK),
+        ("KGPU_STATE_DEPTH_MASK", STATE_DEPTH_MASK),
+        ("KGPU_STATE_STENCIL_MASK", STATE_STENCIL_MASK),
+        ("KGPU_STATE_CLEAR_DEPTH", STATE_CLEAR_DEPTH),
+        ("KGPU_STATE_CLEAR_STENCIL", STATE_CLEAR_STENCIL),
+        ("KGPU_FLAG_SCISSOR_TEST", FLAG_SCISSOR_TEST),
+        ("KGPU_FLAG_DITHER", FLAG_DITHER),
+        ("KGPU_FLAG_DEPTH_MASK", FLAG_DEPTH_MASK),
     ] {
         out.push_str(&format!("#define {name} (0x{value:x}u)\n"));
     }
+    out.push_str(&format!(
+        "#define KGPU_FLAG_COLOR_MASK_SHIFT ({FLAG_COLOR_MASK_SHIFT}u) /* red, green, blue, alpha upward */\n"
+    ));
     out.push_str(
         "\n\
          struct __attribute__((packed)) kgpu_stream_header {\n\
@@ -6113,13 +6128,26 @@ fn render_kgpu_stream_header() -> String {
          \tint32_t x, y, w, h;\n\
          \tuint32_t buffer;\n\
          };\n\
-         /* A nonzero name unique in the context; 1..KGPU_MAX_SURFACE_DIM each way. */\n\
+         /* A nonzero name unique in the context; 1..KGPU_MAX_SURFACE_DIM each way;\n\
+         \x20* depth/stencil bits 0/0, 24/0 or 24/8; reserved zero. */\n\
          struct __attribute__((packed)) kgpu_surface_create {\n\
          \tuint32_t surface, width, height;\n\
+         \tuint8_t depth_bits, stencil_bits;\n\
+         \tuint16_t reserved;\n\
          };\n\
          struct __attribute__((packed)) kgpu_surface_destroy { uint32_t surface; };\n\
          /* Make `surface` the draw and read surface; 0 = none. */\n\
          struct __attribute__((packed)) kgpu_surface_bind { uint32_t surface; };\n\
+         /* Clear-time state: `present` (KGPU_STATE_*) says which fields are set;\n\
+         \x20* `flags` holds KGPU_FLAG_* bits; every absent field, and its flags, is zero. */\n\
+         struct __attribute__((packed)) kgpu_set_state {\n\
+         \tuint32_t present;\n\
+         \tint32_t scissor_box[4];\n\
+         \tuint32_t flags;\n\
+         \tuint32_t stencil_mask[2]; /* front, back */\n\
+         \tfloat clear_depth;\n\
+         \tint32_t clear_stencil;\n\
+         };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -6133,6 +6161,7 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_surface_create", SURFACE_CREATE_PAYLOAD_SIZE),
         ("kgpu_surface_destroy", SURFACE_DESTROY_PAYLOAD_SIZE),
         ("kgpu_surface_bind", SURFACE_BIND_PAYLOAD_SIZE),
+        ("kgpu_set_state", SET_STATE_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"

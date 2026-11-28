@@ -68,6 +68,11 @@ impl Surface {
         (self.width.max(1) as u32, self.height.max(1) as u32)
     }
 
+    /// Its config's depth and stencil bits, which its storage has.
+    pub(crate) fn depth_stencil(&self) -> (u8, u8) {
+        config::by_id(self.config_id).expect("a surface's config exists").depth_stencil()
+    }
+
     fn query(&self, attribute: EGLint) -> Result<EGLint> {
         Ok(match attribute {
             EGL_CONFIG_ID => self.config_id,
