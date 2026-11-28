@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0xau)
+#define KGPU_STREAM_VERSION (0xbu)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -40,6 +40,10 @@
 #define KGPU_OP_ATTRIB_ENABLE (29u)
 #define KGPU_OP_ATTRIB_CURRENT (30u)
 #define KGPU_OP_BUFFER_READ (31u)
+#define KGPU_OP_PROGRAM_CREATE (32u)
+#define KGPU_OP_PROGRAM_DESTROY (33u)
+#define KGPU_OP_PROGRAM_USE (34u)
+#define KGPU_MAX_PROGRAMS (4096u)
 #define KGPU_MAX_VERTEX_STRIDE (255u)
 #define KGPU_MAX_SURFACE_DIM (4096u)
 #define KGPU_BUFFER_MAX_SIZE (67108864u)
@@ -162,6 +166,13 @@ struct __attribute__((packed)) kgpu_framebuffer_bind { uint32_t framebuffer; };
 struct __attribute__((packed)) kgpu_attrib_pointer { uint32_t index, buffer; int32_t size; uint32_t type, normalized; int32_t stride; uint32_t offset; };
 struct __attribute__((packed)) kgpu_attrib_enable { uint32_t index, enabled; };
 struct __attribute__((packed)) kgpu_attrib_current { uint32_t index; float value[4]; };
+/* Programs (stream version 11): GLSL ES 3.00 sources in entries `vertex` and
+ * `fragment`; entry `interface` holds `attributes` then `uniforms`
+ * (location, name offset) pairs and NUL-terminated names. */
+struct __attribute__((packed)) kgpu_program_create { uint32_t program, vertex, fragment, interface, attributes, uniforms; };
+struct __attribute__((packed)) kgpu_program_destroy { uint32_t program; };
+/* 0: no program. */
+struct __attribute__((packed)) kgpu_program_use { uint32_t program; };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct kgpu_stream_header) == 16, "kgpu_stream_header ABI size");
@@ -197,6 +208,9 @@ _Static_assert(sizeof(struct kgpu_framebuffer_bind) == 4, "kgpu_framebuffer_bind
 _Static_assert(sizeof(struct kgpu_attrib_pointer) == 28, "kgpu_attrib_pointer ABI size");
 _Static_assert(sizeof(struct kgpu_attrib_enable) == 8, "kgpu_attrib_enable ABI size");
 _Static_assert(sizeof(struct kgpu_attrib_current) == 20, "kgpu_attrib_current ABI size");
+_Static_assert(sizeof(struct kgpu_program_create) == 24, "kgpu_program_create ABI size");
+_Static_assert(sizeof(struct kgpu_program_destroy) == 4, "kgpu_program_destroy ABI size");
+_Static_assert(sizeof(struct kgpu_program_use) == 4, "kgpu_program_use ABI size");
 #endif
 
 #endif /* KANDELO_KGPU_STREAM_H */

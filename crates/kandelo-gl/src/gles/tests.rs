@@ -235,7 +235,7 @@ fn modeled_values_and_conversions() {
     assert_eq!(get_string(&mut g, GL_RENDERER), Some(c"kandelo-gl (WebGL 2)"));
     assert_eq!(get_string(&mut g, GL_VERSION), Some(c"OpenGL ES 2.0 kandelo-gl"));
     assert_eq!(get_string(&mut g, GL_SHADING_LANGUAGE_VERSION), Some(c"OpenGL ES GLSL ES 1.00"));
-    assert_eq!(get_string(&mut g, GL_EXTENSIONS), Some(c"GL_OES_rgb8_rgba8"));
+    assert_eq!(get_string(&mut g, GL_EXTENSIONS), Some(c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives"));
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     assert_eq!(get_string(&mut g, GL_VIEWPORT), None);
     assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
@@ -1317,6 +1317,8 @@ const TABLE: &[(&str, GLenum, Initial)] = &[
     ("CURRENT_PROGRAM", GL_CURRENT_PROGRAM, I(&[0])),
     // 6.17 Hints.
     ("GENERATE_MIPMAP_HINT", GL_GENERATE_MIPMAP_HINT, I(&[GL_DONT_CARE as i32])),
+    // GL_OES_standard_derivatives (slice 4b F4).
+    ("FRAGMENT_SHADER_DERIVATIVE_HINT_OES", GL_FRAGMENT_SHADER_DERIVATIVE_HINT_OES, I(&[GL_DONT_CARE as i32])),
     // 6.18-6.20 Implementation-dependent values.
     ("SUBPIXEL_BITS", GL_SUBPIXEL_BITS, I(&[4])),
     ("MAX_TEXTURE_SIZE", GL_MAX_TEXTURE_SIZE, I(&[4096])),
@@ -1520,6 +1522,7 @@ fn invalid_enums_and_values() {
     check(&mut g, "stencil op bad face", &|s| s.stencil_op_separate(GL_DEPTH_TEST, GL_KEEP, GL_KEEP, GL_KEEP), E);
     check(&mut g, "hint target", &|s| s.hint(GL_DITHER, GL_NICEST), E);
     check(&mut g, "hint mode", &|s| s.hint(GL_GENERATE_MIPMAP_HINT, GL_ONE), E);
+    check(&mut g, "derivative hint mode", &|s| s.hint(GL_FRAGMENT_SHADER_DERIVATIVE_HINT_OES, GL_ONE), E);
     check(&mut g, "pixel store pname", &|s| s.pixel_store(GL_SCISSOR_BOX, 4), E);
     check(&mut g, "pixel store value", &|s| s.pixel_store(GL_PACK_ALIGNMENT, 3), V);
     check(&mut g, "pixel store 16", &|s| s.pixel_store(GL_UNPACK_ALIGNMENT, 16), V);
@@ -1569,6 +1572,7 @@ fn setters_store_and_clamp_as_the_spec_says() {
         s.stencil_mask_separate(GL_FRONT, 0x0F);
         s.blend_equation_separate(GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT);
         s.hint(GL_GENERATE_MIPMAP_HINT, GL_NICEST);
+        s.hint(GL_FRAGMENT_SHADER_DERIVATIVE_HINT_OES, GL_FASTEST);
         s.pixel_store(GL_UNPACK_ALIGNMENT, 1);
     });
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
@@ -1596,6 +1600,7 @@ fn setters_store_and_clamp_as_the_spec_says() {
     assert_eq!(ints(&mut g, GL_BLEND_EQUATION_RGB), [GL_FUNC_SUBTRACT as i32]);
     assert_eq!(ints(&mut g, GL_BLEND_EQUATION_ALPHA), [GL_FUNC_REVERSE_SUBTRACT as i32]);
     assert_eq!(ints(&mut g, GL_GENERATE_MIPMAP_HINT), [GL_NICEST as i32]);
+    assert_eq!(ints(&mut g, GL_FRAGMENT_SHADER_DERIVATIVE_HINT_OES), [GL_FASTEST as i32], "its own hint");
     assert_eq!(ints(&mut g, GL_UNPACK_ALIGNMENT), [1]);
     // The single-face forms set both faces.
     gl(&mut g, |s| {

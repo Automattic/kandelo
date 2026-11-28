@@ -20,6 +20,7 @@ const EINVAL: i32 = -22;
 const ENODEV: i32 = -19;
 const EEXIST: i32 = -17;
 const ENOSPC: i32 = -28;
+const EBUSY: i32 = -16;
 const EIO: i32 = -5;
 const ENOENT: i32 = -2;
 const ENOTSUP: i32 = -95;
@@ -2310,4 +2311,156 @@ fn disabled_array_uses_current_value() {
             Call::AttribCurrent { context: 7, index: 3, value: [0.25, 0.5, -2.0, 1.0] },
         ]
     );
+}
+
+/// A program's sources at 0x100 and 0x200 of the recording backend's
+/// guest memory, and its interface table at 0x400, as entries 0, 1 and 2.
+fn program_memory(exec: &mut Executor<RecordingBackend>, attributes: &[(u32, &str)], uniforms: &[(u32, &str)]) -> [Extent; 3] {
+    let len = kgpu_stream::prog::interface_len(attributes, uniforms).unwrap();
+    let guest = &mut exec.backend_mut().guest;
+    guest.resize(0x400 + len, 0);
+    guest[0x100..0x108].copy_from_slice(b"vertex!!");
+    guest[0x200..0x206].copy_from_slice(b"frag!!");
+    kgpu_stream::prog::write_interface(&mut guest[0x400..0x400 + len], attributes, uniforms);
+    [ext(0x100, 8), ext(0x200, 6), ext(0x400, len as u32)]
+}
+
+fn create_program(program: u32, attributes: u32, uniforms: u32) -> Command {
+    Command::ProgramCreate(kgpu_stream::ProgramCreate { program, vertex: 0, fragment: 1, interface: 2, attributes, uniforms })
+}
+
+fn run_program(exec: &mut Executor<RecordingBackend>, seqno: u64, commands: &[Command], memory: &[Extent; 3]) -> Completion {
+    let s = encode(commands);
+    let tables: &[(u32, &[Extent])] =
+        &[(KGPU_ACCESS_READ, &memory[0..1]), (KGPU_ACCESS_READ, &memory[1..2]), (KGPU_ACCESS_READ, &memory[2..3])];
+    run_with(exec, seqno, &s, tables)
+}
+
+#[test]
+fn use_and_destroy_lifecycle() {
+    // A program is created from its sources and interface, made the
+    // context's program, and destroyed once no longer in use; the backend
+    // gets the names the table holds, read once into executor memory.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let attributes = [(0, "_kpos"), (3, "_ga3")];
+    let uniforms = [(0, "_ku"), (2, "_kl[1]._kk")];
+    let memory = program_memory(&mut exec, &attributes, &uniforms);
+    let commands = [create_program(5, 2, 2), Command::ProgramUse { program: 5 }];
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    let owned = |pairs: &[(u32, &str)]| pairs.iter().map(|&(l, n)| (l, n.to_string())).collect::<Vec<_>>();
+    assert_eq!(
+        calls_after(&exec, 1),
+        [
+            Call::CreateProgram {
+                context: 7,
+                program: 5,
+                vertex: vec![ext(0x100, 8)],
+                fragment: vec![ext(0x200, 6)],
+                attributes: owned(&attributes),
+                uniforms: owned(&uniforms),
+            },
+            Call::UseProgram { context: 7, program: 5 },
+        ]
+    );
+    // The program in use cannot be destroyed; with none in use it can,
+    // and its name is free again.
+    let before = exec.backend().calls.len();
+    let commands = [Command::ProgramUse { program: 0 }, Command::ProgramDestroy { program: 5 }, create_program(5, 2, 2)];
+    assert_eq!(run_program(&mut exec, 2, &commands, &memory), completion(CompletionKind::Retired, 7, 2, 0));
+    assert!(matches!(
+        calls_after(&exec, before),
+        [Call::UseProgram { program: 0, .. }, Call::DestroyProgram { context: 7, program: 5 }, Call::CreateProgram { program: 5, .. }]
+    ));
+    for (commands, status) in [
+        (vec![Command::ProgramUse { program: 5 }, Command::ProgramDestroy { program: 5 }], EBUSY),
+        (vec![Command::ProgramDestroy { program: 6 }], ENOENT),
+        (vec![Command::ProgramUse { program: 6 }], ENOENT),
+        (vec![create_program(5, 2, 2)], EEXIST),
+        (vec![create_program(0, 2, 2)], EINVAL),
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let memory = program_memory(&mut exec, &attributes, &uniforms);
+        assert_eq!(run_program(&mut exec, 1, &[create_program(5, 2, 2)], &memory), completion(CompletionKind::Retired, 7, 1, 0));
+        let before = exec.backend().calls.len();
+        assert_eq!(run_program(&mut exec, 2, &commands, &memory), completion(CompletionKind::ContextLost, 7, 2, status), "{commands:?}");
+        assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{commands:?}");
+    }
+    // Destroying the context releases its programs with it.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &attributes, &uniforms);
+    assert_eq!(run_program(&mut exec, 1, &[create_program(5, 2, 2)], &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    exec.handle_record(&control(SubmissionKind::ContextDestroy, 7), &[]);
+    assert_eq!(calls_after(&exec, exec.backend().calls.len() - 1), [Call::DestroyContext { context: 7 }]);
+}
+
+#[test]
+fn malformed_program_records_fault_before_running() {
+    // The interface table is checked in executor memory before anything
+    // runs: counts that disagree with it, a name it refuses, and a table
+    // or source that is not a READ entry each fault the context.
+    let attributes = [(1, "_ka")];
+    let uniforms = [(0, "_ku")];
+    for (command, memory_edit, status) in [
+        (create_program(5, 2, 1), None, EINVAL),
+        (create_program(5, 1, 1), Some((0x400 + 16, b' ')), EINVAL),
+        (create_program(5, 17, 0), None, EINVAL),
+        (
+            Command::ProgramCreate(kgpu_stream::ProgramCreate {
+                program: 5, vertex: 3, fragment: 1, interface: 2, attributes: 1, uniforms: 1,
+            }),
+            None,
+            EINVAL,
+        ),
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let memory = program_memory(&mut exec, &attributes, &uniforms);
+        if let Some((at, byte)) = memory_edit {
+            exec.backend_mut().guest[at] = byte;
+        }
+        let commands = [Command::Clear { mask: 0 }, command];
+        let before = exec.backend().calls.len();
+        assert_eq!(
+            run_program(&mut exec, 1, &commands, &memory),
+            completion(CompletionKind::ContextLost, 7, 1, status),
+            "{command:?}"
+        );
+        assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{command:?}");
+    }
+    // The table limit: MAX_PROGRAMS live programs, then ENOSPC.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &attributes, &uniforms);
+    let full: Vec<Command> = (1..=kgpu_stream::prog::MAX_PROGRAMS as u32).map(|p| create_program(p, 1, 1)).collect();
+    let mut seqno = 0;
+    for chunk in full.chunks(100) {
+        seqno += 1;
+        assert_eq!(run_program(&mut exec, seqno, chunk, &memory), completion(CompletionKind::Retired, 7, seqno, 0));
+    }
+    let next = kgpu_stream::prog::MAX_PROGRAMS as u32 + 1;
+    let last = run_program(&mut exec, seqno + 1, &[create_program(next, 1, 1)], &memory);
+    assert_eq!(last, completion(CompletionKind::ContextLost, 7, seqno + 1, ENOSPC));
+}
+
+#[test]
+fn webgl_link_failure_faults_with_eproto() {
+    // A program the platform refuses to compile or link is a driver
+    // defect the guest cannot be told about in GL terms: the context
+    // faults with EPROTO. On a lost renderer it is the loss (EIO).
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &[], &[]);
+    exec.backend_mut().create_program_result = Err(EIO);
+    let commands = [create_program(5, 0, 0), Command::ProgramUse { program: 5 }];
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::ContextLost, 7, 1, EPROTO));
+    assert!(matches!(calls_after(&exec, 1), [Call::CreateProgram { .. }, Call::DestroyContext { context: 7 }]));
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &[], &[]);
+    exec.backend_mut().create_program_result = Err(EIO);
+    exec.backend_mut().lose_on_create_program = true;
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::ContextLost, 7, 1, EIO));
 }

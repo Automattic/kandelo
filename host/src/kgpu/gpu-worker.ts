@@ -45,6 +45,9 @@ import {
 } from "../generated/abi.ts";
 import { EFAULT, EINVAL, ENOMEM, type KgpuBackend } from "./backend.ts";
 import { createNullBackend } from "./null-backend.ts";
+
+/** Program sources and names are UTF-8 (the executor checked the names). */
+const DECODER = new TextDecoder();
 import {
   GPU_EXECUTOR_INITIAL_PAGES,
   GPU_EXECUTOR_MAX_PAGES,
@@ -261,6 +264,14 @@ class GpuShell {
       },
       seed_buffer: (context: number, buffer: number, from: number, size: number, usage: number) =>
         b.seedBuffer(context >>> 0, buffer >>> 0, from >>> 0, size >>> 0, usage >>> 0),
+      read_guest: (extents: number, count: number, ptr: number, len: number) =>
+        this.#readGuest(extents >>> 0, count >>> 0, ptr >>> 0, len >>> 0),
+      create_program: (context: number, program: number, vertexPtr: number, vertexCount: number, fragmentPtr: number,
+        fragmentCount: number, namesPtr: number, attributes: number, uniforms: number) =>
+        this.#createProgram(context >>> 0, program >>> 0, vertexPtr >>> 0, vertexCount >>> 0, fragmentPtr >>> 0,
+          fragmentCount >>> 0, namesPtr >>> 0, attributes >>> 0, uniforms >>> 0),
+      destroy_program: (context: number, program: number) => b.destroyProgram(context >>> 0, program >>> 0),
+      use_program: (context: number, program: number) => b.useProgram(context >>> 0, program >>> 0),
       read_buffer: (context: number, buffer: number, twin: number, offset: number, extents: number, count: number) =>
         this.#readBuffer(context >>> 0, buffer >>> 0, twin >>> 0, offset >>> 0, extents >>> 0, count >>> 0),
       attrib_pointer: (context: number, index: number, buffer: number, size: number, type: number, normalized: number,
@@ -341,6 +352,41 @@ class GpuShell {
       at += length;
     }
     return 0;
+  }
+
+  /** Copy the bytes the extents cover out of the group backing into
+   * `[ptr, ptr+len)` of executor memory, which they must fill exactly, for
+   * the executor to check them (a program's interface table). */
+  #readGuest(extentsPtr: number, count: number, ptr: number, len: number): number {
+    const src = this.#gather(extentsPtr, count);
+    if (typeof src === "number") return src;
+    if (src.byteLength !== len) return -EINVAL;
+    const out = this.#executorBytes(ptr, len);
+    if (typeof out === "number") return out;
+    out.set(src);
+    return 0;
+  }
+
+  /** Gather a program's sources from the group backing and its names from
+   * executor memory, where the executor checked them, and hand them to the
+   * renderer. */
+  #createProgram(context: number, program: number, vertexPtr: number, vertexCount: number, fragmentPtr: number,
+    fragmentCount: number, namesPtr: number, attributes: number, uniforms: number): number {
+    const vertex = this.#gather(vertexPtr, vertexCount);
+    if (typeof vertex === "number") return vertex;
+    const fragment = this.#gather(fragmentPtr, fragmentCount);
+    if (typeof fragment === "number") return fragment;
+    const count = attributes + uniforms;
+    if (namesPtr + count * 12 > this.memory.buffer.byteLength) return -EFAULT;
+    const triples = new DataView(this.memory.buffer, namesPtr, count * 12);
+    const names: [number, string][] = [];
+    for (let i = 0; i < count; i++) {
+      const name = this.#executorBytes(triples.getUint32(i * 12 + 4, true), triples.getUint32(i * 12 + 8, true));
+      if (typeof name === "number") return name;
+      names.push([triples.getUint32(i * 12, true), DECODER.decode(name.slice())]);
+    }
+    return this.backend.createProgram(context, program, DECODER.decode(vertex), DECODER.decode(fragment),
+      names.slice(0, attributes), names.slice(attributes));
   }
 
   /** Read a region of a buffer's store into a scratch buffer, then write

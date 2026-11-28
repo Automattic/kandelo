@@ -18,6 +18,14 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 11 adds GLSL programs (`prog`): `ProgramCreate` compiles and
+//! links a program the guest driver emitted as GLSL ES 3.00, from three
+//! READ entries of the buffer table (the vertex and fragment sources and
+//! the program's interface table, `prog::Interface`), under a nonzero name
+//! the driver chooses within its context; `ProgramDestroy` frees one and
+//! `ProgramUse` makes one the program later draws run (0: none). Version
+//! 10 streams are refused, since their executor knew no programs.
+//!
 //! Version 10 lets the guest driver read a buffer's store back and hint a
 //! store's first use. `BufferRead` copies a region of a buffer's store
 //! into a WRITE entry of the buffer table: the guest driver keeps a copy
@@ -85,7 +93,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 10;
+pub const KGPU_STREAM_VERSION: u16 = 11;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -117,6 +125,9 @@ pub const BUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
 pub const BUFFER_DATA_PAYLOAD_SIZE: u32 = 20;
 pub const BUFFER_SUB_DATA_PAYLOAD_SIZE: u32 = 16;
 pub const BUFFER_READ_PAYLOAD_SIZE: u32 = 16;
+pub const PROGRAM_CREATE_PAYLOAD_SIZE: u32 = 24;
+pub const PROGRAM_DESTROY_PAYLOAD_SIZE: u32 = 4;
+pub const PROGRAM_USE_PAYLOAD_SIZE: u32 = 4;
 pub const RENDERBUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
 pub const RENDERBUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
 pub const RENDERBUFFER_STORAGE_PAYLOAD_SIZE: u32 = 16;
@@ -669,6 +680,135 @@ pub mod vtx {
     }
 }
 
+/// GLSL programs as the stream carries them: the limits, and the
+/// interface table `ProgramCreate` names.
+///
+/// WHY here: the guest driver writes each table and the executor parses
+/// and checks it before a backend sees a name, so both read one
+/// definition.
+pub mod prog {
+    use super::{u32_at, vtx};
+
+    /// The most programs one context may hold in the executor at once: far
+    /// above what GLES 2 programs link, and a bound on the objects one
+    /// context can make the backend create. The executor faults a stream
+    /// that exceeds it; the guest driver answers `GL_OUT_OF_MEMORY` first.
+    pub const MAX_PROGRAMS: usize = 4096;
+    /// The longest attribute or uniform name WebGL 2 takes, in bytes
+    /// (WebGL 2.0, "Maximum Uniform and Attribute Location Lengths").
+    pub const MAX_NAME: usize = 1024;
+    /// One past the largest uniform location a table may name.
+    pub const MAX_UNIFORM_LOCATIONS: u32 = 4096;
+    /// The largest interface table, in bytes: the executor copies it into
+    /// its own memory to check it.
+    pub const MAX_INTERFACE_BYTES: usize = 1 << 20;
+
+    /// A program's interface table, `ProgramCreate.interface`: what the
+    /// executor binds and looks up by name. Layout, all little-endian:
+    ///
+    /// ```text
+    /// attributes x { location: u32, name: u32 }   by increasing location
+    /// uniforms   x { location: u32, name: u32 }   by increasing location
+    /// names: NUL-terminated strings
+    /// ```
+    ///
+    /// Each `name` is the byte offset of its string from the table's start,
+    /// past the pairs. A name has 1 to `MAX_NAME` bytes of `[A-Za-z0-9_.[]]`,
+    /// the bytes of a GLSL identifier or uniform path. An attribute location
+    /// is a generic attribute (below `vtx::MAX_ATTRIBS`), which the program
+    /// binds before linking; a uniform location is the guest driver's
+    /// (below `MAX_UNIFORM_LOCATIONS`), which the executor resolves once.
+    /// A table with no pairs is one NUL byte, so its entry is not empty.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Interface<'a> {
+        bytes: &'a [u8],
+        attributes: u32,
+        uniforms: u32,
+    }
+
+    fn name_ok(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'[' | b']')
+    }
+
+    /// The bytes a table of these pairs takes, `None` if a name is empty,
+    /// too long or holds a byte a table refuses.
+    pub fn interface_len(attributes: &[(u32, &str)], uniforms: &[(u32, &str)]) -> Option<usize> {
+        let mut len = 8 * (attributes.len() + uniforms.len());
+        for (_, name) in attributes.iter().chain(uniforms) {
+            if name.is_empty() || name.len() > MAX_NAME || !name.bytes().all(name_ok) {
+                return None;
+            }
+            len += name.len() + 1;
+        }
+        Some(len.max(1))
+    }
+
+    /// Writes the table of these pairs into `out`, which holds exactly
+    /// `interface_len` bytes.
+    pub fn write_interface(out: &mut [u8], attributes: &[(u32, &str)], uniforms: &[(u32, &str)]) {
+        let mut at = 8 * (attributes.len() + uniforms.len());
+        for (i, (location, name)) in attributes.iter().chain(uniforms).enumerate() {
+            out[8 * i..8 * i + 4].copy_from_slice(&location.to_le_bytes());
+            out[8 * i + 4..8 * i + 8].copy_from_slice(&(at as u32).to_le_bytes());
+            out[at..at + name.len()].copy_from_slice(name.as_bytes());
+            out[at + name.len()] = 0;
+            at += name.len() + 1;
+        }
+        if at == 0 {
+            out[0] = 0;
+        }
+    }
+
+    impl<'a> Interface<'a> {
+        /// The table in `bytes` with `attributes` and `uniforms` pairs, or
+        /// `None` unless every pair and name follows the layout.
+        pub fn parse(bytes: &'a [u8], attributes: u32, uniforms: u32) -> Option<Interface<'a>> {
+            if attributes > vtx::MAX_ATTRIBS || uniforms > MAX_UNIFORM_LOCATIONS || bytes.len() > MAX_INTERFACE_BYTES {
+                return None;
+            }
+            let pairs = 8 * (attributes + uniforms) as usize;
+            if bytes.len() < pairs.max(1) {
+                return None;
+            }
+            let table = Interface { bytes, attributes, uniforms };
+            for (count, first, limit) in [(attributes, 0, vtx::MAX_ATTRIBS), (uniforms, attributes, MAX_UNIFORM_LOCATIONS)] {
+                let mut previous = None;
+                for i in first..first + count {
+                    let location = u32_at(bytes, 8 * i as usize);
+                    if location >= limit || previous.is_some_and(|p| location <= p) {
+                        return None;
+                    }
+                    previous = Some(location);
+                    let at = u32_at(bytes, 8 * i as usize + 4) as usize;
+                    let rest = bytes.get(at..).filter(|_| at >= pairs)?;
+                    let len = rest.iter().position(|&b| b == 0)?;
+                    if len == 0 || len > MAX_NAME || !rest[..len].iter().all(|&b| name_ok(b)) {
+                        return None;
+                    }
+                }
+            }
+            Some(table)
+        }
+
+        fn pair(&self, i: u32) -> (u32, &'a str) {
+            let location = u32_at(self.bytes, 8 * i as usize);
+            let rest = &self.bytes[u32_at(self.bytes, 8 * i as usize + 4) as usize..];
+            let len = rest.iter().position(|&b| b == 0).expect("parse found the NUL");
+            (location, core::str::from_utf8(&rest[..len]).expect("parse checked the bytes are ASCII"))
+        }
+
+        /// The attributes' (location, name) pairs, in table order.
+        pub fn attributes(&self) -> impl Iterator<Item = (u32, &'a str)> + '_ {
+            (0..self.attributes).map(|i| self.pair(i))
+        }
+
+        /// The uniforms' (location, name) pairs, in table order.
+        pub fn uniforms(&self) -> impl Iterator<Item = (u32, &'a str)> + '_ {
+            (self.attributes..self.attributes + self.uniforms).map(|i| self.pair(i))
+        }
+    }
+}
+
 /// How a renderer value must compare with the driver's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bound {
@@ -799,6 +939,14 @@ pub enum Op {
     /// Copy `size` bytes at `offset` of a buffer's store into entry `dst`
     /// of the buffer table, a WRITE buffer.
     BufferRead = 31,
+    /// Compile and link program `program` from GLSL ES 3.00 sources in
+    /// entries `vertex` and `fragment` (UTF-8, the whole entry), binding
+    /// and resolving the names of the `prog::Interface` in entry
+    /// `interface`.
+    ProgramCreate = 32,
+    ProgramDestroy = 33,
+    /// Make `program` the context's program for later draws; 0: none.
+    ProgramUse = 34,
 }
 
 impl Op {
@@ -835,6 +983,9 @@ impl Op {
             29 => Some(Op::AttribEnable),
             30 => Some(Op::AttribCurrent),
             31 => Some(Op::BufferRead),
+            32 => Some(Op::ProgramCreate),
+            33 => Some(Op::ProgramDestroy),
+            34 => Some(Op::ProgramUse),
             _ => None,
         }
     }
@@ -872,6 +1023,9 @@ impl Op {
             Op::AttribEnable => ATTRIB_ENABLE_PAYLOAD_SIZE,
             Op::AttribCurrent => ATTRIB_CURRENT_PAYLOAD_SIZE,
             Op::BufferRead => BUFFER_READ_PAYLOAD_SIZE,
+            Op::ProgramCreate => PROGRAM_CREATE_PAYLOAD_SIZE,
+            Op::ProgramDestroy => PROGRAM_DESTROY_PAYLOAD_SIZE,
+            Op::ProgramUse => PROGRAM_USE_PAYLOAD_SIZE,
         }
     }
 }
@@ -915,6 +1069,22 @@ pub enum Command {
     AttribCurrent { index: u32, value: [f32; 4] },
     /// Four words in this order.
     BufferRead { buffer: u32, offset: u32, size: u32, dst: u32 },
+    ProgramCreate(ProgramCreate),
+    ProgramDestroy { program: u32 },
+    ProgramUse { program: u32 },
+}
+
+/// `ProgramCreate`'s payload: six words in this order. `vertex`,
+/// `fragment` and `interface` are buffer table indices; `attributes` and
+/// `uniforms` count the interface table's pairs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramCreate {
+    pub program: u32,
+    pub vertex: u32,
+    pub fragment: u32,
+    pub interface: u32,
+    pub attributes: u32,
+    pub uniforms: u32,
 }
 
 /// `AttribPointer`'s payload: seven words in this order, `normalized` as 0
@@ -1235,6 +1405,12 @@ impl<'a> Encoder<'a> {
             Command::BufferRead { buffer, offset, size, dst } => {
                 self.words(Op::BufferRead, &[buffer, offset, size, dst])
             }
+            Command::ProgramCreate(p) => self.words(
+                Op::ProgramCreate,
+                &[p.program, p.vertex, p.fragment, p.interface, p.attributes, p.uniforms],
+            ),
+            Command::ProgramDestroy { program } => self.words(Op::ProgramDestroy, &[program]),
+            Command::ProgramUse { program } => self.words(Op::ProgramUse, &[program]),
         }
     }
 
@@ -1498,6 +1674,16 @@ impl<'a> RecordIter<'a> {
                 size: u32_at(p, 8),
                 dst: u32_at(p, 12),
             },
+            Op::ProgramCreate => Command::ProgramCreate(ProgramCreate {
+                program: u32_at(p, 0),
+                vertex: u32_at(p, 4),
+                fragment: u32_at(p, 8),
+                interface: u32_at(p, 12),
+                attributes: u32_at(p, 16),
+                uniforms: u32_at(p, 20),
+            }),
+            Op::ProgramDestroy => Command::ProgramDestroy { program: u32_at(p, 0) },
+            Op::ProgramUse => Command::ProgramUse { program: u32_at(p, 0) },
         };
         self.rest = &b[total..];
         Ok(cmd)
@@ -2026,6 +2212,78 @@ mod tests {
         let mut v8 = buf[..n].to_vec();
         v8[4..6].copy_from_slice(&8u16.to_le_bytes());
         assert_eq!(decode(&v8).err(), Some(StreamError::BadVersion));
+    }
+
+    #[test]
+    fn program_ops_round_trip() {
+        let create = ProgramCreate { program: 3, vertex: 0, fragment: 1, interface: 2, attributes: 2, uniforms: 1 };
+        let commands = [
+            Command::ProgramCreate(create),
+            Command::ProgramUse { program: 3 },
+            Command::ProgramUse { program: 0 },
+            Command::ProgramDestroy { program: 3 },
+        ];
+        let mut buf = [0u8; 256];
+        let mut e = Encoder::new(&mut buf, 9);
+        for c in &commands {
+            e.command(c).unwrap();
+        }
+        let n = e.finish().unwrap();
+        let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(decoded, commands);
+        assert_eq!(n, STREAM_HEADER_SIZE + 4 * RECORD_HEADER_SIZE + 24 + 4 + 4 + 4);
+        assert_eq!(prog::MAX_PROGRAMS, 4096);
+    }
+
+    #[test]
+    fn program_interfaces_round_trip_and_refuse_malformed_tables() {
+        let attributes = [(0, "_kpos"), (3, "_ga3")];
+        let uniforms = [(0, "_ku"), (1, "_kl[1]._kk[0]")];
+        let len = prog::interface_len(&attributes, &uniforms).unwrap();
+        let mut bytes = vec![0u8; len];
+        prog::write_interface(&mut bytes, &attributes, &uniforms);
+        let table = prog::Interface::parse(&bytes, 2, 2).unwrap();
+        assert_eq!(table.attributes().collect::<Vec<_>>(), attributes);
+        assert_eq!(table.uniforms().collect::<Vec<_>>(), uniforms);
+        // An empty table still has a byte, so its buffer entry is not empty.
+        assert_eq!(prog::interface_len(&[], &[]), Some(1));
+        assert!(prog::Interface::parse(&[0], 0, 0).is_some());
+        // Too short for its pairs; an offset into the pairs or past the
+        // end; a name without its NUL, empty, or of a byte no GLSL path
+        // has; locations out of order or out of range.
+        let refused = |edit: &dyn Fn(&mut Vec<u8>), attributes: u32, uniforms: u32| {
+            let mut b = bytes.clone();
+            edit(&mut b);
+            prog::Interface::parse(&b, attributes, uniforms).is_none()
+        };
+        let word = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        assert!(refused(&|_| {}, 3, 2));
+        assert!(refused(&|b| word(b, 4, 8), 2, 2));
+        assert!(refused(&|b| word(b, 4, len as u32), 2, 2));
+        assert!(refused(&|b| b.truncate(len - 1), 2, 2));
+        assert!(refused(&|b| { let at = u32::from_le_bytes([b[12], b[13], b[14], b[15]]) as usize; b[at] = 0; }, 2, 2));
+        assert!(refused(&|b| { let at = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize; b[at] = b' '; }, 2, 2));
+        assert!(refused(&|b| word(b, 8, 0), 2, 2));
+        assert!(refused(&|b| word(b, 0, vtx::MAX_ATTRIBS), 2, 2));
+        assert!(refused(&|b| word(b, 24, 0), 2, 2));
+        assert!(refused(&|b| word(b, 24, prog::MAX_UNIFORM_LOCATIONS), 2, 2));
+        // A name of WebGL's longest length is taken; a longer one is not.
+        let long = "_".repeat(prog::MAX_NAME);
+        let len = prog::interface_len(&[(0, &long)], &[]).unwrap();
+        let mut b = vec![0u8; len];
+        prog::write_interface(&mut b, &[(0, &long)], &[]);
+        assert!(prog::Interface::parse(&b, 1, 0).is_some());
+        let longer = "_".repeat(prog::MAX_NAME + 1);
+        assert_eq!(prog::interface_len(&[(0, &longer)], &[]), None);
+    }
+
+    #[test]
+    fn rejects_version_10_stream() {
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v10 = buf[..n].to_vec();
+        v10[4..6].copy_from_slice(&10u16.to_le_bytes());
+        assert_eq!(decode(&v10).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

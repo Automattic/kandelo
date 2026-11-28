@@ -6106,6 +6106,10 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_ATTRIB_ENABLE", Op::AttribEnable as u32),
         ("KGPU_OP_ATTRIB_CURRENT", Op::AttribCurrent as u32),
         ("KGPU_OP_BUFFER_READ", Op::BufferRead as u32),
+        ("KGPU_OP_PROGRAM_CREATE", Op::ProgramCreate as u32),
+        ("KGPU_OP_PROGRAM_DESTROY", Op::ProgramDestroy as u32),
+        ("KGPU_OP_PROGRAM_USE", Op::ProgramUse as u32),
+        ("KGPU_MAX_PROGRAMS", kgpu_stream::prog::MAX_PROGRAMS as u32),
         ("KGPU_MAX_VERTEX_STRIDE", kgpu_stream::vtx::MAX_STRIDE as u32),
         ("KGPU_MAX_SURFACE_DIM", MAX_SURFACE_DIM),
         ("KGPU_BUFFER_MAX_SIZE", buf::MAX_SIZE),
@@ -6238,6 +6242,13 @@ fn render_kgpu_stream_header() -> String {
          struct __attribute__((packed)) kgpu_attrib_pointer { uint32_t index, buffer; int32_t size; uint32_t type, normalized; int32_t stride; uint32_t offset; };\n\
          struct __attribute__((packed)) kgpu_attrib_enable { uint32_t index, enabled; };\n\
          struct __attribute__((packed)) kgpu_attrib_current { uint32_t index; float value[4]; };\n\
+         /* Programs (stream version 11): GLSL ES 3.00 sources in entries `vertex` and\n\
+         \x20* `fragment`; entry `interface` holds `attributes` then `uniforms`\n\
+         \x20* (location, name offset) pairs and NUL-terminated names. */\n\
+         struct __attribute__((packed)) kgpu_program_create { uint32_t program, vertex, fragment, interface, attributes, uniforms; };\n\
+         struct __attribute__((packed)) kgpu_program_destroy { uint32_t program; };\n\
+         /* 0: no program. */\n\
+         struct __attribute__((packed)) kgpu_program_use { uint32_t program; };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -6275,6 +6286,9 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_attrib_pointer", ATTRIB_POINTER_PAYLOAD_SIZE),
         ("kgpu_attrib_enable", ATTRIB_ENABLE_PAYLOAD_SIZE),
         ("kgpu_attrib_current", ATTRIB_CURRENT_PAYLOAD_SIZE),
+        ("kgpu_program_create", PROGRAM_CREATE_PAYLOAD_SIZE),
+        ("kgpu_program_destroy", PROGRAM_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_program_use", PROGRAM_USE_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"

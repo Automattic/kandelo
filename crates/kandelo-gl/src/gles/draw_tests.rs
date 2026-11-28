@@ -138,7 +138,8 @@ fn client_array_overwritten_after_draw_is_not_seen() {
         clear(&mut g, GL_COLOR_BUFFER_BIT);
         flush(&mut g);
     }
-    assert_eq!(g.dev.reads(), [original, third]);
+    let n = g.dev.reads().len();
+    assert_eq!(g.dev.reads()[n - 2..], [original, third], "after the program's uploads");
     finish(&mut g);
     assert!(diags().is_empty());
 }

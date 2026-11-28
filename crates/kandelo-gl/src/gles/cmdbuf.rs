@@ -295,6 +295,29 @@ impl CommandBuffer {
         Ok(())
     }
 
+    /// Queues the record `command` builds from `N` consecutive buffer table
+    /// indices, with `staging` (uploads, none empty) as those READ entries,
+    /// held until the submission retires as `record_upload`'s are.
+    pub fn record_uploads<const N: usize>(
+        &mut self,
+        dev: &mut impl Device,
+        command: impl FnOnce([u32; N]) -> Command,
+        staging: [Vec<u8>; N],
+    ) -> Result<(), i32> {
+        if self.buffers.len() + N > KGPU_MAX_BUFFERS as usize {
+            self.flush(dev)?;
+        }
+        self.make_room(dev, MAX_RECORD)?;
+        let first = self.buffers.len() as u32;
+        self.record(dev, command(core::array::from_fn(|i| first + i as u32)))?;
+        for bytes in staging {
+            let len = u32::try_from(bytes.len()).expect("an upload fits a kgpu buffer");
+            self.buffers.push(Buffer { addr: bytes.as_ptr() as usize as u64, len, access: KGPU_ACCESS_READ });
+            self.staging.push(bytes);
+        }
+        Ok(())
+    }
+
     /// Submits what is queued if `len` more record bytes would push the
     /// stream past `KGPU_MAX_STREAM`.
     fn make_room(&mut self, dev: &mut impl Device, len: usize) -> Result<(), i32> {

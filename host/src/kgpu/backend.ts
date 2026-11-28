@@ -95,6 +95,19 @@ export interface KgpuBackend {
    * checked the region lies inside the store). The worker writes `out`
    * across the guest's destination afterwards. */
   readBuffer(context: number, buffer: number, twin: number, offset: number, out: Uint8Array): number;
+  /** Compile `vertex` and `fragment` (GLSL ES 3.00) and link them as
+   * program `program` of the context, binding each attribute's
+   * [location, name] before the link and resolving each uniform's
+   * [location, name] once afterwards (an inactive name resolves to
+   * nothing). A refusal returns a negative errno after writing the info
+   * log and both sources to the console, for the developer: the guest
+   * learns only that its context faulted. */
+  createProgram(context: number, program: number, vertex: string, fragment: string,
+    attributes: [number, string][], uniforms: [number, string][]): number;
+  /** Release a program the context holds and does not use. */
+  destroyProgram(context: number, program: number): void;
+  /** Make `program` the one the context's draws run; 0: none. */
+  useProgram(context: number, program: number): void;
   /** Make generic attribute `index`'s array in the context's vertex array
    * object read buffer `buffer`'s other-data twin: `size` components of
    * `type`, `normalized` 0 or 1, every `stride` bytes from `offset`. The
@@ -135,7 +148,7 @@ export interface KgpuBackend {
 }
 
 // Errno values come from the generated ABI, as the executor's do.
-export const { ENODEV, EIO, EEXIST, ENOENT, EINVAL, EFAULT, ENOMEM } = ERRNO;
+export const { ENODEV, EIO, EEXIST, ENOENT, EINVAL, EFAULT, ENOMEM, EPROTO } = ERRNO;
 /** The executor's ENOTSUP, which Linux and the generated ABI spell
  * EOPNOTSUPP (95). */
 export const ENOTSUP = ERRNO.EOPNOTSUPP;

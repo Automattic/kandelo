@@ -26,11 +26,18 @@
  * since that binding is vertex array state, and to COPY_READ_BUFFER. Each
  * kgpu context has one vertex array object, which holds its arrays.
  *
+ * Each kgpu program, keyed by `(context, program)`, is a WebGL program the
+ * guest driver emitted as GLSL ES 3.00: compiled, bound to its attribute
+ * locations and linked at creation, with each uniform the driver names
+ * resolved once by its driver location. A refusal is a guest driver defect;
+ * its info log and sources go to the console, since the guest sees only a
+ * faulted context.
+ *
  * WHY per-context state is kept here: all kgpu contexts share one GL
  * context, whose clear values, viewport, scissor, write masks, dither and
  * framebuffer binding are global, so each kgpu context's values are
  * recorded and applied whenever that context's work runs. Generic attribute
- * current values are such GL state too: each context's are kept here, set
+ * current values and the program in use are such GL state too: each context's are kept here, set
  * as they arrive, and must be set again before that context's draws. Nothing a guest
  * can observe is decided here; the executor (crates/gpu-executor) validated
  * every call before making it, including that a surface is bound before a
@@ -43,7 +50,7 @@
  * the device (every context lost, no renderer until a restart) instead of
  * leaving a device that claims a renderer it no longer has.
  */
-import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOTSUP, type KgpuBackend } from "./backend.ts";
+import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOTSUP, EPROTO, type KgpuBackend } from "./backend.ts";
 
 // WebGL 2 enumerants (the WebGL 2 specification's values), named here so the
 // backend does not depend on the context object exposing them.
@@ -80,6 +87,10 @@ const GL = {
   ELEMENT_ARRAY_BUFFER: 0x8893,
   TEXTURE: 0x1702,
   NO_ERROR: 0,
+  VERTEX_SHADER: 0x8b31,
+  FRAGMENT_SHADER: 0x8b30,
+  COMPILE_STATUS: 0x8b81,
+  LINK_STATUS: 0x8b82,
 } as const;
 
 /** The subset of `WebGL2RenderingContext` the backend uses. */
@@ -138,6 +149,22 @@ export interface KgpuGl {
   enableVertexAttribArray(index: number): void;
   disableVertexAttribArray(index: number): void;
   vertexAttrib4f(index: number, x: number, y: number, z: number, w: number): void;
+  createShader(type: number): unknown;
+  shaderSource(shader: unknown, source: string): void;
+  compileShader(shader: unknown): void;
+  getShaderParameter(shader: unknown, pname: number): unknown;
+  getShaderInfoLog(shader: unknown): string | null;
+  deleteShader(shader: unknown): void;
+  createProgram(): unknown;
+  attachShader(program: unknown, shader: unknown): void;
+  detachShader(program: unknown, shader: unknown): void;
+  bindAttribLocation(program: unknown, index: number, name: string): void;
+  linkProgram(program: unknown): void;
+  getProgramParameter(program: unknown, pname: number): unknown;
+  getProgramInfoLog(program: unknown): string | null;
+  deleteProgram(program: unknown): void;
+  getUniformLocation(program: unknown, name: string): unknown;
+  useProgram(program: unknown): void;
 }
 
 /** A kgpu buffer's twins, by the executor's `Twin` index: other data, then
@@ -157,6 +184,13 @@ interface Surface {
   renderbuffer: unknown;
   /** The depth or depth-stencil renderbuffer, if the config has one. */
   depthStencil: unknown;
+}
+
+/** A kgpu program: its WebGL program, and each uniform the guest driver
+ * names by its location, resolved once at creation (null: inactive). */
+interface Program {
+  program: unknown;
+  uniforms: Map<number, unknown>;
 }
 
 /** A kgpu framebuffer object's WebGL framebuffer. */
@@ -179,6 +213,11 @@ interface Context {
   /** Each kgpu renderbuffer's WebGL renderbuffer. */
   renderbuffers: Map<number, unknown>;
   framebuffers: Map<number, FramebufferObject>;
+  programs: Map<number, Program>;
+  /** The program the context's draws run, 0 for none: GL state that all
+   * kgpu contexts share, so it is kept per context and applied before the
+   * context's draws. */
+  program: number;
   bound: Surface | null;
   /** The bound framebuffer object, which then is the target instead of
    * `bound`. */
@@ -201,7 +240,7 @@ function newContext(vertexArray: unknown): Context {
   for (let i = 3; i < current.length; i += 4) current[i] = 1;
   return {
     surfaces: new Map(), textures: new Map(), buffers: new Map(), vertexArray, current,
-    renderbuffers: new Map(), framebuffers: new Map(),
+    renderbuffers: new Map(), framebuffers: new Map(), programs: new Map(), program: 0,
     bound: null, boundFramebuffer: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
     scissor: [0, 0, 0, 0], scissorTest: false, dither: true, colorMask: [true, true, true, true],
     depthMask: true, stencilMask: [0xffffffff, 0xffffffff], clearDepth: 1, clearStencil: 0,
@@ -328,6 +367,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       gl.deleteVertexArray(state.vertexArray);
       for (const fbo of state.framebuffers.values()) gl.deleteFramebuffer(fbo.framebuffer);
       for (const renderbuffer of state.renderbuffers.values()) gl.deleteRenderbuffer(renderbuffer);
+      for (const { program } of state.programs.values()) gl.deleteProgram(program);
     },
     createSurface(context, name, width, height, depthBits, stencilBits) {
       const state = contexts.get(context);
@@ -588,6 +628,74 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       gl.bindBuffer(GL.COPY_READ_BUFFER, buffer);
       gl.getBufferSubData(GL.COPY_READ_BUFFER, offset, out);
       return status();
+    },
+    createProgram(context, name, vertex, fragment, attributes, uniforms) {
+      const state = contexts.get(context);
+      if (!state) return -ENOENT;
+      if (state.programs.has(name)) return -EEXIST;
+      if (isLost()) return -EIO;
+      const program = gl.createProgram();
+      const shaders = [[GL.VERTEX_SHADER, vertex], [GL.FRAGMENT_SHADER, fragment]] as const;
+      const made = shaders.map(([type]) => gl.createShader(type));
+      const release = () => {
+        for (const shader of made) if (shader) gl.deleteShader(shader);
+        if (program) gl.deleteProgram(program);
+      };
+      if (!program || made.some(shader => !shader)) {
+        release();
+        return -ENOMEM;
+      }
+      // Why the console: the guest learns of a refusal only as a faulted
+      // context (EPROTO), so the platform's reason is written where the
+      // developer of the guest driver finds it.
+      const refuse = (what: string, log: string | null) => {
+        console.error(`kgpu: WebGL refused context ${context}'s program ${name} (${what}): ${log ?? ""}
+`
+          + `--- vertex ---
+${vertex}
+--- fragment ---
+${fragment}`);
+        release();
+        return isLost() ? -EIO : -EPROTO;
+      };
+      for (let i = 0; i < 2; i++) {
+        gl.shaderSource(made[i], shaders[i]![1]);
+        gl.compileShader(made[i]);
+        if (!gl.getShaderParameter(made[i], GL.COMPILE_STATUS)) {
+          return refuse(`${i === 0 ? "vertex" : "fragment"} compile`, gl.getShaderInfoLog(made[i]));
+        }
+        gl.attachShader(program, made[i]);
+      }
+      for (const [location, attribute] of attributes) gl.bindAttribLocation(program, location, attribute);
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, GL.LINK_STATUS)) return refuse("link", gl.getProgramInfoLog(program));
+      // The linked program keeps its executable; the shader objects are
+      // not needed again.
+      for (const shader of made) {
+        gl.detachShader(program, shader);
+        gl.deleteShader(shader);
+      }
+      const resolved = new Map<number, unknown>();
+      for (const [location, uniform] of uniforms) resolved.set(location, gl.getUniformLocation(program, uniform));
+      if (gl.getError() !== GL.NO_ERROR || isLost()) {
+        gl.deleteProgram(program);
+        return isLost() ? -EIO : -EPROTO;
+      }
+      state.programs.set(name, { program, uniforms: resolved });
+      return 0;
+    },
+    destroyProgram(context, name) {
+      const state = contexts.get(context);
+      const program = state?.programs.get(name);
+      if (!state || !program) return;
+      state.programs.delete(name);
+      gl.deleteProgram(program.program);
+    },
+    useProgram(context, name) {
+      const state = contexts.get(context);
+      if (!state) return;
+      state.program = name;
+      gl.useProgram(state.programs.get(name)?.program ?? null);
     },
     attribPointer(context, index, name, size, type, normalized, stride, offset) {
       const state = contexts.get(context);

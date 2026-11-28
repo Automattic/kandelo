@@ -7701,7 +7701,7 @@ described under
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 10`) |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 11`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, and one completion per record |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and writing read-back pixels at the extents a record names |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
@@ -8279,8 +8279,8 @@ Task 5's.
 Shaders and programs (`gles/program.rs`, slice 4a) are decided by the
 driver's own GLSL ES 1.00 front end, `crates/kandelo-glsl`: it gives
 each compile and link its status, info log and reflection, and every
-shader and program query answers from that model with no kgpu call (the
-executor learns about programs in slice 4b). Shaders and programs share
+shader and program query answers from that model with no kgpu call.
+Shaders and programs share
 one per-context name space (§2.10.1): a name of neither kind is
 `GL_INVALID_VALUE`, one of the other kind `GL_INVALID_OPERATION`.
 `glShaderSource` copies the strings at the call, so the caller may free
@@ -8303,6 +8303,38 @@ highp float 127/127/23, mediump 14/14/10, lowp 1/1/8, and ints 31/30,
 15/14 and 8/7, in both stages. There are no shader binary formats, so
 `glShaderBinary` is always `GL_INVALID_ENUM`. The `glUniform*` and
 `glGetUniform*` calls and the draws remain stubs until slice 4b.
+
+The executor holds one program per executable (slice 4b, stream version
+11). A successful `glLinkProgram` queues `ProgramCreate {program, vertex,
+fragment, interface, attributes, uniforms}` without waiting, under a new
+executor name, from three READ entries: the GLSL ES 3.00 sources
+`kandelo-glsl` emitted for the link, and an interface table
+(`kgpu_stream::prog::Interface`: (location, name offset) pairs for each
+emitted vertex input and each driver uniform location, then the
+NUL-terminated names). The executor copies the table into its own memory
+(`read_guest`) and checks it before the stream runs: locations in
+increasing order, attributes below 16, names of 1 to 1,024 bytes of GLSL
+identifier and path characters, at most 1 MiB in all. The WebGL 2 backend
+compiles both stages, binds each attribute location, links, and resolves
+each uniform's `WebGLUniformLocation` once by its driver location (null
+for one WebGL finds inactive). WebGL refusing a program the driver linked
+is a driver defect, not a GL error: the context faults with `EPROTO`
+(`EIO` if the renderer was lost), the backend writes WebGL's info log and
+both sources to the GPU worker's console, and the driver's loss
+diagnostic names the last GL program it sent and its kgpu name.
+`glUseProgram` changes only the model; a draw sends `ProgramUse` when the
+executable in use is not the executor's (`Context::sync_program`, called
+by slice 4b's draws), and the backend keeps each context's program, since
+all kgpu contexts share one WebGL context. An executable is destroyed
+(`ProgramDestroy`) once it is neither its program's last link nor the
+executable in use (§2.10.3's deferred deletion), with `ProgramUse(0)`
+first if the executor still uses it; the executor refuses to destroy the
+program in use (`EBUSY`). A context holds at most 4,096 executor programs
+(`prog::MAX_PROGRAMS`); past that a link fails with `GL_OUT_OF_MEMORY`.
+An emitted uniform path longer than WebGL's 1,024 characters cannot be
+named to WebGL: it is left out of the table with one diagnostic, so
+setting that uniform has no effect (a boundary; deeply nested structures
+only).
 
 **The GLSL ES 1.00 front end.** `crates/kandelo-glsl` is a pure no_std +
 alloc library with no GL or device dependency, written for Kandelo (slice
@@ -8536,14 +8568,15 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   branch on the OR being zero
   ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
   There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
-- **No drawing yet.** Shaders and programs are modeled (slice 4a), but
-  uniforms (`glUniform*`, `glGetUniform*`) and draws are slice 4b: each of
-  those entry points writes `kandelo-gl: <function> not implemented` and
-  aborts, and dEQP records that case as a crash.
+- **No drawing yet.** Shaders and programs are modeled (slice 4a) and
+  linked programs reach the GPU worker (slice 4b Task 2), but uniforms
+  (`glUniform*`, `glGetUniform*`) and draws are later slice 4b tasks: each
+  of those entry points writes `kandelo-gl: <function> not implemented`
+  and aborts, and dEQP records that case as a crash.
 - **GLSL front-end limits.** Dynamic indexing of sampler arrays is a
-  compile error until slice 4b lowers it. No shader extension is exposed,
-  so shaders that require `GL_OES_standard_derivatives` or similar fail to
-  compile. The strict invariance and uniform-precision link rules (rulings
+  compile error until slice 4b lowers it. `GL_OES_standard_derivatives` is the one
+  shader extension exposed (slice 4b F4, in `GL_EXTENSIONS`, with its
+  hint); shaders that require any other fail to compile. The strict invariance and uniform-precision link rules (rulings
   E10 and E11) may refuse programs that permissive native drivers accept
   with a warning; slice 7's application bring-up will show whether that
   matters. `glGetShaderPrecisionFormat` answers the guaranteed minimums,

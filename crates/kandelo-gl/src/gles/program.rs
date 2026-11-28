@@ -4,8 +4,31 @@
 //!
 //! Ownership: the model is authoritative. `kandelo-glsl` decides each
 //! compile and link (status, info log and reflection), and every query is
-//! answered from what it decided, with no kgpu call: nothing here reaches
-//! the device. The executor learns about programs in slice 4b.
+//! answered from what it decided, with no kgpu call. The executor holds
+//! one program per executable (slice 4b), which it compiles and links as
+//! the GLSL ES 3.00 `kandelo-glsl` emitted:
+//!
+//! - **A successful link sends its executable** (`ProgramCreate`, never
+//!   waiting) under a new executor name, from three staging copies: the
+//!   vertex and fragment sources, and the interface table
+//!   (`kgpu_stream::prog::Interface`) that binds each vertex input to its
+//!   location and names each driver uniform location by its emitted path.
+//!   A context holds at most `prog::MAX_PROGRAMS` of them: past that, or
+//!   without memory for the copies, the link fails with
+//!   `GL_OUT_OF_MEMORY`. An emitted uniform path longer than WebGL's 1,024
+//!   characters cannot be named to WebGL (a documented boundary): it is
+//!   left out of the table, with one diagnostic, so setting it has no
+//!   effect.
+//! - **`glUseProgram` changes only the model.** A draw sends `ProgramUse`
+//!   when the executable in use differs from the executor's
+//!   (`Context::sync_program`).
+//! - **An executable is destroyed once nothing uses it** (§2.10.3): when it
+//!   is neither its program's last link nor the executable in use. If the
+//!   executor still uses it, `ProgramUse` with 0 comes first.
+//! - **A refusal is a driver defect.** WebGL refusing a program this driver
+//!   linked faults the context with `EPROTO`; the GPU worker's console
+//!   holds WebGL's info log under the kgpu name, and the driver's loss
+//!   diagnostic names the last program it sent (`Context::fail`).
 //!
 //! - **One name space** (§2.10.1). Shaders and programs share the
 //!   unsigned integers, zero reserved. A name that is neither is
@@ -53,7 +76,10 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::c_void;
+use super::state::ExecNames;
+use crate::kgpu::Device;
 use kandelo_glsl::{CompiledShader, Diagnostics, LinkInput, LinkedProgram, SourceLoc, Stage};
+use kgpu_stream::{ProgramCreate, prog};
 
 /// `GL_MAX_VERTEX_ATTRIBS`, as `glBindAttribLocation` checks it.
 const MAX_VERTEX_ATTRIBS: GLuint = state::MAX_VERTEX_ATTRIBS as GLuint;
@@ -130,7 +156,7 @@ enum Object {
 }
 
 /// A context's shader and program objects, its current program and the
-/// executable in use.
+/// executable in use, and the executor's programs.
 #[derive(Debug)]
 pub struct Objects {
     objects: BTreeMap<GLuint, Object>,
@@ -140,6 +166,18 @@ pub struct Objects {
     current: GLuint,
     /// The executable `glUseProgram` installed.
     executable: Option<Arc<LinkedProgram>>,
+    /// Each executable the executor holds, with its executor name. This
+    /// list holds one reference to each, so one only it references is used
+    /// by nothing (`released`).
+    sent: Vec<(Arc<LinkedProgram>, u32)>,
+    /// The executor's program names: at most `prog::MAX_PROGRAMS` live.
+    exec_programs: ExecNames,
+    /// The program the executor uses, by executor name, 0 for none.
+    exec_current: u32,
+    /// The GL and executor names of the last program sent while no wait
+    /// has confirmed the GPU took it, with the context's submission count
+    /// when it was queued: the diagnostic of a loss names it.
+    last_sent: Option<(GLuint, u32, u64)>,
 }
 
 impl Default for Objects {
@@ -150,7 +188,56 @@ impl Default for Objects {
 
 impl Objects {
     pub fn new() -> Self {
-        Self { objects: BTreeMap::new(), next_name: 1, current: 0, executable: None }
+        Self {
+            objects: BTreeMap::new(),
+            next_name: 1,
+            current: 0,
+            executable: None,
+            sent: Vec::new(),
+            exec_programs: ExecNames::new(prog::MAX_PROGRAMS),
+            exec_current: 0,
+            last_sent: None,
+        }
+    }
+
+    /// The executor's program names.
+    pub(crate) fn exec_programs_mut(&mut self) -> &mut ExecNames {
+        &mut self.exec_programs
+    }
+
+    /// The GL and executor names of the last program sent, unless a wait
+    /// has confirmed the GPU took it.
+    pub fn last_sent(&self) -> Option<(GLuint, u32)> {
+        self.last_sent.map(|(gl, kgpu, _)| (gl, kgpu))
+    }
+
+    /// A wait succeeded on the context's last submission, `submissions`
+    /// being the count of submissions so far: a program queued before them
+    /// was taken by the GPU.
+    pub(crate) fn confirm_sent(&mut self, submissions: u64) {
+        if self.last_sent.is_some_and(|(_, _, at)| submissions > at) {
+            self.last_sent = None;
+        }
+    }
+
+    /// The executor name of the executable in use, 0 for none.
+    fn executable_name(&self) -> u32 {
+        let Some(executable) = &self.executable else { return 0 };
+        self.sent.iter().find(|(e, _)| Arc::ptr_eq(e, executable)).map_or(0, |&(_, name)| name)
+    }
+
+    /// The executor names of the executables nothing uses any more
+    /// (module docs), now forgotten here; the caller destroys them.
+    fn released(&mut self) -> Vec<u32> {
+        let mut names = Vec::new();
+        self.sent.retain(|(executable, name)| {
+            let used = Arc::strong_count(executable) > 1;
+            if !used {
+                names.push(*name);
+            }
+            used
+        });
+        names
     }
 
     /// `GL_CURRENT_PROGRAM`.
@@ -352,10 +439,10 @@ impl Objects {
 
     /// Stores a link's result (§2.10.3): the program's status, log and
     /// reflection, and the executable in use if this program is in use and
-    /// the link succeeded.
-    fn finish_link(&mut self, name: GLuint, result: Result<LinkedProgram, String>) {
+    /// the link succeeded. The new executable, if it did.
+    fn finish_link(&mut self, name: GLuint, result: Result<LinkedProgram, String>) -> Option<Arc<LinkedProgram>> {
         let current = self.current == name;
-        let Ok(p) = self.program_mut(name) else { return };
+        let Ok(p) = self.program_mut(name) else { return None };
         match result {
             Ok(linked) if linked.ok() => {
                 p.log = linked.log();
@@ -368,18 +455,21 @@ impl Objects {
                 let linked = Arc::new(linked);
                 p.linked = Some(linked.clone());
                 if current {
-                    self.executable = Some(linked);
+                    self.executable = Some(linked.clone());
                 }
+                Some(linked)
             }
             Ok(failed) => {
                 p.log = failed.log();
                 p.linked = None;
                 p.sampler_units.clear();
+                None
             }
             Err(log) => {
                 p.log = log;
                 p.linked = None;
                 p.sampler_units.clear();
+                None
             }
         }
     }
@@ -713,7 +803,10 @@ pub fn create_program(g: &mut impl Gpu) -> GLuint {
 
 /// `glDeleteProgram` (§2.10.3).
 pub fn delete_program(g: &mut impl Gpu, program: GLuint) {
-    objects(g, |o| o.delete_program(program));
+    with_context(g, |c, dev| match c.gl.programs().delete_program(program) {
+        Ok(()) => c.release_programs(dev, "glDeleteProgram"),
+        Err(error) => c.gl.set_error(error),
+    });
 }
 
 /// `glIsProgram` (§6.1.8).
@@ -756,16 +849,146 @@ pub unsafe fn get_attached_shaders(g: &mut impl Gpu, program: GLuint, max_count:
 }
 
 /// `glLinkProgram` (§2.10.3): links outside the driver lock, then stores
-/// the result.
+/// the result and, for a successful link, sends its executable (module
+/// docs).
 pub fn link_program(g: &mut impl Gpu, program: GLuint) {
     let Some(job) = objects(g, |o| o.link_job(program)) else { return };
     let result = job.map(|job| {
         kandelo_glsl::link(LinkInput { vertex: &job.vertex, fragment: &job.fragment, attrib_bindings: &job.bindings })
     });
-    objects(g, |o| {
-        o.finish_link(program, result);
-        Ok(())
+    with_context(g, |c, dev| {
+        if c.gl.programs().program(program).is_err() {
+            return;
+        }
+        c.finish_link(dev, program, result);
     });
+}
+
+/// What a successful link sends: the three staging copies, and the
+/// interface table's pair counts.
+struct StagedProgram {
+    copies: [Vec<u8>; 3],
+    attributes: u32,
+    uniforms: u32,
+}
+
+impl Context {
+    /// Stores a link's result and sends a successful one's executable
+    /// (module docs). A link the executor cannot take fails instead: with
+    /// `GL_OUT_OF_MEMORY` past its program limit or without memory for
+    /// the copies, and with a log alone for an interface table past
+    /// `prog::MAX_INTERFACE_BYTES`.
+    fn finish_link(&mut self, dev: &mut impl Device, program: GLuint, result: Result<LinkedProgram, String>) {
+        const CALL: &str = "glLinkProgram";
+        let result = match result {
+            Ok(linked) if linked.ok() => match self.stage_program(dev, program, &linked) {
+                Ok(staged) => Ok((linked, staged)),
+                Err((error, log)) => {
+                    if error != GL_NO_ERROR {
+                        self.gl.set_error(error);
+                    }
+                    Err(log)
+                }
+            },
+            Ok(failed) => Err(failed.log()),
+            Err(log) => Err(log),
+        };
+        let (result, staged) = match result {
+            Ok((linked, staged)) => (Ok(linked), Some(staged)),
+            Err(log) => (Err(log), None),
+        };
+        let linked = self.gl.programs().finish_link(program, result);
+        // The executable a relink replaced, or a failed relink lost.
+        self.release_programs(dev, CALL);
+        let (Some(linked), Some(staged)) = (linked, staged) else { return };
+        let o = self.gl.programs();
+        let name = o.exec_programs.take();
+        o.sent.push((linked, name));
+        let queued_at = self.cmds.submissions();
+        let o = self.gl.programs();
+        o.last_sent = Some((program, name, queued_at));
+        let StagedProgram { copies, attributes, uniforms } = staged;
+        let create = |[vertex, fragment, interface]: [u32; 3]| {
+            Command::ProgramCreate(ProgramCreate { program: name, vertex, fragment, interface, attributes, uniforms })
+        };
+        self.push_uploads(dev, CALL, create, copies);
+    }
+
+    /// The staging copies of a successful link's emitted program, or the
+    /// GL error (`GL_NO_ERROR` for none) and log of a link the executor
+    /// cannot take.
+    fn stage_program(&mut self, dev: &mut impl Device, program: GLuint, linked: &LinkedProgram) -> Result<StagedProgram, (GLenum, String)> {
+        if self.gl.programs().exec_programs.full() {
+            let log = alloc::format!("the context holds {} linked programs, kgpu's limit", prog::MAX_PROGRAMS);
+            return Err((GL_OUT_OF_MEMORY, log));
+        }
+        let emitted = kandelo_glsl::emit(linked);
+        let attributes: Vec<(u32, &str)> = emitted.attributes.iter().map(|(l, n)| (*l, n.as_str())).collect();
+        let mut uniforms: Vec<(u32, &str)> = Vec::new();
+        let mut unnamed = 0;
+        for (location, path) in &emitted.uniforms {
+            match u32::try_from(*location) {
+                Ok(l) if l < prog::MAX_UNIFORM_LOCATIONS && path.len() <= prog::MAX_NAME => uniforms.push((l, path)),
+                _ => unnamed += 1,
+            }
+        }
+        uniforms.sort_unstable_by_key(|&(l, _)| l);
+        if unnamed > 0 {
+            crate::diag(format_args!(
+                "glLinkProgram: GL program {program}: {unnamed} uniform location(s) have emitted paths past WebGL's \
+                 {} characters, which WebGL cannot name; setting them has no effect (a kgpu boundary)",
+                prog::MAX_NAME
+            ));
+        }
+        let Some(len) = prog::interface_len(&attributes, &uniforms).filter(|&n| n <= prog::MAX_INTERFACE_BYTES) else {
+            let log = alloc::format!("the program's interface takes more than kgpu's {} bytes", prog::MAX_INTERFACE_BYTES);
+            return Err((GL_NO_ERROR, log));
+        };
+        let oom = |_| (GL_OUT_OF_MEMORY, String::from("out of memory for the program's staging copies"));
+        let mut copy = |bytes: &[u8]| {
+            self.stage(dev, || {
+                let mut out = format::staging(bytes.len())?;
+                out.extend_from_slice(bytes);
+                Some(out)
+            })
+        };
+        let vertex = copy(emitted.vertex.as_bytes()).map_err(oom)?;
+        let fragment = copy(emitted.fragment.as_bytes()).map_err(oom)?;
+        let mut interface = self
+            .stage(dev, || {
+                let mut out = format::staging(len)?;
+                out.resize(len, 0);
+                Some(out)
+            })
+            .map_err(oom)?;
+        prog::write_interface(&mut interface, &attributes, &uniforms);
+        Ok(StagedProgram { copies: [vertex, fragment, interface], attributes: attributes.len() as u32, uniforms: uniforms.len() as u32 })
+    }
+
+    /// Destroys the executor's programs nothing uses any more (module
+    /// docs), stopping the executor's use of one first.
+    pub(crate) fn release_programs(&mut self, dev: &mut impl Device, call: &'static str) {
+        for name in self.gl.programs().released() {
+            let o = self.gl.programs();
+            o.exec_programs.release();
+            if o.exec_current == name {
+                o.exec_current = 0;
+                self.push(dev, call, Command::ProgramUse { program: 0 });
+            }
+            self.push(dev, call, Command::ProgramDestroy { program: name });
+        }
+    }
+
+    /// What a draw sends for the program before its draw record: a
+    /// `ProgramUse` when the executable in use is not the executor's.
+    pub(crate) fn sync_program(&mut self, dev: &mut impl Device, call: &'static str) {
+        let o = self.gl.programs();
+        let name = o.executable_name();
+        if name != o.exec_current {
+            o.exec_current = name;
+            self.push(dev, call, Command::ProgramUse { program: name });
+        }
+    }
 }
 
 /// `glValidateProgram` (§2.10.5).
@@ -773,9 +996,14 @@ pub fn validate_program(g: &mut impl Gpu, program: GLuint) {
     objects(g, |o| o.validate_program(program));
 }
 
-/// `glUseProgram` (§2.10.3).
+/// `glUseProgram` (§2.10.3). The executor learns of it at the next draw
+/// (`Context::sync_program`); the executable it stops using, if nothing
+/// else uses it, is destroyed now.
 pub fn use_program(g: &mut impl Gpu, program: GLuint) {
-    objects(g, |o| o.use_program(program));
+    with_context(g, |c, dev| match c.gl.programs().use_program(program) {
+        Ok(()) => c.release_programs(dev, "glUseProgram"),
+        Err(error) => c.gl.set_error(error),
+    });
 }
 
 /// `glGetProgramiv` (§6.1.8), or `None` after recording the error.

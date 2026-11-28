@@ -33,6 +33,8 @@ pub mod format;
 pub mod framebuffer;
 pub mod program;
 #[cfg(test)]
+mod program_exec_tests;
+#[cfg(test)]
 mod program_tests;
 #[cfg(test)]
 mod framebuffer_tests;
@@ -192,6 +194,8 @@ gl_tokens! {
     GL_PACK_ALIGNMENT = 0x0D05;
     GL_CURRENT_PROGRAM = 0x8B8D;
     GL_GENERATE_MIPMAP_HINT = 0x8192;
+    // GL_OES_standard_derivatives.
+    GL_FRAGMENT_SHADER_DERIVATIVE_HINT_OES = 0x8B8B;
     GL_SUBPIXEL_BITS = 0x0D50;
     GL_MAX_TEXTURE_SIZE = 0x0D33;
     GL_MAX_CUBE_MAP_TEXTURE_SIZE = 0x851C;
@@ -380,7 +384,10 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 /// makes RGB8 and RGBA8 renderbuffers, and RGB and RGBA textures of
 /// bytes, color-renderable: WebGL 2 renders to both, and GLES 2 programs
 /// that render to textures mostly use RGBA bytes (Ruling S16).
-pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8";
+/// `GL_OES_standard_derivatives` gives fragment shaders `dFdx`, `dFdy` and
+/// `fwidth`, core in the GLSL ES 3.00 the driver emits, and its hint
+/// (slice 4b F4).
+pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 
@@ -563,7 +570,13 @@ pub fn finish(g: &mut impl Gpu) {
 fn apply_wait(g: &mut impl Gpu, call: &'static str, seqno: u64, result: Result<(), i32>) -> bool {
     match result {
         Ok(()) => {
-            with_context(g, |c, _| c.cmds.retire(seqno));
+            with_context(g, |c, _| {
+                c.cmds.retire(seqno);
+                if c.cmds.last_seqno() == Some(seqno) {
+                    let submissions = c.cmds.submissions();
+                    c.gl.programs().confirm_sent(submissions);
+                }
+            });
             true
         }
         Err(errno) => {

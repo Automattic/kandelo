@@ -34,13 +34,25 @@
 // vertexAttribPointer takes the ARRAY_BUFFER binding with WebGL's rules
 // (WebGL 1.0 "Fixed point support", "Vertex Attribute Data Stride", "Buffer
 // Offset and Stride Requirements", and a nonzero offset needing a buffer);
-// generic attribute current values are context state.
+// generic attribute current values are context state. And it models
+// shaders and programs, judged by glslang rather than accepted blindly: a
+// stage compiles only as GLSL ES 3.00 that glslangValidator accepts, with
+// WebGL's identifier rules on top (no webgl_/_webgl_ names, none past 1024
+// characters); a program links only if glslangValidator links its two
+// stages; getUniformLocation answers for the uniforms glslang's reflection
+// finds active, and null for the rest, as WebGL does for inactive names.
+// The guest driver's GLSL ES 3.00 emitter is the code under test here, so a
+// double that accepted any source would prove nothing.
 // Anything else throws, so a backend that starts using more of WebGL fails
 // loudly here instead of passing against a no-op. Browsers verify the real
 // thing.
 //
 // Node's native TypeScript stripping loads this file in the GPU worker, so
 // it uses only erasable syntax.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const READ_FRAMEBUFFER = 0x8ca8, DRAW_FRAMEBUFFER = 0x8ca9, NEAREST = 0x2600;
 const FRAMEBUFFER = 0x8d40, RENDERBUFFER = 0x8d41, RGBA8 = 0x8058, COLOR_ATTACHMENT0 = 0x8ce0;
@@ -97,6 +109,51 @@ export interface DoubleAttrib {
   enabled: boolean; buffer: DoubleBuffer | null; size: number; type: number; normalized: boolean; stride: number; offset: number;
 }
 /** A vertex array object: its ELEMENT_ARRAY_BUFFER binding and arrays. */
+export interface DoubleShader { type: number; source: string; compiled: boolean; log: string; deleted: boolean }
+export interface DoubleProgram {
+  shaders: DoubleShader[];
+  bindings: Map<string, number>;
+  linked: boolean;
+  log: string;
+  /** Each active uniform glslang reflects, by name, with its array size. */
+  uniforms: Map<string, number>;
+  deleted: boolean;
+}
+export interface DoubleUniformLocation { program: DoubleProgram; name: string }
+const VERTEX_SHADER = 0x8b31, FRAGMENT_SHADER = 0x8b30, COMPILE_STATUS = 0x8b81, LINK_STATUS = 0x8b82;
+const STAGE: Record<number, string> = { [VERTEX_SHADER]: 'vert', [FRAGMENT_SHADER]: 'frag' };
+
+/** Runs glslangValidator on `files` in a scratch directory: whether it
+ * accepted them, and what it printed. */
+function glslang(args: string[], files: [string, string][]): [boolean, string] {
+  const dir = mkdtempSync(join(tmpdir(), 'kgpu-glsl-'));
+  try {
+    for (const [name, text] of files) writeFileSync(join(dir, name), text);
+    try {
+      return [true, execFileSync('glslangValidator', [...args, ...files.map(([name]) => name)], { cwd: dir, encoding: 'utf8' })];
+    } catch (error) {
+      const e = error as { status?: number; stdout?: string; stderr?: string; code?: string };
+      if (e.code === 'ENOENT') throw new Error('kgpu WebGL 2 double needs glslangValidator (flake.nix) to judge GLSL');
+      return [false, `${e.stdout ?? ''}${e.stderr ?? ''}`];
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Why WebGL 2 refuses `source` before compiling it, or null: GLSL ES 3.00
+ * only (this double's choice: the driver emits nothing else), and WebGL's
+ * identifier rules (WebGL 1.0 "Reserved Identifiers", WebGL 2.0 "Maximum
+ * GLSL Token Size"). */
+function webglRefusal(source: string): string | null {
+  if (!/^#version 300 es\s*\n/.test(source)) return 'the source does not begin with #version 300 es';
+  for (const word of source.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) {
+    if (/^_?webgl_/.test(word)) return `identifier ${word} is reserved by WebGL`;
+    if (word.length > 1024) return 'an identifier is longer than 1024 characters';
+  }
+  return null;
+}
+
 export interface DoubleVertexArray { element: DoubleBuffer | null; attribs: DoubleAttrib[]; deleted: boolean }
 const newVertexArray = (): DoubleVertexArray => ({
   element: null, deleted: false,
@@ -218,6 +275,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   const stencilMask = { [FRONT]: 0xffffffff, [BACK]: 0xffffffff } as Record<number, number>;
   let error = NO_ERROR;
   let lost = false;
+  let currentProgram: DoubleProgram | null = null;
   let unpackAlignment = 4;
   const textureBindings = new Map<number, DoubleTexture | null>();
   const bufferBindings = new Map<number, DoubleBuffer | null>();
@@ -685,6 +743,94 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         out.set(color.get(sx, sy), (row * w + col) * 4);
       }
     },
+    createShader(type: number): DoubleShader | null {
+      if (!STAGE[type]) { fail(INVALID_ENUM); return null; }
+      return { type, source: '', compiled: false, log: '', deleted: false };
+    },
+    shaderSource(shader: DoubleShader, source: string) {
+      if (!shader || shader.deleted) return fail(INVALID_VALUE);
+      shader.source = source;
+    },
+    compileShader(shader: DoubleShader) {
+      if (!shader || shader.deleted) return fail(INVALID_VALUE);
+      const refusal = webglRefusal(shader.source);
+      if (refusal) {
+        [shader.compiled, shader.log] = [false, `ERROR: ${refusal}`];
+        return;
+      }
+      [shader.compiled, shader.log] = glslang([], [[`s.${STAGE[shader.type]}`, shader.source]]);
+    },
+    getShaderParameter(shader: DoubleShader, pname: number): unknown {
+      if (pname !== COMPILE_STATUS) throw new Error('kgpu WebGL 2 double models only COMPILE_STATUS');
+      return shader.compiled;
+    },
+    getShaderInfoLog: (shader: DoubleShader): string => shader.log,
+    deleteShader(shader: DoubleShader | null) { if (shader) shader.deleted = true; },
+    createProgram: (): DoubleProgram =>
+      ({ shaders: [], bindings: new Map(), linked: false, log: '', uniforms: new Map(), deleted: false }),
+    attachShader(program: DoubleProgram, shader: DoubleShader) {
+      if (program.deleted || shader.deleted) return fail(INVALID_VALUE);
+      if (program.shaders.some(s => s === shader || s.type === shader.type)) return fail(INVALID_OPERATION);
+      program.shaders.push(shader);
+    },
+    detachShader(program: DoubleProgram, shader: DoubleShader) {
+      const at = program.shaders.indexOf(shader);
+      if (at < 0) return fail(INVALID_OPERATION);
+      program.shaders.splice(at, 1);
+    },
+    bindAttribLocation(program: DoubleProgram, index: number, name: string) {
+      if (program.deleted || index < 0 || index >= MAX_VERTEX_ATTRIBS || name.length > 1024) return fail(INVALID_VALUE);
+      if (/^(gl_|_?webgl_)/.test(name)) return fail(INVALID_OPERATION);
+      program.bindings.set(name, index);
+    },
+    linkProgram(program: DoubleProgram) {
+      if (program.deleted) return fail(INVALID_VALUE);
+      program.uniforms = new Map();
+      const vertex = program.shaders.find(s => s.type === VERTEX_SHADER);
+      const fragment = program.shaders.find(s => s.type === FRAGMENT_SHADER);
+      if (!vertex?.compiled || !fragment?.compiled) {
+        [program.linked, program.log] = [false, 'ERROR: a stage is missing or did not compile'];
+        return;
+      }
+      const [linked, out] = glslang(['-l', '-q'], [['p.vert', vertex.source], ['p.frag', fragment.source]]);
+      [program.linked, program.log] = [linked, linked ? '' : out];
+      if (!linked) return;
+      // "Uniform reflection:" lists each active uniform as
+      // `name: offset -1, type 8b52, size N, ...` until a blank line.
+      const section = out.split('Uniform reflection:')[1]?.split(/\n\s*\n/)[0] ?? '';
+      for (const line of section.split('\n')) {
+        const m = /^(\S+): .*\bsize (\d+)/.exec(line.trim());
+        if (m) program.uniforms.set(m[1]!, Number(m[2]));
+      }
+    },
+    getProgramParameter(program: DoubleProgram, pname: number): unknown {
+      if (pname !== LINK_STATUS) throw new Error('kgpu WebGL 2 double models only LINK_STATUS');
+      return program.linked;
+    },
+    getProgramInfoLog: (program: DoubleProgram): string => program.log,
+    deleteProgram(program: DoubleProgram | null) {
+      if (!program) return;
+      program.deleted = true;
+      // A program in use is deleted when no longer in use (WebGL 2 follows
+      // ES 3.0 §2.12.3); this double then simply stops using it.
+      if (currentProgram === program) currentProgram = null;
+    },
+    getUniformLocation(program: DoubleProgram, name: string): DoubleUniformLocation | null {
+      if (!program.linked) { fail(INVALID_OPERATION); return null; }
+      if (name.length > 1024) { fail(INVALID_VALUE); return null; }
+      // `a[i]` names element i of an active array `a` (reflected as `a` or
+      // `a[0]`); a bare array name is its element 0.
+      const m = /^(.*)\[(\d+)\]$/.exec(name);
+      const [base, index] = m ? [m[1]!, Number(m[2])] : [name, 0];
+      const size = program.uniforms.get(name) ?? program.uniforms.get(base) ?? program.uniforms.get(`${base}[0]`);
+      return size !== undefined && index < size ? { program, name } : null;
+    },
+    useProgram(program: DoubleProgram | null) {
+      if (program && (program.deleted || !program.linked)) return fail(INVALID_OPERATION);
+      currentProgram = program;
+    },
+    /** The program in use, for tests. */
+    currentProgram: (): DoubleProgram | null => currentProgram,
     getError(): number { const e = error; error = NO_ERROR; return e; },
     isContextLost: (): boolean => lost,
   };

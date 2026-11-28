@@ -30,7 +30,8 @@ use wasm_posix_shared::kgpu::{
 };
 
 use crate::Executor;
-use crate::backend::{Backend, Twin};
+use crate::backend::{Backend, ProgramSource, Twin};
+use alloc::vec::Vec;
 use kgpu_stream::{AttribPointer, FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 
 // The backend's `read_pixels` import reads the extent array in place, in the
@@ -195,6 +196,28 @@ unsafe extern "C" {
     fn import_buffer_sub_data(context: u32, buffer: u32, twin: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
     #[link_name = "seed_buffer"]
     fn import_seed_buffer(context: u32, buffer: u32, from: u32, size: u32, usage: u32) -> i32;
+    /// Copies the extents' bytes into `[out_ptr, out_ptr + len)` of
+    /// executor memory (`Backend::read_guest`).
+    #[link_name = "read_guest"]
+    fn import_read_guest(extents_ptr: u32, extent_count: u32, out_ptr: u32, len: u32) -> i32;
+    /// `names_ptr` holds `attributes + uniforms` (location, name pointer,
+    /// name length) triples of u32 in executor memory, attributes first.
+    #[link_name = "create_program"]
+    fn import_create_program(
+        context: u32,
+        program: u32,
+        vertex_ptr: u32,
+        vertex_count: u32,
+        fragment_ptr: u32,
+        fragment_count: u32,
+        names_ptr: u32,
+        attributes: u32,
+        uniforms: u32,
+    ) -> i32;
+    #[link_name = "destroy_program"]
+    fn import_destroy_program(context: u32, program: u32);
+    #[link_name = "use_program"]
+    fn import_use_program(context: u32, program: u32);
     /// Writes the region across the extents (`Backend::read_buffer`).
     #[link_name = "read_buffer"]
     fn import_read_buffer(context: u32, buffer: u32, twin: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
@@ -437,6 +460,35 @@ impl Backend for ImportBackend {
     }
     fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32> {
         status(unsafe { import_seed_buffer(context, buffer, from as u32, size, usage) })
+    }
+    fn read_guest(&mut self, src: &[Extent], out: &mut [u8]) -> Result<(), i32> {
+        status(unsafe { import_read_guest(src.as_ptr() as u32, src.len() as u32, out.as_mut_ptr() as u32, out.len() as u32) })
+    }
+    fn create_program(&mut self, context: u32, name: u32, p: &ProgramSource<'_>) -> Result<(), i32> {
+        let mut names: Vec<[u32; 3]> = Vec::new();
+        names.try_reserve_exact(p.attributes.len() + p.uniforms.len()).map_err(|_| -(Errno::ENOMEM as i32))?;
+        for &(location, n) in p.attributes.iter().chain(p.uniforms) {
+            names.push([location, n.as_ptr() as u32, n.len() as u32]);
+        }
+        status(unsafe {
+            import_create_program(
+                context,
+                name,
+                p.vertex.as_ptr() as u32,
+                p.vertex.len() as u32,
+                p.fragment.as_ptr() as u32,
+                p.fragment.len() as u32,
+                names.as_ptr() as u32,
+                p.attributes.len() as u32,
+                p.uniforms.len() as u32,
+            )
+        })
+    }
+    fn destroy_program(&mut self, context: u32, name: u32) {
+        unsafe { import_destroy_program(context, name) }
+    }
+    fn use_program(&mut self, context: u32, name: u32) {
+        unsafe { import_use_program(context, name) }
     }
     fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32> {
         status(unsafe { import_read_buffer(context, buffer, twin as u32, offset, dst.as_ptr() as u32, dst.len() as u32) })

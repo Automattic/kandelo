@@ -25,6 +25,7 @@ const EIO: i32 = 5;
 const ENODEV: i32 = 19;
 const ENOMEM: i32 = 12;
 const ENOSPC: i32 = 28;
+const EPROTO: i32 = 71;
 
 pub struct Context {
     pub(crate) handle: usize,
@@ -104,6 +105,24 @@ impl Context {
         }
     }
 
+    /// Queues the record `command` builds from `N` buffer indices, with
+    /// `staging` as their sources; as `push_upload` otherwise.
+    pub(crate) fn push_uploads<const N: usize>(
+        &mut self,
+        dev: &mut impl Device,
+        call: &'static str,
+        command: impl FnOnce([u32; N]) -> Command,
+        staging: [Vec<u8>; N],
+    ) {
+        self.call = call;
+        if self.lost {
+            return;
+        }
+        if let Err(errno) = self.cmds.record_uploads(dev, command, staging) {
+            self.fail(call, "submit", errno);
+        }
+    }
+
     /// A staging copy `alloc` makes in the driver's heap. If it cannot be
     /// allocated, the held submissions that have retired are released
     /// (`CommandBuffer::reclaim_all`, zero-timeout polls) and it is tried
@@ -133,6 +152,19 @@ impl Context {
     pub(crate) fn fail(&mut self, call: &str, op: &str, errno: i32) {
         if !self.lost {
             report_kgpu_failure(call, op, errno);
+            // The executor faults a context when the platform refuses a
+            // program the driver emitted, and the GPU worker's console
+            // then holds the platform's reason under the kgpu name; the
+            // kernel reports every loss as EIO, so a loss while a program
+            // the GPU has not been seen to take is pending names it.
+            if (errno == -EIO || errno == -EPROTO)
+                && let Some((gl, kgpu)) = self.gl.programs().last_sent()
+            {
+                crate::diag(format_args!(
+                    "{call}: if the GPU worker refused a program, it is GL program {gl} (kgpu program {kgpu}), \
+                     the last sent; its console holds WebGL's info log"
+                ));
+            }
         }
         self.lost = true;
     }

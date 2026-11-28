@@ -3,14 +3,15 @@
 // kgpu-host.test.ts can only observe indirectly. Ruling R15 is the main one:
 // the kernel device is reset only after the failed worker is proven gone,
 // since a worker that may still run could write frames the reset releases.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { KgpuHost, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { createWebgl2Backend } from "../src/kgpu/webgl2-backend";
 import {
-  createWebGL2Context, type DoubleBuffer, type DoubleRenderbuffer, type DoubleTexture, type DoubleVertexArray,
+  createWebGL2Context, type DoubleBuffer, type DoubleProgram, type DoubleRenderbuffer, type DoubleTexture,
+  type DoubleVertexArray,
 } from "./support/kgpu-webgl2-double";
-import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM } from "../src/kgpu/backend";
+import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM, EPROTO } from "../src/kgpu/backend";
 
 const SCISSOR_TEST = 0x0c11, RGBA8 = 0x8058, DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0;
 
@@ -652,6 +653,81 @@ describe("WebGL 2 backend", () => {
     expect(backend.createContext(1)).toBe(0);
     expect(backend.createBuffer(1, 3, ELEMENT)).toBe(-ENOMEM);
     expect(backend.bufferData(1, 3, ELEMENT, 1, STATIC_DRAW, null)).toBe(-ENOMEM);
+  });
+
+  /** The double, recording the WebGL programs it makes. */
+  function programDouble() {
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const inner = context.gl as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const programs: DoubleProgram[] = [];
+    const gl = new Proxy(inner, {
+      get(target, key) {
+        if (key === "createProgram") return () => { const p = inner.createProgram!() as DoubleProgram; programs.push(p); return p; };
+        return Reflect.get(target, key);
+      },
+    });
+    return { context: { gl: gl as unknown as typeof context.gl, canvas: context.canvas }, programs, inner };
+  }
+  const VS = "#version 300 es\nlayout(location=2) in highp vec4 _kpos;\nuniform highp vec4 _ku;\n"
+    + "uniform highp float _kunused;\nout highp vec4 _kv;\nvoid main() { _kv = _ku; gl_Position = _kpos; }\n";
+  const FS = "#version 300 es\nprecision mediump float;\nuniform highp vec4 _kc[2];\nin highp vec4 _kv;\n"
+    + "layout(location=0) out highp vec4 _gFragColor;\nvoid main() { _gFragColor = _kv + _kc[1]; }\n";
+
+  it("program_create_compiles_and_links_in_double: glslang judges each stage and the link", () => {
+    const { context, programs, inner } = programDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    const getUniformLocation = vi.spyOn(inner, "getUniformLocation");
+    expect(backend.createProgram(1, 4, VS, FS, [[2, "_kpos"]], [[0, "_ku"], [1, "_kunused"], [2, "_kc[0]"], [3, "_kc[1]"]]))
+      .toBe(0);
+    const [program] = programs;
+    expect(program).toMatchObject({ linked: true, deleted: false, bindings: new Map([["_kpos", 2]]) });
+    // Each uniform resolved once, at creation: the active ones, and
+    // nothing for one the linked program does not use.
+    expect(getUniformLocation.mock.calls.map(c => c[1])).toEqual(["_ku", "_kunused", "_kc[0]", "_kc[1]"]);
+    expect(getUniformLocation.mock.results.map(r => r.value === null)).toEqual([false, true, false, false]);
+    getUniformLocation.mockClear();
+    backend.useProgram(1, 4);
+    expect((inner as unknown as { currentProgram(): unknown }).currentProgram()).toBe(program);
+    expect(getUniformLocation).not.toHaveBeenCalled();
+    expect(backend.createProgram(1, 4, VS, FS, [], [])).toBe(-EEXIST);
+    // A program not in use is released.
+    backend.useProgram(1, 0);
+    backend.destroyProgram(1, 4);
+    expect(program!.deleted).toBe(true);
+    expect(backend.createProgram(1, 4, VS, FS, [[2, "_kpos"]], [])).toBe(0);
+    backend.destroyContext(1);
+    expect(programs[1]!.deleted).toBe(true);
+  });
+
+  it("webgl_link_failure_faults_with_eproto: a refused stage or link writes its log and sources", () => {
+    const { context, programs } = programDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // GLSL ES 1.00 is not what the driver emits; an undeclared name; a
+      // WebGL-reserved identifier; and stages whose interfaces disagree.
+      const es100 = "void main() { gl_Position = vec4(0.0); }\n";
+      const undeclared = VS.replace("_kv = _ku;", "_kv = _kmissing;");
+      const reserved = VS.replace(/_ku\b/g, "webgl_u");
+      const mismatch = FS.replace("in highp vec4 _kv;", "in highp vec3 _kv;").replace("_kv + _kc[1]", "vec4(_kv, 1.0)");
+      for (const [vertex, fragment, what] of [[es100, FS, "vertex compile"], [undeclared, FS, "vertex compile"],
+        [reserved, FS, "vertex compile"], [VS, mismatch, "link"]] as const) {
+        logged.mockClear();
+        expect(backend.createProgram(1, 5, vertex, fragment, [], [])).toBe(-EPROTO);
+        expect(logged).toHaveBeenCalledTimes(1);
+        const line = String(logged.mock.calls[0]![0]);
+        expect(line).toContain(`context 1's program 5 (${what})`);
+        expect(line).toContain(vertex);
+        expect(line).toContain(fragment);
+      }
+      // Nothing of a refused program is kept.
+      expect(programs.every(p => p.deleted)).toBe(true);
+      expect(backend.createProgram(1, 5, VS, FS, [], [])).toBe(0);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("disabled_array_uses_current_value: enables are VAO state, current values the context's", () => {

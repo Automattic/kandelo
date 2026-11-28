@@ -54,6 +54,18 @@ impl Twin {
     }
 }
 
+/// A program for `Backend::create_program`: its GLSL ES 3.00 sources, as
+/// byte ranges of the memory group's backing, and its interface table's
+/// (location, name) pairs, which the executor has checked
+/// (`kgpu_stream::prog::Interface`).
+#[derive(Clone, Copy, Debug)]
+pub struct ProgramSource<'a> {
+    pub vertex: &'a [Extent],
+    pub fragment: &'a [Extent],
+    pub attributes: &'a [(u32, &'a str)],
+    pub uniforms: &'a [(u32, &'a str)],
+}
+
 pub trait Backend {
     /// Accept a new context, which holds no surface yet. A backend that
     /// cannot render refuses here (`NullBackend` answers `ENODEV`), so a
@@ -193,6 +205,27 @@ pub trait Backend {
     /// to the twin; the guest waits for the submission. Failure is a
     /// negative errno.
     fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32>;
+    /// Copy the bytes `src` covers (byte ranges of the memory group's
+    /// backing) into `out`, executor memory of exactly their length, for
+    /// the executor to check them. It makes no platform call. Failure (a
+    /// range outside the backing) is a negative errno.
+    fn read_guest(&mut self, src: &[Extent], out: &mut [u8]) -> Result<(), i32>;
+    /// Compile `program`'s two stages and link them as program `name` of
+    /// the context, each attribute bound to its location before the link,
+    /// and resolve each uniform's name once, keeping the result by its
+    /// location (a name the platform finds inactive resolves to nothing,
+    /// and setting it later does nothing). The executor has checked the
+    /// name is nonzero and free. A refusal (a stage that does not compile,
+    /// a link that fails) is a negative errno, after the backend has
+    /// written the platform's info log and the sources where a developer
+    /// finds them (the GPU worker's console) and released what it made.
+    fn create_program(&mut self, context: u32, name: u32, program: &ProgramSource<'_>) -> Result<(), i32>;
+    /// Release a program the context holds and does not use.
+    fn destroy_program(&mut self, context: u32, name: u32);
+    /// Make program `name` the one the context's draws run; 0: none. The
+    /// program in use is context state the backend keeps and applies
+    /// before the context's draws.
+    fn use_program(&mut self, context: u32, name: u32);
     /// Make generic attribute `index`'s array read the other-data twin of
     /// `pointer.buffer`, which exists, with the layout `pointer` gives. The
     /// executor has checked it against `kgpu_stream::vtx`. The context's
@@ -331,6 +364,14 @@ impl Backend for NullBackend {
     fn read_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: &[Extent]) -> Result<(), i32> {
         Err(ENODEV)
     }
+    fn read_guest(&mut self, _: &[Extent], _: &mut [u8]) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn create_program(&mut self, _: u32, _: u32, _: &ProgramSource<'_>) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn destroy_program(&mut self, _: u32, _: u32) {}
+    fn use_program(&mut self, _: u32, _: u32) {}
     fn attrib_pointer(&mut self, _: u32, _: &AttribPointer) -> Result<(), i32> {
         Err(ENODEV)
     }
@@ -532,6 +573,22 @@ pub enum Call {
         offset: u32,
         dst: Vec<Extent>,
     },
+    CreateProgram {
+        context: u32,
+        program: u32,
+        vertex: Vec<Extent>,
+        fragment: Vec<Extent>,
+        attributes: Vec<(u32, alloc::string::String)>,
+        uniforms: Vec<(u32, alloc::string::String)>,
+    },
+    DestroyProgram {
+        context: u32,
+        program: u32,
+    },
+    UseProgram {
+        context: u32,
+        program: u32,
+    },
     AttribPointer {
         context: u32,
         pointer: AttribPointer,
@@ -602,6 +659,11 @@ pub struct RecordingBackend {
     pub clear_result: Result<(), i32>,
     pub blit_result: Result<(), i32>,
     pub read_pixel: fn(i32, i32) -> [u8; 4],
+    pub create_program_result: Result<(), i32>,
+    /// `create_program` marks the renderer lost.
+    pub lose_on_create_program: bool,
+    /// The memory group's backing as `read_guest` reads it, from offset 0.
+    pub guest: Vec<u8>,
     /// `((pname, index), value)` answers that replace the default.
     pub parameters: Vec<((u32, u32), f64)>,
     pub parameter_queries: usize,
@@ -620,6 +682,9 @@ impl RecordingBackend {
             clear_result: Ok(()),
             blit_result: Ok(()),
             read_pixel: |x, y| [x as u8, y as u8, 0x40, 0xff],
+            create_program_result: Ok(()),
+            lose_on_create_program: false,
+            guest: Vec::new(),
             parameters: Vec::new(),
             parameter_queries: 0,
         }
@@ -802,6 +867,37 @@ impl Backend for RecordingBackend {
     fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32> {
         self.calls.push(Call::ReadBuffer { context, buffer, twin, offset, dst: dst.to_vec() });
         Ok(())
+    }
+    fn read_guest(&mut self, src: &[Extent], out: &mut [u8]) -> Result<(), i32> {
+        let mut at = 0;
+        for e in src {
+            let start = e.offset as usize;
+            let bytes = self.guest.get(start..start + e.len as usize).ok_or(-(Errno::EFAULT as i32))?;
+            out[at..at + bytes.len()].copy_from_slice(bytes);
+            at += bytes.len();
+        }
+        Ok(())
+    }
+    fn create_program(&mut self, context: u32, program: u32, p: &ProgramSource<'_>) -> Result<(), i32> {
+        let owned = |pairs: &[(u32, &str)]| pairs.iter().map(|&(l, n)| (l, alloc::string::String::from(n))).collect();
+        self.calls.push(Call::CreateProgram {
+            context,
+            program,
+            vertex: p.vertex.to_vec(),
+            fragment: p.fragment.to_vec(),
+            attributes: owned(p.attributes),
+            uniforms: owned(p.uniforms),
+        });
+        if self.lose_on_create_program {
+            self.lost = true;
+        }
+        self.create_program_result
+    }
+    fn destroy_program(&mut self, context: u32, program: u32) {
+        self.calls.push(Call::DestroyProgram { context, program });
+    }
+    fn use_program(&mut self, context: u32, program: u32) {
+        self.calls.push(Call::UseProgram { context, program });
     }
     fn attrib_pointer(&mut self, context: u32, pointer: &AttribPointer) -> Result<(), i32> {
         self.calls.push(Call::AttribPointer { context, pointer: *pointer });

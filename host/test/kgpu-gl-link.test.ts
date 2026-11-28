@@ -18,7 +18,7 @@ const root = resolve(import.meta.dirname, '../..');
 const archive = join(root, 'local-binaries/libkandelo_gl.a');
 const shared = fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url));
 const KGPU_IMPORT = 'kandelo.kgpu.v1.__kandelo_kgpu_v1';
-let directory: string, image: string, linked: Uint8Array, control: Uint8Array, stack: Uint8Array;
+let directory: string, image: string, linked: Uint8Array, control: Uint8Array, stack: Uint8Array, program: Uint8Array;
 
 /** Build `source` the normal way (SDK, fork instrumentation, ABI stamp)
  * and convert it to a memory-group module. */
@@ -39,6 +39,7 @@ beforeAll(async () => {
   directory = mkdtempSync(join(root, '.scratch/kgpu-gl-link-'));
   linked = grouped(new URL('../../programs/kgpu-gl-link.c', import.meta.url), [archive]);
   stack = grouped(new URL('./fixtures/kgpu-gl-stack.c', import.meta.url), [archive]);
+  program = grouped(new URL('./fixtures/kgpu-gl-program.c', import.meta.url), [archive]);
   // The control prints the same line without the driver, so its imports
   // are exactly what an ordinary program needs from the host.
   const controlSource = join(directory, 'control.c');
@@ -49,6 +50,7 @@ beforeAll(async () => {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-gl-link', linked, 0o755);
     fs.writeFile('/bin/kgpu-gl-stack', stack, 0o755);
+    fs.writeFile('/bin/kgpu-gl-program', program, 0o755);
     image = join(directory, 'rootfs.vfs');
     writeFileSync(image, await fs.saveImage());
   } finally { fs.reset(); }
@@ -120,6 +122,17 @@ describe('kandelo-gl link', () => {
     // TLS; the compiles must fit the 128 KiB alone.
     expect(Number(used![2]), r.stdout).toBeGreaterThanOrEqual(128 * 1024);
     expect(Number(used![1]), r.stdout).toBeLessThan(128 * 1024);
+  }, 240_000);
+
+  it('creates, links and uses a program in the GPU worker without a draw', async () => {
+    // host/test/fixtures/kgpu-gl-program.c (slice 4b Task 2): the emitted
+    // GLSL ES 3.00 program reaches the WebGL 2 double, which compiles and
+    // links it with glslang; the submissions only submit, and glFinish's
+    // wait would report a refused program as a lost context on stderr.
+    const r = await run('webgl2', '/bin/kgpu-gl-program');
+    expect(r.stderr).toBe('');
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.stdout).toBe('derivatives 1\nlinked 1 error 0x0\n');
   }, 240_000);
 
   it('adds no import beyond an ordinary program and the kgpu extension', () => {

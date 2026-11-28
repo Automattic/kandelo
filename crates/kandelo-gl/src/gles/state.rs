@@ -107,6 +107,7 @@ pub const PNAMES: &[GLenum] = &[
     GL_CURRENT_PROGRAM,
     // 6.17 Hints.
     GL_GENERATE_MIPMAP_HINT,
+    GL_FRAGMENT_SHADER_DERIVATIVE_HINT_OES,
     // 6.18-6.20 Implementation-dependent values.
     GL_SUBPIXEL_BITS,
     GL_MAX_TEXTURE_SIZE,
@@ -497,6 +498,9 @@ pub struct State {
     programs: super::program::Objects,
     // 6.17 Hints.
     generate_mipmap_hint: GLenum,
+    /// `GL_OES_standard_derivatives`' hint: modeled and answered, with no
+    /// effect on what the executor runs, as GLES lets a hint have.
+    derivative_hint: GLenum,
     // 6.23, 6.24.
     renderbuffer: GLuint,
     framebuffer: GLuint,
@@ -605,6 +609,7 @@ impl State {
             pack_alignment: 4,
             programs: super::program::Objects::new(),
             generate_mipmap_hint: GL_DONT_CARE,
+            derivative_hint: GL_DONT_CARE,
             renderbuffer: 0,
             framebuffer: 0,
             buffers: BTreeMap::new(),
@@ -1287,12 +1292,16 @@ impl State {
         self.scissor_box = [x, y, w, h];
     }
 
-    /// `glHint` (§5.2).
+    /// `glHint` (§5.2), and `GL_OES_standard_derivatives`' hint.
     pub fn hint(&mut self, target: GLenum, mode: GLenum) {
-        if target != GL_GENERATE_MIPMAP_HINT || ![GL_FASTEST, GL_NICEST, GL_DONT_CARE].contains(&mode) {
+        if ![GL_FASTEST, GL_NICEST, GL_DONT_CARE].contains(&mode) {
             return self.set_error(GL_INVALID_ENUM);
         }
-        self.generate_mipmap_hint = mode;
+        match target {
+            GL_GENERATE_MIPMAP_HINT => self.generate_mipmap_hint = mode,
+            GL_FRAGMENT_SHADER_DERIVATIVE_HINT_OES => self.derivative_hint = mode,
+            _ => self.set_error(GL_INVALID_ENUM),
+        }
     }
 
     /// `glPixelStorei` (§3.6.1, §4.3.1).
@@ -1682,6 +1691,7 @@ impl State {
             GL_PACK_ALIGNMENT => Value::int(self.pack_alignment),
             GL_CURRENT_PROGRAM => Value::Uint(self.programs.current()),
             GL_GENERATE_MIPMAP_HINT => Value::enumerant(self.generate_mipmap_hint),
+            GL_FRAGMENT_SHADER_DERIVATIVE_HINT_OES => Value::enumerant(self.derivative_hint),
             GL_SUBPIXEL_BITS => Value::int(limits::SUBPIXEL_BITS),
             GL_MAX_TEXTURE_SIZE => Value::int(limits::MAX_TEXTURE_SIZE),
             GL_MAX_CUBE_MAP_TEXTURE_SIZE => Value::int(limits::MAX_CUBE_MAP_TEXTURE_SIZE),

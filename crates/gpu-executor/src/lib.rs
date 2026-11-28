@@ -92,6 +92,24 @@
 //!   decide: the guest driver models completeness, and a platform refusal
 //!   faults the context (`EIO`).
 //!
+//! - Program commands keep the context's program table (names, and the
+//!   program in use) consistent the same way: `ProgramCreate` names a free
+//!   nonzero name (`EEXIST`, `EINVAL` for 0) with room
+//!   (`MAX_PROGRAMS_PER_CONTEXT`, else `ENOSPC`), its sources and interface
+//!   table are READ entries, and the table holds at most
+//!   `prog::MAX_INTERFACE_BYTES`; `ProgramDestroy` names a live program
+//!   that is not in use (`ENOENT`, `EBUSY`: the guest driver defers
+//!   deleting the program in use, §2.10.3); a nonzero `ProgramUse` names a
+//!   live program (`ENOENT`). Before anything runs, each interface table
+//!   is copied into executor memory (`Backend::read_guest`) and parsed
+//!   (`prog::Interface`), its counts as the record gives them; a table it
+//!   refuses is `EINVAL`. The sources are the platform's to judge: a
+//!   program it refuses to compile or link is a guest driver defect (the
+//!   driver emitted the GLSL ES 3.00 and decided the GLES link), so the
+//!   context faults with `EPROTO` (`EIO` if the renderer was lost), and
+//!   the backend writes the platform's info log where a developer finds
+//!   it.
+//!
 //! Each kgpu buffer has up to two platform buffers (Ruling S15, `Twin`):
 //! WebGL 2 fixes a buffer's type at its first bind and never copies data
 //! between the two types, while GLES 2.0 lets one buffer hold both
@@ -152,7 +170,7 @@ use backend::{Backend, Twin};
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
     RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
-    TextureSubImage, buf, fb, tex, vtx,
+    TextureSubImage, buf, fb, prog, tex, vtx,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -181,6 +199,10 @@ pub const MAX_RENDERBUFFERS_PER_CONTEXT: usize = fb::MAX_RENDERBUFFERS;
 /// (`kgpu_stream::fb::MAX_FRAMEBUFFERS`, which the guest driver mirrors).
 pub const MAX_FRAMEBUFFERS_PER_CONTEXT: usize = fb::MAX_FRAMEBUFFERS;
 
+/// The most programs one context may hold at once
+/// (`kgpu_stream::prog::MAX_PROGRAMS`, which the guest driver mirrors).
+pub const MAX_PROGRAMS_PER_CONTEXT: usize = prog::MAX_PROGRAMS;
+
 const fn neg(errno: Errno) -> i32 {
     -(errno as i32)
 }
@@ -192,6 +214,7 @@ const EEXIST: i32 = neg(Errno::EEXIST);
 const ENOMEM: i32 = neg(Errno::ENOMEM);
 const ENOSPC: i32 = neg(Errno::ENOSPC);
 const ENOTSUP: i32 = neg(Errno::ENOTSUP);
+const EBUSY: i32 = neg(Errno::EBUSY);
 
 /// The most RGBA8 bytes a sub-copy through executor memory reads at once
 /// (module docs). The executor's memory is at most 16 MiB, of which the
@@ -295,7 +318,10 @@ impl Surfaces {
             | Command::AttribPointer(_)
             | Command::AttribEnable { .. }
             | Command::AttribCurrent { .. }
-            | Command::BufferRead { .. } => {}
+            | Command::BufferRead { .. }
+            | Command::ProgramCreate(_)
+            | Command::ProgramDestroy { .. }
+            | Command::ProgramUse { .. } => {}
         }
         Ok(())
     }
@@ -619,6 +645,54 @@ fn apply_framebuffer(
     Ok(())
 }
 
+/// A context's program names, and the program in use (0: none).
+#[derive(Clone, Debug, Default)]
+struct Programs {
+    names: alloc::collections::BTreeSet<u32>,
+    current: u32,
+}
+
+/// Check one program command against the table and apply its effect on
+/// it (module docs); the table is copied only when a command changes it.
+fn apply_program(programs: &mut Cow<'_, Programs>, view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
+    match *command {
+        Command::ProgramCreate(p) => {
+            for entry in [p.vertex, p.fragment, p.interface] {
+                source_holds(view, entry, 0)?;
+            }
+            if p.program == 0 || entry_len(view, p.interface)? > prog::MAX_INTERFACE_BYTES as u64 {
+                return Err(EINVAL);
+            }
+            if programs.names.contains(&p.program) {
+                return Err(EEXIST);
+            }
+            if programs.names.len() == MAX_PROGRAMS_PER_CONTEXT {
+                return Err(ENOSPC);
+            }
+            programs.to_mut().names.insert(p.program);
+        }
+        Command::ProgramDestroy { program } => {
+            if !programs.names.contains(&program) {
+                return Err(ENOENT);
+            }
+            if programs.current == program {
+                return Err(EBUSY);
+            }
+            programs.to_mut().names.remove(&program);
+        }
+        Command::ProgramUse { program } => {
+            if program != 0 && !programs.names.contains(&program) {
+                return Err(ENOENT);
+            }
+            if programs.current != program {
+                programs.to_mut().current = program;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// What the backend holds for a live context.
 #[derive(Clone, Debug)]
 struct Live {
@@ -629,6 +703,7 @@ struct Live {
     stores: Stores,
     renderbuffers: Renderbuffers,
     framebuffers: Framebuffers,
+    programs: Programs,
 }
 
 #[derive(Clone, Debug)]
@@ -720,6 +795,7 @@ impl<B: Backend> Executor<B> {
                         stores: Stores::new(),
                         renderbuffers: Renderbuffers::new(),
                         framebuffers: Framebuffers::default(),
+                        programs: Programs::default(),
                     }),
                 );
                 completion(CompletionKind::ContextReady, h, 0)
@@ -770,15 +846,19 @@ impl<B: Backend> Executor<B> {
             Some(State::Live(_)) if self.backend.is_lost() => Err(EIO),
             Some(State::Live(live)) => plan(view, stream, live),
         };
-        let Planned { commands, surfaces, textures, buffers, renderbuffers, framebuffers } = match planned {
+        let Planned { commands, surfaces, textures, buffers, renderbuffers, framebuffers, programs } = match planned {
             Ok(planned) => planned,
+            Err(status) => return self.fault(h.context, h.seqno, status),
+        };
+        let interfaces = match self.read_interfaces(view, &commands) {
+            Ok(interfaces) => interfaces,
             Err(status) => return self.fault(h.context, h.seqno, status),
         };
         let mut stores = match self.contexts.get_mut(&h.context) {
             Some(State::Live(live)) => core::mem::take(&mut live.stores),
             _ => Stores::new(),
         };
-        if let Err(status) = self.execute(view, &commands, &mut stores) {
+        if let Err(status) = self.execute(view, &commands, &mut stores, &interfaces) {
             return self.fault(h.context, h.seqno, status);
         }
         if self.backend.is_lost() {
@@ -799,8 +879,33 @@ impl<B: Backend> Executor<B> {
             if let Some(framebuffers) = framebuffers {
                 live.framebuffers = framebuffers;
             }
+            if let Some(programs) = programs {
+                live.programs = programs;
+            }
         }
         completion(CompletionKind::Retired, h, 0)
+    }
+
+    /// Copies each `ProgramCreate`'s interface table into executor memory
+    /// and checks it (module docs), in command order, before anything
+    /// runs: reading guest memory has no effect a fault must undo.
+    fn read_interfaces(&mut self, view: &SubmissionView<'_>, commands: &[Command]) -> Result<Vec<Vec<u8>>, i32> {
+        let mut tables = Vec::new();
+        let mut src = Vec::new();
+        for command in commands {
+            let Command::ProgramCreate(p) = *command else { continue };
+            // `apply_program` bounded the entry by MAX_INTERFACE_BYTES.
+            let len = entry_len(view, p.interface)? as usize;
+            covering(view, p.interface, len as u64, &mut src)?;
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+            bytes.resize(len, 0);
+            self.backend.read_guest(&src, &mut bytes).map_err(errno)?;
+            prog::Interface::parse(&bytes, p.attributes, p.uniforms).ok_or(EINVAL)?;
+            tables.try_reserve(1).map_err(|_| ENOMEM)?;
+            tables.push(bytes);
+        }
+        Ok(tables)
     }
 
     /// Makes buffer `buffer` of `context` have `twin`, as an indexed draw
@@ -811,9 +916,16 @@ impl<B: Backend> Executor<B> {
         ensure_twin(&mut self.backend, &mut live.stores, context, buffer, twin)
     }
 
-    fn execute(&mut self, view: &SubmissionView<'_>, commands: &[Command], stores: &mut Stores) -> Result<(), i32> {
+    fn execute(
+        &mut self,
+        view: &SubmissionView<'_>,
+        commands: &[Command],
+        stores: &mut Stores,
+        interfaces: &[Vec<u8>],
+    ) -> Result<(), i32> {
         let context = view.header.context;
         let mut dst: Vec<Extent> = Vec::new();
+        let mut interfaces = interfaces.iter();
         for command in commands {
             match *command {
                 Command::Viewport { x, y, w, h } => self.backend.viewport(context, x, y, w, h),
@@ -943,6 +1055,12 @@ impl<B: Backend> Executor<B> {
                         self.backend.read_buffer(context, buffer, twin, offset, &dst).map_err(errno)?;
                     }
                 }
+                Command::ProgramCreate(p) => {
+                    let table = interfaces.next().ok_or(EPROTO)?;
+                    self.create_program(view, &p, table)?;
+                }
+                Command::ProgramDestroy { program } => self.backend.destroy_program(context, program),
+                Command::ProgramUse { program } => self.backend.use_program(context, program),
                 Command::AttribPointer(p) => {
                     ensure_twin(&mut self.backend, stores, context, p.buffer, Twin::Other)?;
                     self.backend.attrib_pointer(context, &p).map_err(errno)?;
@@ -981,6 +1099,27 @@ impl<B: Backend> Executor<B> {
             }
         }
         Ok(())
+    }
+
+    /// Compiles and links one program on the platform (module docs): a
+    /// refusal is `EPROTO`, or `EIO` if the renderer was lost meanwhile.
+    fn create_program(&mut self, view: &SubmissionView<'_>, p: &kgpu_stream::ProgramCreate, table: &[u8]) -> Result<(), i32> {
+        let (mut vertex, mut fragment) = (Vec::new(), Vec::new());
+        covering(view, p.vertex, entry_len(view, p.vertex)?, &mut vertex)?;
+        covering(view, p.fragment, entry_len(view, p.fragment)?, &mut fragment)?;
+        let table = prog::Interface::parse(table, p.attributes, p.uniforms).ok_or(EINVAL)?;
+        let mut attributes = Vec::new();
+        let mut uniforms = Vec::new();
+        attributes.try_reserve_exact(p.attributes as usize).map_err(|_| ENOMEM)?;
+        uniforms.try_reserve_exact(p.uniforms as usize).map_err(|_| ENOMEM)?;
+        attributes.extend(table.attributes());
+        uniforms.extend(table.uniforms());
+        let program = backend::ProgramSource { vertex: &vertex, fragment: &fragment, attributes: &attributes, uniforms: &uniforms };
+        match self.backend.create_program(view.header.context, p.program, &program) {
+            Ok(()) => Ok(()),
+            Err(_) if self.backend.is_lost() => Err(EIO),
+            Err(_) => Err(EPROTO),
+        }
     }
 
     /// A sub-copy: one platform copy when no component changes size, else
@@ -1164,6 +1303,9 @@ fn command_op(command: &Command) -> Op {
         Command::AttribEnable { .. } => Op::AttribEnable,
         Command::AttribCurrent { .. } => Op::AttribCurrent,
         Command::BufferRead { .. } => Op::BufferRead,
+        Command::ProgramCreate(_) => Op::ProgramCreate,
+        Command::ProgramDestroy { .. } => Op::ProgramDestroy,
+        Command::ProgramUse { .. } => Op::ProgramUse,
     }
 }
 
@@ -1176,6 +1318,7 @@ struct Planned {
     buffers: Option<Buffers>,
     renderbuffers: Option<Renderbuffers>,
     framebuffers: Option<Framebuffers>,
+    programs: Option<Programs>,
 }
 
 /// The table a `Cow` holds if it was changed.
@@ -1195,6 +1338,7 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
     let mut buffers = Cow::Borrowed(&live.buffers);
     let mut renderbuffers = Cow::Borrowed(&live.renderbuffers);
     let mut framebuffers = Cow::Borrowed(&live.framebuffers);
+    let mut programs = Cow::Borrowed(&live.programs);
     if stream.len() > KGPU_MAX_STREAM as usize {
         return Err(EPROTO);
     }
@@ -1228,6 +1372,7 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
         apply_texture(&mut textures, &command)?;
         apply_buffer(&mut buffers, &command)?;
         apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, &mut commands)?;
+        apply_program(&mut programs, view, &command)?;
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
         at += RECORD_HEADER_SIZE + command_op(&command).payload_size() as usize;
@@ -1239,6 +1384,7 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
         buffers: changed(buffers),
         renderbuffers: changed(renderbuffers),
         framebuffers: changed(framebuffers),
+        programs: changed(programs),
     })
 }
 
@@ -1265,7 +1411,10 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         | Command::FramebufferCreate { .. }
         | Command::FramebufferDestroy { .. }
         | Command::FramebufferAttach(_)
-        | Command::FramebufferBind { .. } => {}
+        | Command::FramebufferBind { .. }
+        | Command::ProgramCreate(_)
+        | Command::ProgramDestroy { .. }
+        | Command::ProgramUse { .. } => {}
         Command::BufferData { size, src, .. } => {
             if src != buf::NO_SOURCE {
                 source_holds(view, src, u64::from(size))?;
@@ -1331,6 +1480,16 @@ fn destination_holds(view: &SubmissionView<'_>, buffer: u32, need: u64) -> Resul
         have = have.saturating_add(u64::from(target.extent(i).ok_or(EPROTO)?.len));
     }
     if have < need { Err(EINVAL) } else { Ok(()) }
+}
+
+/// The bytes entry `buffer` of the table holds.
+fn entry_len(view: &SubmissionView<'_>, buffer: u32) -> Result<u64, i32> {
+    let entry = view.buffer(buffer).ok_or(EINVAL)?;
+    let mut have: u64 = 0;
+    for i in 0..entry.extent_count() {
+        have = have.saturating_add(u64::from(entry.extent(i).ok_or(EPROTO)?.len));
+    }
+    Ok(have)
 }
 
 /// Entry `buffer` of the table may be read and holds `need` bytes.
