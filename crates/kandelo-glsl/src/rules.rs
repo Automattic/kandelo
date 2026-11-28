@@ -1,15 +1,19 @@
-//! Statement rules (GLSL ES 1.00.17 §6.1, §6.4), the limits Appendix A
-//! sets for OpenGL ES 2.0 (§A.4 loops, §A.5 indexing), and the rules over
-//! the whole unit: no recursion (§6.1) and not both gl_FragColor and
-//! gl_FragData (§7.2).
+//! Statement rules (GLSL ES 1.00.17 §6.1, §6.4), the one Appendix A
+//! limit kept (§A.5 for sampler arrays), and the rules over the whole
+//! unit: no recursion (§6.1) and not both gl_FragColor and gl_FragData
+//! (§7.2).
 //!
-//! Appendix A permits an implementation to support more than it
-//! mandates. This one applies the limits as errors, as WebGL does, so a
-//! shader that compiles here runs on any ES 2.0 implementation: `for`
-//! loops of the one form §A.4 describes and no `while` or `do`, and
-//! array, vector and matrix indexing with constant-index expressions,
-//! except into uniforms in the vertex language (§A.5). dEQP marks the
-//! corpus cases that need more with `require full_glsl_es_100_support`.
+//! Appendix A sets the minimum an OpenGL ES 2.0 implementation must
+//! support and permits more. This one supports the whole of GLSL ES 1.00,
+//! as native drivers do (ruling E8): `while`, `do-while` and general
+//! `for` loops, and indexing arrays, vectors and matrices of any storage
+//! with any integer expression. The one exception is an array of samplers
+//! (or of structures holding them), which takes only §A.5's
+//! constant-index expressions: GLSL ES 3.00, the emitter's target, cannot
+//! index samplers dynamically. A loop index (§A.4) counts as constant
+//! there, since such a loop can be unrolled, unless the body modifies it.
+//! Out-of-range dynamic indices are left to the emitter (slice 4b) to
+//! define.
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -17,8 +21,7 @@ use alloc::vec::Vec;
 use crate::Stage;
 use crate::ast::*;
 use crate::check::Checker;
-use crate::scope::{Entry, Storage};
-use crate::source::SourceLoc;
+use crate::scope::Entry;
 use crate::types::Type;
 
 impl Checker<'_> {
@@ -79,69 +82,42 @@ impl Checker<'_> {
         }
     }
 
-    // ---- Loops (§A.4) ---------------------------------------------------
+    // ---- Loop indices (§A.4) --------------------------------------------
 
-    pub(crate) fn unsupported_loop(&mut self, loc: SourceLoc, what: &str) {
-        self.error(
-            loc,
-            format!(
-                "'{what}' loops are not supported: OpenGL ES 2.0 requires only for loops of \
-                 the form Appendix A §4 describes"
-            ),
-        );
-    }
-
-    /// The loop index a `for` statement's init declares, after checking
-    /// that it has the form §A.4 requires: `type-specifier identifier =
-    /// constant-expression`, of type int or float.
-    pub(crate) fn loop_index(&mut self, init: &Stmt) -> Option<VarId> {
-        let found = (|| {
-            let StmtKind::Declaration(d) = &init.kind else {
-                return None;
-            };
-            let DeclarationKind::Variables(v) = &d.kind else {
-                return None;
-            };
-            let DeclarationHead::Type(t) = &v.head else {
-                return None;
-            };
-            if t.qualifier.is_some() || v.declarators.len() != 1 {
-                return None;
-            }
-            let d = &v.declarators[0];
-            let init = d.initializer.as_deref()?;
-            let Some(Entry::Variable(id)) = self.scopes.in_current(d.name.sym) else {
-                return None;
-            };
-            let ty = self.vars[id.0 as usize].ty;
-            if ty != Type::INT && ty != Type::FLOAT {
-                return None;
-            }
-            self.constant(init)?;
-            Some(id)
-        })();
-        if found.is_none() {
-            self.error(
-                init.loc,
-                "a for loop's init statement must declare one int or float loop index \
-                 initialized with a constant expression (Appendix A §4)",
-            );
-        }
-        found
-    }
-
-    /// The condition and step a `for` statement with loop index `index`
-    /// must have (§A.4).
-    pub(crate) fn for_loop_form(
+    /// The loop index a `for` statement's init declares, if the loop has
+    /// the form §A.4 describes: an init `type-specifier identifier =
+    /// constant-expression` of type int or float, a condition `loop_index
+    /// relational_operator constant_expression` and a step that adds or
+    /// subtracts a constant. Any other loop is valid GLSL ES 1.00 (ruling
+    /// E8) and has no loop index.
+    pub(crate) fn loop_index(
         &mut self,
-        loc: SourceLoc,
-        index: Option<VarId>,
+        init: &Stmt,
         condition: Option<&Condition>,
         step: Option<&Expr>,
-    ) {
-        let Some(index) = index else {
-            return;
+    ) -> Option<VarId> {
+        let StmtKind::Declaration(d) = &init.kind else {
+            return None;
         };
+        let DeclarationKind::Variables(v) = &d.kind else {
+            return None;
+        };
+        let DeclarationHead::Type(t) = &v.head else {
+            return None;
+        };
+        if t.qualifier.is_some() || v.declarators.len() != 1 {
+            return None;
+        }
+        let d = &v.declarators[0];
+        let init = d.initializer.as_deref()?;
+        let Some(Entry::Variable(index)) = self.scopes.in_current(d.name.sym) else {
+            return None;
+        };
+        let ty = self.vars[index.0 as usize].ty;
+        if ty != Type::INT && ty != Type::FLOAT {
+            return None;
+        }
+        self.constant(init)?;
         let is_index = |e: &Expr| matches!(e.kind, ExprKind::Identifier(_, id) if id == index);
         let condition_ok = match condition {
             Some(Condition::Expr(Expr {
@@ -149,27 +125,20 @@ impl Checker<'_> {
                 ..
             })) if chain.rest.len() == 1
                 && is_index(&chain.first)
-                && !matches!(
+                && matches!(
                     chain.rest[0].op,
-                    BinaryOp::LogicalAnd | BinaryOp::LogicalOr | BinaryOp::LogicalXor
+                    BinaryOp::Less
+                        | BinaryOp::Greater
+                        | BinaryOp::LessEqual
+                        | BinaryOp::GreaterEqual
+                        | BinaryOp::Equal
+                        | BinaryOp::NotEqual
                 ) =>
             {
                 self.constant(&chain.rest[0].operand).is_some()
             }
             _ => false,
         };
-        if !condition_ok {
-            let at = match condition {
-                Some(Condition::Expr(e)) => e.loc,
-                _ => loc,
-            };
-            self.error(
-                at,
-                "a for loop's condition must be 'loop_index relational_operator \
-                 constant_expression' (Appendix A §4)",
-            );
-            return;
-        }
         let step_ok = match step.map(|e| &e.kind) {
             Some(ExprKind::Unary(
                 UnaryOp::PostIncrement
@@ -183,65 +152,101 @@ impl Checker<'_> {
             }
             _ => false,
         };
-        if !step_ok {
-            self.error(
-                step.map_or(loc, |e| e.loc),
-                "a for loop's expression must be 'loop_index++', 'loop_index--', \
-                 'loop_index += constant_expression' or 'loop_index -= constant_expression' \
-                 (Appendix A §4)",
+        (condition_ok && step_ok).then_some(index)
+    }
+
+    /// Ends the body of a `for` loop that has a loop index. If the body
+    /// modified the index, it was no constant-index expression there, and
+    /// the sampler-array indexes that relied on it are errors.
+    pub(crate) fn end_loop_index(&mut self) {
+        let Some(l) = self.loop_indices.pop() else {
+            return;
+        };
+        if !l.modified {
+            return;
+        }
+        for loc in l.sampler_indexes {
+            let message = format!(
+                "a sampler array can be indexed only with a constant-index expression, and \
+                 the loop index {} is modified in the loop body (Appendix A §5; dynamic \
+                 indexing of sampler arrays is not supported)",
+                self.quote(self.vars[l.var.0 as usize].name)
             );
+            self.error(loc, message);
         }
     }
 
-    // ---- Indexing (§A.5) ------------------------------------------------
+    // ---- Sampler-array indexing (§A.5) -----------------------------------
 
-    /// `base[index]` where `index` is not a constant expression.
+    /// `base[index]` where `index` is not a constant expression. GLSL ES
+    /// 1.00 allows any integer index into arrays, vectors and matrices
+    /// (ruling E8), except into arrays of samplers (or of structures that
+    /// hold them): those take only constant-index expressions, the
+    /// minimum §A.5 sets, because GLSL ES 3.00 indexes sampler arrays only
+    /// with constant expressions. A loop index of an unrolled loop is one.
     pub(crate) fn dynamic_index(&mut self, base: &Expr, index: &Expr) {
         let base_ty = self.type_of(base);
-        if self.stage == Stage::Vertex && !self.types.contains_sampler(base_ty.element()) {
-            if let Some(id) = root_variable(base) {
-                if self.vars[id.0 as usize].storage == Storage::Uniform {
-                    return;
-                }
-            }
+        if !base_ty.is_array() || !self.types.contains_sampler(base_ty.element()) {
+            return;
         }
-        if self.constant_index(index) {
+        let mut loops = Vec::new();
+        if self.constant_index(index, &mut loops) {
+            for l in loops {
+                self.loop_indices[l].sampler_indexes.push(index.loc);
+            }
             return;
         }
         let message = format!(
-            "an index into {} must be a constant-index expression (constants and loop \
-             indices) here (Appendix A §5)",
+            "a sampler array ({}) can be indexed only with a constant-index expression: \
+             constants, and the indices of for loops of the form Appendix A §4 describes \
+             (Appendix A §5; dynamic indexing of sampler arrays is not supported)",
             self.type_name(base_ty)
         );
         self.error(index.loc, message);
     }
 
     /// Whether `e` is a constant-index expression (§A.5): built from
-    /// constant expressions and loop indices.
-    fn constant_index(&mut self, e: &Expr) -> bool {
+    /// constant expressions and loop indices. Adds the [`Self::loop_indices`]
+    /// positions of the loop indices it uses to `loops`.
+    fn constant_index(&mut self, e: &Expr, loops: &mut Vec<usize>) -> bool {
         match &e.kind {
             ExprKind::IntConstant(_) | ExprKind::FloatConstant(_) | ExprKind::BoolConstant(_) => {
                 true
             }
             ExprKind::Identifier(_, id) => {
-                *id != VarId::NONE
-                    && (self.vars[id.0 as usize].value.is_some()
-                        || self.loop_indices.iter().any(|(i, _)| i == id))
+                if *id == VarId::NONE {
+                    return false;
+                }
+                if self.vars[id.0 as usize].value.is_some() {
+                    return true;
+                }
+                match self.loop_indices.iter().position(|l| l.var == *id) {
+                    Some(l) => {
+                        loops.push(l);
+                        true
+                    }
+                    None => false,
+                }
             }
-            ExprKind::Index(a, b) => self.constant_index(a) && self.constant_index(b),
-            ExprKind::Field(a, _) => self.constant_index(a),
+            ExprKind::Index(a, b) => self.constant_index(a, loops) && self.constant_index(b, loops),
+            ExprKind::Field(a, _) => self.constant_index(a, loops),
             ExprKind::Unary(op, a) => {
                 matches!(op, UnaryOp::Plus | UnaryOp::Minus | UnaryOp::Not)
-                    && self.constant_index(a)
+                    && self.constant_index(a, loops)
             }
             ExprKind::Binary(chain) => {
-                self.constant_index(&chain.first)
-                    && chain.rest.iter().all(|l| self.constant_index(&l.operand))
+                self.constant_index(&chain.first, loops)
+                    && chain
+                        .rest
+                        .iter()
+                        .all(|l| self.constant_index(&l.operand, loops))
             }
             ExprKind::Conditional(a, b, c) => {
-                self.constant_index(a) && self.constant_index(b) && self.constant_index(c)
+                self.constant_index(a, loops)
+                    && self.constant_index(b, loops)
+                    && self.constant_index(c, loops)
             }
-            ExprKind::Comma(list) => list.iter().all(|x| self.constant_index(x)),
+            ExprKind::Comma(list) => list.iter().all(|x| self.constant_index(x, loops)),
             ExprKind::Call(call) => {
                 let pure = match call.target {
                     Target::Constructor => true,
@@ -251,7 +256,7 @@ impl Checker<'_> {
                         .starts_with("texture"),
                     _ => false,
                 };
-                pure && call.args.iter().all(|a| self.constant_index(a))
+                pure && call.args.iter().all(|a| self.constant_index(a, loops))
             }
             ExprKind::Assign(..) => false,
         }
@@ -322,19 +327,6 @@ impl Checker<'_> {
                     stack.pop();
                 }
             }
-        }
-    }
-}
-
-/// The variable an l-value-shaped expression (`a`, `a[i]`, `a.f[j]`)
-/// starts from.
-fn root_variable(e: &Expr) -> Option<VarId> {
-    let mut e = e;
-    loop {
-        match &e.kind {
-            ExprKind::Identifier(_, id) if *id != VarId::NONE => return Some(*id),
-            ExprKind::Index(base, _) | ExprKind::Field(base, _) => e = base,
-            _ => return None,
         }
     }
 }

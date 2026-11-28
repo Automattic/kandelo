@@ -1,6 +1,6 @@
 # Shaders of the dEQP GLES 2 corpus where kandelo-glsl and glslang
-# (glslangValidator from flake.nix, ES 1.00, kandelo-gl's limits, the
-# Appendix A limits on) disagree on compile status. Each line is
+# (glslangValidator from flake.nix, ES 1.00, kandelo-gl's limits, of
+# the Appendix A limits only the sampler-indexing one, ruling E8) disagree on compile status. Each line is
 # `<case>:<stage> | <ruling>`: the section of GLSL ES 1.00.17 or the dEQP
 # expectation that decides it, and the side it supports. Where the spec
 # and dEQP agree, they win over glslang (plan decision E4).

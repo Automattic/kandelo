@@ -6,10 +6,11 @@
 //! the dev shell provides from nixpkgs (`flake.nix`; host tools come only
 //! from Nix). glslang reads a shader without `#version` as GLSL ES 1.00,
 //! as the corpus intends. Its resource limits are set to the values
-//! kandelo-gl reports (the `gl_Max*` constants, plan "Limits"), and its
-//! Appendix A limit switches (`nonInductiveForLoops`, `whileLoops`,
-//! `general*Indexing` and the like) are all off, so it applies the same
-//! ES 2.0 limits this checker does. The rest of its configuration is its
+//! kandelo-gl reports (the `gl_Max*` constants, plan "Limits"). Its
+//! Appendix A switches allow the whole of GLSL ES 1.00 (ruling E8):
+//! `nonInductiveForLoops`, `whileLoops`, `doWhileLoops` and the
+//! `general*Indexing` switches are on, except `generalSamplerIndexing`,
+//! the one limit this checker keeps. The rest of its configuration is its
 //! own default (`glslangValidator -c`), read at test time.
 //!
 //! The two must agree on each shader's compile status, except for the
@@ -39,16 +40,17 @@ const OVERRIDES: &[(&str, i64)] = &[
     ("MaxTextureImageUnits", 16),
     ("MaxFragmentUniformVectors", 224),
     ("MaxDrawBuffers", 1),
-    // Appendix A: off means the limit applies.
-    ("nonInductiveForLoops", 0),
-    ("whileLoops", 0),
-    ("doWhileLoops", 0),
-    ("generalUniformIndexing", 0),
-    ("generalAttributeMatrixVectorIndexing", 0),
-    ("generalVaryingIndexing", 0),
+    // Appendix A: 1 allows more than the limit, 0 applies it. Ruling
+    // E8 keeps only the sampler-array limit (§A.5).
+    ("nonInductiveForLoops", 1),
+    ("whileLoops", 1),
+    ("doWhileLoops", 1),
+    ("generalUniformIndexing", 1),
+    ("generalAttributeMatrixVectorIndexing", 1),
+    ("generalVaryingIndexing", 1),
     ("generalSamplerIndexing", 0),
-    ("generalVariableIndexing", 0),
-    ("generalConstantMatrixVectorIndexing", 0),
+    ("generalVariableIndexing", 1),
+    ("generalConstantMatrixVectorIndexing", 1),
 ];
 
 /// Shaders per glslangValidator run.

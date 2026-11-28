@@ -956,85 +956,104 @@ fn recursion_is_an_error() {
     crate::parse::tests::with_stack(256 << 10, move || ok(&src));
 }
 
+/// Ruling E8: the whole of GLSL ES 1.00, not only Appendix A's minimum.
+/// `while`, `do-while` and general `for` loops compile, and so does
+/// indexing uniforms, attributes, varyings and temporaries with any
+/// integer expression. Only sampler arrays keep the §A.5 rule (GLSL ES
+/// 3.00, the emitter's target, cannot index them dynamically).
 #[test]
-fn appendix_a_loops_and_indexing() {
-    // §A.4: for loops of one form only; no while or do-while.
+fn full_glsl_es_100_loops_and_indexing() {
     for body in [
         "for (int i = 0; i < 4; i++) {}",
-        "for (int i = 4; i > 0; i--) {}",
         "for (float f = 0.0; f <= 1.0; f += 0.25) {}",
-        "for (int i = 10; i != 0; i -= 2) {}",
         "for (int i = 0; i >= -1; --i) {}",
-        "for (highp int i = 0; i < 3 * 2; ++i) {}",
-        "const int n = 3; for (int i = n; i < n + 4; i++) {}",
-    ] {
-        ok(&main_with("", body));
-    }
-    let a4 = "Appendix A";
-    for body in [
         "int i = 0; while (i < 4) { i++; }",
         "int i = 0; do { i++; } while (i < 4);",
+        "int i = 0; while (bool b = (i < 4)) { i++; }",
         "int i; for (i = 0; i < 4; i++) {}",
         "for (;;) { break; }",
         "for (int i = 0, j = 0; i < 4; i++) {}",
         "for (bool b = true; b == true; b = false) {}",
-        "for (const int i = 0; i < 4; i++) {}",
+        "for (const int i = 0; i < 4;) { break; }",
         "int n = 4; for (int i = 0; i < n; i++) {}",
         "for (int i = 0; 4 > i; i++) {}",
         "for (int i = 0; i < 4 && true; i++) {}",
-        "for (int i = 0; i < 4; i *= 2) {}",
+        "for (int i = 1; i < 4; i *= 2) {}",
         "int k = 1; for (int i = 0; i < 4; i += k) {}",
-        "for (int i = 0; i < 4;) {}",
+        "for (int i = 0; i < 4;) { i += 1; }",
         "for (int i = 0; i < 4; i++) { i = 2; }",
         "for (int i = 0; i < 4; i++) { i++; }",
-        "float x; for (int i = 0; i < 4; i++) { x = float(i); } int i = 0; for (int j = 0; j < 4; i++) {}",
     ] {
-        fails(&main_with("", body), a4);
+        ok(&main_with("", body));
+    }
+    ok(&main_with(
+        "void g(inout int x) { x++; }",
+        "for (int i = 0; i < 4; i++) { g(i); }",
+    ));
+    // Dynamic indexing of everything but sampler arrays.
+    let decls = "uniform vec4 u[4]; varying vec4 v[4]; uniform mat3 m; uniform int n; \
+                 const vec4 k = vec4(1.0); struct S { vec2 a[3]; }; uniform S st[2];";
+    ok(&main_with(
+        decls,
+        "int j = n; float a[4]; vec4 w; a[j] = 1.0; w[j] = u[j][j] + v[j].x + k[j] + m[j][j] \
+         + st[j].a[j].y; gl_FragColor = w;",
+    ));
+    ok_in(
+        Stage::Vertex,
+        "attribute vec4 at; attribute mat2 am; uniform int n; varying vec4 v[2];\n\
+         void main() { v[n] = vec4(at[n] + am[n][n]); gl_Position = v[n]; }",
+    );
+    // Sampler arrays: constant-index expressions only (§A.5): constants,
+    // and the loop index of a for loop of the §A.4 form that the body
+    // does not modify.
+    let s = "uniform sampler2D s[2]; uniform int n;";
+    ok(&main_with(
+        s,
+        "const int c = 1; gl_FragColor = texture2D(s[c - 1], vec2(0.0));\n\
+         for (int i = 0; i < 2; i++) { gl_FragColor += texture2D(s[i], vec2(0.0)); }\n\
+         for (int i = 0; i < 2; i++) { for (int j = 0; j < 1; j++) {\n\
+         gl_FragColor += texture2D(s[i + j], vec2(0.0)); } }",
+    ));
+    let sampler = "sampler array";
+    for body in [
+        "gl_FragColor = texture2D(s[n], vec2(0.0));",
+        "int j = 1; gl_FragColor = texture2D(s[j], vec2(0.0));",
+        "for (int i = 0; i < 2; i++) { int j = i; gl_FragColor = texture2D(s[j], vec2(0.0)); }",
+        "int i; for (i = 0; i < 2; i++) { gl_FragColor = texture2D(s[i], vec2(0.0)); }",
+        "int i = 0; while (i < 2) { gl_FragColor = texture2D(s[i], vec2(0.0)); i++; }",
+        "for (int i = 0; i < n; i++) { gl_FragColor = texture2D(s[i], vec2(0.0)); }",
+        "for (int i = 0; i < 2; i++) { gl_FragColor = texture2D(s[i], vec2(0.0)); i++; }",
+        "for (int i = 0; i < 2; i++) { gl_FragColor = texture2D(s[i], vec2(0.0)); \
+         for (int j = 0; j < 1; j++) { i = j; } }",
+    ] {
+        fails(&main_with(s, body), sampler);
     }
     fails(
         &main_with(
-            "void g(inout int x) {}",
-            "for (int i = 0; i < 4; i++) { g(i); }",
+            "uniform sampler2D s[2]; void g(inout int x) {}",
+            "for (int i = 0; i < 2; i++) { gl_FragColor = texture2D(s[i], vec2(0.0)); g(i); }",
         ),
-        a4,
+        sampler,
     );
-    // §A.5: indexing with constant-index expressions (constants, loop
-    // indices and expressions of both), except uniforms in vertex
-    // shaders.
-    let decls =
-        "uniform vec4 u[4]; varying vec4 v[4]; uniform sampler2D s[2]; const vec4 k = vec4(1.0);";
-    ok(&main_with(
-        decls,
-        "float a[4]; vec4 w; for (int i = 0; i < 4; i++) {\n\
-         a[i] = u[i].x + v[3 - i].y + k[i] + w[i / 2]; gl_FragColor = texture2D(s[i / 2], vec2(a[i]));\n\
-         a[int(sin(float(i)))] = 1.0; }",
-    ));
-    for body in [
-        "int j = 1; float a[4]; a[j] = 1.0;",
-        "int j = 1; vec4 x = u[j];",
-        "int j = 1; vec4 x = v[j];",
-        "int j = 1; vec4 w; float x = w[j];",
-        "int j = 1; vec4 x = texture2D(s[j], vec2(0.0));",
-        "int j = 1; float x = k[j];",
-        "float a[4]; for (int i = 0; i < 4; i++) { int j = i; a[j] = 1.0; }",
-    ] {
-        fails(&main_with(decls, body), a4);
-    }
-    let v = Stage::Vertex;
-    let vdecls = "uniform vec4 u[4]; uniform mat4 m[2]; uniform sampler2D s[2]; attribute vec4 at; uniform int n;";
-    ok_in(
-        v,
-        &format!("{vdecls} void main() {{ gl_Position = u[n] + m[n][n] * at; }}"),
+    fails(
+        &main_with(
+            "struct T { sampler2D t; }; uniform T ts[2]; uniform int n;",
+            "gl_FragColor = texture2D(ts[n].t, vec2(0.0));",
+        ),
+        sampler,
+    );
+    fails(
+        &main_with(
+            "vec4 f(sampler2D a[2], int j) { return texture2D(a[j], vec2(0.0)); }",
+            "",
+        ),
+        sampler,
     );
     fails_in(
-        v,
-        &format!("{vdecls} void main() {{ gl_Position = texture2DLod(s[n], vec2(0.0), 0.0); }}"),
-        a4,
-    );
-    fails_in(
-        v,
-        &format!("{vdecls} void main() {{ gl_Position = vec4(at[n]); }}"),
-        a4,
+        Stage::Vertex,
+        "uniform sampler2D s[2]; uniform int n;\n\
+         void main() { gl_Position = texture2DLod(s[n], vec2(0.0), 0.0); }",
+        sampler,
     );
 }
 

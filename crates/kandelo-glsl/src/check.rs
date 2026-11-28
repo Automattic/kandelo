@@ -12,8 +12,9 @@
 //!
 //! This module holds declarations, scopes and the statement walk.
 //! Expressions and calls are in `crate::expr`, constant folding in
-//! [`crate::fold`], and the jump rules, Appendix A's limits and the
-//! whole-unit rules (no recursion) in `crate::rules`.
+//! [`crate::fold`], and the jump rules, the sampler-array index limit
+//! (Appendix A §5) and the whole-unit rules (no recursion) in
+//! `crate::rules`.
 //!
 //! Errors do not stop the walk: an expression whose checking failed has
 //! the error type ([`Type::ERROR`]), which matches anything, so each
@@ -65,6 +66,17 @@ pub struct Checked {
     pub builtins_used: BTreeSet<u32>,
 }
 
+/// The loop index of a `for` loop of the form Appendix A §4 describes,
+/// while its body is checked.
+pub(crate) struct LoopIndex {
+    pub(crate) var: VarId,
+    /// The body assigns it or passes it as an out or inout argument.
+    pub(crate) modified: bool,
+    /// Where the body indexes a sampler array with an expression that
+    /// uses it: errors if the body modifies it.
+    pub(crate) sampler_indexes: Vec<SourceLoc>,
+}
+
 /// What a built-in special variable is to the invariance rules.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Special {
@@ -88,10 +100,9 @@ pub(crate) struct Checker<'a> {
     pub(crate) current_fn: Option<u32>,
     /// Loops enclosing the statement being checked.
     pub(crate) loops: u32,
-    /// The loop indices of the enclosing `for` loops (Appendix A §4),
-    /// and whether the loop's body, where the index is frozen, is being
-    /// checked.
-    pub(crate) loop_indices: Vec<(VarId, bool)>,
+    /// The loop indices (Appendix A §4) of the enclosing `for` loops
+    /// whose bodies are being checked.
+    pub(crate) loop_indices: Vec<LoopIndex>,
     pub(crate) builtins_used: BTreeSet<u32>,
     /// The first static write of each built-in variable written.
     pub(crate) builtin_writes: Vec<(VarId, SourceLoc)>,
@@ -1065,7 +1076,6 @@ impl Checker<'_> {
                 }
             }
             StmtKind::While { condition, body } => {
-                self.unsupported_loop(s.loc, "while");
                 self.scopes.push();
                 self.condition(condition, "a while loop");
                 self.loops += 1;
@@ -1074,7 +1084,6 @@ impl Checker<'_> {
                 self.scopes.pop();
             }
             StmtKind::DoWhile { body, condition } => {
-                self.unsupported_loop(s.loc, "do-while");
                 self.loops += 1;
                 self.scoped(body);
                 self.loops -= 1;
@@ -1088,25 +1097,25 @@ impl Checker<'_> {
             } => {
                 self.scopes.push();
                 self.statement(init);
-                let index = self.loop_index(init);
-                if let Some(id) = index {
-                    self.loop_indices.push((id, false));
-                }
                 if let Some(c) = condition {
                     self.condition(c, "a for loop");
                 }
                 if let Some(e) = step {
                     self.expr(e);
                 }
-                self.for_loop_form(s.loc, index, condition.as_deref(), step.as_deref());
-                if let Some(last) = self.loop_indices.last_mut().filter(|_| index.is_some()) {
-                    last.1 = true;
+                let index = self.loop_index(init, condition.as_deref(), step.as_deref());
+                if let Some(var) = index {
+                    self.loop_indices.push(LoopIndex {
+                        var,
+                        modified: false,
+                        sampler_indexes: Vec::new(),
+                    });
                 }
                 self.loops += 1;
                 self.unscoped(body);
                 self.loops -= 1;
                 if index.is_some() {
-                    self.loop_indices.pop();
+                    self.end_loop_index();
                 }
                 self.scopes.pop();
             }

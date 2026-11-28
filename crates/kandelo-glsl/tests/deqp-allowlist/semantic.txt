@@ -33,12 +33,6 @@ functions.invalid.prototype_mismatch_return_type_vertex | 'func' is declared aga
 functions.invalid.return_type_overload_fragment | 'func' is declared again with different return type (§6.1)
 functions.invalid.return_type_overload_vertex | 'func' is declared again with different return type (§6.1)
 
-# X loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
-scoping.invalid.redeclare_while_condition_variable_fragment | 'while' loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
-scoping.invalid.redeclare_while_condition_variable_vertex | 'while' loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
-scoping.invalid.use_variable_from_while_condition_in_outer_scope_fragment | 'while' loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
-scoping.invalid.use_variable_from_while_condition_in_outer_scope_vertex | 'while' loops are not supported: OpenGL ES 2.0 requires only for loops of the form Appendix A §4 describes
-
 # X redeclares a built-in function: built-in functions can be overloaded but not redeclared or redefined (§4.2.6, §8)
 scoping.invalid.redeclare_builtin_fragment | 'sin' redeclares a built-in function: built-in functions can be overloaded but not redeclared or redefined (§4.2.6, §8)
 scoping.invalid.redeclare_builtin_vertex | 'sin' redeclares a built-in function: built-in functions can be overloaded but not redeclared or redefined (§4.2.6, §8)
@@ -136,6 +130,8 @@ scoping.invalid.redeclare_for_condition_variable_fragment | cannot initialize a 
 scoping.invalid.redeclare_for_condition_variable_vertex | cannot initialize a variable of type 'int' with a value of type 'bool' (no implicit conversions, §5.8)
 scoping.invalid.redeclare_for_init_statement_variable_in_for_condition_fragment | cannot initialize a variable of type 'int' with a value of type 'bool' (no implicit conversions, §5.8)
 scoping.invalid.redeclare_for_init_statement_variable_in_for_condition_vertex | cannot initialize a variable of type 'int' with a value of type 'bool' (no implicit conversions, §5.8)
+scoping.invalid.redeclare_while_condition_variable_fragment | cannot initialize a variable of type 'int' with a value of type 'bool' (no implicit conversions, §5.8)
+scoping.invalid.redeclare_while_condition_variable_vertex | cannot initialize a variable of type 'int' with a value of type 'bool' (no implicit conversions, §5.8)
 
 # function X is already declared by a prototype (§4.2.7)
 functions.invalid.double_declare_fragment | function 'func' is already declared by a prototype (§4.2.7)
@@ -583,6 +579,8 @@ scoping.invalid.use_variable_from_if_in_else_fragment | undeclared identifier 'b
 scoping.invalid.use_variable_from_if_in_else_vertex | undeclared identifier 'b'
 scoping.invalid.use_variable_from_if_in_outer_scope_fragment | undeclared identifier 'a'
 scoping.invalid.use_variable_from_if_in_outer_scope_vertex | undeclared identifier 'a'
+scoping.invalid.use_variable_from_while_condition_in_outer_scope_fragment | undeclared identifier 'b'
+scoping.invalid.use_variable_from_while_condition_in_outer_scope_vertex | undeclared identifier 'b'
 scoping.invalid.variable_not_visible_in_own_initializer_fragment | undeclared identifier 'x'
 scoping.invalid.variable_not_visible_in_own_initializer_vertex | undeclared identifier 'x'
 

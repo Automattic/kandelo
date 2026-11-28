@@ -16,8 +16,9 @@
 //!    of Chapter 9, after the lexical rules of [`lex`] (keywords and
 //!    reserved words of §3.7, identifiers, constants). Nesting is bounded
 //!    by [`MAX_NESTING`].
-//! 3. [`check`](check::check): the semantic rules of Chapters 4–8 and
-//!    Appendix A, which fill the tree's types and name resolutions and
+//! 3. [`check`](check::check): the semantic rules of Chapters 4–8 (the
+//!    whole language, with Appendix A's limit only on indexing sampler
+//!    arrays), which fill the tree's types and name resolutions and
 //!    build the symbol tables ([`check::Checked`]).
 //!
 //! [`compile`] runs them and returns a [`CompiledShader`]: the status, the

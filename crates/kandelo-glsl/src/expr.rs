@@ -488,16 +488,8 @@ impl Checker<'_> {
                         self.quote(*sym)
                     ));
                 }
-                if self
-                    .loop_indices
-                    .iter()
-                    .any(|(i, frozen)| *i == *id && *frozen)
-                {
-                    return Err(format!(
-                        "the loop index {} cannot be assigned or passed as an out or inout \
-                         argument in the loop body (Appendix A §4)",
-                        self.quote(*sym)
-                    ));
+                if let Some(l) = self.loop_indices.iter_mut().find(|l| l.var == *id) {
+                    l.modified = true;
                 }
                 if self.types.contains_sampler(v.ty) {
                     return Err(format!(

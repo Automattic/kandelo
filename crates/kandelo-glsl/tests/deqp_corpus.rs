@@ -24,9 +24,12 @@
 //!   (its first error lacks the entry's message fragment), or an unlisted
 //!   case fails (the allowlists must name exactly the failures each phase
 //!   decides);
-//! - **unsupported** when a case that requires `full_glsl_es_100_support`
-//!   fails to build: dEQP reports "not supported" for it, not a failure;
 //! - **not yet checked** otherwise. Later tasks widen the allowlists.
+//!
+//! There is no "unsupported" verdict: kandelo-glsl implements the whole
+//! of GLSL ES 1.00 (ruling E8), so a case that requires
+//! `full_glsl_es_100_support` must build like any other, and its failure
+//! is a disagreement, not dEQP's "not supported".
 //!
 //! An allowlist line is `<case name> | <message fragment>`; a line that
 //! starts with `#` is a comment (a fragment may contain `#`). The fragment
@@ -114,7 +117,6 @@ fn allowlists() -> BTreeMap<String, Listed> {
 enum Verdict {
     Agree,
     Disagree,
-    Unsupported,
     NotYetChecked,
 }
 
@@ -122,7 +124,6 @@ enum Verdict {
 struct Counts {
     agree: usize,
     disagree: usize,
-    unsupported: usize,
     not_yet_checked: usize,
 }
 
@@ -185,17 +186,6 @@ fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
     };
     match case.expect {
         Expect::Pass | Expect::BuildSuccessful => match failed {
-            Some(_)
-                if case
-                    .requirements
-                    .contains(&Requirement::FullGlslEs100Support) =>
-            {
-                // dEQP reports "not supported" for this build failure.
-                (
-                    Verdict::Unsupported,
-                    format!("optional full GLSL ES 1.00 support, {}", fail_text(failed)),
-                )
-            }
             Some(_) => (
                 Verdict::Disagree,
                 format!("expected to build, {}", fail_text(failed)),
@@ -253,14 +243,13 @@ fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
 const FULLY_DECIDED: &[&str] = &["keywords", "reserved_operators"];
 
 /// Every case dEQP expects to build passes the implemented phases: the
-/// 1,774 `pass` cases and the 4 `build_successful` ones. The exceptions
-/// are the cases that require `full_glsl_es_100_support`, which use the
-/// `while` loops and general `for` loops Appendix A §4 does not mandate:
-/// they must fail, in the semantic phase, on an Appendix A limit.
+/// 1,774 `pass` cases and the 4 `build_successful` ones, the 6 that
+/// require `full_glsl_es_100_support` (`while` loops and general `for`
+/// loops, ruling E8) among them.
 #[test]
 fn every_corpus_case_expected_to_build_compiles() {
     let mut checked = (0, 0);
-    let mut optional = 0;
+    let mut full = 0;
     let mut failures = String::new();
     for (_, cases) in corpus() {
         for case in cases {
@@ -269,22 +258,14 @@ fn every_corpus_case_expected_to_build_compiles() {
                 Expect::BuildSuccessful => checked.1 += 1,
                 _ => continue,
             }
-            let full = case
+            if case
                 .requirements
-                .contains(&Requirement::FullGlslEs100Support);
-            let mut appendix_a = false;
+                .contains(&Requirement::FullGlslEs100Support)
+            {
+                full += 1;
+            }
             for (stage, source) in &case.shaders {
                 let check = check_shader(*stage, &[source.as_str()]);
-                let log = check.diagnostics.log();
-                if full
-                    && check.failed == Some(Phase::Semantic)
-                    && log
-                        .lines()
-                        .all(|l| !l.starts_with("ERROR") || l.contains("Appendix A"))
-                {
-                    appendix_a = true;
-                    continue;
-                }
                 if let Some(phase) = check.failed {
                     let _ = writeln!(
                         failures,
@@ -295,22 +276,11 @@ fn every_corpus_case_expected_to_build_compiles() {
                     );
                 }
             }
-            if full {
-                optional += 1;
-                if !appendix_a {
-                    let _ = writeln!(
-                        failures,
-                        "  {} requires full GLSL ES 1.00 support and should fail on an \
-                         Appendix A limit",
-                        case.name
-                    );
-                }
-            }
         }
     }
     assert_eq!(checked, (1774, 4), "pass and build_successful cases");
     assert_eq!(
-        optional, 6,
+        full, 6,
         "full_glsl_es_100_support cases (both cases count twice)"
     );
     assert!(
@@ -340,7 +310,6 @@ fn deqp_gles2_shader_corpus() {
             let (verdict, why) = judge(case, listed.get(&case.name));
             match verdict {
                 Verdict::Agree => counts.agree += 1,
-                Verdict::Unsupported => counts.unsupported += 1,
                 Verdict::Disagree => {
                     counts.disagree += 1;
                     let _ = writeln!(
@@ -356,7 +325,6 @@ fn deqp_gles2_shader_corpus() {
         total.agree += counts.agree;
         total.disagree += counts.disagree;
         total.not_yet_checked += counts.not_yet_checked;
-        total.unsupported += counts.unsupported;
         per_file.insert(stem, (cases.len(), counts));
     }
 
@@ -367,30 +335,28 @@ fn deqp_gles2_shader_corpus() {
     );
 
     let mut table = format!(
-        "dEQP GLES2 shader corpus through the {} phase:\n{:<32} {:>6} {:>6} {:>9} {:>11} {:>15}\n",
+        "dEQP GLES2 shader corpus through the {} phase:\n{:<32} {:>6} {:>6} {:>9} {:>15}\n",
         Phase::IMPLEMENTED.name(),
         "file",
         "cases",
         "agree",
         "disagree",
-        "unsupported",
         "not-yet-checked"
     );
     for (stem, (n, c)) in &per_file {
         let _ = writeln!(
             table,
-            "{stem:<32} {n:>6} {:>6} {:>9} {:>11} {:>15}",
-            c.agree, c.disagree, c.unsupported, c.not_yet_checked
+            "{stem:<32} {n:>6} {:>6} {:>9} {:>15}",
+            c.agree, c.disagree, c.not_yet_checked
         );
     }
     let _ = writeln!(
         table,
-        "{:<32} {:>6} {:>6} {:>9} {:>11} {:>15}",
+        "{:<32} {:>6} {:>6} {:>9} {:>15}",
         "total",
         seen.len(),
         total.agree,
         total.disagree,
-        total.unsupported,
         total.not_yet_checked
     );
     println!("{table}");
