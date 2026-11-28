@@ -773,7 +773,7 @@ pub extern "C" fn glShaderBinary(
     binary: *const c_void,
     length: GLsizei,
 ) {
-    unsafe { shader_binary(&mut Global, count, shaders, binary_format, binary, length) }
+    shader_binary(&mut Global, count, shaders, binary_format, binary, length)
 }
 
 #[unsafe(no_mangle)]

@@ -325,7 +325,7 @@ fn shared_namespace_errors() {
     let _ = string_query(8, |_, l, b| unsafe { get_program_info_log(g, p, -1, l, b) });
     assert_eq!(error(g), GL_INVALID_VALUE);
     // No binary formats: any format is GL_INVALID_ENUM (§2.10.2).
-    unsafe { shader_binary(g, 1, &s, 0x1234, core::ptr::null(), 0) };
+    shader_binary(g, 1, &s, 0x1234, core::ptr::null(), 0);
     assert_eq!(error(g), GL_INVALID_ENUM);
     release_shader_compiler(g);
     assert_eq!(error(g), GL_NO_ERROR);
@@ -728,4 +728,62 @@ fn shader_calls_without_a_context_do_nothing() {
     })
     .join()
     .unwrap();
+}
+
+#[test]
+fn failed_relink_of_a_flagged_current_program_then_use_zero() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let g = &mut g;
+    let (p, _v, f) = program_of(g, VS, FS);
+    use_program(g, p);
+    let before = executable_uniforms(g).unwrap();
+    // Flagged while in use, then relinked without a fragment shader: the
+    // link fails, the program stays current and flagged, and the
+    // executable in use is the previous one (§2.10.3).
+    delete_program(g, p);
+    detach_shader(g, p, f);
+    link_program(g, p);
+    assert_eq!(error(g), GL_NO_ERROR);
+    assert_eq!((is_program(g, p), piv(g, p, GL_DELETE_STATUS)), (GL_TRUE, GL_TRUE as GLint));
+    assert_eq!(piv(g, p, GL_LINK_STATUS), GL_FALSE as GLint);
+    assert_eq!(ints(g, GL_CURRENT_PROGRAM), [p as i32]);
+    assert_eq!(executable_uniforms(g).unwrap(), before);
+    // Leaving it deletes it, and with it the executable.
+    use_program(g, 0);
+    assert_eq!(error(g), GL_NO_ERROR);
+    assert_eq!(is_program(g, p), GL_FALSE);
+    assert_eq!((ints(g, GL_CURRENT_PROGRAM), executable_uniforms(g)), (vec![0], None));
+    // The detached fragment shader was not flagged, so it lives on.
+    assert_eq!(is_shader(g, f), GL_TRUE);
+}
+
+#[test]
+fn shader_source_of_a_shader_without_one_is_empty() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let g = &mut g;
+    let s = create_shader(g, GL_FRAGMENT_SHADER);
+    assert_eq!(siv(g, s, GL_SHADER_SOURCE_LENGTH), 0);
+    // bufSize > 0 writes the empty string's terminator and length 0.
+    let (buf, len) = string_query(8, |n, l, b| unsafe { get_shader_source(g, s, n, l, b) });
+    assert_eq!((buf[0], len), (0, 0));
+    assert!(buf[1..].iter().all(|&b| b == b'x'), "only the terminator is written: {buf:?}");
+    assert_eq!(error(g), GL_NO_ERROR);
+}
+
+#[test]
+fn explicit_length_source_keeps_an_embedded_nul() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let g = &mut g;
+    let s = create_shader(g, GL_VERTEX_SHADER);
+    // An explicit length counts bytes, NULs included (§2.10.1): the
+    // string is copied as given, not cut at its first NUL.
+    let first = b"ab\0cd";
+    let second = b"ef";
+    let ptrs: [*const c_char; 2] = [first.as_ptr().cast(), second.as_ptr().cast()];
+    let lengths = [first.len() as GLint, second.len() as GLint];
+    unsafe { shader_source(g, s, 2, ptrs.as_ptr(), lengths.as_ptr()) };
+    assert_eq!(error(g), GL_NO_ERROR);
+    assert_eq!(siv(g, s, GL_SHADER_SOURCE_LENGTH), 8, "7 bytes and the terminator");
+    let (buf, len) = string_query(16, |n, l, b| unsafe { get_shader_source(g, s, n, l, b) });
+    assert_eq!((&buf[..8], len), (&b"ab\0cdef\0"[..], 7));
 }

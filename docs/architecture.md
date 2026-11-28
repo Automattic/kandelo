@@ -8210,6 +8210,7 @@ fresh buffer, encode nothing; data is copied at the call into a staging
 copy held with its stream until the submission retires, as for texture
 uploads. A store without data is zero-filled; GLES 2.0 leaves it
 undefined.
+
 Shaders and programs (`gles/program.rs`, slice 4a) are decided by the
 driver's own GLSL ES 1.00 front end, `crates/kandelo-glsl`: it gives
 each compile and link its status, info log and reflection, and every
@@ -8237,6 +8238,7 @@ highp float 127/127/23, mediump 14/14/10, lowp 1/1/8, and ints 31/30,
 15/14 and 8/7, in both stages. There are no shader binary formats, so
 `glShaderBinary` is always `GL_INVALID_ENUM`. The `glUniform*` and
 `glGetUniform*` calls and the draws remain stubs until slice 4b.
+
 Only the state a clear obeys is encoded, as one `SetState` before a clear
 that follows a change; the scissor box is sent only while the scissor test
 is on. Draw-only state is modeled and queryable, not encoded, until draws

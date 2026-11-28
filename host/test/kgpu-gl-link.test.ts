@@ -116,11 +116,10 @@ describe('kandelo-gl link', () => {
     expect(r.code, r.stdout).toBe(0);
     const used = /stack used (\d+) of (\d+)/.exec(r.stdout);
     expect(used, r.stdout).not.toBeNull();
-    console.log(`kgpu-gl-stack: ${r.stdout.trim().split('\n').join('; ')}`);
     // musl sizes a default thread's stack as 128 KiB plus the program's
     // TLS; the compiles must fit the 128 KiB alone.
-    expect(Number(used![2])).toBeGreaterThanOrEqual(128 * 1024);
-    expect(Number(used![1])).toBeLessThan(128 * 1024);
+    expect(Number(used![2]), r.stdout).toBeGreaterThanOrEqual(128 * 1024);
+    expect(Number(used![1]), r.stdout).toBeLessThan(128 * 1024);
   }, 240_000);
 
   it('adds no import beyond an ordinary program and the kgpu extension', () => {

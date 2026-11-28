@@ -42,8 +42,9 @@
 //! type or count) is not written. A source whose concatenation would not
 //! fit `GL_SHADER_SOURCE_LENGTH`'s `GLint`, or that cannot be allocated, is
 //! `GL_OUT_OF_MEMORY`. Shader names and GLSL text are UTF-8; bytes that
-//! are not are given to the compiler as U+FFFD, which no GLSL token
-//! accepts, so the shader fails to compile.
+//! are not are given to the compiler as U+FFFD. No GLSL token accepts
+//! U+FFFD, so the shader fails to compile where such a byte reaches the
+//! parser; comments, skipped `#if` groups and pragmas accept it.
 
 use super::*;
 use alloc::borrow::Cow;
@@ -693,11 +694,8 @@ pub fn release_shader_compiler(g: &mut impl Gpu) {
 
 /// `glShaderBinary` (§2.10.2): there are no binary formats
 /// (`GL_NUM_SHADER_BINARY_FORMATS` is 0), so every format is unsupported:
-/// `GL_INVALID_ENUM`. Nothing is read.
-///
-/// # Safety
-/// None: no argument is dereferenced.
-pub unsafe fn shader_binary(
+/// `GL_INVALID_ENUM`. Nothing is read, so the pointers need not be valid.
+pub fn shader_binary(
     g: &mut impl Gpu,
     _count: GLsizei,
     _shaders: *const GLuint,
