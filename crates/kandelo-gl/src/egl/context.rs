@@ -536,6 +536,41 @@ impl Driver {
         thread::report(result, EGL_FALSE as EGLBoolean)
     }
 
+    /// `eglWaitGL` (§3.8): `eglWaitClient` with `EGL_OPENGL_ES_API` bound
+    /// for the call. OpenGL ES is the only API a thread can bind, so it is
+    /// `eglWaitClient`.
+    pub fn wait_gl(&mut self, dev: &mut impl Device) -> EGLBoolean {
+        self.wait_client(dev)
+    }
+
+    /// `eglWaitNative` (§3.8). The surfaceless platform has no native
+    /// rendering, and a pbuffer supports none, so there is nothing to wait
+    /// for and nothing is flushed. `EGL_CORE_NATIVE_ENGINE` is the only
+    /// marking engine recognized.
+    pub fn wait_native(&mut self, engine: EGLint) -> EGLBoolean {
+        let result = if engine != EGL_CORE_NATIVE_ENGINE {
+            Err(EGL_BAD_PARAMETER)
+        } else if self.current().is_some_and(|c| self.surfaces.get(&c.surface).is_some_and(|s| s.deleted)) {
+            Err(EGL_BAD_CURRENT_SURFACE)
+        } else {
+            Ok(EGL_TRUE as EGLBoolean)
+        };
+        thread::report(result, EGL_FALSE as EGLBoolean)
+    }
+
+    /// `eglCopyBuffers` (§3.10.2, §3.10.4). The surface must be the calling
+    /// thread's current draw surface, and the surfaceless platform has no
+    /// native pixmaps to copy to: `EGL_BAD_NATIVE_PIXMAP`. It fails, so it
+    /// performs no implicit flush.
+    pub fn copy_buffers(&mut self, dpy: usize, surface: usize) -> EGLBoolean {
+        let result = self.initialized_display(dpy).and_then(|()| {
+            self.live_surface(surface)?;
+            self.current().filter(|c| c.surface == surface).ok_or(EGL_BAD_SURFACE)?;
+            Err::<EGLBoolean, _>(EGL_BAD_NATIVE_PIXMAP)
+        });
+        thread::report(result, EGL_FALSE as EGLBoolean)
+    }
+
     /// `eglReleaseThread` (§3.12): releases the current context and resets
     /// the bound API. It cannot fail.
     pub fn release_thread(&mut self, dev: &mut impl Device) -> EGLBoolean {

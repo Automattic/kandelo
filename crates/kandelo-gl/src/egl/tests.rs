@@ -799,8 +799,9 @@ fn get_proc_address_known_and_unknown() {
     }
     let get_error = get_proc_address(b"eglGetError").unwrap();
     assert_eq!(get_error as usize, eglGetError as *const () as usize);
-    // Defined nowhere in this library.
-    for name in ["eglCreateWindowSurface", "eglGetPlatformDisplayEXT", "glDrawArrays", "", "eglgeterror"] {
+    // Defined nowhere in this library: EGL 1.5 functions the driver does
+    // not define yet, an extension's suffixed name, and near misses.
+    for name in ["eglCreateSync", "eglGetPlatformDisplayEXT", "", "eglgeterror", "egl"] {
         assert!(get_proc_address(name.as_bytes()).is_none(), "{name}");
     }
 }
@@ -888,4 +889,231 @@ fn tokens_match_the_khronos_headers() {
         };
         assert_eq!(parsed, value as i64, "{name}");
     }
+}
+
+/// The EGL 1.0 to 1.4 functions `egl.h` declares, by name.
+fn egl14_header_functions() -> Vec<&'static str> {
+    let header = include_str!("../../../../libc/musl-overlay/include/EGL/egl.h");
+    let mut version = None;
+    let mut names = Vec::new();
+    for line in header.lines() {
+        if let Some(v) = line.strip_prefix("#ifndef EGL_VERSION_") {
+            version = Some(v.trim());
+        }
+        if !matches!(version, Some("1_0" | "1_1" | "1_2" | "1_3" | "1_4")) {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("EGLAPI ")
+            && let Some((_, rest)) = rest.split_once("EGLAPIENTRY ")
+            && let Some((name, _)) = rest.split_once(" (")
+        {
+            names.push(name);
+        }
+    }
+    names
+}
+
+#[test]
+fn every_egl14_function_is_exported() {
+    let mut expected = egl14_header_functions();
+    assert_eq!(expected.len(), 34, "EGL 1.4 has 34 functions");
+    expected.sort_unstable();
+    let mut exported: Vec<&str> =
+        entry::exported_names().iter().copied().filter(|n| n.starts_with("egl")).collect();
+    exported.sort_unstable();
+    // Beyond EGL 1.4, only EGL 1.5's eglGetPlatformDisplay, which the
+    // surfaceless platform needs.
+    let extra: Vec<&str> = exported.iter().copied().filter(|n| !expected.contains(n)).collect();
+    assert_eq!(extra, ["eglGetPlatformDisplay"]);
+    let missing: Vec<&str> = expected.iter().copied().filter(|n| !exported.contains(n)).collect();
+    assert!(missing.is_empty(), "not exported: {missing:?}");
+    for name in expected {
+        assert!(get_proc_address(name.as_bytes()).is_some(), "{name}");
+    }
+}
+
+/// Runs `f` on an uninitialized and then an initialized driver, expecting
+/// `EGL_NOT_INITIALIZED` and `EGL_BAD_DISPLAY` before any other check.
+fn display_errors_first(mut f: impl FnMut(&mut Egl, usize) -> bool) {
+    let mut e = Egl::new();
+    assert!(!f(&mut e, DISPLAY));
+    assert_eq!(error(), EGL_NOT_INITIALIZED);
+    let mut e = Egl::init();
+    assert!(!f(&mut e, 7));
+    assert_eq!(error(), EGL_BAD_DISPLAY);
+}
+
+#[test]
+fn create_window_surface_bad_native_window() {
+    display_errors_first(|e, dpy| e.drv.create_window_surface(dpy) != NO_HANDLE);
+    // EGL_MESA_platform_surfaceless: the platform has no native windows,
+    // so window surface creation always fails with EGL_BAD_NATIVE_WINDOW,
+    // whatever the config, window or attributes (EGL 1.5 §3.5.1 makes
+    // eglCreateWindowSurface identical to eglCreatePlatformWindowSurface).
+    let mut e = Egl::init();
+    let calls = e.dev.calls();
+    assert_eq!(e.drv.create_window_surface(DISPLAY), NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_NATIVE_WINDOW);
+    assert_eq!(e.dev.calls(), calls);
+}
+
+#[test]
+fn create_pixmap_surface_bad_native_pixmap() {
+    display_errors_first(|e, dpy| e.drv.create_pixmap_surface(dpy) != NO_HANDLE);
+    let mut e = Egl::init();
+    let calls = e.dev.calls();
+    assert_eq!(e.drv.create_pixmap_surface(DISPLAY), NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_NATIVE_PIXMAP);
+    assert_eq!(e.dev.calls(), calls);
+}
+
+#[test]
+fn create_pbuffer_from_client_buffer_bad_parameter() {
+    display_errors_first(|e, dpy| {
+        let config = config_handle(1);
+        e.drv.create_pbuffer_from_client_buffer(dpy, EGL_OPENVG_IMAGE as EGLenum, config) != NO_HANDLE
+    });
+    let mut e = Egl::init();
+    let config = e.config();
+    assert_eq!(e.drv.create_pbuffer_from_client_buffer(DISPLAY, EGL_OPENVG_IMAGE as EGLenum, 0x99), NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_CONFIG);
+    // §3.5.3: no client buffer type is recognized (OpenVG is not
+    // supported), and no VGImage can name a valid buffer.
+    for buftype in [EGL_OPENVG_IMAGE as EGLenum, 0x1234] {
+        assert_eq!(e.drv.create_pbuffer_from_client_buffer(DISPLAY, buftype, config), NO_HANDLE);
+        assert_eq!(error(), EGL_BAD_PARAMETER);
+    }
+}
+
+#[test]
+fn bind_and_release_tex_image_bad_match() {
+    for release in [false, true] {
+        let call = |e: &mut Egl, dpy: usize, surface: usize, buffer: EGLint| {
+            if release {
+                e.drv.release_tex_image(dpy, surface, buffer)
+            } else {
+                e.drv.bind_tex_image(dpy, surface, buffer)
+            }
+        };
+        display_errors_first(|e, dpy| call(e, dpy, 0, EGL_BACK_BUFFER) == T);
+        let mut e = Egl::init();
+        let c = e.context();
+        let s = e.pbuffer(4, 4);
+        assert_eq!(call(&mut e, DISPLAY, NO_HANDLE, EGL_BACK_BUFFER), F);
+        assert_eq!(error(), EGL_BAD_SURFACE);
+        // §3.6.1, §3.6.2: EGL_TEXTURE_FORMAT is EGL_NO_TEXTURE on every
+        // surface (the config binds to no texture), current or not.
+        assert_eq!(call(&mut e, DISPLAY, s, EGL_BACK_BUFFER), F);
+        assert_eq!(error(), EGL_BAD_MATCH);
+        assert_eq!(e.make_current(s, c), T);
+        let calls = e.dev.calls();
+        assert_eq!(call(&mut e, DISPLAY, s, EGL_BACK_BUFFER), F);
+        assert_eq!(error(), EGL_BAD_MATCH);
+        assert_eq!(call(&mut e, DISPLAY, s, EGL_SINGLE_BUFFER), F);
+        assert_eq!(error(), EGL_BAD_MATCH);
+        assert_eq!(e.dev.calls(), calls, "no implicit flush on failure");
+    }
+}
+
+#[test]
+fn copy_buffers_bad_native_pixmap() {
+    display_errors_first(|e, dpy| e.drv.copy_buffers(dpy, 0) == T);
+    let mut e = Egl::init();
+    let c = e.context();
+    let s = e.pbuffer(4, 4);
+    assert_eq!(e.drv.copy_buffers(DISPLAY, NO_HANDLE), F);
+    assert_eq!(error(), EGL_BAD_SURFACE);
+    // §3.10.4: the surface must be the current draw surface.
+    assert_eq!(e.drv.copy_buffers(DISPLAY, s), F);
+    assert_eq!(error(), EGL_BAD_SURFACE);
+    assert_eq!(e.make_current(s, c), T);
+    let calls = e.dev.calls();
+    // §3.10.4: the implementation supports no native pixmaps.
+    assert_eq!(e.drv.copy_buffers(DISPLAY, s), F);
+    assert_eq!(error(), EGL_BAD_NATIVE_PIXMAP);
+    assert_eq!(e.dev.calls(), calls);
+}
+
+#[test]
+fn surface_attrib_follows_3_5_6() {
+    display_errors_first(|e, dpy| e.drv.surface_attrib(dpy, 0, EGL_MIPMAP_LEVEL, 0) == T);
+    let mut e = Egl::init();
+    let s = e.pbuffer(4, 4);
+    let calls = e.dev.calls();
+    let query = |e: &mut Egl, attribute| {
+        let mut v = 0;
+        assert_eq!(e.drv.query_surface(DISPLAY, s, attribute, Some(&mut v)), T);
+        v
+    };
+    assert_eq!(e.drv.surface_attrib(DISPLAY, NO_HANDLE, EGL_MIPMAP_LEVEL, 0), F);
+    assert_eq!(error(), EGL_BAD_SURFACE);
+    // EGL_MIPMAP_LEVEL may be set, with no effect without a texture
+    // format; out-of-range levels are not an error.
+    assert_eq!(query(&mut e, EGL_MIPMAP_LEVEL), 0);
+    for level in [3, -2, 0] {
+        assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_MIPMAP_LEVEL, level), T);
+        assert_eq!((error(), query(&mut e, EGL_MIPMAP_LEVEL)), (EGL_SUCCESS, level));
+    }
+    // The config has no EGL_MULTISAMPLE_RESOLVE_BOX_BIT.
+    assert_eq!(query(&mut e, EGL_MULTISAMPLE_RESOLVE), EGL_MULTISAMPLE_RESOLVE_DEFAULT);
+    assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_MULTISAMPLE_RESOLVE, EGL_MULTISAMPLE_RESOLVE_BOX), F);
+    assert_eq!(error(), EGL_BAD_MATCH);
+    assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_MULTISAMPLE_RESOLVE, EGL_MULTISAMPLE_RESOLVE_DEFAULT), T);
+    assert_eq!(query(&mut e, EGL_MULTISAMPLE_RESOLVE), EGL_MULTISAMPLE_RESOLVE_DEFAULT);
+    // The config has no EGL_SWAP_BEHAVIOR_PRESERVED_BIT, so preserving
+    // cannot be requested; destroying can, and is then reported.
+    assert_eq!(query(&mut e, EGL_SWAP_BEHAVIOR), EGL_BUFFER_PRESERVED);
+    assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED), F);
+    assert_eq!(error(), EGL_BAD_MATCH);
+    assert_eq!(e.drv.surface_attrib(DISPLAY, s, EGL_SWAP_BEHAVIOR, EGL_BUFFER_DESTROYED), T);
+    assert_eq!((error(), query(&mut e, EGL_SWAP_BEHAVIOR)), (EGL_SUCCESS, EGL_BUFFER_DESTROYED));
+    // An unrecognized value, and an attribute that cannot be set.
+    for (attribute, value) in [
+        (EGL_SWAP_BEHAVIOR, EGL_NONE),
+        (EGL_MULTISAMPLE_RESOLVE, EGL_BUFFER_DESTROYED),
+        (EGL_WIDTH, 8),
+        (EGL_RENDER_BUFFER, EGL_BACK_BUFFER),
+    ] {
+        assert_eq!(e.drv.surface_attrib(DISPLAY, s, attribute, value), F);
+        assert_eq!(error(), EGL_BAD_ATTRIBUTE, "{attribute:#x}");
+    }
+    assert_eq!(query(&mut e, EGL_SWAP_BEHAVIOR), EGL_BUFFER_DESTROYED, "a failed call changes nothing");
+    assert_eq!(e.dev.calls(), calls);
+}
+
+#[test]
+fn wait_gl_is_wait_client_for_opengl_es() {
+    let mut e = Egl::init();
+    assert_eq!(e.drv.wait_gl(&mut e.dev), T, "no current context");
+    assert_eq!(error(), EGL_SUCCESS);
+    let c = e.context();
+    let s = e.pbuffer(4, 4);
+    assert_eq!(e.make_current(s, c), T);
+    // Queued work is submitted, never waited for.
+    assert_eq!(e.drv.wait_gl(&mut e.dev), T);
+    assert_eq!(e.submits().len(), 1);
+    assert!(!e.dev.log().iter().any(|c| matches!(c, Call::Wait { .. })));
+    assert_eq!(e.drv.destroy_surface(&mut e.dev, DISPLAY, s), T);
+    assert_eq!(e.drv.wait_gl(&mut e.dev), F);
+    assert_eq!(error(), EGL_BAD_CURRENT_SURFACE);
+    assert_eq!(thread::query_api(), EGL_OPENGL_ES_API as EGLenum, "the bound API is unchanged");
+}
+
+#[test]
+fn wait_native_has_no_native_rendering_to_wait_for() {
+    let mut e = Egl::init();
+    let c = e.context();
+    let s = e.pbuffer(4, 4);
+    assert_eq!(e.drv.wait_native(EGL_CORE_NATIVE_ENGINE), T, "no current context");
+    assert_eq!(e.make_current(s, c), T);
+    let calls = e.dev.calls();
+    assert_eq!(e.drv.wait_native(EGL_CORE_NATIVE_ENGINE), T);
+    assert_eq!(error(), EGL_SUCCESS);
+    assert_eq!(e.dev.calls(), calls, "nothing to wait for and nothing to flush");
+    // §3.8: only EGL_CORE_NATIVE_ENGINE is a recognized marking engine.
+    assert_eq!(e.drv.wait_native(0x1234), F);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+    assert_eq!(e.drv.destroy_surface(&mut e.dev, DISPLAY, s), T);
+    assert_eq!(e.drv.wait_native(EGL_CORE_NATIVE_ENGINE), F);
+    assert_eq!(error(), EGL_BAD_CURRENT_SURFACE);
 }

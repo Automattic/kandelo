@@ -639,15 +639,161 @@ fn every_unmodeled_pname_is_a_valid_one() {
 
 #[test]
 fn gl_functions_are_in_get_proc_address() {
-    for name in [
-        "glGetError", "glGetString", "glGetBooleanv", "glGetIntegerv", "glGetFloatv", "glViewport",
-        "glClearColor", "glClear", "glReadPixels", "glFlush", "glFinish",
-    ] {
-        assert!(egl::get_proc_address(name.as_bytes()).is_some(), "{name}");
-    }
     let clear = egl::get_proc_address(b"glClear").unwrap();
     assert_eq!(clear as usize, glClear as *const () as usize);
-    assert!(egl::get_proc_address(b"glDrawArrays").is_none());
+    let draw = egl::get_proc_address(b"glDrawArrays").unwrap();
+    assert_eq!(draw as usize, glDrawArrays as *const () as usize);
+    // Not GLES 2.0 core: ES 3.0, and an extension's suffixed name.
+    for name in ["glDrawArraysInstanced", "glGenVertexArraysOES", "glclear", "gl"] {
+        assert!(egl::get_proc_address(name.as_bytes()).is_none(), "{name}");
+    }
+}
+
+/// The GLES 2.0 header's prototypes: name, parameter declarations (with
+/// their names) and return type.
+fn gl2_header_prototypes() -> Vec<(String, Vec<String>, String)> {
+    let header = include_str!("../../../../libc/musl-overlay/include/GLES2/gl2.h");
+    header
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("GL_APICALL ")?;
+            let (ret, rest) = rest.split_once("GL_APIENTRY ")?;
+            let (name, params) = rest.split_once(" (")?;
+            let params = params.strip_suffix(");").expect("one prototype per line");
+            let params =
+                if params == "void" { Vec::new() } else { params.split(',').map(|p| p.trim().to_string()).collect() };
+            Some((name.to_string(), params, ret.trim().to_string()))
+        })
+        .collect()
+}
+
+/// A C or Rust type as (base type, the constness of each pointee from the
+/// innermost out), so `const GLchar *const *` and `*const *const GLchar`
+/// compare equal. A C parameter's own top-level `const` is not part of
+/// its type.
+fn canonical_c(declaration: &str) -> (String, Vec<bool>) {
+    // Drop the parameter name, the trailing identifier.
+    let ty = declaration.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    let (mut base, mut quals) = (String::new(), vec![false]);
+    let mut token = String::new();
+    for c in ty.chars().chain([' ']) {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            token.push(c);
+            continue;
+        }
+        match token.as_str() {
+            "" => {}
+            "const" => *quals.last_mut().unwrap() = true,
+            t => base = t.to_string(),
+        }
+        token.clear();
+        if c == '*' {
+            quals.push(false);
+        }
+    }
+    quals.pop();
+    (base, quals)
+}
+
+fn canonical_rust(ty: &str) -> (String, Vec<bool>) {
+    let mut rest = ty.trim();
+    let mut quals = Vec::new();
+    loop {
+        if let Some(r) = rest.strip_prefix("*const") {
+            quals.push(true);
+            rest = r.trim_start();
+        } else if let Some(r) = rest.strip_prefix("*mut") {
+            quals.push(false);
+            rest = r.trim_start();
+        } else {
+            break;
+        }
+    }
+    quals.reverse();
+    let base = if rest == "c_void" { "void" } else { rest };
+    (base.to_string(), quals)
+}
+
+#[test]
+fn every_gl2_header_function_is_exported() {
+    let header: Vec<String> = gl2_header_prototypes().into_iter().map(|(name, _, _)| name).collect();
+    assert_eq!(header.len(), 142, "GLES 2.0 has 142 functions");
+    let implemented: Vec<&str> = egl::exported_names().iter().copied().filter(|n| n.starts_with("gl")).collect();
+    let stubbed = stubs::STUB_NAMES;
+    // A name is implemented or a stub, never both (that would not link).
+    for name in stubbed {
+        assert!(!implemented.contains(name), "{name} is both implemented and a stub");
+    }
+    let mut exported: Vec<&str> = implemented.iter().chain(stubbed).copied().collect();
+    exported.sort_unstable();
+    let mut expected: Vec<&str> = header.iter().map(String::as_str).collect();
+    expected.sort_unstable();
+    assert_eq!(exported, expected);
+    // eglGetProcAddress resolves each one, to a distinct function.
+    let mut addresses: Vec<usize> = expected
+        .iter()
+        .map(|name| egl::get_proc_address(name.as_bytes()).unwrap_or_else(|| panic!("{name}")) as usize)
+        .collect();
+    addresses.sort_unstable();
+    addresses.dedup();
+    assert_eq!(addresses.len(), 142);
+}
+
+#[test]
+fn stub_signatures_match_the_gles2_header() {
+    let header = gl2_header_prototypes();
+    assert_eq!(stubs::STUB_SIGNATURES.len(), stubs::STUB_NAMES.len());
+    for &(name, params, ret) in stubs::STUB_SIGNATURES {
+        let (_, c_params, c_ret) = header.iter().find(|(n, _, _)| n == name).unwrap_or_else(|| panic!("{name}"));
+        let c: Vec<_> = c_params.iter().map(|p| canonical_c(p)).collect();
+        let rust: Vec<_> = params.iter().map(|p| canonical_rust(p)).collect();
+        assert_eq!(rust, c, "{name} parameters");
+        let ret = if ret.is_empty() { "void" } else { ret };
+        assert_eq!(ret, c_ret, "{name} return type");
+    }
+    // The canonical forms themselves.
+    assert_eq!(canonical_c("const GLchar *const*string"), canonical_rust("*const *const GLchar"));
+    assert_eq!(canonical_c("void **pointer"), canonical_rust("*mut *mut c_void"));
+    assert_ne!(canonical_c("const void *data"), canonical_rust("*mut c_void"));
+    assert_eq!(canonical_c("GLuint program"), ("GLuint".to_string(), vec![]));
+}
+
+#[test]
+fn unmodeled_gl_function_aborts_after_unlock() {
+    // The shared driver's Mutex stands for the driver lock: aborting while
+    // holding it would poison it.
+    let (g, _) = Gl::current_pbuffer(4, 4);
+    let calls = g.dev.calls();
+    let shared = Mutex::new(g);
+    let call = || stubs::unmodeled(&mut &shared, "glDrawArrays");
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+    assert!(r.is_err(), "an unmodeled function must not return");
+    assert!(!shared.is_poisoned(), "not_implemented ran under the driver lock");
+    assert_eq!(diags(), ["kandelo-gl: glDrawArrays not implemented\n"]);
+    assert_eq!(shared.lock().unwrap().dev.calls(), calls);
+}
+
+#[test]
+fn unmodeled_gl_function_without_a_context_does_nothing() {
+    // As every GL call without a current (or with a lost) context.
+    let mut g = Gl::init();
+    let calls = g.dev.calls();
+    stubs::unmodeled(&mut g, "glDrawArrays");
+    assert_eq!(g.dev.calls(), calls);
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    g.dev.fail_next(FakeOp::Submit, EIO);
+    flush(&mut g);
+    let _ = diags();
+    stubs::unmodeled(&mut g, "glDrawArrays");
+    // The exported stub on a thread with no current context returns zero.
+    std::thread::spawn(|| {
+        assert_eq!(glCreateProgram(), 0);
+        assert_eq!(glIsTexture(1), GL_FALSE);
+        glDrawArrays(0, 0, 3);
+    })
+    .join()
+    .unwrap();
+    assert!(diags().is_empty());
 }
 
 #[test]

@@ -167,19 +167,30 @@ pub fn diag(args: fmt::Arguments) {
     });
 }
 
-/// A defined entry point received a valid enum the driver does not model
-/// yet: it says so on stderr and ends the process with `abort()` (SIGABRT),
-/// rather than answering a made-up value (plan scope, "Only implemented
-/// entry points are defined"). Test builds panic instead, so a test can
-/// expect it.
-pub fn not_implemented(function: &str, value: u32) -> ! {
-    diag(format_args!("{function} {value:#06x} not implemented"));
+/// A GL function whose model is not implemented yet was called: it says
+/// so on stderr and ends the process with `abort()` (SIGABRT), rather than
+/// answering a made-up value (plan decision D3). Test builds panic instead,
+/// so a test can expect it.
+pub fn not_implemented(function: &str) -> ! {
+    end(format_args!("{function} not implemented"))
+}
+
+/// An implemented entry point received a valid enum the driver does not
+/// model yet: it ends the process as `not_implemented` does, naming the
+/// enum (plan ruling S4).
+pub fn enum_not_implemented(function: &str, value: u32) -> ! {
+    end(format_args!("{function} {value:#06x} not implemented"))
+}
+
+/// Writes the not-implemented diagnostic and ends the process.
+fn end(message: fmt::Arguments) -> ! {
+    diag(message);
     #[cfg(not(test))]
     unsafe {
         abort()
     }
     #[cfg(test)]
-    panic!("{function} {value:#06x} not implemented")
+    panic!("{message}")
 }
 
 #[cfg(test)]

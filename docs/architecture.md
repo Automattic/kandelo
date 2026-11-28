@@ -7871,10 +7871,29 @@ terminating the display, defers deletion until it is no longer current
 (§3.7.3, §3.2). `eglSwapBuffers` on a pbuffer submits the queued commands
 and has no other effect (§3.10.1). `eglWaitClient` submits without waiting,
 since the surfaceless platform has no native rendering to order against.
+`eglWaitGL` is `eglWaitClient`, and `eglWaitNative(EGL_CORE_NATIVE_ENGINE)`
+returns `EGL_TRUE` without a flush.
 
-**GLES2.** This slice defines `glGetError`, `glGetString`, `glGetBooleanv`,
-`glGetIntegerv`, `glGetFloatv`, `glViewport`, `glClearColor`, `glClear`,
-`glReadPixels`, `glFlush` and `glFinish`. Each context keeps a sticky error
+Every EGL 1.4 function is defined, plus EGL 1.5's `eglGetPlatformDisplay`.
+The surfaceless platform has no native windows or pixmaps
+(EGL_MESA_platform_surfaceless), so `eglCreateWindowSurface` is always
+`EGL_BAD_NATIVE_WINDOW`, and `eglCreatePixmapSurface` and `eglCopyBuffers`
+are `EGL_BAD_NATIVE_PIXMAP`. `eglCreatePbufferFromClientBuffer` is
+`EGL_BAD_PARAMETER`, since no client buffer type is supported. The config
+binds to no texture, so `eglBindTexImage` and `eglReleaseTexImage` are
+`EGL_BAD_MATCH` (§3.6). `eglSurfaceAttrib` sets `EGL_MIPMAP_LEVEL` (no
+effect without a texture), `EGL_MULTISAMPLE_RESOLVE_DEFAULT` and
+`EGL_BUFFER_DESTROYED`. The config lacks the box-resolve and
+preserved-swap bits, so `EGL_MULTISAMPLE_RESOLVE_BOX` and
+`EGL_BUFFER_PRESERVED` are `EGL_BAD_MATCH` (§3.5.6).
+
+**GLES2.** Every function in `gl2.h` is defined, so a program that links
+all of GLES 2.0, such as dEQP, links. The model implements `glGetError`,
+`glGetString`, `glGetBooleanv`, `glGetIntegerv`, `glGetFloatv`,
+`glViewport`, `glClearColor`, `glClear`, `glReadPixels`, `glFlush` and
+`glFinish`. Calling any other function with a current context writes
+`kandelo-gl: <function> not implemented` and calls `abort()` once the
+driver lock is released (`gles/stubs.rs`). Each context keeps a sticky error
 and its GL state, and answers `glGet*` from that model with the §6.1.2
 conversions. A valid pname the skeleton does not model yet (state tables
 6.2 to 6.24) writes `kandelo-gl: <function> <enum> not implemented` and
@@ -7979,9 +7998,9 @@ pbuffer and reads it back on Node and in each browser engine.
   archives and those test variants go away with the old stack, so a
   wasm64 GL program fails to link. Lifting the limitation depends on
   memory groups gaining memory64.
-- **Only implemented entry points exist.** A program that calls an EGL or
-  GL function the skeleton does not define fails to link, and a valid
-  enum it does not model aborts the program with a `kandelo-gl:` line.
+- **Most GL functions abort.** Every GLES 2.0 and EGL 1.4 entry point
+  links, but a GL function the model does not implement yet, or a valid
+  enum it does not model, aborts the program with a `kandelo-gl:` line.
 - **No sharing.** `eglCreateContext` with a share context is
   `EGL_BAD_MATCH`. A pbuffer's storage lives in the kgpu context it was
   first made current with. Making it current with another context is

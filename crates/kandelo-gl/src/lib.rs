@@ -7,9 +7,11 @@
 //! (the `kandelo.kgpu.v1` program extension) to create contexts, submit
 //! and wait. See docs/plans/2026-11-27-rust-gpu-driver-design.md.
 //!
-//! Only implemented entry points are defined: a program that calls a
-//! function the driver does not define fails to link rather than receiving
-//! a made-up answer.
+//! Every GLES 2.0 and EGL 1.4 entry point is defined, so a program that
+//! links all of them (dEQP) links (plan decision D3). A GL function whose
+//! model is not implemented yet ends the process with `kandelo-gl:
+//! <function> not implemented` (`gles::stubs`) rather than answering a
+//! made-up value; EGL 1.4 functions all give their real answers.
 //!
 //! The library is not yet in the SDK sysroot; `build-archive.sh` builds it
 //! as `local-binaries/libkandelo_gl.a` for the slice's test programs.
@@ -24,4 +26,4 @@ pub mod gles;
 pub mod kgpu;
 mod sys;
 
-pub use sys::{Errno, diag, not_implemented};
+pub use sys::{Errno, diag, enum_not_implemented, not_implemented};

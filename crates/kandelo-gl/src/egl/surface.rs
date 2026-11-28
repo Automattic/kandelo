@@ -33,6 +33,10 @@ pub struct Surface {
     largest_pbuffer: EGLint,
     mipmap_texture: EGLint,
     gl_colorspace: EGLint,
+    /// `eglSurfaceAttrib` state (§3.5.6).
+    mipmap_level: EGLint,
+    multisample_resolve: EGLint,
+    swap_behavior: EGLint,
     pub(crate) swap_interval: EGLint,
     /// The thread it is current to, by `thread::id`.
     pub(crate) thread: Option<u32>,
@@ -74,17 +78,15 @@ impl Surface {
             // false), so creation accepted only EGL_NO_TEXTURE.
             EGL_TEXTURE_FORMAT | EGL_TEXTURE_TARGET => EGL_NO_TEXTURE,
             EGL_MIPMAP_TEXTURE => self.mipmap_texture,
-            EGL_MIPMAP_LEVEL => 0,
+            EGL_MIPMAP_LEVEL => self.mipmap_level,
             EGL_GL_COLORSPACE => self.gl_colorspace,
             // Creation refused the values the config does not support.
             EGL_VG_COLORSPACE => EGL_VG_COLORSPACE_sRGB,
             EGL_VG_ALPHA_FORMAT => EGL_VG_ALPHA_FORMAT_NONPRE,
             // §3.5.6: a pbuffer always renders to its back buffer.
             EGL_RENDER_BUFFER => EGL_BACK_BUFFER,
-            EGL_MULTISAMPLE_RESOLVE => EGL_MULTISAMPLE_RESOLVE_DEFAULT,
-            // A pbuffer swap has no effect (§3.10.1), so the color buffer
-            // is preserved.
-            EGL_SWAP_BEHAVIOR => EGL_BUFFER_PRESERVED,
+            EGL_MULTISAMPLE_RESOLVE => self.multisample_resolve,
+            EGL_SWAP_BEHAVIOR => self.swap_behavior,
             // §3.5.6: unknown for an offscreen surface.
             EGL_HORIZONTAL_RESOLUTION | EGL_VERTICAL_RESOLUTION | EGL_PIXEL_ASPECT_RATIO => EGL_UNKNOWN,
             _ => return Err(EGL_BAD_ATTRIBUTE),
@@ -201,6 +203,11 @@ impl Driver {
                 // says such a context ignores the request, and the query
                 // reports what was asked.
                 gl_colorspace: r.gl_colorspace,
+                mipmap_level: 0,
+                multisample_resolve: EGL_MULTISAMPLE_RESOLVE_DEFAULT,
+                // The implementation's choice (§3.5.6). A pbuffer swap has
+                // no effect (§3.10.1), so the color buffer is preserved.
+                swap_behavior: EGL_BUFFER_PRESERVED,
                 swap_interval: 1,
                 thread: None,
                 storage: Storage::None,
@@ -228,6 +235,97 @@ impl Driver {
         let result = self.initialized_display(dpy).and_then(|()| {
             let v = self.live_surface(surface)?.query(attribute)?;
             *value.ok_or(EGL_BAD_PARAMETER)? = v;
+            Ok(EGL_TRUE as EGLBoolean)
+        });
+        thread::report(result, EGL_FALSE as EGLBoolean)
+    }
+
+    /// `eglCreateWindowSurface`. EGL_MESA_platform_surfaceless: the
+    /// platform has no native windows, so the window argument is always
+    /// invalid and creation fails unconditionally with
+    /// `EGL_BAD_NATIVE_WINDOW`, before the config is examined. EGL 1.5
+    /// §3.5.1 makes this function behave as
+    /// `eglCreatePlatformWindowSurface`.
+    pub fn create_window_surface(&mut self, dpy: usize) -> usize {
+        let result = self.initialized_display(dpy).and_then(|()| Err(EGL_BAD_NATIVE_WINDOW));
+        thread::report(result, NO_HANDLE)
+    }
+
+    /// `eglCreatePixmapSurface`: as `create_window_surface`, with
+    /// `EGL_BAD_NATIVE_PIXMAP` (EGL_MESA_platform_surfaceless, §3.5.4).
+    pub fn create_pixmap_surface(&mut self, dpy: usize) -> usize {
+        let result = self.initialized_display(dpy).and_then(|()| Err(EGL_BAD_NATIVE_PIXMAP));
+        thread::report(result, NO_HANDLE)
+    }
+
+    /// `eglCreatePbufferFromClientBuffer` (§3.5.3). The only client buffer
+    /// type EGL defines is `EGL_OPENVG_IMAGE`, and OpenVG is not supported,
+    /// so no `buftype` is recognized and no buffer is a valid VGImage:
+    /// `EGL_BAD_PARAMETER`, after the display and config checks.
+    pub fn create_pbuffer_from_client_buffer(&mut self, dpy: usize, _buftype: EGLenum, config: usize) -> usize {
+        let result = self.initialized_display(dpy).and_then(|()| {
+            config::by_handle(config).ok_or(EGL_BAD_CONFIG)?;
+            Err(EGL_BAD_PARAMETER)
+        });
+        thread::report(result, NO_HANDLE)
+    }
+
+    /// The checks `eglBindTexImage` (§3.6.1) and `eglReleaseTexImage`
+    /// (§3.6.2) share. The config binds to no texture, so creation accepted
+    /// only `EGL_TEXTURE_FORMAT` `EGL_NO_TEXTURE`, and every live surface
+    /// is `EGL_BAD_MATCH`. That precedes the `buffer` check, as in the
+    /// order the sections list their errors.
+    fn tex_image(&mut self, dpy: usize, surface: usize, _buffer: EGLint) -> EGLBoolean {
+        let result = self.initialized_display(dpy).and_then(|()| {
+            self.live_surface(surface)?;
+            Err::<EGLBoolean, _>(EGL_BAD_MATCH)
+        });
+        thread::report(result, EGL_FALSE as EGLBoolean)
+    }
+
+    /// `eglBindTexImage`; see `tex_image`.
+    pub fn bind_tex_image(&mut self, dpy: usize, surface: usize, buffer: EGLint) -> EGLBoolean {
+        self.tex_image(dpy, surface, buffer)
+    }
+
+    /// `eglReleaseTexImage`; see `tex_image`.
+    pub fn release_tex_image(&mut self, dpy: usize, surface: usize, buffer: EGLint) -> EGLBoolean {
+        self.tex_image(dpy, surface, buffer)
+    }
+
+    /// `eglSurfaceAttrib` (§3.5.6). It makes no kgpu call: none of the
+    /// three attributes changes what the executor does for a pbuffer.
+    pub fn surface_attrib(&mut self, dpy: usize, surface: usize, attribute: EGLint, value: EGLint) -> EGLBoolean {
+        let result = self.initialized_display(dpy).and_then(|()| {
+            let s = self.live_surface(surface)?;
+            let surface_type = config::by_handle(config_handle(s.config_id))
+                .and_then(|c| c.get(EGL_SURFACE_TYPE))
+                .expect("a surface's config exists");
+            // A value outside the attribute's enum is an unrecognized
+            // attribute value (§3.1, EGL_BAD_ATTRIBUTE); a recognized one the
+            // config does not support is EGL_BAD_MATCH.
+            let needs = |bit: EGLint| if surface_type & bit == 0 { Err(EGL_BAD_MATCH) } else { Ok(()) };
+            let s = self.surfaces.get_mut(&surface).expect("live");
+            match (attribute, value) {
+                // Any level may be set: an out-of-range one selects the
+                // closest valid level, and without a texture format the
+                // setting has no effect, but it is still reported.
+                (EGL_MIPMAP_LEVEL, level) => s.mipmap_level = level,
+                (EGL_MULTISAMPLE_RESOLVE, EGL_MULTISAMPLE_RESOLVE_DEFAULT) => s.multisample_resolve = value,
+                (EGL_MULTISAMPLE_RESOLVE, EGL_MULTISAMPLE_RESOLVE_BOX) => {
+                    needs(EGL_MULTISAMPLE_RESOLVE_BOX_BIT)?;
+                    s.multisample_resolve = value;
+                }
+                // A pbuffer swap has no effect, so its contents are kept
+                // whichever value is set; "destroyed" only permits losing
+                // them.
+                (EGL_SWAP_BEHAVIOR, EGL_BUFFER_DESTROYED) => s.swap_behavior = value,
+                (EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED) => {
+                    needs(EGL_SWAP_BEHAVIOR_PRESERVED_BIT)?;
+                    s.swap_behavior = value;
+                }
+                _ => return Err(EGL_BAD_ATTRIBUTE),
+            }
             Ok(EGL_TRUE as EGLBoolean)
         });
         thread::report(result, EGL_FALSE as EGLBoolean)

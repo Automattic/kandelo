@@ -206,6 +206,65 @@ pub unsafe extern "C" fn eglCreatePbufferSurface(dpy: Handle, config: Handle, at
     h(with_driver(|d, _| d.create_pbuffer_surface(dpy as usize, config as usize, attribs)))
 }
 
+/// Always `EGL_NO_SURFACE`: the surfaceless platform has no native windows
+/// (`Driver::create_window_surface`).
+#[unsafe(no_mangle)]
+pub extern "C" fn eglCreateWindowSurface(
+    dpy: Handle,
+    _config: Handle,
+    _win: *mut c_void,
+    _attrib_list: *const EGLint,
+) -> Handle {
+    h(with_driver(|d, _| d.create_window_surface(dpy as usize)))
+}
+
+/// Always `EGL_NO_SURFACE`: the surfaceless platform has no native pixmaps
+/// (`Driver::create_pixmap_surface`).
+#[unsafe(no_mangle)]
+pub extern "C" fn eglCreatePixmapSurface(
+    dpy: Handle,
+    _config: Handle,
+    _pixmap: *mut c_void,
+    _attrib_list: *const EGLint,
+) -> Handle {
+    h(with_driver(|d, _| d.create_pixmap_surface(dpy as usize)))
+}
+
+/// Always `EGL_NO_SURFACE`: no client buffer type is supported
+/// (`Driver::create_pbuffer_from_client_buffer`).
+#[unsafe(no_mangle)]
+pub extern "C" fn eglCreatePbufferFromClientBuffer(
+    dpy: Handle,
+    buftype: EGLenum,
+    _buffer: *mut c_void,
+    config: Handle,
+    _attrib_list: *const EGLint,
+) -> Handle {
+    h(with_driver(|d, _| d.create_pbuffer_from_client_buffer(dpy as usize, buftype, config as usize)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglBindTexImage(dpy: Handle, surface: Handle, buffer: EGLint) -> EGLBoolean {
+    with_driver(|d, _| d.bind_tex_image(dpy as usize, surface as usize, buffer))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglReleaseTexImage(dpy: Handle, surface: Handle, buffer: EGLint) -> EGLBoolean {
+    with_driver(|d, _| d.release_tex_image(dpy as usize, surface as usize, buffer))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglSurfaceAttrib(dpy: Handle, surface: Handle, attribute: EGLint, value: EGLint) -> EGLBoolean {
+    with_driver(|d, _| d.surface_attrib(dpy as usize, surface as usize, attribute, value))
+}
+
+/// Always `EGL_FALSE`: the surfaceless platform has no native pixmaps
+/// (`Driver::copy_buffers`).
+#[unsafe(no_mangle)]
+pub extern "C" fn eglCopyBuffers(dpy: Handle, surface: Handle, _target: *mut c_void) -> EGLBoolean {
+    with_driver(|d, _| d.copy_buffers(dpy as usize, surface as usize))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn eglDestroySurface(dpy: Handle, surface: Handle) -> EGLBoolean {
     with_driver(|d, dev| d.destroy_surface(dev, dpy as usize, surface as usize))
@@ -291,6 +350,16 @@ pub extern "C" fn eglWaitClient() -> EGLBoolean {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn eglWaitGL() -> EGLBoolean {
+    with_driver(|d, dev| d.wait_gl(dev))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglWaitNative(engine: EGLint) -> EGLBoolean {
+    with_driver(|d, _| d.wait_native(engine))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn eglReleaseThread() -> EGLBoolean {
     with_driver(|d, dev| d.release_thread(dev))
 }
@@ -300,7 +369,8 @@ pub type Proc = unsafe extern "C" fn();
 
 macro_rules! procs {
     ($($name:ident),* $(,)?) => {
-        /// Every function this library exports, by name.
+        /// Every function this library exports, by name: the functions
+        /// listed below, then the GL stubs (`gles::stubs`).
         fn lookup(name: &[u8]) -> Option<Proc> {
             $(
                 if name == stringify!($name).as_bytes() {
@@ -309,7 +379,13 @@ macro_rules! procs {
                     return Some(unsafe { core::mem::transmute::<*const (), Proc>($name as *const ()) });
                 }
             )*
-            None
+            crate::gles::stubs::lookup(name)
+        }
+
+        /// Every name in the table, for the header tests.
+        #[cfg(test)]
+        pub(crate) fn exported_names() -> &'static [&'static str] {
+            &[$(stringify!($name)),*]
         }
     };
 }
@@ -319,13 +395,16 @@ procs! {
     eglGetConfigs, eglChooseConfig, eglGetConfigAttrib, eglCreatePbufferSurface, eglDestroySurface,
     eglQuerySurface, eglBindAPI, eglQueryAPI, eglCreateContext, eglDestroyContext, eglMakeCurrent,
     eglGetCurrentContext, eglGetCurrentSurface, eglGetCurrentDisplay, eglQueryContext, eglSwapBuffers,
-    eglSwapInterval, eglWaitClient, eglReleaseThread, eglGetProcAddress,
+    eglSwapInterval, eglWaitClient, eglReleaseThread, eglGetProcAddress, eglCreateWindowSurface,
+    eglCreatePixmapSurface, eglCreatePbufferFromClientBuffer, eglBindTexImage, eglReleaseTexImage,
+    eglSurfaceAttrib, eglCopyBuffers, eglWaitGL, eglWaitNative,
     glGetError, glGetString, glGetBooleanv, glGetIntegerv, glGetFloatv, glViewport, glClearColor,
     glClear, glReadPixels, glFlush, glFinish,
 }
 
 /// `eglGetProcAddress` over a name without its terminator: the address of
-/// any EGL or GL function this library defines, and `None` otherwise.
+/// any EGL or GL function this library defines, stubs included, and `None`
+/// otherwise.
 pub fn get_proc_address(name: &[u8]) -> Option<Proc> {
     thread::set_error(EGL_SUCCESS);
     lookup(name)

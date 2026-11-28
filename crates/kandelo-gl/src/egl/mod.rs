@@ -37,7 +37,9 @@ mod tests;
 use alloc::collections::BTreeMap;
 
 pub use context::Context;
-pub use entry::{eglGetError, get_proc_address, with_driver};
+pub use entry::{Proc, eglGetError, get_proc_address, with_driver};
+#[cfg(test)]
+pub(crate) use entry::exported_names;
 #[cfg(test)]
 pub(crate) use entry::fork_child_reset_for_test;
 pub use surface::Surface;
@@ -200,6 +202,9 @@ egl_tokens! {
     EGL_OPENGL_ES_API = 0x30A0;
     EGL_OPENVG_API = 0x30A1;
     EGL_OPENGL_API = 0x30A2;
+
+    EGL_CORE_NATIVE_ENGINE = 0x305B;
+    EGL_OPENVG_IMAGE = 0x3096;
 
     EGL_PLATFORM_SURFACELESS_MESA = 0x31DD;
 }

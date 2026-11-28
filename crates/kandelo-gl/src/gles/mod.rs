@@ -16,19 +16,22 @@
 //! makes no kgpu trip, except a flush: `glFlush`, or a record that would
 //! overfill the stream.
 //!
-//! A valid GLES 2.0 enum the skeleton does not model yet ends the process
-//! with `kandelo-gl: <function> <enum> not implemented` (`sys`); it never
-//! answers a made-up value.
+//! A valid GLES 2.0 enum the model does not cover yet ends the process
+//! with `kandelo-gl: <function> <enum> not implemented` (`sys`), and a
+//! function the model does not implement yet ends it with `kandelo-gl:
+//! <function> not implemented` (`stubs`); neither answers a made-up value.
 
 pub mod cmdbuf;
 mod entry;
 pub mod state;
+pub mod stubs;
 #[cfg(test)]
 mod tests;
 
 pub use cmdbuf::CommandBuffer;
 pub use entry::*;
 pub use state::State;
+pub use stubs::*;
 
 use crate::egl::{self, Context, Driver};
 use crate::kgpu::{Buffer, Device, KGPU_ACCESS_WRITE, KgpuDevice};
@@ -38,11 +41,18 @@ use kgpu_stream::Command;
 
 pub type GLenum = u32;
 pub type GLbitfield = u32;
+pub type GLuint = u32;
 pub type GLint = i32;
 pub type GLsizei = i32;
 pub type GLfloat = f32;
 pub type GLboolean = u8;
 pub type GLubyte = u8;
+/// `char`, signed on wasm32.
+pub type GLchar = core::ffi::c_char;
+/// `khronos_ssize_t` (`signed long int`).
+pub type GLsizeiptr = isize;
+/// `khronos_intptr_t` (`intptr_t`).
+pub type GLintptr = isize;
 
 pub const GL_TRUE: GLboolean = 1;
 pub const GL_FALSE: GLboolean = 0;
@@ -255,7 +265,7 @@ pub fn get(g: &mut impl Gpu, function: &str, pname: GLenum) -> Option<state::Val
         // Aborts only after the driver lock is released, so nothing else
         // in the process (an atexit handler, another thread's report)
         // spins on it.
-        state::Query::NotImplemented => crate::sys::not_implemented(function, pname),
+        state::Query::NotImplemented => crate::sys::enum_not_implemented(function, pname),
     }
 }
 

@@ -45,12 +45,29 @@ cargo rustc --release -p kandelo-gl --lib --crate-type staticlib \
     --target "$TARGET_SPEC"
 SOURCE="target/wasm32-unknown-kandelo/release/libkandelo_gl.a"
 
-# The driver's C entry points must be defined in the archive; an entry
-# point that is only declared would become an unresolved symbol at the
-# program's link instead.
-DEFINED="$(llvm-nm --defined-only "$SOURCE" 2>/dev/null)"
-if ! grep -qE '^[0-9a-f]+ T eglGetError$' <<<"$DEFINED"; then
-    echo "error: $SOURCE does not define eglGetError" >&2
+# The archive must define exactly the entry points of the Khronos headers
+# (plan decision D3): every GLES 2.0 function in gl2.h, every EGL 1.0-1.4
+# function in egl.h, and EGL 1.5's eglGetPlatformDisplay, which the
+# surfaceless platform needs. An entry point that is only declared would
+# become an unresolved symbol at the program's link instead; a stray one
+# would be an export no header names. The lists are read from the headers
+# themselves, so they cannot drift from them.
+GL2_H=libc/musl-overlay/include/GLES2/gl2.h
+EGL_H=libc/musl-overlay/include/EGL/egl.h
+EXPECTED_GL="$(sed -n 's/^GL_APICALL .*GL_APIENTRY \([A-Za-z0-9_]*\) (.*/\1/p' "$GL2_H")"
+EXPECTED_EGL="$(awk '
+    /^#ifndef EGL_VERSION_/ { v = $2 }
+    v ~ /^EGL_VERSION_1_[0-4]$/ && /^EGLAPI / {
+        sub(/ \(.*/, ""); sub(/.*EGLAPIENTRY /, ""); print
+    }' "$EGL_H")"
+test "$(wc -l <<<"$EXPECTED_GL")" -eq 142 || { echo "error: expected 142 GLES 2.0 functions in $GL2_H" >&2; exit 1; }
+test "$(wc -l <<<"$EXPECTED_EGL")" -eq 34 || { echo "error: expected 34 EGL 1.4 functions in $EGL_H" >&2; exit 1; }
+EXPECTED="$(printf '%s\n%s\neglGetPlatformDisplay\n' "$EXPECTED_GL" "$EXPECTED_EGL" | sort)"
+DEFINED="$(llvm-nm --defined-only "$SOURCE" 2>/dev/null \
+    | sed -nE 's/^[0-9a-f]+ T ((gl|egl)[A-Za-z0-9_]*)$/\1/p' | sort -u)"
+if [ "$DEFINED" != "$EXPECTED" ]; then
+    echo "error: $SOURCE does not define exactly the GLES 2.0 and EGL 1.4 entry points:" >&2
+    { diff <(echo "$EXPECTED") <(echo "$DEFINED") || true; } | sed -n 's/^</  missing:/p; s/^>/  extra:/p' >&2
     exit 1
 fi
 
@@ -58,4 +75,4 @@ mkdir -p local-binaries
 cp "$SOURCE" "$ARTIFACT.next"
 mv "$ARTIFACT.next" "$ARTIFACT"
 printf '%s\n' "$KEY" > "$ARTIFACT.build-key"
-echo "$ARTIFACT: $(wc -c < "$ARTIFACT" | tr -d ' ') bytes"
+echo "$ARTIFACT: $(wc -c < "$ARTIFACT" | tr -d ' ') bytes, $(wc -l <<<"$DEFINED" | tr -d ' ') entry points"
