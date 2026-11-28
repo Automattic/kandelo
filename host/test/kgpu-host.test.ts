@@ -28,6 +28,8 @@ const root = resolve(import.meta.dirname, '../..');
 const ENODEV = 19, EIO = 5;
 /** The Rust GL driver (crates/kandelo-gl/build-archive.sh). */
 const glArchive = join(root, 'local-binaries/libkandelo_gl.a');
+/** <kandelo/kgpu_stream.h> is not a sysroot header (tools/xtask/src/dump_abi.rs). */
+const streamInclude = `-I${join(root, 'crates/kgpu-stream/include')}`;
 let directory: string, image: string;
 
 /** Build `source` the normal way (SDK, fork instrumentation, ABI stamp)
@@ -52,7 +54,7 @@ beforeAll(async () => {
   const fs = KandeloImageFs.create();
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
-    fs.writeFile('/bin/kgpu-host', grouped(new URL('./fixtures/kgpu-host.c', import.meta.url)), 0o755);
+    fs.writeFile('/bin/kgpu-host', grouped(new URL('./fixtures/kgpu-host.c', import.meta.url), [streamInclude]), 0o755);
     for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork']) {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }

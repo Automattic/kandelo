@@ -42,7 +42,9 @@ beforeAll(async () => {
   mkdirSync(join(root, '.scratch'), { recursive: true });
   directory = mkdtempSync(join(root, '.scratch/kgpu-boundary-'));
   image = join(directory, 'rootfs.vfs');
-  const fixture = compileSdkFixture(new URL('./fixtures/kgpu-boundary.c', import.meta.url), [], { forkInstrument: true });
+  const fixture = compileSdkFixture(new URL('./fixtures/kgpu-boundary.c', import.meta.url),
+    // <kandelo/kgpu_stream.h> is not a sysroot header (tools/xtask/src/dump_abi.rs).
+    [`-I${join(root, 'crates/kgpu-stream/include')}`], { forkInstrument: true });
   const fs = KandeloImageFs.create();
   try {
     const grouped = fixture.programPath + '.grouped.wasm';

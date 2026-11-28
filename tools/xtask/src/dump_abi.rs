@@ -125,8 +125,9 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let soundcard_header_out = repo_root().join("libc/musl-overlay/include/sys/soundcard.h");
     let clipboard_header_out =
         repo_root().join("libc/musl-overlay/include/kandelo/clipboard.h");
+    // Outside the sysroot on purpose; see render_kgpu_stream_header.
     let kgpu_stream_header_out =
-        repo_root().join("libc/musl-overlay/include/kandelo/kgpu_stream.h");
+        repo_root().join("crates/kgpu-stream/include/kandelo/kgpu_stream.h");
     let kgpu_header_out = repo_root().join("libc/musl-overlay/include/kandelo/kgpu.h");
     let ts_out = repo_root().join("host/src/generated/abi.ts");
     let host_imports_out = repo_root().join("libc/glue/kandelo-host-imports.txt");
@@ -174,7 +175,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
         check_file(
             &kgpu_stream_header_out,
             &kgpu_stream_header,
-            "libc/musl-overlay/include/kandelo/kgpu_stream.h",
+            "crates/kgpu-stream/include/kandelo/kgpu_stream.h",
         )?;
         check_file(
             &kgpu_header_out,
@@ -6051,6 +6052,9 @@ fn render_clipboard_header() -> String {
 
 /// `<kandelo/kgpu_stream.h>`: the command-stream format a guest GL driver
 /// writes. Derived from the `kgpu-stream` crate so C and Rust cannot drift.
+/// Generated into `crates/kgpu-stream/include`, outside the sysroot: it is
+/// the driver-executor wire format, not a guest interface, so a stream
+/// version bump must not re-key every package that depends on the sysroot.
 fn render_kgpu_stream_header() -> String {
     use kgpu_stream::*;
     let mut out = String::from(

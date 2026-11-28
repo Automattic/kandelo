@@ -719,6 +719,12 @@ for src in "$REPO_ROOT/programs/"*.c; do
             build_program "$src" "$OUT_DIR_32" \
                 "$SYSROOT/lib/libdrm.a"
             ;;
+        kgpu-clear.c)
+            # <kandelo/kgpu_stream.h> is the driver-executor format, not a
+            # sysroot header (crates/kgpu-stream/include; see dump_abi.rs).
+            build_program "$src" "$OUT_DIR_32" \
+                "-I$REPO_ROOT/crates/kgpu-stream/include"
+            ;;
         kgpu-gl-*.c|kgpu-egl-*.c)
             # The Rust driver alone supplies EGL and GLES (the Khronos
             # headers come from the sysroot). build_program skips the
