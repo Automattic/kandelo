@@ -24,67 +24,94 @@ attempts (default 8).
 
 ## Current results
 
-Run 2026-11-28 at commit `ce8edac302` (buffer objects), on Firefox 155.0
-(Playwright, headless). Artifacts: `deqp-gles2` `60069a85…`, kernel
-`af25f164…`, GPU executor `ecbd82b3…`, data `fdfc40b9…`,
-`libkandelo_gl.a` `bce5a430…`. Every run used the default 100-case chunks
-with `KANDELO_CTS_MAX_ATTEMPTS=60`. Chromium and WebKit were not run for
-these families.
+Run 2026-11-28 at commit `66a9773d00` (framebuffers and renderbuffers), on
+Firefox 155.0 (Playwright, headless). Artifacts: `deqp-gles2` `7fe8c16a…`
+(16,196,320 B), kernel `4fdd19a4…`, GPU executor `87197271…`, data
+`fdfc40b9…`, `libkandelo_gl.a` `949cf8f0…` (946,246 B). Every run used the
+default 100-case chunks with `KANDELO_CTS_MAX_ATTEMPTS=60`. Chromium and
+WebKit were not run for these families.
 
 | Family | Engine | Cases | Pass | Fail | NotSupported | Crash | Missing |
 |---|---|---:|---:|---:|---:|---:|---:|
-| `functional.state_query.buffer_object` | Firefox | 2 | 2 | 0 | 0 | 0 | 0 |
-| `functional.negative_api.buffer` (whole group) | Firefox | 19 | 13 | 1 | 0 | 5 | 0 |
-| `functional.state_query` (all nine groups) | Firefox | 396 | 354 | 0 | 0 | 42 | 0 |
-| `functional.negative_api.state` | Firefox | 31 | 17 | 0 | 0 | 14 | 0 |
+| `functional.fbo.api` | Firefox | 20 | 20 | 0 | 0 | 0 | 0 |
+| `functional.fbo.completeness` | Firefox | 372 | 303 | 0 | 69 | 0 | 0 |
+| `functional.state_query.fbo` | Firefox | 3 | 3 | 0 | 0 | 0 | 0 |
+| `functional.state_query.rbo` | Firefox | 4 | 4 | 0 | 0 | 0 | 0 |
+| `functional.negative_api.buffer` (whole group) | Firefox | 19 | 19 | 0 | 0 | 0 | 0 |
+| `functional.state_query` (all nine groups) | Firefox | 396 | 364 | 0 | 0 | 32 | 0 |
+| `functional.negative_api.state` | Firefox | 31 | 20 | 0 | 0 | 11 | 0 |
 
-The `buffer_object`, `negative_api.buffer` and `negative_api.state` rows
-are those groups' cases selected by name, since the runner's families are
-one level up.
+Every row but `functional.state_query` is that group's cases selected by
+name, since the runner's families are one level up (`functional.fbo`
+also holds render cases, which need shaders).
 
-The six buffer cases of `negative_api.buffer` (`bind_buffer`,
-`delete_buffers`, `gen_buffers`, `buffer_data`, `buffer_sub_data`,
-`buffer_sub_data_size_offset`) pass. The group's other cases are
-framebuffer, renderbuffer, clear and read cases: `clear`,
-`read_pixels_format_mismatch`, `bind_framebuffer`, `bind_renderbuffer`,
-`check_framebuffer_status`, `gen_framebuffers` and `delete_framebuffers`
-pass, and five crash in renderbuffer and attachment functions (table
-below).
+No case fails. The 69 NotSupported cases are all
+`completeness.attachment_combinations`: 81 combinations of none,
+renderbuffer and texture at color 0, the other color points, depth and
+stencil, of which upstream runs the 12 that core GLES 2.0 can express. It
+refuses the rest with NotSupportedError: more than one color attachment
+needs `GL_NV_fbo_color_attachments`, and a depth or stencil texture needs
+`GL_OES_depth_texture` or `GL_OES_texture_stencil8`, none of which the
+driver exposes. All 12, `exists_supported`, every `renderable` case and
+both `size` cases pass.
 
-**One case fails: `negative_api.buffer.read_pixels`.** It expects
-`GL_INVALID_OPERATION` for `glReadPixels(..., GL_LUMINANCE_ALPHA,
-GL_UNSIGNED_SHORT_4_4_4_4, ...)`; the driver answers `GL_INVALID_ENUM`,
-because it accepts only `ALPHA`, `RGB` and `RGBA` as `glReadPixels`
-formats (slice 2's choice). GLES 2.0.25 §4.3.1 draws the second accepted
-pair's format from Table 3.4, which lists `LUMINANCE_ALPHA`, so the format
-is an allowed value and the unsupported pair is `GL_INVALID_OPERATION`, as
-dEQP expects. The driver's `glReadPixels` format check is the defect;
-fixing it belongs with the framebuffer task's read path. The case's other
-sections (negative sizes, an incomplete framebuffer) give the expected
-errors.
+Completeness is reported per §4.4.5, as the
+[architecture](../architecture.md) describes (userspace driver,
+framebuffer objects). Two choices are visible in these results:
+
+- **RGBA and RGB textures of bytes are incomplete attachments.** Table 4.5
+  lists only renderbuffer formats; dEQP, after Khronos bug 7333, takes
+  the unsized RGBA/4444, RGBA/5551 and RGB/565 textures as
+  color-renderable and requires RGBA/UNSIGNED_BYTE and RGB/UNSIGNED_BYTE
+  textures to be incomplete unless `GL_OES_rgb8_rgba8` is exposed. The
+  driver follows that. Programs that render into byte textures, which is
+  most GLES 2 programs that render to textures, need that extension;
+  WebGL 2 renders to RGBA8 and RGB8, so exposing it is possible.
+- **Depth and stencil attached together are `FRAMEBUFFER_UNSUPPORTED`.**
+  WebGL 2 makes different depth and stencil images unsupported, and no
+  GLES 2.0 format is both, so the driver reports every such framebuffer
+  unsupported, which §4.4.5 allows and dEQP accepts.
+
+`negative_api.buffer.read_pixels`, which failed at `ce8edac302`, passes:
+`glReadPixels` with `LUMINANCE` or `LUMINANCE_ALPHA` is now
+`GL_INVALID_OPERATION` (Ruling S14). Its renderbuffer, attachment and
+storage cases, which crashed in unimplemented functions, pass.
 
 `functional.state_query` by group: boolean 48/48, floats 27/27, integers
-246/252, string 5/5, texture 16/16, shader 10/39, buffer_object 2/2, fbo
-0/3, rbo 0/4. Against the texture-task run, nine more cases pass: the
-two `buffer_object` cases, the six `array_buffer_binding_*` and
-`element_array_buffer_binding_*` cases, and one shader case; no buffer
-call aborts any more. In `negative_api.state`, `is_buffer` and
-`get_buffer_parameteriv` now pass.
+249/252, string 5/5, texture 16/16, shader 10/39, buffer_object 2/2, fbo
+3/3, rbo 4/4. Against the buffers run, ten more pass: `fbo` 3, `rbo` 4
+and the three `renderbuffer_binding_*` integer cases. In
+`negative_api.state`, `get_framebuffer_attachment_parameteriv`,
+`get_renderbuffer_parameteriv` and `is_renderbuffer` now pass.
 
-Every crash is the driver's loud abort in a function that a later task
-implements (plan decision D3), and each one names it:
+Every remaining crash is the driver's loud abort in a shader or program
+function, which slice 4 implements (plan decision D3):
 
 | Function not implemented yet | Crashed cases | Owner |
 |---|---:|---|
 | `glCreateShader` | 14 (`state_query`), 3 (`negative_api.state`) | slice 4 |
 | `glCreateProgram`, `glIsProgram` | 6 + 5 + 2 | slice 4 |
 | `glGetShaderPrecisionFormat` | 12 + 1 | slice 4 |
-| `glGenRenderbuffers`, `glIsRenderbuffer`, `glDeleteRenderbuffers` | 7 + 1 + 1 (`state_query`, `negative_api.state`), 3 + 1 (`negative_api.buffer`) | framebuffers task |
-| `glFramebufferTexture2D`, `glGetFramebufferAttachmentParameteriv` | 3 + 1 + 1 (`negative_api.buffer`) | framebuffers task |
 
-Evidence for these runs is kept in `.context/s3t4-kgpu-cts/` of the
-producing worktree (selector lists, run scripts, each run's summary and
-per-case table).
+Framebuffer objects also clear and read on a real renderer in
+`apps/browser-demos/test/kgpu-egl-clear.spec.ts`
+(`programs/kgpu-egl-fbo.c`), which dEQP's `fbo.api` and `completeness`
+families do not do: they only check errors, queries and statuses.
+
+Evidence for these runs is kept in `.context/s3t6-kgpu-cts/` of the
+producing worktree (selector lists, the run script, and each run's summary
+and per-case table).
+
+### Results with buffers
+
+Run 2026-11-28 at commit `ce8edac302` (buffer objects), on Firefox 155.0,
+with the same settings. `functional.state_query.buffer_object` passed
+2/2. The other three rows are superseded above:
+`functional.negative_api.buffer` gave 13 Pass, 1 Fail
+(`read_pixels`, the Ruling S14 defect) and 5 Crash (renderbuffer and
+attachment functions); `functional.state_query` 354 Pass and 42 Crash;
+`functional.negative_api.state` 17 Pass and 14 Crash. Evidence is in
+`.context/s3t4-kgpu-cts/`.
 
 ### Results with textures
 
