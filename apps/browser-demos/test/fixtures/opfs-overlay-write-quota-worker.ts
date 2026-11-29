@@ -42,9 +42,7 @@ accessPrototype.flush = function (...args: unknown[]) {
     injected = true;
     throw new DOMException("injected journal quota exhaustion", "QuotaExceededError");
   }
-  const result = originalFlush.apply(this, args);
-  if (journals.has(this)) armed = true;
-  return result;
+  return originalFlush.apply(this, args);
 };
 accessPrototype.write = function (...args: unknown[]) {
   if (journals.has(this) && armed && !injected && fault !== "flush") {
@@ -70,4 +68,10 @@ accessPrototype.write = function (...args: unknown[]) {
 await import("../../../../host/src/browser-kernel-worker-entry");
 const handleMessage = self.onmessage;
 if (handleMessage === null) throw new Error("kernel worker did not install its message handler");
-for (const event of queuedMessages) handleMessage.call(self, event);
+const dispatch = (event: MessageEvent) => {
+  // Initialization can write to the journal while installing mount points.
+  if (event.data?.type === "spawn") armed = true;
+  handleMessage.call(self, event);
+};
+self.onmessage = dispatch;
+for (const event of queuedMessages) dispatch(event);

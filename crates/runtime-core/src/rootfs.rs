@@ -4594,6 +4594,7 @@ impl RootfsState {
 
 struct ArchiveByteSource<'a, F> {
     plan: VerifiedFileRead,
+    raw: Option<Arc<Vec<u8>>>,
     byte_source: core::cell::RefCell<&'a mut F>,
 }
 
@@ -4607,6 +4608,12 @@ where
         let plan = &self.plan;
         if offset.checked_add(target.len() as u64).is_none_or(|end| end > plan.size) {
             return Err(Errno::EINVAL);
+        }
+        if let Some(raw) = &self.raw {
+            let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+            let bytes = raw.get(start..).and_then(|rest| rest.get(..target.len())).ok_or(Errno::EIO)?;
+            target.copy_from_slice(bytes);
+            return Ok(());
         }
         let mut byte_source = self.byte_source.try_borrow_mut().map_err(|_| Errno::EIO)?;
         let count = read_verified_plan(plan, offset, target, &mut **byte_source)?;
@@ -4657,16 +4664,18 @@ fn read_streamed_archive_member<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    let (plan, cached) = ROOTFS.with(|state| {
+    let (plan, raw, cached) = ROOTFS.with(|state| {
         let plan = state.archive_read_plan(archive)?;
+        // An ordinary read may have already verified and retained the ZIP.
+        let raw = state.archives.get(&archive).and_then(|entry| entry.raw.clone());
         let capacity = 2usize.saturating_sub(state.archive_readers.len());
         state.archive_readers.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM)?;
         let cached = state.archive_readers.iter().position(|(id, reader)| *id == archive && reader.entry.name == path)
             .map(|index| state.archive_readers.remove(index).1);
-        Ok((plan, cached))
+        Ok((plan, raw, cached))
     })?;
     let size = plan.size;
-    let source = ArchiveByteSource { plan, byte_source: core::cell::RefCell::new(byte_source) };
+    let source = ArchiveByteSource { plan, raw, byte_source: core::cell::RefCell::new(byte_source) };
     let mut reader = match cached {
         Some(reader) => reader,
         None => {
@@ -5779,6 +5788,19 @@ pub fn read<F>(
     handle: i64,
     offset: i64,
     buf: &mut [u8],
+    byte_source: F,
+) -> Result<usize, Errno>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
+    read_file_bytes(handle, offset, buf, false, byte_source)
+}
+
+fn read_file_bytes<F>(
+    handle: i64,
+    offset: i64,
+    buf: &mut [u8],
+    stream_archives: bool,
     mut byte_source: F,
 ) -> Result<usize, Errno>
 where
@@ -5816,7 +5838,7 @@ where
                 });
         }
     }
-    if positioned_reads_enabled() && declares_digest(idx) {
+    if (stream_archives || positioned_reads_enabled()) && declares_digest(idx) {
         if let Some(count) = read_verified_file(idx, offset as u64, buf, &mut byte_source)? {
             return Ok(count);
         }
@@ -5894,11 +5916,20 @@ where
             if start >= size {
                 return Ok(0);
             }
-            if positioned_reads_enabled() {
-                let length = buf.len().min((size - start) as usize);
-                return read_streamed_archive_member(archive_id, &source_path, size, start, &mut buf[..length], &mut byte_source);
-            }
-            let bytes = ensure_archive_member(archive_id, &source_path, &mut byte_source)?;
+            let bytes = if stream_archives || positioned_reads_enabled() {
+                let cached = ROOTFS.with(|state| {
+                    state.archives.get(&archive_id)?.members.get(&source_path).cloned()
+                });
+                match cached {
+                    Some(bytes) => bytes,
+                    None => {
+                        let length = buf.len().min((size - start) as usize);
+                        return read_streamed_archive_member(archive_id, &source_path, size, start, &mut buf[..length], &mut byte_source);
+                    }
+                }
+            } else {
+                ensure_archive_member(archive_id, &source_path, &mut byte_source)?
+            };
             // Defensive: clamp to the member's actual decoded length too, in
             // case it ever disagrees with the manifest-declared `size`.
             let avail = core::cmp::min(size, bytes.len() as u64);
@@ -6106,7 +6137,9 @@ where
 {
     let resolved = resolve_read_symlinks(path)?;
     let handle = open(&resolved, O_RDONLY, 0, 0, 0)?;
-    let result = read(handle, offset, buf, byte_source);
+    // Inspection can walk an entire image, including many lazy archives.
+    // Keep archive reads bounded even when the inspected image has no journal.
+    let result = read_file_bytes(handle, offset, buf, true, byte_source);
     release_handle(handle);
     result
 }
@@ -15335,6 +15368,52 @@ mod tests {
             Errno::ENOENT
         );
         release_handle(h);
+    }
+
+    #[test]
+    fn inspecting_lazy_members_does_not_cache_whole_archives() {
+        let _g = TestGuard::acquire();
+        build_lazy_tree();
+        let (mut fetch, _) =
+            make_byte_source(alloc::vec::Vec::new(), alloc::vec![(7u32, TINY_ZIP.to_vec())]);
+        let mut output = [0u8; 8];
+        assert_eq!(read_file_at(b"/lazy/f", 2048, &mut output, &mut fetch), Ok(8));
+        assert_eq!(&output, b"aaaaaaaa");
+        ROOTFS.with(|state| {
+            let archive = state.archives.get(&7).unwrap();
+            assert!(archive.raw.is_none());
+            assert!(archive.members.is_empty());
+        });
+    }
+
+    #[test]
+    fn inspecting_lazy_members_reuses_verified_bytes_without_transport() {
+        let _g = TestGuard::acquire();
+        build_lazy_tree();
+        let (mut fetch, _) =
+            make_byte_source(alloc::vec::Vec::new(), alloc::vec![(7u32, TINY_ZIP.to_vec())]);
+        let handle = open(b"/lazy/f", O_RDONLY, 0, 0, 0).unwrap();
+        let mut output = [0u8; 8];
+        assert_eq!(read(handle, 2048, &mut output, &mut fetch), Ok(8));
+        release_handle(handle);
+
+        let mut unavailable = |_, _: &mut [u8]| -> Result<usize, Errno> {
+            panic!("inspection must reuse verified bytes when the source is unavailable");
+        };
+        output.fill(0);
+        assert_eq!(read_file_at(b"/lazy/f", 2048, &mut output, &mut unavailable), Ok(8));
+        assert_eq!(&output, b"aaaaaaaa");
+
+        // Exercise the warm ZIP path independently of the inflated member.
+        ROOTFS.with(|state| {
+            let archive = state.archives.get_mut(&7).unwrap();
+            assert!(archive.raw.is_some());
+            archive.members.clear();
+        });
+        output.fill(0);
+        assert_eq!(read_file_at(b"/lazy/f", 2048, &mut output, &mut unavailable), Ok(8));
+        assert_eq!(&output, b"aaaaaaaa");
+        ROOTFS.with(|state| assert!(state.archives.get(&7).unwrap().members.is_empty()));
     }
 
     #[test]
