@@ -177,9 +177,10 @@ export interface KgpuBackend {
    * positive id, or a negative errno. The executor fences each pump's
    * batch and retires it when the fence signals (protocol 2). */
   fenceInsert(): number;
-  /** 1 signaled, 0 pending, or a negative errno if the renderer is lost.
-   * WebGL 2 updates a sync's status only between tasks (WebGL 2.0
-   * §5.15). */
+  /** 1 signaled, 0 pending, or a negative errno only if the renderer is
+   * lost: the executor faults every context on one. A fence id the
+   * backend never made is a worker defect and throws. WebGL 2 updates a
+   * sync's status only between tasks (WebGL 2.0 §5.15). */
   fenceStatus(fence: number): number;
   fenceDelete(fence: number): void;
 }

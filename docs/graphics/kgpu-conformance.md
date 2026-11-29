@@ -60,15 +60,23 @@ What this shows:
   WebKit's `stress.draw` failed 21 of 22 after a loss that followed
   `performance.texture#000`. Here WebKit's `stress.draw` passes 22 of 22
   straight after a 100-case `performance.texture#000`.
-- **The backlog is still queued.** dEQP's performance measurer
-  (`glsShaderPerformanceMeasurer.cpp`) times the interval between the
-  starts of successive `render()` calls, and `render()` only issues
-  draws: nothing in it waits for the GPU. Between frames, a pbuffer's
-  `eglSwapBuffers` has no effect (EGL 1.5 §3.10). A real driver bounds
-  such a queue with backpressure; kgpu applies none to pbuffer rendering
-  (swap throttling, ruling G11, covers window surfaces). So
-  `performance.blend` still reports 40.2 to 45.0 TPix/s (median 42.2), as
-  before, not the below-1-TPix/s the plan expected.
+- **The backlog is still queued.** In the pinned VK-GL-CTS source
+  (`a119e62de3bb38dae67f05abee8acd011e0c729c`), dEQP's performance
+  measurer times the interval between the starts of successive
+  `render()` calls (`modules/glshared/glsShaderPerformanceMeasurer.cpp`
+  lines 281 and 296, `recordIteration(renderStartTime -
+  m_prevRenderStartTime)`). `render()` (lines 266 to 275) sets the
+  viewport and issues `glDrawElements` calls; it makes no readback and
+  no `glFinish`. Between iterations the GLES2 package calls
+  `RenderContext::postIterate()` (`modules/gles2/tes2TestPackage.cpp`
+  line 105), which for a pbuffer, with no native window, is only
+  `glFlush` (`framework/egl/egluGLContextFactory.cpp` lines 540 and 620
+  to 621). So nothing in the measured loop waits for the GPU. A real
+  driver bounds such a queue with backpressure; at the time of this run
+  kgpu applied none to pbuffer rendering (swap throttling, ruling G11,
+  covers window surfaces; ruling F15 later added a submission throttle).
+  So `performance.blend` still reports 40.2 to 45.0 TPix/s (median
+  42.2), as before, not the below-1-TPix/s the plan expected.
 - **The backlog now completes.** Chromium's blend chunk spent 135.8 s
   after entering its last case before the program exited. That was not
   traced. The likely cause is the exit waiting for the queued work to

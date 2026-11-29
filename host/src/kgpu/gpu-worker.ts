@@ -49,6 +49,7 @@ import {
   KGPU_OUTBOX_CAPACITY,
   KGPU_PROTOCOL_VERSION,
   KGPU_RECORD_FIELDS,
+  KGPU_SUBMISSION_CONTEXT_CREATE,
   KGPU_SUBMISSION_CONTEXT_DESTROY,
   KGPU_SUBMISSION_SUBMIT,
 } from "../generated/abi.ts";
@@ -158,6 +159,11 @@ export class GpuShell {
   readonly #pending: Uint8Array[] = [];
   /** Contexts the executor reported lost and has not yet seen destroyed. */
   readonly #lost = new Set<number>();
+  /** Contexts whose create the shell has handed the executor and whose
+   * destroy it has not: only these can join `#lost`, so a loss reported
+   * after a context's destroy (a lost renderer answering its pending work)
+   * leaves no entry behind for the worker's life. */
+  readonly #live = new Set<number>();
   #exports: ExecutorExports | null = null;
   #record = 0;
   #stream = 0;
@@ -571,8 +577,10 @@ export class GpuShell {
 
   /** Push a completion behind any the full ring has not taken yet. */
   #emit(completion: Uint8Array): void {
-    if (new DataView(completion.buffer).getUint32(F.completion.kind, true) === KGPU_COMPLETION_CONTEXT_LOST) {
-      this.#lost.add(new DataView(completion.buffer).getUint32(F.completion.context, true));
+    const view = new DataView(completion.buffer);
+    if (view.getUint32(F.completion.kind, true) === KGPU_COMPLETION_CONTEXT_LOST) {
+      const context = view.getUint32(F.completion.context, true);
+      if (this.#live.has(context)) this.#lost.add(context);
     }
     if (this.#pending.length > 0 || !this.#completions.push(completion)) this.#pending.push(completion);
   }
@@ -603,13 +611,17 @@ export class GpuShell {
     const context = view.getUint32(F.submission.context, true);
     // Executor memory may grow inside any call, so views are made fresh.
     new Uint8Array(this.memory.buffer, this.#record, record.byteLength).set(record);
+    if (kind === KGPU_SUBMISSION_CONTEXT_CREATE) this.#live.add(context);
     const streamLength = kind === KGPU_SUBMISSION_SUBMIT && !this.#lost.has(context) ? this.#copyStream(record) : 0;
     const written = exports.ge_handle(this.#record, record.byteLength, this.#stream, streamLength, this.#out);
     if (written !== 0 || kind !== KGPU_SUBMISSION_SUBMIT) {
       if (written !== KGPU_COMPLETION_SIZE) throw new Error(`ge_handle answered ${written}, expected one completion`);
       this.#emit(new Uint8Array(this.memory.buffer, this.#out, KGPU_COMPLETION_SIZE).slice());
     }
-    if (kind === KGPU_SUBMISSION_CONTEXT_DESTROY) this.#lost.delete(context);
+    if (kind === KGPU_SUBMISSION_CONTEXT_DESTROY) {
+      this.#live.delete(context);
+      this.#lost.delete(context);
+    }
   }
 
   /** Copy a submit's stream bytes, extent by extent, from the group backing

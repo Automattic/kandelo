@@ -1184,7 +1184,11 @@ ${fragment}`);
     },
     fenceStatus(fence) {
       const sync = fences.get(fence);
-      if (sync === undefined) return -EINVAL;
+      // The executor reads a negative status as a lost renderer, which
+      // faults every context without a reset. A fence this backend never
+      // made, or already deleted, is a shell or executor defect: throw,
+      // so the worker fails and the device is reset.
+      if (sync === undefined) throw new Error(`unknown kgpu fence ${fence}: a GPU worker defect`);
       const status = gl.getSyncParameter(sync, GL.SYNC_STATUS);
       if (isLost()) return -EIO;
       return status === GL.SIGNALED ? 1 : 0;

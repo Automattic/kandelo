@@ -227,7 +227,11 @@ moves records:
 context, the kernel unpins all of that context's in-flight submissions,
 drained or not. The executor never touches a lost context's memory again.
 Waits past the context's last retirement answer `-5`, and any later
-completion for the context is ignored. The seqno-0 `Retired` that answers
+completion for the context is ignored. Since kernel-executor protocol 2 a
+submit retires only when the GPU completes it, so a submit that ran
+before a later fault of its context, in the same batch or in one whose
+fence had not yet signaled, is covered by the `ContextLost` and a wait on
+it answers `-5`; protocol 1 answered success. The seqno-0 `Retired` that answers
 a lost context's destroy names no submission, so it is accepted and
 changes nothing. A malformed completion batch is different. There the
 kernel concludes the adapter is out of step, and nothing promises the

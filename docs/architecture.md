@@ -7817,8 +7817,13 @@ large enough that Chromium 153 lost its WebGL context.
   query is reported only once the executor has returned.
 - **Readbacks retire at once.** A batch whose last command was a
   synchronous readback (`ReadPixels`, or a `BufferRead` that read) gets no
-  fence. The read has returned, so that batch and every earlier one are
-  complete, and they retire at the flush with no task hop.
+  fence, and it and every earlier batch retire at the flush with no task
+  hop. That is not because the read proves the GPU finished: WebGL's
+  `getBufferSubData` waits only for writes to its own buffer. It is safe
+  because nothing an early retirement releases is still read (uploads and
+  streams were copied out of guest memory when issued, and the read's own
+  bytes have arrived), and every other consumer of GPU results is ordered
+  on the one renderer context. An early `Retired` shows only in timing.
 - **Faults and destroys.** A context that faults loses its unanswered
   retirements: its `ContextLost` covers them. A destroyed context keeps
   them, since the kernel unpins its work only on them. A fence the

@@ -707,7 +707,12 @@ pub extern "C" fn ge_flush() {
 /// is not inside a live allocation.
 #[unsafe(no_mangle)]
 pub extern "C" fn ge_poll(out_ptr: u32, cap: u32) -> i32 {
-    if cap != 0 && !inside_allocation(out_ptr, cap) {
+    // A capacity below one completion polls nothing and names no memory,
+    // so no slice is made over a possibly null `out_ptr`.
+    if cap < COMPLETION_SIZE as u32 {
+        return 0;
+    }
+    if !inside_allocation(out_ptr, cap) {
         return EFAULT;
     }
     let executor = unsafe { &mut *EXECUTOR.0.get() };

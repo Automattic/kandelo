@@ -303,7 +303,9 @@ pub trait Backend {
     /// A fence after every command issued so far (WebGL 2 `fenceSync`);
     /// `Err` is a negative errno.
     fn fence_insert(&mut self) -> Result<u32, i32>;
-    /// 1 signaled, 0 pending, negative errno if the renderer was lost.
+    /// 1 signaled, 0 pending, negative errno only if the renderer was lost
+    /// (`poll` faults every context on it). An unknown fence id is a shell
+    /// or executor defect: the shell's backend throws, failing the worker.
     /// WebGL 2 changes a sync's status only between tasks (WebGL 2.0
     /// §5.15), so a fence never signals inside the call that made it.
     fn fence_status(&mut self, fence: u32) -> i32;

@@ -172,6 +172,19 @@ describe("WebGL 2 backend", () => {
     expect(backend.createSurface(1, 2, 4, 4, 0, 0)).toBe(-EIO);
   });
 
+  it("throws on a fence id it never made, rather than report a lost renderer", () => {
+    // Review of Task 1, minor 3: the executor reads any negative status as
+    // a lost renderer and faults every context with EIO, without a reset.
+    // An unknown id is a shell or executor defect, so it fails the worker.
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const backend = createWebgl2Backend(context, () => {});
+    const fence = backend.fenceInsert();
+    expect(fence).toBeGreaterThan(0);
+    expect(() => backend.fenceStatus(fence + 1)).toThrow(/unknown kgpu fence/);
+    backend.fenceDelete(fence);
+    expect(() => backend.fenceStatus(fence)).toThrow(/unknown kgpu fence/);
+  });
+
   /** The double, with every renderbuffer deletion and every renderbuffer
    * given storage recorded. */
   function recordedDouble() {

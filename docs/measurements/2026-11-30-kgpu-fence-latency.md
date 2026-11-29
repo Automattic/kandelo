@@ -64,8 +64,12 @@ so the figures repeat within a few hundredths of a millisecond.
 - **A fenced batch pays a few milliseconds.** Median 1.5 ms on WebKit,
   3 ms on Chromium and 6 ms on Firefox, with a Firefox tail to 12 ms. This
   is now the floor of a `glFinish` after rendering. The Firefox spread
-  looks like a few 4 ms poll ticks; why it takes several, and whether the
-  poll interval or the engine's sync update sets it, was not measured.
+  looks like a few 4 ms poll ticks. A likely cause is the HTML timer
+  rule: a `setTimeout` nested more than five levels deep is clamped to at
+  least 4 ms (HTML "timer initialisation steps"), so the shell's
+  `setTimeout(…, 1)` poll chain cannot poll faster than every 4 ms after
+  its first few hops. Whether that clamp or the engine's sync update sets
+  the spread was not measured.
 - **Without the flush, Firefox never signals.** Before the backend called
   `gl.flush()` after `fenceSync`, every fenced batch on Firefox 155 waited
   until the test timed out (3 minutes), in this test and in the two older

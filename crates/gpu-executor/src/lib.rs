@@ -17,8 +17,13 @@
 //! signaled batch, with the batch's highest seqno for it, oldest batch
 //! first. A batch whose last executed command was a synchronous readback
 //! (`ReadPixels`, or a `BufferRead` that read) gets no fence: the read has
-//! already returned, so it and every earlier batch are complete, and they
-//! retire at the flush. A context that faults loses its unanswered
+//! already returned. That does not prove the GPU has finished every
+//! earlier command (WebGL's `getBufferSubData` waits only for writes to its
+//! buffer), but nothing an early `Retired` releases can tell: every upload
+//! and stream was copied out of guest memory when it was issued, the read's
+//! own bytes have arrived, and every other consumer of GPU results is
+//! ordered on the one renderer context. So it and every earlier batch
+//! retire at the flush, and the difference shows only in timing. A context that faults loses its unanswered
 //! retirements to its `ContextLost`, which covers them; a destroyed context
 //! keeps them, since the kernel unpins its work only on them. A fence the
 //! renderer reports lost, or one it cannot make, faults every live context
@@ -966,7 +971,13 @@ pub struct Executor<B: Backend> {
     fenced: VecDeque<Fenced>,
     /// Answers `poll` has decided and not handed out yet.
     ready: VecDeque<Completion>,
-    /// The last command the executor issued was a synchronous readback.
+    /// The last backend work the executor issued was a synchronous readback
+    /// (G3). Every path that issues backend work clears it first: each
+    /// command of `execute`, context create and destroy, and a fault's
+    /// deletion of the context's objects (`issued`). A later path that
+    /// issues backend work outside these (device runs, BO storage, the
+    /// presenter) must call `issued` too, or work after a read would
+    /// retire unfenced.
     ends_in_read: bool,
     /// The renderer has been found to meet `REQUIRED_LIMITS`.
     limits_met: bool,
@@ -1062,8 +1073,10 @@ impl<B: Backend> Executor<B> {
         }
         let retire = core::mem::take(&mut self.open);
         if self.ends_in_read {
-            // The renderer runs commands in order, so a read that has
-            // returned waited for every earlier batch too.
+            // The read has returned. Earlier batches may still be running
+            // on the GPU, but nothing their retirement releases is still
+            // read, and every consumer of their results is ordered behind
+            // them on the one renderer context (module docs).
             while let Some(batch) = self.fenced.pop_front() {
                 self.backend.fence_delete(batch.fence);
                 self.queue_retired(&batch.retire);
@@ -1175,6 +1188,7 @@ impl<B: Backend> Executor<B> {
         } else if self.backend.is_lost() {
             Err(EIO)
         } else {
+            self.issued();
             self.backend
                 .create_context(h.context)
                 .and_then(|()| self.check_limits(h.context))
@@ -1223,6 +1237,12 @@ impl<B: Backend> Executor<B> {
         Ok(())
     }
 
+    /// Backend work other than a read is about to be issued: the batch no
+    /// longer ends in a read (`ends_in_read`).
+    fn issued(&mut self) {
+        self.ends_in_read = false;
+    }
+
     /// The kernel queues a destroy after the context's work, so everything
     /// before it has run. Its `Retired` answers may still be waiting for a
     /// fence; they stay, since the kernel releases the work's pins on them.
@@ -1230,6 +1250,7 @@ impl<B: Backend> Executor<B> {
         match self.contexts.remove(&h.context) {
             Some(State::Live(live)) => {
                 self.persistent -= live.footprint;
+                self.issued();
                 self.backend.destroy_context(h.context);
                 completion(CompletionKind::Retired, h, 0)
             }
@@ -1380,7 +1401,7 @@ impl<B: Backend> Executor<B> {
         let mut interfaces = interfaces.iter();
         for command in commands {
             // Only a read that returned leaves nothing queued behind it.
-            self.ends_in_read = false;
+            self.issued();
             match *command {
                 Command::Viewport { x, y, w, h } => self.backend.viewport(context, x, y, w, h),
                 Command::ClearColor { r, g, b, a } => {
@@ -1726,6 +1747,7 @@ impl<B: Backend> Executor<B> {
         if let Some(state) = self.contexts.get_mut(&context) {
             if let State::Live(live) = state {
                 self.persistent -= live.footprint;
+                self.ends_in_read = false;
                 self.backend.destroy_context(context);
             }
             *state = State::Lost;

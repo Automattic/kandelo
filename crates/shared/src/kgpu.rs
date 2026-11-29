@@ -536,6 +536,10 @@ pub fn decode_submission(bytes: &[u8]) -> Result<SubmissionView<'_>, RecordError
     if at > bytes.len() {
         return Err(RecordError::Truncated);
     }
+    // The payload's padding is zero, as every pad field is.
+    if bytes[payload_at + payload_len as usize..at].iter().any(|&b| b != 0) {
+        return Err(RecordError::UnexpectedPayload);
+    }
     Ok(SubmissionView {
         header: SubmissionHeader {
             kind,
@@ -856,6 +860,12 @@ mod tests {
         .unwrap();
         assert_eq!(n, SUBMISSION_HEADER_SIZE + BUFFER_HEADER_SIZE + 8);
         assert_eq!(&buf[n - 2..n], &[0, 0], "padding is zero");
+        // Nonzero padding is refused, as nonzero pad fields are.
+        for at in [n - 2, n - 1] {
+            let mut bad = buf;
+            bad[at] = 1;
+            assert_eq!(decode_submission(&bad[..n]).unwrap_err(), RecordError::UnexpectedPayload, "byte {at}");
+        }
         let v = decode_submission(&buf[..n]).unwrap();
         assert_eq!(v.encoded_len, n);
         assert_eq!(v.payload(), &payload);

@@ -3122,3 +3122,78 @@ fn unimplemented_v2_kinds_fault_eproto() {
         );
     }
 }
+
+// Review of Task 1, minor 2: the "ends in a read" rule follows the last
+// backend work of the batch, wherever it is issued. A destroy, a create,
+// or a fault that deletes a context's objects after the read is GL work
+// the read did not wait for, so the batch is fenced.
+#[test]
+fn backend_work_after_readback_fences_the_batch() {
+    for after in ["destroy", "create", "fault"] {
+        let mut exec = recording();
+        create(&mut exec, 1);
+        create(&mut exec, 2);
+        exec.backend_mut().hold_fences(true);
+        deferred(&mut exec, 1, 1, &clear_and_read(1));
+        match after {
+            "destroy" => {
+                exec.handle_record(&control(SubmissionKind::ContextDestroy, 2), &[]);
+            }
+            "create" => {
+                exec.handle_record(&control(SubmissionKind::ContextCreate, 3), &[]);
+            }
+            _ => {
+                // A stream shorter than the record's extents: refused
+                // before it runs, and the fault deletes context 2.
+                let s = clear_only(2);
+                let r = submit(2, 2, s.len() + 4, &[]);
+                assert_eq!(exec.handle_record(&r, &s).map(|c| c.kind), Some(CompletionKind::ContextLost));
+            }
+        }
+        exec.flush();
+        assert_eq!(exec.backend().fences_inserted, 1, "{after}");
+        assert_eq!(exec.poll(usize::MAX), [], "{after}: the fence is held");
+        exec.backend_mut().hold_fences(false);
+        assert_eq!(exec.poll(usize::MAX), [retired(1, 1)], "{after}");
+    }
+}
+
+// Review of Task 1, minor 8: a submit that faults before running, on a
+// context with no backend state, issues nothing, so the read still ends
+// the batch; and the read's own retirement survives the other context's
+// fault.
+#[test]
+fn readback_then_submit_faulting_before_running_retires_at_once() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().hold_fences(true);
+    deferred(&mut exec, 1, 1, &clear_and_read(1));
+    let s = clear_only(9);
+    let r = submit(9, 2, s.len(), &[]);
+    assert_eq!(exec.handle_record(&r, &s).map(|c| c.kind), Some(CompletionKind::ContextLost));
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, 0);
+    assert_eq!(exec.poll(usize::MAX), [retired(1, 1)]);
+}
+
+// Review of Task 1, minor 8: a destroyed context's Retired that has
+// signaled but not been polled is not taken back by a later lost
+// renderer; only work still unanswered is.
+#[test]
+fn signaled_retired_of_destroyed_context_survives_lose_all() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    deferred(&mut exec, 2, 1, &setup_clear(2));
+    exec.flush();
+    exec.handle_record(&control(SubmissionKind::ContextDestroy, 2), &[]);
+    // Moves the signaled batch to the decided answers without taking any.
+    assert_eq!(exec.poll(0), []);
+    deferred(&mut exec, 1, 2, &setup_clear(1));
+    exec.backend_mut().fence_insert_result = Some(EIO);
+    exec.flush();
+    assert_eq!(
+        exec.poll(usize::MAX),
+        [retired(2, 1), completion(CompletionKind::ContextLost, 1, 0, EIO)]
+    );
+}
