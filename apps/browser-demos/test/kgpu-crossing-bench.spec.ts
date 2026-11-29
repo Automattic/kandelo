@@ -198,6 +198,9 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                     get_error: () => backend.getError(),
                     release_bindings: () => backend.releaseBindings(),
                     run_checked: () => {},
+                    // Nor GPU buffer objects.
+                    bo_create: () => -abi.ERRNO.EINVAL,
+                    bo_destroy: () => {},
                     diag: () => {},
                 },
             });
