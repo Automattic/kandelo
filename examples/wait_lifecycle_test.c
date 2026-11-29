@@ -973,9 +973,19 @@ static int test_getrusage_pointer_validation(void)
 
     struct rusage usage;
     memset(&usage, 0xa5, sizeof(usage));
-    if (getrusage(RUSAGE_SELF, &usage) != 0)
-        return fail("getrusage valid");
-    return expect_zero_rusage(&usage);
+    errno = 0;
+    if (getrusage(RUSAGE_SELF, &usage) != -1 || errno != ENOSYS) {
+        fprintf(stderr, "getrusage did not report unsupported accounting: errno=%d\n", errno);
+        return -1;
+    }
+    const unsigned char *bytes = (const unsigned char *)&usage;
+    for (size_t index = 0; index < sizeof(usage); index++) {
+        if (bytes[index] != 0xa5) {
+            fprintf(stderr, "getrusage wrote to the result on failure\n");
+            return -1;
+        }
+    }
+    return 0;
 }
 
 struct delayed_stop_ctx {

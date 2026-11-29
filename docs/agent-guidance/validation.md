@@ -245,6 +245,8 @@ bash scripts/test-wasmtime-smoke.sh "$(bash scripts/resolve-binary.sh kernel.was
 The runner loads the production wasm32 kernel and a minimal VFS image with
 Wasmtime. The SDK-built test program opens and reads the image, sleeps through
 the kernel's parked-wait protocol, and exits through the guest syscall channel.
+The native adapter validates the ABI's read and write access directions and
+the requested range in the guest's shared linear memory.
 Missing imports trap when used. This is third-engine evidence for the tested
 path. Keep it in candidate validation alongside Node and browser tests.
 
