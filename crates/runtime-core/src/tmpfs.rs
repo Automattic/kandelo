@@ -1047,7 +1047,9 @@ pub fn read(handle: i64, offset: i64, buf: &mut [u8], source_read: &mut SourceRe
         if inode.group_storage.as_ref().is_some_and(|g| g.committed) { return Err(Errno::EOPNOTSUPP); }
         match &inode.kind {
             InodeKind::Regular(data) => {
-                let start = offset as usize;
+                let Ok(start) = usize::try_from(offset) else {
+                    return Ok(Err(0));
+                };
                 if start >= data.len() {
                     return Ok(Err(0));
                 }
@@ -1304,16 +1306,17 @@ fn write_mutation(handle: i64, offset: i64, buf: &[u8]) -> Result<usize, Errno> 
         return Err(Errno::EINVAL);
     }
     TMPFS.with(|state| {
-        let (st_dev, growth) = {
+        let (st_dev, growth, start, end) = {
             let inode = state.get_mut(idx).ok_or(Errno::EBADF)?;
             inode.discard_abandoned_group_storage();
             if inode.group_storage.is_some() { return Err(Errno::EOPNOTSUPP); }
-            let end = (offset as usize).checked_add(buf.len()).ok_or(Errno::EFBIG)?;
+            let start = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
+            let end = start.checked_add(buf.len()).ok_or(Errno::EFBIG)?;
             let current = match &inode.kind {
                 InodeKind::Regular(data) => data.len(),
                 _ => end,
             };
-            (inode.st_dev, end.saturating_sub(current) as u64)
+            (inode.st_dev, end.saturating_sub(current) as u64, start, end)
         };
         if !state.get(idx).ok_or(Errno::EBADF)?.frozen {
             state.charge(st_dev, growth)?;
@@ -1328,8 +1331,6 @@ fn write_mutation(handle: i64, offset: i64, buf: &[u8]) -> Result<usize, Errno> 
                 InodeKind::HostBacked { .. } => return Err(Errno::EPERM),
                 _ => return Err(Errno::EISDIR),
             };
-            let start = offset as usize;
-            let end = start.checked_add(buf.len()).ok_or(Errno::EFBIG)?;
             if end > data.len() {
                 if let Err(error) = grow_file_bytes(data, end, Errno::ENOSPC) {
                     state.credit(st_dev, growth);
@@ -3176,6 +3177,23 @@ mod tests {
         unlink(b"/run/rd/f").unwrap();
         rmdir(b"/run/rd").unwrap();
         assert_eq!(lstat(b"/run/rd").unwrap_err(), Errno::ENOENT);
+    }
+
+    #[test]
+    fn tmpfs_positioned_read_above_wasm32_address_space_returns_eof() {
+        let path = b"/tmp/positioned-wide-offset";
+        let handle = open(path, O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
+        write(handle, 0, b"xy").unwrap();
+
+        let mut byte = [b'?'];
+        for offset in [1_i64 << 32, (1_i64 << 32) + 1] {
+            assert_eq!(read(handle, offset, &mut byte, &mut no_source), Ok(0));
+            assert_eq!(byte, [b'?']);
+        }
+        assert_eq!(read_all(handle), b"xy");
+
+        release_handle(handle);
+        unlink(path).unwrap();
     }
 
     #[test]
