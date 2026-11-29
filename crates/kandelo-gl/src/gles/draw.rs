@@ -662,6 +662,7 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
             c.gl.set_error(error);
             return None;
         }
+        c.flush_depth(dev, call);
         Some((lo, hi))
     })
     .flatten();

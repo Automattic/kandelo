@@ -4952,6 +4952,9 @@ Chromium and WebKit are correct. On Firefox only, and only for guest programs
 meeting that condition, draws run a private variant whose vertex stage reads
 the depth range from a private uniform, so guest OpenGL ES programs see the
 same `gl_DepthRange` on every engine. A released Firefox has not been checked.
+The kgpu stack does not meet the defect: its emitted shaders never read
+WebGL's `gl_DepthRange`, taking GLES's depth range from a driver uniform
+instead (slice 4b ruling F11, [architecture](architecture.md)).
 
 ### Firefox WebGL query and compiler defects seen by guest OpenGL ES
 

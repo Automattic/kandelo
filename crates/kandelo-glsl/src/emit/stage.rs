@@ -5,6 +5,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::fmt::Write;
 
 use super::Attributes;
@@ -75,7 +76,15 @@ pub(super) struct Emitter<'a> {
     /// structures it defines, written before it.
     pub(super) helper_text: String,
     indent: usize,
+    /// Whether the text names the built-in `gl_DepthRangeParameters` as a
+    /// type or builds a value of it (`_gsgl_DepthRangeParameters`), so the
+    /// header must define it.
+    depth_struct: Cell<bool>,
 }
+
+/// `gl_DepthRangeParameters` (GLSL ES 1.00 §7.5) as the emitter defines
+/// it, filled from the driver's depth uniform (ruling F11).
+pub(super) const DEPTH_STRUCT: &str = "_gsgl_DepthRangeParameters";
 
 /// The most deeply nested structure a shader's emitted text defines.
 pub(crate) struct Nesting {
@@ -111,10 +120,12 @@ pub(super) fn emit(
         pre: String::new(),
         helper_text: String::new(),
         indent: 0,
+        depth_struct: Cell::new(false),
     };
     e.plan();
     let mut out = String::from("#version 300 es\n");
     e.header(&mut out);
+    let header_end = out.len();
     for d in &unit.decls {
         match d {
             ExternalDeclaration::Function(f) => e.function(f, &mut out),
@@ -123,6 +134,25 @@ pub(super) fn emit(
     }
     if e.frag == FragOut::Data {
         out.push_str("void main() {\n  _kmain();\n  _gFragOut = _gFragData[0];\n}\n");
+    }
+    if stage == Stage::Vertex {
+        // Ruling F11: with GLES's near past far, the driver sends WebGL the
+        // range ordered and _gDepth.w = -1. Negating clip z maps z_c/w_c
+        // to window z (f - n)/2 * z + (n + f)/2 with GLES's n and f
+        // (§2.12.1); clipping (§2.12) is symmetric in z.
+        let _ = write!(
+            out,
+            "void main() {{\n  _kmain();\n  gl_Position.z *= {}.w;\n}}\n",
+            super::DEPTH_UNIFORM
+        );
+    }
+    if e.depth_struct.get() {
+        out.insert_str(
+            header_end,
+            &format!(
+                "struct {DEPTH_STRUCT} {{\n  highp float near;\n  highp float far;\n  highp float diff;\n}};\n"
+            ),
+        );
     }
     let nesting = e.deepest.map(|(depth, id)| {
         let def = c.types.get_struct(id);
@@ -194,7 +224,12 @@ impl Emitter<'_> {
             let mut shared = false;
             let mut fields = None;
             match def.name {
-                Some(n) if self.sym(n).starts_with("gl_") => name.push_str(self.sym(n)),
+                // The one built-in structure, gl_DepthRangeParameters,
+                // which the emitter defines when used (`DEPTH_STRUCT`).
+                Some(n) if self.sym(n).starts_with("gl_") => {
+                    name.push_str("_gs");
+                    name.push_str(self.sym(n));
+                }
                 Some(n) if global => self.long.structure(&mut name, self.sym(n)),
                 None if global => {
                     // A global anonymous structure is named by a hash of
@@ -330,6 +365,9 @@ impl Emitter<'_> {
         }
         match self.stage {
             Stage::Vertex => {
+                // The driver's depth uniform (ruling F11): read by the
+                // wrapper main, and by gl_DepthRange.
+                let _ = writeln!(out, "uniform highp vec4 {};", super::DEPTH_UNIFORM);
                 for v in self.c.variables.iter().filter(|v| v.builtin && v.invariant) {
                     let _ = writeln!(out, "invariant {};", self.sym(v.name));
                 }
@@ -338,6 +376,9 @@ impl Emitter<'_> {
                 }
             }
             Stage::Fragment => {
+                if self.uses_depth_range() {
+                    let _ = writeln!(out, "uniform highp vec4 {};", super::DEPTH_UNIFORM);
+                }
                 let color_used = self
                     .c
                     .variables
@@ -388,10 +429,10 @@ impl Emitter<'_> {
     }
 
     /// The name of field `sym` of structure `id`: renamed, except in the
-    /// built-in `gl_DepthRangeParameters` (§7.5), which GLSL ES 3.00 has
-    /// too.
+    /// built-in `gl_DepthRangeParameters` (§7.5), whose fields keep their
+    /// names in `DEPTH_STRUCT`.
     pub(super) fn member_name(&self, id: StructId, sym: crate::symbol::Symbol, out: &mut String) {
-        if self.struct_names[id.0 as usize].starts_with("gl_") {
+        if self.struct_names[id.0 as usize] == DEPTH_STRUCT {
             out.push_str(self.sym(sym));
         } else {
             self.field_name(sym, out);
@@ -401,7 +442,9 @@ impl Emitter<'_> {
     /// A function's name.
     pub(super) fn function_name(&self, sym: crate::symbol::Symbol, out: &mut String) {
         match self.sym(sym) {
-            "main" if self.frag == FragOut::Data => out.push_str("_kmain"),
+            // A wrapper main follows: the fragment output copy, or the
+            // vertex depth negation (ruling F11).
+            "main" if self.frag == FragOut::Data || self.stage == Stage::Vertex => out.push_str("_kmain"),
             "main" => out.push_str("main"),
             name => self.long.user(out, name),
         }
@@ -428,8 +471,33 @@ impl Emitter<'_> {
             }
             Base::Sampler2D => out.push_str("sampler2D"),
             Base::SamplerCube => out.push_str("samplerCube"),
-            Base::Struct(id) => out.push_str(&self.struct_names[id.0 as usize]),
+            Base::Struct(id) => {
+                let name = &self.struct_names[id.0 as usize];
+                if name == DEPTH_STRUCT {
+                    self.depth_struct.set(true);
+                }
+                out.push_str(name);
+            }
         }
+    }
+
+    /// Whether this shader uses `gl_DepthRange` (§7.5).
+    fn uses_depth_range(&self) -> bool {
+        self.c.variables.iter().any(|v| v.builtin && v.used && self.sym(v.name) == "gl_DepthRange")
+    }
+
+    /// Whether `id` is the built-in `gl_DepthRange`.
+    pub(super) fn is_depth_range(&self, id: VarId) -> bool {
+        let v = self.var(id);
+        v.builtin && self.sym(v.name) == "gl_DepthRange"
+    }
+
+    /// `gl_DepthRange` as a value: the emitter's structure built from the
+    /// driver's depth uniform (ruling F11).
+    pub(super) fn depth_range_value(&self, out: &mut String) {
+        self.depth_struct.set(true);
+        let u = super::DEPTH_UNIFORM;
+        let _ = write!(out, "{DEPTH_STRUCT}({u}.x, {u}.y, {u}.z)");
     }
 
     /// `<precision> <type> <name>[<size>]`. A type without precision

@@ -235,9 +235,9 @@ fn dynamic_index_clamped() {
              gl_Position = p + v + vec4(t[0]); }\n";
     let e = emitted(v, FS);
     assert_eq!(
-        lines_between(&e.vertex, "void main() {", "}"),
+        lines_between(&e.vertex, "void _kmain() {", "}"),
         [
-            "void main() {",
+            "void _kmain() {",
             // Reads are clamped to the array, vector or matrix.
             "highp vec4 _kv = _ka[clamp(_ki, 0, 3)];",
             "highp float _kx = (_kv[clamp(_ki, 0, 3)] + _km[clamp(_ki, 0, 2)].y \
@@ -481,9 +481,9 @@ fn out_arguments_with_dynamic_indices_are_guarded() {
     let e = emitted(v, FS);
     let t = &e.vertex;
     assert_eq!(
-        lines_between(t, "void main() {", "}"),
+        lines_between(t, "void _kmain() {", "}"),
         [
-            "void main() {",
+            "void _kmain() {",
             "highp float _kt[3];",
             "highp vec2 _ku[2];",
             "highp float _gp0;",
@@ -545,7 +545,8 @@ fn uniforms_map_driver_locations_to_emitted_paths() {
         ]
     );
     assert_eq!(locations, (0..11).collect::<Vec<i32>>());
-    has(&e.vertex, "gl_DepthRange.near");
+    // gl_DepthRange has no location: it is the driver's _gDepth (F11).
+    has(&e.vertex, "_gDepth.x");
 }
 
 #[test]
@@ -986,4 +987,81 @@ fn anonymous_structures_are_named_by_their_fields() {
         "{}",
         e.fragment
     );
+}
+
+#[test]
+fn vertex_main_negates_z_under_the_depth_uniform() {
+    // Ruling F11: the driver sends WebGL a reversed depth range ordered
+    // and sets _gDepth.w to -1, so window z is GLES's (§2.12.1). The user's
+    // main runs as _kmain, so an early return still reaches the negation.
+    let v = "attribute vec4 p;\nuniform bool b;\n\
+             void main() { if (b) { gl_Position = -p; return; } gl_Position = p; }\n";
+    let e = emitted(v, FS);
+    has(&e.vertex, "uniform highp vec4 _gDepth;\n");
+    has(&e.vertex, "void _kmain() {");
+    assert!(
+        e.vertex.ends_with("void main() {\n  _kmain();\n  gl_Position.z *= _gDepth.w;\n}\n"),
+        "{}",
+        e.vertex
+    );
+    assert_eq!(e.vertex.matches("void main()").count(), 1, "{}", e.vertex);
+    // A fragment shader that does not read gl_DepthRange has no use for it.
+    lacks(&e.fragment, "_gDepth");
+    // A prototype of main is renamed with it.
+    let e = emitted("void main();\nvoid main() { gl_Position = vec4(0.0); }\n", FS);
+    has(&e.vertex, "void _kmain();");
+    assert_eq!(DEPTH_UNIFORM, "_gDepth");
+}
+
+/// Neither WebGL's `gl_DepthRange` nor its structure is named.
+#[track_caller]
+fn no_builtin_depth_range(text: &str) {
+    let w = words(text);
+    assert!(
+        !w.contains(&"gl_DepthRange") && !w.contains(&"gl_DepthRangeParameters"),
+        "{text}"
+    );
+}
+
+#[test]
+fn depth_range_reads_the_driver_uniform() {
+    // §7.5's gl_DepthRange is the driver's _gDepth (near, far, diff),
+    // never WebGL's built-in, which holds the ordered range sent and,
+    // on Firefox, can read another uniform
+    // (FIREFOX-VERTEX-DEPTH-RANGE-UNIFORM).
+    let v = "attribute vec4 p;\nvoid main() { gl_Position = p * gl_DepthRange.diff \
+             + vec4(gl_DepthRange.near, gl_DepthRange.far, 0.0, 0.0); }\n";
+    let f = "precision mediump float;\n\
+             void main() { gl_FragColor = vec4(gl_DepthRange.near, gl_DepthRange.far, gl_DepthRange.diff, 1.0); }\n";
+    let e = emitted(v, f);
+    for text in [&e.vertex, &e.fragment] {
+        has(text, "uniform highp vec4 _gDepth;\n");
+        has(text, "_gDepth.x");
+        has(text, "_gDepth.y");
+        has(text, "_gDepth.z");
+        no_builtin_depth_range(text);
+        // Fields alone need no structure.
+        lacks(text, "struct");
+    }
+    // The structure as a value is built from the uniform, under a type of
+    // the emitter's own (a user structure cannot be named _gsgl_...).
+    let f = "precision mediump float;\n\
+             float far(gl_DepthRangeParameters r) { return r.far; }\n\
+             void main() { gl_DepthRangeParameters r = gl_DepthRange; \
+             gl_FragColor = vec4(r.near, far(gl_DepthRange), r.diff, 1.0); }\n";
+    let e = emitted(VS, f);
+    has(
+        &e.fragment,
+        "struct _gsgl_DepthRangeParameters {\n  highp float near;\n  highp float far;\n  highp float diff;\n};\n",
+    );
+    has(
+        &e.fragment,
+        "_gsgl_DepthRangeParameters(_gDepth.x, _gDepth.y, _gDepth.z)",
+    );
+    has(&e.fragment, "_kr.near");
+    no_builtin_depth_range(&e.fragment);
+    // The definition comes before anything that names the type.
+    let def = e.fragment.find("struct _gsgl_").unwrap();
+    assert!(def < e.fragment.find("_kfar").unwrap(), "{}", e.fragment);
+    lacks(&e.vertex, "struct");
 }

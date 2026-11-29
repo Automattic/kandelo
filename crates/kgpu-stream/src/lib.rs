@@ -379,7 +379,13 @@ pub mod limits {
     pub const MAX_TEXTURE_IMAGE_UNITS: i32 = 16;
     pub const MAX_VERTEX_TEXTURE_IMAGE_UNITS: i32 = 16;
     pub const MAX_COMBINED_TEXTURE_IMAGE_UNITS: i32 = 32;
-    pub const MAX_VERTEX_UNIFORM_VECTORS: i32 = 256;
+    /// What the driver reports: one vector below what it requires of the
+    /// renderer (`RESERVED_VERTEX_UNIFORM_VECTORS`).
+    pub const MAX_VERTEX_UNIFORM_VECTORS: i32 = 255;
+    /// The vertex uniform vectors every emitted vertex shader takes beside
+    /// the program's own: the driver's depth uniform (slice 4b ruling
+    /// F11, `kandelo_glsl::DEPTH_UNIFORM`).
+    pub const RESERVED_VERTEX_UNIFORM_VECTORS: i32 = 1;
     pub const MAX_FRAGMENT_UNIFORM_VECTORS: i32 = 224;
     pub const MAX_VARYING_VECTORS: i32 = 15;
     /// The aliased point size range. Its top is the lowest the three
@@ -1110,7 +1116,7 @@ pub const REQUIRED_LIMITS: &[Limit] = {
         Limit { pname: GL_ALIASED_LINE_WIDTH_RANGE, index: 0, bound: Bound::AtMost, value: ALIASED_LINE_WIDTH_RANGE[0] },
         at_least(GL_ALIASED_LINE_WIDTH_RANGE, 1, ALIASED_LINE_WIDTH_RANGE[1]),
         at_least(GL_MAX_VERTEX_ATTRIBS, 0, MAX_VERTEX_ATTRIBS),
-        at_least(GL_MAX_VERTEX_UNIFORM_VECTORS, 0, MAX_VERTEX_UNIFORM_VECTORS),
+        at_least(GL_MAX_VERTEX_UNIFORM_VECTORS, 0, MAX_VERTEX_UNIFORM_VECTORS + RESERVED_VERTEX_UNIFORM_VECTORS),
         at_least(GL_MAX_VARYING_VECTORS, 0, MAX_VARYING_VECTORS),
         at_least(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 0, MAX_COMBINED_TEXTURE_IMAGE_UNITS),
         at_least(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, 0, MAX_VERTEX_TEXTURE_IMAGE_UNITS),

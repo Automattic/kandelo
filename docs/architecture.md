@@ -7968,8 +7968,9 @@ context). Otherwise the context answers `ContextLost` with `-95`
 The values are at or below what Firefox 155, WebKit 26.6 and Chromium 153
 report on the project's test machines: textures, cube maps, renderbuffers
 and viewports of 4096, 16 vertex attributes, 16 texture image units each
-for fragments and vertices and 32 combined, 256 vertex and 224 fragment
-uniform vectors, 15 varying vectors, 4 subpixel bits, points from 1 to 64
+for fragments and vertices and 32 combined, 256 vertex (the driver
+reports 255, keeping one for its depth uniform, ruling F11) and 224
+fragment uniform vectors, 15 varying vectors, 4 subpixel bits, points from 1 to 64
 (Firefox on Apple GPUs reports 64, WebKit 511) and lines of width 1.
 
 When the worker exits, throws, reports a fault or breaks the protocol, the
@@ -8288,15 +8289,37 @@ negative count or first (`GL_INVALID_VALUE`), an incomplete framebuffer
 nothing and is no error: ES 2.0.25 §2.10.3 says the results are undefined
 "However, this is not an error" (the plan's constraint list named
 `GL_INVALID_OPERATION`; the spec wins). Samplers of different types on one
-unit are `GL_INVALID_OPERATION` (§2.10.5). Two GLES 2.0 states have no
-WebGL 2 draw and are documented boundaries, each `GL_INVALID_OPERATION`
+unit are `GL_INVALID_OPERATION` (§2.10.5). One GLES 2.0 state has no
+WebGL 2 draw and is a documented boundary, `GL_INVALID_OPERATION`
 with one diagnostic per context: a constant-color blend factor against a
 constant-alpha one in the RGB pair under a blend color whose RGB is not its
 alpha (F5; otherwise `kgpu_stream::draw::webgl_blend_func` lowers it in the
-executor), and a depth range
-with near past far with the depth test on or a program that statically
-uses `gl_FragCoord` or `gl_DepthRange` (§6.12; otherwise nothing observes
-the range and it is sent ordered). WebGL 1.0 §6.10 takes one stencil
+executor). A depth range with near past far, which WebGL refuses (WebGL
+1.0 §6.12), is emulated exactly (ruling F11): the driver sends WebGL the
+range ordered, and every emitted vertex shader runs the program's `main`
+as `_kmain` from a wrapper `main` that then multiplies `gl_Position.z` by
+`_gDepth.w`. `_gDepth` (`kandelo_glsl::DEPTH_UNIFORM`, a highp vec4) is
+the driver's uniform: GLES's near, far and `far - near` as set, and -1
+when near is past far, else 1. Negating clip z makes WebGL's window z,
+(n' - f')/2 · (-z) + (n' + f')/2 with n' = far and f' = near, equal
+GLES's (f - n)/2 · z + (n + f)/2 (§2.12.1), so depth tests, depth writes
+and `gl_FragCoord.z` see GLES's value; clipping (§2.12) is symmetric in z
+and polygon offset (§3.5.5) uses |dz|. `gl_DepthRange` (GLSL ES 1.00 §7.5)
+is emitted as `_gDepth`'s components (`gl_DepthRange.near` is
+`_gDepth.x`); as a whole value it is `_gsgl_DepthRangeParameters(...)` of
+an emitter-defined structure, which also stands for the type, so WebGL's
+built-in, which holds the ordered range, is never read (nor its Firefox
+defect, `FIREFOX-VERTEX-DEPTH-RANGE-UNIFORM`). The interface table names
+`_gDepth` at location 4,095 (`uniform::DEPTH_LOCATION`, the last the
+stream allows; program locations from there are a boundary). Each
+executable keeps the value last uploaded, and `Context::flush_depth`, after
+`flush_uniforms`, uploads it inline (`UniformData`, `GL_FLOAT_VEC4`) only
+when it differs, so a new executable's first draw uploads it once (WebGL
+starts it at zero). The uniform takes one vertex uniform vector, so the
+driver reports `GL_MAX_VERTEX_UNIFORM_VECTORS` 255
+(`kgpu_stream::limits::MAX_VERTEX_UNIFORM_VECTORS`, the linker's packing
+limit and `gl_MaxVertexUniformVectors`) and requires 256 of the renderer,
+WebGL 2's minimum. WebGL 1.0 §6.10 takes one stencil
 reference and pair of masks for both faces (each face keeps its own
 function and ops). Where front and back differ in the stencil bits with
 the test on, points and lines use the front state (§4.1.4), and with
@@ -8715,13 +8738,11 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   branch on the OR being zero
   ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
   There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
-- **Draw-time boundaries.** WebGL 2 cannot draw two GLES 2.0 states: a
-  constant-color blend factor against a constant-alpha one whose blend
-  color's RGB is not its alpha (F5), and a depth range with
-  near past far with the depth test on or a program reading
-  `gl_FragCoord` or `gl_DepthRange`. Each draw of one is
-  `GL_INVALID_OPERATION` with one diagnostic per context
-  ([kgpu conformance](graphics/kgpu-conformance.md)).
+- **Draw-time boundary.** WebGL 2 cannot draw a constant-color blend
+  factor against a constant-alpha one whose blend color's RGB is not its
+  alpha (F5). Each such draw is `GL_INVALID_OPERATION` with one diagnostic
+  per context ([kgpu conformance](graphics/kgpu-conformance.md)). A
+  reversed depth range is emulated (F11), not a boundary.
 - **Two-sided stencil is approximated.** A polygon draw whose front and
   back stencil references or masks differ, with culling off, is drawn in
   two passes, front faces then back faces (F10). Where front- and

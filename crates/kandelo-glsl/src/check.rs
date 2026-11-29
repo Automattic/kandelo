@@ -45,7 +45,11 @@ use crate::types::{Base, Field, PrecisionClass, StructDef, Type, TypeTable};
 /// equal the values `kandelo-gl` reports through `glGetIntegerv` (plan,
 /// "Limits").
 pub const MAX_VERTEX_ATTRIBS: i32 = 16;
-pub const MAX_VERTEX_UNIFORM_VECTORS: i32 = 256;
+/// One below WebGL 2's guaranteed 256 (ES 3.0 Table 6.32): every emitted
+/// vertex shader also declares the driver's depth uniform, one vector
+/// (ruling F11, `emit::DEPTH_UNIFORM`), and must still fit. It equals
+/// `kgpu_stream::limits::MAX_VERTEX_UNIFORM_VECTORS`.
+pub const MAX_VERTEX_UNIFORM_VECTORS: i32 = 255;
 pub const MAX_VARYING_VECTORS: i32 = 15;
 pub const MAX_VERTEX_TEXTURE_IMAGE_UNITS: i32 = 16;
 pub const MAX_COMBINED_TEXTURE_IMAGE_UNITS: i32 = 32;

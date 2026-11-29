@@ -133,6 +133,19 @@ impl Emitter<'_> {
                 }
             }
             ExprKind::Field(base, name) => {
+                // gl_DepthRange's fields are the driver's depth uniform's
+                // components (ruling F11).
+                if let ExprKind::Identifier(_, id) = &base.kind {
+                    if *id != VarId::NONE && self.is_depth_range(*id) {
+                        let component = match &self.unit.symbols[name.sym] {
+                            "near" => "x",
+                            "far" => "y",
+                            _ => "z",
+                        };
+                        let _ = write!(out, "{}.{component}", super::DEPTH_UNIFORM);
+                        return;
+                    }
+                }
                 self.expr(base, out);
                 out.push('.');
                 match self.type_of(base).base {
@@ -414,6 +427,10 @@ impl Emitter<'_> {
                     out.push_str(name);
                 }
             }
+            return;
+        }
+        if self.is_depth_range(id) {
+            self.depth_range_value(out);
             return;
         }
         if v.storage == Storage::Attribute && self.stage == Stage::Vertex {

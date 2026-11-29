@@ -583,10 +583,6 @@ pub enum Boundary {
     /// A constant-color blend factor against a constant-alpha one in the
     /// RGB pair under a blend color whose RGB is not its alpha (F5).
     BlendConstants,
-    /// A depth range with near past far, with the depth test on or a
-    /// program that reads `gl_FragCoord` or `gl_DepthRange` (WebGL 1.0
-    /// §6.12).
-    DepthRange,
 }
 
 impl Boundary {
@@ -594,10 +590,6 @@ impl Boundary {
         match self {
             Boundary::BlendConstants => {
                 "a constant-color blend factor against a constant-alpha one, with a blend color whose RGB differs from its alpha"
-            }
-            Boundary::DepthRange => {
-                "a depth range whose near value is past its far one, with the depth test on or a program reading \
-                 gl_FragCoord or gl_DepthRange"
             }
         }
     }
@@ -1337,6 +1329,12 @@ impl State {
         self.color_mask = [r, g, b, a].map(boolean);
     }
 
+    /// The depth range as set (`glDepthRangef`, clamped to [0, 1]):
+    /// near, far.
+    pub fn depth_range_set(&self) -> [f32; 2] {
+        self.depth_range
+    }
+
     /// `glDepthRangef` (§2.12.1): each clamped to [0, 1].
     pub fn depth_range(&mut self, near: f32, far: f32) {
         self.depth_range = [clampf(near), clampf(far)];
@@ -1783,13 +1781,15 @@ impl State {
     ///   every front-facing one before every back-facing one, which
     ///   changes the result only where the two overlap and their
     ///   per-fragment operations do not commute;
-    /// - a depth range with near past far is sent ordered when nothing
-    ///   observes it: the depth test is off, so no depth is tested or
-    ///   written (§4.1.5), and the program statically uses neither
-    ///   `gl_FragCoord`, whose z is the window depth (§2.12.1, GLSL ES
-    ///   1.00 §7.2), nor `gl_DepthRange` (§7.5). Any static use of
-    ///   `gl_FragCoord` counts, since the front end does not track which
-    ///   of its components are read;
+    /// - a depth range with near past far, which WebGL refuses (WebGL 1.0
+    ///   §6.12), is sent ordered (ruling F11). The emitted vertex shader
+    ///   multiplies `gl_Position.z` by the driver's depth uniform's sign,
+    ///   -1 here (`Context::flush_depth`): WebGL's window z, (n' - f')/2
+    ///   * -z + (n' + f')/2 with n' = far and f' = near, is GLES's (f -
+    ///   n)/2 * z + (n + f)/2 (§2.12.1), so depth tests, depth writes and
+    ///   `gl_FragCoord.z` see GLES's value. Clipping (§2.12) is symmetric
+    ///   in z, and polygon offset (§3.5.5) depends only on |dz|.
+    ///   `gl_DepthRange` reads the uniform's GLES values (§7.5);
     /// - the line width is clamped to the aliased range (§3.4);
     /// - a non-finite polygon offset factor or units, whose offset §3.5.5's
     ///   arithmetic leaves undefined, is sent finite: an infinity as the
@@ -1821,10 +1821,6 @@ impl State {
             return Err(Boundary::BlendConstants);
         }
         let [near, far] = self.depth_range;
-        let depth_read = self.executable().is_some_and(|e| e.uses.frag_coord || e.uses.depth_range);
-        if near > far && (self.depth_test || depth_read) {
-            return Err(Boundary::DepthRange);
-        }
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
         let [min, max] = limits::ALIASED_LINE_WIDTH_RANGE.map(|v| v as f32);
         let with_face = |s: &Stencil, base: DrawState| DrawState {

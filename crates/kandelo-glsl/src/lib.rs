@@ -56,7 +56,7 @@ pub mod source;
 pub mod symbol;
 pub mod types;
 
-pub use emit::{Emitted, emit};
+pub use emit::{DEPTH_UNIFORM, Emitted, emit};
 pub use link::{LinkInput, LinkedProgram, LinkedVarying, SpecialUses, link};
 pub use log::{Diagnostic, Diagnostics, Severity};
 pub use parse::{MAX_NESTING, parse};

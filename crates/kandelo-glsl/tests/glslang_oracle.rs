@@ -33,7 +33,7 @@ use kandelo_glsl::{Stage, compile};
 /// glslang's configuration: its defaults, with these replaced.
 const OVERRIDES: &[(&str, i64)] = &[
     ("MaxVertexAttribs", 16),
-    ("MaxVertexUniformVectors", 256),
+    ("MaxVertexUniformVectors", 255),
     ("MaxVaryingVectors", 15),
     ("MaxVertexTextureImageUnits", 16),
     ("MaxCombinedTextureImageUnits", 32),

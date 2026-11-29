@@ -969,7 +969,7 @@ impl Context {
         let (mut long, mut high) = (0, 0);
         for (location, path) in &emitted.uniforms {
             match u32::try_from(*location) {
-                Ok(l) if l >= prog::MAX_UNIFORM_LOCATIONS => high += 1,
+                Ok(l) if l >= uniform::DEPTH_LOCATION => high += 1,
                 Ok(_) if path.len() > prog::MAX_NAME => long += 1,
                 Ok(l) => uniforms.push((l, path, 0)),
                 Err(_) => high += 1,
@@ -991,6 +991,9 @@ impl Context {
         for entry in &mut uniforms {
             entry.2 = values.type_at(entry.0).expect("a location below the program's count has a type");
         }
+        // The driver's depth uniform, which every emitted vertex shader
+        // reads (ruling F11), last: the table stays in location order.
+        uniforms.push((uniform::DEPTH_LOCATION, kandelo_glsl::DEPTH_UNIFORM, GL_FLOAT_VEC4));
         if long > 0 {
             crate::diag(format_args!(
                 "glLinkProgram: GL program {program}: {long} uniform location(s) have emitted paths past WebGL's \
@@ -1002,7 +1005,7 @@ impl Context {
             crate::diag(format_args!(
                 "glLinkProgram: GL program {program}: {high} uniform location(s) are at or past kgpu's {} \
                  locations per program; setting them has no effect (a kgpu boundary)",
-                prog::MAX_UNIFORM_LOCATIONS
+                uniform::DEPTH_LOCATION
             ));
         }
         let Some(len) = prog::interface_len(&attributes, &uniforms).filter(|&n| n <= prog::MAX_INTERFACE_BYTES) else {

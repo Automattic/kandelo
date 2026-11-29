@@ -548,22 +548,23 @@ fn samplers_count_against_unit_limits() {
 #[test]
 fn uniform_and_varying_packing_limits() {
     let v_uniforms = |n: u32| vs(&format!("uniform vec4 u[{n}];"), "gl_Position = u[0];");
-    links(&v_uniforms(256), &fs("", ""));
-    fails(&v_uniforms(257), &fs("", ""), "uniform");
+    // 255: one of WebGL's 256 is the driver's depth uniform (F11).
+    links(&v_uniforms(255), &fs("", ""));
+    fails(&v_uniforms(256), &fs("", ""), "uniform");
     let f_uniforms = |n: u32| fs(&format!("uniform vec4 u[{n}];"), "gl_FragColor = u[0];");
     links(&vs("", ""), &f_uniforms(224));
     fails(&vs("", ""), &f_uniforms(225), "uniform");
     // Unused uniforms do not count; a mat2 takes two rows.
     links(
         &vs(
-            "uniform vec4 u[256]; uniform vec4 w;",
+            "uniform vec4 u[255]; uniform vec4 w;",
             "gl_Position = u[0];",
         ),
         &fs("", ""),
     );
     fails(
         &vs(
-            "uniform vec4 u[255]; uniform mat2 m;",
+            "uniform vec4 u[254]; uniform mat2 m;",
             "gl_Position = u[0] + m[0].xyxy;",
         ),
         &fs("", ""),

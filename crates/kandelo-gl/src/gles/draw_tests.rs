@@ -966,27 +966,64 @@ fn two_stencil_passes_reorder_front_against_back_primitives() {
     assert_eq!(records.iter().filter(|c| **c == draw).count(), 2, "{records:?}");
 }
 
+/// The depth uniform uploads (ruling F11) in `commands`: each one's
+/// (near, far, diff, sign).
+fn depth_uploads(commands: &[Command]) -> Vec<[f32; 4]> {
+    commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::UniformData(u) if u.location == kgpu_stream::prog::MAX_UNIFORM_LOCATIONS - 1 => {
+                assert_eq!((u.count, u.type_, u.src), (1, GL_FLOAT_VEC4, kgpu_stream::uni::INLINE), "{u:?}");
+                Some([0, 1, 2, 3].map(|i| f32::from_bits(u.data[i])))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn reversed_depth_range_lowered_only_where_nothing_observes_it() {
-    // WebGL 1.0 §6.12 refuses near past far. With the depth test off and a
-    // program that reads neither gl_FragCoord nor gl_DepthRange, nothing
-    // observes the range: it is sent ordered and the draw is made.
+fn reversed_depth_range_is_drawn_with_the_driver_depth_uniform() {
+    // Ruling F11. WebGL 1.0 §6.12 refuses near past far, so the range is
+    // sent ordered and the vertex shader negates gl_Position.z by
+    // _gDepth.w = -1: window z is then GLES's (§2.12.1), with the depth
+    // test on or off. _gDepth's other components are §7.5's gl_DepthRange
+    // as set (near, far, far - near), not the ordered range.
     let mut g = Gl::current_pbuffer_config(2);
     triangle(&mut g);
-    state(&mut g, |s| s.depth_range(1.0, 0.25)).unwrap();
+    let draw = Command::Draw { mode: 4, first: 0, count: 3 };
+    // A new executable's first draw uploads the uniform, which WebGL
+    // starts at zero: the initial range, unflipped.
     let from = g.dev.log().len();
     draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
-    let records = draw_records(&sent_since(&mut g, from));
-    let ordered = DrawState { depth_range: [0.25, 1.0], ..DrawState::INITIAL };
-    assert_eq!(records, [Command::DrawState(ordered), Command::Draw { mode: 4, first: 0, count: 3 }]);
-    // With the test on, a boundary: refused, one diagnostic per context.
-    state(&mut g, |s| s.enable(GL_DEPTH_TEST, true)).unwrap();
+    assert_eq!(depth_uploads(&sent_since(&mut g, from)), [[0.0, 1.0, 1.0, 1.0]]);
+    // Uploaded once: a draw with the range unchanged sends nothing.
+    let from = g.dev.log().len();
     draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
-    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
-    state(&mut g, |s| s.enable(GL_DEPTH_TEST, false)).unwrap();
-    // With the test off, a program reading gl_DepthRange (either stage) or
-    // gl_FragCoord (whose z is the window depth) observes it: refused.
+    assert_eq!(depth_uploads(&sent_since(&mut g, from)), Vec::<[f32; 4]>::new());
+    state(&mut g, |s| {
+        s.enable(GL_DEPTH_TEST, true);
+        s.depth_range(1.0, 0.25);
+    })
+    .unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    assert_eq!(depth_uploads(&sent), [[1.0, 0.25, -0.75, -1.0]]);
+    let ordered = DrawState { flags: kdraw::FLAG_DEPTH_TEST, depth_range: [0.25, 1.0], ..DrawState::INITIAL };
+    assert_eq!(draw_records(&sent), [Command::DrawState(ordered), draw]);
+    // The upload precedes the draw record.
+    let upload = sent.iter().position(|c| matches!(c, Command::UniformData(_))).unwrap();
+    assert!(upload < sent.iter().position(|c| *c == draw).unwrap());
+    // Back in order: unflipped again.
+    state(&mut g, |s| s.depth_range(0.5, 0.75)).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(depth_uploads(&sent_since(&mut g, from)), [[0.5, 0.75, 0.25, 1.0]]);
+    // Programs reading gl_DepthRange or gl_FragCoord draw too, and each
+    // executable keeps its own value: a new one uploads at its first draw.
+    state(&mut g, |s| s.depth_range(1.0, 0.0)).unwrap();
     let reads = [
         ("attribute vec4 a_pos; void main() { gl_Position = a_pos * gl_DepthRange.diff; }", FS),
         (POS_VS, "precision mediump float; void main() { gl_FragColor = vec4(gl_DepthRange.near); }"),
@@ -996,12 +1033,52 @@ fn reversed_depth_range_lowered_only_where_nothing_observes_it() {
         triangle_from(&mut g, vs, fs);
         let from = g.dev.log().len();
         draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
-        assert_eq!(get_error(&mut g), GL_INVALID_OPERATION, "{vs} {fs}");
-        assert!(draw_records(&sent_since(&mut g, from)).is_empty());
+        assert_eq!(get_error(&mut g), GL_NO_ERROR, "{vs} {fs}");
+        let sent = sent_since(&mut g, from);
+        assert_eq!(depth_uploads(&sent), [[1.0, 0.0, -1.0, -1.0]], "{vs} {fs}");
+        assert_eq!(draw_records(&sent).last(), Some(&draw));
     }
-    let d = diags();
-    assert_eq!(d.len(), 1, "{d:?}");
-    assert!(d[0].contains("a depth range whose near value is past its far one"), "{d:?}");
+    assert!(diags().is_empty(), "{:?}", diags());
+}
+
+#[test]
+fn depth_uniform_follows_the_executable_in_use() {
+    // The value is the WebGL program's (per executable): switching back
+    // to a program that holds the current range uploads nothing, and one
+    // that holds an older range is brought up to date.
+    let mut g = Gl::current_pbuffer_config(2);
+    let a = program_from(&mut g, POS_VS, FS);
+    array_buffer(&mut g, &floats(&[0.0; 12]));
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, 0);
+    enable(&mut g, 0, true);
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let b = program_from(&mut g, "attribute vec4 a_pos; void main() { gl_Position = -a_pos; }", FS);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(depth_uploads(&sent_since(&mut g, from)), [[0.0, 1.0, 1.0, 1.0]]);
+    use_program(&mut g, a);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(depth_uploads(&sent_since(&mut g, from)), Vec::<[f32; 4]>::new());
+    state(&mut g, |s| s.depth_range(0.75, 0.25)).unwrap();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    flush(&mut g);
+    use_program(&mut g, b);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let sent = sent_since(&mut g, from);
+    assert_eq!(depth_uploads(&sent), [[0.75, 0.25, -0.5, -1.0]]);
+    // To b's executor program.
+    let program = sent.iter().find_map(|c| match c {
+        Command::UniformData(u) => Some(u.program),
+        _ => None,
+    });
+    let use_b = sent.iter().find_map(|c| match c {
+        Command::ProgramUse { program } => Some(*program),
+        _ => None,
+    });
+    assert_eq!(program, use_b);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
 
 #[test]

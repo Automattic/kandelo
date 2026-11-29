@@ -36,6 +36,16 @@
 //!   `_gFragData[1]`, which GLSL ES 3.00 may index dynamically and an
 //!   output array may not; the user's `main` becomes `_kmain`, and a new
 //!   `main` calls it and copies the array to the output at the end.
+//! - **Depth range** (ruling F11). Every vertex shader declares the
+//!   driver's `uniform highp vec4 _gDepth` ([`DEPTH_UNIFORM`]); the user's
+//!   `main` becomes `_kmain`, and a new `main` calls it and then
+//!   multiplies `gl_Position.z` by `_gDepth.w` (-1 when GLES's near is
+//!   past its far, which WebGL refuses, so the driver sends the range
+//!   ordered). `gl_DepthRange` (§7.5) is `_gDepth`'s components in either
+//!   stage: a field is `_gDepth.x`, `.y` or `.z`, and the whole value is
+//!   `_gsgl_DepthRangeParameters(...)` of a structure the emitter defines
+//!   when the text names it, which also stands for the type. WebGL's own
+//!   `gl_DepthRange`, which holds the ordered range, is never read.
 //! - **Constants.** The initializers of `const` and global variables are
 //!   written as the values the front end folded, so GLSL ES 3.00's
 //!   narrower constant expressions (no sequence operator) never matter.
@@ -147,6 +157,16 @@ mod names;
 mod stage;
 
 use names::LongNames;
+
+/// The driver's depth uniform (ruling F11): `uniform highp vec4 _gDepth`,
+/// declared by every vertex shader and by a fragment shader that uses
+/// `gl_DepthRange`. Its components are GLES's depth range near, far and
+/// diff (`far - near`, GLSL ES 1.00 §7.5), as set, and the sign the vertex
+/// shader multiplies `gl_Position.z` by: 1, or -1 when near is past far
+/// and the driver sends WebGL the range ordered. No user name collides:
+/// those are all `_k` + their name. WebGL's own `gl_DepthRange` is never
+/// read.
+pub const DEPTH_UNIFORM: &str = "_gDepth";
 
 /// A linked program as GLSL ES 3.00 for WebGL 2, and how the driver's
 /// names and locations map onto it.

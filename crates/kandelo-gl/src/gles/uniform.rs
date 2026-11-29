@@ -54,6 +54,12 @@ use alloc::vec::Vec;
 use kandelo_glsl::LinkedProgram;
 use kgpu_stream::{UniformData, uni};
 
+/// The location of the driver's depth uniform (ruling F11,
+/// `kandelo_glsl::DEPTH_UNIFORM`) in every executable's interface table:
+/// the last the stream allows, so no program's own location reaches it
+/// (`program::stage_program` leaves those out).
+pub(crate) const DEPTH_LOCATION: u32 = kgpu_stream::prog::MAX_UNIFORM_LOCATIONS - 1;
+
 /// The texture units a sampler may select: `GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS`.
 const UNITS: u32 = state::TEXTURE_UNITS as u32;
 
@@ -127,6 +133,10 @@ pub struct Uniforms {
     any_dirty: bool,
     /// Bit `l`: location `l` is in the executor's interface table.
     named: Vec<u64>,
+    /// The driver's depth uniform as last uploaded to this executable
+    /// (`Context::flush_depth`); `None` before its first draw, when WebGL
+    /// holds zero.
+    depth: Option<[u32; 4]>,
 }
 
 fn bit(bits: &[u64], i: u32) -> bool {
@@ -467,6 +477,30 @@ pub unsafe fn get_uniform_iv(g: &mut impl Gpu, program: GLuint, location: GLint,
 }
 
 impl Context {
+    /// What a draw sends for the driver's depth uniform (ruling F11), after
+    /// `sync_program`: GLES's depth range as set (near, far and `far -
+    /// near`, GLSL ES 1.00 §7.5's `gl_DepthRange`), and the sign the
+    /// emitted vertex shader multiplies `gl_Position.z` by: -1 when near is
+    /// past far, which `State::draw_state` sends WebGL ordered, else 1.
+    /// Uploaded inline to the executable in use only when its value
+    /// differs from what that executable holds.
+    pub(crate) fn flush_depth(&mut self, dev: &mut impl Device, call: &'static str) {
+        let [near, far] = self.gl.depth_range_set();
+        let sign: f32 = if near > far { -1.0 } else { 1.0 };
+        let want = [near, far, far - near, sign].map(f32::to_bits);
+        let Some((program, uniforms)) = self.gl.programs().executable_sent() else { return };
+        if uniforms.depth == Some(want) {
+            return;
+        }
+        let mut data = [0u32; uni::MAX_INLINE as usize];
+        data[..4].copy_from_slice(&want);
+        let upload = UniformData { program, location: DEPTH_LOCATION, count: 1, type_: GL_FLOAT_VEC4, src: uni::INLINE, data };
+        self.push(dev, call, Command::UniformData(upload));
+        if let Some(uniforms) = self.gl.programs().executable_uniforms_mut() {
+            uniforms.depth = Some(want);
+        }
+    }
+
     /// What a draw sends for the uniforms after `sync_program` (module
     /// docs): the changed locations of the executable in use, uploaded to
     /// it. `GL_OUT_OF_MEMORY` if a staging copy cannot be made; then

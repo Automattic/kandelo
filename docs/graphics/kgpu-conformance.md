@@ -538,20 +538,19 @@ These are open limits of the stack or of this record, not results.
   objects with their own lifetimes, so it is due when slice 6 moves the
   demos.
 - **Draw-time boundaries (slice 4b Task 5).** `glDrawArrays` and
-  `glDrawElements` are implemented, but WebGL 2 has no draw for two GLES
-  2.0 states, each refused with `GL_INVALID_OPERATION` and one
-  `kandelo-gl:` diagnostic per context:
-  - a constant-color blend factor (`CONSTANT_COLOR`,
-    `ONE_MINUS_CONSTANT_COLOR`) against a constant-alpha one in the RGB
-    pair, when the blend color's RGB is not its alpha (F5; WebGL 1.0
-    §6.13). With the RGB equal to the alpha, or blending off, the executor
-    lowers the factors and the draw is made;
-  - a depth range with near past far, with the depth test on, or with a
-    program that statically uses `gl_FragCoord` (whose z is the window
-    depth) or `gl_DepthRange` (WebGL 1.0 §6.12). Only where nothing
-    observes the range (the test off and neither built-in used) is it
-    sent ordered and the draw made. Any static use of `gl_FragCoord`
-    counts, since the front end does not track which components are read.
+  `glDrawElements` are implemented, but WebGL 2 has no draw for one GLES
+  2.0 state, refused with `GL_INVALID_OPERATION` and one `kandelo-gl:`
+  diagnostic per context: a constant-color blend factor
+  (`CONSTANT_COLOR`, `ONE_MINUS_CONSTANT_COLOR`) against a constant-alpha
+  one in the RGB pair, when the blend color's RGB is not its alpha (F5;
+  WebGL 1.0 §6.13). With the RGB equal to the alpha, or blending off, the
+  executor lowers the factors and the draw is made. A reversed depth range
+  (near past far, which WebGL 1.0 §6.12 refuses) is emulated exactly
+  (ruling F11): WebGL gets the range ordered, the emitted vertex shader
+  negates `gl_Position.z` under the driver's `_gDepth` uniform, and
+  `gl_DepthRange` reads that uniform's GLES values
+  ([architecture](../architecture.md)). The uniform takes one vertex
+  uniform vector, so `GL_MAX_VERTEX_UNIFORM_VECTORS` is 255.
 - **Two-sided stencil is drawn in two passes (ruling F10).** WebGL 1.0
   §6.10 takes one stencil reference and pair of masks for both faces.
   Points and lines use the front state only (§4.1.4), and with culling on
