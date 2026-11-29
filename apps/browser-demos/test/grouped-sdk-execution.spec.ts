@@ -24,6 +24,7 @@ const availableProbes = [
   { name: "dri-mapping-fork", source: "dri-mapping-fork.c", markers: ["OK inherited DRI mapping survives descriptor and writer retirement", "OK fixed PRIME replacement preserves alias storage across fork"], partial: "", groupedOnly: true },
   { name: "dri-direct", source: "grouped-sdk-dri-direct.c", markers: ["grouped-sdk-dri-direct PASS"], partial: "", groupedOnly: true },
   { name: "fork-registration-rollback", source: "grouped-sdk-fork-launch-rollback.c", markers: ["grouped-sdk-fork-launch-rollback PASS 16"], partial: "", groupedOnly: true },
+  { name: "fork-ready-rollback", source: "grouped-sdk-fork-launch-rollback.c", markers: ["grouped-sdk-fork-launch-rollback PASS 16"], partial: "", groupedOnly: true },
   { name: "fork-replay-rollback", source: "grouped-sdk-fork-launch-rollback.c", markers: ["grouped-sdk-fork-launch-rollback PASS 16"], partial: "", groupedOnly: true },
   { name: "shared-file", source: "grouped-sdk-shared-file.c", markers: ["grouped-sdk-shared-file PASS"], partial: "", groupedOnly: true },
   { name: "anonymous-shared", source: "grouped-sdk-anonymous-shared.c", markers: ["grouped-sdk-anonymous-shared PASS"], partial: "", groupedOnly: true },
@@ -67,23 +68,30 @@ test.beforeAll(async () => {
     ["/kernel.wasm", readFileSync(resolveBinary("kernel.wasm"))],
     ["/image-module.wasm", readFileSync(resolveBinary("kandelo_image_module32.wasm"))],
   ]);
-  for (const probe of probes) {
-    const ordinary = compileSdkFixture(new URL(`../../../host/test/fixtures/${probe.source}`, import.meta.url), "oldExecThreads" in probe ? ["-DEXEC_OLD_THREADS"] : [], { forkInstrument: true });
-    fixtures.push(ordinary);
-    const groupedPath = `${ordinary.programPath}.grouped.wasm`;
-    execFileSync(join(repository, "sdk/bin/wasm32posix-shared-memory"), [ordinary.programPath, "-o", groupedPath],
+  // Several scenarios exercise different lifecycle decisions in the same
+  // program. Compile and transform each distinct source and flag set once.
+  const compiled = new Map<string, { ordinary: Uint8Array; grouped: Uint8Array }>();
+  const compile = (source: string, flags: string[]) => {
+    const key = JSON.stringify([source, flags]);
+    const cached = compiled.get(key);
+    if (cached !== undefined) return cached;
+    const fixture = compileSdkFixture(new URL(`../../../host/test/fixtures/${source}`, import.meta.url), flags, { forkInstrument: true });
+    fixtures.push(fixture);
+    const groupedPath = `${fixture.programPath}.grouped.wasm`;
+    execFileSync(join(repository, "sdk/bin/wasm32posix-shared-memory"), [fixture.programPath, "-o", groupedPath],
       { cwd: repository, stdio: "pipe" });
-    routes.set(`/${probe.name}/ordinary.wasm`, readFileSync(ordinary.programPath));
-    routes.set(`/${probe.name}/grouped.wasm`, readFileSync(groupedPath));
+    const result = { ordinary: readFileSync(fixture.programPath), grouped: readFileSync(groupedPath) };
+    compiled.set(key, result);
+    return result;
+  };
+  for (const probe of probes) {
+    const program = compile(probe.source, "oldExecThreads" in probe ? ["-DEXEC_OLD_THREADS"] : []);
+    routes.set(`/${probe.name}/ordinary.wasm`, program.ordinary);
+    routes.set(`/${probe.name}/grouped.wasm`, program.grouped);
     if ('targetSource' in probe || 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined) {
       const targetSource = 'targetSource' in probe ? probe.targetSource : probe.source;
       const flags = 'targetMinimumPages' in probe && probe.targetMinimumPages !== undefined ? [`-Wl,--initial-memory=${probe.targetMinimumPages * 65536}`] : [];
-      const target = compileSdkFixture(new URL(`../../../host/test/fixtures/${targetSource}`, import.meta.url), flags, { forkInstrument: true });
-      fixtures.push(target);
-      const targetPath = `${target.programPath}.grouped.wasm`;
-      execFileSync(join(repository, 'sdk/bin/wasm32posix-shared-memory'), [target.programPath, '-o', targetPath],
-        { cwd: repository, stdio: 'pipe' });
-      routes.set(`/${probe.name}/target.grouped.wasm`, readFileSync(targetPath));
+      routes.set(`/${probe.name}/target.grouped.wasm`, compile(targetSource, flags).grouped);
     }
   }
   inputs = Object.fromEntries([...routes].map(([path, bytes]) => [path, hash(bytes)]));
@@ -131,7 +139,7 @@ for (const probe of probes) for (const grouped of [false, true]) {
       worker.onmessage = event => { clearTimeout(deadline); worker.terminate(); resolve(event.data); };
       worker.onerror = event => { clearTimeout(deadline); worker.terminate(); reject(new Error(event.message)); };
       worker.postMessage(request);
-    }), { grouped, probe: probe.name, rejectForkLaunchCount: probe.name.startsWith("fork-") ? 16 : undefined, rejectForkStage: probe.name === "fork-pool-rollback" ? "pool" : probe.name === "fork-replay-rollback" ? "replay" : "registration", physicalPages: ["pthread-rollback", "exec-allocation-rollback"].includes(probe.name) ? 196 : undefined,
+    }), { grouped, probe: probe.name, rejectForkLaunchCount: probe.name.startsWith("fork-") ? 16 : undefined, rejectForkStage: probe.name === "fork-pool-rollback" ? "pool" : probe.name === "fork-ready-rollback" ? "ready" : probe.name === "fork-replay-rollback" ? "replay" : "registration", physicalPages: ["pthread-rollback", "exec-allocation-rollback"].includes(probe.name) ? 196 : undefined,
         maximumVirtualPages: probe.name === 'exec-virtual-rollback' ? 160 : undefined, execFinishExit: probe.name === 'exec-exit-finish', execSuccess: probe.name === 'exec-exit-finish' || probe.name === 'exec-handoff' || probe.name === 'exec-handoff-threads' || probe.name.startsWith('exec-signal-'), execOldThreads: probe.name === 'exec-exit-finish' || probe.name === 'exec-handoff-threads' || probe.name.startsWith('exec-signal-'),
         anonymousShared: probe.name === 'anonymous-shared', execTerminationPool: probe.name === 'exec-signal-pool', execSignal: probe.name === 'exec-signal-commit' ? 'commit' : ['exec-signal-stopped', 'exec-signal-pool'].includes(probe.name) ? 'stopped' : probe.name === 'exec-signal-bound' ? 'bound' : probe.name === 'exec-signal-constructed' ? 'constructed' : probe.name === 'exec-signal-ready' ? 'ready' : probe.name === 'exec-signal-delivered' ? 'delivered' : undefined,
         execPrecommitStop: probe.name === 'exec-precommit-stop' ? 'deactivate' : probe.name === 'exec-precommit-retire' ? 'retire' : undefined, execPoolRollback: probe.name === 'exec-pool-rollback', execPrecommitFailure: probe.name === 'exec-allocation-rollback' ? 'allocation' : ['exec-callback-rollback', 'exec-pool-rollback', 'exec-precommit-stop', 'exec-precommit-retire'].includes(probe.name) ? 'callback' : probe.name === 'exec-virtual-rollback' ? 'virtual' : undefined,
@@ -264,7 +272,7 @@ for (const probe of probes) for (const grouped of [false, true]) {
     if (grouped) expect(result.retirement).toMatchObject({ after: { backing: { allocatedPages: 1, images: 0, replicas: 0, nativeObservers: 0 } } });
     for (const marker of probe.markers) expect(result.stdout).toContain(marker);
     if (probe.name.startsWith('fork-')) {
-      expect(result.forkWorkerConstructionAttempts).toBe(probe.name === 'fork-replay-rollback' ? 17 : 1);
+      expect(result.forkWorkerConstructionAttempts).toBe(['fork-ready-rollback', 'fork-replay-rollback'].includes(probe.name) ? 17 : 1);
       if (probe.name === 'fork-pool-rollback') {
         const locks = (result.lifecycleEvidence as any[]).filter(row => row.kind === 'fork-pool-lock-released');
         expect(locks).toHaveLength(16);

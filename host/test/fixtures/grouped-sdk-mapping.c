@@ -42,12 +42,12 @@ int main(int argc, char **argv) {
                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(path != MAP_FAILED);
         memcpy(path + PAGE - 2, "/x", 3);
-        CHECK(mprotect(path + PAGE, PAGE, PROT_NONE) == 0);
+        CHECK(syscall(SYS_mprotect, path + PAGE, PAGE, PROT_NONE) == 0);
         errno = 0;
         CHECK(execve(path + PAGE - 2, replacement, environment) == -1 && errno == EFAULT);
         errno = 0;
         CHECK(syscall(SYS_execveat, AT_FDCWD, path + PAGE - 2, replacement, environment, 0) == -1 && errno == EFAULT);
-        CHECK(mprotect(path + PAGE, PAGE, PROT_READ | PROT_WRITE) == 0);
+        CHECK(syscall(SYS_mprotect, path + PAGE, PAGE, PROT_READ | PROT_WRITE) == 0);
         CHECK(munmap(path, 2 * PAGE) == 0);
     }
     puts("exec-path-faults-ok");
@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
     atomic_store(word, 17);
     CHECK(atomic_fetch_add(word, 4) == 17 && atomic_load(word) == 21);
     p[0] = 'x';
-    CHECK(mprotect(p, PAGE, PROT_READ) == 0);
+    CHECK(syscall(SYS_mprotect, p, PAGE, PROT_READ) == 0);
     int fds[2];
     CHECK(pipe(fds) == 0);
     CHECK(write(fds[1], p, 1) == 1);
@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
     } else {
         CHECK(read(fds[0], p, 1) == -1 && errno == EFAULT);
     }
-    CHECK(mprotect(p, PAGE, PROT_READ | PROT_WRITE) == 0);
+    CHECK(syscall(SYS_mprotect, p, PAGE, PROT_READ | PROT_WRITE) == 0);
     p[0] = 0;
     CHECK(read(fds[0], p, 1) == 1 && p[0] == 'x');
     CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
