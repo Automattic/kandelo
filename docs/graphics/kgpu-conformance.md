@@ -109,12 +109,14 @@ known to us:
   2,3, loop_1}` find variance in window z between two invariant vertex
   shaders. The emitted shaders declare `invariant gl_Position;` and
   compute it with the same expression. A standalone WebGL 2 page with no
-  Kandelo code (`.context/s4bt6-kgpu-cts/invariance-repro/repro.html` of
-  the producing worktree, self-judging, after
-  `common_subexpression_1`) reproduces it on Firefox 155.0 (4,646 variant
-  pixels) and not on Chromium 153.0.8010.12 or WebKit 26.6, and dEQP's 12
-  cases pass on both of those. There is no workaround, so there is no
-  registry entry.
+  Kandelo code (self-judging, after `common_subexpression_1`) reproduces
+  it on Firefox 155.0 on macOS, renderer "Apple M1, or similar" (4,646
+  variant pixels), and not on Chromium 153.0.8010.12 or WebKit 26.6, and
+  dEQP's 12 cases pass on both of those. Only that shape is reproduced
+  standalone; the other 11 cases are attributed to the same defect.
+  There is no workaround; the confirmed entry is
+  [`FIREFOX-INVARIANT-POSITION-IGNORED`](../../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md)
+  (recorded after this run).
 - **Projected 2D mipmapping on Firefox, 6 cases (suspected engine
   defect).** `texture.mipmap.2d.projected.{linear_linear_clamp,
   linear_nearest_mirror, linear_nearest_repeat, nearest_linear_clamp,
@@ -583,8 +585,11 @@ These are open limits of the stack or of this record, not results.
   edges (ES 3.0.6 §3.8.9.1) and cannot turn it off; GLES 2.0 filters each
   face alone. `LINEAR` cube sampling near a face edge differs (slice 4b
   Task 6, above).
-- **Firefox ignores `invariant gl_Position`** (confirmed by a standalone
-  reproduction, slice 4b Task 6 above), with no workaround.
+- **Firefox ignores `invariant gl_Position`** on macOS with an Apple GPU
+  (Firefox 155.0; confirmed,
+  [`FIREFOX-INVARIANT-POSITION-IGNORED`](../../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md)),
+  with no workaround: 12 `functional.shaders.invariance` cases, one shape
+  reproduced standalone.
 
 ## Defects found and fixed
 

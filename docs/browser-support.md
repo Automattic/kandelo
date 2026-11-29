@@ -4956,6 +4956,22 @@ The kgpu stack does not meet the defect: its emitted shaders never read
 WebGL's `gl_DepthRange`, taking GLES's depth range from a driver uniform
 instead (slice 4b ruling F11, [architecture](architecture.md)).
 
+### Firefox invariant gl_Position
+
+On Playwright Firefox 155.0 on macOS (WebGL renderer "Apple M1, or
+similar"), two vertex shaders that both declare `invariant gl_Position` and
+compute it with the same expression can still give different window z when
+one of them also writes another output from the same subexpressions (GLSL
+ES 3.00.6 §4.6.1 requires identical values). A standalone, self-judging
+reproduction is recorded as
+[`FIREFOX-INVARIANT-POSITION-IGNORED`](../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md);
+Chromium and WebKit are correct. Guest OpenGL ES programs on the kgpu stack
+meet it: dEQP-GLES2's `functional.shaders.invariance` fails 12 cases on
+Firefox only ([kgpu conformance](graphics/kgpu-conformance.md)). Multi-pass
+rendering that relies on invariance (a depth pre-pass then `GL_EQUAL`) can
+show gaps. There is no workaround. A released Firefox, Linux, Windows and
+other GPUs have not been checked.
+
 ### Firefox WebGL query and compiler defects seen by guest OpenGL ES
 
 On Playwright Firefox 155.0 on macOS, standalone pages with no Kandelo code
