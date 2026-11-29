@@ -24,6 +24,33 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 5 Task 2: readbacks through the kernel worker, and the submission throttle
+
+Run 2026-11-29 on Playwright headless Firefox 155.0 and Chromium
+153.0.8010.12, one engine at a time, `--stack kgpu`, with the runner's
+default 100-case chunks. The build has the driver's submission throttle
+(ruling F15, `df796c445b`) and readbacks posted by the GPU worker and
+written by the kernel worker (ruling G5, `5d3b58bafc`). Artifacts:
+`deqp-gles2` `a85f5e6d…` (17,030,333 B), `libkandelo_gl.a` `918d42b7…`
+(1,764,848 B), kernel `654c6857…` (3,475,631 B) and GPU executor
+`4c21a854…` (94,982 B), all sha256 prefixes.
+
+- **Readbacks still work (Firefox).** `functional.read_pixels#000` and
+  `functional.fbo#003` to `#007` (selector
+  `functional.read_pixels,functional.fbo`), which hold every
+  `functional.fbo.render` case: 419 cases, 264 Pass, 155 NotSupported,
+  0 Fail, 0 Crash. All 419 statuses equal Slice 4b Task 7's Firefox
+  results for the same cases.
+- **The throttle makes `performance.blend` honest (Chromium).**
+  `KANDELO_CTS_CHUNKS='dEQP-GLES2.performance.blend#000'` with selector
+  `performance`: 13/13 Pass in one attempt. The fill rates are 6.0 to
+  10.3 GPix/s (6,001 to 10,312 MPix/s, median 7,727), where Slice 5 Task
+  1 measured 40.2 to 45.0 TPix/s. The chunk took 46.6 s, 3.5 s of it
+  after entering its last case, against 166.6 s and 135.8 s in Task 1:
+  the long exit tail is gone, as expected once at most about eight
+  submissions per context are in flight. `performance.texture#000` was
+  not rerun.
+
 ### Slice 5 Task 1: the F13 chunks with retirement on GPU completion
 
 Run 2026-11-29 on Playwright headless Chromium 153.0.8010.12 and WebKit
@@ -953,14 +980,15 @@ These are open limits of the stack or of this record, not results.
   Draw-heavy dEQP cases are likely slow for this. The `performance` group
   takes about 22 s a case; that time was not profiled. A change to the checks needs a ruling,
   since they keep one context's refused call from reaching another's.
-- **The `performance` group's numbers are not real.** Since Slice 5
-  Task 1, `glFinish` and every wait return only when the GPU has
-  completed the work. But dEQP's performance measurer never waits: it
-  paces frames by `eglSwapBuffers` on a pbuffer, which has no effect, and
-  kgpu applies no backpressure to pbuffer rendering. The GPU-bound chunks
-  therefore still queue a large backlog (fill rates around 42 TPix/s), which
-  the program now waits for at exit rather than losing the WebGL context
-  (Slice 5 Task 1, above).
+- **The `performance` group's numbers are bounded by the throttle.**
+  dEQP's performance measurer never waits for the GPU: it times the
+  starts of successive `render()` calls, and a pbuffer's `postIterate` is
+  only `glFlush` (Slice 5 Task 1, above). Since Slice 5 Task 2 the driver
+  throttles each context to about eight submissions in flight (ruling
+  F15), so the measured rate follows the GPU: `performance.blend` reports
+  6 to 10 GPix/s on Chromium (Slice 5 Task 2, above). That is the rate of
+  a queue eight submissions deep behind WebGL, not of a native driver, and
+  only `performance.blend` on Chromium has been rerun.
 - **A WebGL context loss ends kgpu for the run.** After a renderer loss
   every later case of the chunk fails at its first GL object, because the
   device is not restarted (architecture, Known gaps).
