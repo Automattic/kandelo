@@ -25,6 +25,10 @@ slice 1's command set. Revisit it with the same bench when commands that
 carry more work per call exist, or when a backend other than WebGL 2 is
 added.
 
+Slice 4b remeasured it with draws
+([2026-11-29](2026-11-29-kgpu-draw-crossing.md)). The decision stands; a
+draw's cost is the backend's per-call `getError`, not the crossing.
+
 ## Environment
 
 - Source: branch `t3/finish-gles3-webgpu-compat` at `cc3e251e7a`, plus

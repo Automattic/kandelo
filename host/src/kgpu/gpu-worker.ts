@@ -128,7 +128,11 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
   }
 }
 
-class GpuShell {
+/** One GPU worker's executor shell: its rings, its `kgpu_backend` import
+ * table and the copies those imports make. Exported only so the crossing
+ * bench (`apps/browser-demos/test/kgpu-crossing-bench.spec.ts`) times draws
+ * through the same import table the worker runs. */
+export class GpuShell {
   readonly #submissions: ByteRing;
   readonly #completions: ByteRing;
   readonly #assembler = new RecordAssembler();

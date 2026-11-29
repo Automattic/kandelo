@@ -243,3 +243,260 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
     expect(result.samplesMs).toHaveLength(REPEATS);
     expect(pageErrors).toEqual([]);
 });
+
+// The draw-heavy variant (slice 4b Task 7): many small draws, each after a
+// uniform change, the shape a sprite or tile renderer submits. Each
+// repetition hands the executor one stream of DRAWS pairs of UniformData
+// (a vec4 color) and Draw (one triangle over the 4x4 surface), so each pair
+// is two backend calls. It runs through the GPU worker's own import table
+// (`GpuShell` in host/src/kgpu/gpu-worker.ts), with the copies its uniform
+// and draw-state imports make, over a group memory that holds the vertex
+// data, the GLSL ES 3.00 sources and the interface table.
+//
+// Four variants run in one page, each with its own executor instance and
+// WebGL context, interleaved repetition by repetition so drift affects all
+// alike: uniform+draw pairs and draws alone, each with the renderer's
+// `getError` as WebGL answers it and replaced by one that answers NO_ERROR
+// without asking the GPU. The difference is what the per-call isolation
+// checks cost (one `getError` per uniform and one per draw); the stubbed
+// variants exist only to measure that, since the checks are what keep one
+// context's refused call from reaching another's. The fixed-function key
+// each draw builds and compares (`fixedWords`, `fixedChanged` in
+// webgl2-backend.ts) is timed alone: the same 14 words, the 31-word
+// `encodeDrawState` and a 45-word comparison, a million times.
+//
+// Each variant reports the submit alone and the submit plus the 4x4
+// readback that follows it (`…Drained`). A renderer that runs WebGL in
+// another process (Chromium's GPU process) does the draws' work there: a
+// synchronous `getError` waits for it inside the submit, while without one
+// it is left queued until the readback. Only the drained figure compares
+// the two fairly.
+const DRAWS = 5_000;
+
+test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, info) => {
+    test.setTimeout(300000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    await page.goto(`/@fs${out}/index.html`);
+    const result = await page.evaluate(async ({ root, out, DRAWS, WARMUP, REPEATS }) => {
+        const abi = await import(`/@fs${root}/host/src/generated/abi.ts`);
+        const { createOffscreenWebgl2, createWebgl2Backend } = await import(`/@fs${root}/host/src/kgpu/webgl2-backend.ts`);
+        const { GpuShell } = await import(`/@fs${root}/host/src/kgpu/gpu-worker.ts`);
+        const { ByteRing } = await import(`/@fs${root}/host/src/device-worker/ring.ts`);
+        const { encodeDrawState, INITIAL_DRAW_STATE } = await import(`/@fs${root}/host/src/kgpu/backend.ts`);
+        const { GPU_EXECUTOR_INITIAL_PAGES, GPU_EXECUTOR_MAX_PAGES } = await import(`/@fs${root}/host/src/kgpu/protocol.ts`);
+        const F = abi.KGPU_RECORD_FIELDS;
+        const CONTEXT = 1;
+        const FLOAT_VEC4 = 0x8b52, INLINE = 0xffff_ffff, MAX_INLINE = 16;
+        const TRIANGLES = 4, FLOAT = 0x1406, ARRAY_BUFFER = 0x8892, STATIC_DRAW = 0x88e4;
+
+        // Stream records in the crates/kgpu-stream wire format, every
+        // payload a list of words. The executor validates every byte.
+        const streamOf = (records: [number, number[]][]) => {
+            const size = 16 + records.reduce((n, [, w]) => n + 8 + 4 * w.length, 0);
+            const bytes = new Uint8Array(size);
+            const v = new DataView(bytes.buffer);
+            let at = 16;
+            for (const [op, words] of records) {
+                v.setUint16(at, op, true); v.setUint16(at + 2, 0, true); v.setUint32(at + 4, 4 * words.length, true);
+                at += 8;
+                for (const word of words) { v.setUint32(at, word >>> 0, true); at += 4; }
+            }
+            // Stream version 16 (crates/kgpu-stream KGPU_STREAM_VERSION).
+            v.setUint32(0, 0x5547_4b4b, true);
+            v.setUint16(4, 16, true);
+            v.setUint32(8, CONTEXT, true);
+            v.setUint32(12, size - 16, true);
+            return bytes;
+        };
+        const bits = (x: number) => new Uint32Array(new Float32Array([x]).buffer)[0]!;
+        const color = (rgba: number[]) => {
+            const data = new Array(MAX_INLINE).fill(0);
+            rgba.forEach((x, i) => { data[i] = bits(x); });
+            return [1, 0, 1, FLOAT_VEC4, INLINE, ...data];
+        };
+
+        // The group memory: what the guest's buffer table entries name.
+        const vertices = new Float32Array([-1, -1, 3, -1, -1, 3]);
+        const vertex = '#version 300 es\nin vec2 a_pos;\nvoid main() { gl_Position = vec4(a_pos, 0.0, 1.0); }\n';
+        const fragment = '#version 300 es\nprecision mediump float;\nuniform vec4 u_color;\nout vec4 o;\n'
+            + 'void main() { o = u_color; }\n';
+        // Interface: attribute 0 "a_pos"; uniform location 0 "u_color" vec4.
+        const iface = new Uint8Array(8 + 12 + 6 + 8);
+        const iv = new DataView(iface.buffer);
+        iv.setUint32(0, 0, true); iv.setUint32(4, 20, true);
+        iv.setUint32(8, 0, true); iv.setUint32(12, 26, true); iv.setUint32(16, FLOAT_VEC4, true);
+        iface.set(new TextEncoder().encode('a_pos\0u_color\0'), 20);
+        const entries = [new Uint8Array(vertices.buffer), new TextEncoder().encode(vertex),
+            new TextEncoder().encode(fragment), iface];
+
+        const setup = streamOf([
+            [5, [1, 4, 4, 0]], // SurfaceCreate(1, 4x4, no depth or stencil)
+            [7, [1]], // SurfaceBind
+            [1, [0, 0, 4, 4]], // Viewport
+            [17, [1]], // BufferCreate
+            [19, [1, vertices.byteLength, STATIC_DRAW, 0, ARRAY_BUFFER]], // BufferData from entry 0
+            [32, [1, 1, 2, 3, 1, 1]], // ProgramCreate(1; entries 1, 2, 3; 1 attribute, 1 uniform)
+            [28, [0, 1, 2, FLOAT, 0, 0, 0]], // AttribPointer(0 <- buffer 1, vec2 float)
+            [29, [0, 1]], // AttribEnable
+            [34, [1]], // ProgramUse
+        ]);
+        const A = [1, 0, 0, 1], B = [0.2, 0.4, 0.6, 1];
+        const pairs: [number, number[]][] = [];
+        const alone: [number, number[]][] = [];
+        for (let i = 0; i < DRAWS; i++) {
+            pairs.push([35, color(i % 2 ? B : A)], [38, [TRIANGLES, 0, 3]]);
+            alone.push([38, [TRIANGLES, 0, 3]]);
+        }
+        // Draws alone keep the last color the setup gives them.
+        const aloneSetup = streamOf([[35, color(B)]]);
+        const streams = { pairs: streamOf(pairs), alone: streamOf(alone) };
+        const expectedPixels = Array.from({ length: 16 }, () => '51,102,153,255').join();
+
+        const submission = (seqno: bigint, streamLen: number, buffers: Uint8Array[], groupAt: number[]) => {
+            const size = abi.KGPU_SUBMISSION_HEADER_SIZE + abi.KGPU_EXTENT_SIZE
+                + buffers.length * (abi.KGPU_BUFFER_HEADER_SIZE + abi.KGPU_EXTENT_SIZE);
+            const r = new Uint8Array(size);
+            const v = new DataView(r.buffer);
+            v.setUint32(F.submission.kind, abi.KGPU_SUBMISSION_SUBMIT, true);
+            v.setUint32(F.submission.context, CONTEXT, true);
+            v.setBigUint64(F.submission.seqno, seqno, true);
+            v.setUint32(F.submission.streamExtentCount, 1, true);
+            v.setUint32(F.submission.bufferCount, buffers.length, true);
+            v.setUint32(abi.KGPU_SUBMISSION_HEADER_SIZE + F.extent.len, streamLen, true);
+            let at = abi.KGPU_SUBMISSION_HEADER_SIZE + abi.KGPU_EXTENT_SIZE;
+            buffers.forEach((b, i) => {
+                v.setUint32(at + F.buffer.access, abi.KGPU_ACCESS_READ, true);
+                v.setUint32(at + F.buffer.extentCount, 1, true);
+                at += abi.KGPU_BUFFER_HEADER_SIZE;
+                v.setBigUint64(at + F.extent.offset, BigInt(groupAt[i]!), true);
+                v.setUint32(at + F.extent.len, b.byteLength, true);
+                at += abi.KGPU_EXTENT_SIZE;
+            });
+            return r;
+        };
+        const create = new Uint8Array(abi.KGPU_SUBMISSION_HEADER_SIZE);
+        const cv = new DataView(create.buffer);
+        cv.setUint32(F.submission.kind, abi.KGPU_SUBMISSION_CONTEXT_CREATE, true);
+        cv.setUint32(F.submission.context, CONTEXT, true);
+        cv.setBigUint64(F.submission.seqno, 1n, true);
+
+        const bytes = await fetch(`/@fs${out}/executor.wasm`).then(response => response.arrayBuffer());
+        // One executor, renderer and context per variant. `stubGetError`
+        // replaces the renderer's getError for this variant only.
+        const instantiate = async (kind: 'pairs' | 'alone', stubGetError: boolean) => {
+            const rendered = createOffscreenWebgl2();
+            if (!rendered) throw new Error('no WebGL 2 on OffscreenCanvas');
+            const backend = createWebgl2Backend(rendered);
+            if (stubGetError) (rendered.gl as unknown as { getError: () => number }).getError = () => 0;
+            const groupMemory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
+            const group = new Uint8Array(groupMemory.buffer);
+            const groupAt: number[] = [];
+            let free = 0;
+            for (const e of entries) { groupAt.push(free); group.set(e, free); free += (e.byteLength + 15) & ~15; }
+            const memory = new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES });
+            const init = {
+                type: 'kandelo.kgpu.worker-init.v1', groupMemory, renderer: 'webgl2',
+                submissions: ByteRing.create().buffer, completions: ByteRing.create().buffer,
+                port: new MessageChannel().port1,
+            };
+            const shell = new GpuShell(init as never, backend, memory, (error: unknown) => { throw error; });
+            const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() });
+            shell.attach(instance.exports as never);
+            const e = instance.exports as unknown as {
+                ge_alloc(len: number): number;
+                ge_handle(record: number, recordLen: number, stream: number, streamLen: number, out: number): number;
+            };
+            const place = (data: Uint8Array) => {
+                const ptr = e.ge_alloc(data.byteLength);
+                new Uint8Array(memory.buffer, ptr, data.byteLength).set(data);
+                return [ptr, data.byteLength] as const;
+            };
+            const outPtr = e.ge_alloc(abi.KGPU_COMPLETION_SIZE);
+            const handle = ([rp, rl]: readonly [number, number], [sp, sl]: readonly [number, number], expected: number) => {
+                if (e.ge_handle(rp, rl, sp, sl, outPtr) !== abi.KGPU_COMPLETION_SIZE) throw new Error('ge_handle refused');
+                const done = new DataView(memory.buffer, outPtr, abi.KGPU_COMPLETION_SIZE);
+                const k = done.getUint32(F.completion.kind, true), status = done.getInt32(F.completion.status, true);
+                if (k !== expected || status !== 0) throw new Error(`${kind}: completion kind ${k} status ${status}`);
+            };
+            const none = [0, 0] as const;
+            handle(place(create), none, abi.KGPU_COMPLETION_CONTEXT_READY);
+            handle(place(submission(2n, setup.byteLength, entries, groupAt)), place(setup), abi.KGPU_COMPLETION_RETIRED);
+            if (kind === 'alone') {
+                handle(place(submission(3n, aloneSetup.byteLength, [], [])), place(aloneSetup), abi.KGPU_COMPLETION_RETIRED);
+            }
+            const stream = streams[kind];
+            const timedRecord = place(submission(4n, stream.byteLength, [], []));
+            const timedStream = place(stream);
+            const pixels = new Uint8Array(4 * 4 * 4);
+            // [the submit alone, the submit and the readback that drains it]
+            return (): [number, number] => {
+                pixels.fill(0);
+                const start = performance.now();
+                handle(timedRecord, timedStream, abi.KGPU_COMPLETION_RETIRED);
+                const handled = performance.now();
+                const read = backend.readPixels(CONTEXT, 0, 0, 4, 4, pixels);
+                const drained = performance.now();
+                if (read !== 0) throw new Error('readback failed');
+                if (pixels.join() !== expectedPixels) throw new Error(`${kind}: surface not drawn: ${pixels.slice(0, 4).join()}`);
+                return [handled - start, drained - start];
+            };
+        };
+        const variants = {
+            pairs: await instantiate('pairs', false),
+            pairsNoGetError: await instantiate('pairs', true),
+            alone: await instantiate('alone', false),
+            aloneNoGetError: await instantiate('alone', true),
+        };
+        const samples: Record<string, number[]> = {};
+        for (const name of Object.keys(variants)) samples[name] = [], samples[`${name}Drained`] = [];
+        for (let i = 0; i < WARMUP + REPEATS; i++) {
+            for (const [name, run] of Object.entries(variants)) {
+                const [handled, drained] = run();
+                if (i >= WARMUP) samples[name]!.push(handled), samples[`${name}Drained`]!.push(drained);
+            }
+        }
+        const stats = (ms: number[], per: number) => {
+            const sorted = [...ms].sort((a, b) => a - b);
+            const median = (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
+            const ns = (x: number) => Math.round(x * 1e6 / per);
+            return { median: ns(median), min: ns(sorted[0]!), max: ns(sorted[sorted.length - 1]!),
+                samplesMs: ms.map(v => Number(v.toFixed(3))) };
+        };
+        const perDraw = Object.fromEntries(Object.entries(samples).map(([k, ms]) => [k, stats(ms, DRAWS)]));
+
+        // The fixed-function key alone, as prepareDraw builds and compares
+        // it per draw (an equal key: the state did not change).
+        const KEY_ITERATIONS = 1_000_000;
+        const key = new Uint32Array(14 + 31), keyFloats = new Float32Array(key.buffer);
+        const held = new Uint32Array(14 + 31);
+        const viewport = [0, 0, 4, 4], scissor = [0, 0, 4, 4], colorMask = [true, true, true, true];
+        let changed = 0;
+        const keyStart = performance.now();
+        for (let n = 0; n < KEY_ITERATIONS; n++) {
+            viewport.forEach((v, i) => { key[i] = v; });
+            scissor.forEach((v, i) => { key[4 + i] = v; });
+            key[8] = 0; key[9] = 1;
+            colorMask.forEach((v, i) => { key[10 + i] = +v; });
+            key[13] = 1;
+            encodeDrawState(INITIAL_DRAW_STATE, key, 14, keyFloats);
+            for (let i = 0; i < key.length; i++) if (held[i] !== key[i]) { changed++; held.set(key); break; }
+        }
+        const keyNs = (performance.now() - keyStart) * 1e6 / KEY_ITERATIONS;
+        return {
+            userAgent: navigator.userAgent,
+            crossOriginIsolated,
+            draws: DRAWS,
+            perDraw,
+            fixedKeyNs: Number(keyNs.toFixed(1)),
+            fixedKeyChanged: changed,
+        };
+    }, { root, out, DRAWS, WARMUP, REPEATS });
+    const report = { engine: info.project.name, ...result };
+    writeFileSync(info.outputPath('draws.json'), JSON.stringify(report, null, 2) + '\n');
+    const brief = Object.fromEntries(Object.entries(result.perDraw).map(([k, v]) => [k, `${v.median} (${v.min}-${v.max})`]));
+    console.log(`kgpu-crossing-draws ${JSON.stringify({ engine: info.project.name, ...brief, fixedKeyNs: result.fixedKeyNs })}`);
+    for (const v of Object.values(result.perDraw)) expect(v.samplesMs).toHaveLength(REPEATS);
+    expect(result.fixedKeyChanged).toBe(1);
+    expect(pageErrors).toEqual([]);
+});
