@@ -279,7 +279,7 @@ class GpuShell {
         if (typeof bytes === "number") throw new Error(`kgpu: uniform values outside executor memory (${bytes})`);
         // A copy of its own, aligned for the renderer's typed views.
         const values = new Uint32Array(bytes.slice().buffer);
-        b.uniform(context >>> 0, program >>> 0, location >>> 0, type >>> 0, count >>> 0, values);
+        return b.uniform(context >>> 0, program >>> 0, location >>> 0, type >>> 0, count >>> 0, values);
       },
       read_buffer: (context: number, buffer: number, twin: number, offset: number, extents: number, count: number) =>
         this.#readBuffer(context >>> 0, buffer >>> 0, twin >>> 0, offset >>> 0, extents >>> 0, count >>> 0),

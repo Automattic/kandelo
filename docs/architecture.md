@@ -7701,7 +7701,7 @@ described under
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 12`) |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 13`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, and one completion per record |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and writing read-back pixels at the extents a record names |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
@@ -8310,8 +8310,9 @@ fragment, interface, attributes, uniforms}` without waiting, under a new
 executor name, from three READ entries: the GLSL ES 3.00 sources
 `kandelo-glsl` emitted for the link, and an interface table
 (`kgpu_stream::prog::Interface`: (location, name offset) pairs for each
-emitted vertex input and each driver uniform location, then the
-NUL-terminated names). The executor copies the table into its own memory
+emitted vertex input, (location, name offset, GL type) triples for each
+driver uniform location (stream version 13), then the NUL-terminated
+names). The executor copies the table into its own memory
 (`read_guest`) and checks it before the stream runs: locations in
 increasing order, attributes below 16, names of 1 to 1,024 bytes of GLSL
 identifier and path characters, at most 1 MiB in all. A stream's tables
@@ -8368,13 +8369,43 @@ after `sync_program`, which sends one `UniformData {program, location,
 count, type, src, data[16]}` per run of changed elements of one uniform,
 the values inline when there are at most 16 words and from a staging copy
 otherwise. The executor checks the program is live, the type is one of
-`kgpu_stream::uni::TYPES`, every location of the run is in the program's
-interface table, and the values are inline exactly when they fit; it
-reads staged values once into its memory. The WebGL 2 backend sets the
-uniform with the call of its type, installing the program for the call
-and the context's again after; an upload to a location WebGL found
-inactive (unreached from `main`, resolved to null) does nothing, while the
-driver keeps modeling its value. At a draw, `Objects::sampler_conflict`
+`kgpu_stream::uni::TYPES` and is the type the program's interface table
+gives every location of the run, a sampler's units are below 32 (a sampler
+run is always inline: a stage links at most 16), the words the record
+does not use are zero, and the values are inline exactly when they fit;
+it reads staged values once into its memory, straight into the words.
+Each live program's locations are kept as a fixed 512-byte bitset with a
+type byte per named location. The WebGL 2 backend sets the uniform with
+the call of its type, installing the program for the call and then what
+GL held before; an upload WebGL refuses is reported (`status()`), so the
+context faults with `EPROTO` rather than leaving an error pending in the
+GL context that every kgpu context shares. An upload to a location WebGL
+found inactive (unreached from `main`, resolved to null) does nothing,
+while the driver keeps modeling its value.
+
+All kgpu contexts share one WebGL 2 context, so the backend keeps one
+record of what that context holds (`held` in `webgl2-backend.ts`): the
+program installed, the vertex array object, the draw and read framebuffer
+and renderbuffer bindings, the array, copy-read and copy-write buffer
+bindings, each vertex array object's element buffer, the active texture
+unit and each unit's bindings, and the current vertex attribute values.
+Every bind goes through it and compares against what GL holds, not
+against what one kgpu context last asked for, and deleting an object
+clears what GL unbinds with it. A context's program is recorded by
+`ProgramUse` and installed by its own work, never assumed to be GL's.
+
+Ruling F9 bounds the executor's persistent memory. Every context's
+tables (surfaces, textures, buffers and their stores, renderbuffers,
+framebuffer objects, program names and location bitsets) are accounted
+against one ceiling across all contexts, `PERSISTENT_CEILING` (8 MiB). A
+stream whose tables would pass it faults only its own context, with
+`ENOMEM`, before anything runs; the guest driver cannot predict that and
+reports a lost context. Each stream's own work (its commands, interface
+copies, the copy-on-write clones of one context's tables while it is
+planned, a staged uniform run, a sub-copy's chunks) is bounded per stream
+and kept within the memory the ceiling leaves free: those allocations,
+`BTreeMap` inserts and `Cow::to_mut` clones included, have no fallible
+form. At a draw, `Objects::sampler_conflict`
 names a unit that active samplers of different types share, which the
 draw refuses with `GL_INVALID_OPERATION` (§2.10.5).
 

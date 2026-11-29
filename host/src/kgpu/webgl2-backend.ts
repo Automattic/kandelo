@@ -93,6 +93,7 @@ const GL = {
   FRAGMENT_SHADER: 0x8b30,
   COMPILE_STATUS: 0x8b81,
   LINK_STATUS: 0x8b82,
+  TEXTURE0: 0x84c0,
 } as const;
 
 /** The subset of `WebGL2RenderingContext` the backend uses. */
@@ -128,6 +129,7 @@ export interface KgpuGl {
   createTexture(): unknown;
   deleteTexture(texture: unknown): void;
   bindTexture(target: number, texture: unknown): void;
+  activeTexture(texture: number): void;
   texImage2D(target: number, level: number, internalformat: number, width: number, height: number, border: number,
     format: number, type: number, pixels: ArrayBufferView | null): void;
   texSubImage2D(target: number, level: number, x: number, y: number, width: number, height: number,
@@ -317,10 +319,117 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     onLost?.();
   });
   const isLost = () => lost || gl.isContextLost();
+  /** What the one GL context holds now, for the bindings and the program
+   * GL keeps context-wide. Every kgpu context shares the GL context, so a
+   * binding one context's call made is still in place when another's runs:
+   * each call binds what it needs through these helpers, which compare and
+   * restore against what GL actually holds, never against what a kgpu
+   * context last asked for. Deleting an object GL holds unbinds it, as
+   * WebGL 2 does for the current context (ES 3.0.6 §2.10.1, §3.8.14,
+   * §4.4.1); an element buffer binding is vertex array object state, kept
+   * per vertex array object. */
+  const held = {
+    program: null as unknown,
+    vertexArray: null as unknown,
+    drawFramebuffer: null as unknown,
+    readFramebuffer: null as unknown,
+    renderbuffer: null as unknown,
+    buffers: new Map<number, unknown>(),
+    /** Each vertex array object's ELEMENT_ARRAY_BUFFER binding. */
+    elements: new Map<unknown, unknown>(),
+    activeUnit: 0,
+    /** Each unit's bindings, keyed `unit * 2 + (cube ? 1 : 0)`. */
+    textures: new Map<number, unknown>(),
+    /** Each generic attribute's current value, as GL holds it. */
+    current: (() => {
+      const current = new Float32Array(ATTRIBS * 4);
+      for (let i = 3; i < current.length; i += 4) current[i] = 1;
+      return current;
+    })(),
+  };
+  const useProgram = (program: unknown) => {
+    if (held.program === program) return;
+    gl.useProgram(program);
+    held.program = program;
+  };
+  const bindVertexArray = (vertexArray: unknown) => {
+    if (held.vertexArray === vertexArray) return;
+    gl.bindVertexArray(vertexArray);
+    held.vertexArray = vertexArray;
+  };
+  const bindFramebuffer = (target: number, framebuffer: unknown) => {
+    const draw = target !== GL.READ_FRAMEBUFFER, read = target !== GL.DRAW_FRAMEBUFFER;
+    if ((!draw || held.drawFramebuffer === framebuffer) && (!read || held.readFramebuffer === framebuffer)) return;
+    gl.bindFramebuffer(target, framebuffer);
+    if (draw) held.drawFramebuffer = framebuffer;
+    if (read) held.readFramebuffer = framebuffer;
+  };
+  const bindRenderbuffer = (renderbuffer: unknown) => {
+    if (held.renderbuffer === renderbuffer) return;
+    gl.bindRenderbuffer(GL.RENDERBUFFER, renderbuffer);
+    held.renderbuffer = renderbuffer;
+  };
+  /** Bind `buffer` at `target`; an element binding goes to the vertex array
+   * object GL holds now. */
+  const bindBuffer = (target: number, buffer: unknown) => {
+    if (target === GL.ELEMENT_ARRAY_BUFFER) {
+      if (held.elements.get(held.vertexArray) === buffer) return;
+      gl.bindBuffer(target, buffer);
+      held.elements.set(held.vertexArray, buffer);
+      return;
+    }
+    if (held.buffers.get(target) === buffer) return;
+    gl.bindBuffer(target, buffer);
+    held.buffers.set(target, buffer);
+  };
+  const activeTexture = (unit: number) => {
+    if (held.activeUnit === unit) return;
+    gl.activeTexture(GL.TEXTURE0 + unit);
+    held.activeUnit = unit;
+  };
+  /** Bind `texture` to `target` of the active unit. */
+  const bindTextureObject = (target: number, texture: unknown) => {
+    const key = held.activeUnit * 2 + (target === GL.TEXTURE_CUBE_MAP ? 1 : 0);
+    if (held.textures.get(key) === texture) return;
+    gl.bindTexture(target, texture);
+    held.textures.set(key, texture);
+  };
+  const vertexAttrib = (index: number, x: number, y: number, z: number, w: number) => {
+    const at = index * 4, c = held.current;
+    // Bitwise, so -0 and NaN are set again rather than taken as equal.
+    const same = (i: number, v: number) => Object.is(c[at + i], Math.fround(v));
+    if (same(0, x) && same(1, y) && same(2, z) && same(3, w)) return;
+    gl.vertexAttrib4f(index, x, y, z, w);
+    c.set([x, y, z, w], at);
+  };
+  /** What deleting each kind of object unbinds from what GL holds. */
+  const deleteBuffer = (buffer: unknown) => {
+    gl.deleteBuffer(buffer);
+    for (const [target, b] of held.buffers) if (b === buffer) held.buffers.delete(target);
+    if (held.elements.get(held.vertexArray) === buffer) held.elements.delete(held.vertexArray);
+  };
+  const deleteTexture = (texture: unknown) => {
+    gl.deleteTexture(texture);
+    for (const [key, t] of held.textures) if (t === texture) held.textures.delete(key);
+  };
+  const deleteFramebuffer = (framebuffer: unknown) => {
+    gl.deleteFramebuffer(framebuffer);
+    if (held.drawFramebuffer === framebuffer) held.drawFramebuffer = null;
+    if (held.readFramebuffer === framebuffer) held.readFramebuffer = null;
+  };
+  const deleteRenderbuffer = (renderbuffer: unknown) => {
+    gl.deleteRenderbuffer(renderbuffer);
+    if (held.renderbuffer === renderbuffer) held.renderbuffer = null;
+  };
+  const deleteVertexArray = (vertexArray: unknown) => {
+    gl.deleteVertexArray(vertexArray);
+    held.elements.delete(vertexArray);
+    if (held.vertexArray === vertexArray) held.vertexArray = null;
+  };
   const release = (surface: Surface) => {
-    gl.deleteFramebuffer(surface.framebuffer);
-    gl.deleteRenderbuffer(surface.renderbuffer);
-    if (surface.depthStencil) gl.deleteRenderbuffer(surface.depthStencil);
+    deleteFramebuffer(surface.framebuffer);
+    deleteRenderbuffer(surface.renderbuffer);
+    if (surface.depthStencil) deleteRenderbuffer(surface.depthStencil);
   };
   /** Bind the context's target for GL work: its bound framebuffer object,
    * else its bound surface's framebuffer. */
@@ -328,14 +437,14 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     const state = contexts.get(context);
     const framebuffer = state?.boundFramebuffer?.framebuffer ?? state?.bound?.framebuffer;
     if (!state || !framebuffer) return null;
-    gl.bindFramebuffer(GL.FRAMEBUFFER, framebuffer);
+    bindFramebuffer(GL.FRAMEBUFFER, framebuffer);
     return state;
   };
   /** Bind the context's texture `name` to its target for GL work. */
   const bindTexture = (context: number, name: number): Texture | null => {
     const texture = contexts.get(context)?.textures.get(name);
     if (!texture) return null;
-    gl.bindTexture(texture.target, texture.texture);
+    bindTextureObject(texture.target, texture.texture);
     return texture;
   };
   /** WebGL 2 takes 16-bit packed pixels only as a Uint16Array. */
@@ -351,7 +460,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   const bindUploadVertexArray = (): boolean => {
     uploadVertexArray ??= gl.createVertexArray();
     if (!uploadVertexArray) return false;
-    gl.bindVertexArray(uploadVertexArray);
+    bindVertexArray(uploadVertexArray);
     return true;
   };
   /** Bind twin `twin` of the context's buffer `name` for a store or a
@@ -362,11 +471,11 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     const buffer = contexts.get(context)?.buffers.get(name)?.[twin];
     if (!buffer) return -ENOENT;
     if (twin === OTHER) {
-      gl.bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
+      bindBuffer(GL.COPY_WRITE_BUFFER, buffer);
       return GL.COPY_WRITE_BUFFER;
     }
     if (!bindUploadVertexArray()) return -ENOMEM;
-    gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, buffer);
+    bindBuffer(GL.ELEMENT_ARRAY_BUFFER, buffer);
     return GL.ELEMENT_ARRAY_BUFFER;
   };
   /** The executor validated the call, so a GL error means the renderer
@@ -386,12 +495,20 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (!state) return;
       contexts.delete(context);
       for (const surface of state.surfaces.values()) release(surface);
-      for (const texture of state.textures.values()) gl.deleteTexture(texture.texture);
-      for (const twins of state.buffers.values()) for (const buffer of twins) if (buffer) gl.deleteBuffer(buffer);
-      gl.deleteVertexArray(state.vertexArray);
-      for (const fbo of state.framebuffers.values()) gl.deleteFramebuffer(fbo.framebuffer);
-      for (const renderbuffer of state.renderbuffers.values()) gl.deleteRenderbuffer(renderbuffer);
-      for (const { program } of state.programs.values()) gl.deleteProgram(program);
+      for (const texture of state.textures.values()) deleteTexture(texture.texture);
+      // Each element twin is detached from the upload vertex array object
+      // by deleting it with that bound; the context's own vertex array
+      // object goes with it.
+      if (uploadVertexArray) bindVertexArray(uploadVertexArray);
+      for (const twins of state.buffers.values()) for (const buffer of twins) if (buffer) deleteBuffer(buffer);
+      deleteVertexArray(state.vertexArray);
+      for (const fbo of state.framebuffers.values()) deleteFramebuffer(fbo.framebuffer);
+      for (const renderbuffer of state.renderbuffers.values()) deleteRenderbuffer(renderbuffer);
+      for (const { program } of state.programs.values()) {
+        // A program GL holds stays installed until another is; none is.
+        if (held.program === program) useProgram(null);
+        gl.deleteProgram(program);
+      }
     },
     createSurface(context, name, width, height, depthBits, stencilBits) {
       const state = contexts.get(context);
@@ -408,12 +525,12 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
         release(surface);
         return -ENOMEM;
       }
-      gl.bindRenderbuffer(GL.RENDERBUFFER, renderbuffer);
+      bindRenderbuffer(renderbuffer);
       gl.renderbufferStorage(GL.RENDERBUFFER, GL.RGBA8, width, height);
-      gl.bindFramebuffer(GL.FRAMEBUFFER, framebuffer);
+      bindFramebuffer(GL.FRAMEBUFFER, framebuffer);
       gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, renderbuffer);
       if (depth) {
-        gl.bindRenderbuffer(GL.RENDERBUFFER, depthStencil);
+        bindRenderbuffer(depthStencil);
         gl.renderbufferStorage(GL.RENDERBUFFER, depth[0], width, height);
         gl.framebufferRenderbuffer(GL.FRAMEBUFFER, depth[1], GL.RENDERBUFFER, depthStencil);
       }
@@ -519,7 +636,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       const texture = state?.textures.get(name);
       if (!state || !texture) return;
       state.textures.delete(name);
-      gl.deleteTexture(texture.texture);
+      deleteTexture(texture.texture);
     },
     textureImage(context, name, face, level, internalformat, width, height, format, type, pixels) {
       const texture = bindTexture(context, name);
@@ -552,7 +669,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (!texture || !target(context)) return -ENOENT;
       blitTarget ??= gl.createFramebuffer();
       if (!blitTarget) return -ENOMEM;
-      gl.bindFramebuffer(GL.DRAW_FRAMEBUFFER, blitTarget);
+      bindFramebuffer(GL.DRAW_FRAMEBUFFER, blitTarget);
       gl.framebufferTexture2D(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, face, texture.texture, level);
       let result: number;
       if (gl.checkFramebufferStatus(GL.DRAW_FRAMEBUFFER) === GL.FRAMEBUFFER_COMPLETE) {
@@ -569,7 +686,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
         result = gl.getError() === GL.NO_ERROR && !isLost() ? -ENOTSUP : -EIO;
       }
       gl.framebufferTexture2D(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, null, 0);
-      gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+      bindFramebuffer(GL.FRAMEBUFFER, null);
       return result;
     },
     textureParam(context, name, pname, value) {
@@ -609,9 +726,9 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       // hold this twin is bound first: the context's, whose arrays read the
       // other-data twin, or the upload VAO, which holds an element twin's
       // binding. A VAO left holding a deleted twin would keep it alive.
-      if (twin === OTHER) gl.bindVertexArray(state.vertexArray);
-      else if (uploadVertexArray) gl.bindVertexArray(uploadVertexArray);
-      gl.deleteBuffer(twins[twin]);
+      if (twin === OTHER) bindVertexArray(state.vertexArray);
+      else if (uploadVertexArray) bindVertexArray(uploadVertexArray);
+      deleteBuffer(twins[twin]);
       twins[twin] = null;
       if (!twins[OTHER] && !twins[ELEMENT]) state.buffers.delete(name);
     },
@@ -634,7 +751,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       // Both types may be bound for reading at COPY_READ_BUFFER. The read
       // waits for the GPU's earlier writes, in this worker only: the guest
       // does not wait.
-      gl.bindBuffer(GL.COPY_READ_BUFFER, twins[from]);
+      bindBuffer(GL.COPY_READ_BUFFER, twins[from]);
       const bytes = new Uint8Array(size);
       gl.getBufferSubData(GL.COPY_READ_BUFFER, 0, bytes);
       if (gl.getError() !== GL.NO_ERROR) return -EIO;
@@ -649,7 +766,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       // Either type may be read at COPY_READ_BUFFER. The read waits for
       // the GPU's earlier writes to it, in this worker; the guest waits
       // for the submission.
-      gl.bindBuffer(GL.COPY_READ_BUFFER, buffer);
+      bindBuffer(GL.COPY_READ_BUFFER, buffer);
       gl.getBufferSubData(GL.COPY_READ_BUFFER, offset, out);
       return status();
     },
@@ -714,28 +831,32 @@ ${fragment}`);
       const program = state?.programs.get(name);
       if (!state || !program) return;
       state.programs.delete(name);
+      // The executor never destroys the program its context uses, but GL
+      // may still hold it for a call of another context's: install none.
+      if (held.program === program.program) useProgram(null);
       gl.deleteProgram(program.program);
     },
     useProgram(context, name) {
       const state = contexts.get(context);
       if (!state) return;
+      // GL's program is installed per call (`useProgram`); this is the
+      // context's, which its draws install.
       state.program = name;
-      gl.useProgram(state.programs.get(name)?.program ?? null);
     },
     uniform(context, name, location, type, _count, values) {
       const state = contexts.get(context);
       const program = state?.programs.get(name);
       const call = UNIFORM_CALLS[type];
-      if (!state || !program || !call) return;
+      if (!state || !program || !call) return -ENOENT;
       // Null: WebGL found the uniform inactive (unreached from main), so
       // setting it has no effect; the guest driver keeps its value.
       const where = program.uniforms.get(location);
-      if (!where) return;
+      if (!where) return 0;
       // WebGL sets the uniforms of the program in use, which is GL state
-      // all contexts share: install this one for the call, then the
-      // context's again.
-      const installed = state.programs.get(state.program)?.program ?? null;
-      if (installed !== program.program) gl.useProgram(program.program);
+      // all contexts share: install this one for the call, then whatever
+      // GL held before it (each context's draws install their own).
+      const installed = held.program;
+      useProgram(program.program);
       const [kind, n] = call;
       const floats = new Float32Array(values.buffer, values.byteOffset, values.length);
       const ints = new Int32Array(values.buffer, values.byteOffset, values.length);
@@ -748,21 +869,23 @@ ${fragment}`);
       } else {
         [gl.uniform1iv, gl.uniform2iv, gl.uniform3iv, gl.uniform4iv][n - 1]!.call(gl, where, ints);
       }
-      if (installed !== program.program) gl.useProgram(installed);
+      useProgram(installed);
+      // A refusal is reported, not left pending for another context's call.
+      return status();
     },
     attribPointer(context, index, name, size, type, normalized, stride, offset) {
       const state = contexts.get(context);
       const buffer = state?.buffers.get(name)?.[OTHER];
       if (!state || !buffer) return -ENOENT;
-      gl.bindVertexArray(state.vertexArray);
-      gl.bindBuffer(GL.ARRAY_BUFFER, buffer);
+      bindVertexArray(state.vertexArray);
+      bindBuffer(GL.ARRAY_BUFFER, buffer);
       gl.vertexAttribPointer(index, size, type, normalized !== 0, stride, offset);
       return status();
     },
     attribEnable(context, index, enabled) {
       const state = contexts.get(context);
       if (!state) return;
-      gl.bindVertexArray(state.vertexArray);
+      bindVertexArray(state.vertexArray);
       if (enabled !== 0) gl.enableVertexAttribArray(index);
       else gl.disableVertexAttribArray(index);
     },
@@ -770,7 +893,7 @@ ${fragment}`);
       const state = contexts.get(context);
       if (!state || index >= ATTRIBS) return;
       state.current.set([x, y, z, w], index * 4);
-      gl.vertexAttrib4f(index, x, y, z, w);
+      vertexAttrib(index, x, y, z, w);
     },
     createRenderbuffer(context, name) {
       const state = contexts.get(context);
@@ -786,13 +909,13 @@ ${fragment}`);
       const state = contexts.get(context);
       if (!state?.renderbuffers.has(name)) return;
       // The executor detached it from every framebuffer object first.
-      gl.deleteRenderbuffer(state.renderbuffers.get(name));
+      deleteRenderbuffer(state.renderbuffers.get(name));
       state.renderbuffers.delete(name);
     },
     renderbufferStorage(context, name, internalformat, width, height) {
       const renderbuffer = contexts.get(context)?.renderbuffers.get(name);
       if (!renderbuffer) return -ENOENT;
-      gl.bindRenderbuffer(GL.RENDERBUFFER, renderbuffer);
+      bindRenderbuffer(renderbuffer);
       gl.renderbufferStorage(GL.RENDERBUFFER, internalformat, width, height);
       return status();
     },
@@ -812,13 +935,13 @@ ${fragment}`);
       if (!state || !fbo) return;
       state.framebuffers.delete(name);
       if (state.boundFramebuffer === fbo) state.boundFramebuffer = null;
-      gl.deleteFramebuffer(fbo.framebuffer);
+      deleteFramebuffer(fbo.framebuffer);
     },
     framebufferAttach(context, name, attachment, kind, object, attachTarget, level) {
       const state = contexts.get(context);
       const fbo = state?.framebuffers.get(name);
       if (!state || !fbo) return -ENOENT;
-      gl.bindFramebuffer(GL.FRAMEBUFFER, fbo.framebuffer);
+      bindFramebuffer(GL.FRAMEBUFFER, fbo.framebuffer);
       if (kind === GL.RENDERBUFFER) {
         const renderbuffer = state.renderbuffers.get(object);
         if (!renderbuffer) return -ENOENT;

@@ -221,7 +221,7 @@ unsafe extern "C" {
     /// `values_ptr` and `value_count` are 32-bit words in executor memory
     /// (`Backend::uniform`).
     #[link_name = "uniform"]
-    fn import_uniform(context: u32, program: u32, location: u32, type_: u32, count: u32, values_ptr: u32, value_count: u32);
+    fn import_uniform(context: u32, program: u32, location: u32, type_: u32, count: u32, values_ptr: u32, value_count: u32) -> i32;
     /// Writes the region across the extents (`Backend::read_buffer`).
     #[link_name = "read_buffer"]
     fn import_read_buffer(context: u32, buffer: u32, twin: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
@@ -494,8 +494,8 @@ impl Backend for ImportBackend {
     fn use_program(&mut self, context: u32, name: u32) {
         unsafe { import_use_program(context, name) }
     }
-    fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]) {
-        unsafe { import_uniform(context, program, location, type_, count, values.as_ptr() as u32, values.len() as u32) }
+    fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]) -> Result<(), i32> {
+        status(unsafe { import_uniform(context, program, location, type_, count, values.as_ptr() as u32, values.len() as u32) })
     }
     fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32> {
         status(unsafe { import_read_buffer(context, buffer, twin as u32, offset, dst.as_ptr() as u32, dst.len() as u32) })

@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0xcu)
+#define KGPU_STREAM_VERSION (0xdu)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -170,8 +170,9 @@ struct __attribute__((packed)) kgpu_attrib_pointer { uint32_t index, buffer; int
 struct __attribute__((packed)) kgpu_attrib_enable { uint32_t index, enabled; };
 struct __attribute__((packed)) kgpu_attrib_current { uint32_t index; float value[4]; };
 /* Programs (stream version 11): GLSL ES 3.00 sources in entries `vertex` and
- * `fragment`; entry `interface` holds `attributes` then `uniforms`
- * (location, name offset) pairs and NUL-terminated names. */
+ * `fragment`; entry `interface` holds `attributes` (location, name offset)
+ * pairs, then `uniforms` (location, name offset, GL type) triples (version
+ * 13), and NUL-terminated names. */
 struct __attribute__((packed)) kgpu_program_create { uint32_t program, vertex, fragment, interface, attributes, uniforms; };
 struct __attribute__((packed)) kgpu_program_destroy { uint32_t program; };
 /* 0: no program. */

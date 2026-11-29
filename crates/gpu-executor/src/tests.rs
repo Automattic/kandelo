@@ -2315,7 +2315,7 @@ fn disabled_array_uses_current_value() {
 
 /// A program's sources at 0x100 and 0x200 of the recording backend's
 /// guest memory, and its interface table at 0x400, as entries 0, 1 and 2.
-fn program_memory(exec: &mut Executor<RecordingBackend>, attributes: &[(u32, &str)], uniforms: &[(u32, &str)]) -> [Extent; 3] {
+fn program_memory(exec: &mut Executor<RecordingBackend>, attributes: &[(u32, &str)], uniforms: &[(u32, &str, u32)]) -> [Extent; 3] {
     let len = kgpu_stream::prog::interface_len(attributes, uniforms).unwrap();
     let guest = &mut exec.backend_mut().guest;
     guest.resize(0x400 + len, 0);
@@ -2344,7 +2344,7 @@ fn use_and_destroy_lifecycle() {
     let mut exec = recording();
     create(&mut exec, 7);
     let attributes = [(0, "_kpos"), (3, "_ga3")];
-    let uniforms = [(0, "_ku"), (2, "_kl[1]._kk")];
+    let uniforms = [(0, "_ku", uni::FLOAT), (2, "_kl[1]._kk", uni::FLOAT)];
     let memory = program_memory(&mut exec, &attributes, &uniforms);
     let commands = [create_program(5, 2, 2), Command::ProgramUse { program: 5 }];
     assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
@@ -2358,7 +2358,7 @@ fn use_and_destroy_lifecycle() {
                 vertex: vec![ext(0x100, 8)],
                 fragment: vec![ext(0x200, 6)],
                 attributes: owned(&attributes),
-                uniforms: owned(&uniforms),
+                uniforms: uniforms.iter().map(|&(l, n, _)| (l, n.to_string())).collect(),
             },
             Call::UseProgram { context: 7, program: 5 },
         ]
@@ -2402,7 +2402,7 @@ fn malformed_program_records_fault_before_running() {
     // runs: counts that disagree with it, a name it refuses, and a table
     // or source that is not a READ entry each fault the context.
     let attributes = [(1, "_ka")];
-    let uniforms = [(0, "_ku")];
+    let uniforms = [(0, "_ku", uni::FLOAT)];
     for (command, memory_edit, status) in [
         (create_program(5, 2, 1), None, EINVAL),
         (create_program(5, 1, 1), Some((0x400 + 16, b' ')), EINVAL),
@@ -2473,7 +2473,7 @@ fn interface_bytes_are_bounded_per_stream() {
     // naming one large entry would otherwise fill executor memory.
     use kgpu_stream::prog::{MAX_INTERFACE_BYTES, MAX_STREAM_INTERFACE_BYTES};
     let attributes = [(1, "_ka")];
-    let uniforms = [(0, "_ku")];
+    let uniforms = [(0, "_ku", uni::FLOAT)];
     // A table entry of `len` bytes, the table at its start.
     let memory_of = |exec: &mut Executor<RecordingBackend>, len: usize| {
         let mut memory = program_memory(exec, &attributes, &uniforms);
@@ -2535,7 +2535,7 @@ fn uniform_data_uploads_inline_and_staged() {
     use kgpu_stream::uni::{FLOAT_MAT4, FLOAT_VEC4, INLINE, SAMPLER_2D};
     let mut exec = recording();
     create(&mut exec, 7);
-    let uniforms = [(0, "_ku"), (1, "_km[0]"), (2, "_km[1]"), (4, "_ks")];
+    let uniforms = [(0, "_ku", uni::FLOAT_VEC4), (1, "_km[0]", uni::FLOAT_MAT4), (2, "_km[1]", uni::FLOAT_MAT4), (4, "_ks", uni::SAMPLER_2D)];
     let memory = program_memory(&mut exec, &[], &uniforms);
     // 32 words at 0x800, entry 3.
     let words: Vec<u32> = (0..32).map(|i| (i as f32).to_bits()).collect();
@@ -2582,8 +2582,11 @@ fn malformed_uniform_data_faults_before_running() {
     // 2.0 uniform type, a count of elements whose every location the
     // program's interface table holds, and values inline exactly when
     // they fit the record, else in a READ entry holding them.
-    use kgpu_stream::uni::{FLOAT, FLOAT_MAT4, FLOAT_VEC4, INLINE};
-    let uniforms = [(0, "_ku"), (1, "_km[0]"), (2, "_km[1]"), (4, "_ks")];
+    use kgpu_stream::uni::{FLOAT, FLOAT_MAT4, FLOAT_VEC4, INLINE, SAMPLER_2D};
+    let mut stray = [0u32; uni::MAX_INLINE as usize];
+    stray[4] = 1;
+    let stray = Command::UniformData(kgpu_stream::UniformData { program: 5, location: 0, count: 1, type_: FLOAT_VEC4, src: INLINE, data: stray });
+    let uniforms = [(0, "_ku", uni::FLOAT_VEC4), (1, "_km[0]", uni::FLOAT_MAT4), (2, "_km[1]", uni::FLOAT_MAT4), (4, "_ks", uni::SAMPLER_2D)];
     let small = [ext(0x800, 64)];
     let write = [ext(0x800, 128)];
     for (upload, entry, status) in [
@@ -2598,6 +2601,12 @@ fn malformed_uniform_data_faults_before_running() {
         (uniform(5, 1, 2, FLOAT_MAT4, 3, &[]), (KGPU_ACCESS_READ, &small), EINVAL),
         (uniform(5, 1, 2, FLOAT_MAT4, 3, &[]), (KGPU_ACCESS_WRITE, &write), EINVAL),
         (uniform(5, 1, 2, FLOAT_MAT4, 4, &[]), (KGPU_ACCESS_READ, &write), EINVAL),
+        // Version 13: the type the table gives each location.
+        (uniform(5, 0, 1, FLOAT, INLINE, &[0]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (uniform(5, 4, 1, FLOAT, INLINE, &[0]), (KGPU_ACCESS_READ, &small), EINVAL),
+        // A sampler unit WebGL refuses, a word the record does not use.
+        (uniform(5, 4, 1, SAMPLER_2D, INLINE, &[32]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (stray, (KGPU_ACCESS_READ, &small), EINVAL),
     ] {
         let mut exec = recording();
         create(&mut exec, 7);
@@ -2618,12 +2627,76 @@ fn malformed_uniform_data_faults_before_running() {
     let memory = program_memory(&mut exec, &[], &uniforms);
     let commands = [
         create_program(5, 0, 4),
-        uniform(5, 4, 1, FLOAT, INLINE, &[0]),
+        uniform(5, 4, 1, SAMPLER_2D, INLINE, &[31]),
         Command::ProgramDestroy { program: 5 },
         create_program(5, 0, 1),
-        uniform(5, 4, 1, FLOAT, INLINE, &[0]),
+        uniform(5, 4, 1, SAMPLER_2D, INLINE, &[0]),
     ];
     let before = exec.backend().calls.len();
     assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
     assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }]);
+}
+
+#[test]
+fn a_refused_uniform_upload_faults_its_context_with_eproto() {
+    // An error WebGL leaves after an upload would stay pending in the GL
+    // context all kgpu contexts share; the backend reports it, and the
+    // uploading context faults alone.
+    use kgpu_stream::uni::{FLOAT, INLINE};
+    let mut exec = recording();
+    create(&mut exec, 7);
+    create(&mut exec, 8);
+    let uniforms = [(0, "_ku", FLOAT)];
+    let memory = program_memory(&mut exec, &[], &uniforms);
+    assert_eq!(run_program(&mut exec, 1, &[create_program(5, 0, 1)], &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    exec.backend_mut().uniform_result = Err(EINVAL);
+    let s = encode(&[uniform(5, 0, 1, FLOAT, INLINE, &[0])]);
+    assert_eq!(run_with(&mut exec, 2, &s, &[]), completion(CompletionKind::ContextLost, 7, 2, EPROTO));
+    exec.backend_mut().uniform_result = Ok(());
+    let s = encode_for(8, &[Command::BufferCreate { buffer: 1 }]);
+    assert_eq!(run(&mut exec, 8, 1, &s), completion(CompletionKind::Retired, 8, 1, 0));
+}
+
+#[test]
+fn persistent_tables_are_bounded_across_contexts() {
+    // Ruling F9: every context's tables together stay under the ceiling.
+    // A context near it leaves another working; a stream that would pass
+    // it faults its own context alone, with ENOMEM, before anything runs.
+    let mut exec = recording();
+    exec.set_ceiling(64 << 10);
+    create(&mut exec, 7);
+    create(&mut exec, 8);
+    let base = exec.persistent_bytes();
+    // Context 7 creates buffers until about 6 KiB of the ceiling are left.
+    let mut name = 1;
+    let mut seqno = 1;
+    while exec.persistent_bytes() + (8 << 10) < 64 << 10 {
+        let commands: Vec<Command> = (name..name + 32).map(|buffer| Command::BufferCreate { buffer }).collect();
+        name += 32;
+        assert_eq!(run(&mut exec, 7, seqno, &encode_for(7, &commands)), completion(CompletionKind::Retired, 7, seqno, 0));
+        seqno += 1;
+    }
+    let near = exec.persistent_bytes();
+    assert!(near > base + (48 << 10), "{near}");
+    // Context 8 still works.
+    assert_eq!(
+        run(&mut exec, 8, 1, &encode_for(8, &[Command::TextureCreate { texture: 1, target: tex::TEXTURE_2D }])),
+        completion(CompletionKind::Retired, 8, 1, 0)
+    );
+    // Context 7's next 256 buffers would pass the ceiling: it faults, runs
+    // nothing, and its bytes are released.
+    let before = exec.backend().calls.len();
+    let commands: Vec<Command> = (name..name + 256).map(|buffer| Command::BufferCreate { buffer }).collect();
+    assert_eq!(run(&mut exec, 7, seqno, &encode_for(7, &commands)), completion(CompletionKind::ContextLost, 7, seqno, ENOMEM));
+    assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }]);
+    assert!(exec.persistent_bytes() < base, "context 7's tables are released");
+    // Context 8 is unaffected.
+    assert_eq!(
+        run(&mut exec, 8, 2, &encode_for(8, &[Command::TextureDestroy { texture: 1 }])),
+        completion(CompletionKind::Retired, 8, 2, 0)
+    );
+}
+
+fn encode_for(context: u32, commands: &[Command]) -> Vec<u8> {
+    stream(context, |e| commands.iter().for_each(|c| e.command(c).unwrap()))
 }

@@ -114,8 +114,10 @@ export interface KgpuBackend {
    * (matrices column-major), integers otherwise. The executor checked the
    * program is live and its table names every location of the run. A
    * location WebGL resolved to nothing (inactive) is ignored; the program
-   * the context uses is left as it was. */
-  uniform(context: number, program: number, location: number, type: number, count: number, values: Uint32Array): void;
+   * GL held is installed again afterwards. Answers 0, or a negative errno
+   * if WebGL refused the call, so no error is left pending for another
+   * context's call in the GL context all of them share. */
+  uniform(context: number, program: number, location: number, type: number, count: number, values: Uint32Array): number;
   /** Make generic attribute `index`'s array in the context's vertex array
    * object read buffer `buffer`'s other-data twin: `size` components of
    * `type`, `normalized` 0 or 1, every `stride` bytes from `offset`. The

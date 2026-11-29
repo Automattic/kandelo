@@ -139,38 +139,52 @@ fn set_bit(bits: &mut [u64], i: u32) {
 
 impl Uniforms {
     /// The zeroed values of `linked`'s uniforms, `named` being the
-    /// locations the interface table sends (sorted); `None` without memory.
-    pub(crate) fn new(linked: &LinkedProgram, named: impl Iterator<Item = u32>) -> Option<Uniforms> {
+    /// locations the interface table sends (sorted). `Err(None)` without
+    /// memory; `Err(Some(why))` if the linked program breaks an invariant
+    /// this model relies on, a driver defect the caller reports as such.
+    pub(crate) fn new(linked: &LinkedProgram, named: impl Iterator<Item = u32>) -> Result<Uniforms, Option<&'static str>> {
         let locations = linked.uniform_locations;
         let mut u = Uniforms::default();
         let words = (locations as usize).div_ceil(64);
-        u.at.try_reserve_exact(locations as usize).ok()?;
-        u.dirty.try_reserve_exact(words).ok()?;
-        u.named.try_reserve_exact(words).ok()?;
+        u.at.try_reserve_exact(locations as usize).map_err(|_| None)?;
+        u.dirty.try_reserve_exact(words).map_err(|_| None)?;
+        u.named.try_reserve_exact(words).map_err(|_| None)?;
         u.dirty.resize(words, 0);
         u.named.resize(words, 0);
         let mut offset: u32 = 0;
         for a in linked.uniforms.iter().filter(|a| a.location_base >= 0) {
-            let components = uni::components(a.ty)?;
+            let components = uni::components(a.ty).ok_or(Some("an active uniform has no kgpu uniform type"))?;
             let size = a.size.max(1) as u32;
-            u.slots.try_reserve(1).ok()?;
+            u.slots.try_reserve(1).map_err(|_| None)?;
             let slot = u.slots.len() as u32;
-            u.slots.push(Slot { ty: a.ty, size, is_array: a.is_array, location: a.location_base as u32, offset, components });
             // Locations are dense and in reflection order (`kandelo_glsl`
-            // assigns them so); `at` is indexed by location.
-            debug_assert_eq!(u.at.len() as u32, a.location_base as u32);
+            // assigns them so); `at` is indexed by location, so anything
+            // else would make every later lookup wrong.
+            if u.at.len() as u32 != a.location_base as u32 {
+                return Err(Some("uniform locations are not dense in reflection order"));
+            }
+            u.slots.push(Slot { ty: a.ty, size, is_array: a.is_array, location: a.location_base as u32, offset, components });
             u.at.extend(core::iter::repeat_n(slot, size as usize));
-            offset = offset.checked_add(size.checked_mul(components)?)?;
+            offset = size
+                .checked_mul(components)
+                .and_then(|n| offset.checked_add(n))
+                .ok_or(Some("uniform storage overflows"))?;
         }
         if u.at.len() as u32 != locations {
-            return None;
+            return Err(Some("the linked program's location count disagrees with its uniforms"));
         }
-        u.values.try_reserve_exact(offset as usize).ok()?;
+        u.values.try_reserve_exact(offset as usize).map_err(|_| None)?;
         u.values.resize(offset as usize, 0);
         for l in named.filter(|&l| l < locations) {
             set_bit(&mut u.named, l);
         }
-        Some(u)
+        Ok(u)
+    }
+
+    /// The GL type of the element at `location`, if the executable has it.
+    pub(crate) fn type_at(&self, location: u32) -> Option<GLenum> {
+        let slot = *self.at.get(location as usize)?;
+        Some(self.slots[slot as usize].ty)
     }
 
     /// The slot and element of `location`, if the executable has it.
@@ -238,11 +252,11 @@ impl Uniforms {
     }
 
     /// The uploads of the changed locations (module docs), in location
-    /// order: each run's location, count, type and words. The bits are
-    /// cleared by `uploaded`.
-    fn runs(&self) -> impl Iterator<Item = (u32, u32, GLenum, &[u32])> + '_ {
-        self.slots.iter().flat_map(move |s| {
-            let mut runs = Vec::new();
+    /// order: each run's location, count, type and words; `None` without
+    /// memory. The bits are cleared by `uploaded`.
+    fn runs(&self) -> Option<Vec<(u32, u32, GLenum, &[u32])>> {
+        let mut runs = Vec::new();
+        for s in &self.slots {
             let mut e = 0;
             while e < s.size {
                 let sendable = |e: u32| bit(&self.dirty, s.location + e) && bit(&self.named, s.location + e);
@@ -256,10 +270,11 @@ impl Uniforms {
                 }
                 let start = (s.offset + first * s.components) as usize;
                 let end = (s.offset + e * s.components) as usize;
+                runs.try_reserve(1).ok()?;
                 runs.push((s.location + first, e - first, s.ty, &self.values[start..end]));
             }
-            runs
-        })
+        }
+        Some(runs)
     }
 
     /// Every location is uploaded or left out: nothing is dirty.
@@ -462,11 +477,21 @@ impl Context {
         if !uniforms.any_dirty {
             return Ok(());
         }
-        // Each upload, with its staging copy if its values are not inline.
-        let mut uploads: Vec<(UniformData, Option<Vec<u8>>)> = Vec::new();
-        let runs: Vec<(u32, u32, GLenum, Vec<u32>)> =
-            uniforms.runs().map(|(location, count, ty, words)| (location, count, ty, words.to_vec())).collect();
+        // The runs, copied out of the model (fallibly) so that staging can
+        // reclaim retired submissions; then each upload, with its staging
+        // copy if its values are not inline.
+        let mut owned: Vec<(u32, u32, GLenum, Vec<u32>)> = Vec::new();
+        let runs = uniforms.runs().ok_or(GL_OUT_OF_MEMORY)?;
+        owned.try_reserve_exact(runs.len()).map_err(|_| GL_OUT_OF_MEMORY)?;
         for (location, count, type_, words) in runs {
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(words.len()).map_err(|_| GL_OUT_OF_MEMORY)?;
+            copy.extend_from_slice(words);
+            owned.push((location, count, type_, copy));
+        }
+        let mut uploads: Vec<(UniformData, Option<Vec<u8>>)> = Vec::new();
+        uploads.try_reserve_exact(owned.len()).map_err(|_| GL_OUT_OF_MEMORY)?;
+        for (location, count, type_, words) in owned {
             let mut data = [0u32; uni::MAX_INLINE as usize];
             let staged = if words.len() <= data.len() {
                 data[..words.len()].copy_from_slice(&words);

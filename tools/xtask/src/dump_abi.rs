@@ -6246,8 +6246,9 @@ fn render_kgpu_stream_header() -> String {
          struct __attribute__((packed)) kgpu_attrib_enable { uint32_t index, enabled; };\n\
          struct __attribute__((packed)) kgpu_attrib_current { uint32_t index; float value[4]; };\n\
          /* Programs (stream version 11): GLSL ES 3.00 sources in entries `vertex` and\n\
-         \x20* `fragment`; entry `interface` holds `attributes` then `uniforms`\n\
-         \x20* (location, name offset) pairs and NUL-terminated names. */\n\
+         \x20* `fragment`; entry `interface` holds `attributes` (location, name offset)\n\
+         \x20* pairs, then `uniforms` (location, name offset, GL type) triples (version\n\
+         \x20* 13), and NUL-terminated names. */\n\
          struct __attribute__((packed)) kgpu_program_create { uint32_t program, vertex, fragment, interface, attributes, uniforms; };\n\
          struct __attribute__((packed)) kgpu_program_destroy { uint32_t program; };\n\
          /* 0: no program. */\n\

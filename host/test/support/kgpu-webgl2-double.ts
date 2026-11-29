@@ -309,7 +309,10 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   let lost = false;
   let currentProgram: DoubleProgram | null = null;
   let unpackAlignment = 4;
+  /** Each unit's bindings, keyed `unit * 0x10000 + target`. */
   const textureBindings = new Map<number, DoubleTexture | null>();
+  let activeUnit = 0;
+  const unitKey = (target: number) => activeUnit * 0x10000 + target;
   const bufferBindings = new Map<number, DoubleBuffer | null>();
   const defaultVertexArray = newVertexArray();
   let vertexArray = defaultVertexArray;
@@ -320,8 +323,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     (target === ELEMENT_ARRAY_BUFFER ? vertexArray.element : bufferBindings.get(target)) ?? null;
   /** The texture a face or texture target addresses, and its key's face. */
   const boundFor = (target: number): [DoubleTexture | null, number] => {
-    if (target === TEXTURE_2D) return [textureBindings.get(TEXTURE_2D) ?? null, target];
-    if (target >= CUBE_POSITIVE_X && target <= CUBE_NEGATIVE_Z) return [textureBindings.get(TEXTURE_CUBE_MAP) ?? null, target];
+    if (target === TEXTURE_2D) return [textureBindings.get(unitKey(TEXTURE_2D)) ?? null, target];
+    if (target >= CUBE_POSITIVE_X && target <= CUBE_NEGATIVE_Z) return [textureBindings.get(unitKey(TEXTURE_CUBE_MAP)) ?? null, target];
     return [null, 0];
   };
   const fail = (code: number) => { if (error === NO_ERROR) error = code; };
@@ -600,7 +603,12 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         texture.target = target;
         texture.params.set(0x2801, 0x2702).set(0x2800, 0x2601).set(0x2802, 0x2901).set(0x2803, 0x2901);
       }
-      textureBindings.set(target, texture);
+      textureBindings.set(unitKey(target), texture);
+    },
+    activeTexture(texture: number) {
+      const unit = texture - 0x84c0;
+      if (!(unit >= 0 && unit < MAX_COMBINED_TEXTURE_IMAGE_UNITS)) return fail(INVALID_ENUM);
+      activeUnit = unit;
     },
     texImage2D(target: number, level: number, internalformat: number, width: number, height: number, border: number,
       format: number, type: number, pixels: ArrayBufferView | null) {
@@ -734,13 +742,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       }
     },
     texParameteri(target: number, pname: number, value: number) {
-      const texture = textureBindings.get(target);
+      const texture = textureBindings.get(unitKey(target));
       if (!texture) return fail(INVALID_OPERATION);
       if (!PARAM_VALUES[pname]?.includes(value)) return fail(INVALID_ENUM);
       texture.params.set(pname, value);
     },
     generateMipmap(target: number) {
-      const texture = textureBindings.get(target);
+      const texture = textureBindings.get(unitKey(target));
       if (!texture) return fail(INVALID_OPERATION);
       const faces = target === TEXTURE_CUBE_MAP ? [0, 1, 2, 3, 4, 5].map(i => CUBE_POSITIVE_X + i) : [TEXTURE_2D];
       for (const face of faces) {

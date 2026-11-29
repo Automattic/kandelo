@@ -18,6 +18,11 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 13 gives each uniform of a program's interface table its GL
+//! type (`prog::Interface`), so the executor refuses an upload of another
+//! type before anything runs. Version 12 streams are refused: their
+//! interface tables are laid out without the type.
+//!
 //! Version 12 adds uniform uploads (`uni`): `UniformData` sets `count`
 //! consecutive elements of one uniform of a program, from the guest
 //! driver's location, with the values inline in the record when there are
@@ -100,7 +105,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 12;
+pub const KGPU_STREAM_VERSION: u16 = 13;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -755,7 +760,7 @@ pub mod uni {
 /// and checks it before a backend sees a name, so both read one
 /// definition.
 pub mod prog {
-    use super::{u32_at, vtx};
+    use super::{u32_at, uni, vtx};
 
     /// The most programs one context may hold in the executor at once: far
     /// above what GLES 2 programs link, and a bound on the objects one
@@ -782,13 +787,15 @@ pub mod prog {
     /// executor binds and looks up by name. Layout, all little-endian:
     ///
     /// ```text
-    /// attributes x { location: u32, name: u32 }   by increasing location
-    /// uniforms   x { location: u32, name: u32 }   by increasing location
+    /// attributes x { location: u32, name: u32 }              by increasing location
+    /// uniforms   x { location: u32, name: u32, type_: u32 }  by increasing location
     /// names: NUL-terminated strings
     /// ```
     ///
     /// Each `name` is the byte offset of its string from the table's start,
-    /// past the pairs. A name has 1 to `MAX_NAME` bytes of `[A-Za-z0-9_.[]]`,
+    /// past the entries. A uniform's `type_` is one of `uni::TYPES`, the
+    /// GL type of the element at that location: the executor refuses an
+    /// upload of another type before anything runs (version 13). A name has 1 to `MAX_NAME` bytes of `[A-Za-z0-9_.[]]`,
     /// the bytes of a GLSL identifier or uniform path. An attribute location
     /// is a generic attribute (below `vtx::MAX_ATTRIBS`), which the program
     /// binds before linking; a uniform location is the guest driver's
@@ -805,11 +812,12 @@ pub mod prog {
         b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'[' | b']')
     }
 
-    /// The bytes a table of these pairs takes, `None` if a name is empty,
-    /// too long or holds a byte a table refuses.
-    pub fn interface_len(attributes: &[(u32, &str)], uniforms: &[(u32, &str)]) -> Option<usize> {
-        let mut len = 8 * (attributes.len() + uniforms.len());
-        for (_, name) in attributes.iter().chain(uniforms) {
+    /// The bytes a table of these entries takes, `None` if a name is
+    /// empty, too long or holds a byte a table refuses.
+    pub fn interface_len(attributes: &[(u32, &str)], uniforms: &[(u32, &str, u32)]) -> Option<usize> {
+        let mut len = 8 * attributes.len() + 12 * uniforms.len();
+        let names = attributes.iter().map(|&(_, n)| n).chain(uniforms.iter().map(|&(_, n, _)| n));
+        for name in names {
             if name.is_empty() || name.len() > MAX_NAME || !name.bytes().all(name_ok) {
                 return None;
             }
@@ -818,16 +826,24 @@ pub mod prog {
         Some(len.max(1))
     }
 
-    /// Writes the table of these pairs into `out`, which holds exactly
+    /// Writes the table of these entries into `out`, which holds exactly
     /// `interface_len` bytes.
-    pub fn write_interface(out: &mut [u8], attributes: &[(u32, &str)], uniforms: &[(u32, &str)]) {
-        let mut at = 8 * (attributes.len() + uniforms.len());
-        for (i, (location, name)) in attributes.iter().chain(uniforms).enumerate() {
-            out[8 * i..8 * i + 4].copy_from_slice(&location.to_le_bytes());
-            out[8 * i + 4..8 * i + 8].copy_from_slice(&(at as u32).to_le_bytes());
-            out[at..at + name.len()].copy_from_slice(name.as_bytes());
-            out[at + name.len()] = 0;
-            at += name.len() + 1;
+    pub fn write_interface(out: &mut [u8], attributes: &[(u32, &str)], uniforms: &[(u32, &str, u32)]) {
+        let mut at = 8 * attributes.len() + 12 * uniforms.len();
+        let mut name = |out: &mut [u8], entry: usize, location: u32, text: &str| {
+            out[entry..entry + 4].copy_from_slice(&location.to_le_bytes());
+            out[entry + 4..entry + 8].copy_from_slice(&(at as u32).to_le_bytes());
+            out[at..at + text.len()].copy_from_slice(text.as_bytes());
+            out[at + text.len()] = 0;
+            at += text.len() + 1;
+        };
+        for (i, &(location, text)) in attributes.iter().enumerate() {
+            name(out, 8 * i, location, text);
+        }
+        for (i, &(location, text, type_)) in uniforms.iter().enumerate() {
+            let entry = 8 * attributes.len() + 12 * i;
+            name(out, entry, location, text);
+            out[entry + 8..entry + 12].copy_from_slice(&type_.to_le_bytes());
         }
         if at == 0 {
             out[0] = 0;
@@ -841,21 +857,25 @@ pub mod prog {
             if attributes > vtx::MAX_ATTRIBS || uniforms > MAX_UNIFORM_LOCATIONS || bytes.len() > MAX_INTERFACE_BYTES {
                 return None;
             }
-            let pairs = 8 * (attributes + uniforms) as usize;
-            if bytes.len() < pairs.max(1) {
+            let entries = 8 * attributes as usize + 12 * uniforms as usize;
+            if bytes.len() < entries.max(1) {
                 return None;
             }
             let table = Interface { bytes, attributes, uniforms };
-            for (count, first, limit) in [(attributes, 0, vtx::MAX_ATTRIBS), (uniforms, attributes, MAX_UNIFORM_LOCATIONS)] {
+            for (uniform, count, limit) in [(false, attributes, vtx::MAX_ATTRIBS), (true, uniforms, MAX_UNIFORM_LOCATIONS)] {
                 let mut previous = None;
-                for i in first..first + count {
-                    let location = u32_at(bytes, 8 * i as usize);
+                for i in 0..count {
+                    let entry = table.entry(uniform, i);
+                    let location = u32_at(bytes, entry);
                     if location >= limit || previous.is_some_and(|p| location <= p) {
                         return None;
                     }
+                    if uniform && uni::components(u32_at(bytes, entry + 8)).is_none() {
+                        return None;
+                    }
                     previous = Some(location);
-                    let at = u32_at(bytes, 8 * i as usize + 4) as usize;
-                    let rest = bytes.get(at..).filter(|_| at >= pairs)?;
+                    let at = u32_at(bytes, entry + 4) as usize;
+                    let rest = bytes.get(at..).filter(|_| at >= entries)?;
                     let len = rest.iter().position(|&b| b == 0)?;
                     if len == 0 || len > MAX_NAME || !rest[..len].iter().all(|&b| name_ok(b)) {
                         return None;
@@ -865,21 +885,30 @@ pub mod prog {
             Some(table)
         }
 
-        fn pair(&self, i: u32) -> (u32, &'a str) {
-            let location = u32_at(self.bytes, 8 * i as usize);
-            let rest = &self.bytes[u32_at(self.bytes, 8 * i as usize + 4) as usize..];
+        /// The byte offset of attribute or uniform entry `i`.
+        fn entry(&self, uniform: bool, i: u32) -> usize {
+            if uniform { 8 * self.attributes as usize + 12 * i as usize } else { 8 * i as usize }
+        }
+
+        fn name(&self, entry: usize) -> (u32, &'a str) {
+            let location = u32_at(self.bytes, entry);
+            let rest = &self.bytes[u32_at(self.bytes, entry + 4) as usize..];
             let len = rest.iter().position(|&b| b == 0).expect("parse found the NUL");
             (location, core::str::from_utf8(&rest[..len]).expect("parse checked the bytes are ASCII"))
         }
 
         /// The attributes' (location, name) pairs, in table order.
         pub fn attributes(&self) -> impl Iterator<Item = (u32, &'a str)> + '_ {
-            (0..self.attributes).map(|i| self.pair(i))
+            (0..self.attributes).map(|i| self.name(self.entry(false, i)))
         }
 
-        /// The uniforms' (location, name) pairs, in table order.
-        pub fn uniforms(&self) -> impl Iterator<Item = (u32, &'a str)> + '_ {
-            (self.attributes..self.attributes + self.uniforms).map(|i| self.pair(i))
+        /// The uniforms' (location, name, type) entries, in table order.
+        pub fn uniforms(&self) -> impl Iterator<Item = (u32, &'a str, u32)> + '_ {
+            (0..self.uniforms).map(|i| {
+                let entry = self.entry(true, i);
+                let (location, name) = self.name(entry);
+                (location, name, u32_at(self.bytes, entry + 8))
+            })
         }
     }
 }
@@ -2351,7 +2380,7 @@ mod tests {
     #[test]
     fn program_interfaces_round_trip_and_refuse_malformed_tables() {
         let attributes = [(0, "_kpos"), (3, "_ga3")];
-        let uniforms = [(0, "_ku"), (1, "_kl[1]._kk[0]")];
+        let uniforms = [(0, "_ku", uni::FLOAT_VEC4), (1, "_kl[1]._kk[0]", uni::SAMPLER_2D)];
         let len = prog::interface_len(&attributes, &uniforms).unwrap();
         let mut bytes = vec![0u8; len];
         prog::write_interface(&mut bytes, &attributes, &uniforms);
@@ -2378,8 +2407,12 @@ mod tests {
         assert!(refused(&|b| { let at = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as usize; b[at] = b' '; }, 2, 2));
         assert!(refused(&|b| word(b, 8, 0), 2, 2));
         assert!(refused(&|b| word(b, 0, vtx::MAX_ATTRIBS), 2, 2));
+        // Uniform entries are 12 bytes from byte 16: the second's location
+        // at 28; the first's type at 24 must be a uniform type.
+        assert!(refused(&|b| word(b, 28, 0), 2, 2));
+        assert!(refused(&|b| word(b, 28, prog::MAX_UNIFORM_LOCATIONS), 2, 2));
+        assert!(refused(&|b| word(b, 24, 0x1234), 2, 2));
         assert!(refused(&|b| word(b, 24, 0), 2, 2));
-        assert!(refused(&|b| word(b, 24, prog::MAX_UNIFORM_LOCATIONS), 2, 2));
         // A name of WebGL's longest length is taken; a longer one is not.
         let long = "_".repeat(prog::MAX_NAME);
         let len = prog::interface_len(&[(0, &long)], &[]).unwrap();
@@ -2424,6 +2457,15 @@ mod tests {
         assert_eq!(uni::values(uni::FLOAT_VEC4, 8), Some(32));
         assert_eq!(uni::values(uni::FLOAT_VEC4, 0), None);
         assert_eq!(uni::values(uni::FLOAT_VEC4, prog::MAX_UNIFORM_LOCATIONS + 1), None);
+    }
+
+    #[test]
+    fn rejects_version_12_stream() {
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v12 = buf[..n].to_vec();
+        v12[4..6].copy_from_slice(&12u16.to_le_bytes());
+        assert_eq!(decode(&v12).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

@@ -232,10 +232,14 @@ pub trait Backend {
     /// executor memory, floats' bits for float and matrix types (matrices
     /// column-major) and integers otherwise. The executor has checked the
     /// program is live and its interface table names every location of
-    /// the run. A location the platform resolved to nothing (inactive) is
-    /// ignored. The upload is to that program whether or not the context
-    /// uses it; the program the context uses stays as it was.
-    fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]);
+    /// the run with that type. A location the platform resolved to nothing
+    /// (inactive) is ignored. The upload is to that program whether or not
+    /// the context uses it; the program the context uses stays as it was.
+    /// A platform refusal (an error the call left) is a negative errno,
+    /// which faults the context (`EPROTO`): left pending, it would surface
+    /// in another context's call, since all share one GL context.
+    fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32])
+        -> Result<(), i32>;
     /// Make generic attribute `index`'s array read the other-data twin of
     /// `pointer.buffer`, which exists, with the layout `pointer` gives. The
     /// executor has checked it against `kgpu_stream::vtx`. The context's
@@ -382,7 +386,9 @@ impl Backend for NullBackend {
     }
     fn destroy_program(&mut self, _: u32, _: u32) {}
     fn use_program(&mut self, _: u32, _: u32) {}
-    fn uniform(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: &[u32]) {}
+    fn uniform(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: &[u32]) -> Result<(), i32> {
+        Ok(())
+    }
     fn attrib_pointer(&mut self, _: u32, _: &AttribPointer) -> Result<(), i32> {
         Err(ENODEV)
     }
@@ -679,6 +685,7 @@ pub struct RecordingBackend {
     pub blit_result: Result<(), i32>,
     pub read_pixel: fn(i32, i32) -> [u8; 4],
     pub create_program_result: Result<(), i32>,
+    pub uniform_result: Result<(), i32>,
     /// `create_program` marks the renderer lost.
     pub lose_on_create_program: bool,
     /// The memory group's backing as `read_guest` reads it, from offset 0.
@@ -702,6 +709,7 @@ impl RecordingBackend {
             blit_result: Ok(()),
             read_pixel: |x, y| [x as u8, y as u8, 0x40, 0xff],
             create_program_result: Ok(()),
+            uniform_result: Ok(()),
             lose_on_create_program: false,
             guest: Vec::new(),
             parameters: Vec::new(),
@@ -918,8 +926,9 @@ impl Backend for RecordingBackend {
     fn use_program(&mut self, context: u32, program: u32) {
         self.calls.push(Call::UseProgram { context, program });
     }
-    fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]) {
+    fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]) -> Result<(), i32> {
         self.calls.push(Call::Uniform { context, program, location, count, type_, values: values.to_vec() });
+        self.uniform_result
     }
     fn attrib_pointer(&mut self, context: u32, pointer: &AttribPointer) -> Result<(), i32> {
         self.calls.push(Call::AttribPointer { context, pointer: *pointer });

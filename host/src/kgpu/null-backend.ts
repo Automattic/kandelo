@@ -46,7 +46,7 @@ export function createNullBackend(): KgpuBackend {
     createProgram: () => -ENODEV,
     destroyProgram: () => {},
     useProgram: () => {},
-    uniform: () => {},
+    uniform: () => 0,
     attribPointer: () => -ENODEV,
     attribEnable: () => {},
     attribCurrent: () => {},

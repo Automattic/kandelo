@@ -225,12 +225,13 @@ impl Objects {
     }
 
     /// The executor name and uniform values of the executable in use.
-    pub(crate) fn executable_sent(&mut self) -> Option<(u32, &Uniforms)> {
+    pub(crate) fn executable_sent(&self) -> Option<(u32, &Uniforms)> {
         let s = self.sent.get(&key(self.executable.as_ref()?))?;
         Some((s.name, &s.uniforms))
     }
 
-    /// The uniform values of the executable in use (`glUniform*`).
+    /// The uniform values of the executable in use, for reading
+    /// (`glValidateProgram`, the draw-time sampler checks).
     pub(crate) fn executable_uniforms(&self) -> Option<&Uniforms> {
         self.sent.get(&key(self.executable.as_ref()?)).map(|s| &s.uniforms)
     }
@@ -964,17 +965,32 @@ impl Context {
         }
         let emitted = kandelo_glsl::emit(linked);
         let attributes: Vec<(u32, &str)> = emitted.attributes.iter().map(|(l, n)| (*l, n.as_str())).collect();
-        let mut uniforms: Vec<(u32, &str)> = Vec::new();
+        let mut uniforms: Vec<(u32, &str, u32)> = Vec::new();
         let (mut long, mut high) = (0, 0);
         for (location, path) in &emitted.uniforms {
             match u32::try_from(*location) {
                 Ok(l) if l >= prog::MAX_UNIFORM_LOCATIONS => high += 1,
                 Ok(_) if path.len() > prog::MAX_NAME => long += 1,
-                Ok(l) => uniforms.push((l, path)),
+                Ok(l) => uniforms.push((l, path, 0)),
                 Err(_) => high += 1,
             }
         }
-        uniforms.sort_unstable_by_key(|&(l, _)| l);
+        uniforms.sort_unstable_by_key(|&(l, _, _)| l);
+        let values = match Uniforms::new(linked, uniforms.iter().map(|&(l, _, _)| l)) {
+            Ok(values) => values,
+            Err(None) => return Err((GL_OUT_OF_MEMORY, String::from("out of memory for the program's uniform storage"))),
+            Err(Some(why)) => {
+                // A driver defect, not memory: say so where a developer
+                // finds it, and fail the link truthfully.
+                crate::diag(format_args!("glLinkProgram: GL program {program}: driver defect: {why}"));
+                return Err((GL_NO_ERROR, alloc::format!("kandelo-gl defect: {why}")));
+            }
+        };
+        // Each named location's GL type, which the executor checks
+        // uploads against (kgpu stream version 13).
+        for entry in &mut uniforms {
+            entry.2 = values.type_at(entry.0).expect("a location below the program's count has a type");
+        }
         if long > 0 {
             crate::diag(format_args!(
                 "glLinkProgram: GL program {program}: {long} uniform location(s) have emitted paths past WebGL's \
@@ -1011,7 +1027,6 @@ impl Context {
             })
             .map_err(oom)?;
         prog::write_interface(&mut interface, &attributes, &uniforms);
-        let values = Uniforms::new(linked, uniforms.iter().map(|&(l, _)| l)).ok_or_else(|| oom(GL_OUT_OF_MEMORY))?;
         Ok(StagedProgram {
             copies: [vertex, fragment, interface],
             attributes: attributes.len() as u32,

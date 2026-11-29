@@ -737,17 +737,99 @@ struct Live {
     renderbuffers: Renderbuffers,
     framebuffers: Framebuffers,
     programs: Programs,
-    /// Each live program's uniform locations, from its interface table,
-    /// increasing: what a `UniformData` may name.
+    /// Each live program's uniform locations and their types, from its
+    /// interface table: what a `UniformData` may name.
     locations: Locations,
+    /// The persistent bytes these tables are accounted at (Ruling F9).
+    footprint: usize,
 }
 
 /// A program's uniform locations by program name (`Live::locations`).
-type Locations = BTreeMap<u32, Vec<u32>>;
+type Locations = BTreeMap<u32, ProgramLocations>;
+
+/// One program's uniform locations as a fixed 512-byte bitset (one bit per
+/// `prog::MAX_UNIFORM_LOCATIONS`), and each named location's GL type, by
+/// its rank among the set bits, as an index into `uni::TYPES`: at most
+/// 4,608 bytes a program, whatever its table holds.
+#[derive(Clone, Debug)]
+struct ProgramLocations {
+    bits: [u64; (prog::MAX_UNIFORM_LOCATIONS / 64) as usize],
+    types: Vec<u8>,
+}
+
+impl ProgramLocations {
+    /// From a parsed table, whose locations increase; `ENOMEM` without
+    /// memory.
+    fn from_table(table: &prog::Interface<'_>, uniforms: u32) -> Result<Self, i32> {
+        let mut out = ProgramLocations { bits: [0; (prog::MAX_UNIFORM_LOCATIONS / 64) as usize], types: Vec::new() };
+        out.types.try_reserve_exact(uniforms as usize).map_err(|_| ENOMEM)?;
+        for (location, _, type_) in table.uniforms() {
+            out.bits[(location / 64) as usize] |= 1 << (location % 64);
+            let index = uni::TYPES.iter().position(|&(t, _)| t == type_).ok_or(EINVAL)?;
+            out.types.push(index as u8);
+        }
+        Ok(out)
+    }
+
+    /// The GL type of `location`, if the table names it.
+    fn type_of(&self, location: u32) -> Option<u32> {
+        let (word, bit) = ((location / 64) as usize, location % 64);
+        if self.bits.get(word)? & (1 << bit) == 0 {
+            return None;
+        }
+        let below = self.bits[..word].iter().map(|w| w.count_ones()).sum::<u32>()
+            + (self.bits[word] & ((1u64 << bit) - 1)).count_ones();
+        Some(uni::TYPES[self.types[below as usize] as usize].0)
+    }
+
+    /// Its accounted bytes (Ruling F9).
+    fn bytes(&self) -> usize {
+        core::mem::size_of::<Self>() + self.types.capacity() + TABLE_ENTRY_BYTES
+    }
+}
 
 /// What a stream's program commands do to `Live::locations`, in stream
 /// order: a create's locations, or `None` for a destroy.
-type LocationChanges = Vec<(u32, Option<Vec<u32>>)>;
+type LocationChanges = Vec<(u32, Option<ProgramLocations>)>;
+
+/// Ruling F9: the most bytes the executor's persistent tables may hold
+/// across every context. The executor's memory also holds the shell's
+/// transport buffers (about 6 MiB at most) and each stream's own work: a
+/// stream's commands (bounded by `KGPU_MAX_STREAM`), its interface copies
+/// (`prog::MAX_STREAM_INTERFACE_BYTES`), the copy-on-write clones of one
+/// context's tables while it is planned, a staged uniform run (256 KiB)
+/// and a sub-copy's chunks (`COPY_CHUNK_BYTES`). Those are bounded per
+/// stream and stay within the memory this ceiling leaves free, so their
+/// allocations, including the `BTreeMap` inserts and `Cow::to_mut` clones
+/// in planning, which have no fallible form, are kept within that
+/// headroom rather than made fallible. A stream whose tables would pass
+/// the ceiling faults only its own context, with `ENOMEM`: the guest
+/// driver cannot predict it, so it reports a lost context.
+pub const PERSISTENT_CEILING: usize = 8 << 20;
+
+/// The accounted bytes of one table entry (a B-tree map entry, with the
+/// node overhead amortized), and of a framebuffer object's, which holds
+/// three attachment points.
+const TABLE_ENTRY_BYTES: usize = 48;
+const FRAMEBUFFER_ENTRY_BYTES: usize = 96;
+
+/// The accounted bytes of a live context holding these tables: its entry,
+/// each table entry (a buffer's twice: its size and its store record),
+/// and each program's locations.
+fn footprint(
+    textures: &Textures,
+    buffers: &Buffers,
+    renderbuffers: &Renderbuffers,
+    framebuffers: &Framebuffers,
+    programs: &Programs,
+    locations: &Locations,
+) -> usize {
+    core::mem::size_of::<State>()
+        + TABLE_ENTRY_BYTES
+        + TABLE_ENTRY_BYTES * (textures.len() + 2 * buffers.len() + renderbuffers.len() + programs.names.len())
+        + FRAMEBUFFER_ENTRY_BYTES * framebuffers.objects.len()
+        + locations.values().map(ProgramLocations::bytes).sum::<usize>()
+}
 
 /// Checks that every location of each `UniformData` is in its program's
 /// interface table (`tables` are the stream's `ProgramCreate` tables, in
@@ -762,9 +844,7 @@ fn check_uniforms(commands: &[Command], tables: &[Vec<u8>], live: &Locations) ->
             Command::ProgramCreate(p) => {
                 let table = tables.next().ok_or(EPROTO)?;
                 let table = prog::Interface::parse(table, p.attributes, p.uniforms).ok_or(EINVAL)?;
-                let mut locations = Vec::new();
-                locations.try_reserve_exact(p.uniforms as usize).map_err(|_| ENOMEM)?;
-                locations.extend(table.uniforms().map(|(l, _)| l));
+                let locations = ProgramLocations::from_table(&table, p.uniforms)?;
                 changes.try_reserve(1).map_err(|_| ENOMEM)?;
                 changes.push((p.program, Some(locations)));
             }
@@ -774,15 +854,16 @@ fn check_uniforms(commands: &[Command], tables: &[Vec<u8>], live: &Locations) ->
             }
             Command::UniformData(u) => {
                 let locations = match changes.iter().rev().find(|(p, _)| *p == u.program) {
-                    Some((_, locations)) => locations.as_deref(),
-                    None => live.get(&u.program).map(Vec::as_slice),
+                    Some((_, locations)) => locations.as_ref(),
+                    None => live.get(&u.program),
                 };
                 // `apply_program` found the program live, so it has a table.
                 let locations = locations.ok_or(EPROTO)?;
-                // `check` bounded the run below MAX_UNIFORM_LOCATIONS.
-                let start = locations.binary_search(&u.location).map_err(|_| EINVAL)?;
-                let run = locations.get(start..start + u.count as usize).ok_or(EINVAL)?;
-                if run.last().is_some_and(|&l| l != u.location + u.count - 1) {
+                // `check` bounded the run below MAX_UNIFORM_LOCATIONS. Each
+                // location of the run is in the table with the upload's
+                // type: WebGL would refuse another type with an error that
+                // stays pending in the GL context all kgpu contexts share.
+                if (u.location..u.location + u.count).any(|l| locations.type_of(l) != Some(u.type_)) {
                     return Err(EINVAL);
                 }
             }
@@ -807,6 +888,10 @@ pub struct Executor<B: Backend> {
     contexts: BTreeMap<u32, State>,
     /// The renderer has been found to meet `REQUIRED_LIMITS`.
     limits_met: bool,
+    /// The bytes every live context's tables are accounted at (Ruling F9).
+    persistent: usize,
+    /// `PERSISTENT_CEILING`, lower in tests.
+    ceiling: usize,
 }
 
 impl<B: Backend> Executor<B> {
@@ -815,7 +900,20 @@ impl<B: Backend> Executor<B> {
             backend,
             contexts: BTreeMap::new(),
             limits_met: false,
+            persistent: 0,
+            ceiling: PERSISTENT_CEILING,
         }
+    }
+
+    /// The bytes every live context's tables are accounted at (Ruling F9).
+    pub fn persistent_bytes(&self) -> usize {
+        self.persistent
+    }
+
+    /// Lowers the persistent ceiling, so tests can reach it.
+    #[cfg(test)]
+    pub(crate) fn set_ceiling(&mut self, ceiling: usize) {
+        self.ceiling = ceiling;
     }
 
     pub fn backend(&self) -> &B {
@@ -883,8 +981,26 @@ impl<B: Backend> Executor<B> {
                         framebuffers: Framebuffers::default(),
                         programs: Programs::default(),
                         locations: Locations::new(),
+                        footprint: 0,
                     }),
                 );
+                // A new context's entry is accounted like its tables; with
+                // no room for it, it is lost at once.
+                let bytes = footprint(
+                    &Textures::new(),
+                    &Buffers::new(),
+                    &Renderbuffers::new(),
+                    &Framebuffers::default(),
+                    &Programs::default(),
+                    &Locations::new(),
+                );
+                if self.persistent + bytes > self.ceiling {
+                    return self.fault(h.context, h.seqno, ENOMEM);
+                }
+                self.persistent += bytes;
+                if let Some(State::Live(live)) = self.contexts.get_mut(&h.context) {
+                    live.footprint = bytes;
+                }
                 completion(CompletionKind::ContextReady, h, 0)
             }
             Err(status) => {
@@ -916,7 +1032,8 @@ impl<B: Backend> Executor<B> {
     /// before it has already been answered.
     fn destroy(&mut self, h: SubmissionHeader) -> Completion {
         match self.contexts.remove(&h.context) {
-            Some(State::Live(_)) => {
+            Some(State::Live(live)) => {
+                self.persistent -= live.footprint;
                 self.backend.destroy_context(h.context);
                 completion(CompletionKind::Retired, h, 0)
             }
@@ -949,6 +1066,41 @@ impl<B: Backend> Executor<B> {
             Ok(changes) => changes,
             Err(status) => return self.fault(h.context, h.seqno, status),
         };
+        // Ruling F9: the tables the stream leaves, accounted before it runs.
+        let (old, new) = match self.contexts.get(&h.context) {
+            Some(State::Live(live)) => {
+                // Only each program's last change counts: what the stream
+                // leaves replaces what the context held.
+                let mut last: Vec<(u32, usize)> = Vec::new();
+                if last.try_reserve_exact(location_changes.len()).is_err() {
+                    return self.fault(h.context, h.seqno, ENOMEM);
+                }
+                last.extend(location_changes.iter().enumerate().map(|(i, (p, _))| (*p, i)));
+                last.sort_unstable();
+                let mut locations: i64 = live.locations.values().map(|l| l.bytes() as i64).sum();
+                for (k, &(program, i)) in last.iter().enumerate() {
+                    if last.get(k + 1).is_some_and(|&(next, _)| next == program) {
+                        continue;
+                    }
+                    let after = location_changes[i].1.as_ref().map_or(0, |l| l.bytes() as i64);
+                    let before = live.locations.get(&program).map_or(0, |l| l.bytes() as i64);
+                    locations += after - before;
+                }
+                let tables = footprint(
+                    textures.as_ref().unwrap_or(&live.textures),
+                    buffers.as_ref().unwrap_or(&live.buffers),
+                    renderbuffers.as_ref().unwrap_or(&live.renderbuffers),
+                    framebuffers.as_ref().unwrap_or(&live.framebuffers),
+                    programs.as_ref().unwrap_or(&live.programs),
+                    &Locations::new(),
+                );
+                (live.footprint, tables + locations.max(0) as usize)
+            }
+            _ => (0, 0),
+        };
+        if self.persistent - old + new > self.ceiling {
+            return self.fault(h.context, h.seqno, ENOMEM);
+        }
         let mut stores = match self.contexts.get_mut(&h.context) {
             Some(State::Live(live)) => core::mem::take(&mut live.stores),
             _ => Stores::new(),
@@ -959,7 +1111,9 @@ impl<B: Backend> Executor<B> {
         if self.backend.is_lost() {
             return self.fault(h.context, h.seqno, EIO);
         }
+        self.persistent = self.persistent - old + new;
         if let Some(State::Live(live)) = self.contexts.get_mut(&h.context) {
+            live.footprint = new;
             live.stores = stores;
             live.surfaces = surfaces;
             if let Some(textures) = textures {
@@ -1211,20 +1365,34 @@ impl<B: Backend> Executor<B> {
         let values = uni::values(u.type_, u.count).ok_or(EINVAL)? as usize;
         let context = view.header.context;
         if u.src == uni::INLINE {
-            self.backend.uniform(context, u.program, u.location, u.type_, u.count, &u.data[..values]);
-            return Ok(());
+            let result = self.backend.uniform(context, u.program, u.location, u.type_, u.count, &u.data[..values]);
+            return self.refused(result);
         }
         let mut src = Vec::new();
         covering(view, u.src, 4 * values as u64, &mut src)?;
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(4 * values).map_err(|_| ENOMEM)?;
-        bytes.resize(4 * values, 0);
-        self.backend.read_guest(&src, &mut bytes).map_err(errno)?;
-        let mut words = Vec::new();
+        // One copy: the guest's bytes land in the words themselves, which
+        // are then read as little-endian in place.
+        let mut words: Vec<u32> = Vec::new();
         words.try_reserve_exact(values).map_err(|_| ENOMEM)?;
-        words.extend(bytes.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])));
-        self.backend.uniform(context, u.program, u.location, u.type_, u.count, &words);
-        Ok(())
+        words.resize(values, 0);
+        // SAFETY: the words' storage, as bytes, for the length of the read.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast::<u8>(), 4 * values) };
+        self.backend.read_guest(&src, bytes).map_err(errno)?;
+        for w in &mut words {
+            *w = u32::from_le(*w);
+        }
+        let result = self.backend.uniform(context, u.program, u.location, u.type_, u.count, &words);
+        self.refused(result)
+    }
+
+    /// A platform refusal of a call the executor checked: a driver or
+    /// executor defect, `EPROTO`, or `EIO` if the renderer was lost.
+    fn refused(&self, result: Result<(), i32>) -> Result<(), i32> {
+        match result {
+            Ok(()) => Ok(()),
+            Err(_) if self.backend.is_lost() => Err(EIO),
+            Err(_) => Err(EPROTO),
+        }
     }
 
     /// Compiles and links one program on the platform (module docs): a
@@ -1239,7 +1407,7 @@ impl<B: Backend> Executor<B> {
         attributes.try_reserve_exact(p.attributes as usize).map_err(|_| ENOMEM)?;
         uniforms.try_reserve_exact(p.uniforms as usize).map_err(|_| ENOMEM)?;
         attributes.extend(table.attributes());
-        uniforms.extend(table.uniforms());
+        uniforms.extend(table.uniforms().map(|(location, name, _)| (location, name)));
         let program = backend::ProgramSource { vertex: &vertex, fragment: &fragment, attributes: &attributes, uniforms: &uniforms };
         match self.backend.create_program(view.header.context, p.program, &program) {
             Ok(()) => Ok(()),
@@ -1342,7 +1510,8 @@ impl<B: Backend> Executor<B> {
     /// Fault `context` (if it exists) and answer `ContextLost`.
     fn fault(&mut self, context: u32, seqno: u64, status: i32) -> Completion {
         if let Some(state) = self.contexts.get_mut(&context) {
-            if let State::Live(_) = state {
+            if let State::Live(live) = state {
+                self.persistent -= live.footprint;
                 self.backend.destroy_context(context);
             }
             *state = State::Lost;
@@ -1601,6 +1770,22 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
             }
             if u.src != uni::INLINE {
                 source_holds(view, u.src, 4 * u64::from(values))?;
+            }
+            // Words the record does not use are zero, so a reader never
+            // silently ignores a value.
+            let used = if u.src == uni::INLINE { values as usize } else { 0 };
+            if u.data[used..].iter().any(|&w| w != 0) {
+                return Err(EINVAL);
+            }
+            // A sampler's value is its texture unit, which WebGL refuses at
+            // or past MAX_COMBINED_TEXTURE_IMAGE_UNITS. A sampler run has at
+            // most 16 elements (a stage links at most 16 samplers), so it
+            // is always inline and checked here, before anything runs.
+            if u.type_ == uni::SAMPLER_2D || u.type_ == uni::SAMPLER_CUBE {
+                let units = kgpu_stream::limits::MAX_COMBINED_TEXTURE_IMAGE_UNITS as u32;
+                if u.src != uni::INLINE || u.data[..used].iter().any(|&unit| unit >= units) {
+                    return Err(EINVAL);
+                }
             }
         }
     }
