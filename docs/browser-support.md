@@ -5030,16 +5030,13 @@ the shell reports an I/O error before Clang starts. The compiler browser
 test checks that exact boundary and tests fresh-session C++ separately;
 large-module sharing/reclamation remains follow-up work.
 
-That template-heavy case fails during compilation on the tested WebKit
-engine: Clang's recursive template instantiation exhausts the engine's
-native Wasm call stack. The worker reports `Maximum call stack size
-exceeded` inside `clang::Sema`; the compile job (`clang -cc1`) dies with
-SIGSEGV, and the clang driver reports it and exits 1.
-This is separate from the C stack stored in Wasm linear memory. Raising
-the compiled program's linker stack size does not enlarge the running
-compiler's engine stack. The compiler browser test checks this exact
-diagnostic and exit status as a known boundary; it does not treat the
-failed compilation as success. See [in-guest compilation](sdk-guide.md#compile-inside-the-base-shell).
+WebKit runs have also reached a native Wasm call-stack limit during this
+case. The worker reports `Maximum call stack size exceeded` inside
+`clang::Sema`; the `clang -cc1` compile job dies with SIGSEGV and the driver
+exits 1. The compiled program's linker stack size applies to the program's
+linear-memory C stack. The compiler browser test verifies actual program
+output when compilation succeeds and records the specific stack diagnostic
+and exit status when this limit occurs. See [in-guest compilation](sdk-guide.md#compile-inside-the-base-shell).
 
 ### Engine stack depth
 

@@ -65,6 +65,8 @@ echo "=== Building dlopen example ==="
 echo "  Compiling hello-lib.so..."
 "$WASM32_CC" -shared -fPIC -O2 \
     "$SCRIPT_DIR/hello-lib.c" -o "$SCRIPT_DIR/hello-lib.so"
+"$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" --entry env.fork \
+    "$SCRIPT_DIR/hello-lib.so" -o "$SCRIPT_DIR/hello-lib.so"
 
 # 2. Build main program (main.wasm) with dlopen support
 #
@@ -76,6 +78,8 @@ echo "  Compiling hello-lib.so..."
 # flags. -O2 is the only compile choice left here.
 echo "  Compiling main.wasm..."
 "$WASM32_CC" -O2 -ldl "$SCRIPT_DIR/main.c" -o "$SCRIPT_DIR/main.wasm"
+"$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
+    "$SCRIPT_DIR/main.wasm" -o "$SCRIPT_DIR/main.wasm"
 
 echo "=== Build complete ==="
 echo "  Library: $SCRIPT_DIR/hello-lib.so"

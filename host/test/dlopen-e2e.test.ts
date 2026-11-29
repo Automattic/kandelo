@@ -13,7 +13,6 @@ import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
 } from "./centralized-test-helper";
-import { NodePlatformIO } from "../src/platform/node";
 import { tryResolveBinary } from "../src/binary-resolver";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -35,12 +34,8 @@ function hasCompiler(compiler = "wasm32posix-cc"): boolean {
   }
 }
 
-// Stage built `.so`/`.wasm` under `<repoRoot>/target` (never an in-kernel
-// tmpfs scratch prefix) so the guest reaches the real host file through
-// NodePlatformIO. `os.tmpdir()` can resolve under `/tmp` (the nix dev shell on
-// Linux sets `TMPDIR=/tmp/nix-shell.*`), where the in-kernel tmpfs would serve
-// the path instead and the guest dlopen would fail with "cannot stat library".
 const BUILD_DIR = makeHostScratchTempRoot("wasm-dlopen-e2e-");
+const LIBRARY_PATH = "/usr/lib/test.so";
 
 /** Build a shared Wasm library (.so side module) from C source. */
 function buildSharedLib(
@@ -54,6 +49,8 @@ function buildSharedLib(
   execFileSync(compiler,
     ["-shared", "-fPIC", "-O2", srcPath, "-o", soPath],
     { stdio: "pipe" });
+  execFileSync(join(REPO_ROOT, "scripts/run-wasm-fork-instrument.sh"),
+    ["--entry", "env.fork", soPath, "-o", soPath], { cwd: REPO_ROOT, stdio: "pipe" });
   return soPath;
 }
 
@@ -70,6 +67,10 @@ function buildMainProgram(
   execFileSync(compiler,
     ["-O2", "-ldl", ...extraArgs, srcPath, "-o", wasmPath],
     { stdio: "pipe" });
+  // The SDK links the dynamic runtime, which can import fork even when the
+  // fixture itself only calls dlopen. Instrument each executable fixture.
+  execFileSync(join(REPO_ROOT, "scripts/run-wasm-fork-instrument.sh"),
+    [wasmPath, "-o", wasmPath], { cwd: REPO_ROOT, stdio: "pipe" });
   return wasmPath;
 }
 
@@ -77,14 +78,6 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
   beforeAll(() => {
     mkdirSync(BUILD_DIR, { recursive: true });
   });
-
-  // The .so files are written under `<repoRoot>/target` (see `BUILD_DIR`)
-  // and passed to the wasm program as an absolute host path. The default
-  // mount-based VFS doesn't know about that path, so dlopen() would see
-  // ENOENT. Opt the test into the raw-host-fs escape hatch via
-  // `NodePlatformIO`, since this test exercises the dlopen plumbing rather
-  // than the VFS layer.
-  const io = () => new NodePlatformIO();
 
   it("opens and resolves the main program symbol scope", { timeout: 30_000 }, async () => {
     const wasmPath = buildMainProgram(
@@ -155,12 +148,13 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
 
     const result = await runCentralizedProgram({
       programPath: wasmPath,
-      argv: ["test-dlopen", soPath],
+      argv: ["test-dlopen", LIBRARY_PATH],
+      useDefaultRootfs: false,
+      execPrograms: new Map([[LIBRARY_PATH, soPath]]),
       timeout: 10_000,
-      io: io(),
     });
 
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("add(3, 4) = 7");
     expect(result.stdout).toContain("multiply(5, 6) = 30");
     expect(result.stdout).toContain("done");
@@ -207,9 +201,10 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
 
       const result = await runCentralizedProgram({
         programPath: wasmPath,
-        argv: ["test-dlopen64", soPath],
+        argv: ["test-dlopen64", LIBRARY_PATH],
+        useDefaultRootfs: false,
+        execPrograms: new Map([[LIBRARY_PATH, soPath]]),
         timeout: 10_000,
-        io: io(),
       });
 
       expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
@@ -240,10 +235,9 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
       programPath: wasmPath,
       argv: ["test-dlopen-error"],
       timeout: 10_000,
-      io: io(),
     });
 
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("expected error:");
   });
 
@@ -280,9 +274,10 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
 
     const result = await runCentralizedProgram({
       programPath: wasmPath,
-      argv: ["test-dlopen-unresolved", soPath],
+      argv: ["test-dlopen-unresolved", LIBRARY_PATH],
+      useDefaultRootfs: false,
+      execPrograms: new Map([[LIBRARY_PATH, soPath]]),
       timeout: 10_000,
-      io: io(),
     });
 
     expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
@@ -323,12 +318,13 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
 
     const result = await runCentralizedProgram({
       programPath: wasmPath,
-      argv: ["test-dlsym-missing", soPath],
+      argv: ["test-dlsym-missing", LIBRARY_PATH],
+      useDefaultRootfs: false,
+      execPrograms: new Map([[LIBRARY_PATH, soPath]]),
       timeout: 10_000,
-      io: io(),
     });
 
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("expected: symbol not found");
   });
 });
