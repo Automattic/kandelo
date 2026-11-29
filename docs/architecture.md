@@ -8056,9 +8056,10 @@ All EGL and GL state lives in the process and is validated there. The
 driver calls kgpu only to create and destroy contexts, submit and wait.
 Queries (`glGet*`, `glGetError`, `glGetString`, `eglQuery*`,
 `eglGetConfigAttrib`) and state setters make no kgpu call. Only
-`glReadPixels`, `glFinish` and `eglInitialize`'s device probe wait; `glFlush`
-and `eglSwapBuffers` submit without waiting. A flush that holds eight or more
-unretired streams also polls the oldest with a zero timeout (see command
+`glReadPixels`, `glFinish`, `eglInitialize`'s device probe and the
+submission throttle wait; `glFlush` and `eglSwapBuffers` submit without
+waiting. A flush that finds eight or more unretired streams held throttles:
+the call waits for the oldest to retire before it returns (see command
 buffers below). One spin lock guards the shared state, and no thread holds it
 across a blocking wait; a zero-timeout poll never parks, so it may run under
 the lock.
@@ -8775,9 +8776,15 @@ copies a stream out of guest memory when it drains the submission, not at
 the submit, so the driver keeps every submitted stream's bytes unchanged
 until it knows the submission retired, and starts the next stream in other
 memory. A successful wait retires its submission and every earlier one on
-the context. A flush holding eight or more streams, or more than 16 MiB of
-upload staging copies, polls the oldest (`timeout_ns` 0) and releases those
-that retired; `ETIME` keeps them. Destroying the context does not retire
+the context. A flush that finds eight or more streams, or more than 16 MiB of
+upload staging copies, held is a submission throttle (ruling F15), as a
+native driver's is: once the call has released the lock, it makes one
+blocking `kgpu wait` on the newest held submission whose retirement brings
+both back under the limits, then releases what retired. Every surface kind
+is throttled, pbuffers included, so a program that only submits blocks in
+its submit rather than queueing without bound. A failed throttle wait
+releases nothing and reports nothing; the context's next submit or wait
+reports the loss. Destroying the context does not retire
 them: the kernel queues the destroy after the context's work, so the GPU
 worker may still copy a stream or upload after the destroy is issued, and a
 freed and reused buffer would fault the dying context with a spurious
@@ -8866,9 +8873,11 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   together without their two checks, so the checks are 89% to 98% of the
   pair. Changing them changes the isolation guard, so it needs a ruling.
   The other checks were not measured.
-- **The per-flush poll is unmeasured.** A flush that holds eight submitted
-  streams, or more than 16 MiB of upload staging, makes one zero-timeout
-  `kgpu wait` to retire the oldest. No benchmark has measured it.
+- **The submission throttle's cost is unmeasured.** A flush that finds
+  eight submitted streams, or more than 16 MiB of upload staging, held
+  makes one blocking `kgpu wait` for the oldest to retire (ruling F15).
+  That bounds in-flight work per context, but no benchmark has measured
+  what the wait costs a submit-heavy program.
 - **WebKit clears after a long history.** Through slice 4b Task 6c, seven
   dEQP `color_clear` cases failed on WebKit 26.6 only; in the Task 7 run
   all 19 passed, a build that did not hit the defect for reasons not
@@ -8912,8 +8921,9 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   not counted against any budget. Client indices, an unaligned offset,
   and a store whose copy the heap cannot stage, are widened, staged and uploaded at
   each such draw, and each staging copy is held until its draw retires.
-  Retention is still bounded by polling, not by waiting: many such draws
-  between waits can still run the heap out (`GL_OUT_OF_MEMORY`). The cost
+  Retention is bounded by the submission throttle, which waits once a
+  flush finds more than 16 MiB of staging held. Many such draws inside one
+  flush can still run the heap out (`GL_OUT_OF_MEMORY`). The cost
   is not measured.
 - **GLSL front-end limits.** A sampler array indexed by anything but a
   constant or an Appendix A §A.4 loop index is a compile error (GLSL ES

@@ -874,16 +874,17 @@ These are open limits of the stack or of this record, not results.
   with no workaround (above). In the Task 7 run (WebKit at `18bff107bb`)
   all 19 passed: that build did not hit the defect, and why was not
   examined. The defect is unchanged, so a later build can meet it again.
-- **Stream retention is bounded by polling, not capped.** The driver keeps
-  each submitted stream and upload staging copy until it retires. A flush
-  holding eight streams, or more than 16 MiB of staging, polls the oldest;
+- **Stream retention is bounded by a submission throttle.** The driver
+  keeps each submitted stream and upload staging copy until it retires. A
+  flush that finds eight streams, or more than 16 MiB of staging, held
+  waits for the oldest to retire (ruling F15);
   a context that is kept but never flushed again holds up to seven
   (`RECLAIM_AT - 1`) until a wait, a flush or its destroy. A context
   destroyed with unretired work is not leaked: it waits on the driver's
   retiring list until its work retires, then is freed and destroyed
   (ruling S13, [architecture](../architecture.md), command buffers).
 - **Two costs are unmeasured.** Past eight held streams each flush makes
-  one zero-timeout `kgpu wait`. The GPU worker reads WebGL's `getError`
+  one blocking `kgpu wait` for the oldest. The GPU worker reads WebGL's `getError`
   after each texture image, copy, blit, parameter, buffer fill, storage,
   attachment and framebuffer-object clear, and each is a synchronous round
   trip to the renderer. Neither has been benchmarked, so no performance

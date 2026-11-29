@@ -108,9 +108,17 @@ pub(crate) fn fork_child_reset_for_test(lock: &DriverLock<Driver>) {
     reset_in_fork_child(lock);
 }
 
-/// Runs `f` on the process's driver state, under the driver lock, with the
-/// real device. The GL entry points reach it through `gles::Global`.
+/// Runs one EGL call on the process's driver state with the real device:
+/// under the driver lock, then any submission throttle it armed without it
+/// (`gles::call`, ruling F15). The GL entry points take the same path
+/// through `gles::Global`.
 pub fn with_driver<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
+    crate::gles::call(&mut crate::gles::Global, f)
+}
+
+/// Runs `f` on the process's driver state, under the driver lock, with the
+/// real device, and nothing else: `gles::Global::locked`.
+pub fn with_driver_locked<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
     let mut driver = DRIVER.lock();
     f(&mut driver, &mut KgpuDevice)
 }

@@ -10,11 +10,13 @@
 //! a lost one, a call does nothing and returns zero, NULL or
 //! `GL_NO_ERROR` (plan review focus 1 and 5).
 //!
-//! Only `glReadPixels` and `glFinish` wait, and never under the lock (plan
-//! ruling S7): they encode and submit under it, release it, wait through
-//! `Gpu::wait`, and take it again to apply the result. Every other call
-//! makes no kgpu trip, except a flush: `glFlush`, or a record that would
-//! overfill the stream.
+//! Only `glReadPixels`, `glFinish` and the submission throttle wait, and
+//! never under the lock (plan ruling S7): they encode and submit under it,
+//! release it, wait through `Gpu::wait`, and take it again to apply the
+//! result. The throttle (ruling F15, `cmdbuf`) waits in whichever call's
+//! flush found the context past its retention limits (`call`). Every other
+//! call makes no kgpu trip, except a flush: `glFlush`, or a record that
+//! would overfill the stream.
 //!
 //! A valid GLES 2.0 enum the model does not cover yet ends the process
 //! with `kandelo-gl: <function> <enum> not implemented` (`sys`), and a
@@ -415,11 +417,30 @@ pub struct Global;
 impl Gpu for Global {
     type Dev = KgpuDevice;
     fn locked<R>(&mut self, f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
-        egl::with_driver(f)
+        egl::with_driver_locked(f)
     }
     fn wait(&mut self, kgpu: u32, seqno: u64) -> Result<(), i32> {
         KgpuDevice.wait(kgpu, seqno, -1)
     }
+}
+
+/// Runs one EGL or GL call: `f` under the driver lock, then, with the lock
+/// released, the submission throttle any flush inside `f` armed (ruling
+/// F15, `cmdbuf`): one blocking wait per throttled context, after which
+/// the lock is taken again to release what retired. A failed wait releases
+/// nothing and reports nothing; the context's next submit or wait owns the
+/// loss and its diagnostic, as a failed poll did before.
+pub fn call<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R) -> R {
+    let (out, armed) = g.locked(|drv, dev| {
+        let out = f(drv, dev);
+        (out, drv.take_throttles())
+    });
+    for (kgpu, seqno) in armed {
+        if g.wait(kgpu, seqno).is_ok() {
+            g.locked(|drv, _| drv.retire_throttled(kgpu, seqno));
+        }
+    }
+    out
 }
 
 /// Runs `f` under the lock on the calling thread's current context, if it
@@ -428,7 +449,7 @@ impl Gpu for Global {
 /// that did not, such as every query, makes no kgpu call for them.
 fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) -> R) -> Option<R> {
     let (_, r) = egl::current()?;
-    g.locked(|drv, dev| {
+    call(g, |drv, dev| {
         let c = drv.context_mut(r)?;
         if c.is_lost() {
             return None;

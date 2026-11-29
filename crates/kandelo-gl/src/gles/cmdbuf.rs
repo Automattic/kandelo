@@ -15,8 +15,8 @@
 //! therefore moves its stream into `in_flight` and starts the next one in
 //! other memory. A stream is released only once the driver knows its
 //! submission retired: a wait on it or a later one succeeded (`retire`),
-//! or a zero-timeout poll says so (`reclaim`, once `RECLAIM_AT` streams are
-//! held). A submission retires in order on its context, so retiring one
+//! the throttle's included (`take_throttle`, once `RECLAIM_AT` streams
+//! are held). A submission retires in order on its context, so retiring one
 //! retires every earlier one.
 //!
 //! Upload staging copies (`record_upload`, the tight rows of a texture
@@ -38,9 +38,16 @@
 //! copies are freed and only then is the kgpu context destroyed. Nothing
 //! is leaked and nothing blocks.
 //!
-//! Retention is bounded by polling: a flush that holds `RECLAIM_AT`
-//! streams, or more than `RECLAIM_BYTES` of staging copies, polls the
-//! oldest first (`reclaim`), and a failed staging allocation polls every
+//! Retention is bounded by a submission throttle (ruling F15), as a native
+//! driver bounds the work it lets one context queue: a flush that finds
+//! `RECLAIM_AT` streams, or more than `RECLAIM_BYTES` of staging copies,
+//! held arms a wait on the newest held submission whose retirement brings
+//! both back under the limits (`take_throttle`). The entry point that took
+//! the lock makes that one blocking `kgpu wait` after releasing it
+//! (`gles::call`), and then releases what retired. So every surface kind,
+//! pbuffers included, has at most about `RECLAIM_AT` submissions in flight
+//! per context, and a program that only submits blocks in its submit as it
+//! would on a native driver. A failed staging allocation still polls every
 //! held submission once before the call reports `GL_OUT_OF_MEMORY`
 //! (`reclaim_all`).
 
@@ -58,15 +65,15 @@ const RECORD_BYTES_OFFSET: usize = 12;
 /// The largest record.
 const MAX_RECORD: usize = RECORD_HEADER_SIZE + kgpu_stream::MAX_PAYLOAD_SIZE as usize;
 
-/// How many submitted streams a flush holds before it polls for retired
-/// ones. A program that waits (glFinish, glReadPixels) before this many
-/// flushes makes no poll at all; one that only flushes makes about one
-/// zero-timeout wait per flush once it holds this many.
+/// How many submitted streams a flush holds before it throttles. A program
+/// that waits (glFinish, glReadPixels) before this many flushes makes no
+/// throttle wait at all; one that only flushes makes one blocking wait per
+/// flush once it holds this many.
 pub(crate) const RECLAIM_AT: usize = 8;
 
 /// How many bytes of submitted staging copies a flush holds before it
-/// polls for retired ones, so a few large uploads are not kept as long as
-/// eight small streams would be.
+/// throttles, so a few large uploads are not kept as long as eight small
+/// streams would be.
 pub(crate) const RECLAIM_BYTES: usize = 16 << 20;
 
 /// The errno of a wait on a context the renderer lost: the kernel has
@@ -105,6 +112,9 @@ pub struct CommandBuffer {
     spare: Vec<u8>,
     /// The staging bytes `in_flight` holds.
     held_bytes: usize,
+    /// The submission a flush found the context must wait for, without the
+    /// lock, to stay under the retention limits (ruling F15).
+    throttle: Option<u64>,
     /// Successful submissions so far, so a caller can tell that a call
     /// submitted (`gles::with_context` then polls the retiring list).
     submissions: u64,
@@ -124,6 +134,7 @@ impl CommandBuffer {
             in_flight: VecDeque::new(),
             spare: Vec::new(),
             held_bytes: 0,
+            throttle: None,
             submissions: 0,
             interface_bytes: 0,
         }
@@ -152,17 +163,27 @@ impl CommandBuffer {
         }
     }
 
-    /// Polls, without waiting, the oldest held submissions while
-    /// `RECLAIM_AT` or more streams, or more than `RECLAIM_BYTES` of
-    /// staging copies, are held, releasing those that retired. A pending
-    /// one (`ETIME`) or any other answer stops the poll: a loss is reported
-    /// by the next submit or wait, which owns that diagnostic.
-    fn reclaim(&mut self, dev: &mut impl Device) {
-        while self.in_flight.len() >= RECLAIM_AT || self.held_bytes > RECLAIM_BYTES {
-            if !self.poll_oldest(dev) {
+    /// The newest held submission whose retirement leaves fewer than
+    /// `RECLAIM_AT` streams and at most `RECLAIM_BYTES` of staging held, or
+    /// `None` while the context is under both limits.
+    fn throttle_target(&self) -> Option<u64> {
+        let (mut streams, mut bytes) = (self.in_flight.len(), self.held_bytes);
+        let mut target = None;
+        for held in &self.in_flight {
+            if streams < RECLAIM_AT && bytes <= RECLAIM_BYTES {
                 break;
             }
+            streams -= 1;
+            bytes -= held.staging_bytes;
+            target = Some(held.seqno);
         }
+        target
+    }
+
+    /// The submission the context must wait for, without the lock, before
+    /// its call returns (ruling F15), once: `gles::call` takes it.
+    pub fn take_throttle(&mut self) -> Option<u64> {
+        self.throttle.take()
     }
 
     /// Polls the oldest held submissions, without waiting, until one is
@@ -214,6 +235,12 @@ impl CommandBuffer {
     #[cfg(test)]
     pub(crate) fn in_flight(&self) -> usize {
         self.in_flight.len()
+    }
+
+    /// The sequence number of the oldest held submission, for tests.
+    #[cfg(test)]
+    pub(crate) fn oldest_held_for_test(&self) -> Option<u64> {
+        self.in_flight.front().map(|f| f.seqno)
     }
 
     /// The staging bytes held with submitted streams, for tests.
@@ -369,7 +396,7 @@ impl CommandBuffer {
             .finish()
             .expect("the header space is a stream header");
         self.bytes[RECORD_BYTES_OFFSET..RECORD_BYTES_OFFSET + 4].copy_from_slice(&record_bytes.to_le_bytes());
-        self.reclaim(dev);
+        let throttle = self.throttle_target();
         let result = dev.submit(self.kgpu, &self.bytes, &self.buffers);
         let Ok(seqno) = result else {
             // The kernel commits a submission whole or not at all, so a
@@ -383,6 +410,9 @@ impl CommandBuffer {
         let staging_bytes = staging.iter().map(Vec::len).sum();
         self.held_bytes += staging_bytes;
         self.in_flight.push_back(InFlight { seqno, stream, staging, staging_bytes });
+        // Several flushes under one lock wait once, for the newest target:
+        // retiring it retires every earlier one.
+        self.throttle = self.throttle.max(throttle);
         self.submissions += 1;
         self.buffers.clear();
         self.last_seqno = Some(seqno);

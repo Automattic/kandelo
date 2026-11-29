@@ -40,7 +40,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 pub use context::Context;
-pub use entry::{Proc, eglGetError, get_proc_address, with_driver};
+pub use entry::{Proc, eglGetError, get_proc_address, with_driver, with_driver_locked};
 #[cfg(test)]
 pub(crate) use entry::exported_names;
 #[cfg(test)]
@@ -348,6 +348,31 @@ impl Driver {
                     context::destroy_kgpu(dev, call, kgpu);
                 }
             }
+        }
+    }
+
+    /// Takes every submission throttle a flush under this lock armed
+    /// (`gles::CommandBuffer::take_throttle`): (kgpu context, seqno) pairs
+    /// for `gles::call` to wait on once the lock is released. No allocation
+    /// unless one is armed.
+    pub(crate) fn take_throttles(&mut self) -> Vec<(u32, u64)> {
+        let mut armed = Vec::new();
+        for c in self.contexts.values_mut() {
+            if let Some(seqno) = c.cmds.take_throttle() {
+                armed.push((c.kgpu, seqno));
+            }
+        }
+        armed
+    }
+
+    /// A throttle wait on `seqno` of kgpu context `kgpu` succeeded: release
+    /// what retired, wherever the command buffer is now (destroyed contexts
+    /// move theirs to the retiring list).
+    pub(crate) fn retire_throttled(&mut self, kgpu: u32, seqno: u64) {
+        if let Some(c) = self.contexts.values_mut().find(|c| c.kgpu == kgpu) {
+            c.cmds.retire(seqno);
+        } else if let Some(cmds) = self.retiring.iter_mut().find(|cmds| cmds.kgpu() == kgpu) {
+            cmds.retire(seqno);
         }
     }
 

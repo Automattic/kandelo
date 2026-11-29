@@ -598,33 +598,77 @@ fn submitted_streams_stay_unchanged_until_retired() {
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
 
+/// The sequence numbers of the context waits logged after `from`, each
+/// with its timeout.
+fn context_waits_since(g: &Gl, from: usize) -> Vec<(u64, i64)> {
+    g.dev.log()[from..]
+        .iter()
+        .filter_map(|c| match c {
+            Call::Wait { context: 2.., seqno, timeout_ns } => Some((*seqno, *timeout_ns)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// How many submissions were logged after `from`.
+fn seqnos_since(g: &Gl, from: usize) -> usize {
+    g.dev.log()[from..].iter().filter(|c| matches!(c, Call::Submit { .. })).count()
+}
+
+// Ruling F15: the retention limit is a submission throttle, as a native
+// driver's is. A flush that finds `RECLAIM_AT` streams held waits, without
+// the lock, for the oldest to retire: one real kgpu wait (no zero-timeout
+// poll first), so in-flight GPU work per context stays bounded.
 #[test]
-fn flushing_alone_polls_and_releases_retired_streams() {
+fn submitting_past_the_limit_waits_once_on_the_oldest() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
-    for _ in 0..3 * cmdbuf::RECLAIM_AT {
-        clear(&mut g, GL_COLOR_BUFFER_BIT);
-        flush(&mut g);
-        assert!(held(&mut g) <= cmdbuf::RECLAIM_AT, "polling bounds what is held");
-    }
-    let waits: Vec<&Call> = g.dev.log().iter().filter(|c| is_context_wait(c)).collect();
-    assert!(!waits.is_empty());
-    assert!(waits.iter().all(|c| matches!(c, Call::Wait { timeout_ns: 0, .. })), "only zero-timeout polls: {waits:?}");
-    // A pending submission (ETIME) stays held; it is not a loss.
-    diags();
-    const ETIME: i32 = -62;
-    let before = held(&mut g);
-    g.dev.fail_next(FakeOp::Wait, ETIME);
-    while held(&mut g) < cmdbuf::RECLAIM_AT {
+    let start = g.dev.calls();
+    for _ in 0..cmdbuf::RECLAIM_AT {
         clear(&mut g, GL_COLOR_BUFFER_BIT);
         flush(&mut g);
     }
+    assert_eq!(held(&mut g), cmdbuf::RECLAIM_AT);
+    assert_eq!(context_waits_since(&g, start), [], "below the limit a flush does not wait");
+    assert_eq!(g.waits, 0);
+    let oldest = with_context(&mut g, |c, _| c.cmds.oldest_held_for_test()).unwrap().expect("held");
+    let before = g.dev.calls();
     clear(&mut g, GL_COLOR_BUFFER_BIT);
     flush(&mut g);
-    assert!(held(&mut g) > before);
-    assert_eq!(diags(), Vec::<String>::new());
+    assert_eq!(seqnos_since(&g, before), 1);
+    assert_eq!(context_waits_since(&g, before), [(oldest, -1)], "exactly one blocking wait, on the oldest");
+    assert_eq!(g.dev.calls(), before + 2, "one submit and one wait");
+    assert_eq!(g.waits, 1, "the wait is made without the lock");
+    assert_eq!(held(&mut g), cmdbuf::RECLAIM_AT, "the oldest retired");
+    // Each later flush waits once more, always on the oldest held.
+    for _ in 0..2 * cmdbuf::RECLAIM_AT {
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        flush(&mut g);
+        assert!(held(&mut g) <= cmdbuf::RECLAIM_AT, "the throttle bounds what is held");
+    }
+    assert_eq!(g.waits, 1 + 2 * cmdbuf::RECLAIM_AT);
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
 
+// Every surface kind is throttled: a pbuffer's `eglSwapBuffers` has no
+// effect beyond its implicit flush (§3.10.1), so a program that only swaps
+// would otherwise queue without bound.
+#[test]
+fn pbuffer_swaps_past_the_limit_wait_on_the_oldest() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let s = g.drv.get_current_surface(egl::EGL_DRAW);
+    let start = g.dev.calls();
+    for _ in 0..cmdbuf::RECLAIM_AT + 3 {
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        assert_eq!(call(&mut g, |drv, dev| drv.swap_buffers(dev, DISPLAY, s)), 1);
+        assert!(held(&mut g) <= cmdbuf::RECLAIM_AT);
+    }
+    let waits = context_waits_since(&g, start);
+    assert_eq!(waits.len(), 3, "{waits:?}");
+    assert!(waits.iter().all(|&(_, timeout)| timeout == -1), "{waits:?}");
+    assert_eq!(g.waits, 3);
+}
+
+/// The streams the calling thread's current context holds, lost or not.
 /// The streams the calling thread's current context holds, lost or not.
 fn held_even_if_lost(g: &mut Gl) -> usize {
     let (_, r) = egl::current().expect("current");
@@ -650,8 +694,9 @@ fn a_failed_wait_keeps_held_streams() {
     assert_eq!(diags(), ["kandelo-gl: glFinish: GPU context lost\n"]);
     assert_eq!(held_even_if_lost(&mut g), before + 1, "the finish's own stream is held too");
 
-    // A poll that answers -EIO stops polling without releasing; the next
-    // submit, which the kernel refuses the same way, loses the context.
+    // A throttle wait that answers -EIO releases nothing and reports
+    // nothing; the next submit, which the kernel refuses the same way,
+    // loses the context.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     while held(&mut g) < cmdbuf::RECLAIM_AT {
         clear(&mut g, GL_COLOR_BUFFER_BIT);
@@ -659,13 +704,17 @@ fn a_failed_wait_keeps_held_streams() {
     }
     let held_now = held(&mut g);
     diags();
-    let polls = g.dev.log().iter().filter(|c| is_context_wait(c)).count();
+    let waits = g.dev.log().iter().filter(|c| is_context_wait(c)).count();
     g.dev.fail_next(FakeOp::Wait, EIO);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    assert_eq!(g.dev.log().iter().filter(|c| is_context_wait(c)).count(), waits + 1, "one wait");
+    assert_eq!(held_even_if_lost(&mut g), held_now + 1, "nothing released");
+    assert_eq!(diags(), Vec::<String>::new());
     g.dev.fail_next(FakeOp::Submit, EIO);
     clear(&mut g, GL_COLOR_BUFFER_BIT);
     flush(&mut g);
-    assert_eq!(g.dev.log().iter().filter(|c| is_context_wait(c)).count(), polls + 1, "one poll, then it stops");
-    assert_eq!(held_even_if_lost(&mut g), held_now, "nothing released, and the refused stream is not held");
+    assert_eq!(held_even_if_lost(&mut g), held_now + 1, "the refused stream is not held");
     assert_eq!(diags(), ["kandelo-gl: glFlush: GPU context lost\n"]);
     let calls = g.dev.calls();
     clear(&mut g, GL_COLOR_BUFFER_BIT);
@@ -865,10 +914,11 @@ fn a_retiring_context_keeps_only_its_submitted_work() {
 }
 
 #[test]
-fn held_staging_bytes_also_trigger_reclaim() {
+fn held_staging_bytes_also_trigger_the_throttle() {
     // Two 2048x2048 RGBA uploads hold 32 MiB of staging, past
     // RECLAIM_BYTES, with far fewer than RECLAIM_AT streams: the next
-    // flush polls and releases them.
+    // flush waits once, for as many of the oldest as bring it back to
+    // the limit.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let texels = vec![7u8; 2048 * 2048 * 4];
     for _ in 0..2 {
@@ -885,7 +935,8 @@ fn held_staging_bytes_also_trigger_reclaim() {
     assert_eq!(polls, 0);
     clear(&mut g, GL_COLOR_BUFFER_BIT);
     flush(&mut g);
-    assert!(g.dev.log().iter().filter(|c| is_context_wait(c)).all(|c| matches!(c, Call::Wait { timeout_ns: 0, .. })));
+    let waits: Vec<&Call> = g.dev.log().iter().filter(|c| is_context_wait(c)).collect();
+    assert!(matches!(waits[..], [Call::Wait { timeout_ns: -1, .. }]), "{waits:?}");
     // The oldest is released; 16 MiB held is not past the threshold.
     assert_eq!(cmds(&mut g), (2, texels.len()), "the oldest upload retired");
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
