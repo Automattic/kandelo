@@ -23301,8 +23301,12 @@ pub fn sys_vector_io(
     pointer_width: u8,
     kind: VectorIoKind,
 ) -> Result<GuestIoOutcome, Errno> {
-    // Reject a descriptor that cannot carry I/O before reading caller memory,
-    // so a zero-length vector on a closed or path-only fd still fails.
+    // Use the scalar positioned-I/O error order before reading caller
+    // memory: fd validity, offset, then access mode.
+    if matches!(kind, VectorIoKind::Pread { offset } | VectorIoKind::Pwrite { offset } if offset < 0) {
+        require_io_fd(proc, fd)?;
+        return Err(Errno::EINVAL);
+    }
     let index = require_io_fd_access(proc, fd, kind.is_write())?;
     let entropy = kind == VectorIoKind::Read && crate::entropy_read::EntropyRead::is_device(proc, index)?;
     let operation = BlockingRetryOperation::from_syscall(syscall_nr)?;
@@ -42196,7 +42200,7 @@ mod tests {
                 &mut proc,
                 &mut host,
                 extended_syscalls::SYS_PREADV,
-                read_fd,
+                write_fd,
                 empty,
                 VectorIoKind::Pread { offset: -1 },
             ),
@@ -42207,7 +42211,7 @@ mod tests {
                 &mut proc,
                 &mut host,
                 extended_syscalls::SYS_PWRITEV,
-                write_fd,
+                read_fd,
                 empty,
                 VectorIoKind::Pwrite { offset: -1 },
             ),
