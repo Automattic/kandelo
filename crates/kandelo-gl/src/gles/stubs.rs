@@ -16,7 +16,7 @@
 
 #![allow(clippy::too_many_arguments)]
 
-use super::{GLboolean, GLenum, GLfloat, GLint, GLsizei, GLuint, Global, Gpu};
+use super::{GLenum, GLint, GLsizei, Global, Gpu};
 use crate::egl::Proc;
 use core::ffi::c_void;
 
@@ -72,25 +72,4 @@ macro_rules! stubs {
 stubs! {
     fn glDrawArrays(mode: GLenum, first: GLint, count: GLsizei);
     fn glDrawElements(mode: GLenum, count: GLsizei, type_: GLenum, indices: *const c_void);
-    fn glGetUniformfv(program: GLuint, location: GLint, params: *mut GLfloat);
-    fn glGetUniformiv(program: GLuint, location: GLint, params: *mut GLint);
-    fn glUniform1f(location: GLint, v0: GLfloat);
-    fn glUniform1fv(location: GLint, count: GLsizei, value: *const GLfloat);
-    fn glUniform1i(location: GLint, v0: GLint);
-    fn glUniform1iv(location: GLint, count: GLsizei, value: *const GLint);
-    fn glUniform2f(location: GLint, v0: GLfloat, v1: GLfloat);
-    fn glUniform2fv(location: GLint, count: GLsizei, value: *const GLfloat);
-    fn glUniform2i(location: GLint, v0: GLint, v1: GLint);
-    fn glUniform2iv(location: GLint, count: GLsizei, value: *const GLint);
-    fn glUniform3f(location: GLint, v0: GLfloat, v1: GLfloat, v2: GLfloat);
-    fn glUniform3fv(location: GLint, count: GLsizei, value: *const GLfloat);
-    fn glUniform3i(location: GLint, v0: GLint, v1: GLint, v2: GLint);
-    fn glUniform3iv(location: GLint, count: GLsizei, value: *const GLint);
-    fn glUniform4f(location: GLint, v0: GLfloat, v1: GLfloat, v2: GLfloat, v3: GLfloat);
-    fn glUniform4fv(location: GLint, count: GLsizei, value: *const GLfloat);
-    fn glUniform4i(location: GLint, v0: GLint, v1: GLint, v2: GLint, v3: GLint);
-    fn glUniform4iv(location: GLint, count: GLsizei, value: *const GLint);
-    fn glUniformMatrix2fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat);
-    fn glUniformMatrix3fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat);
-    fn glUniformMatrix4fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat);
 }

@@ -132,7 +132,7 @@ describe('kandelo-gl link', () => {
     const r = await run('webgl2', '/bin/kgpu-gl-program');
     expect(r.stderr).toBe('');
     expect(r.code, r.stdout).toBe(0);
-    expect(r.stdout).toBe('derivatives 1\nlinked 1 error 0x0\n');
+    expect(r.stdout).toBe('derivatives 1\nuniforms 1\nlinked 1 error 0x0\n');
   }, 240_000);
 
   it('adds no import beyond an ordinary program and the kgpu extension', () => {

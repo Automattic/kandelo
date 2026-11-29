@@ -18,6 +18,13 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 12 adds uniform uploads (`uni`): `UniformData` sets `count`
+//! consecutive elements of one uniform of a program, from the guest
+//! driver's location, with the values inline in the record when there are
+//! at most `uni::MAX_INLINE` 32-bit words of them and from a READ entry of
+//! the buffer table otherwise. Version 11 streams are refused, since their
+//! executor knew no uniforms.
+//!
 //! Version 11 adds GLSL programs (`prog`): `ProgramCreate` compiles and
 //! links a program the guest driver emitted as GLSL ES 3.00, from three
 //! READ entries of the buffer table (the vertex and fragment sources and
@@ -93,7 +100,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 11;
+pub const KGPU_STREAM_VERSION: u16 = 12;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -138,9 +145,12 @@ pub const FRAMEBUFFER_BIND_PAYLOAD_SIZE: u32 = 4;
 pub const ATTRIB_POINTER_PAYLOAD_SIZE: u32 = 28;
 pub const ATTRIB_ENABLE_PAYLOAD_SIZE: u32 = 8;
 pub const ATTRIB_CURRENT_PAYLOAD_SIZE: u32 = 20;
-/// The largest payload of any op (`TextureCopySub`).
-pub const MAX_PAYLOAD_SIZE: u32 = TEXTURE_COPY_SUB_PAYLOAD_SIZE;
+/// Five words, then `uni::MAX_INLINE` words of inline values.
+pub const UNIFORM_DATA_PAYLOAD_SIZE: u32 = 20 + 4 * uni::MAX_INLINE;
+/// The largest payload of any op (`UniformData`).
+pub const MAX_PAYLOAD_SIZE: u32 = UNIFORM_DATA_PAYLOAD_SIZE;
 const _: () = assert!(SET_STATE_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
+const _: () = assert!(TEXTURE_COPY_SUB_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 
 /// `SetState` presence bits: which fields of the block the record sets.
 pub const STATE_SCISSOR_BOX: u32 = 1 << 0;
@@ -680,6 +690,64 @@ pub mod vtx {
     }
 }
 
+/// Uniform uploads as the stream carries them (`UniformData`).
+///
+/// WHY here: the guest driver encodes each upload and the executor checks
+/// it before a backend sees it, so both read one definition of the types
+/// and of when values travel inline.
+pub mod uni {
+    use super::prog;
+
+    /// `UniformData.src` for values inline in the record.
+    pub const INLINE: u32 = u32::MAX;
+    /// The most value words a record carries inline: one `mat4`, or four
+    /// `vec4`s.
+    pub const MAX_INLINE: u32 = 16;
+
+    // The GL type enums (GLES 2.0.25 Table 2.9), which WebGL 2 shares.
+    pub const FLOAT: u32 = 0x1406;
+    pub const FLOAT_VEC2: u32 = 0x8B50;
+    pub const FLOAT_VEC3: u32 = 0x8B51;
+    pub const FLOAT_VEC4: u32 = 0x8B52;
+    pub const INT: u32 = 0x1404;
+    pub const INT_VEC2: u32 = 0x8B53;
+    pub const INT_VEC3: u32 = 0x8B54;
+    pub const INT_VEC4: u32 = 0x8B55;
+    pub const BOOL: u32 = 0x8B56;
+    pub const BOOL_VEC2: u32 = 0x8B57;
+    pub const BOOL_VEC3: u32 = 0x8B58;
+    pub const BOOL_VEC4: u32 = 0x8B59;
+    pub const FLOAT_MAT2: u32 = 0x8B5A;
+    pub const FLOAT_MAT3: u32 = 0x8B5B;
+    pub const FLOAT_MAT4: u32 = 0x8B5C;
+    pub const SAMPLER_2D: u32 = 0x8B5E;
+    pub const SAMPLER_CUBE: u32 = 0x8B60;
+
+    /// Every type a GLES 2.0 uniform has, with its value words per element.
+    pub const TYPES: [(u32, u32); 17] = [
+        (FLOAT, 1), (FLOAT_VEC2, 2), (FLOAT_VEC3, 3), (FLOAT_VEC4, 4),
+        (INT, 1), (INT_VEC2, 2), (INT_VEC3, 3), (INT_VEC4, 4),
+        (BOOL, 1), (BOOL_VEC2, 2), (BOOL_VEC3, 3), (BOOL_VEC4, 4),
+        (FLOAT_MAT2, 4), (FLOAT_MAT3, 9), (FLOAT_MAT4, 16),
+        (SAMPLER_2D, 1), (SAMPLER_CUBE, 1),
+    ];
+
+    /// The value words of one element of `ty`, `None` for no uniform type.
+    pub fn components(ty: u32) -> Option<u32> {
+        TYPES.iter().find(|&&(t, _)| t == ty).map(|&(_, n)| n)
+    }
+
+    /// The value words of `count` elements of `ty`: `None` for no uniform
+    /// type, or a count outside `1..=prog::MAX_UNIFORM_LOCATIONS` (each
+    /// element has a location).
+    pub fn values(ty: u32, count: u32) -> Option<u32> {
+        if count == 0 || count > prog::MAX_UNIFORM_LOCATIONS {
+            return None;
+        }
+        Some(components(ty)? * count)
+    }
+}
+
 /// GLSL programs as the stream carries them: the limits, and the
 /// interface table `ProgramCreate` names.
 ///
@@ -954,6 +1022,11 @@ pub enum Op {
     ProgramDestroy = 33,
     /// Make `program` the context's program for later draws; 0: none.
     ProgramUse = 34,
+    /// Set `count` elements of one uniform of `program`, from the guest
+    /// driver's `location`, to values of `type_` (one of `uni::TYPES`):
+    /// inline (`src` = `uni::INLINE`) when `uni::values` is at most
+    /// `uni::MAX_INLINE`, else from entry `src`.
+    UniformData = 35,
 }
 
 impl Op {
@@ -993,6 +1066,7 @@ impl Op {
             32 => Some(Op::ProgramCreate),
             33 => Some(Op::ProgramDestroy),
             34 => Some(Op::ProgramUse),
+            35 => Some(Op::UniformData),
             _ => None,
         }
     }
@@ -1033,6 +1107,7 @@ impl Op {
             Op::ProgramCreate => PROGRAM_CREATE_PAYLOAD_SIZE,
             Op::ProgramDestroy => PROGRAM_DESTROY_PAYLOAD_SIZE,
             Op::ProgramUse => PROGRAM_USE_PAYLOAD_SIZE,
+            Op::UniformData => UNIFORM_DATA_PAYLOAD_SIZE,
         }
     }
 }
@@ -1079,6 +1154,23 @@ pub enum Command {
     ProgramCreate(ProgramCreate),
     ProgramDestroy { program: u32 },
     ProgramUse { program: u32 },
+    UniformData(UniformData),
+}
+
+/// `UniformData`'s payload: five words in this order, then `data`. With
+/// `src` = `uni::INLINE` the values are `data`'s first `uni::values`
+/// words, the rest zero; otherwise `data` is all zero and the values are
+/// entry `src`'s first `4 * uni::values` bytes. Each value is a word: a
+/// float's bits for float and matrix types (matrices column-major), else
+/// an integer (a boolean is 0 or 1, a sampler its texture unit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UniformData {
+    pub program: u32,
+    pub location: u32,
+    pub count: u32,
+    pub type_: u32,
+    pub src: u32,
+    pub data: [u32; uni::MAX_INLINE as usize],
 }
 
 /// `ProgramCreate`'s payload: six words in this order. `vertex`,
@@ -1418,6 +1510,12 @@ impl<'a> Encoder<'a> {
             ),
             Command::ProgramDestroy { program } => self.words(Op::ProgramDestroy, &[program]),
             Command::ProgramUse { program } => self.words(Op::ProgramUse, &[program]),
+            Command::UniformData(u) => {
+                let mut w = [0u32; 5 + uni::MAX_INLINE as usize];
+                w[..5].copy_from_slice(&[u.program, u.location, u.count, u.type_, u.src]);
+                w[5..].copy_from_slice(&u.data);
+                self.words(Op::UniformData, &w)
+            }
         }
     }
 
@@ -1691,6 +1789,14 @@ impl<'a> RecordIter<'a> {
             }),
             Op::ProgramDestroy => Command::ProgramDestroy { program: u32_at(p, 0) },
             Op::ProgramUse => Command::ProgramUse { program: u32_at(p, 0) },
+            Op::UniformData => Command::UniformData(UniformData {
+                program: u32_at(p, 0),
+                location: u32_at(p, 4),
+                count: u32_at(p, 8),
+                type_: u32_at(p, 12),
+                src: u32_at(p, 16),
+                data: core::array::from_fn(|i| u32_at(p, 20 + 4 * i)),
+            }),
         };
         self.rest = &b[total..];
         Ok(cmd)
@@ -2282,6 +2388,51 @@ mod tests {
         assert!(prog::Interface::parse(&b, 1, 0).is_some());
         let longer = "_".repeat(prog::MAX_NAME + 1);
         assert_eq!(prog::interface_len(&[(0, &longer)], &[]), None);
+    }
+
+    #[test]
+    fn uniform_data_round_trips() {
+        let mut data = [0u32; uni::MAX_INLINE as usize];
+        data[..3].copy_from_slice(&[1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits()]);
+        let inline = UniformData { program: 3, location: 7, count: 1, type_: uni::FLOAT_VEC3, src: uni::INLINE, data };
+        let staged = UniformData { program: 3, location: 9, count: 8, type_: uni::FLOAT_VEC4, src: 2, data: [0; 16] };
+        let commands = [Command::UniformData(inline), Command::UniformData(staged)];
+        let mut buf = [0u8; 512];
+        let mut e = Encoder::new(&mut buf, 9);
+        for c in &commands {
+            e.command(c).unwrap();
+        }
+        let n = e.finish().unwrap();
+        let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(decoded, commands);
+        assert_eq!(n, STREAM_HEADER_SIZE + 2 * (RECORD_HEADER_SIZE + 84));
+        assert_eq!(UNIFORM_DATA_PAYLOAD_SIZE, 84);
+        assert!(MAX_PAYLOAD_SIZE >= UNIFORM_DATA_PAYLOAD_SIZE);
+        // The uploads' types and their components.
+        for (ty, n) in [
+            (uni::FLOAT, 1), (uni::FLOAT_VEC2, 2), (uni::FLOAT_VEC3, 3), (uni::FLOAT_VEC4, 4),
+            (uni::INT, 1), (uni::INT_VEC4, 4), (uni::BOOL, 1), (uni::BOOL_VEC3, 3),
+            (uni::FLOAT_MAT2, 4), (uni::FLOAT_MAT3, 9), (uni::FLOAT_MAT4, 16),
+            (uni::SAMPLER_2D, 1), (uni::SAMPLER_CUBE, 1),
+        ] {
+            assert_eq!(uni::components(ty), Some(n), "{ty:#x}");
+        }
+        assert_eq!(uni::TYPES.len(), 17);
+        assert_eq!(uni::components(0x1405), None);
+        // Inline exactly when the values fit the record.
+        assert_eq!(uni::values(uni::FLOAT_MAT4, 1), Some(16));
+        assert_eq!(uni::values(uni::FLOAT_VEC4, 8), Some(32));
+        assert_eq!(uni::values(uni::FLOAT_VEC4, 0), None);
+        assert_eq!(uni::values(uni::FLOAT_VEC4, prog::MAX_UNIFORM_LOCATIONS + 1), None);
+    }
+
+    #[test]
+    fn rejects_version_11_stream() {
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v11 = buf[..n].to_vec();
+        v11[4..6].copy_from_slice(&11u16.to_le_bytes());
+        assert_eq!(decode(&v11).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

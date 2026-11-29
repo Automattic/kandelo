@@ -108,6 +108,14 @@ export interface KgpuBackend {
   destroyProgram(context: number, program: number): void;
   /** Make `program` the one the context's draws run; 0: none. */
   useProgram(context: number, program: number): void;
+  /** Set `count` elements of one uniform of `program` from the guest
+   * driver's `location`, of GL type `type` (kgpu_stream::uni::TYPES), to
+   * `values`: 32-bit words, floats' bits for float and matrix types
+   * (matrices column-major), integers otherwise. The executor checked the
+   * program is live and its table names every location of the run. A
+   * location WebGL resolved to nothing (inactive) is ignored; the program
+   * the context uses is left as it was. */
+  uniform(context: number, program: number, location: number, type: number, count: number, values: Uint32Array): void;
   /** Make generic attribute `index`'s array in the context's vertex array
    * object read buffer `buffer`'s other-data twin: `size` components of
    * `type`, `normalized` 0 or 1, every `stride` bytes from `offset`. The

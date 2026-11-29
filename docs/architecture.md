@@ -7701,7 +7701,7 @@ described under
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 11`) |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 12`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, and one completion per record |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and writing read-back pixels at the extents a record names |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
@@ -8297,12 +8297,12 @@ program, and the program in use, are flagged by their deletes and deleted
 once detached from the last program or no longer in use. Validation
 (§2.10.5) fails an unlinked program and one whose active samplers of
 different types share a texture unit; every sampler's unit is 0 after a
-link until `glUniform1i` (slice 4b) sets it. `glGetShaderPrecisionFormat`
+link until `glUniform1i` sets it. `glGetShaderPrecisionFormat`
 answers the GLSL ES 3.00 minimums, which every WebGL 2 engine provides:
 highp float 127/127/23, mediump 14/14/10, lowp 1/1/8, and ints 31/30,
 15/14 and 8/7, in both stages. There are no shader binary formats, so
-`glShaderBinary` is always `GL_INVALID_ENUM`. The `glUniform*` and
-`glGetUniform*` calls and the draws remain stubs until slice 4b.
+`glShaderBinary` is always `GL_INVALID_ENUM`. The draws remain stubs
+until slice 4b Task 5.
 
 The executor holds one program per executable (slice 4b, stream version
 11). A successful `glLinkProgram` queues `ProgramCreate {program, vertex,
@@ -8341,6 +8341,42 @@ characters cannot be named to WebGL, and a uniform location at or past
 `prog::MAX_UNIFORM_LOCATIONS` (4,096) has no table entry: each is left out
 of the table with its own diagnostic, so setting that uniform has no
 effect (a boundary).
+
+Uniform values (slice 4b Task 3, stream version 12) belong to the
+executable: each successful link's `Arc<LinkedProgram>` has its
+`gles::uniform::Uniforms` beside it in the context's table of executables,
+every value zero after the link, sampler units included (§2.10.4). So a
+failed relink of the program in use keeps the old executable's values in
+use, and `glUniform*` keeps setting them (§2.10.3). `glUniform*` and
+`glUniformMatrix*` set the executable in use; `glGetUniform*` reads a
+program's last successful link; neither makes a kgpu call. The errors
+follow §2.10.4: a transpose other than `GL_FALSE` and a negative count are
+`GL_INVALID_VALUE` first (dEQP's negative case expects the transpose error
+at a location of another type); with no executable in use every call is
+`GL_INVALID_OPERATION`; location -1 is then ignored; a location the
+executable lacks, a command of another size or type (booleans take the
+float and int commands, samplers only `glUniform1i{v}`) and a count above
+1 for a non-array are `GL_INVALID_OPERATION`, with no value changed.
+Elements past an array's end are ignored. A sampler value outside [0, 32)
+is `GL_INVALID_VALUE`: ES 2.0 states the range without an error, ES 3.0
+§2.12.6 and WebGL 2 make it this error, and the driver must not send a
+unit WebGL refuses. Queries convert as §6.1.2 (floats round to the
+nearest integer, booleans are 0 or 1); an unlinked program or a location
+it lacks, -1 included, is `GL_INVALID_OPERATION`. Each executable keeps a
+dirty bit per location; a draw (Task 5) calls `Context::flush_uniforms`
+after `sync_program`, which sends one `UniformData {program, location,
+count, type, src, data[16]}` per run of changed elements of one uniform,
+the values inline when there are at most 16 words and from a staging copy
+otherwise. The executor checks the program is live, the type is one of
+`kgpu_stream::uni::TYPES`, every location of the run is in the program's
+interface table, and the values are inline exactly when they fit; it
+reads staged values once into its memory. The WebGL 2 backend sets the
+uniform with the call of its type, installing the program for the call
+and the context's again after; an upload to a location WebGL found
+inactive (unreached from `main`, resolved to null) does nothing, while the
+driver keeps modeling its value. At a draw, `Objects::sampler_conflict`
+names a unit that active samplers of different types share, which the
+draw refuses with `GL_INVALID_OPERATION` (§2.10.5).
 
 **The GLSL ES 1.00 front end.** `crates/kandelo-glsl` is a pure no_std +
 alloc library with no GL or device dependency, written for Kandelo (slice
@@ -8574,11 +8610,12 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   branch on the OR being zero
   ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
   There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
-- **No drawing yet.** Shaders and programs are modeled (slice 4a) and
-  linked programs reach the GPU worker (slice 4b Task 2), but uniforms
-  (`glUniform*`, `glGetUniform*`) and draws are later slice 4b tasks: each
-  of those entry points writes `kandelo-gl: <function> not implemented`
-  and aborts, and dEQP records that case as a crash.
+- **No drawing yet.** Shaders and programs are modeled (slice 4a),
+  linked programs reach the GPU worker (slice 4b Task 2) and uniforms are
+  modeled and queried (Task 3), but the draws are Task 5: `glDrawArrays`
+  and `glDrawElements` write `kandelo-gl: <function> not implemented` and
+  abort, and dEQP records that case as a crash. Until then no uniform
+  upload is sent, since only a draw sends them.
 - **GLSL front-end limits.** Dynamic indexing of sampler arrays is a
   compile error until slice 4b lowers it. `GL_OES_standard_derivatives` is the one
   shader extension exposed (slice 4b F4, in `GL_EXTENSIONS`, with its

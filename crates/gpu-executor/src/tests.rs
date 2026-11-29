@@ -2518,3 +2518,112 @@ fn interface_bytes_are_bounded_per_stream() {
     assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::ContextLost, 7, 1, -14));
     assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }]);
 }
+
+fn uniform(program: u32, location: u32, count: u32, type_: u32, src: u32, values: &[u32]) -> Command {
+    let mut data = [0; kgpu_stream::uni::MAX_INLINE as usize];
+    if src == kgpu_stream::uni::INLINE {
+        data[..values.len()].copy_from_slice(values);
+    }
+    Command::UniformData(kgpu_stream::UniformData { program, location, count, type_, src, data })
+}
+
+#[test]
+fn uniform_data_uploads_inline_and_staged() {
+    // An upload names a live program and locations its interface table
+    // holds; its values reach the backend as words in executor memory,
+    // inline from the record or read once from a READ entry.
+    use kgpu_stream::uni::{FLOAT_MAT4, FLOAT_VEC4, INLINE, SAMPLER_2D};
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let uniforms = [(0, "_ku"), (1, "_km[0]"), (2, "_km[1]"), (4, "_ks")];
+    let memory = program_memory(&mut exec, &[], &uniforms);
+    // 32 words at 0x800, entry 3.
+    let words: Vec<u32> = (0..32).map(|i| (i as f32).to_bits()).collect();
+    let guest = &mut exec.backend_mut().guest;
+    guest.resize(0x900, 0);
+    for (i, w) in words.iter().enumerate() {
+        guest[0x800 + 4 * i..0x804 + 4 * i].copy_from_slice(&w.to_le_bytes());
+    }
+    let staged = [ext(0x800, 128)];
+    let commands = [
+        create_program(5, 0, 4),
+        uniform(5, 0, 1, FLOAT_VEC4, INLINE, &words[..4]),
+        uniform(5, 1, 2, FLOAT_MAT4, 3, &[]),
+        uniform(5, 4, 1, SAMPLER_2D, INLINE, &[3]),
+    ];
+    let s = encode(&commands);
+    let tables: &[(u32, &[Extent])] = &[
+        (KGPU_ACCESS_READ, &memory[0..1]),
+        (KGPU_ACCESS_READ, &memory[1..2]),
+        (KGPU_ACCESS_READ, &memory[2..3]),
+        (KGPU_ACCESS_READ, &staged),
+    ];
+    assert_eq!(run_with(&mut exec, 1, &s, tables), completion(CompletionKind::Retired, 7, 1, 0));
+    let calls = calls_after(&exec, 1);
+    assert!(matches!(calls[0], Call::CreateProgram { program: 5, .. }));
+    assert_eq!(
+        calls[1..],
+        [
+            Call::Uniform { context: 7, program: 5, location: 0, count: 1, type_: FLOAT_VEC4, values: words[..4].to_vec() },
+            Call::Uniform { context: 7, program: 5, location: 1, count: 2, type_: FLOAT_MAT4, values: words.clone() },
+            Call::Uniform { context: 7, program: 5, location: 4, count: 1, type_: SAMPLER_2D, values: vec![3] },
+        ]
+    );
+    // A later stream uploads to the program its table named before.
+    let before = exec.backend().calls.len();
+    let s = encode(&[uniform(5, 2, 1, FLOAT_MAT4, INLINE, &words[..16])]);
+    assert_eq!(run_with(&mut exec, 2, &s, &[]), completion(CompletionKind::Retired, 7, 2, 0));
+    assert_eq!(calls_after(&exec, before).len(), 1);
+}
+
+#[test]
+fn malformed_uniform_data_faults_before_running() {
+    // Each upload is checked before anything runs: a live program, a GLES
+    // 2.0 uniform type, a count of elements whose every location the
+    // program's interface table holds, and values inline exactly when
+    // they fit the record, else in a READ entry holding them.
+    use kgpu_stream::uni::{FLOAT, FLOAT_MAT4, FLOAT_VEC4, INLINE};
+    let uniforms = [(0, "_ku"), (1, "_km[0]"), (2, "_km[1]"), (4, "_ks")];
+    let small = [ext(0x800, 64)];
+    let write = [ext(0x800, 128)];
+    for (upload, entry, status) in [
+        (uniform(6, 0, 1, FLOAT_VEC4, INLINE, &[0; 4]), (KGPU_ACCESS_READ, &small[..]), ENOENT),
+        (uniform(5, 0, 1, 0x1405, INLINE, &[0]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (uniform(5, 0, 0, FLOAT_VEC4, INLINE, &[]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (uniform(5, 3, 1, FLOAT, INLINE, &[0]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (uniform(5, 1, 3, FLOAT_VEC4, INLINE, &[0; 12]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (uniform(5, 4096, 1, FLOAT, INLINE, &[0]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (uniform(5, 1, 2, FLOAT_MAT4, INLINE, &[0; 16]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (uniform(5, 0, 1, FLOAT_VEC4, 3, &[]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (uniform(5, 1, 2, FLOAT_MAT4, 3, &[]), (KGPU_ACCESS_READ, &small), EINVAL),
+        (uniform(5, 1, 2, FLOAT_MAT4, 3, &[]), (KGPU_ACCESS_WRITE, &write), EINVAL),
+        (uniform(5, 1, 2, FLOAT_MAT4, 4, &[]), (KGPU_ACCESS_READ, &write), EINVAL),
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let memory = program_memory(&mut exec, &[], &uniforms);
+        exec.backend_mut().guest.resize(0x900, 0);
+        assert_eq!(run_program(&mut exec, 1, &[create_program(5, 0, 4)], &memory), completion(CompletionKind::Retired, 7, 1, 0));
+        let before = exec.backend().calls.len();
+        let s = encode(&[Command::BufferCreate { buffer: 1 }, upload]);
+        let tables: &[(u32, &[Extent])] =
+            &[(KGPU_ACCESS_READ, &memory[0..1]), (KGPU_ACCESS_READ, &memory[1..2]), (KGPU_ACCESS_READ, &memory[2..3]), entry];
+        assert_eq!(run_with(&mut exec, 2, &s, tables), completion(CompletionKind::ContextLost, 7, 2, status), "{upload:?}");
+        assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{upload:?}");
+    }
+    // A program created and destroyed in the stream: its locations are
+    // known from its table, and gone with it.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &[], &uniforms);
+    let commands = [
+        create_program(5, 0, 4),
+        uniform(5, 4, 1, FLOAT, INLINE, &[0]),
+        Command::ProgramDestroy { program: 5 },
+        create_program(5, 0, 1),
+        uniform(5, 4, 1, FLOAT, INLINE, &[0]),
+    ];
+    let before = exec.backend().calls.len();
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
+    assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }]);
+}

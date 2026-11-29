@@ -272,6 +272,15 @@ class GpuShell {
           fragmentCount >>> 0, namesPtr >>> 0, attributes >>> 0, uniforms >>> 0),
       destroy_program: (context: number, program: number) => b.destroyProgram(context >>> 0, program >>> 0),
       use_program: (context: number, program: number) => b.useProgram(context >>> 0, program >>> 0),
+      uniform: (context: number, program: number, location: number, type: number, count: number, ptr: number,
+        words: number) => {
+        // The executor's own memory: a failure is an executor defect.
+        const bytes = this.#executorBytes(ptr >>> 0, (words >>> 0) * 4);
+        if (typeof bytes === "number") throw new Error(`kgpu: uniform values outside executor memory (${bytes})`);
+        // A copy of its own, aligned for the renderer's typed views.
+        const values = new Uint32Array(bytes.slice().buffer);
+        b.uniform(context >>> 0, program >>> 0, location >>> 0, type >>> 0, count >>> 0, values);
+      },
       read_buffer: (context: number, buffer: number, twin: number, offset: number, extents: number, count: number) =>
         this.#readBuffer(context >>> 0, buffer >>> 0, twin >>> 0, offset >>> 0, extents >>> 0, count >>> 0),
       attrib_pointer: (context: number, index: number, buffer: number, size: number, type: number, normalized: number,

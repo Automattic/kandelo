@@ -111,6 +111,17 @@
 //!   context faults with `EPROTO` (`EIO` if the renderer was lost), and
 //!   the backend writes the platform's info log where a developer finds
 //!   it.
+//! - A `UniformData` names a live program (`ENOENT`), a type of
+//!   `uni::TYPES`, a count of at least 1 whose locations stay below
+//!   `prog::MAX_UNIFORM_LOCATIONS` and are all in the program's interface
+//!   table (checked against the tables once they are read, before
+//!   anything runs), and values inline exactly when `uni::values` is at
+//!   most `uni::MAX_INLINE`, else a READ entry holding them. Each
+//!   violation is `EINVAL`. Staged values are read once into executor
+//!   memory (at most 256 KiB: 4,096 locations of 16 words) and handed to
+//!   the backend with the inline ones' form. A location WebGL found
+//!   inactive was resolved to nothing at creation, and the backend ignores
+//!   an upload to it: the guest driver still models its value.
 //!
 //! Each kgpu buffer has up to two platform buffers (Ruling S15, `Twin`):
 //! WebGL 2 fixes a buffer's type at its first bind and never copies data
@@ -172,7 +183,7 @@ use backend::{Backend, Twin};
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
     RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
-    TextureSubImage, buf, fb, prog, tex, vtx,
+    TextureSubImage, buf, fb, prog, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -323,7 +334,8 @@ impl Surfaces {
             | Command::BufferRead { .. }
             | Command::ProgramCreate(_)
             | Command::ProgramDestroy { .. }
-            | Command::ProgramUse { .. } => {}
+            | Command::ProgramUse { .. }
+            | Command::UniformData(_) => {}
         }
         Ok(())
     }
@@ -696,6 +708,11 @@ fn apply_program(
             }
             programs.to_mut().names.remove(&program);
         }
+        Command::UniformData(u) => {
+            if !programs.names.contains(&u.program) {
+                return Err(ENOENT);
+            }
+        }
         Command::ProgramUse { program } => {
             if program != 0 && !programs.names.contains(&program) {
                 return Err(ENOENT);
@@ -720,6 +737,59 @@ struct Live {
     renderbuffers: Renderbuffers,
     framebuffers: Framebuffers,
     programs: Programs,
+    /// Each live program's uniform locations, from its interface table,
+    /// increasing: what a `UniformData` may name.
+    locations: Locations,
+}
+
+/// A program's uniform locations by program name (`Live::locations`).
+type Locations = BTreeMap<u32, Vec<u32>>;
+
+/// What a stream's program commands do to `Live::locations`, in stream
+/// order: a create's locations, or `None` for a destroy.
+type LocationChanges = Vec<(u32, Option<Vec<u32>>)>;
+
+/// Checks that every location of each `UniformData` is in its program's
+/// interface table (`tables` are the stream's `ProgramCreate` tables, in
+/// order, which `read_interfaces` has parsed), and returns what the
+/// stream's program commands do to `live`. `EINVAL` for a location the
+/// table does not hold.
+fn check_uniforms(commands: &[Command], tables: &[Vec<u8>], live: &Locations) -> Result<LocationChanges, i32> {
+    let mut changes: LocationChanges = Vec::new();
+    let mut tables = tables.iter();
+    for command in commands {
+        match *command {
+            Command::ProgramCreate(p) => {
+                let table = tables.next().ok_or(EPROTO)?;
+                let table = prog::Interface::parse(table, p.attributes, p.uniforms).ok_or(EINVAL)?;
+                let mut locations = Vec::new();
+                locations.try_reserve_exact(p.uniforms as usize).map_err(|_| ENOMEM)?;
+                locations.extend(table.uniforms().map(|(l, _)| l));
+                changes.try_reserve(1).map_err(|_| ENOMEM)?;
+                changes.push((p.program, Some(locations)));
+            }
+            Command::ProgramDestroy { program } => {
+                changes.try_reserve(1).map_err(|_| ENOMEM)?;
+                changes.push((program, None));
+            }
+            Command::UniformData(u) => {
+                let locations = match changes.iter().rev().find(|(p, _)| *p == u.program) {
+                    Some((_, locations)) => locations.as_deref(),
+                    None => live.get(&u.program).map(Vec::as_slice),
+                };
+                // `apply_program` found the program live, so it has a table.
+                let locations = locations.ok_or(EPROTO)?;
+                // `check` bounded the run below MAX_UNIFORM_LOCATIONS.
+                let start = locations.binary_search(&u.location).map_err(|_| EINVAL)?;
+                let run = locations.get(start..start + u.count as usize).ok_or(EINVAL)?;
+                if run.last().is_some_and(|&l| l != u.location + u.count - 1) {
+                    return Err(EINVAL);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(changes)
 }
 
 #[derive(Clone, Debug)]
@@ -812,6 +882,7 @@ impl<B: Backend> Executor<B> {
                         renderbuffers: Renderbuffers::new(),
                         framebuffers: Framebuffers::default(),
                         programs: Programs::default(),
+                        locations: Locations::new(),
                     }),
                 );
                 completion(CompletionKind::ContextReady, h, 0)
@@ -870,6 +941,14 @@ impl<B: Backend> Executor<B> {
             Ok(interfaces) => interfaces,
             Err(status) => return self.fault(h.context, h.seqno, status),
         };
+        let checked = match self.contexts.get(&h.context) {
+            Some(State::Live(live)) => check_uniforms(&commands, &interfaces, &live.locations),
+            _ => Err(EIO),
+        };
+        let location_changes = match checked {
+            Ok(changes) => changes,
+            Err(status) => return self.fault(h.context, h.seqno, status),
+        };
         let mut stores = match self.contexts.get_mut(&h.context) {
             Some(State::Live(live)) => core::mem::take(&mut live.stores),
             _ => Stores::new(),
@@ -897,6 +976,12 @@ impl<B: Backend> Executor<B> {
             }
             if let Some(programs) = programs {
                 live.programs = programs;
+            }
+            for (program, locations) in location_changes {
+                match locations {
+                    Some(locations) => live.locations.insert(program, locations),
+                    None => live.locations.remove(&program),
+                };
             }
         }
         completion(CompletionKind::Retired, h, 0)
@@ -1078,6 +1163,7 @@ impl<B: Backend> Executor<B> {
                 }
                 Command::ProgramDestroy { program } => self.backend.destroy_program(context, program),
                 Command::ProgramUse { program } => self.backend.use_program(context, program),
+                Command::UniformData(u) => self.upload_uniform(view, &u)?,
                 Command::AttribPointer(p) => {
                     ensure_twin(&mut self.backend, stores, context, p.buffer, Twin::Other)?;
                     self.backend.attrib_pointer(context, &p).map_err(errno)?;
@@ -1115,6 +1201,29 @@ impl<B: Backend> Executor<B> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// One uniform upload (module docs): its values, inline or read once
+    /// from their READ entry into executor memory, to the backend.
+    fn upload_uniform(&mut self, view: &SubmissionView<'_>, u: &kgpu_stream::UniformData) -> Result<(), i32> {
+        // `check` validated the type, count and source.
+        let values = uni::values(u.type_, u.count).ok_or(EINVAL)? as usize;
+        let context = view.header.context;
+        if u.src == uni::INLINE {
+            self.backend.uniform(context, u.program, u.location, u.type_, u.count, &u.data[..values]);
+            return Ok(());
+        }
+        let mut src = Vec::new();
+        covering(view, u.src, 4 * values as u64, &mut src)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(4 * values).map_err(|_| ENOMEM)?;
+        bytes.resize(4 * values, 0);
+        self.backend.read_guest(&src, &mut bytes).map_err(errno)?;
+        let mut words = Vec::new();
+        words.try_reserve_exact(values).map_err(|_| ENOMEM)?;
+        words.extend(bytes.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])));
+        self.backend.uniform(context, u.program, u.location, u.type_, u.count, &words);
         Ok(())
     }
 
@@ -1323,6 +1432,7 @@ fn command_op(command: &Command) -> Op {
         Command::ProgramCreate(_) => Op::ProgramCreate,
         Command::ProgramDestroy { .. } => Op::ProgramDestroy,
         Command::ProgramUse { .. } => Op::ProgramUse,
+        Command::UniformData(_) => Op::UniformData,
     }
 }
 
@@ -1483,6 +1593,16 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         }
         Command::ReadPixels { w, h, buffer, .. } => destination_holds(view, buffer, pixel_bytes(w, h)?)?,
         Command::BufferRead { size, dst, .. } => destination_holds(view, dst, u64::from(size))?,
+        Command::UniformData(u) => {
+            let values = uni::values(u.type_, u.count).ok_or(EINVAL)?;
+            let end = u.location.checked_add(u.count).ok_or(EINVAL)?;
+            if end > prog::MAX_UNIFORM_LOCATIONS || (values <= uni::MAX_INLINE) != (u.src == uni::INLINE) {
+                return Err(EINVAL);
+            }
+            if u.src != uni::INLINE {
+                source_holds(view, u.src, 4 * u64::from(values))?;
+            }
+        }
     }
     Ok(())
 }

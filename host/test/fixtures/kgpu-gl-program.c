@@ -5,7 +5,8 @@
  * only the driver's model. glFinish then waits for the submission: had the
  * GPU worker's WebGL 2 (the test double, which judges GLSL with glslang)
  * refused the emitted program, the context would be lost and the driver
- * would say so on stderr. No draw is made.
+ * would say so on stderr. Uniforms are set and read back through the C
+ * entry points (Task 3). No draw is made.
  */
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -72,6 +73,19 @@ int main(void) {
   GLint linked = 0;
   glGetProgramiv(p, GL_LINK_STATUS, &linked);
   glUseProgram(p);
+  /* Uniforms through the C entry points (slice 4b Task 3): set in the
+   * model, read back from it. No draw, so nothing is uploaded yet. */
+  static const GLfloat mvp[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+  static const GLint units[2] = {3, 4};
+  glUniformMatrix4fv(glGetUniformLocation(p, "u_mvp"), 1, GL_FALSE, mvp);
+  glUniform1f(glGetUniformLocation(p, "u_lights[1].k[1]"), 2.5f);
+  glUniform1iv(glGetUniformLocation(p, "u_tex"), 2, units);
+  GLfloat got[16] = {0}, k = 0;
+  GLint unit = 0;
+  glGetUniformfv(p, glGetUniformLocation(p, "u_mvp"), got);
+  glGetUniformfv(p, glGetUniformLocation(p, "u_lights[1].k[1]"), &k);
+  glGetUniformiv(p, glGetUniformLocation(p, "u_tex[1]"), &unit);
+  printf("uniforms %d\n", memcmp(got, mvp, sizeof mvp) == 0 && k == 2.5f && unit == 4);
   /* A second program, relinked and deleted: its executables come and go. */
   GLuint q = glCreateProgram();
   glAttachShader(q, shader(GL_VERTEX_SHADER, vs));

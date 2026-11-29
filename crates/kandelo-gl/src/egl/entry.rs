@@ -41,6 +41,11 @@ use crate::gles::{
     glGetFramebufferAttachmentParameteriv, glGetRenderbufferParameteriv, glIsRenderbuffer, glRenderbufferStorage,
 };
 use crate::gles::{glBufferData, glBufferSubData, glDeleteBuffers, glGenBuffers, glGetBufferParameteriv, glIsBuffer};
+use crate::gles::{
+    glGetUniformfv, glGetUniformiv, glUniform1f, glUniform1fv, glUniform1i, glUniform1iv, glUniform2f, glUniform2fv,
+    glUniform2i, glUniform2iv, glUniform3f, glUniform3fv, glUniform3i, glUniform3iv, glUniform4f, glUniform4fv,
+    glUniform4i, glUniform4iv, glUniformMatrix2fv, glUniformMatrix3fv, glUniformMatrix4fv,
+};
 use crate::kgpu::KgpuDevice;
 use core::ffi::{CStr, c_char, c_void};
 
@@ -445,7 +450,10 @@ procs! {
     glReleaseShaderCompiler, glShaderBinary, glCreateProgram, glDeleteProgram, glIsProgram, glAttachShader,
     glDetachShader, glGetAttachedShaders, glLinkProgram, glValidateProgram, glGetProgramiv,
     glGetProgramInfoLog, glBindAttribLocation, glGetActiveAttrib, glGetActiveUniform, glGetAttribLocation,
-    glGetUniformLocation,
+    glGetUniformLocation, glGetUniformfv, glGetUniformiv, glUniform1f, glUniform1fv, glUniform1i,
+    glUniform1iv, glUniform2f, glUniform2fv, glUniform2i, glUniform2iv, glUniform3f, glUniform3fv,
+    glUniform3i, glUniform3iv, glUniform4f, glUniform4fv, glUniform4i, glUniform4iv, glUniformMatrix2fv,
+    glUniformMatrix3fv, glUniformMatrix4fv,
 }
 
 /// `eglGetProcAddress` over a name without its terminator: the address of

@@ -40,7 +40,9 @@
 // WebGL's identifier rules on top (no webgl_/_webgl_ names, none past 1024
 // characters); a program links only if glslangValidator links its two
 // stages; getUniformLocation answers for the uniforms glslang's reflection
-// finds active, and null for the rest, as WebGL does for inactive names.
+// finds active, and null for the rest, as WebGL does for inactive names;
+// the uniform* calls follow WebGL's rules for the reflected types and
+// record each element's value (`DoubleProgram.values`).
 // The guest driver's GLSL ES 3.00 emitter is the code under test here, so a
 // double that accepted any source would prove nothing. Known gaps, where
 // glslang accepts what ANGLE's WebGL validation refuses and only a browser
@@ -119,11 +121,18 @@ export interface DoubleProgram {
   bindings: Map<string, number>;
   linked: boolean;
   log: string;
-  /** Each active uniform glslang reflects, by name, with its array size. */
+  /** Each active uniform glslang reflects, by name, with its array size
+   * and GL type. */
   uniforms: Map<string, number>;
+  types: Map<string, number>;
+  /** Each uniform element's value as the uniform* calls set it, by
+   * `name` or `name[i]`; unset ones are zero, as at a link. */
+  values: Map<string, number[]>;
   deleted: boolean;
 }
-export interface DoubleUniformLocation { program: DoubleProgram; name: string }
+/** A location: the program, the reflected uniform it names, and the
+ * array element. */
+export interface DoubleUniformLocation { program: DoubleProgram; name: string; base: string; index: number }
 const VERTEX_SHADER = 0x8b31, FRAGMENT_SHADER = 0x8b30, COMPILE_STATUS = 0x8b81, LINK_STATUS = 0x8b82;
 const STAGE: Record<number, string> = { [VERTEX_SHADER]: 'vert', [FRAGMENT_SHADER]: 'frag' };
 
@@ -160,6 +169,22 @@ function webglRefusal(source: string): string | null {
   }
   return null;
 }
+
+/** WebGL 2's uniform* calls: kind ('f' float, 'i' int, 'm' matrix) and
+ * components per element. */
+const UNIFORM_FUNCTIONS: [string, 'f' | 'i' | 'm', number][] = [
+  ['uniform1fv', 'f', 1], ['uniform2fv', 'f', 2], ['uniform3fv', 'f', 3], ['uniform4fv', 'f', 4],
+  ['uniform1iv', 'i', 1], ['uniform2iv', 'i', 2], ['uniform3iv', 'i', 3], ['uniform4iv', 'i', 4],
+  ['uniformMatrix2fv', 'm', 4], ['uniformMatrix3fv', 'm', 9], ['uniformMatrix4fv', 'm', 16],
+];
+/** GL uniform type -> [class, components]. */
+const UNIFORM_TYPES: Record<number, ['f' | 'i' | 'b' | 'm' | 's', number]> = {
+  0x1406: ['f', 1], 0x8b50: ['f', 2], 0x8b51: ['f', 3], 0x8b52: ['f', 4],
+  0x1404: ['i', 1], 0x8b53: ['i', 2], 0x8b54: ['i', 3], 0x8b55: ['i', 4],
+  0x8b56: ['b', 1], 0x8b57: ['b', 2], 0x8b58: ['b', 3], 0x8b59: ['b', 4],
+  0x8b5a: ['m', 4], 0x8b5b: ['m', 9], 0x8b5c: ['m', 16], 0x8b5e: ['s', 1], 0x8b60: ['s', 1],
+};
+const MAX_COMBINED_TEXTURE_IMAGE_UNITS = 32;
 
 export interface DoubleVertexArray { element: DoubleBuffer | null; attribs: DoubleAttrib[]; deleted: boolean }
 const newVertexArray = (): DoubleVertexArray => ({
@@ -300,6 +325,38 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     return [null, 0];
   };
   const fail = (code: number) => { if (error === NO_ERROR) error = code; };
+  // WebGL 2's uniform* rules (WebGL 2.0 §5.14.10 over ES 3.0 §2.12.6): a
+  // null location does nothing; the location's program must be in use;
+  // the call must match the uniform's type and size (booleans take the
+  // float and int calls, samplers the one-component int call); the data
+  // must be a whole, nonzero number of elements, more than one only for
+  // an array; sampler units must be below the combined limit. Elements
+  // past the array's end are ignored.
+  const uniformCalls = () => Object.fromEntries(UNIFORM_FUNCTIONS.map(([fn, kind, n]) => [fn,
+    (location: DoubleUniformLocation | null, ...rest: unknown[]) => {
+      if (kind === 'm' && rest[0] !== false) throw new Error('kgpu WebGL 2 double models only untransposed matrices');
+      const data = rest[rest.length - 1] as Float32Array | Int32Array;
+      if (location === null) return;
+      const { program, base, index } = location;
+      if (program !== currentProgram) return fail(INVALID_OPERATION);
+      const type = program.types.get(base) ?? program.types.get(`${base}[0]`);
+      const [cls, components] = UNIFORM_TYPES[type ?? 0] ?? ['?', 0];
+      const matches = kind === 'f' ? (cls === 'f' || cls === 'b') && components === n
+        : kind === 'i' ? ((cls === 'i' || cls === 'b') && components === n) || (cls === 's' && n === 1)
+        : cls === 'm' && components === n;
+      if (!matches) return fail(INVALID_OPERATION);
+      if (data.length === 0 || data.length % n !== 0) return fail(INVALID_VALUE);
+      const elements = data.length / n;
+      if (index < 0 && elements > 1) return fail(INVALID_OPERATION);
+      if (cls === 's' && Array.from(data).some(u => u < 0 || u >= MAX_COMBINED_TEXTURE_IMAGE_UNITS)) {
+        return fail(INVALID_VALUE);
+      }
+      const size = program.uniforms.get(base) ?? program.uniforms.get(`${base}[0]`) ?? 1;
+      for (let e = 0; e < elements; e++) {
+        if (index < 0) program.values.set(base, Array.from(data));
+        else if (index + e < size) program.values.set(`${base}[${index + e}]`, Array.from(data.subarray(e * n, (e + 1) * n)));
+      }
+    }]));
   const unorm = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
   const gl = {
     createFramebuffer: (): Framebuffer => ({ color: null, depth: null, stencil: null, deleted: false }),
@@ -774,7 +831,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     getShaderInfoLog: (shader: DoubleShader): string => shader.log,
     deleteShader(shader: DoubleShader | null) { if (shader) shader.deleted = true; },
     createProgram: (): DoubleProgram =>
-      ({ shaders: [], bindings: new Map(), linked: false, log: '', uniforms: new Map(), deleted: false }),
+      ({ shaders: [], bindings: new Map(), linked: false, log: '', uniforms: new Map(), types: new Map(), values: new Map(), deleted: false }),
     attachShader(program: DoubleProgram, shader: DoubleShader) {
       if (program.deleted || shader.deleted) return fail(INVALID_VALUE);
       if (program.shaders.some(s => s === shader || s.type === shader.type)) return fail(INVALID_OPERATION);
@@ -793,6 +850,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     linkProgram(program: DoubleProgram) {
       if (program.deleted) return fail(INVALID_VALUE);
       program.uniforms = new Map();
+      program.types = new Map();
+      program.values = new Map();
       const vertex = program.shaders.find(s => s.type === VERTEX_SHADER);
       const fragment = program.shaders.find(s => s.type === FRAGMENT_SHADER);
       if (!vertex?.compiled || !fragment?.compiled) {
@@ -806,8 +865,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // `name: offset -1, type 8b52, size N, ...` until a blank line.
       const section = out.split('Uniform reflection:')[1]?.split(/\n\s*\n/)[0] ?? '';
       for (const line of section.split('\n')) {
-        const m = /^(\S+): .*\bsize (\d+)/.exec(line.trim());
-        if (m) program.uniforms.set(m[1]!, Number(m[2]));
+        const m = /^(\S+): .*\btype ([0-9a-f]+), size (\d+)/.exec(line.trim());
+        if (m) {
+          program.uniforms.set(m[1]!, Number(m[3]));
+          program.types.set(m[1]!, parseInt(m[2]!, 16));
+        }
       }
     },
     getProgramParameter(program: DoubleProgram, pname: number): unknown {
@@ -828,9 +890,15 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // `a[0]`); a bare array name is its element 0.
       const m = /^(.*)\[(\d+)\]$/.exec(name);
       const [base, index] = m ? [m[1]!, Number(m[2])] : [name, 0];
-      const size = program.uniforms.get(name) ?? program.uniforms.get(base) ?? program.uniforms.get(`${base}[0]`);
-      return size !== undefined && index < size ? { program, name } : null;
+      const reflected = [name, base, `${base}[0]`].find(n => program.uniforms.has(n));
+      const size = reflected === undefined ? undefined : program.uniforms.get(reflected);
+      if (size === undefined || index >= size) return null;
+      // A name with an index is an array element even when glslang
+      // reflects its array by the bare name.
+      const array = size > 1 || reflected!.endsWith('[0]') || m !== null;
+      return { program, name, base: array ? base.replace(/\[0\]$/, '') : reflected!, index: array ? index : -1 };
     },
+    ...uniformCalls(),
     useProgram(program: DoubleProgram | null) {
       if (program && (program.deleted || !program.linked)) return fail(INVALID_OPERATION);
       currentProgram = program;

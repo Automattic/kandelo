@@ -56,8 +56,8 @@
 //!   use. Deleting a program detaches its shaders.
 //! - **Validation** (§2.10.5) fails a program that is not linked, or
 //!   whose active samplers of different types share a texture unit. A
-//!   sampler's unit is program uniform state, zero after each link
-//!   (§2.10.4); `glUniform1i` (slice 4b) sets it.
+//!   sampler's unit is a uniform value of the program's executable, zero
+//!   after each link (§2.10.4), which `glUniform1i` sets (`uniform`).
 //!
 //! Kandelo choices where GLES is silent, as elsewhere in the driver: a
 //! NULL array the call would read or write, with a count or size that
@@ -77,6 +77,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use super::state::ExecNames;
+use super::uniform::Uniforms;
 use crate::kgpu::Device;
 use kandelo_glsl::{CompiledShader, Diagnostics, LinkInput, LinkedProgram, SourceLoc, Stage};
 use kgpu_stream::{ProgramCreate, prog};
@@ -132,11 +133,8 @@ pub struct Program {
     /// `glBindAttribLocation`'s bindings for the next link.
     bindings: BTreeMap<String, u32>,
     /// The last link, when it succeeded; `GL_LINK_STATUS` is whether there
-    /// is one.
+    /// is one. Its uniform values are in `Objects::sent`.
     linked: Option<Arc<LinkedProgram>>,
-    /// The texture unit of each active sampler, each array element its
-    /// own, with its GL type: zero after a link (§2.10.4).
-    sampler_units: Vec<(GLenum, GLuint)>,
     validated: bool,
     log: String,
     delete_pending: bool,
@@ -166,10 +164,11 @@ pub struct Objects {
     current: GLuint,
     /// The executable `glUseProgram` installed.
     executable: Option<Arc<LinkedProgram>>,
-    /// Each executable the executor holds, with its executor name. This
-    /// list holds one reference to each, so one only it references is used
-    /// by nothing (`released`).
-    sent: Vec<(Arc<LinkedProgram>, u32)>,
+    /// Each executable the executor holds, by its address (`key`), with
+    /// its executor name and uniform values. This table holds one reference
+    /// to each, so one only it references is used by nothing (`released`),
+    /// and while it does no other executable can have that address.
+    sent: BTreeMap<usize, Sent>,
     /// The executor's program names: at most `prog::MAX_PROGRAMS` live.
     exec_programs: ExecNames,
     /// The program the executor uses, by executor name, 0 for none.
@@ -193,7 +192,7 @@ impl Objects {
             next_name: 1,
             current: 0,
             executable: None,
-            sent: Vec::new(),
+            sent: BTreeMap::new(),
             exec_programs: ExecNames::new(prog::MAX_PROGRAMS),
             exec_current: 0,
             last_sent: None,
@@ -221,19 +220,43 @@ impl Objects {
     }
 
     /// The executor name of the executable in use, 0 for none.
-    fn executable_name(&self) -> u32 {
-        let Some(executable) = &self.executable else { return 0 };
-        self.sent.iter().find(|(e, _)| Arc::ptr_eq(e, executable)).map_or(0, |&(_, name)| name)
+    pub(crate) fn executable_name(&self) -> u32 {
+        self.executable.as_ref().and_then(|e| self.sent.get(&key(e))).map_or(0, |s| s.name)
+    }
+
+    /// The executor name and uniform values of the executable in use.
+    pub(crate) fn executable_sent(&mut self) -> Option<(u32, &Uniforms)> {
+        let s = self.sent.get(&key(self.executable.as_ref()?))?;
+        Some((s.name, &s.uniforms))
+    }
+
+    /// The uniform values of the executable in use (`glUniform*`).
+    pub(crate) fn executable_uniforms(&self) -> Option<&Uniforms> {
+        self.sent.get(&key(self.executable.as_ref()?)).map(|s| &s.uniforms)
+    }
+
+    /// The uniform values of the executable in use (`glUniform*`).
+    pub(crate) fn executable_uniforms_mut(&mut self) -> Option<&mut Uniforms> {
+        self.sent.get_mut(&key(self.executable.as_ref()?)).map(|s| &mut s.uniforms)
+    }
+
+    /// The uniform values of `program`'s last successful link
+    /// (`glGetUniform*`): `GL_INVALID_OPERATION` if it has none (§6.1.8).
+    pub(crate) fn program_uniforms(&self, program: GLuint) -> Result<&Uniforms, GLenum> {
+        let linked = self.program(program)?.linked.as_ref().ok_or(GL_INVALID_OPERATION)?;
+        // Every successful link is sent (`Context::finish_link`).
+        self.sent.get(&key(linked)).map(|s| &s.uniforms).ok_or(GL_INVALID_OPERATION)
     }
 
     /// The executor names of the executables nothing uses any more
-    /// (module docs), now forgotten here; the caller destroys them.
+    /// (module docs), now forgotten here with their values; the caller
+    /// destroys them.
     fn released(&mut self) -> Vec<u32> {
         let mut names = Vec::new();
-        self.sent.retain(|(executable, name)| {
-            let used = Arc::strong_count(executable) > 1;
+        self.sent.retain(|_, s| {
+            let used = Arc::strong_count(&s.linked) > 1;
             if !used {
-                names.push(*name);
+                names.push(s.name);
             }
             used
         });
@@ -446,12 +469,6 @@ impl Objects {
         match result {
             Ok(linked) if linked.ok() => {
                 p.log = linked.log();
-                p.sampler_units = linked
-                    .uniforms
-                    .iter()
-                    .filter(|u| u.ty == GL_SAMPLER_2D || u.ty == GL_SAMPLER_CUBE)
-                    .flat_map(|u| core::iter::repeat_n((u.ty, 0), u.size.max(0) as usize))
-                    .collect();
                 let linked = Arc::new(linked);
                 p.linked = Some(linked.clone());
                 if current {
@@ -462,29 +479,25 @@ impl Objects {
             Ok(failed) => {
                 p.log = failed.log();
                 p.linked = None;
-                p.sampler_units.clear();
                 None
             }
             Err(log) => {
                 p.log = log;
                 p.linked = None;
-                p.sampler_units.clear();
                 None
             }
         }
     }
 
     /// `glValidateProgram` (§2.10.5): against the context's state, which
-    /// for a linked program is its samplers' units.
+    /// for a linked program is its samplers' units (its uniform values).
     pub fn validate_program(&mut self, name: GLuint) -> Result<(), GLenum> {
-        let p = self.program_mut(name)?;
+        self.program(name)?;
         let mut diags = Diagnostics::new();
-        if p.linked.is_none() {
-            diags.error(SourceLoc::default(), "the program is not linked successfully (§2.10.5)");
-        } else {
+        if let Ok(uniforms) = self.program_uniforms(name) {
             // A unit used by samplers of both types.
             let mut units: BTreeMap<GLuint, [bool; 2]> = BTreeMap::new();
-            for &(ty, unit) in &p.sampler_units {
+            for (ty, unit) in uniforms.sampler_units() {
                 units.entry(unit).or_default()[usize::from(ty == GL_SAMPLER_CUBE)] = true;
             }
             for (unit, _) in units.iter().filter(|(_, types)| types[0] && types[1]) {
@@ -493,7 +506,10 @@ impl Objects {
                     alloc::format!("a sampler2D and a samplerCube both use texture unit {unit} (§2.10.5)"),
                 );
             }
+        } else {
+            diags.error(SourceLoc::default(), "the program is not linked successfully (§2.10.5)");
         }
+        let p = self.program_mut(name)?;
         p.validated = !diags.has_errors();
         p.log = diags.log();
         Ok(())
@@ -531,6 +547,21 @@ impl Objects {
             _ => return Err(GL_INVALID_ENUM),
         })
     }
+}
+
+/// An executable the executor holds (`Objects::sent`).
+#[derive(Debug)]
+struct Sent {
+    linked: Arc<LinkedProgram>,
+    /// Its executor name.
+    name: u32,
+    uniforms: Uniforms,
+}
+
+/// An executable's key in `Objects::sent`: its address, which no other
+/// live executable shares.
+fn key(executable: &Arc<LinkedProgram>) -> usize {
+    Arc::as_ptr(executable) as usize
 }
 
 /// A link to run outside the lock.
@@ -870,6 +901,8 @@ struct StagedProgram {
     copies: [Vec<u8>; 3],
     attributes: u32,
     uniforms: u32,
+    /// The executable's uniform values, zero (§2.10.4).
+    values: Uniforms,
 }
 
 impl Context {
@@ -901,13 +934,13 @@ impl Context {
         // The executable a relink replaced, or a failed relink lost.
         self.release_programs(dev, CALL);
         let (Some(linked), Some(staged)) = (linked, staged) else { return };
+        let StagedProgram { copies, attributes, uniforms, values } = staged;
         let o = self.gl.programs();
         let name = o.exec_programs.take();
-        o.sent.push((linked, name));
+        o.sent.insert(key(&linked), Sent { linked, name, uniforms: values });
         let queued_at = self.cmds.submissions();
         let o = self.gl.programs();
         o.last_sent = Some((program, name, queued_at));
-        let StagedProgram { copies, attributes, uniforms } = staged;
         let create = |[vertex, fragment, interface]: [u32; 3]| {
             Command::ProgramCreate(ProgramCreate { program: name, vertex, fragment, interface, attributes, uniforms })
         };
@@ -978,7 +1011,13 @@ impl Context {
             })
             .map_err(oom)?;
         prog::write_interface(&mut interface, &attributes, &uniforms);
-        Ok(StagedProgram { copies: [vertex, fragment, interface], attributes: attributes.len() as u32, uniforms: uniforms.len() as u32 })
+        let values = Uniforms::new(linked, uniforms.iter().map(|&(l, _)| l)).ok_or_else(|| oom(GL_OUT_OF_MEMORY))?;
+        Ok(StagedProgram {
+            copies: [vertex, fragment, interface],
+            attributes: attributes.len() as u32,
+            uniforms: uniforms.len() as u32,
+            values,
+        })
     }
 
     /// Destroys the executor's programs nothing uses any more (module

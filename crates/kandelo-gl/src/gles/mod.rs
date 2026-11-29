@@ -43,6 +43,9 @@ pub mod stubs;
 pub mod texture;
 #[cfg(test)]
 mod tests;
+pub mod uniform;
+#[cfg(test)]
+mod uniform_tests;
 #[cfg(test)]
 mod texture_tests;
 
@@ -65,6 +68,9 @@ pub use program::{
     get_program, get_program_info_log, get_shader, get_shader_info_log, get_shader_source, get_uniform_location,
     is_program, is_shader, link_program, release_shader_compiler, shader_binary, shader_precision_format,
     shader_source, use_program, validate_program,
+};
+pub use uniform::{
+    get_uniform_fv, get_uniform_iv, uniform_f, uniform_fv, uniform_i, uniform_iv, uniform_matrix_fv,
 };
 pub use texture::{
     compressed_tex_image_2d, compressed_tex_sub_image_2d, copy_tex_image_2d, copy_tex_sub_image_2d, delete_textures,

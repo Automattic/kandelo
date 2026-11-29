@@ -887,3 +887,137 @@ pub unsafe extern "C" fn glGetAttribLocation(program: GLuint, name: *const GLcha
 pub unsafe extern "C" fn glGetUniformLocation(program: GLuint, name: *const GLchar) -> GLint {
     unsafe { get_uniform_location(&mut Global, program, name) }
 }
+
+// Uniforms (§2.10.4, §6.1.8): each sets or queries the executable's values
+// in the model (`uniform`), with no kgpu call.
+
+/// # Safety
+/// `params` is NULL or writable for as many floats as the uniform has.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetUniformfv(program: GLuint, location: GLint, params: *mut GLfloat) {
+    unsafe { get_uniform_fv(&mut Global, program, location, params) }
+}
+
+/// # Safety
+/// `params` is NULL or writable for as many integers as the uniform has.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetUniformiv(program: GLuint, location: GLint, params: *mut GLint) {
+    unsafe { get_uniform_iv(&mut Global, program, location, params) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glUniform1f(location: GLint, v0: GLfloat) {
+    uniform_f(&mut Global, location, 1, [v0, 0.0, 0.0, 0.0])
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 1` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniform1fv(location: GLint, count: GLsizei, value: *const GLfloat) {
+    unsafe { uniform_fv(&mut Global, location, 1, count, value) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glUniform1i(location: GLint, v0: GLint) {
+    uniform_i(&mut Global, location, 1, [v0, 0, 0, 0])
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 1` integers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniform1iv(location: GLint, count: GLsizei, value: *const GLint) {
+    unsafe { uniform_iv(&mut Global, location, 1, count, value) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glUniform2f(location: GLint, v0: GLfloat, v1: GLfloat) {
+    uniform_f(&mut Global, location, 2, [v0, v1, 0.0, 0.0])
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 2` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniform2fv(location: GLint, count: GLsizei, value: *const GLfloat) {
+    unsafe { uniform_fv(&mut Global, location, 2, count, value) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glUniform2i(location: GLint, v0: GLint, v1: GLint) {
+    uniform_i(&mut Global, location, 2, [v0, v1, 0, 0])
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 2` integers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniform2iv(location: GLint, count: GLsizei, value: *const GLint) {
+    unsafe { uniform_iv(&mut Global, location, 2, count, value) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glUniform3f(location: GLint, v0: GLfloat, v1: GLfloat, v2: GLfloat) {
+    uniform_f(&mut Global, location, 3, [v0, v1, v2, 0.0])
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 3` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniform3fv(location: GLint, count: GLsizei, value: *const GLfloat) {
+    unsafe { uniform_fv(&mut Global, location, 3, count, value) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glUniform3i(location: GLint, v0: GLint, v1: GLint, v2: GLint) {
+    uniform_i(&mut Global, location, 3, [v0, v1, v2, 0])
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 3` integers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniform3iv(location: GLint, count: GLsizei, value: *const GLint) {
+    unsafe { uniform_iv(&mut Global, location, 3, count, value) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glUniform4f(location: GLint, v0: GLfloat, v1: GLfloat, v2: GLfloat, v3: GLfloat) {
+    uniform_f(&mut Global, location, 4, [v0, v1, v2, v3])
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 4` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniform4fv(location: GLint, count: GLsizei, value: *const GLfloat) {
+    unsafe { uniform_fv(&mut Global, location, 4, count, value) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glUniform4i(location: GLint, v0: GLint, v1: GLint, v2: GLint, v3: GLint) {
+    uniform_i(&mut Global, location, 4, [v0, v1, v2, v3])
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 4` integers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniform4iv(location: GLint, count: GLsizei, value: *const GLint) {
+    unsafe { uniform_iv(&mut Global, location, 4, count, value) }
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 4` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniformMatrix2fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat) {
+    unsafe { uniform_matrix_fv(&mut Global, location, 2, count, transpose, value) }
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 9` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniformMatrix3fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat) {
+    unsafe { uniform_matrix_fv(&mut Global, location, 3, count, transpose, value) }
+}
+
+/// # Safety
+/// `value` is NULL or readable for `count * 16` floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glUniformMatrix4fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat) {
+    unsafe { uniform_matrix_fv(&mut Global, location, 4, count, transpose, value) }
+}

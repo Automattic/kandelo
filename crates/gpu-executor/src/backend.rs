@@ -226,6 +226,16 @@ pub trait Backend {
     /// program in use is context state the backend keeps and applies
     /// before the context's draws.
     fn use_program(&mut self, context: u32, name: u32);
+    /// Set `count` elements of one uniform of program `program` from the
+    /// guest driver's `location`, its type `type_` (one of
+    /// `kgpu_stream::uni::TYPES`), to `values`: `uni::values` words in
+    /// executor memory, floats' bits for float and matrix types (matrices
+    /// column-major) and integers otherwise. The executor has checked the
+    /// program is live and its interface table names every location of
+    /// the run. A location the platform resolved to nothing (inactive) is
+    /// ignored. The upload is to that program whether or not the context
+    /// uses it; the program the context uses stays as it was.
+    fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]);
     /// Make generic attribute `index`'s array read the other-data twin of
     /// `pointer.buffer`, which exists, with the layout `pointer` gives. The
     /// executor has checked it against `kgpu_stream::vtx`. The context's
@@ -372,6 +382,7 @@ impl Backend for NullBackend {
     }
     fn destroy_program(&mut self, _: u32, _: u32) {}
     fn use_program(&mut self, _: u32, _: u32) {}
+    fn uniform(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: &[u32]) {}
     fn attrib_pointer(&mut self, _: u32, _: &AttribPointer) -> Result<(), i32> {
         Err(ENODEV)
     }
@@ -588,6 +599,14 @@ pub enum Call {
     UseProgram {
         context: u32,
         program: u32,
+    },
+    Uniform {
+        context: u32,
+        program: u32,
+        location: u32,
+        count: u32,
+        type_: u32,
+        values: Vec<u32>,
     },
     AttribPointer {
         context: u32,
@@ -898,6 +917,9 @@ impl Backend for RecordingBackend {
     }
     fn use_program(&mut self, context: u32, program: u32) {
         self.calls.push(Call::UseProgram { context, program });
+    }
+    fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]) {
+        self.calls.push(Call::Uniform { context, program, location, count, type_, values: values.to_vec() });
     }
     fn attrib_pointer(&mut self, context: u32, pointer: &AttribPointer) -> Result<(), i32> {
         self.calls.push(Call::AttribPointer { context, pointer: *pointer });

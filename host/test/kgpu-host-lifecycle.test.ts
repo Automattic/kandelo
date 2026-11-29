@@ -752,6 +752,33 @@ describe("WebGL 2 backend", () => {
     }
   });
 
+  it("uniform_uploads_set_the_named_program: by type, null locations ignored, the program in use kept", () => {
+    const { context, programs, inner } = programDouble();
+    const gl = inner as unknown as { currentProgram(): unknown; getError(): number };
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    const table: [number, string][] = [[0, "_ku"], [1, "_kunused"], [2, "_kc[0]"], [3, "_kc[1]"]];
+    expect(backend.createProgram(1, 4, VS, FS, [[2, "_kpos"]], table)).toBe(0);
+    expect(backend.createProgram(1, 5, VS, FS, [[2, "_kpos"]], table)).toBe(0);
+    backend.useProgram(1, 5);
+    const FLOAT = 0x1406, FLOAT_VEC4 = 0x8b52, INT_VEC4 = 0x8b55;
+    const words = (v: number[]) => new Uint32Array(new Float32Array(v).buffer);
+    // Program 4 is not in use: it is installed for each call, then 5 again.
+    backend.uniform(1, 4, 0, FLOAT_VEC4, 1, words([1, 2, 3, 4]));
+    backend.uniform(1, 4, 2, FLOAT_VEC4, 2, words([5, 6, 7, 8, 9, 10, 11, 12]));
+    // `_kunused` resolved to null: nothing happens, and no error.
+    backend.uniform(1, 4, 1, FLOAT, 1, words([13]));
+    expect(gl.getError()).toBe(0);
+    expect(programs[0]!.values).toEqual(new Map([
+      ["_ku", [1, 2, 3, 4]], ["_kc[0]", [5, 6, 7, 8]], ["_kc[1]", [9, 10, 11, 12]],
+    ]));
+    expect(programs[1]!.values.size).toBe(0);
+    expect(gl.currentProgram()).toBe(programs[1]);
+    // The double holds WebGL's type rules: an int call on a vec4 fails.
+    backend.uniform(1, 4, 0, INT_VEC4, 1, new Uint32Array(4));
+    expect(gl.getError()).toBe(0x0502);
+  });
+
   it("models WebGL 2's deletion of the program in use", () => {
     // WebGL 2 follows ES 3.0 §2.12.3: a deleted program in use stays
     // installed until useProgram changes it.

@@ -29,7 +29,9 @@
  * Each kgpu program, keyed by `(context, program)`, is a WebGL program the
  * guest driver emitted as GLSL ES 3.00: compiled, bound to its attribute
  * locations and linked at creation, with each uniform the driver names
- * resolved once by its driver location. A refusal is a guest driver defect;
+ * resolved once by its driver location; an upload sets the uniform at one of
+ * those locations with the WebGL call of its type, installing the program for
+ * the call. A refusal is a guest driver defect;
  * its info log and sources go to the console, since the guest sees only a
  * faulted context.
  *
@@ -165,7 +167,29 @@ export interface KgpuGl {
   deleteProgram(program: unknown): void;
   getUniformLocation(program: unknown, name: string): unknown;
   useProgram(program: unknown): void;
+  uniform1fv(location: unknown, data: Float32Array): void;
+  uniform2fv(location: unknown, data: Float32Array): void;
+  uniform3fv(location: unknown, data: Float32Array): void;
+  uniform4fv(location: unknown, data: Float32Array): void;
+  uniform1iv(location: unknown, data: Int32Array): void;
+  uniform2iv(location: unknown, data: Int32Array): void;
+  uniform3iv(location: unknown, data: Int32Array): void;
+  uniform4iv(location: unknown, data: Int32Array): void;
+  uniformMatrix2fv(location: unknown, transpose: boolean, data: Float32Array): void;
+  uniformMatrix3fv(location: unknown, transpose: boolean, data: Float32Array): void;
+  uniformMatrix4fv(location: unknown, transpose: boolean, data: Float32Array): void;
 }
+
+/** Each GLES 2.0 uniform type (kgpu_stream::uni::TYPES): the WebGL 2 call
+ * that sets it, by its components (n, or n x n for a matrix) and kind. */
+const UNIFORM_CALLS: Record<number, ["f" | "i" | "m", number]> = {
+  0x1406: ["f", 1], 0x8b50: ["f", 2], 0x8b51: ["f", 3], 0x8b52: ["f", 4],
+  0x1404: ["i", 1], 0x8b53: ["i", 2], 0x8b54: ["i", 3], 0x8b55: ["i", 4],
+  // Booleans and samplers take the integer calls in WebGL 2 as in GLES.
+  0x8b56: ["i", 1], 0x8b57: ["i", 2], 0x8b58: ["i", 3], 0x8b59: ["i", 4],
+  0x8b5a: ["m", 2], 0x8b5b: ["m", 3], 0x8b5c: ["m", 4],
+  0x8b5e: ["i", 1], 0x8b60: ["i", 1],
+};
 
 /** A kgpu buffer's twins, by the executor's `Twin` index: other data, then
  * element data. */
@@ -697,6 +721,34 @@ ${fragment}`);
       if (!state) return;
       state.program = name;
       gl.useProgram(state.programs.get(name)?.program ?? null);
+    },
+    uniform(context, name, location, type, _count, values) {
+      const state = contexts.get(context);
+      const program = state?.programs.get(name);
+      const call = UNIFORM_CALLS[type];
+      if (!state || !program || !call) return;
+      // Null: WebGL found the uniform inactive (unreached from main), so
+      // setting it has no effect; the guest driver keeps its value.
+      const where = program.uniforms.get(location);
+      if (!where) return;
+      // WebGL sets the uniforms of the program in use, which is GL state
+      // all contexts share: install this one for the call, then the
+      // context's again.
+      const installed = state.programs.get(state.program)?.program ?? null;
+      if (installed !== program.program) gl.useProgram(program.program);
+      const [kind, n] = call;
+      const floats = new Float32Array(values.buffer, values.byteOffset, values.length);
+      const ints = new Int32Array(values.buffer, values.byteOffset, values.length);
+      if (kind === "m") {
+        if (n === 2) gl.uniformMatrix2fv(where, false, floats);
+        else if (n === 3) gl.uniformMatrix3fv(where, false, floats);
+        else gl.uniformMatrix4fv(where, false, floats);
+      } else if (kind === "f") {
+        [gl.uniform1fv, gl.uniform2fv, gl.uniform3fv, gl.uniform4fv][n - 1]!.call(gl, where, floats);
+      } else {
+        [gl.uniform1iv, gl.uniform2iv, gl.uniform3iv, gl.uniform4iv][n - 1]!.call(gl, where, ints);
+      }
+      if (installed !== program.program) gl.useProgram(installed);
     },
     attribPointer(context, index, name, size, type, normalized, stride, offset) {
       const state = contexts.get(context);

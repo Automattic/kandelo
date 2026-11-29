@@ -6109,7 +6109,10 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_PROGRAM_CREATE", Op::ProgramCreate as u32),
         ("KGPU_OP_PROGRAM_DESTROY", Op::ProgramDestroy as u32),
         ("KGPU_OP_PROGRAM_USE", Op::ProgramUse as u32),
+        ("KGPU_OP_UNIFORM_DATA", Op::UniformData as u32),
         ("KGPU_MAX_PROGRAMS", kgpu_stream::prog::MAX_PROGRAMS as u32),
+        ("KGPU_UNIFORM_INLINE", kgpu_stream::uni::INLINE),
+        ("KGPU_UNIFORM_MAX_INLINE", kgpu_stream::uni::MAX_INLINE),
         ("KGPU_MAX_VERTEX_STRIDE", kgpu_stream::vtx::MAX_STRIDE as u32),
         ("KGPU_MAX_SURFACE_DIM", MAX_SURFACE_DIM),
         ("KGPU_BUFFER_MAX_SIZE", buf::MAX_SIZE),
@@ -6249,6 +6252,10 @@ fn render_kgpu_stream_header() -> String {
          struct __attribute__((packed)) kgpu_program_destroy { uint32_t program; };\n\
          /* 0: no program. */\n\
          struct __attribute__((packed)) kgpu_program_use { uint32_t program; };\n\
+         /* Uniforms (stream version 12): `count` elements of a GL uniform `type` from the\n\
+         \x20* driver's `location`, values inline in `data` (`src` = KGPU_UNIFORM_INLINE) or\n\
+         \x20* in entry `src`. */\n\
+         struct __attribute__((packed)) kgpu_uniform_data { uint32_t program, location, count, type, src, data[16]; };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -6289,6 +6296,7 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_program_create", PROGRAM_CREATE_PAYLOAD_SIZE),
         ("kgpu_program_destroy", PROGRAM_DESTROY_PAYLOAD_SIZE),
         ("kgpu_program_use", PROGRAM_USE_PAYLOAD_SIZE),
+        ("kgpu_uniform_data", UNIFORM_DATA_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"

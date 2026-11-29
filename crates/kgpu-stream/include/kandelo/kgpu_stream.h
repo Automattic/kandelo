@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0xbu)
+#define KGPU_STREAM_VERSION (0xcu)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -43,7 +43,10 @@
 #define KGPU_OP_PROGRAM_CREATE (32u)
 #define KGPU_OP_PROGRAM_DESTROY (33u)
 #define KGPU_OP_PROGRAM_USE (34u)
+#define KGPU_OP_UNIFORM_DATA (35u)
 #define KGPU_MAX_PROGRAMS (4096u)
+#define KGPU_UNIFORM_INLINE (4294967295u)
+#define KGPU_UNIFORM_MAX_INLINE (16u)
 #define KGPU_MAX_VERTEX_STRIDE (255u)
 #define KGPU_MAX_SURFACE_DIM (4096u)
 #define KGPU_BUFFER_MAX_SIZE (67108864u)
@@ -173,6 +176,10 @@ struct __attribute__((packed)) kgpu_program_create { uint32_t program, vertex, f
 struct __attribute__((packed)) kgpu_program_destroy { uint32_t program; };
 /* 0: no program. */
 struct __attribute__((packed)) kgpu_program_use { uint32_t program; };
+/* Uniforms (stream version 12): `count` elements of a GL uniform `type` from the
+ * driver's `location`, values inline in `data` (`src` = KGPU_UNIFORM_INLINE) or
+ * in entry `src`. */
+struct __attribute__((packed)) kgpu_uniform_data { uint32_t program, location, count, type, src, data[16]; };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct kgpu_stream_header) == 16, "kgpu_stream_header ABI size");
@@ -211,6 +218,7 @@ _Static_assert(sizeof(struct kgpu_attrib_current) == 20, "kgpu_attrib_current AB
 _Static_assert(sizeof(struct kgpu_program_create) == 24, "kgpu_program_create ABI size");
 _Static_assert(sizeof(struct kgpu_program_destroy) == 4, "kgpu_program_destroy ABI size");
 _Static_assert(sizeof(struct kgpu_program_use) == 4, "kgpu_program_use ABI size");
+_Static_assert(sizeof(struct kgpu_uniform_data) == 84, "kgpu_uniform_data ABI size");
 #endif
 
 #endif /* KANDELO_KGPU_STREAM_H */

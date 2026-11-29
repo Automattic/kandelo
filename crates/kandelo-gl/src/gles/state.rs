@@ -285,7 +285,7 @@ fn color_to_int(f: f32) -> i32 {
 /// A float rounded to the nearest integer, halves away from zero, and
 /// clamped to `i32` (§6.1.2's nearest representable value). NaN, which
 /// has no nearest integer, is 0.
-fn round_to_int(f: f32) -> i32 {
+pub(crate) fn round_to_int(f: f32) -> i32 {
     let f = f64::from(f);
     // `as` truncates toward zero and saturates, so offsetting by a half
     // away from zero rounds.
