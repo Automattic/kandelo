@@ -4140,9 +4140,19 @@ static int setup_gl_wallpaper(void) {
     return 0;
 }
 
+static void terminate_gl_display(void) {
+    if (glc.dpy == EGL_NO_DISPLAY) return;
+    /* EGL keeps current contexts alive through termination. Unbind ours so
+     * destroying it returns the display to the KMS scanout presenter. */
+    if (!eglMakeCurrent(glc.dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
+        fprintf(stderr, "wlcompositor: EGL context release failed (0x%04x)\n", (unsigned)eglGetError());
+    if (!eglTerminate(glc.dpy))
+        fprintf(stderr, "wlcompositor: EGL termination failed (0x%04x)\n", (unsigned)eglGetError());
+}
+
 /* Undo a partial setup_gl: no bo of the GPU surface was locked yet. */
 static void setup_gl_fail(void) {
-    eglTerminate(glc.dpy);
+    terminate_gl_display();
     if (glc.gbm_surface) gbm_surface_destroy(glc.gbm_surface);
     glc.gbm_surface = NULL;
 }
@@ -4423,7 +4433,7 @@ static void repaint(void) {
              * wpkEglCloseBoHandle no-ops once the session fd is gone. A
              * GPU bo still on screen or in flight is released to its
              * surface when the next CPU frame replaces it. */
-            eglTerminate(glc.dpy);
+            terminate_gl_display();
         }
     }
     if (!glc.active) {

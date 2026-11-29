@@ -1035,7 +1035,6 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
 | freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation, and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
 | love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output is verified in Chromium. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
-| wayland | wlcompositor + wlclock + wlpaint + wlterm | dinit | Full Wayland desktop — see [Wayland desktop demo](#wayland-desktop-demo) below. Not listed in the gallery (Omarchy is the desktop shown there); boot it with `?profile=wayland`, which its browser specs use. The four binaries come from the `wayland-demo` package as lazy files in the image, fetched when the desktop first starts them; the image declares one command, `/usr/bin/wldesktop`, which brings the compositor up (it takes DRM master and drives KMS) and then starts the three clients once its socket exists. The image also declares `kms-gl-scanout`, so the pump presents the CRTC through the WebGL2 scanout presenter until the compositor's own GL context claims the canvas. |
 | omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
 
 The "Boot pattern" column reflects how the demo enters the kernel:
@@ -1048,7 +1047,7 @@ The "Boot pattern" column reflects how the demo enters the kernel:
 
 Cage and Sway shared-memory desktops support Chromium and Firefox within the opt-in preview contract. WebKit is experimental: repeated live desktop replacement can time out during Worker retirement, leaving the computer locked because storage quiescence is unconfirmed. This failure reproduced on both the scanner candidate and the preceding qualified runtime; its cause is unresolved. The [current receipt](measurements/2026-11-25-shared-memory-scanner.md) supersedes the support claim in the earlier [WebKit qualification](measurements/2026-11-25-shared-memory-webkit-qualification.md), retaining those successful runs as historical evidence. Native Safari and iOS remain untested. WebKit retains its 512 MiB group preallocation workaround; no memory saving is implied.
 
-The supported desktop selection is Cage with Foot, Sway with its native bar, and the Sway configuration using SFWBar. The gallery no longer exposes labwc, Omarchy or the custom Wayland desktop. Their recipes and sources are retained for explicit follow-up builds, while the normal supported build excludes their exclusive dependencies, including Quickshell/Qt and the custom compositor. The `desktop-data` package supplies shared fonts, keymaps, Foot and Sway configuration without compiling those retired programs.
+The public desktop selection is Cage with Foot, Sway with its native bar, and the Sway configuration using SFWBar. The supported build includes labwc and the custom Wayland compositor as test fixtures for the Node host and browser suites. Omarchy and its exclusive dependencies, including Quickshell/Qt, are available for explicit builds. The `desktop-data` package supplies shared fonts, keymaps, and Foot and Sway configuration.
 
 The retained gallery profiles use `browser-main-shell`. Desktop Activities
 select the shared backend for their own process family in the same computer;
@@ -1061,8 +1060,10 @@ unsupported. See [the shell desktop contract](shared-memory-groups.md#ordinary-s
 
 ### Wayland desktop demo (retired from the default build)
 
-The Wayland desktop machine (launched from the gallery, or directly with
-`?vfs=<shell image>&profile=wayland`) boots four programs:
+The desktop and GPU recovery browser tests boot a dedicated VFS image with the
+`wayland` profile and four programs from the `wayland-demo` package. The
+fixture enables `kms-gl-scanout` so the kernel can present CPU-drawn frames
+after the compositor unbinds its EGL context following a GPU reset.
 
 - **wlcompositor** — a floating-window Wayland server (`wl_shm`,
   `xdg_shell`, `wl_seat`, `wl_output`) built on the wasm32 libwayland
