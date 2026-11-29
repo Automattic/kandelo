@@ -24,6 +24,68 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 4b Task 6b: fragment operations after stencil and depth emulation (Firefox only)
+
+Run 2026-11-29 at commit `aab6af73a2`, after two-sided stencil was drawn
+in two passes (ruling F10, `c727d42bb0`) and the reversed depth range
+emulated (ruling F11, `de08e25917`), on Playwright headless Firefox 155.0,
+25-case chunks, `KANDELO_CTS_MAX_ATTEMPTS=60`. Artifacts: `deqp-gles2`
+`2baaf356…` (16,963,258 B), kernel `18bd6707…`, GPU executor `f512bcb0…`
+(unchanged from Task 6), `libkandelo_gl.a` `da74747e…` (1,705,634 B,
+3,018 B more than Task 6's). `shaders` and `implementation_limits` ran
+again because every emitted vertex shader now has a wrapper `main` and
+the driver reports one vertex uniform vector fewer (255).
+
+| Family | Cases | Firefox P / F / NS / C | Task 6 | Wall time (s) |
+|---|---:|---|---|---:|
+| `functional.fragment_ops` | 1,923 | 1,830 / 93 / 0 / 0 | 1,087 / 836 | 494 |
+| `functional.depth_range` | 28 | 28 / 0 / 0 / 0 | 20 / 8 | 50 |
+| `functional.implementation_limits` | 16 | 16 / 0 / 0 / 0 | not run | 38 |
+| `functional.shaders` | 10,252 | 10,239 / 13 / 0 / 0 | 10,237 / 15 | 1,576 |
+
+By `fragment_ops` subgroup: `depth_stencil.stencil_ops` 512 / 512,
+`depth_stencil.stencil_depth_funcs` 81 / 81, `depth_stencil.random` 25 /
+25, `depth_stencil.write_mask` 3 / 3, `stencil` 17 / 17, `depth` 8 / 8,
+`scissor` 17 / 17, `blend` 1,036 / 1,060, `random` 71 / 100 and
+`interaction` 60 / 100.
+
+- **The stencil-faces boundary's 812 cases.** The 612 `depth_stencil`
+  cases it refused all pass. Of the 200 `random` and
+  `interaction.basic_shader` cases, 131 pass. The other 69 fail on the
+  remaining F5 boundary: replaying each failing case's logged GL calls,
+  the failing iteration reports `GL_INVALID_OPERATION` from `glGetError`
+  in every one, and every one draws a quad with a constant-color factor
+  against a constant-alpha one under a blend color whose RGB is not its
+  alpha (40 `interaction` "Rendering failed: glGetError() returned
+  GL_INVALID_OPERATION", 23 `random` "Image comparison failed" and 6
+  `random` "GL error"). The two-pass approximation shows in no case: each
+  dEQP quad is one draw of two triangles with one facing.
+- **`fragment_ops` now fails only on F5**: those 69 and the 24
+  `blend.equation_src_func_dst_func.*` cases. Task 6 counted 17 of the
+  200 under F5 because a refused stencil draw ended each case before its
+  later draws were logged.
+- **The reversed depth range's 10 cases pass**: the 8 `depth_range`
+  cases and `shaders.builtin_variable.depth_range_{vertex,fragment}`.
+- **Unchanged:** the 12 Firefox `invariant gl_Position` cases
+  ([`FIREFOX-INVARIANT-POSITION-IGNORED`](../../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md)).
+  The 13th `shaders` failure is
+  `texture_functions.vertex.texturecubelod`, the seamless cube boundary.
+  No other case changed: the vertex-shader wrapper and the 255-vector
+  limit pass everywhere else in `shaders`, and in
+  `implementation_limits`.
+
+`fragment_ops` took 494 s against Task 6's 236 s. The cases the
+boundaries refused used to end at the first refused draw; they now draw
+every iteration, some twice (F10). `shaders` took 1,576 s against 1,308 s
+and 1,179 s, on a machine shared with other sessions. The per-draw cost is
+not measured (Task 7).
+
+Not run for Task 6b: the other 16 rendering families, WebKit and
+Chromium. The F11 wrapper reaches every program, so their Task 6 results
+predate it. Evidence: `.context/s4bt6b-kgpu-cts/` of the producing
+worktree holds each family's `summary.json`, `cases.tsv` and runner log,
+and `f5_attribution.py`, the replay above.
+
 ### Slice 4b Task 6: rendering families (Firefox only)
 
 Run 2026-11-28 at commit `905af6254f` (slice 4b's draws, with the fixes
@@ -94,15 +156,16 @@ known to us:
   refused (WebGL 1.0 §6.12, Known gaps).
 - **Seamless cube filtering, 23 cases (boundary).**
   `texture.mipmap.cube.{basic,bias,projected}.linear_{linear,nearest}`
-  and `projected.nearest_linear` (7),
-  `texture.vertex.cube.{filtering,wrap}.*` with a `LINEAR` filter (15),
-  and `shaders.texture_functions.vertex.texturecubelod` (1). ES 3.0.6
-  §3.8.9.1 filters cube maps seamlessly, across face edges, and WebGL 2
-  cannot turn that off; ES 2.0.25 §3.7.7 filters each face alone, which
-  dEQP's reference does. The errors lie along the drawn faces' edges,
-  only `LINEAR` filtering fails (every `NEAREST` case passes), and
-  Chromium 153 and WebKit 26.6 fail the same cases except
-  `mipmap.cube.projected.nearest_linear`, which fails on Firefox only.
+  (6), `texture.vertex.cube.{filtering,wrap}.*` with a `LINEAR` filter
+  (16), and `shaders.texture_functions.vertex.texturecubelod` (1). ES
+  3.0.6 §3.8.9.1 filters cube maps seamlessly, across face edges, and
+  WebGL 2 cannot turn that off; ES 2.0.25 §3.7.7 filters each face alone,
+  which dEQP's reference does. The evidence is that the errors lie only
+  along the drawn faces' edges (Chromium's error mask) while 2D `LINEAR`
+  mipmapping passes, and that every `NEAREST` cube case passes. Chromium
+  153 and WebKit 26.6 fail the same 23 cases, but that agreement comes
+  from the same driver and stream, so it does not clear Kandelo by
+  itself.
 - **`invariant gl_Position` not honored on Firefox, 12 cases (engine
   defect, confirmed).** `shaders.invariance.{highp,mediump}.
   {common_subexpression_1,2,3, loop_4}` and `lowp.{common_subexpression_1,
@@ -117,13 +180,18 @@ known to us:
   There is no workaround; the confirmed entry is
   [`FIREFOX-INVARIANT-POSITION-IGNORED`](../../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md)
   (recorded after this run).
-- **Projected 2D mipmapping on Firefox, 6 cases (suspected engine
+- **Projected mipmapping on Firefox, 7 cases (suspected engine
   defect).** `texture.mipmap.2d.projected.{linear_linear_clamp,
   linear_nearest_mirror, linear_nearest_repeat, nearest_linear_clamp,
-  nearest_linear_repeat, nearest_nearest_mirror}` find 31 or so pixels
+  nearest_linear_repeat, nearest_nearest_mirror}` (6) and
+  `texture.mipmap.cube.projected.nearest_linear` (1) find 31 or so pixels
   outside dEQP's LOD bounds on Firefox and pass on Chromium and WebKit,
   from the same `deqp-gles2.wasm` and stream. No standalone reproduction
-  separates the engine yet, so this is suspected.
+  separates the engine yet, so this is suspected. An open alternative:
+  Firefox's LOD approximation for projected coordinates may be one the
+  specification permits (ES 2.0.25 §3.7.7 allows an approximation of the
+  scale factor), which would make these cases a precision boundary rather
+  than a defect.
 
 **NotSupported, with dEQP's reasons:** `texture` 113 (72 compressed
 formats: "Compressed texture format not supported"; 41
