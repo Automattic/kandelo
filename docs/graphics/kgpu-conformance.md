@@ -24,6 +24,27 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 5 Task 3: one error check per context run
+
+Run 2026-11-29 on Playwright headless Firefox 155.0, `--stack kgpu`, with
+Slice 4b Task 7's 25-case chunks (`KANDELO_CTS_CHUNK_SIZE=25`,
+`KANDELO_CTS_MAX_ATTEMPTS=60`), so chunk ids match its record. The build
+drains WebGL's error flags once per context run, releases every binding at
+each run's end, and posts a run's readbacks only once its check passes
+(ruling G4, `a62f4d905c`). Artifacts: `deqp-gles2` `445dab3a…`
+(17,030,333 B), `libkandelo_gl.a` `918d42b7…` (1,764,848 B), kernel
+`0c17f69d…` and GPU executor `f497d66d…` (101,396 B), all sha256
+prefixes.
+
+- Selector `functional.fragment_ops,functional.uniform_api,functional.negative_api`:
+  3,436 cases in 138 chunks, 3,427 Pass and 9 NotSupported
+  (`negative_api`), 0 Fail, 0 Crash, every case on its first attempt.
+- `functional.shaders` chunk `#157`, 25 `shaders.operator` cases: 25 Pass.
+- All 3,461 statuses equal Slice 4b Task 7's Firefox results for the same
+  cases.
+
+Summaries: `.context/s5t3-deqp-ff/`.
+
 ### Slice 5 Task 2: readbacks through the kernel worker, and the submission throttle
 
 Run 2026-11-29 on Playwright headless Firefox 155.0 and Chromium
