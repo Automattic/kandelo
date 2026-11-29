@@ -538,7 +538,7 @@ These are open limits of the stack or of this record, not results.
   objects with their own lifetimes, so it is due when slice 6 moves the
   demos.
 - **Draw-time boundaries (slice 4b Task 5).** `glDrawArrays` and
-  `glDrawElements` are implemented, but WebGL 2 has no draw for three GLES
+  `glDrawElements` are implemented, but WebGL 2 has no draw for two GLES
   2.0 states, each refused with `GL_INVALID_OPERATION` and one
   `kandelo-gl:` diagnostic per context:
   - a constant-color blend factor (`CONSTANT_COLOR`,
@@ -546,18 +546,28 @@ These are open limits of the stack or of this record, not results.
     pair, when the blend color's RGB is not its alpha (F5; WebGL 1.0
     §6.13). With the RGB equal to the alpha, or blending off, the executor
     lowers the factors and the draw is made;
-  - front and back stencil references, value masks or writemasks that
-    differ in the stencil buffer's bits, with the stencil test on, in a
-    draw of polygons with culling off (WebGL 1.0 §6.10). Points and lines
-    use the front state only (§4.1.4), and with culling on only one face
-    reaches the test (§3.5.1), so those draws are made with that face's
-    reference and masks;
   - a depth range with near past far, with the depth test on, or with a
     program that statically uses `gl_FragCoord` (whose z is the window
     depth) or `gl_DepthRange` (WebGL 1.0 §6.12). Only where nothing
     observes the range (the test off and neither built-in used) is it
     sent ordered and the draw made. Any static use of `gl_FragCoord`
     counts, since the front end does not track which components are read.
+- **Two-sided stencil is drawn in two passes (ruling F10).** WebGL 1.0
+  §6.10 takes one stencil reference and pair of masks for both faces.
+  Points and lines use the front state only (§4.1.4), and with culling on
+  only one face reaches the test (§3.5.1), so those draws are exact. A
+  polygon draw whose faces differ in the stencil bits, with the test on and
+  culling off, is drawn twice: back faces culled under the front face's
+  reference and masks, then front faces culled under the back face's. Each
+  polygon is tested once, with its own face's state. GL processes a draw's
+  primitives in order, and the two passes draw every front-facing one
+  before every back-facing one. The result differs only where the two
+  overlap within one draw and their per-fragment operations do not
+  commute: for example a back face's `GL_INCR` under a front face's
+  `GL_REPLACE` (pinned by
+  `two_stencil_passes_reorder_front_against_back_primitives`), or
+  blending. Shadow volumes' `GL_INCR_WRAP` against `GL_DECR_WRAP`
+  commute and are exact.
 - **Each draw reads `getError`.** The WebGL 2 backend checks every draw for
   a refusal, a synchronous round trip to the renderer. Its cost is not
   measured.

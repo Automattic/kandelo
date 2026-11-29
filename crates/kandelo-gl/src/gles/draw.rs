@@ -703,8 +703,8 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
         if let Some(set_state) = c.gl.sync_clear_state() {
             c.push(dev, call, set_state);
         }
-        let want = c.gl.draw_state(plan.mode).expect("check_draw found a WebGL form");
-        if let Some(draw_state) = c.gl.sync_draw_state(want) {
+        let passes = c.gl.draw_state(plan.mode).expect("check_draw found a WebGL form");
+        if let Some(draw_state) = c.gl.sync_draw_state(passes.first) {
             c.push(dev, call, draw_state);
         }
         let binds = match c.gl.sync_samplers() {
@@ -727,6 +727,14 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
             c.push(dev, call, command);
         }
         c.push(dev, call, draw_record);
+        // F10: the second pass, the same vertices under the other face's
+        // stencil state (`State::draw_state`).
+        if let Some(second) = passes.second {
+            if let Some(draw_state) = c.gl.sync_draw_state(second) {
+                c.push(dev, call, draw_state);
+            }
+            c.push(dev, call, draw_record);
+        }
         c.gl.vertex_sent_mut().forget_enabled_currents();
     });
 }

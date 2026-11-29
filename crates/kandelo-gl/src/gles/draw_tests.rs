@@ -821,30 +821,149 @@ fn sampler_type_conflict_at_draw_is_invalid_operation() {
     assert!(matches!(draw_records(&sent_since(&mut g, from)).last(), Some(Command::Draw { .. })));
 }
 
+/// A stencil state whose faces differ in reference, value mask and
+/// writemask (and op), on a config with 8 stencil bits.
+fn differing_stencil_faces(g: &mut Gl) {
+    state(g, |s| {
+        s.enable(GL_STENCIL_TEST, true);
+        s.stencil_func_separate(GL_FRONT, GL_EQUAL, 1, 0x0f);
+        s.stencil_func_separate(GL_BACK, GL_GEQUAL, 2, 0xf0);
+        s.stencil_mask_separate(GL_FRONT, 0x03);
+        s.stencil_mask_separate(GL_BACK, 0x30);
+        s.stencil_op_separate(GL_BACK, GL_KEEP, GL_KEEP, GL_INCR);
+    })
+    .unwrap();
+}
+
+/// Ruling F10's two passes of a polygon draw whose stencil faces differ
+/// with culling off: back faces culled with the front face's reference
+/// and masks, then front faces culled with the back face's.
+fn two_passes(base: DrawState) -> [DrawState; 2] {
+    let pass = |cull_face, stencil_ref, stencil_value_mask, stencil_writemask| DrawState {
+        flags: base.flags | kdraw::FLAG_CULL_FACE,
+        cull_face,
+        stencil_ref,
+        stencil_value_mask,
+        stencil_writemask,
+        ..base
+    };
+    [pass(GL_BACK, 1, 0x0f, 0x03), pass(GL_FRONT, 2, 0xf0, 0x30)]
+}
+
 #[test]
-fn stencil_faces_refused_with_the_test_on_and_lowered_with_it_off() {
-    // WebGL 1.0 §6.10: one reference and pair of masks for both faces.
+fn stencil_faces_drawn_in_two_passes_with_culling_off() {
+    // WebGL 1.0 §6.10 takes one reference and pair of masks for both
+    // faces. With culling off and faces that differ, F10 draws twice:
+    // each pass reaches the stencil test with one face only (§3.5.1), so
+    // each uses that face's state exactly (§4.1.4).
     let mut g = Gl::current_pbuffer_config(3);
     triangle(&mut g);
-    state(&mut g, |s| s.stencil_func_separate(GL_BACK, GL_ALWAYS, 1, 0xff)).unwrap();
-    // Off, neither face's state is used: lowered to the front face's.
-    let from = g.dev.log().len();
-    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
-    assert_eq!(get_error(&mut g), GL_NO_ERROR);
-    assert!(matches!(draw_records(&sent_since(&mut g, from)).last(), Some(Command::Draw { .. })));
-    state(&mut g, |s| s.enable(GL_STENCIL_TEST, true)).unwrap();
+    differing_stencil_faces(&mut g);
+    let base = DrawState {
+        flags: kdraw::FLAG_STENCIL_TEST,
+        stencil_ops: [
+            [GL_EQUAL, GL_KEEP, GL_KEEP, GL_KEEP],
+            [GL_GEQUAL, GL_KEEP, GL_KEEP, GL_INCR],
+        ],
+        ..DrawState::INITIAL
+    };
+    let [front, back] = two_passes(base);
+    let draw = Command::Draw { mode: 4, first: 0, count: 3 };
     let from = g.dev.log().len();
     for _ in 0..2 {
         draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
-        assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
     }
-    // A zero-count draw draws nothing, so it is no boundary.
-    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 0);
+    // Each draw sends both passes: the second pass's state is what the
+    // executor holds when the next draw starts.
+    let records = draw_records(&sent_since(&mut g, from));
+    let pair = [Command::DrawState(front), draw, Command::DrawState(back), draw];
+    assert_eq!(records, [pair, pair].concat());
+    // An indexed draw repeats the same indices in both passes.
+    element_buffer(&mut g, &[0, 0, 1, 0, 2, 0]);
+    let from = g.dev.log().len();
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, core::ptr::null()) };
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
-    assert!(draw_records(&sent_since(&mut g, from)).is_empty());
-    let d = diags();
-    assert_eq!(d.len(), 1, "{d:?}");
-    assert!(d[0].contains("front and back stencil references or masks that differ"), "{d:?}");
+    let records = draw_records(&sent_since(&mut g, from));
+    let indexed: Vec<Command> = records.iter().filter(|c| matches!(c, Command::DrawIndexed { .. })).copied().collect();
+    assert_eq!(indexed.len(), 2, "{records:?}");
+    assert_eq!(indexed[0], indexed[1]);
+    assert_eq!(
+        records.iter().filter(|c| matches!(c, Command::DrawState(_))).copied().collect::<Vec<_>>(),
+        [Command::DrawState(front), Command::DrawState(back)]
+    );
+    // The front face's winding is sent as set: GL_BACK still names the
+    // faces §2.12.1 calls back-facing under GL_CW.
+    state(&mut g, |s| s.front_face(GL_CW)).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let cw = |d: DrawState| Command::DrawState(DrawState { front_face: GL_CW, ..d });
+    assert_eq!(draw_records(&sent_since(&mut g, from)), [cw(front), draw, cw(back), draw]);
+    // With the test off neither face's state is used: one pass, with the
+    // front face's.
+    state(&mut g, |s| {
+        s.front_face(GL_CCW);
+        s.enable(GL_STENCIL_TEST, false);
+    })
+    .unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let off = DrawState { flags: 0, stencil_ref: 1, stencil_value_mask: 0x0f, stencil_writemask: 0x03, ..base };
+    assert_eq!(draw_records(&sent_since(&mut g, from)), [Command::DrawState(off), draw]);
+    // No boundary is reported.
+    assert!(diags().is_empty(), "{:?}", diags());
+}
+
+#[test]
+fn two_stencil_passes_reorder_front_against_back_primitives() {
+    // F10's documented approximation. GL processes a draw's primitives in
+    // order (§2.6.1, §4.1.4), and two passes draw every front-facing
+    // primitive before every back-facing one. Here triangle 0 is back
+    // facing (clockwise) and triangle 1 front facing, and both cover the
+    // same pixels. With the back face's op GL_INCR and the front face's
+    // GL_REPLACE (reference 5) from stencil 0, GL gives 0 + 1 = 1, then 5:
+    // 5. The two passes give 5, then 6: 6. The ops do not commute, so the
+    // result differs. Where they commute (GL_INCR_WRAP against
+    // GL_DECR_WRAP, as shadow volumes use) or the faces do not overlap,
+    // it is exact. This pins the order, front pass first, that makes the
+    // result 6: the conformance record documents it.
+    let mut g = Gl::current_pbuffer_config(3);
+    program(&mut g);
+    #[rustfmt::skip]
+    let vertices = floats(&[
+        // Clockwise: back facing under GL_CCW.
+        -1.0, -1.0, 0.0, 1.0,   -1.0, 1.0, 0.0, 1.0,   1.0, -1.0, 0.0, 1.0,
+        // Counter-clockwise: front facing.
+        -1.0, -1.0, 0.0, 1.0,   1.0, -1.0, 0.0, 1.0,   -1.0, 1.0, 0.0, 1.0,
+    ]);
+    array_buffer(&mut g, &vertices);
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, 0);
+    enable(&mut g, 0, true);
+    state(&mut g, |s| {
+        s.enable(GL_STENCIL_TEST, true);
+        s.stencil_func_separate(GL_FRONT, GL_ALWAYS, 5, 0xff);
+        s.stencil_func_separate(GL_BACK, GL_ALWAYS, 0, 0xff);
+        s.stencil_op_separate(GL_FRONT, GL_KEEP, GL_KEEP, GL_REPLACE);
+        s.stencil_op_separate(GL_BACK, GL_KEEP, GL_KEEP, GL_INCR);
+    })
+    .unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 6);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let records = draw_records(&sent_since(&mut g, from));
+    let passes: Vec<(u32, i32)> = records
+        .iter()
+        .filter_map(|c| match c {
+            Command::DrawState(d) => Some((d.cull_face, d.stencil_ref)),
+            _ => None,
+        })
+        .collect();
+    // Back faces culled first (the front pass, reference 5), then front
+    // faces culled (the back pass, reference 0), each over all six
+    // vertices.
+    assert_eq!(passes, [(GL_BACK, 5), (GL_FRONT, 0)]);
+    let draw = Command::Draw { mode: 4, first: 0, count: 6 };
+    assert_eq!(records.iter().filter(|c| **c == draw).count(), 2, "{records:?}");
 }
 
 #[test]
@@ -1064,8 +1183,9 @@ fn stencil_faces_lowered_where_one_face_is_used() {
     // GL_LINES (1) and GL_POINTS (0): the front face's.
     assert_eq!(sent_ref(&mut g, 1), Some((1, 0x0f)));
     assert_eq!(sent_ref(&mut g, 0), Some((1, 0x0f)));
-    // Triangles with both faces drawn: a boundary.
-    assert_eq!(sent_ref(&mut g, GL_TRIANGLES_MODE), None);
+    // Triangles with both faces drawn: two passes (F10), the last with
+    // the back face's.
+    assert_eq!(sent_ref(&mut g, GL_TRIANGLES_MODE), Some((2, 0xf0)));
     // Back faces culled: the front's; front faces culled: the back's.
     state(&mut g, |s| s.enable(GL_CULL_FACE, true)).unwrap();
     assert_eq!(sent_ref(&mut g, GL_TRIANGLES_MODE), Some((1, 0x0f)));

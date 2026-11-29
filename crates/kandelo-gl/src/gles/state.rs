@@ -583,9 +583,6 @@ pub enum Boundary {
     /// A constant-color blend factor against a constant-alpha one in the
     /// RGB pair under a blend color whose RGB is not its alpha (F5).
     BlendConstants,
-    /// Front and back stencil references or masks that differ in the
-    /// stencil buffer's bits, with the stencil test on (WebGL 1.0 §6.10).
-    StencilFaces,
     /// A depth range with near past far, with the depth test on or a
     /// program that reads `gl_FragCoord` or `gl_DepthRange` (WebGL 1.0
     /// §6.12).
@@ -598,13 +595,21 @@ impl Boundary {
             Boundary::BlendConstants => {
                 "a constant-color blend factor against a constant-alpha one, with a blend color whose RGB differs from its alpha"
             }
-            Boundary::StencilFaces => "front and back stencil references or masks that differ, with the stencil test on",
             Boundary::DepthRange => {
                 "a depth range whose near value is past its far one, with the depth test on or a program reading \
                  gl_FragCoord or gl_DepthRange"
-            },
+            }
         }
     }
+}
+
+/// The executor draw-time state of one GLES draw: one pass, or two when
+/// the stencil faces differ on polygons with culling off (ruling F10;
+/// `State::draw_state`). The draw record is sent after each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawPasses {
+    pub first: DrawState,
+    pub second: Option<DrawState>,
 }
 
 /// The current framebuffer as its queries see it (`State::snapshot`).
@@ -1761,14 +1766,23 @@ impl State {
     /// lowered where WebGL 2 needs another form of the same draw, or the
     /// boundary that makes the draw impossible (`Boundary`):
     ///
-    /// - the stencil reference is clamped to the stencil bits (§4.1.4), and
-    ///   one reference and pair of masks serve both faces (WebGL 1.0
-    ///   §6.10): the front face's, where the back's agree in the stencil
-    ///   bits or the test is off (then neither is used: a disabled test
-    ///   passes and writes no stencil, §4.1.4), or where only one face's
-    ///   state can be used: points and lines use the front state (§4.1.4),
-    ///   and with culling on only the faces culling keeps reach the test
-    ///   (§3.5.1; `GL_FRONT` culled, the back state is sent);
+    /// - the stencil reference is clamped to the stencil bits (§4.1.4).
+    ///   WebGL 1.0 §6.10 takes one reference and pair of masks for both
+    ///   faces (each face keeps its own function and ops). The front
+    ///   face's serve where the back's agree in the stencil bits or the
+    ///   test is off (then neither is used: a disabled test passes and
+    ///   writes no stencil, §4.1.4), or where only one face's state can be
+    ///   used: points and lines use the front state (§4.1.4), and with
+    ///   culling on only the faces culling keeps reach the test (§3.5.1;
+    ///   `GL_FRONT` culled, the back state is sent). Polygons whose faces
+    ///   differ with culling off are drawn in two passes (ruling F10):
+    ///   back faces culled with the front face's state, then front faces
+    ///   culled with the back face's. Each polygon reaches the test in
+    ///   exactly one pass, with its own face's state. The approximation:
+    ///   GL processes a draw's primitives in order, and the passes draw
+    ///   every front-facing one before every back-facing one, which
+    ///   changes the result only where the two overlap and their
+    ///   per-fragment operations do not commute;
     /// - a depth range with near past far is sent ordered when nothing
     ///   observes it: the depth test is off, so no depth is tested or
     ///   written (§4.1.5), and the program statically uses neither
@@ -1783,7 +1797,7 @@ impl State {
     ///   value set);
     /// - the blend factors must have a WebGL form
     ///   (`draw::webgl_blend_func`, F5); the executor lowers them.
-    pub fn draw_state(&self, mode: GLenum) -> Result<DrawState, Boundary> {
+    pub fn draw_state(&self, mode: GLenum) -> Result<DrawPasses, Boundary> {
         let bits = self.snapshot().stencil.clamp(0, 31) as u32;
         let mask = if bits == 0 { 0 } else { (1u32 << bits) - 1 };
         let [front, back] = &self.stencil;
@@ -1792,28 +1806,34 @@ impl State {
             || front.value_mask & mask != back.value_mask & mask
             || front.writemask & mask != back.writemask & mask;
         // The face whose reference and masks the draw sends: 0 front, 1
-        // back. Points and lines are front-facing (§4.1.4: their stencil
-        // state is the front state); culled polygons never reach the test.
+        // back, or both in two passes. Points and lines are front-facing
+        // (§4.1.4: their stencil state is the front state); culled
+        // polygons never reach the test.
         let polygons = mode >= kgpu_stream::draw::TRIANGLES;
-        let face = match (self.stencil_test && faces_differ, polygons, self.cull_face, self.cull_face_mode) {
-            (false, ..) | (true, false, ..) => 0,
-            (true, true, true, GL_BACK | GL_FRONT_AND_BACK) => 0,
-            (true, true, true, _) => 1,
-            (true, true, false, _) => return Err(Boundary::StencilFaces),
+        let (face, split) = match (self.stencil_test && faces_differ, polygons, self.cull_face, self.cull_face_mode) {
+            (false, ..) | (true, false, ..) => (0, false),
+            (true, true, true, GL_BACK | GL_FRONT_AND_BACK) => (0, false),
+            (true, true, true, _) => (1, false),
+            (true, true, false, _) => (0, true),
         };
-        let sent = &self.stencil[face];
+        let blend_func = [self.blend_src[0], self.blend_dst[0], self.blend_src[1], self.blend_dst[1]];
+        if draw::webgl_blend_func(blend_func, self.blend_color, self.blend).is_none() {
+            return Err(Boundary::BlendConstants);
+        }
         let [near, far] = self.depth_range;
         let depth_read = self.executable().is_some_and(|e| e.uses.frag_coord || e.uses.depth_range);
         if near > far && (self.depth_test || depth_read) {
             return Err(Boundary::DepthRange);
         }
-        let blend_func = [self.blend_src[0], self.blend_dst[0], self.blend_src[1], self.blend_dst[1]];
-        if draw::webgl_blend_func(blend_func, self.blend_color, self.blend).is_none() {
-            return Err(Boundary::BlendConstants);
-        }
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
         let [min, max] = limits::ALIASED_LINE_WIDTH_RANGE.map(|v| v as f32);
-        Ok(DrawState {
+        let with_face = |s: &Stencil, base: DrawState| DrawState {
+            stencil_ref: reference(s),
+            stencil_value_mask: s.value_mask,
+            stencil_writemask: s.writemask,
+            ..base
+        };
+        let base = DrawState {
             flags: flag(self.blend, draw::FLAG_BLEND)
                 | flag(self.depth_test, draw::FLAG_DEPTH_TEST)
                 | flag(self.stencil_test, draw::FLAG_STENCIL_TEST)
@@ -1827,15 +1847,23 @@ impl State {
             blend_color: self.blend_color,
             depth_func: self.depth_func,
             depth_range: if near > far { [far, near] } else { [near, far] },
-            stencil_ref: reference(sent),
-            stencil_value_mask: sent.value_mask,
-            stencil_writemask: sent.writemask,
+            stencil_ref: 0,
+            stencil_value_mask: 0,
+            stencil_writemask: 0,
             stencil_ops: [front, back].map(|s| [s.func, s.fail, s.depth_fail, s.depth_pass]),
             cull_face: self.cull_face_mode,
             front_face: self.front_face,
             polygon_offset: self.polygon_offset.map(|v| if v.is_nan() { 0.0 } else { v.clamp(f32::MIN, f32::MAX) }),
             sample_coverage_value: self.sample_coverage_value,
             line_width: self.line_width.clamp(min, max),
+        };
+        if !split {
+            return Ok(DrawPasses { first: with_face(&self.stencil[face], base), second: None });
+        }
+        let culling = |cull_face| DrawState { flags: base.flags | draw::FLAG_CULL_FACE, cull_face, ..base };
+        Ok(DrawPasses {
+            first: with_face(front, culling(GL_BACK)),
+            second: Some(with_face(back, culling(GL_FRONT))),
         })
     }
 
