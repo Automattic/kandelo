@@ -25,8 +25,7 @@
 #include <utility>
 #include <vector>
 #include "engine-maybe-api.h"
-#include "js/TypeDecls.h"
-#include "js/String.h"
+#include "engine-capabilities.h"
 #include "v8-source-api/v8-microtask.h"
 #include "engine-gc-api.h"
 #include "engine-fast-call-config.h"
@@ -809,7 +808,7 @@ class Boolean:public Primitive {public:using Primitive::Primitive;static Local<B
 class String : public Name {
  public:
   using Name::Name;
-  static constexpr int kMaxLength=int(JS::MaxStringLength);
+  static constexpr int kMaxLength = kandelo::node::engine::kMaxStringLength;
   class ExternalStringResourceBase {
    public:
     virtual ~ExternalStringResourceBase()=default;
@@ -978,7 +977,8 @@ class Isolate {
   using InterruptEntry=std::pair<InterruptCallback,void*>;
   std::mutex native_interrupt_mutex_;
   std::queue<InterruptEntry> api_interrupts_queue_;
-  JSContext* native_interrupt_context_=nullptr;
+  State* native_interrupt_state_ = nullptr;
+  void RequestNativeInterruptDelivery();
   bool native_interrupts_accepting_=false;
   size_t native_interrupt_delivery_depth_=0;
  public:
@@ -997,7 +997,7 @@ class Isolate {
   void AutomaticallyRestoreInitialHeapLimit(double);
   using AbortOnUncaughtExceptionCallback=bool(*)(Isolate*);
   ~Isolate();
-  void InitializeNativeInterrupts(JSContext*);
+  void InitializeNativeInterrupts(State&);
   void RequestInterrupt(InterruptCallback,void*);
   void InvokeApiInterruptCallbacks();
   void DrainNativeInterruptsForCleanup();

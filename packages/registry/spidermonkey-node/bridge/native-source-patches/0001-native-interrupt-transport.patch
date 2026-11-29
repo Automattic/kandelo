@@ -56,7 +56,7 @@
 +  std::lock_guard access(native_interrupt_mutex_);
 +  CHECK(native_interrupts_accepting_);
 +  api_interrupts_queue_.push(InterruptEntry(callback, data));
-+  JS_RequestInterruptCallback(native_interrupt_context_);
++  RequestNativeInterruptDelivery();
 +}
 +
 +void Isolate::InvokeApiInterruptCallbacks() {

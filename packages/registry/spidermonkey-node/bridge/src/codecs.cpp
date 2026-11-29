@@ -801,7 +801,7 @@ Local<Integer> Integer::New(Isolate* isolate, int input) {
   auto& f = Current(isolate); JS::RootedValue value(f.cx, JS::Int32Value(input)); return f.OwnValue(value).As<Integer>();
 }
 int64_t Integer::Value() const { CHECK(IsNumber());return IntegerNumber(cell().value.toNumber()); }
-static_assert(JS::MaxStringLength<=INT_MAX);
+static_assert(String::kMaxLength == JS::MaxStringLength);
 const size_t Uint8Array::kMaxLength = js::ArrayBufferObject::ByteLengthLimit;
 Local<String> String::Empty(Isolate* isolate) {
   auto state=isolate->owner.lock();CHECK(state&&state->cx==js::TlsContext.get());state->AssertForeground();

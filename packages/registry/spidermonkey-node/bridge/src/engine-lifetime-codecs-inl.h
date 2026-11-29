@@ -294,9 +294,16 @@ Isolate::~Isolate(){
   std::lock_guard lock(native_interrupt_mutex_);
   CHECK(api_interrupts_queue_.empty()&&!native_interrupts_accepting_);
 }
-void Isolate::InitializeNativeInterrupts(JSContext* cx){
-  CHECK(cx&&cx==js::TlsContext.get()&&!native_interrupt_context_);
-  native_interrupt_context_=cx;native_interrupts_accepting_=true;
+void Isolate::InitializeNativeInterrupts(State& state) {
+  CHECK(state.cx && state.cx == js::TlsContext.get() && !native_interrupt_state_);
+  native_interrupt_state_ = &state;
+  native_interrupts_accepting_ = true;
+}
+void Isolate::RequestNativeInterruptDelivery() {
+  // RequestInterrupt holds the queue mutex. The owning State outlives
+  // admission and is retired only after all producers have stopped.
+  CHECK(native_interrupt_state_);
+  JS_RequestInterruptCallback(native_interrupt_state_->cx);
 }
 void Isolate::DrainNativeInterruptsForCleanup(){
   auto state=owner.lock();CHECK(state&&state->cx==js::TlsContext.get());
@@ -318,7 +325,9 @@ void Isolate::CloseNativeInterrupts(){
   // callbacks before closing admission, rather than dropping their payloads.
   DrainNativeInterruptsForCleanup();
   std::lock_guard lock(native_interrupt_mutex_);
-  CHECK(api_interrupts_queue_.empty());native_interrupts_accepting_=false;
+  CHECK(api_interrupts_queue_.empty());
+  native_interrupts_accepting_ = false;
+  native_interrupt_state_ = nullptr;
 }
 static bool DispatchNativeEngineInterrupts(JSContext* cx){
   CHECK(cx==js::TlsContext.get());
@@ -351,7 +360,7 @@ static bool RegisterNativeEngineState(const std::shared_ptr<State>& state){
   }
   CHECK(!cx->nativeNurseryWeakObserver);
   cx->nativeNurseryWeakObserver = UpdateEngineNurseryWeakEdges;
-  state->isolate.InitializeNativeInterrupts(cx);
+  state->isolate.InitializeNativeInterrupts(*state);
   bridge::RegisterProcessContext();
   return true;
 }
