@@ -209,12 +209,14 @@ moves records:
 - `kernel_kgpu_set_renderer` says whether a renderer exists. Without one,
   context creation answers `-19`.
 - `kernel_kgpu_reset` resets the device after the host's GPU worker dies.
-  The host calls it after terminating the worker. On Node the worker's
-  exit is observed first. In browsers `Worker.terminate()` returns before
-  the worker has stopped, so a worker still inside a readback could write
-  frames the reset has released. Closing that race is required before
-  shipped programs can reach kgpu (see the known gaps in
-  `docs/architecture.md`). In one step the
+  The host calls it after closing the worker's session port and
+  terminating it. On Node the worker's exit is observed first. In browsers
+  `Worker.terminate()` returns before the worker has stopped, but the GPU
+  worker never writes guest memory: its readbacks travel on the session
+  port and the kernel worker writes them (`docs/architecture.md`, "Readbacks
+  travel through the kernel worker"). A worker that outlives `terminate()`
+  reaches a closed port, so it cannot write frames the reset has released.
+  In one step the
   reset loses every context and unpins every in-flight submission without
   retiring it, so those waits answer `-5`. It also discards the outbox and
   its backlog, and clears the renderer. The host sets the renderer again
@@ -244,10 +246,14 @@ the host resets the device.
 executor (`kandelo_gpu_executor32.wasm`, `crates/gpu-executor`) over one
 WebGL 2 context. Records cross a 64 KiB shared byte ring in each direction
 (`host/src/device-worker/ring.ts`), with payload-free `MessagePort`
-doorbells. Neither worker blocks on the other. The GPU worker copies each
+doorbells and, from the GPU worker, readbacks. Neither worker blocks on
+the other. The GPU worker copies each
 submit's stream bytes from the group's shared backing into executor memory
-once, before the executor reads them. It writes read-back pixels only at
-the extents the record names. When the worker exits, errors, reports a
+once, before the executor reads them. It never writes guest memory: it
+posts each readback on the session port, and `KgpuHost` writes it at the
+WRITE extents of the record it forwarded before it hands the kernel the
+completion that covers it (the completion's `aux` counts the readbacks
+posted before it). When the worker exits, errors, reports a
 fault (including the loss of its WebGL context) or breaks the protocol, the
 host terminates it, and only after
 termination completes does it call `kernel_kgpu_reset`. The same happens,

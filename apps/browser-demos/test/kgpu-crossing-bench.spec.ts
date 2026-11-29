@@ -619,7 +619,8 @@ self.postMessage('loaded');
         // SurfaceCreate(1, 4x4), SurfaceBind, Viewport, ClearColor.
         const setupLen = writeStream(0, [[5, [1, 4, 4, 0]], [7, [1]], [1, [0, 0, 4, 4]],
             [2, [bits(0.2), bits(0.4), bits(0.6), bits(1)]]]);
-        // A sentinel the clear cannot produce, so the readback is seen.
+        // A sentinel the clear cannot produce: the GPU worker must leave it
+        // (ruling G5), and the posted readback must not be it.
         new Uint8Array(groupMemory.buffer, DEST_AT, 64).fill(0xee);
         const clearLen = writeStream(STREAM_AT, [[3, [0x4000]]]);
         const readLen = writeStream(READ_AT, [[3, [0x4000]], [4, [0, 0, 4, 4, 0]]]);
@@ -666,7 +667,14 @@ self.postMessage('loaded');
         if (report.type !== 'kandelo.kgpu.worker-ready.v1') throw new Error(`GPU worker: ${report.message}`);
 
         let doorbell: (() => void) | null = null;
-        channel.port1.onmessage = () => doorbell?.();
+        // Ruling G5: the GPU worker posts each readback on the session port
+        // and never writes the group backing; this page stands in for the
+        // kernel worker, so it keeps the last one.
+        let lastReadback: { bytes: Uint8Array } | null = null;
+        channel.port1.onmessage = event => {
+            if (event.data !== null) lastReadback = event.data;
+            doorbell?.();
+        };
         const out32 = new Uint8Array(abi.KGPU_COMPLETION_SIZE);
         /** Push one record and wait for one completion: [kind, seqno, status]. */
         const roundTrip = async (r: Uint8Array) => {
@@ -709,7 +717,8 @@ self.postMessage('loaded');
             cases[`${name} round trip`] = roundTrips;
             raf = answer.raf;
         }
-        const pixels = [...new Uint8Array(groupMemory.buffer, DEST_AT, 4)];
+        const pixels = [...(lastReadback?.bytes ?? new Uint8Array(0)).subarray(0, 4)];
+        const untouched = new Uint8Array(groupMemory.buffer, DEST_AT, 64).every(b => b === 0xee);
         worker.terminate();
         const stats = (ms: number[]) => {
             const sorted = [...ms].sort((a, b) => a - b);
@@ -723,6 +732,7 @@ self.postMessage('loaded');
             crossOriginIsolated,
             workerRequestAnimationFrame: raf,
             readbackPixel: pixels,
+            groupUntouched: untouched,
             ms: Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, stats(v)])),
         };
     }, { root, out, SAMPLES });
@@ -734,5 +744,6 @@ self.postMessage('loaded');
     expect(result.ms['clear+read']!.samples).toBe(SAMPLES);
     // R2: the clear color (0.2, 0.4, 0.6, 1.0) reads back as 51 102 153 255.
     expect(result.readbackPixel).toEqual([51, 102, 153, 255]);
+    expect(result.groupUntouched).toBe(true);
     expect(pageErrors).toEqual([]);
 });

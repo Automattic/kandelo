@@ -173,7 +173,10 @@ pub struct CompletionWire {
     pub context: u32,
     pub seqno: u64,
     pub status: i32,
-    /// Kind-specific: a `Retired` carries the session's readback count.
+    /// Host transport: every completion the GPU worker pushes carries how
+    /// many readbacks it had posted on its session port before it (mod
+    /// 2^32), and the kernel worker holds the completion until it has
+    /// written that many (ruling G5). The kernel ignores it.
     pub aux: u32,
     /// Kind-specific: a `Vblank` carries its time, in microseconds.
     pub time_us: u64,

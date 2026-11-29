@@ -7,7 +7,8 @@
  * (crates/runtime-core/src/dri/kgpu). The GPU worker and its Rust executor
  * own what a record does. `KgpuHost` owns only the worker's lifecycle and the
  * transport: it drains the kernel outbox into the submission ring, feeds the
- * completion ring back to the kernel, and rings payload-free doorbells.
+ * completion ring back to the kernel, rings payload-free doorbells, and
+ * writes the GPU worker's readbacks into guest memory (ruling G5).
  *
  * WHY each step is where it is:
  * - The worker starts lazily on the first kick: most machines never render,
@@ -18,10 +19,21 @@
  *   ring, so a stalled worker backs pressure up into the kernel outbox,
  *   where a guest submit answers EAGAIN and is retried (Ruling R13), rather
  *   than into unbounded host memory.
+ * - The GPU worker never writes guest memory (ruling G5, R21/R22). It posts
+ *   each readback on the session port, naming the submission, the table
+ *   entry and the offset in it, and this host writes the bytes at the
+ *   entry's WRITE extents, parsed from the record it forwarded. Each
+ *   completion carries in `aux` the readbacks the worker posted before it,
+ *   and is handed to the kernel only once that many have been written, so
+ *   a wait never returns before its readback landed. The pins that keep
+ *   those frames are released only by that completion.
  * - When the worker exits, errors, reports a fault, or breaks the protocol,
- *   it is terminated, and only once termination has completed -- the worker
- *   is proven gone and can no longer touch a pinned frame -- does the kernel
- *   reset the device (`kernel_kgpu_reset`, Ruling R15). There is no
+ *   its session port is closed first, then it is terminated, and only once
+ *   termination has completed does the kernel reset the device
+ *   (`kernel_kgpu_reset`, Ruling R15). In browsers `terminate()` returns
+ *   before the worker has stopped, but a worker that outlives it can only
+ *   read guest memory: its port reaches no listener and its rings are no
+ *   longer read, so nothing it produces reaches guest memory or the kernel. There is no
  *   automatic restart: a crash-looping renderer would otherwise churn. The
  *   device stays without a renderer (context creation answers ENODEV) until
  *   the embedder calls `restart()`, which starts a new worker and only then
@@ -29,16 +41,21 @@
  */
 import { ByteRing } from "../device-worker/ring";
 import { retryKernelEntryResult } from "../kernel-entry-retry";
-import { KGPU_COMPLETION_SIZE, KGPU_OUTBOX_CAPACITY } from "../generated/abi";
 import type { WorkerHandle } from "../worker-adapter";
+import {
+  KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED, KGPU_COMPLETION_SIZE, KGPU_OUTBOX_CAPACITY, KGPU_RECORD_FIELDS,
+} from "../generated/abi";
 import {
   GPU_WORKER_FAILED,
   GPU_WORKER_INIT,
   GPU_WORKER_READY,
+  KGPU_READBACK,
   type GpuWorkerInit,
   type KgpuExecutorSource,
+  type KgpuReadback,
   type KgpuRenderer,
 } from "./protocol";
+import { submissionRecordLength, writeExtents, type WriteExtents } from "./records";
 
 /** The kernel exports the host drives, each its own kernel entry. Each may
  * throw `KernelReentrantEntryError` under contention and is then retried. */
@@ -81,6 +98,8 @@ export interface KgpuHostStatus {
   completions: number;
 }
 
+const F = KGPU_RECORD_FIELDS;
+
 /** Forwarded submission bytes travel in chunks this size, so several fit
  * the 64 KiB ring at once. */
 const CHUNK_BYTES = 16 * 1024;
@@ -97,6 +116,14 @@ interface Session {
   backlog: Uint8Array[];
   ready: Promise<void>;
   failing: boolean;
+  /** Every forwarded submit with WRITE entries, by sequence number, until
+   * the completion that covers it is delivered (ruling G5). */
+  writes: Map<bigint, WriteExtents>;
+  /** Readbacks written, mod 2^32: compared with each completion's `aux`. */
+  received: number;
+  /** A completion popped from the ring whose readbacks have not all
+   * arrived: it, and everything behind it in the ring, waits. */
+  held: Uint8Array | null;
 }
 
 export class KgpuHost {
@@ -183,7 +210,7 @@ export class KgpuHost {
     const session: Session = {
       handle, port: channel.port1, memory,
       submissions: ByteRing.create(), completions: ByteRing.create(),
-      backlog: [], ready, failing: false,
+      backlog: [], ready, failing: false, writes: new Map(), received: 0, held: null,
     };
     this.#session = session;
     this.#state = "running";
@@ -201,7 +228,10 @@ export class KgpuHost {
       readyReject(new Error(`GPU worker exited with ${code}`));
       this.#fail(session, `GPU worker exited with code ${code}`);
     });
-    channel.port1.onmessage = () => this.onDoorbell();
+    channel.port1.onmessage = (event: MessageEvent) => {
+      if (event.data === null || event.data === undefined) this.onDoorbell();
+      else this.#readback(session, event.data);
+    };
     const init: GpuWorkerInit = {
       type: GPU_WORKER_INIT,
       ...executor,
@@ -281,11 +311,21 @@ export class KgpuHost {
   async #pumpOnce(s: Session): Promise<void> {
     const kernel = this.#options.kernel;
     const live = () => this.#session === s && !s.failing;
-    // 1. Completions, in order, as one batch.
+    // 1. Completions, in order, as one batch, each only once the readbacks
+    //    its `aux` counts have been written (ruling G5).
     const batch: Uint8Array[] = [];
-    for (let n; (n = s.completions.pop(this.#completionBuffer)) !== 0;) {
-      if (n !== KGPU_COMPLETION_SIZE) throw new Error(`completion ring record of ${n} bytes`);
-      batch.push(this.#completionBuffer.slice());
+    for (;;) {
+      if (s.held === null) {
+        const n = s.completions.pop(this.#completionBuffer);
+        if (n === 0) break;
+        if (n !== KGPU_COMPLETION_SIZE) throw new Error(`completion ring record of ${n} bytes`);
+        s.held = this.#completionBuffer.slice();
+      }
+      const view = new DataView(s.held.buffer);
+      if (((view.getUint32(F.completion.aux, true) - s.received) | 0) > 0) break;
+      this.#covered(s, view);
+      batch.push(s.held);
+      s.held = null;
       if (batch.length * KGPU_COMPLETION_SIZE >= KGPU_OUTBOX_CAPACITY) break;
     }
     let doorbell = s.completions.wakeProducer();
@@ -319,14 +359,82 @@ export class KgpuHost {
       const drained = await retryKernelEntryResult(() => kernel.drain());
       if (!live()) return;
       if (drained.byteLength === 0) break;
+      this.#noteWrites(s, drained);
       for (let at = 0; at < drained.byteLength; at += CHUNK_BYTES) {
         s.backlog.push(drained.subarray(at, Math.min(at + CHUNK_BYTES, drained.byteLength)));
       }
     }
     if (s.submissions.wakeConsumer()) doorbell = true;
-    // 3. Sleep only on an empty completion ring.
-    if (!s.completions.idle()) this.#pumpAgain = true;
+    // 3. Sleep only on an empty completion ring, or on a completion that
+    //    waits for its readbacks: their arrival schedules the next pump.
+    if (s.held === null && !s.completions.idle()) this.#pumpAgain = true;
     if (doorbell) s.port.postMessage(null);
+  }
+
+  /** Remember where each drained submit's readbacks may land. The kernel
+   * drains whole records; anything else means the transport is out of
+   * step. */
+  #noteWrites(s: Session, drained: Uint8Array): void {
+    for (let at = 0; at < drained.byteLength;) {
+      const length = submissionRecordLength(drained.subarray(at));
+      if (length === null) throw new Error("kgpu drain ended inside a record");
+      const writes = writeExtents(drained.subarray(at, at + length));
+      if (writes) s.writes.set(writes.seqno, writes);
+      at += length;
+    }
+  }
+
+  /** A completion is being delivered: forget the WRITE extents of the
+   * submits it covers. Every readback it counts has been written, and the
+   * kernel releases those submits' pins on it. A `Retired` covers its
+   * context's submits up to its seqno, a `ContextLost` all of the
+   * context's. */
+  #covered(s: Session, view: DataView): void {
+    const kind = view.getUint32(F.completion.kind, true);
+    if (kind !== KGPU_COMPLETION_RETIRED && kind !== KGPU_COMPLETION_CONTEXT_LOST) return;
+    const context = view.getUint32(F.completion.context, true);
+    const seqno = view.getBigUint64(F.completion.seqno, true);
+    for (const [key, writes] of s.writes) {
+      if (writes.context === context && (kind === KGPU_COMPLETION_CONTEXT_LOST || key <= seqno)) s.writes.delete(key);
+    }
+  }
+
+  /** A readback from the session's GPU worker: write it at the WRITE
+   * extents of the entry it names, every byte checked before any is
+   * written. A readback that names no forwarded submit or entry, or
+   * reaches past its entry, is a protocol fault of the session. */
+  #readback(s: Session, message: unknown): void {
+    if (this.#session !== s || s.failing) return;
+    const m = message as Partial<KgpuReadback>;
+    const writes = typeof m.seqno === "bigint" ? s.writes.get(m.seqno) : undefined;
+    const entry = writes && Number.isInteger(m.buffer) ? writes.buffers[m.buffer!] : undefined;
+    const bytes = m.bytes;
+    const fault = (detail: string) => this.#fail(s, `kgpu readback protocol fault: ${detail}`);
+    if (m.type !== KGPU_READBACK || !(bytes instanceof Uint8Array)) return fault("a malformed session message");
+    if (!writes || writes.context !== m.context) {
+      return fault(`no forwarded submit ${String(m.seqno)} of context ${String(m.context)} has WRITE entries`);
+    }
+    if (!entry) return fault(`submit ${m.seqno} entry ${String(m.buffer)} is not a WRITE entry`);
+    const offset = m.offset;
+    if (!Number.isInteger(offset) || offset! < 0 || offset! + bytes.byteLength > entry.total) {
+      return fault(`${bytes.byteLength} bytes at ${String(offset)} pass submit ${m.seqno} entry ${m.buffer}'s ${entry.total}`);
+    }
+    const group = new Uint8Array(s.memory.buffer);
+    if (entry.extents.some(e => e.offset + e.length > group.byteLength)) {
+      return fault(`submit ${m.seqno} entry ${m.buffer} reaches past the group backing`);
+    }
+    // Skip to `offset` within the entry, then write across its extents.
+    let skip = offset!, from = 0;
+    for (const { offset: at, length } of entry.extents) {
+      if (from === bytes.byteLength) break;
+      if (skip >= length) { skip -= length; continue; }
+      const n = Math.min(length - skip, bytes.byteLength - from);
+      group.set(bytes.subarray(from, from + n), at + skip);
+      from += n;
+      skip = 0;
+    }
+    s.received = (s.received + 1) >>> 0;
+    this.#schedulePump();
   }
 
   #diagnostic(message: string): void {

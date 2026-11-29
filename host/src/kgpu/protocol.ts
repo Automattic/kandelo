@@ -1,11 +1,12 @@
 /**
  * The kernel worker's contract with its GPU worker.
  *
- * Ownership: `KgpuHost` (kernel worker) creates the rings, the doorbell
+ * Ownership: `KgpuHost` (kernel worker) creates the rings, the session
  * channel and the init message; `gpu-worker.ts` consumes them. The init
  * message is the only structured message either side sends on the worker's
  * own channel besides the worker's single `ready`/`failed` report; all
- * traffic after that is ring records plus payload-free doorbells on `port`.
+ * traffic after that is ring records, payload-free doorbells on `port`,
+ * and the GPU worker's readbacks (`KgpuReadback`) on `port`.
  *
  * Node loads the GPU worker through native TypeScript stripping, so this
  * file and everything the worker imports use explicit `.ts` specifiers and
@@ -43,14 +44,16 @@ export interface GpuWorkerInit {
   executorBytes?: ArrayBuffer;
   executorUrl?: string;
   /** The memory group's shared backing: the only guest memory the worker
-   * receives, read and written only at the extents records name. */
+   * receives, read only at the extents records name, and never written
+   * (ruling G5: readbacks travel as `KgpuReadback`). */
   groupMemory: WebAssembly.Memory;
   /** Ring of forwarded submission bytes (kernel worker -> GPU worker). */
   submissions: SharedArrayBuffer;
   /** Ring of completion records (GPU worker -> kernel worker), each
    * `KGPU_COMPLETION_SIZE` bytes. */
   completions: SharedArrayBuffer;
-  /** Doorbells in both directions: payload-free messages. */
+  /** The session port: payload-free doorbells (`null`) in both
+   * directions, and the GPU worker's readbacks (`KgpuReadback`). */
   port: MessagePort;
   renderer: KgpuRenderer;
   /** Node only: a module URL whose `createWebGL2Context()` returns
@@ -65,3 +68,31 @@ export type GpuWorkerReport =
 
 export const GPU_WORKER_READY = "kandelo.kgpu.worker-ready.v1" as const;
 export const GPU_WORKER_FAILED = "kandelo.kgpu.worker-failed.v1" as const;
+
+/**
+ * One readback result, posted by the GPU worker on the session port with
+ * `bytes.buffer` transferred (ruling G5). The GPU worker never writes guest
+ * memory: it names where the bytes go -- byte `offset` of entry `buffer` of
+ * the buffer table of submission `seqno` of `context` -- and `KgpuHost`
+ * writes them at that entry's WRITE extents, which it parsed from the
+ * record it forwarded. Each completion the worker pushes carries in `aux`
+ * how many readbacks it had posted before it (mod 2^32), and `KgpuHost`
+ * delivers a completion only once it has received that many, so a readback
+ * always lands before the retirement that covers it.
+ *
+ * WHY the kernel worker writes: in browsers `Worker.terminate()` returns
+ * before the worker stops (R21/R22), so a GPU worker that wrote guest
+ * memory could still be writing frames a device reset has released. The
+ * failed session's port is closed first, so a worker that outlives
+ * `terminate()` reaches no listener.
+ */
+export const KGPU_READBACK = "readback" as const;
+
+export interface KgpuReadback {
+  type: typeof KGPU_READBACK;
+  context: number;
+  seqno: bigint;
+  buffer: number;
+  offset: number;
+  bytes: Uint8Array;
+}

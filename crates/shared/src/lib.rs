@@ -2418,7 +2418,9 @@ pub mod abi {
     ///    32-byte submission headers with an inline payload, 16-byte buffer
     ///    entries naming a BO, 32-byte completions with `aux` and `time_us`,
     ///    and the BO, display and vblank record kinds; submits retire on
-    ///    GPU completion (Rust GPU slice 5, one bump for parts 5a-5c).
+    ///    GPU completion; the GPU worker never writes guest memory, and
+    ///    each completion's `aux` counts the readbacks the kernel worker
+    ///    writes first (Rust GPU slice 5, one bump for parts 5a-5c).
     pub const HOST_ADAPTER_VERSION: u32 = 43;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.

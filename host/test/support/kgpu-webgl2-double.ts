@@ -287,6 +287,19 @@ const loseOnFirstClear = params.get('lose') === 'first-clear';
 // signals only once a flush has followed it: ES 3.0.6 §5.2.2 lets an
 // unflushed fence never signal, and Firefox 155 never signals one.
 const fenceHoldMs = Number(/^hold(\d+)$/.exec(params.get('fences') ?? '')?.[1] ?? 0);
+// `?readbacks=delay<ms>` holds every readback the GPU worker posts on its
+// session port (ruling G5) for <ms>, so its completion reaches the kernel
+// worker's ring well before its bytes do. The double is loaded in the GPU
+// worker's realm, so this wraps that realm's MessagePort, the transport
+// itself, and changes nothing in the shell.
+const readbackDelayMs = Number(/^delay(\d+)$/.exec(params.get('readbacks') ?? '')?.[1] ?? 0);
+if (readbackDelayMs > 0 && typeof MessagePort === 'function') {
+  const post = MessagePort.prototype.postMessage as (this: MessagePort, ...args: unknown[]) => void;
+  MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
+    if ((args[0] as { type?: unknown } | null)?.type !== 'readback') return post.apply(this, args);
+    setTimeout(() => post.apply(this, args), readbackDelayMs);
+  } as MessagePort['postMessage'];
+}
 const SYNC_GPU_COMMANDS_COMPLETE = 0x9117, SYNC_STATUS = 0x9114, SIGNALED = 0x9119, UNSIGNALED = 0x9118;
 // The renderer's limits, at or above the guest driver's (Firefox 155 on an
 // Apple GPU reports these points); `?limits=low` gives WebGL 2's minimum

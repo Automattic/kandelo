@@ -6,6 +6,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { KgpuHost, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
+import { ByteRing } from "../src/device-worker/ring";
+import {
+  KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED,
+  KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_HEADER_SIZE, KGPU_SUBMISSION_SUBMIT,
+} from "../src/generated/abi";
+import { KGPU_READBACK, type GpuWorkerInit } from "../src/kgpu/protocol";
 import { createWebgl2Backend } from "../src/kgpu/webgl2-backend";
 import {
   createWebGL2Context, type DoubleBuffer, type DoubleProgram, type DoubleRenderbuffer, type DoubleTexture,
@@ -37,25 +43,91 @@ const settle = async () => {
   for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 0));
 };
 
-function harness(memory: () => WebAssembly.Memory | null = (() => { const m = backing(); return () => m; })()) {
+/** A worker whose termination completes at once while the fake shell
+ * driving its rings and port keeps running: a browser worker that outlives
+ * `Worker.terminate()` (R21/R22). */
+class ZombieWorker extends MockWorkerHandle {
+  terminations = 0;
+  terminate(): Promise<number> {
+    this.terminations++;
+    return Promise.resolve(1);
+  }
+}
+
+const F = KGPU_RECORD_FIELDS;
+
+/** A submit record of `context`/`seqno` whose buffer table holds one entry
+ * per `entries` item: an access and its [offset, len] extents. */
+function submitRecord(context: number, seqno: bigint, entries: [number, [number, number][]][]): Uint8Array {
+  const size = KGPU_SUBMISSION_HEADER_SIZE + entries.reduce((n, [, e]) => n + KGPU_BUFFER_HEADER_SIZE + e.length * KGPU_EXTENT_SIZE, 0);
+  const record = new Uint8Array(size), view = new DataView(record.buffer);
+  view.setUint32(F.submission.kind, KGPU_SUBMISSION_SUBMIT, true);
+  view.setUint32(F.submission.context, context, true);
+  view.setBigUint64(F.submission.seqno, seqno, true);
+  view.setUint32(F.submission.bufferCount, entries.length, true);
+  let at = KGPU_SUBMISSION_HEADER_SIZE;
+  for (const [access, extents] of entries) {
+    view.setUint32(at + F.buffer.access, access, true);
+    view.setUint32(at + F.buffer.extentCount, extents.length, true);
+    at += KGPU_BUFFER_HEADER_SIZE;
+    for (const [offset, len] of extents) {
+      view.setBigUint64(at + F.extent.offset, BigInt(offset), true);
+      view.setUint32(at + F.extent.len, len, true);
+      at += KGPU_EXTENT_SIZE;
+    }
+  }
+  return record;
+}
+
+/** The GPU worker's side of a session, scripted: it pushes completions on
+ * the completion ring and posts readbacks on the session port, as
+ * `gpu-worker.ts` does. */
+function fakeShell(worker: MockWorkerHandle) {
+  const init = worker.sentMessages[0] as GpuWorkerInit;
+  const completions = new ByteRing(init.completions);
+  return {
+    complete(kind: number, context: number, seqno: bigint, aux: number) {
+      const record = new Uint8Array(KGPU_COMPLETION_SIZE), view = new DataView(record.buffer);
+      view.setUint32(F.completion.kind, kind, true);
+      view.setUint32(F.completion.context, context, true);
+      view.setBigUint64(F.completion.seqno, seqno, true);
+      view.setUint32(F.completion.aux, aux, true);
+      expect(completions.push(record)).toBe(true);
+      init.port.postMessage(null);
+    },
+    readback(context: number, seqno: bigint, buffer: number, offset: number, bytes: Uint8Array) {
+      init.port.postMessage({ type: KGPU_READBACK, context, seqno, buffer, offset, bytes }, [bytes.buffer]);
+    },
+  };
+}
+
+function harness(memory: () => WebAssembly.Memory | null = (() => { const m = backing(); return () => m; })(),
+  { drained = [] as Uint8Array[], zombie = false } = {}) {
   const calls: string[] = [];
-  const workers: HeldWorker[] = [];
+  const workers: MockWorkerHandle[] = [];
   const diagnostics: string[] = [];
+  /** Each completion batch the kernel received, with a copy of the group
+   * backing taken when it arrived. */
+  const completed: { bytes: Uint8Array; group: Uint8Array }[] = [];
   const kernel: KgpuKernelPort = {
-    drain: () => { calls.push("drain"); return new Uint8Array(0); },
-    complete: () => { calls.push("complete"); return 0; },
+    drain: () => { calls.push("drain"); return drained.shift() ?? new Uint8Array(0); },
+    complete: records => {
+      calls.push("complete");
+      completed.push({ bytes: records.slice(), group: new Uint8Array(memory()!.buffer).slice() });
+      return 0;
+    },
     reset: () => { calls.push("reset"); },
     setRenderer: available => { calls.push(`renderer ${available}`); },
   };
   const host = new KgpuHost({
     renderer: "webgl2",
     executor: { executorBytes: new ArrayBuffer(8) },
-    createWorker: () => { const worker = new HeldWorker(); workers.push(worker); return worker; },
+    createWorker: () => { const worker = zombie ? new ZombieWorker() : new HeldWorker(); workers.push(worker); return worker; },
     groupMemory: memory,
     kernel,
     onDiagnostic: message => diagnostics.push(message),
   });
-  return { host, calls, workers, diagnostics };
+  return { host, calls, workers: workers as HeldWorker[], diagnostics, completed };
 }
 
 describe("KgpuHost lifecycle", () => {
@@ -152,6 +224,94 @@ describe("KgpuHost lifecycle", () => {
     workers[0]!.gone();
     await settle();
     expect(calls).toEqual(["reset"]);
+  });
+});
+
+// Ruling G5 (R21/R22): the GPU worker never writes guest memory. Its
+// readbacks travel on the session port, and the kernel worker writes them
+// at the extents of the record it forwarded before it delivers the
+// completion that covers them, counted by the completion's `aux`.
+describe("KgpuHost readbacks", () => {
+  const memory = backing();
+  const group = new Uint8Array(memory.buffer);
+  const record = submitRecord(1, 5n, [[KGPU_ACCESS_READ, [[0x300, 4]]], [KGPU_ACCESS_WRITE, [[0x100, 8], [0x200, 8]]]]);
+  const pixels = () => Uint8Array.from({ length: 16 }, (_, i) => 0x10 + i);
+
+  it("completion_waits_for_its_readbacks: the kernel sees Retired only after the bytes landed", async () => {
+    group.fill(0);
+    const { host, workers, completed } = harness(() => memory, { drained: [record] });
+    host.onKick();
+    await settle();
+    const shell = fakeShell(workers[0]!);
+    // The ring completion arrives first; its aux says one readback came
+    // before it, and none has.
+    shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
+    await settle();
+    expect(completed).toHaveLength(0);
+    expect(host.status().completions).toBe(0);
+    shell.readback(1, 5n, 1, 0, pixels());
+    await settle();
+    expect(completed).toHaveLength(1);
+    // The bytes were written across the entry's two extents, in order,
+    // before the kernel saw the completion.
+    const seen = completed[0]!.group;
+    expect([...seen.subarray(0x100, 0x108), ...seen.subarray(0x200, 0x208)]).toEqual([...pixels()]);
+    expect([...seen.subarray(0x108, 0x110)]).toEqual(new Array(8).fill(0));
+    expect(host.status()).toMatchObject({ state: "running", completions: 1, resets: 0 });
+  });
+
+  it("writes a readback at its offset in the entry", async () => {
+    group.fill(0);
+    const { host, workers, completed } = harness(() => memory, { drained: [record] });
+    host.onKick();
+    await settle();
+    const shell = fakeShell(workers[0]!);
+    shell.readback(1, 5n, 1, 6, Uint8Array.of(1, 2, 3, 4));
+    shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
+    await settle();
+    expect(completed).toHaveLength(1);
+    expect([...completed[0]!.group.subarray(0x106, 0x108), ...completed[0]!.group.subarray(0x200, 0x202)]).toEqual([1, 2, 3, 4]);
+  });
+
+  it("readback_past_buffer_faults_session, as does one for no forwarded submit", async () => {
+    for (const [seqno, buffer, offset, length] of [[5n, 1, 0, 17], [5n, 1, 12, 5], [5n, 0, 0, 4], [6n, 1, 0, 4], [5n, 2, 0, 1]] as const) {
+      group.fill(0);
+      const { host, calls, workers, diagnostics, completed } = harness(() => memory, { drained: [record.slice()] });
+      host.onKick();
+      await settle();
+      const shell = fakeShell(workers[0]!);
+      shell.readback(1, seqno, buffer, offset, new Uint8Array(length).fill(0xaa));
+      shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
+      await settle();
+      expect(diagnostics.join("\n"), `${seqno} ${buffer} ${offset} ${length}`).toMatch(/readback/);
+      expect(workers[0]!.terminations).toBe(1);
+      expect(completed).toHaveLength(0);
+      expect(group.every(b => b === 0)).toBe(true);
+      workers[0]!.gone();
+      await settle();
+      expect(calls.filter(call => call === "reset")).toHaveLength(1);
+    }
+  });
+
+  it("zombie_worker_cannot_write_after_reset: a worker that outlives terminate() reaches no listener", async () => {
+    group.fill(0);
+    const { host, calls, workers, completed } = harness(() => memory, { drained: [record], zombie: true });
+    host.onKick();
+    await settle();
+    const shell = fakeShell(workers[0]!);
+    workers[0]!.simulateError(new Error("renderer crashed"));
+    await settle();
+    // terminate() resolved, so the device was reset, but the fake shell
+    // still runs: it posts a readback and pushes a completion.
+    expect(calls).toContain("reset");
+    expect(host.status().state).toBe("down");
+    shell.readback(1, 5n, 1, 0, pixels());
+    shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
+    shell.complete(KGPU_COMPLETION_CONTEXT_LOST, 1, 0n, 1);
+    await settle();
+    expect(group.every(b => b === 0)).toBe(true);
+    expect(completed).toHaveLength(0);
+    expect(calls.filter(call => call === "complete")).toHaveLength(0);
   });
 });
 

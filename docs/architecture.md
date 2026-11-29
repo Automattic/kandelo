@@ -7703,8 +7703,8 @@ described under
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
 | Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 16`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
-| GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and writing read-back pixels at the extents a record names |
-| `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
+| GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and posting each readback on the session port; it never writes guest memory |
+| `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle, moving records between the kernel and the rings, and writing each readback at the extents of the record it forwarded before delivering the completion that covers it |
 | WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface and texture, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
 | Userspace driver (`crates/kandelo-gl`, `local-binaries/libkandelo_gl.a`) | In the guest process: the EGL and GLES2 entry points, EGL and GL state, validation and errors, each context's command buffer, and its kgpu calls |
 
@@ -8012,13 +8012,36 @@ fragment uniform vectors (it reports 223, keeping one for its blend
 uniform, ruling F12), 15 varying vectors, 4 subpixel bits, points from 1 to 64
 (Firefox on Apple GPUs reports 64, WebKit 511) and lines of width 1.
 
+**Readbacks travel through the kernel worker (ruling G5).** The GPU worker
+never writes guest memory. A `ReadPixels` or `BufferRead` names its table
+entry, and the executor hands the backend a target (`ReadTarget`: the
+submission's seqno, the entry, the byte offset in it and the length), never
+the entry's extents. The shell reads into a fresh `ArrayBuffer` and posts
+it on the session port as `{type: "readback", context, seqno, buffer,
+offset, bytes}`, with the buffer transferred. Each completion the shell
+pushes carries in `aux` how many readbacks it had posted before it (mod
+2^32). `KgpuHost` parses the WRITE extents of every submit it forwards,
+writes each readback across them (refusing one that names no forwarded
+submit or entry, or reaches past its entry, as a protocol fault of the
+session), and hands the kernel a completion only once it has written the
+readbacks its `aux` counts. So a wait never returns before its bytes have
+landed, and the pins that keep those frames are released only after. The
+shell stages a record's readbacks and posts them once the executor call
+has returned, so a later error check can hold or drop them. Node uses the
+same transport.
+
 When the worker exits, throws, reports a fault or breaks the protocol, the
-host terminates it. This includes the loss of its WebGL context. It then
-calls `kernel_kgpu_reset`: on Node after the worker's exit is observed, in
-browsers as soon as `Worker.terminate()` returns (see the known gaps). The reset
-loses every context and unpins all in-flight work, so those waits answer
-`-5` (`EIO`). It also discards the outbox and clears the renderer. The same
-reset happens when the group backing the worker was given is replaced.
+host closes its session port and then terminates it. This includes the
+loss of its WebGL context. It then calls `kernel_kgpu_reset`: on Node after
+the worker's exit is observed, in browsers as soon as `Worker.terminate()`
+returns. A browser worker can outlive `terminate()`, but it can no longer
+reach guest memory or the kernel: it only reads the group backing, its
+readbacks reach a closed port, and its completion ring is no longer read.
+That closes what was the "Termination in browsers" known gap (rulings
+R21/R22). The reset loses every context and unpins all in-flight work, so
+those waits answer `-5` (`EIO`). It also discards the outbox and clears the
+renderer. The same reset happens when the group backing the worker was
+given is replaced.
 
 In browsers, `BrowserKernelOptions.gpuExecutorUrl` supplies the executor,
 and the worker draws with WebGL 2 on a 1x1 `OffscreenCanvas`, each surface
@@ -8856,9 +8879,6 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   the kernel worker's `restartKgpu()` runs. Neither `BrowserKernel` nor
   `NodeKernelHost` exposes it yet, so in practice a reset leaves kgpu down
   for the rest of the machine's life.
-- **Termination in browsers.** A browser worker is treated as "proven
-  gone" once `Worker.terminate()` has been called, and that call does not
-  report when the worker actually stopped. Node observes the worker's exit.
 - **One backing.** Records name backing offsets, not groups, so the device
   works only while the machine has a single memory-group backing.
 - **Exit waits for the GPU.** A process's exit is not published until its

@@ -221,7 +221,7 @@ use alloc::borrow::Cow;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 
-use backend::{Backend, Twin};
+use backend::{Backend, ReadTarget, Twin};
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
     RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
@@ -1409,9 +1409,9 @@ impl<B: Backend> Executor<B> {
                 }
                 Command::Clear { mask } => self.backend.clear(context, mask).map_err(errno)?,
                 Command::ReadPixels { x, y, w, h, buffer } => {
-                    covering(view, buffer, pixel_bytes(w, h)?, &mut dst)?;
+                    let dst = read_target(view, buffer, pixel_bytes(w, h)?)?;
                     self.backend
-                        .read_pixels(context, x, y, w, h, &dst)
+                        .read_pixels(context, x, y, w, h, dst)
                         .map_err(errno)?;
                     self.ends_in_read = true;
                 }
@@ -1527,8 +1527,8 @@ impl<B: Backend> Executor<B> {
                     // Every twin holds the store; one with no twin has none
                     // and the region is empty.
                     if let Some(twin) = twins_of(stores, buffer)?.next() {
-                        covering(view, entry, u64::from(size), &mut dst)?;
-                        self.backend.read_buffer(context, buffer, twin, offset, &dst).map_err(errno)?;
+                        let dst = read_target(view, entry, u64::from(size))?;
+                        self.backend.read_buffer(context, buffer, twin, offset, dst).map_err(errno)?;
                         self.ends_in_read = true;
                     }
                 }
@@ -2125,6 +2125,14 @@ fn source_holds(view: &SubmissionView<'_>, buffer: u32, need: u64) -> Result<(),
         have = have.saturating_add(u64::from(source.extent(i).ok_or(EPROTO)?.len));
     }
     if have < need { Err(EINVAL) } else { Ok(()) }
+}
+
+/// The first `need` bytes of entry `buffer` of the submission's table, as a
+/// readback's target (ruling G5): a WRITE entry that holds them.
+fn read_target(view: &SubmissionView<'_>, buffer: u32, need: u64) -> Result<ReadTarget, i32> {
+    destination_holds(view, buffer, need)?;
+    let len = u32::try_from(need).map_err(|_| EINVAL)?;
+    Ok(ReadTarget { seqno: view.header.seqno, buffer, offset: 0, len })
 }
 
 /// The extents of `buffer` that cover exactly its first `need` bytes, so a

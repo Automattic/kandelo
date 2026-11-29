@@ -23,6 +23,20 @@ use kgpu_stream::{AttribPointer, DrawState, FramebufferAttach, TextureCopy, Text
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::Extent;
 
+/// Where a readback's bytes go: `len` bytes at byte `offset` of entry
+/// `buffer` of submission `seqno`'s buffer table. The platform never sees
+/// the entry's guest extents. It hands the bytes, named by this target,
+/// to the kernel worker, which writes them at the extents it parsed from
+/// the record it forwarded (ruling G5), so the GPU worker never writes
+/// guest memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadTarget {
+    pub seqno: u64,
+    pub buffer: u32,
+    pub offset: u32,
+    pub len: u32,
+}
+
 /// The capabilities `Backend::set_enabled` switches, by their WebGL 2
 /// enumerants.
 pub const CAP_SCISSOR_TEST: u32 = 0x0C11;
@@ -114,11 +128,12 @@ pub trait Backend {
     /// platform refused it, as for a framebuffer object it finds
     /// incomplete) is a negative errno.
     fn clear(&mut self, context: u32, mask: u32) -> Result<(), i32>;
-    /// Read `w*h` RGBA8 pixels of the bound target and write them across
-    /// `dst`, byte ranges of the memory group's shared backing. The
-    /// executor has checked that a surface is bound and that `dst` totals
-    /// exactly `w*h*4` bytes of a write buffer. `clear` likewise runs only
-    /// with a surface bound.
+    /// Read `w*h` RGBA8 pixels of the bound target into `dst`: exactly
+    /// `dst.len` bytes (`w*h*4`), which the platform hands the kernel
+    /// worker to write at that table entry (ruling G5; the GPU worker never
+    /// writes guest memory). The executor has checked that a surface is
+    /// bound and that the entry is a WRITE buffer holding `dst.offset +
+    /// dst.len` bytes. `clear` likewise runs only with a surface bound.
     fn read_pixels(
         &mut self,
         context: u32,
@@ -126,7 +141,7 @@ pub trait Backend {
         y: i32,
         w: i32,
         h: i32,
-        dst: &[Extent],
+        dst: ReadTarget,
     ) -> Result<(), i32>;
     /// Create texture `texture` of `target` (`tex::TEXTURE_2D` or
     /// `tex::TEXTURE_CUBE_MAP`) in the context, with no images and the
@@ -198,13 +213,12 @@ pub trait Backend {
     /// wait (for WebGL 2 a `getBufferSubData` of `from`, since WebGL 2
     /// copies no data between the two types). Failure is a negative errno.
     fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32>;
-    /// Copy the store bytes at `offset` of a twin across `dst`, byte ranges
-    /// of the memory group's backing (exactly the region's length; the
-    /// executor has checked the region lies inside the store and `dst` is
-    /// a WRITE buffer). The platform may wait for the GPU's earlier writes
-    /// to the twin; the guest waits for the submission. Failure is a
-    /// negative errno.
-    fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32>;
+    /// Copy the `dst.len` store bytes at `offset` of a twin into `dst`, as
+    /// `read_pixels` does (the executor has checked the region lies inside
+    /// the store and the entry is a WRITE buffer that holds them). The
+    /// platform may wait for the GPU's earlier writes to the twin; the
+    /// guest waits for the submission. Failure is a negative errno.
+    fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: ReadTarget) -> Result<(), i32>;
     /// Copy the bytes `src` covers (byte ranges of the memory group's
     /// backing) into `out`, executor memory of exactly their length, for
     /// the executor to check them. It makes no platform call. Failure (a
@@ -351,7 +365,7 @@ impl Backend for NullBackend {
         _: i32,
         _: i32,
         _: i32,
-        _: &[Extent],
+        _: ReadTarget,
     ) -> Result<(), i32> {
         // Unreachable through the executor (no context can exist), but a
         // backend must not report success for work it did not do.
@@ -402,7 +416,7 @@ impl Backend for NullBackend {
     fn seed_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: u32) -> Result<(), i32> {
         Err(ENODEV)
     }
-    fn read_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: &[Extent]) -> Result<(), i32> {
+    fn read_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: ReadTarget) -> Result<(), i32> {
         Err(ENODEV)
     }
     fn read_guest(&mut self, _: &[Extent], _: &mut [u8]) -> Result<(), i32> {
@@ -539,7 +553,7 @@ pub enum Call {
         y: i32,
         w: i32,
         h: i32,
-        dst: Vec<Extent>,
+        dst: ReadTarget,
     },
     CreateTexture {
         context: u32,
@@ -631,7 +645,7 @@ pub enum Call {
         buffer: u32,
         twin: Twin,
         offset: u32,
-        dst: Vec<Extent>,
+        dst: ReadTarget,
     },
     CreateProgram {
         context: u32,
@@ -896,7 +910,7 @@ impl Backend for RecordingBackend {
         y: i32,
         w: i32,
         h: i32,
-        dst: &[Extent],
+        dst: ReadTarget,
     ) -> Result<(), i32> {
         self.calls.push(Call::ReadPixels {
             context,
@@ -904,7 +918,7 @@ impl Backend for RecordingBackend {
             y,
             w,
             h,
-            dst: dst.to_vec(),
+            dst,
         });
         Ok(())
     }
@@ -976,8 +990,8 @@ impl Backend for RecordingBackend {
         self.calls.push(Call::SeedBuffer { context, buffer, from, size, usage });
         self.seed_result
     }
-    fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32> {
-        self.calls.push(Call::ReadBuffer { context, buffer, twin, offset, dst: dst.to_vec() });
+    fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: ReadTarget) -> Result<(), i32> {
+        self.calls.push(Call::ReadBuffer { context, buffer, twin, offset, dst });
         Ok(())
     }
     fn read_guest(&mut self, src: &[Extent], out: &mut [u8]) -> Result<(), i32> {

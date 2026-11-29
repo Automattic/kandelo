@@ -256,6 +256,20 @@ describe('kandelo-gl on the kgpu host', () => {
     expect(r.status.workersStarted).toBe(1);
   }, 240_000);
 
+  it('readback_lands_before_retirement', async () => {
+    // Ruling G5: the GPU worker posts each readback on its session port,
+    // and the kernel worker writes it into guest memory before it hands
+    // the kernel the completion that covers it. The double holds every
+    // posted readback 100 ms, so each Retired reaches the kernel worker's
+    // ring long before its bytes; a completion delivered early would wake
+    // glReadPixels on the program's old pixels.
+    const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-clear', double: '?readbacks=delay100' });
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.stdout).toBe([...cleared, 'egl ok', ''].join('\n'));
+    expect(r.pinnedAfter).toBe(0);
+    expect(r.status.resets).toBe(0);
+  }, 240_000);
+
   it('egl_fbo_clears_and_reads_through_framebuffer_objects', async () => {
     const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-fbo' });
     expect(r.code, r.stdout).toBe(0);
@@ -460,8 +474,11 @@ describe('GPU worker uploads', () => {
     }, report => reports.push(report));
     expect(reports).toEqual([{ type: GPU_WORKER_READY }]);
     const group = new Uint8Array(groupMemory.buffer);
-    let seqno = 0, streamAt = STREAMS;
+    let seqno = 0, streamAt = STREAMS, aux = 0;
     const out = new Uint8Array(KGPU_COMPLETION_SIZE);
+    /** What the shell posted on the session port besides doorbells. */
+    const posted: any[] = [];
+    channel.port1.onmessage = event => { if (event.data !== null) posted.push(event.data); };
     /** Push one record and return its completion: [kind, context, status]. */
     const handle = async (record: Uint8Array) => {
       expect(submissions.push(record)).toBe(true);
@@ -471,6 +488,7 @@ describe('GPU worker uploads', () => {
         await new Promise(resolve => setTimeout(resolve, 2));
       }
       const view = new DataView(out.buffer);
+      aux = view.getUint32(f.completion.aux, true);
       return [view.getUint32(f.completion.kind, true), view.getUint32(f.completion.context, true),
         view.getInt32(f.completion.status, true)];
     };
@@ -519,7 +537,16 @@ describe('GPU worker uploads', () => {
       submit(context, [[OP_TEXTURE_CREATE, [5, TEXTURE_2D]],
         [OP_TEXTURE_IMAGE, [5, TEXTURE_2D, 0, format, width, height, format, type, 0]]], KGPU_ACCESS_READ, extents);
     const close = () => { channel.port1.close(); channel.port2.close(); };
-    return { group, groupBytes: groupMemory.buffer.byteLength, create, submit, upload, close };
+    /** Wait until the shell has posted `count` messages in all. */
+    const postedCount = async (count: number) => {
+      for (const deadline = Date.now() + 30_000; posted.length < count;) {
+        if (Date.now() > deadline) throw Error(`${posted.length} of ${count} messages posted`);
+        await new Promise(resolve => setTimeout(resolve, 2));
+      }
+      return posted;
+    };
+    return { group, groupBytes: groupMemory.buffer.byteLength, create, submit, upload, close, postedCount,
+      aux: () => aux, seqno: () => seqno };
   }
 
   it('gathers uploads from the group backing, refusing extents outside it', async () => {
@@ -551,15 +578,21 @@ describe('GPU worker uploads', () => {
     w.group.set([1, 2, 3, 4, 5, 6, 7, 8], 0x200);
     expect(await w.submit(5, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0, ARRAY_BUFFER]],
       [OP_BUFFER_SUB_DATA, [1, 2, 4, 0]]], KGPU_ACCESS_READ, [[0x200, 8]])).toEqual([KGPU_COMPLETION_RETIRED, 5, 0]);
-    // A read writes a region of the store across the destination's
-    // extents (Ruling F8b): the store is 0x200's bytes with 4 of them
-    // again at offset 2.
+    // A read posts a region of the store (Ruling F8b): the store is
+    // 0x200's bytes with 4 of them again at offset 2. The GPU worker never
+    // writes guest memory (ruling G5): the bytes travel on the session
+    // port, named by the submission, the table entry and the offset in
+    // it, and the completion's aux counts the readbacks posted before it.
     w.group.fill(0xee, 0x400, 0x410);
     expect(await w.submit(5, [[OP_BUFFER_READ, [1, 1, 5, 0]]], KGPU_ACCESS_WRITE, [[0x400, 2], [0x408, 3]]))
       .toEqual([KGPU_COMPLETION_RETIRED, 5, 0]);
     const store = [...w.group.subarray(0x200, 0x202), ...w.group.subarray(0x200, 0x204), ...w.group.subarray(0x206, 0x208)];
-    expect([...w.group.subarray(0x400, 0x403), ...w.group.subarray(0x408, 0x40c)])
-      .toEqual([...store.slice(1, 3), 0xee, ...store.slice(3, 6), 0xee]);
+    expect([...w.group.subarray(0x400, 0x410)]).toEqual(new Array(16).fill(0xee));
+    const [region] = await w.postedCount(1);
+    expect({ ...region, bytes: [...region.bytes] }).toEqual({
+      type: 'readback', context: 5, seqno: BigInt(w.seqno()), buffer: 0, offset: 0, bytes: store.slice(1, 6),
+    });
+    expect(w.aux()).toBe(1);
     expect(await w.submit(6, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0, ARRAY_BUFFER]]], KGPU_ACCESS_READ,
       [[w.groupBytes - 4, 8]])).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 6, -EFAULT]);
     // Vertex arrays reach the WebGL 2 backend through the imports: an

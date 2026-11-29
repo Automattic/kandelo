@@ -14,8 +14,12 @@
  * `Retired` for every batch the GPU has completed. WebGL updates a fence's
  * status only between tasks, so while `ge_pending` is nonzero the shell
  * polls again from a `setTimeout(…, 1)` chain. It holds no guest memory
- * except the group backing, and touches that only at extents a record
- * names.
+ * except the group backing, reads that only at extents a record names, and
+ * never writes it (ruling G5): every readback is read into a fresh buffer
+ * and posted on the session port (`KgpuReadback`), and `KgpuHost` writes
+ * it into guest memory. Each completion the shell pushes carries in `aux`
+ * how many readbacks it posted before it, so the kernel worker can hold
+ * the completion until they have landed.
  *
  * WHY its own worker: the executor drives a renderer that needs an event
  * loop of its own, and a renderer fault or hang must be containable by
@@ -64,8 +68,10 @@ import {
   GPU_WORKER_FAILED,
   GPU_WORKER_INIT,
   GPU_WORKER_READY,
+  KGPU_READBACK,
   type GpuWorkerInit,
   type GpuWorkerReport,
+  type KgpuReadback,
 } from "./protocol.ts";
 import { RecordAssembler, streamExtents } from "./records.ts";
 import { createOffscreenWebgl2, createWebgl2Backend, type KgpuWebgl2Context } from "./webgl2-backend.ts";
@@ -168,7 +174,11 @@ export class GpuShell {
   #record = 0;
   #stream = 0;
   #out = 0;
-  #scratch = new Uint8Array(0);
+  /** Readbacks read since the last release, in order, not yet posted. */
+  readonly #staged: KgpuReadback[] = [];
+  /** Readbacks posted on the session port, mod 2^32: the `aux` of every
+   * completion pushed after them. */
+  #readbacks = 0;
   #failed = false;
   #pumping = false;
   /** The armed poll timer, if any. */
@@ -228,8 +238,9 @@ export class GpuShell {
       clear_stencil: (context: number, stencil: number) => b.clearStencil(context >>> 0, stencil),
       get_parameter: (pname: number, index: number) => b.getParameter(pname >>> 0, index >>> 0),
       clear: (context: number, mask: number) => b.clear(context >>> 0, mask >>> 0),
-      read_pixels: (context: number, x: number, y: number, w: number, h: number, extents: number, count: number) =>
-        this.#readPixels(context >>> 0, x, y, w, h, extents >>> 0, count >>> 0),
+      read_pixels: (context: number, x: number, y: number, w: number, h: number, seqno: bigint, buffer: number,
+        offset: number, len: number) =>
+        this.#readPixels(context >>> 0, x, y, w, h, BigInt.asUintN(64, seqno), buffer >>> 0, offset >>> 0, len >>> 0),
       create_texture: (context: number, texture: number, target: number) =>
         b.createTexture(context >>> 0, texture >>> 0, target >>> 0),
       destroy_texture: (context: number, texture: number) => b.destroyTexture(context >>> 0, texture >>> 0),
@@ -311,8 +322,10 @@ export class GpuShell {
         const values = new Uint32Array(bytes.slice().buffer);
         return b.uniform(context >>> 0, program >>> 0, location >>> 0, type >>> 0, count >>> 0, values);
       },
-      read_buffer: (context: number, buffer: number, twin: number, offset: number, extents: number, count: number) =>
-        this.#readBuffer(context >>> 0, buffer >>> 0, twin >>> 0, offset >>> 0, extents >>> 0, count >>> 0),
+      read_buffer: (context: number, buffer: number, twin: number, offset: number, seqno: bigint, entry: number,
+        at: number, len: number) =>
+        this.#readBuffer(context >>> 0, buffer >>> 0, twin >>> 0, offset >>> 0, BigInt.asUintN(64, seqno), entry >>> 0,
+          at >>> 0, len >>> 0),
       attrib_pointer: (context: number, index: number, buffer: number, size: number, type: number, normalized: number,
         stride: number, offset: number) =>
         b.attribPointer(context >>> 0, index >>> 0, buffer >>> 0, size, type >>> 0, normalized >>> 0, stride, offset >>> 0),
@@ -383,29 +396,19 @@ export class GpuShell {
     return bytes;
   }
 
-  /** Read pixels into a scratch buffer, then write them across the
-   * destination extents of the group backing. Every extent is checked
-   * before any byte is written. */
-  #readPixels(context: number, x: number, y: number, w: number, h: number, extentsPtr: number, count: number): number {
+  /** Read pixels into a fresh buffer and stage it as a readback for
+   * entry `buffer` of submission `seqno`, at byte `offset` (ruling G5).
+   * The executor has checked the entry holds them. */
+  #readPixels(context: number, x: number, y: number, w: number, h: number, seqno: bigint, buffer: number,
+    offset: number, len: number): number {
     if (w < 0 || h < 0) return -EINVAL;
-    const bytes = w * h * 4;
-    if (bytes > MAX_READBACK_BYTES) return -ENOMEM;
-    const extents = this.#extents(extentsPtr, count);
-    if (typeof extents === "number") return extents;
-    const group = new Uint8Array(this.init.groupMemory.buffer);
-    const total = extents.reduce((sum, e) => sum + e.length, 0);
     // The executor hands exactly the bytes the read writes.
-    if (total !== bytes) return -EINVAL;
-    if (this.#scratch.byteLength < bytes) this.#scratch = new Uint8Array(bytes);
-    const pixels = this.#scratch.subarray(0, bytes);
-    const status = this.backend.readPixels(context, x, y, w, h, pixels);
-    if (status !== 0) return status;
-    let at = 0;
-    for (const { offset, length } of extents) {
-      group.set(pixels.subarray(at, at + length), offset);
-      at += length;
-    }
-    return 0;
+    if (len !== w * h * 4) return -EINVAL;
+    if (len > MAX_READBACK_BYTES) return -ENOMEM;
+    const bytes = new Uint8Array(len);
+    const status = this.backend.readPixels(context, x, y, w, h, bytes);
+    if (status === 0) this.#stage(context, seqno, buffer, offset, bytes);
+    return status;
   }
 
   /** Copy the bytes the extents cover out of the group backing into
@@ -443,25 +446,37 @@ export class GpuShell {
       names.slice(0, attributes), names.slice(attributes));
   }
 
-  /** Read a region of a buffer's store into a scratch buffer, then write
-   * it across the destination extents of the group backing, as for pixels:
-   * every extent is checked before any byte is written. */
-  #readBuffer(context: number, buffer: number, twin: number, offset: number, extentsPtr: number, count: number): number {
-    const extents = this.#extents(extentsPtr, count);
-    if (typeof extents === "number") return extents;
-    const bytes = extents.reduce((sum, e) => sum + e.length, 0);
-    if (bytes > MAX_READBACK_BYTES) return -ENOMEM;
-    if (this.#scratch.byteLength < bytes) this.#scratch = new Uint8Array(bytes);
-    const out = this.#scratch.subarray(0, bytes);
-    const status = this.backend.readBuffer(context, buffer, twin, offset, out);
-    if (status !== 0) return status;
-    const group = new Uint8Array(this.init.groupMemory.buffer);
-    let at = 0;
-    for (const { offset: to, length } of extents) {
-      group.set(out.subarray(at, at + length), to);
-      at += length;
+  /** Read a region of a buffer's store into a fresh buffer and stage it as
+   * a readback, as for pixels. */
+  #readBuffer(context: number, buffer: number, twin: number, offset: number, seqno: bigint, entry: number,
+    at: number, len: number): number {
+    if (len > MAX_READBACK_BYTES) return -ENOMEM;
+    const bytes = new Uint8Array(len);
+    const status = this.backend.readBuffer(context, buffer, twin, offset, bytes);
+    if (status === 0) this.#stage(context, seqno, entry, at, bytes);
+    return status;
+  }
+
+  /** Keep one readback until `#releaseReadbacks` posts it. An empty one
+   * has nothing to write and is not posted. */
+  #stage(context: number, seqno: bigint, buffer: number, offset: number, bytes: Uint8Array): void {
+    if (bytes.byteLength > 0) this.#staged.push({ type: KGPU_READBACK, context, seqno, buffer, offset, bytes });
+  }
+
+  /** Post every staged readback on the session port, each buffer
+   * transferred, and count it. The shell calls this once a record's
+   * executor call has returned, before it emits any completion, so a
+   * completion's `aux` counts every readback of the work it covers.
+   *
+   * WHY staged rather than posted from the import: G4 (slice 5 Task 3)
+   * holds a context run's readbacks until that run's error check passes,
+   * and drops them if it fails, so posting is one decision point the check
+   * can gate. */
+  #releaseReadbacks(): void {
+    for (const readback of this.#staged.splice(0)) {
+      this.init.port.postMessage(readback, [readback.bytes.buffer]);
+      this.#readbacks = (this.#readbacks + 1) >>> 0;
     }
-    return 0;
   }
 
   /** `[ptr, ptr+len)` of executor memory, which the executor passes for a
@@ -575,9 +590,11 @@ export class GpuShell {
     return handled;
   }
 
-  /** Push a completion behind any the full ring has not taken yet. */
+  /** Push a completion behind any the full ring has not taken yet, with
+   * `aux` set to the readbacks posted before it (ruling G5). */
   #emit(completion: Uint8Array): void {
     const view = new DataView(completion.buffer);
+    view.setUint32(F.completion.aux, this.#readbacks, true);
     if (view.getUint32(F.completion.kind, true) === KGPU_COMPLETION_CONTEXT_LOST) {
       const context = view.getUint32(F.completion.context, true);
       if (this.#live.has(context)) this.#lost.add(context);
@@ -614,6 +631,7 @@ export class GpuShell {
     if (kind === KGPU_SUBMISSION_CONTEXT_CREATE) this.#live.add(context);
     const streamLength = kind === KGPU_SUBMISSION_SUBMIT && !this.#lost.has(context) ? this.#copyStream(record) : 0;
     const written = exports.ge_handle(this.#record, record.byteLength, this.#stream, streamLength, this.#out);
+    this.#releaseReadbacks();
     if (written !== 0 || kind !== KGPU_SUBMISSION_SUBMIT) {
       if (written !== KGPU_COMPLETION_SIZE) throw new Error(`ge_handle answered ${written}, expected one completion`);
       this.#emit(new Uint8Array(this.memory.buffer, this.#out, KGPU_COMPLETION_SIZE).slice());

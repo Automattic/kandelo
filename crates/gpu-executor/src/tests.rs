@@ -12,7 +12,7 @@
 //! fence cases at the end drive `flush` and `poll` themselves.
 
 use super::*;
-use crate::backend::{Call, NullBackend, RecordingBackend, Twin};
+use crate::backend::{Call, NullBackend, ReadTarget, RecordingBackend, Twin};
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Encoder, MAX_SURFACE_DIM, StateBlock,
 };
@@ -31,6 +31,12 @@ const EBUSY: i32 = -16;
 const EIO: i32 = -5;
 const ENOENT: i32 = -2;
 const ENOTSUP: i32 = -95;
+
+/// A readback's target: `len` bytes at the start of entry `buffer` of
+/// submission `seqno`'s table.
+fn target(seqno: u64, buffer: u32, len: u32) -> ReadTarget {
+    ReadTarget { seqno, buffer, offset: 0, len }
+}
 
 fn ext(offset: u64, len: u32) -> Extent {
     Extent {
@@ -120,7 +126,7 @@ fn clear_again(context: u32) -> Vec<u8> {
 }
 
 /// The calls `clear_and_read` makes for `context`, reading into `dst`.
-fn clear_and_read_calls(context: u32, dst: &[Extent]) -> Vec<Call> {
+fn clear_and_read_calls(context: u32, dst: ReadTarget) -> Vec<Call> {
     vec![
         Call::CreateSurface {
             context,
@@ -155,7 +161,7 @@ fn clear_and_read_calls(context: u32, dst: &[Extent]) -> Vec<Call> {
             y: 0,
             w: 4,
             h: 4,
-            dst: dst.to_vec(),
+            dst,
         },
     ]
 }
@@ -215,7 +221,10 @@ fn clear_and_readback_records_calls() {
     );
 
     let mut expected = vec![Call::CreateContext { context: 7 }];
-    expected.extend(clear_and_read_calls(7, &dst));
+    // The backend is handed the entry and the length the read fills, never
+    // the guest extents: the GPU worker posts the bytes, and the kernel
+    // worker writes them (ruling G5).
+    expected.extend(clear_and_read_calls(7, target(1, 0, 64)));
     assert_eq!(exec.backend().calls, expected);
 }
 
@@ -708,7 +717,7 @@ fn surface_create_bind_clear_read() {
                 y: 0,
                 w: 16,
                 h: 1,
-                dst: vec![ext(0x2000, 64)]
+                dst: target(1, 0, 64)
             },
             Call::BindSurface {
                 context: 7,
@@ -720,7 +729,7 @@ fn surface_create_bind_clear_read() {
                 y: 0,
                 w: 4,
                 h: 1,
-                dst: vec![ext(0x2000, 16)]
+                dst: target(2, 0, 16)
             },
         ]
     );
@@ -1161,7 +1170,7 @@ fn depth_clear_reads_back_via_stencil_free_path() {
                 y: 0,
                 w: 4,
                 h: 4,
-                dst: vec![ext(0x2000, 64)]
+                dst: target(1, 0, 64)
             },
         ]
     );
@@ -1784,7 +1793,7 @@ fn read_from_fbo() {
                 framebuffer: 1, attachment: fb::DEPTH_ATTACHMENT, kind: fb::RENDERBUFFER, name: 4, target: fb::RENDERBUFFER, level: 0 } },
             Call::BindFramebuffer { context: 7, framebuffer: 1 },
             Call::Clear { context: 7, mask: CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT },
-            Call::ReadPixels { context: 7, x: 0, y: 0, w: 4, h: 4, dst: vec![ext(0x2000, 64)] },
+            Call::ReadPixels { context: 7, x: 0, y: 0, w: 4, h: 4, dst: target(1, 0, 64) },
         ]
     );
     // The binding persists across streams; back on 0, with no surface, a
@@ -2198,7 +2207,7 @@ fn buffer_read_copies_a_store_region() {
     assert_eq!(run_with(&mut exec, 1, &s, tables), completion(CompletionKind::Retired, 7, 1, 0));
     assert_eq!(
         calls_after(&exec, 3),
-        [Call::ReadBuffer { context: 7, buffer: 4, twin: Twin::Other, offset: 4, dst: vec![ext(0x8000, 2), ext(0x9000, 4)] }]
+        [Call::ReadBuffer { context: 7, buffer: 4, twin: Twin::Other, offset: 4, dst: target(1, 1, 6) }]
     );
     // A region past the store, an unknown buffer, a read-only or short
     // destination, and a missing entry fault before anything runs.
@@ -3195,5 +3204,35 @@ fn signaled_retired_of_destroyed_context_survives_lose_all() {
     assert_eq!(
         exec.poll(usize::MAX),
         [retired(2, 1), completion(CompletionKind::ContextLost, 1, 0, EIO)]
+    );
+}
+
+// Ruling G5: the GPU worker never writes guest memory. A read names the
+// table entry it fills and the bytes it writes there, so the shell posts
+// exactly those bytes and the kernel worker writes them at that entry's
+// extents; the backend never sees an extent.
+#[test]
+fn reads_name_their_entry_and_length_not_its_extents() {
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[
+        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceBind { surface: 1 },
+        Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, buffer: 1 },
+        Command::BufferCreate { buffer: 4 },
+        data(4, 12, buf::STATIC_DRAW, 0),
+        Command::BufferRead { buffer: 4, offset: 2, size: 6, dst: 2 },
+    ]);
+    let (src, big, split) = ([ext(0x3000, 64)], [ext(0x8000, 100)], [ext(0x9000, 2), ext(0xa000, 30)]);
+    let tables: &[(u32, &[Extent])] = &[(KGPU_ACCESS_READ, &src), (KGPU_ACCESS_WRITE, &big), (KGPU_ACCESS_WRITE, &split)];
+    assert_eq!(run_with(&mut exec, 5, &s, tables), completion(CompletionKind::Retired, 7, 5, 0));
+    let reads: Vec<&Call> =
+        exec.backend().calls.iter().filter(|c| matches!(c, Call::ReadPixels { .. } | Call::ReadBuffer { .. })).collect();
+    assert_eq!(
+        reads,
+        [
+            &Call::ReadPixels { context: 7, x: 0, y: 0, w: 2, h: 2, dst: target(5, 1, 16) },
+            &Call::ReadBuffer { context: 7, buffer: 4, twin: Twin::Other, offset: 2, dst: target(5, 2, 6) },
+        ]
     );
 }

@@ -30,13 +30,13 @@ use wasm_posix_shared::kgpu::{
 };
 
 use crate::Executor;
-use crate::backend::{Backend, ProgramSource, Twin};
+use crate::backend::{Backend, ProgramSource, ReadTarget, Twin};
 use alloc::vec::Vec;
 use kgpu_stream::DrawState;
 use kgpu_stream::{AttribPointer, FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 
-// The backend's `read_pixels` import reads the extent array in place, in the
-// record wire layout.
+// The backend's upload imports read extent arrays in place, in the record
+// wire layout.
 const _: () = assert!(core::mem::size_of::<Extent>() == EXTENT_SIZE);
 
 #[link(wasm_import_module = "kgpu_backend")]
@@ -80,6 +80,9 @@ unsafe extern "C" {
     fn import_get_parameter(pname: u32, index: u32) -> f64;
     #[link_name = "clear"]
     fn import_clear(context: u32, mask: u32) -> i32;
+    /// The shell reads the pixels into a fresh buffer and posts it for the
+    /// kernel worker to write at entry `buffer` of submission `seqno`, at
+    /// byte `offset` (`Backend::read_pixels`, ruling G5).
     #[link_name = "read_pixels"]
     fn import_read_pixels(
         context: u32,
@@ -87,8 +90,10 @@ unsafe extern "C" {
         y: i32,
         w: i32,
         h: i32,
-        extents_ptr: u32,
-        extent_count: u32,
+        seqno: u64,
+        buffer: u32,
+        offset: u32,
+        len: u32,
     ) -> i32;
     #[link_name = "create_texture"]
     fn import_create_texture(context: u32, texture: u32, target: u32) -> i32;
@@ -223,9 +228,9 @@ unsafe extern "C" {
     /// (`Backend::uniform`).
     #[link_name = "uniform"]
     fn import_uniform(context: u32, program: u32, location: u32, type_: u32, count: u32, values_ptr: u32, value_count: u32) -> i32;
-    /// Writes the region across the extents (`Backend::read_buffer`).
+    /// Posts the region, as `read_pixels` does (`Backend::read_buffer`).
     #[link_name = "read_buffer"]
-    fn import_read_buffer(context: u32, buffer: u32, twin: u32, offset: u32, extents_ptr: u32, extent_count: u32) -> i32;
+    fn import_read_buffer(context: u32, buffer: u32, twin: u32, offset: u32, seqno: u64, entry: u32, at: u32, len: u32) -> i32;
     #[link_name = "attrib_pointer"]
     fn import_attrib_pointer(context: u32, index: u32, buffer: u32, size: i32, type_: u32, normalized: u32, stride: i32, offset: u32) -> i32;
     #[link_name = "attrib_enable"]
@@ -341,11 +346,9 @@ impl Backend for ImportBackend {
         y: i32,
         w: i32,
         h: i32,
-        dst: &[Extent],
+        dst: ReadTarget,
     ) -> Result<(), i32> {
-        let status = unsafe {
-            import_read_pixels(context, x, y, w, h, dst.as_ptr() as u32, dst.len() as u32)
-        };
+        let status = unsafe { import_read_pixels(context, x, y, w, h, dst.seqno, dst.buffer, dst.offset, dst.len) };
         if status == 0 { Ok(()) } else { Err(status) }
     }
     fn create_texture(&mut self, context: u32, texture: u32, target: u32) -> Result<(), i32> {
@@ -513,8 +516,8 @@ impl Backend for ImportBackend {
     fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]) -> Result<(), i32> {
         status(unsafe { import_uniform(context, program, location, type_, count, values.as_ptr() as u32, values.len() as u32) })
     }
-    fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: &[Extent]) -> Result<(), i32> {
-        status(unsafe { import_read_buffer(context, buffer, twin as u32, offset, dst.as_ptr() as u32, dst.len() as u32) })
+    fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: ReadTarget) -> Result<(), i32> {
+        status(unsafe { import_read_buffer(context, buffer, twin as u32, offset, dst.seqno, dst.buffer, dst.offset, dst.len) })
     }
     fn attrib_pointer(&mut self, context: u32, p: &AttribPointer) -> Result<(), i32> {
         let normalized = u32::from(p.normalized);
