@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { expect, test, type BrowserType, type Page, type TestInfo } from "../playwright-test";
+import { browserProfileLaunchOptions } from "../playwright-storage";
 import { routeCurrentImageModules } from "./support/current-image-module";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
@@ -71,18 +72,13 @@ async function withOpfsPage<Result>(
   testInfo: TestInfo,
   run: (page: Page) => Promise<Result>,
 ): Promise<Result> {
-  const projectUse = testInfo.project.use as {
-    channel?: string;
-    launchOptions?: Record<string, unknown>;
-    proxy?: Record<string, unknown>;
-    extraHTTPHeaders?: Record<string, string>;
-  };
+  const projectUse = testInfo.project.use;
   const userDataDir = mkdtempSync(join(tmpdir(), "kandelo-composer-opfs-"));
   const context = await playwright[browserName].launchPersistentContext(userDataDir, {
     channel: projectUse.channel,
-    proxy: projectUse.proxy as never,
+    proxy: projectUse.proxy,
     extraHTTPHeaders: projectUse.extraHTTPHeaders,
-    ...(projectUse.launchOptions ?? {}),
+    ...browserProfileLaunchOptions(browserName, userDataDir, projectUse.launchOptions),
   });
   try {
     await routeCurrentImageModules(context);
@@ -669,18 +665,13 @@ for (const scenario of [
     if (address === null || typeof address === "string") throw new Error("source server has no port");
     const imageUrl = `http://127.0.0.1:${address.port}/image.vfs`;
     const kernelUrl = new URL("/fixed-composer-kernel.wasm", baseURL).href;
-    const projectUse = testInfo.project.use as {
-      channel?: string;
-      launchOptions?: Record<string, unknown>;
-      proxy?: Record<string, unknown>;
-      extraHTTPHeaders?: Record<string, string>;
-    };
+    const projectUse = testInfo.project.use;
     const userDataDir = mkdtempSync(join(tmpdir(), "kandelo-composer-large-"));
     const context = await playwright[browserName].launchPersistentContext(userDataDir, {
       channel: projectUse.channel,
-      proxy: projectUse.proxy as never,
+      proxy: projectUse.proxy,
       extraHTTPHeaders: projectUse.extraHTTPHeaders,
-      ...(projectUse.launchOptions ?? {}),
+      ...browserProfileLaunchOptions(browserName, userDataDir, projectUse.launchOptions),
     });
     try {
       await routeCurrentImageModules(context);
@@ -885,19 +876,14 @@ for (const scenario of [
 test("composer stages a persistent image in OPFS without returning its bytes", async ({ playwright, browserName, baseURL }, testInfo) => {
   test.setTimeout(90_000);
   test.skip(kernelPath === null, "kernel artifact is required");
-  const projectUse = testInfo.project.use as {
-    channel?: string;
-    launchOptions?: Record<string, unknown>;
-    proxy?: Record<string, unknown>;
-    extraHTTPHeaders?: Record<string, string>;
-  };
+  const projectUse = testInfo.project.use;
   const userDataDir = mkdtempSync(join(tmpdir(), "kandelo-composer-stream-"));
   try {
     const context = await playwright[browserName].launchPersistentContext(userDataDir, {
       channel: projectUse.channel,
-      proxy: projectUse.proxy as never,
+      proxy: projectUse.proxy,
       extraHTTPHeaders: projectUse.extraHTTPHeaders,
-      ...(projectUse.launchOptions ?? {}),
+      ...browserProfileLaunchOptions(browserName, userDataDir, projectUse.launchOptions),
     });
     try {
       await routeCurrentImageModules(context);
