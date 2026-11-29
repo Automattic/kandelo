@@ -4546,9 +4546,10 @@ async function performDestroy() {
   kernelWorker?.stopRootfsWriteback();
   // Stop admitting frames immediately, but drain process owners in parallel.
   // Observe rejection now and report it only after all other cleanup runs.
-  const bitmapRetirement = kernelWorker.closeKmsBitmapRelays().then(
+  // An early image failure can leave storage open before the kernel exists.
+  const bitmapRetirement = kernelWorker?.closeKmsBitmapRelays().then(
     () => null, error => ({ error }),
-  );
+  ) ?? Promise.resolve(null);
   await groupedSession?.destroy();
   groupedSession = undefined;
   await liveOverlayCompactor?.stop();
@@ -4571,7 +4572,9 @@ async function performDestroy() {
     post({ type: "destroy_progress", event }),
   );
   let retiringPids = new Set<number>();
-  try { retiringPids = await kernelWorker.beginKernelTeardown(); } catch (e) {
+  try {
+    if (kernelWorker !== undefined) retiringPids = await kernelWorker.beginKernelTeardown();
+  } catch (e) {
     console.error(`[kernel-worker] beginKernelTeardown failed: ${e}`);
   }
   destroyProgress.startDraining(retiringPids.size);
