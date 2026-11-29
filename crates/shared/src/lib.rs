@@ -97,6 +97,11 @@ pub mod extension_requests {
     /// second argument.
     pub const KGPU_V1: u32 = 602;
 
+    /// `kandelo.kgpu.v2`: v1's ops with 24-byte buffer entries that may name
+    /// a BO, plus context status and fence export (Rust GPU slice 5, ruling
+    /// G7). Served beside v1 until slice 8 retires v1.
+    pub const KGPU_V2: u32 = 603;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -2420,7 +2425,10 @@ pub mod abi {
     ///    and the BO, display and vblank record kinds; submits retire on
     ///    GPU completion; the GPU worker never writes guest memory, and
     ///    each completion's `aux` counts the readbacks the kernel worker
-    ///    writes first (Rust GPU slice 5, one bump for parts 5a-5c).
+    ///    writes first; the kgpu.v2 extension request (603) and its
+    ///    descriptor; and `kernel_kgpu_reset` answers the restart delay in
+    ///    ms, or -1 to stay down (Rust GPU slice 5, one bump for parts
+    ///    5a-5c).
     pub const HOST_ADAPTER_VERSION: u32 = 43;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.

@@ -46,6 +46,7 @@ use crate::process_snapshot_wire::{
 use crate::signal::{
     deliver_pending_signals_for_tid_with_locks, deliver_pending_signals_with_locks,
 };
+use crate::dri::kgpu::KgpuInterface;
 use crate::syscalls;
 use crate::lifecycle::{
     self, Completion as LifecycleCompletion, Request as LifecycleRequest,
@@ -7286,7 +7287,12 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         // stages `arg` through the request's InOut descriptor, sized by
         // `size`; see `channel_kgpu`.
         wasm_posix_shared::extension_requests::KGPU_V1 => {
-            channel_kgpu(channel_mut_ptr!(0, u8), a2, a3)
+            channel_kgpu(channel_mut_ptr!(0, u8), a2, a3, KgpuInterface::V1)
+        }
+        // `kandelo.kgpu.v2` (`__kandelo_kgpu_v2(arg, size, op)`): the same
+        // device, with v2's op set and sizes (ruling G7).
+        wasm_posix_shared::extension_requests::KGPU_V2 => {
+            channel_kgpu(channel_mut_ptr!(0, u8), a2, a3, KgpuInterface::V2)
         }
         120 => kernel_getrandom(channel_mut_ptr!(0, u8), process_size_u32!(1), a3 as u32), // SYS_GETRANDOM
         109 => {
@@ -16619,7 +16625,8 @@ fn channel_legacy_pshared(nr: u32, a1: u32, a2: u32) -> i32 {
     result
 }
 
-/// One `kandelo.kgpu.v1` op from the calling task (`crate::dri::kgpu`).
+/// One `kandelo.kgpu.v1` or `kandelo.kgpu.v2` op from the calling task
+/// (`crate::dri::kgpu`).
 ///
 /// `size` must equal the op's argument struct size or the answer is
 /// `EINVAL` (R11), checked here before the staged bytes are borrowed and
@@ -16629,8 +16636,8 @@ fn channel_legacy_pshared(nr: u32, a1: u32, a2: u32) -> i32 {
 /// host's generic blocking retry re-executes from scratch (Ruling R13), so
 /// the committing execution's outputs reach the guest through the request's
 /// ordinary output path.
-fn channel_kgpu(arg: *mut u8, size: i32, op: i32) -> i32 {
-    match (wasm_posix_shared::kgpu::op_arg_size(op), usize::try_from(size)) {
+fn channel_kgpu(arg: *mut u8, size: i32, op: i32, interface: KgpuInterface) -> i32 {
+    match (interface.arg_size(op), usize::try_from(size)) {
         (Some(expected), Ok(size)) if expected == size => {}
         _ => return -(Errno::EINVAL as i32),
     }
@@ -16644,7 +16651,7 @@ fn channel_kgpu(arg: *mut u8, size: i32, op: i32) -> i32 {
     let mut host = WasmHostIO;
     let outcome = {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        table.kgpu_request(&mut host, task.pid, task.tid, op, arg)
+        table.kgpu_request(&mut host, task.pid, task.tid, interface, op, arg)
     };
     let result = report_park(outcome);
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
@@ -16716,10 +16723,17 @@ pub extern "C" fn kernel_kgpu_complete(in_ptr: *const u8, len: u32) -> i32 {
 /// the renderer is unavailable until `kernel_kgpu_set_renderer(1)` after a
 /// new worker starts. Parked waiters are decided by the settle pass, so the
 /// host drains wake events after this, in the same kernel entry.
+///
+/// Returns the restart delay in ms, or -1 to stay down: the kernel decides
+/// the restart policy (ruling G6: at most `RESTART_LIMIT` resets per
+/// `RESTART_WINDOW_NS` of host monotonic time), and the host only obeys
+/// it. Without a monotonic clock the device stays down.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_kgpu_reset() {
+pub extern "C" fn kernel_kgpu_reset() -> i32 {
+    let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok());
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.kgpu_reset();
+    let delay = table.kgpu_reset(now.unwrap_or(0));
+    if now.is_some() { delay } else { -1 }
 }
 
 /// Whether the host has a renderer. Without one (`available == 0`, the

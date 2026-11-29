@@ -79,6 +79,45 @@ pub fn op_arg_size(op: i32) -> Option<usize> {
     }
 }
 
+/// `kandelo.kgpu.v2` (`__kandelo_kgpu_v2(arg, size, op)`): the version the
+/// Rust GL driver uses from Rust GPU slice 5 (ruling G7). Ops 1-4 are v1's,
+/// with v1's structs, except that a submit's `buffers_addr` names
+/// `KgpuBufferV2` entries. v2 is frozen when the slice's batch merges: a
+/// later change is a v3, never a new meaning under this name.
+pub const KGPU2_OP_CONTEXT_CREATE: i32 = 1;
+pub const KGPU2_OP_CONTEXT_DESTROY: i32 = 2;
+pub const KGPU2_OP_SUBMIT: i32 = 3;
+pub const KGPU2_OP_WAIT: i32 = 4;
+/// A context's loss status: the executor's errno and a reset class.
+pub const KGPU2_OP_CONTEXT_STATUS: i32 = 5;
+/// A `sync_file` for a submission (slice 5 Task 5; `-EOPNOTSUPP` until then).
+pub const KGPU2_OP_FENCE_EXPORT: i32 = 6;
+
+/// `KgpuContextStatus::reset`: why a context is lost (ruling G6), the
+/// classes of `GL_EXT_robustness`. No reset.
+pub const KGPU_RESET_NONE: u32 = 0;
+/// The context's own work faulted it.
+pub const KGPU_RESET_GUILTY: u32 = 1;
+/// Defined for the robustness classes but never produced: one context's
+/// fault changes no other context (isolation, ruling G4).
+pub const KGPU_RESET_INNOCENT: u32 = 2;
+/// A device reset or a lost renderer, attributable to no context.
+pub const KGPU_RESET_UNKNOWN: u32 = 3;
+
+/// The exact argument size a v2 op requires; as `op_arg_size`.
+pub fn op_arg_size_v2(op: i32) -> Option<usize> {
+    use core::mem::size_of;
+    match op {
+        KGPU2_OP_CONTEXT_CREATE => Some(size_of::<KgpuContextCreate>()),
+        KGPU2_OP_CONTEXT_DESTROY => Some(size_of::<KgpuContextDestroy>()),
+        KGPU2_OP_SUBMIT => Some(size_of::<KgpuSubmit>()),
+        KGPU2_OP_WAIT => Some(size_of::<KgpuWait>()),
+        KGPU2_OP_CONTEXT_STATUS => Some(size_of::<KgpuContextStatus>()),
+        KGPU2_OP_FENCE_EXPORT => Some(size_of::<KgpuFenceExport>()),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct KgpuContextCreate {
@@ -113,6 +152,54 @@ pub struct KgpuBuffer {
     pub addr: u64,
     pub len: u32,
     pub access: u32,
+}
+
+/// One v2 submission buffer-table entry. A memory entry is guest memory:
+/// `fd` -1 and `handle` 0. A BO entry has `access & KGPU_ACCESS_BO`, `addr`
+/// 0 and `len` 0, and names the BO by a DRM fd with `handle` its GEM
+/// handle, or by a PRIME fd with `handle` 0 (BO entries answer
+/// `-EOPNOTSUPP` until slice 5 Task 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KgpuBufferV2 {
+    pub addr: u64,
+    pub len: u32,
+    pub access: u32,
+    pub fd: i32,
+    pub handle: u32,
+}
+
+impl KgpuBufferV2 {
+    /// A guest memory range.
+    pub const fn memory(addr: u64, len: u32, access: u32) -> Self {
+        Self { addr, len, access, fd: -1, handle: 0 }
+    }
+}
+
+/// `KGPU2_OP_CONTEXT_STATUS`. `status` is 0 for a live context, else the
+/// negative errno the context was lost with; `reset` its `KGPU_RESET_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KgpuContextStatus {
+    pub context: u32,
+    pub flags: u32,
+    /// Out.
+    pub status: i32,
+    /// Out.
+    pub reset: u32,
+}
+
+/// `KGPU2_OP_FENCE_EXPORT`: a `sync_file` fd that signals when `seqno` of
+/// `context` retires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct KgpuFenceExport {
+    pub context: u32,
+    pub flags: u32,
+    pub seqno: u64,
+    /// Out.
+    pub fd: i32,
+    pub pad: u32,
 }
 
 /// A negative `timeout_ns` waits forever; zero polls and returns `ETIME`
@@ -701,6 +788,33 @@ mod tests {
         assert_eq!(SUBMISSION_HEADER_SIZE, 32);
         assert_eq!(BUFFER_HEADER_SIZE, 16);
         assert_eq!(COMPLETION_SIZE, 32);
+    }
+
+    #[test]
+    fn v2_ops_structs_and_descriptor() {
+        assert_eq!(size_of::<KgpuBufferV2>(), 24);
+        assert_eq!(size_of::<KgpuContextStatus>(), 16);
+        assert_eq!(size_of::<KgpuFenceExport>(), 24);
+        assert_eq!(core::mem::offset_of!(KgpuBufferV2, fd), 16);
+        assert_eq!(core::mem::offset_of!(KgpuBufferV2, handle), 20);
+        assert_eq!(core::mem::offset_of!(KgpuContextStatus, status), 8);
+        assert_eq!(core::mem::offset_of!(KgpuContextStatus, reset), 12);
+        assert_eq!(core::mem::offset_of!(KgpuFenceExport, seqno), 8);
+        assert_eq!(core::mem::offset_of!(KgpuFenceExport, fd), 16);
+        let sizes: [Option<usize>; 8] = core::array::from_fn(|op| op_arg_size_v2(op as i32));
+        assert_eq!(sizes, [None, Some(8), Some(8), Some(40), Some(24), Some(16), Some(24), None]);
+        // v1 keeps its four ops.
+        assert_eq!(op_arg_size(5), None);
+        assert_eq!(op_arg_size(6), None);
+        assert_eq!(KgpuBufferV2::memory(4, 8, KGPU_ACCESS_READ),
+            KgpuBufferV2 { addr: 4, len: 8, access: KGPU_ACCESS_READ, fd: -1, handle: 0 });
+        assert_eq!((KGPU_RESET_NONE, KGPU_RESET_GUILTY, KGPU_RESET_INNOCENT, KGPU_RESET_UNKNOWN), (0, 1, 2, 3));
+        assert_eq!(crate::extension_requests::KGPU_V2, 603);
+        let d = crate::host_abi::request_arg_descriptor(crate::extension_requests::KGPU_V2)
+            .expect("descriptor for KGPU_V2");
+        assert_eq!(d.args.len(), 1);
+        assert_eq!(d.args[0].direction, crate::host_abi::SyscallArgDirection::InOut);
+        assert!(matches!(d.args[0].size, crate::host_abi::SyscallArgSize::Arg { arg_index: 1, .. }));
     }
 
     #[test]

@@ -2334,6 +2334,26 @@ export const KGPU_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze
   4: 24,
 });
 
+/* Kernel request serving the kandelo.kgpu.v2 program extension
+* (kernel-host surface; see shared::extension_requests). */
+export const EXTENSION_REQUEST_KGPU_V2 = 603 as const;
+
+/* The argument struct size each kgpu.v2 op requires
+* (shared::kgpu::op_arg_size_v2), as KGPU_OP_ARG_SIZES for v1. */
+export const KGPU2_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze({
+  1: 8,
+  2: 8,
+  3: 40,
+  4: 24,
+  5: 16,
+  6: 24,
+});
+
+export const KGPU_RESET_NONE = 0 as const;
+export const KGPU_RESET_GUILTY = 1 as const;
+export const KGPU_RESET_INNOCENT = 2 as const;
+export const KGPU_RESET_UNKNOWN = 3 as const;
+
 export const KGPU_PROTOCOL_VERSION = 2 as const;
 export const KGPU_OP_CONTEXT_CREATE = 1 as const;
 export const KGPU_OP_CONTEXT_DESTROY = 2 as const;
@@ -2871,6 +2891,9 @@ export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
     { argIndex: 1, direction: "out", size: { type: "arg", argIndex: 2 }, nullable: true, copyOutLength: { type: "return-value", multiplier: 1, maxValue: 131072 } },
   ],
   602: [
+    { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
+  ],
+  603: [
     { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
   ],
 };

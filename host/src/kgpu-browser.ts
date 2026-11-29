@@ -13,9 +13,10 @@ import gpuWorkerUrl from "./kgpu/gpu-worker.ts?worker&url";
 import type { KgpuHostConfig } from "./kgpu/kgpu-host";
 import { wrapBrowserWorker } from "./worker-adapter-browser";
 
-export function browserKgpuConfig(executorUrl: string | undefined): KgpuHostConfig {
+export function browserKgpuConfig(executorUrl: string | undefined,
+  testHooks?: KgpuHostConfig["testHooks"]): KgpuHostConfig {
   // Module Workers, like every Kandelo Worker (see BrowserWorkerAdapter).
   const createWorker = () => wrapBrowserWorker(new Worker(gpuWorkerUrl, { type: "module" }));
   if (executorUrl === undefined || typeof OffscreenCanvas !== "function") return { renderer: "null", createWorker };
-  return { renderer: "webgl2", createWorker, executor: { executorUrl } };
+  return { renderer: "webgl2", createWorker, executor: { executorUrl }, ...(testHooks ? { testHooks } : {}) };
 }

@@ -90,6 +90,29 @@ pub unsafe extern "C" fn glReadPixels(
     unsafe { read_pixels(&mut Global, x, y, width, height, format, type_, pixels.cast()) }
 }
 
+/// # Safety
+/// `data` is NULL or writable for `buf_size` bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn glReadnPixelsEXT(
+    x: GLint,
+    y: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    format: GLenum,
+    type_: GLenum,
+    buf_size: GLsizei,
+    data: *mut c_void,
+) {
+    unsafe { readn_pixels(&mut Global, x, y, width, height, format, type_, buf_size, data.cast()) }
+}
+
+/// `glGetGraphicsResetStatusEXT`: answered from the model (no kgpu call).
+#[unsafe(no_mangle)]
+pub extern "C" fn glGetGraphicsResetStatusEXT() -> GLenum {
+    graphics_reset_status(&mut Global)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn glFlush() {
     flush(&mut Global)
@@ -903,6 +926,20 @@ pub unsafe extern "C" fn glGetUniformfv(program: GLuint, location: GLint, params
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn glGetUniformiv(program: GLuint, location: GLint, params: *mut GLint) {
     unsafe { get_uniform_iv(&mut Global, program, location, params) }
+}
+
+/// # Safety
+/// `params` is NULL or writable for `buf_size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetnUniformfvEXT(program: GLuint, location: GLint, buf_size: GLsizei, params: *mut GLfloat) {
+    unsafe { uniform::getn_uniform_fv(&mut Global, program, location, buf_size, params) }
+}
+
+/// # Safety
+/// `params` is NULL or writable for `buf_size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetnUniformivEXT(program: GLuint, location: GLint, buf_size: GLsizei, params: *mut GLint) {
+    unsafe { uniform::getn_uniform_iv(&mut Global, program, location, buf_size, params) }
 }
 
 #[unsafe(no_mangle)]

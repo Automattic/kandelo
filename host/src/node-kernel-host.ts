@@ -1016,6 +1016,18 @@ export class NodeKernelHost {
   }
 
   /**
+   * Start a new kgpu GPU worker after a device reset, and set the renderer
+   * again once it is ready. The kernel restarts the device by itself after
+   * a reset unless its restart limit (three resets in 60 s) was reached;
+   * this is the manual restart after that. Nothing without a renderer.
+   * Mirrors `BrowserKernel.restartGpu`.
+   */
+  async restartGpu(): Promise<void> {
+    const requestId = this._nextRequestId++;
+    await this.request(requestId, { type: "restart_gpu", requestId });
+  }
+
+  /**
    * Deliver a POSIX signal to `pid`. Resolves false when the process is gone
    * (ESRCH). Mirrors `BrowserKernel.signalProcess`: unlike `terminateProcess`
    * this goes through the kernel's signal path, so disposition and exit

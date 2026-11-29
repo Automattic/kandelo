@@ -33,11 +33,14 @@
  *   (`kernel_kgpu_reset`, Ruling R15). In browsers `terminate()` returns
  *   before the worker has stopped, but a worker that outlives it can only
  *   read guest memory: its port reaches no listener and its rings are no
- *   longer read, so nothing it produces reaches guest memory or the kernel. There is no
- *   automatic restart: a crash-looping renderer would otherwise churn. The
- *   device stays without a renderer (context creation answers ENODEV) until
- *   the embedder calls `restart()`, which starts a new worker and only then
- *   sets the renderer again.
+ *   longer read, so nothing it produces reaches guest memory or the kernel.
+ * - The kernel decides whether and when the device restarts (ruling G6):
+ *   `kernel_kgpu_reset` answers a delay in ms, or -1 to stay down (at most
+ *   three resets in 60 s restart, so a crash-looping renderer cannot
+ *   churn). This host only obeys it: after the delay it starts a new worker
+ *   and only once that is ready sets the renderer again. Until then context
+ *   creation answers ENODEV. A device the kernel keeps down stays so until
+ *   the embedder calls `restart()`.
  */
 import { ByteRing } from "../device-worker/ring";
 import { retryKernelEntryResult } from "../kernel-entry-retry";
@@ -62,7 +65,8 @@ import { submissionRecordLength, writeExtents, type WriteExtents } from "./recor
 export interface KgpuKernelPort {
   drain(): Uint8Array;
   complete(records: Uint8Array): number;
-  reset(): void;
+  /** The restart delay in ms the kernel decided, or -1 to stay down. */
+  reset(): number;
   setRenderer(available: boolean): void;
 }
 
@@ -76,6 +80,9 @@ export interface KgpuHostConfig {
   executor?: KgpuExecutorSource;
   /** Node: the embedder's WebGL 2 factory module, passed to the worker. */
   webgl2Factory?: string;
+  /** Specs only: hooks the first GPU worker runs
+   * (`GpuWorkerInit.testHooks`). */
+  testHooks?: GpuWorkerInit["testHooks"];
 }
 
 export interface KgpuHostOptions extends KgpuHostConfig {
@@ -134,6 +141,8 @@ export class KgpuHost {
   #pumpScheduled = false;
   #pumping = false;
   #pumpAgain = false;
+  /** The restart the kernel's delay scheduled, until it runs. */
+  #restartTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #completionBuffer = new Uint8Array(KGPU_COMPLETION_SIZE);
   readonly #stats = { workersStarted: 0, resets: 0, submittedBytes: 0, ringFullStalls: 0, completions: 0 };
 
@@ -167,6 +176,10 @@ export class KgpuHost {
   /** Start a new GPU worker after a reset, then set the renderer again once
    * the worker is ready. */
   async restart(): Promise<void> {
+    if (this.#restartTimer !== null) {
+      clearTimeout(this.#restartTimer);
+      this.#restartTimer = null;
+    }
     if (!this.rendererAvailable || this.#state === "closed") return;
     await this.#resetting;
     if (this.#session) return this.#session.ready;
@@ -181,6 +194,8 @@ export class KgpuHost {
    * is going away. */
   async terminate(): Promise<void> {
     this.#state = "closed";
+    if (this.#restartTimer !== null) clearTimeout(this.#restartTimer);
+    this.#restartTimer = null;
     const session = this.#session;
     this.#session = null;
     if (!session) return;
@@ -241,6 +256,10 @@ export class KgpuHost {
       port: channel.port2,
       renderer: this.#options.renderer,
       ...(this.#options.webgl2Factory === undefined ? {} : { webgl2Factory: this.#options.webgl2Factory }),
+      // Specs only: the hooks go to the first worker alone, so the worker
+      // a restart starts shows the device recovered.
+      ...(this.#options.testHooks === undefined || this.#stats.workersStarted !== 1
+        ? {} : { testHooks: this.#options.testHooks }),
     };
     try {
       handle.postMessage(init, [channel.port2]);
@@ -268,14 +287,25 @@ export class KgpuHost {
   }
 
   async #reset(): Promise<void> {
+    let delay = -1;
     try {
-      await retryKernelEntryResult(() => this.#options.kernel.reset());
+      delay = await retryKernelEntryResult(() => this.#options.kernel.reset());
       this.#stats.resets++;
     } catch (error) {
       this.#diagnostic(`kgpu device reset failed: ${String(error)}`);
     }
     if (this.#state === "resetting") this.#state = "down";
     this.#resetting = null;
+    // The kernel's restart policy (ruling G6); this host only obeys it.
+    if (this.#state !== "down" || !this.rendererAvailable) return;
+    if (typeof delay !== "number" || delay < 0) {
+      this.#diagnostic("kgpu: the device stays down (the kernel's restart limit was reached); restart() starts it");
+      return;
+    }
+    this.#restartTimer = setTimeout(() => {
+      this.#restartTimer = null;
+      this.restart().catch(error => this.#diagnostic(`kgpu restart failed: ${String(error)}`));
+    }, delay);
   }
 
   #schedulePump(): void {

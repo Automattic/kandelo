@@ -1176,7 +1176,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       glAudit: parseGlAuditMode(msg.config.glAudit),
       // The kgpu GPU worker: a renderer only with an executor URL and
       // OffscreenCanvas (kgpu-browser.ts).
-      kgpu: browserKgpuConfig(msg.config.gpuExecutorUrl),
+      kgpu: browserKgpuConfig(msg.config.gpuExecutorUrl, msg.config.gpuTestHooks),
     },
     io,
     {
@@ -5089,6 +5089,12 @@ sw.onmessage = (e: MessageEvent) => {
     }
     case "get_wasm_module_cache_stats":
       respond(msg.requestId, kernelWorker.wasmModules.stats());
+      break;
+    case "restart_gpu":
+      void kernelWorker.restartKgpu().then(
+        () => respond(msg.requestId, undefined),
+        error => respondError(msg.requestId, formatError(error)),
+      );
       break;
     case "mouse_inject": handleMouseInject(msg); break;
     case "audio_snapshot":

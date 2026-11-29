@@ -65,6 +65,11 @@ export interface GpuWorkerInit {
    * refusal's diagnostic names the call. Which context faults, and with
    * which errno, does not change. */
   checkEachCall?: boolean;
+  /** Browser specs only (`apps/browser-demos/test/kgpu-reset.spec.ts`):
+   * `loseContextAfter: n` loses the worker's WebGL context through
+   * `WEBGL_lose_context.loseContext()` once it has handled `n` records,
+   * so a spec can show a real renderer loss, reset and restart. */
+  testHooks?: { loseContextAfter?: number };
 }
 
 export type GpuWorkerReport =

@@ -165,7 +165,7 @@ fn clear_and_read_encodes_exact_stream() {
     let mut pixels = vec![0xAB_u8; 16 * 8 * 4];
     read(&mut g, 0, 0, 16, 8, GL_RGBA, GL_UNSIGNED_BYTE, &mut pixels);
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
-    let buffer = Buffer { addr: pixels.as_ptr() as usize as u64, len: 512, access: crate::kgpu::KGPU_ACCESS_WRITE };
+    let buffer = Buffer::memory(pixels.as_ptr() as usize as u64, 512, crate::kgpu::KGPU_ACCESS_WRITE);
     assert_eq!(g.submits(), [(
         vec![
             Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
@@ -214,6 +214,12 @@ fn the_stream_is_the_encoder_s() {
         fn wait(&mut self, _: u32, _: u64, _: i64) -> Result<(), i32> {
             unreachable!()
         }
+        fn status(&mut self, _: u32) -> Result<(i32, u32), i32> {
+            unreachable!()
+        }
+        fn fence_export(&mut self, _: u32, _: u64) -> Result<i32, i32> {
+            unreachable!()
+        }
     }
     let mut bytes = Bytes(Vec::new());
     assert_eq!(cmds.flush(&mut bytes), Ok(Some(1)));
@@ -247,7 +253,7 @@ fn modeled_values_and_conversions() {
     assert_eq!(get_string(&mut g, GL_RENDERER), Some(c"kandelo-gl (WebGL 2)"));
     assert_eq!(get_string(&mut g, GL_VERSION), Some(c"OpenGL ES 2.0 kandelo-gl"));
     assert_eq!(get_string(&mut g, GL_SHADING_LANGUAGE_VERSION), Some(c"OpenGL ES GLSL ES 1.00"));
-    assert_eq!(get_string(&mut g, GL_EXTENSIONS), Some(c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives"));
+    assert_eq!(get_string(&mut g, GL_EXTENSIONS), Some(c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness"));
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     assert_eq!(get_string(&mut g, GL_VIEWPORT), None);
     assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
@@ -1131,7 +1137,11 @@ fn canonical_rust(ty: &str) -> (String, Vec<bool>) {
 fn every_gl2_header_function_is_exported() {
     let header: Vec<String> = gl2_header_prototypes().into_iter().map(|(name, _, _)| name).collect();
     assert_eq!(header.len(), 142, "GLES 2.0 has 142 functions");
-    let implemented: Vec<&str> = egl::exported_names().iter().copied().filter(|n| n.starts_with("gl")).collect();
+    // GL_EXT_robustness's entry points are extension functions, not
+    // gl2.h's (ruling G6).
+    let robustness = ["glGetGraphicsResetStatusEXT", "glReadnPixelsEXT", "glGetnUniformfvEXT", "glGetnUniformivEXT"];
+    let implemented: Vec<&str> =
+        egl::exported_names().iter().copied().filter(|n| n.starts_with("gl") && !robustness.contains(n)).collect();
     let stubbed = stubs::STUB_NAMES;
     // A name is implemented or a stub, never both (that would not link).
     for name in stubbed {
@@ -2193,4 +2203,155 @@ fn linker_limits_are_the_reported_limits() {
     // The emitter clamps gl_PointSize to the range glGetFloatv reports
     // (GLES 2.0.25 §3.3).
     assert_eq!(kandelo_glsl::POINT_SIZE_RANGE, limits::ALIASED_POINT_SIZE_RANGE.map(|v| v as f32));
+}
+
+// ---- GL_EXT_robustness and the loss diagnostic (slice 5 Task 4, G6) ----
+
+/// A context created with `attribs`, current with a 4x4 pbuffer.
+fn current_with(attribs: &[EGLint]) -> Gl {
+    let mut g = Gl::init();
+    let config = g.config();
+    let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, attribs);
+    assert_ne!(c, NO_HANDLE);
+    let s = g.pbuffer(4, 4);
+    assert_eq!(g.make_current(s, c), 1);
+    g
+}
+
+const LOSE_ON_RESET: [EGLint; 5] = [
+    egl::EGL_CONTEXT_CLIENT_VERSION, 2,
+    egl::EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT, egl::EGL_LOSE_CONTEXT_ON_RESET,
+    egl::EGL_NONE,
+];
+/// The kgpu id of the first context a test creates (the eglInitialize
+/// probe's is 1).
+const KGPU: u32 = 2;
+
+/// Lose the current context at its next wait, with the kernel's status
+/// `(errno, reset)`, and run a `glFinish` that meets it.
+fn lose_at_finish(g: &mut Gl, errno: i32, reset: u32) {
+    g.dev.set_status(KGPU, errno, reset);
+    clear(g, GL_COLOR_BUFFER_BIT);
+    g.dev.fail_next(FakeOp::Wait, -5);
+    finish(g);
+}
+
+#[test]
+fn loss_diagnostic_names_executor_errno() {
+    let mut g = current_with(&LOSE_ON_RESET);
+    diags();
+    lose_at_finish(&mut g, -71, crate::kgpu::KGPU_RESET_GUILTY);
+    assert_eq!(diags(), ["kandelo-gl: glFinish: GPU context lost: EPROTO (driver defect)\n"]);
+    // One status call, after the wait that answered -EIO.
+    let statuses: Vec<_> = g.dev.log().iter().filter(|c| matches!(c, Call::Status { .. })).collect();
+    assert_eq!(statuses, [&Call::Status { context: KGPU }]);
+    assert!(matches!(g.dev.log().last(), Some(Call::Status { .. })));
+    // Later calls on the lost context neither ask again nor say more.
+    finish(&mut g);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert!(diags().is_empty());
+    assert_eq!(g.dev.log().iter().filter(|c| matches!(c, Call::Status { .. })).count(), 1);
+    for (errno, line) in [
+        (-12, "glFinish: GPU context lost: ENOMEM (out of GPU memory)"),
+        (-95, "glFinish: GPU context lost: EOPNOTSUPP (renderer below limits)"),
+        (-5, "glFinish: GPU context lost: EIO (renderer lost or device reset)"),
+        (-13, "glFinish: GPU context lost: EACCES (unlisted BO (driver defect))"),
+    ] {
+        let mut g = current_with(&LOSE_ON_RESET);
+        diags();
+        lose_at_finish(&mut g, errno, crate::kgpu::KGPU_RESET_GUILTY);
+        assert_eq!(diags(), [format!("kandelo-gl: {line}\n")]);
+    }
+}
+
+#[test]
+fn reset_status_reported_once() {
+    for (reset, expected) in [
+        (crate::kgpu::KGPU_RESET_GUILTY, GL_GUILTY_CONTEXT_RESET_EXT),
+        (crate::kgpu::KGPU_RESET_UNKNOWN, GL_UNKNOWN_CONTEXT_RESET_EXT),
+    ] {
+        let mut g = current_with(&LOSE_ON_RESET);
+        assert_eq!(graphics_reset_status(&mut g), GL_NO_ERROR, "no reset yet");
+        lose_at_finish(&mut g, if reset == crate::kgpu::KGPU_RESET_GUILTY { -71 } else { -5 }, reset);
+        diags();
+        assert_eq!(graphics_reset_status(&mut g), expected);
+        assert_eq!(graphics_reset_status(&mut g), GL_NO_ERROR, "reported once");
+    }
+}
+
+#[test]
+fn no_reset_notification_answers_no_error() {
+    // The default strategy: EXT_robustness answers GL_NO_ERROR, though
+    // the context is lost all the same.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    lose_at_finish(&mut g, -5, crate::kgpu::KGPU_RESET_UNKNOWN);
+    diags();
+    assert_eq!(graphics_reset_status(&mut g), GL_NO_ERROR);
+    let calls = g.dev.calls();
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    finish(&mut g);
+    assert_eq!(g.dev.calls(), calls, "a lost context makes no kgpu call");
+}
+
+#[test]
+fn get_graphics_reset_status_makes_no_kgpu_call() {
+    let mut g = current_with(&LOSE_ON_RESET);
+    let calls = g.dev.calls();
+    for _ in 0..3 {
+        assert_eq!(graphics_reset_status(&mut g), GL_NO_ERROR);
+    }
+    assert_eq!(g.dev.calls(), calls);
+    lose_at_finish(&mut g, -5, crate::kgpu::KGPU_RESET_UNKNOWN);
+    diags();
+    let calls = g.dev.calls();
+    assert_eq!(graphics_reset_status(&mut g), GL_UNKNOWN_CONTEXT_RESET_EXT);
+    assert_eq!(graphics_reset_status(&mut g), GL_NO_ERROR);
+    assert_eq!(g.dev.calls(), calls, "the model answers; the kernel is not asked");
+}
+
+#[test]
+fn readn_pixels_bounds_buf_size() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    g.dev.fill_reads([1, 2, 3, 4]);
+    let mut pixels = [0u8; 64];
+    let calls = g.dev.calls();
+    // 4x4 RGBA bytes need 64.
+    unsafe { readn_pixels(&mut g, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, 63, pixels.as_mut_ptr()) };
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    unsafe { readn_pixels(&mut g, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, -1, pixels.as_mut_ptr()) };
+    assert_eq!(get_error(&mut g), GL_INVALID_VALUE);
+    assert_eq!(g.dev.calls(), calls, "a refused read makes no kgpu call");
+    assert_eq!(pixels, [0u8; 64]);
+    unsafe { readn_pixels(&mut g, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, 64, pixels.as_mut_ptr()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(&pixels[..8], &[1, 2, 3, 4, 1, 2, 3, 4]);
+}
+
+#[test]
+fn robust_context_attributes() {
+    use crate::egl::{
+        EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT as STRATEGY_EXT, EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT as ROBUST_EXT,
+        EGL_LOSE_CONTEXT_ON_RESET as LOSE, EGL_NO_RESET_NOTIFICATION as NO_RESET,
+    };
+    let v2 = egl::EGL_CONTEXT_CLIENT_VERSION;
+    let strategy = |g: &mut Gl| ints(g, GL_RESET_NOTIFICATION_STRATEGY_EXT)[0] as GLenum;
+    let robust = |g: &mut Gl| booleans(g, GL_CONTEXT_ROBUST_ACCESS_EXT)[0];
+    // WebGL 2 guarantees robust buffer access, so both names grant it.
+    for name in [ROBUST_EXT, egl::EGL_CONTEXT_OPENGL_ROBUST_ACCESS] {
+        let mut g = current_with(&[v2, 2, name, egl::EGL_TRUE, egl::EGL_NONE]);
+        assert_eq!(robust(&mut g), 1);
+        assert_eq!(strategy(&mut g), GL_NO_RESET_NOTIFICATION_EXT);
+    }
+    let mut g = current_with(&[v2, 2, STRATEGY_EXT, LOSE, egl::EGL_NONE]);
+    assert_eq!(strategy(&mut g), GL_LOSE_CONTEXT_ON_RESET_EXT);
+    assert_eq!(robust(&mut g), 0);
+    let mut g = current_with(&[v2, 2, STRATEGY_EXT, NO_RESET, egl::EGL_NONE]);
+    assert_eq!(strategy(&mut g), GL_NO_RESET_NOTIFICATION_EXT);
+    // Any other value is EGL_BAD_ATTRIBUTE.
+    let mut g = Gl::init();
+    let config = g.config();
+    for attribs in [[v2, 2, STRATEGY_EXT, 0x1234, egl::EGL_NONE], [v2, 2, ROBUST_EXT, 7, egl::EGL_NONE]] {
+        assert_eq!(g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, &attribs), NO_HANDLE);
+        assert_eq!(egl::thread::get_error(), egl::EGL_BAD_ATTRIBUTE);
+    }
 }

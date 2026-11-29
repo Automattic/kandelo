@@ -21,8 +21,10 @@ use kgpu_stream::Command;
 /// faults a context that creates more. A test pins the two together.
 pub const MAX_SURFACES_PER_CONTEXT: usize = 64;
 
+const EACCES: i32 = 13;
 const EIO: i32 = 5;
 const ENODEV: i32 = 19;
+const ENOTSUP: i32 = 95;
 const ENOMEM: i32 = 12;
 const ENOSPC: i32 = 28;
 const EPROTO: i32 = 71;
@@ -83,7 +85,7 @@ impl Context {
             return;
         }
         if let Err(errno) = self.cmds.record(dev, command) {
-            self.fail(call, "submit", errno);
+            self.fail(dev, call, "submit", errno);
         }
     }
 
@@ -101,7 +103,7 @@ impl Context {
             return;
         }
         if let Err(errno) = self.cmds.record_upload(dev, command, staging) {
-            self.fail(call, "submit", errno);
+            self.fail(dev, call, "submit", errno);
         }
     }
 
@@ -119,7 +121,7 @@ impl Context {
             return;
         }
         if let Err(errno) = self.cmds.record_program(dev, command, staging) {
-            self.fail(call, "submit", errno);
+            self.fail(dev, call, "submit", errno);
         }
     }
 
@@ -148,10 +150,20 @@ impl Context {
     }
 
     /// Reports a kgpu failure once and marks the context lost. `-EIO` is the
-    /// renderer's loss; anything else is a driver defect, never swallowed.
-    pub(crate) fn fail(&mut self, call: &str, op: &str, errno: i32) {
+    /// kernel's answer for a lost context: the one status call (ruling G6)
+    /// then names the executor's errno, and its reset class becomes what
+    /// `glGetGraphicsResetStatusEXT` reports. Anything else is a driver
+    /// defect, never swallowed; no device reset caused it, so its reset
+    /// is unknown.
+    pub(crate) fn fail(&mut self, dev: &mut impl Device, call: &str, op: &str, errno: i32) {
         if !self.lost {
-            report_kgpu_failure(call, op, errno);
+            let reset = if errno == -EIO {
+                report_context_lost(dev, call, self.kgpu)
+            } else {
+                report_kgpu_failure(call, op, errno);
+                crate::kgpu::KGPU_RESET_UNKNOWN
+            };
+            self.gl.note_reset(reset);
             // The executor faults a context when the platform refuses a
             // program the driver emitted, and the GPU worker's console
             // then holds the platform's reason under the kgpu name; the
@@ -178,7 +190,7 @@ impl Context {
             self.cmds.discard();
             return Err(());
         }
-        self.cmds.flush(dev).map_err(|errno| self.fail(call, "submit", errno))
+        self.cmds.flush(dev).map_err(|errno| self.fail(dev, call, "submit", errno))
     }
 
     fn bind_name(&mut self, dev: &mut impl Device, call: &'static str, name: u32) {
@@ -197,6 +209,40 @@ pub(crate) fn destroy_kgpu(dev: &mut impl Device, call: &str, kgpu: u32) {
     }
 }
 
+/// What the executor's errno means for a lost context, as the loss
+/// diagnostic says it.
+fn loss_meaning(errno: i32) -> &'static str {
+    match -errno {
+        EPROTO => "driver defect",
+        ENOMEM => "out of GPU memory",
+        ENOTSUP => "renderer below limits",
+        EIO => "renderer lost or device reset",
+        EACCES => "unlisted BO (driver defect)",
+        _ => "unexpected executor error",
+    }
+}
+
+/// The context's kgpu waits answered `-EIO`: ask the kernel once why
+/// (`KGPU2_OP_CONTEXT_STATUS`), write the one diagnostic naming the
+/// executor's errno, and return the reset class.
+pub(crate) fn report_context_lost(dev: &mut impl Device, call: &str, kgpu: u32) -> u32 {
+    match dev.status(kgpu) {
+        Ok((errno, reset)) if errno < 0 => {
+            crate::diag(format_args!("{call}: GPU context lost: {} ({})", crate::Errno(errno), loss_meaning(errno)));
+            reset
+        }
+        // Lost to the driver, live to the kernel: it cannot say why.
+        Ok(_) => {
+            crate::diag(format_args!("{call}: GPU context lost"));
+            crate::kgpu::KGPU_RESET_UNKNOWN
+        }
+        Err(e) => {
+            crate::diag(format_args!("{call}: GPU context lost (status unavailable: {})", crate::Errno(e)));
+            crate::kgpu::KGPU_RESET_UNKNOWN
+        }
+    }
+}
+
 /// Writes the one diagnostic line for a kgpu error on a context: `-EIO` is
 /// the renderer's loss; anything else names the operation and the errno.
 pub(crate) fn report_kgpu_failure(call: &str, op: &str, errno: i32) {
@@ -207,10 +253,20 @@ pub(crate) fn report_kgpu_failure(call: &str, op: &str, errno: i32) {
     }
 }
 
+/// What `eglCreateContext`'s robustness attributes asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Robustness {
+    /// Robust buffer access (`EGL_CONTEXT_OPENGL_ROBUST_ACCESS[_EXT]`).
+    pub robust_access: bool,
+    /// `EGL_LOSE_CONTEXT_ON_RESET` rather than the default
+    /// `EGL_NO_RESET_NOTIFICATION`.
+    pub lose_context_on_reset: bool,
+}
+
 /// The `eglCreateContext` attributes, validated for an OpenGL ES context.
-fn parse_context_attribs(list: &[EGLint]) -> Result<()> {
+fn parse_context_attribs(list: &[EGLint]) -> Result<Robustness> {
     let (mut major, mut minor) = (1, 0);
-    let mut robust = EGL_FALSE;
+    let mut robustness = Robustness { robust_access: false, lose_context_on_reset: false };
     for pair in attrib_pairs(list) {
         let (attribute, value) = pair?;
         match attribute {
@@ -222,34 +278,33 @@ fn parse_context_attribs(list: &[EGLint]) -> Result<()> {
                     return Err(EGL_BAD_ATTRIBUTE);
                 }
             }
-            EGL_CONTEXT_OPENGL_ROBUST_ACCESS => {
+            // EGL 1.5 §3.7.1.5 and EGL_EXT_create_context_robustness:
+            // WebGL 2 guarantees robust buffer access (WebGL 2.0 §5.15,
+            // out-of-range reads give zero or in-range values), so it is
+            // always granted.
+            EGL_CONTEXT_OPENGL_ROBUST_ACCESS | EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT => {
                 if value != EGL_TRUE && value != EGL_FALSE {
                     return Err(EGL_BAD_ATTRIBUTE);
                 }
-                robust = value;
+                robustness.robust_access = value == EGL_TRUE;
             }
-            EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY => {
-                // §3.7.1.6: without robust access, creation does not fail.
+            EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY | EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT => {
                 if value != EGL_NO_RESET_NOTIFICATION && value != EGL_LOSE_CONTEXT_ON_RESET {
                     return Err(EGL_BAD_ATTRIBUTE);
                 }
+                robustness.lose_context_on_reset = value == EGL_LOSE_CONTEXT_ON_RESET;
             }
             // OpenGL-only attributes (§3.7.1.2, §3.7.1.4), and anything
             // else, are not supported for an OpenGL ES context.
             _ => return Err(EGL_BAD_ATTRIBUTE),
         }
     }
-    // §3.7.1.5: robust buffer access needs GL_EXT_robustness, which the
-    // skeleton does not implement.
-    if robust == EGL_TRUE {
-        return Err(EGL_BAD_MATCH);
-    }
     // ES 1.x is unsupported (and the default, 1.0), ES 3.x needs a config
     // with EGL_OPENGL_ES3_BIT, and 2.0 is the only defined 2.x version.
     if (major, minor) != (2, 0) {
         return Err(EGL_BAD_MATCH);
     }
-    Ok(())
+    Ok(robustness)
 }
 
 impl Driver {
@@ -283,7 +338,7 @@ impl Driver {
                 // Plan scope S5: share groups arrive in slice 3.
                 return Err(EGL_BAD_MATCH);
             }
-            parse_context_attribs(attribs)?;
+            let robustness = parse_context_attribs(attribs)?;
             if let Some(config) = config
                 && config.get(EGL_RENDERABLE_TYPE).unwrap_or(0) & EGL_OPENGL_ES2_BIT == 0
             {
@@ -315,7 +370,7 @@ impl Driver {
                 bound_name: 0,
                 storage_count: 0,
                 cmds: CommandBuffer::new(kgpu),
-                gl: gles::State::new(),
+                gl: gles::State::with_robustness(robustness.robust_access, robustness.lose_context_on_reset),
                 call: "eglCreateContext",
             });
             Ok(handle)

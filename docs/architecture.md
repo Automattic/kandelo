@@ -8045,7 +8045,8 @@ That closes what was the "Termination in browsers" known gap (rulings
 R21/R22). The reset loses every context and unpins all in-flight work, so
 those waits answer `-5` (`EIO`). It also discards the outbox and clears the
 renderer. The same reset happens when the group backing the worker was
-given is replaced.
+given is replaced. The kernel then decides whether and when the device
+restarts ([Loss, status and restart](#loss-status-and-restart)).
 
 In browsers, `BrowserKernelOptions.gpuExecutorUrl` supplies the executor,
 and the worker draws with WebGL 2 on a 1x1 `OffscreenCanvas`, each surface
@@ -8053,6 +8054,42 @@ on its own framebuffer. `apps/browser-demos/test/kgpu-clear.spec.ts` runs
 `programs/kgpu-clear.c` this way in Playwright's Firefox, WebKit and
 Chromium builds, and `apps/browser-demos/test/kgpu-egl-clear.spec.ts`
 runs the driver's `programs/kgpu-egl-clear.c` the same way.
+
+### Loss, status and restart
+
+A lost context, a lost renderer and a dead GPU worker are reported to the
+guest truthfully and the device recovers by itself (slice 5 ruling G6).
+
+- **Status in the kernel.** Each context keeps the errno and reset class of
+  its first loss (`Context::note_loss`). A `ContextLost` with the
+  executor's `-EIO` (a lost renderer) is `KGPU_RESET_UNKNOWN`; any other
+  errno, a fault of the context's own work, is `KGPU_RESET_GUILTY`. The
+  kernel's own conclusions (a malformed completion batch, a device reset)
+  record `-EIO` and `UNKNOWN` on every context not already lost.
+  `KGPU_RESET_INNOCENT` is never produced: isolation means one context's
+  fault changes no other. `kandelo.kgpu.v2`'s `KGPU2_OP_CONTEXT_STATUS`
+  answers this from kernel state, with no GPU work.
+- **Restart, decided in the kernel.** `kernel_kgpu_reset` answers the
+  restart delay: 100 ms while this is at most the third reset in the
+  trailing 60 s of host monotonic time, else -1. The policy is native Rust
+  with an injected clock (`restart_policy_backs_off_after_three_resets`);
+  `KgpuHost` only obeys it. After the delay it starts a new GPU worker and,
+  once that is ready, sets the renderer; the kernel then queues
+  `restart_replay()` before any new work. In Task 4 the replay covers
+  contexts, which need nothing, since every context of the dead executor
+  is lost and detached; Task 6 adds the BOs (re-created zeroed) and Task 8a
+  the display state. A device the kernel keeps down stays so until
+  `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`.
+- **The guest.** The driver learns of a loss at a kgpu call it already
+  makes. On `-EIO` it asks the context's status once and names the
+  executor's errno in its one diagnostic; with
+  `EGL_LOSE_CONTEXT_ON_RESET_EXT`, `glGetGraphicsResetStatusEXT` reports the
+  class once, from the driver's model.
+- **Evidence.** `worker_crash_restarts_device` (Node, the GPU worker
+  killed) and `apps/browser-demos/test/kgpu-reset.spec.ts` (a real
+  `WEBGL_lose_context.loseContext()` in Firefox, WebKit and Chromium):
+  the program reports `GL_UNKNOWN_CONTEXT_RESET_EXT`, and the next program
+  renders on the restarted worker.
 
 ### Error checks once per context run
 
@@ -8946,10 +8983,12 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
 
 ### Known gaps
 
-- **Restart is not public.** After a reset the device has no renderer until
-  the kernel worker's `restartKgpu()` runs. Neither `BrowserKernel` nor
-  `NodeKernelHost` exposes it yet, so in practice a reset leaves kgpu down
-  for the rest of the machine's life.
+- **A device kept down needs the embedder.** After more than three resets
+  in 60 s the kernel keeps the device down
+  ([Loss, status and restart](#loss-status-and-restart)) until
+  `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. No shipped
+  page calls either yet. (The former "Restart is not public" and
+  "Lost-context status" gaps are closed by slice 5 Task 4.)
 - **One backing.** Records name backing offsets, not groups, so the device
   works only while the machine has a single memory-group backing.
 - **Exit waits for the GPU.** A process's exit is not published until its
@@ -9029,8 +9068,6 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   not what the engine provides. The worst-case compiles' linear-memory
   stack was measured on Node only; the engines' own call stacks in browser
   workers were not.
-- **Lost-context status.** The executor's errno for a lost context is not
-  passed on. A wait reports only `-5`.
 - **Bounds not yet tightened.** Context ids are never reused, so 2^32
   creates exhaust them. The 16 MiB executor ceiling is
   budgeted, but no production caller checks the machine's declared

@@ -18,7 +18,7 @@ import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 const root = resolve(import.meta.dirname, '../..');
 const archive = join(root, 'local-binaries/libkandelo_gl.a');
 const shared = fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url));
-const KGPU_IMPORT = 'kandelo.kgpu.v1.__kandelo_kgpu_v1';
+const KGPU_IMPORT = 'kandelo.kgpu.v2.__kandelo_kgpu_v2';
 let directory: string, image: string, linked: Uint8Array, control: Uint8Array, stack: Uint8Array, program: Uint8Array;
 
 /** Build `source` the normal way (SDK, fork instrumentation, ABI stamp)
@@ -136,6 +136,19 @@ describe('kandelo-gl link', () => {
     expect(r.code, r.stdout).toBe(0);
     expect(r.stdout).toBe('derivatives 1\nuniforms 1\nlinked 1 error 0x0\n');
   }, 240_000);
+
+  it('v2_import_links_without_allowance', () => {
+    // Review I5: the driver names the kgpu.v2 import's module itself, so
+    // wasm-ld takes it with the SDK's link allowance unchanged; adding v2
+    // there would re-key every package (libc/glue is a build input of all).
+    const allowance = 'libc/glue/kandelo-link-imports.txt';
+    const head = execFileSync('git', ['show', `HEAD:${allowance}`], { cwd: root });
+    expect(readFileSync(join(root, allowance)).equals(head)).toBe(true);
+    expect(head.toString()).not.toMatch(/__kandelo_kgpu_v2/);
+    // The link succeeded (beforeAll) with no undefined symbol, and the one
+    // GPU import is the module-qualified v2 entry point.
+    expect(importNames(linked).filter(name => /kgpu/.test(name))).toEqual([KGPU_IMPORT]);
+  });
 
   it('adds no import beyond an ordinary program and the kgpu extension', () => {
     expect(WebAssembly.validate(linked)).toBe(true);

@@ -436,10 +436,10 @@ pub(crate) fn read_back<G: Gpu>(g: &mut G, call: &'static str, which: impl FnOnc
             let buffer = c.gl.buffer(*name);
             let exec = buffer.exec.expect("a store with a size has an executor buffer");
             let size = buffer.size;
-            let target = crate::kgpu::Buffer { addr: bytes.as_mut_ptr() as usize as u64, len: size, access: KGPU_ACCESS_WRITE };
+            let target = crate::kgpu::Buffer::memory(bytes.as_mut_ptr() as usize as u64, size, KGPU_ACCESS_WRITE);
             let read = |dst| Command::BufferRead { buffer: exec, offset: 0, size, dst };
             if let Err(errno) = c.cmds.record_readback(dev, read, target) {
-                c.fail(call, "submit", errno);
+                c.fail(dev, call, "submit", errno);
                 return Err(());
             }
         }

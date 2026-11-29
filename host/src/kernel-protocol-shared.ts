@@ -67,6 +67,13 @@ export interface GetWasmModuleCacheStatsRequestMessage {
   requestId: number;
 }
 
+/** Start a new kgpu GPU worker after a device reset (`restartGpu`); the
+ * response comes once its renderer is set again. */
+export interface RestartGpuRequestMessage {
+  type: "restart_gpu";
+  requestId: number;
+}
+
 /** Snapshot the kernel's process table. The kernel-worker forwards to
  * `CentralizedKernelWorker.enumProcs()`; the response carries `ProcessSnapshot[]`.
  * Used by Kandelo's Inspector → Procs tab. */

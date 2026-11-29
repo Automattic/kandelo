@@ -1,4 +1,4 @@
-//! The kernel GPU device behind `kandelo.kgpu.v1`.
+//! The kernel GPU device behind `kandelo.kgpu.v1` and `kandelo.kgpu.v2`.
 //!
 //! Ownership: the process table owns the one `KgpuDevice`. The kernel owns
 //! GPU contexts, assigns submission sequence numbers, translates and pins the
@@ -59,6 +59,34 @@ use queue::{Outbox, Record};
 /// The one device's identity in wake sources.
 const DEVICE: u32 = 0;
 
+/// Which guest interface an op came through. Both reach one device: v2 is
+/// v1's ops with 24-byte buffer entries, plus context status and fence
+/// export (ruling G7). v1 stays served, unchanged, until slice 8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KgpuInterface {
+    V1,
+    V2,
+}
+
+impl KgpuInterface {
+    /// The exact argument size `op` takes through this interface.
+    pub fn arg_size(self, op: i32) -> Option<usize> {
+        match self {
+            Self::V1 => op_arg_size(op),
+            Self::V2 => abi::op_arg_size_v2(op),
+        }
+    }
+}
+
+/// At most this many device resets in `RESTART_WINDOW_NS` restart the
+/// device (ruling G6); past it the device stays down until the embedder
+/// restarts it, so a crash-looping renderer cannot churn.
+pub const RESTART_LIMIT: usize = 3;
+/// The trailing window of host monotonic time `RESTART_LIMIT` counts in.
+pub const RESTART_WINDOW_NS: u64 = 60_000_000_000;
+/// How long after a reset the host starts the new GPU worker.
+pub const RESTART_DELAY_MS: i32 = 100;
+
 /// A submission the executor has not retired: its frames stay pinned.
 struct InFlight {
     context: u32,
@@ -75,6 +103,12 @@ pub struct KgpuDevice {
     /// still queued or already drained.
     in_flight: BTreeMap<u64, InFlight>,
     next_seqno: u64,
+    /// The host monotonic times of the last `RESTART_LIMIT` resets,
+    /// oldest first: the restart policy's memory.
+    resets: Vec<u64>,
+    /// A reset has happened and the replacement executor has not yet
+    /// been given the device state (`restart_replay`).
+    replay_pending: bool,
 }
 
 impl Default for KgpuDevice {
@@ -91,13 +125,56 @@ impl KgpuDevice {
             queue: Outbox::new(),
             in_flight: BTreeMap::new(),
             next_seqno: 1,
+            resets: Vec::new(),
+            replay_pending: false,
         }
     }
 
     /// Whether the host can render. Without a renderer, context creation
     /// fails with `ENODEV` rather than appearing to succeed.
+    ///
+    /// The host sets it after starting a GPU worker; after a reset, that
+    /// is the replacement executor, which first gets the device state
+    /// (`restart_replay`).
     pub fn set_renderer_available(&mut self, available: bool) {
         self.renderer_available = available;
+        if available && self.replay_pending {
+            self.replay_pending = false;
+            self.restart_replay();
+        }
+    }
+
+    /// Queue what a replacement executor needs of the device state before
+    /// any new work (ruling G6). Slice 5 Task 4 covers contexts, and there
+    /// is nothing of them to send: every context of the dead executor is
+    /// lost and detached (`reset`), and a guest that wants one again
+    /// creates it, learning of the reset through `GL_EXT_robustness`.
+    ///
+    /// Hooks: Task 6 queues a `BoCreate` (contents zero, as VRAM after a
+    /// Linux GPU reset) for every live kgpu BO here, and Task 8a then the
+    /// current display state.
+    fn restart_replay(&mut self) {
+        debug_assert!(
+            self.contexts.ids().into_iter().all(|id| self.contexts.get(id).is_some_and(|c| c.detached)),
+            "only contexts of the dead executor exist before the restart"
+        );
+    }
+
+    /// The restart policy (ruling G6), decided at a reset at host
+    /// monotonic time `now_ns`: `RESTART_DELAY_MS` if this is at most the
+    /// `RESTART_LIMIT`th reset in the trailing `RESTART_WINDOW_NS`, else
+    /// -1 (stay down). Every reset is remembered, a refused one too.
+    fn restart_delay(&mut self, now_ns: u64) -> i32 {
+        let recent = self
+            .resets
+            .iter()
+            .filter(|&&at| now_ns.saturating_sub(at) < RESTART_WINDOW_NS)
+            .count();
+        if self.resets.len() == RESTART_LIMIT {
+            self.resets.remove(0);
+        }
+        self.resets.push(now_ns);
+        if recent < RESTART_LIMIT { RESTART_DELAY_MS } else { -1 }
     }
 
     /// Copy whole queued records into `out`; returns the bytes written. A
@@ -159,7 +236,7 @@ impl KgpuDevice {
             }
             match record.kind {
                 CompletionKind::Retired => self.retire(groups, record),
-                CompletionKind::ContextLost => self.lose(groups, record.context, true),
+                CompletionKind::ContextLost => self.lose(groups, record.context, true, record.status),
                 CompletionKind::ContextReady => {}
                 // Refused by `parse_completions`.
                 CompletionKind::Vblank => {}
@@ -176,17 +253,22 @@ impl KgpuDevice {
     /// backlog are discarded, since they were addressed to that executor;
     /// and the renderer is unavailable until the host has started a new
     /// worker and sets it again.
-    pub fn reset(&mut self, groups: &mut MemoryGroups) {
+    ///
+    /// Returns the restart delay in ms the host obeys, or -1 to stay down
+    /// (`restart_delay`), decided at host monotonic time `now_ns`.
+    pub fn reset(&mut self, groups: &mut MemoryGroups, now_ns: u64) -> i32 {
         for (_, work) in core::mem::take(&mut self.in_flight) {
             groups.device_unpin(work.group, work.pin);
         }
         self.queue = Outbox::new();
         self.renderer_available = false;
+        self.replay_pending = true;
         for id in self.contexts.ids() {
             if let Some(context) = self.contexts.get_mut(id) {
                 context.lost = true;
                 context.released = true;
                 context.detached = true;
+                context.note_loss(-(Errno::EIO as i32));
             }
             note(WakeSource::KgpuSeqno {
                 device: DEVICE,
@@ -197,6 +279,7 @@ impl KgpuDevice {
         // A request the host is retrying now fails for good, or (a create)
         // meets the missing renderer.
         crate::wakeup::push_kgpu_outbox_changed();
+        self.restart_delay(now_ns)
     }
 
     /// Decode and check a completion batch without applying any of it.
@@ -236,7 +319,7 @@ impl KgpuDevice {
     /// a `Retired` covers them or the host resets the device.
     fn fault(&mut self, groups: &mut MemoryGroups) {
         for id in self.contexts.ids() {
-            self.lose(groups, id, false);
+            self.lose(groups, id, false, -(Errno::EIO as i32));
         }
     }
 
@@ -268,8 +351,10 @@ impl KgpuDevice {
     /// either way, since the executor never saw them. With `release` (the
     /// executor's own report), drained ones are too, even when the context
     /// is already gone from the table (its process exited with work in
-    /// flight): the executor promises not to touch them.
-    fn lose(&mut self, groups: &mut MemoryGroups, id: u32, release: bool) {
+    /// flight): the executor promises not to touch them. `status` is the
+    /// loss's errno (the executor's, or `-EIO` for the kernel's own
+    /// conclusion), kept for `KGPU2_OP_CONTEXT_STATUS`.
+    fn lose(&mut self, groups: &mut MemoryGroups, id: u32, release: bool, status: i32) {
         let mut dropped = self.queue.drop_submits(id);
         if release {
             dropped.extend(
@@ -289,6 +374,7 @@ impl KgpuDevice {
         };
         context.lost = true;
         context.released |= release;
+        context.note_loss(status);
         note(WakeSource::KgpuSeqno {
             device: DEVICE,
             context: id,
@@ -429,12 +515,18 @@ impl KgpuDevice {
     /// writes `seqno` through the request's ordinary output path. Parking a
     /// committed submission instead would strand its `seqno` in a staged
     /// argument no completion record can carry back to the guest.
+    ///
+    /// v1 and v2 differ only in the buffer-table entry each `buffers_addr`
+    /// names (`KgpuBuffer`, `KgpuBufferV2`). A v2 BO entry answers
+    /// `EOPNOTSUPP` until slice 5 Task 6 gives the device BOs.
+    #[allow(clippy::too_many_arguments)]
     fn submit(
         &mut self,
         groups: &mut MemoryGroups,
         host: &mut dyn HostIO,
         caller: ReceiptRecord,
         pid: u32,
+        interface: KgpuInterface,
         arg: &mut [u8],
     ) -> Result<ParkOutcome, Errno> {
         let id = u32_at(arg, offset_of!(KgpuSubmit, context));
@@ -467,12 +559,15 @@ impl KgpuDevice {
         {
             return Err(Errno::EINVAL);
         }
-        const ENTRY: usize = core::mem::size_of::<KgpuBuffer>();
+        let entry_size = match interface {
+            KgpuInterface::V1 => core::mem::size_of::<KgpuBuffer>(),
+            KgpuInterface::V2 => core::mem::size_of::<abi::KgpuBufferV2>(),
+        };
         let mut table = Vec::new();
         table
-            .try_reserve_exact(buffer_count as usize * ENTRY)
+            .try_reserve_exact(buffer_count as usize * entry_size)
             .map_err(|_| Errno::ENOMEM)?;
-        table.resize(buffer_count as usize * ENTRY, 0);
+        table.resize(buffer_count as usize * entry_size, 0);
         if buffer_count != 0 {
             groups.device_read(caller, buffers_addr, &mut table, host)?;
         }
@@ -489,8 +584,23 @@ impl KgpuDevice {
         access
             .try_reserve_exact(buffer_count as usize)
             .map_err(|_| Errno::ENOMEM)?;
-        for entry in table.chunks_exact(ENTRY) {
+        for entry in table.chunks_exact(entry_size) {
             let mode = u32_at(entry, offset_of!(KgpuBuffer, access));
+            if interface == KgpuInterface::V2 {
+                if mode & !(abi::KGPU_ACCESS_READ | abi::KGPU_ACCESS_WRITE | abi::KGPU_ACCESS_BO) != 0 {
+                    return Err(Errno::EINVAL);
+                }
+                if mode & abi::KGPU_ACCESS_BO != 0 {
+                    // Slice 5 Task 6.
+                    return Err(Errno::EOPNOTSUPP);
+                }
+                // A memory entry names no BO.
+                if u32_at(entry, offset_of!(abi::KgpuBufferV2, fd)) != u32::MAX
+                    || u32_at(entry, offset_of!(abi::KgpuBufferV2, handle)) != 0
+                {
+                    return Err(Errno::EINVAL);
+                }
+            }
             if mode == 0 || mode & !(abi::KGPU_ACCESS_READ | abi::KGPU_ACCESS_WRITE) != 0 {
                 return Err(Errno::EINVAL);
             }
@@ -585,6 +695,25 @@ impl KgpuDevice {
         Ok(())
     }
 
+    /// `KGPU2_OP_CONTEXT_STATUS`: the context's loss status, from what the
+    /// kernel stored (ruling G6). Valid only for the owner; a context
+    /// destroyed or never created is `ENOENT`.
+    fn status(&self, pid: u32, arg: &mut [u8]) -> Result<ParkOutcome, Errno> {
+        let id = u32_at(arg, offset_of!(abi::KgpuContextStatus, context));
+        if u32_at(arg, offset_of!(abi::KgpuContextStatus, flags)) != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let context = self.contexts.owned(id, pid)?;
+        let (status, reset) = if context.lost {
+            (context.lost_status, context.reset)
+        } else {
+            (0, abi::KGPU_RESET_NONE)
+        };
+        put_u32(arg, offset_of!(abi::KgpuContextStatus, status), status as u32);
+        put_u32(arg, offset_of!(abi::KgpuContextStatus, reset), reset);
+        Ok(ParkOutcome::Done(0))
+    }
+
     fn wait(
         &mut self,
         host: &mut dyn HostIO,
@@ -662,24 +791,27 @@ fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
 }
 
 impl ProcessTable {
-    /// `kandelo.kgpu.v1`: one op from task `(pid, tid)` with its staged
-    /// argument struct, which the op may update in place.
+    /// `kandelo.kgpu.v1` or `kandelo.kgpu.v2` (`interface`): one op from
+    /// task `(pid, tid)` with its staged argument struct, which the op may
+    /// update in place.
     ///
-    /// The argument size must be exactly the op's struct size (R11): the
-    /// kernel's check is authoritative whatever the import prechecked.
+    /// The argument size must be exactly the op's struct size in that
+    /// interface (R11): the kernel's check is authoritative whatever the
+    /// import prechecked.
     pub fn kgpu_request(
         &mut self,
         host: &mut dyn HostIO,
         pid: u32,
         tid: u32,
+        interface: KgpuInterface,
         op: i32,
         arg: &mut [u8],
     ) -> Result<ParkOutcome, Errno> {
-        if op_arg_size(op) != Some(arg.len()) {
+        if interface.arg_size(op) != Some(arg.len()) {
             return Err(Errno::EINVAL);
         }
         let was_empty = self.kgpu_parts().0.queue.is_empty();
-        let result = self.kgpu_dispatch(host, pid, tid, op, arg);
+        let result = self.kgpu_dispatch(host, pid, tid, interface, op, arg);
         self.kgpu_kick_if_filled(&*host, was_empty);
         result
     }
@@ -689,6 +821,7 @@ impl ProcessTable {
         host: &mut dyn HostIO,
         pid: u32,
         tid: u32,
+        interface: KgpuInterface,
         op: i32,
         arg: &mut [u8],
     ) -> Result<ParkOutcome, Errno> {
@@ -698,11 +831,16 @@ impl ProcessTable {
             .ok_or(Errno::EOPNOTSUPP)?
             .record();
         let (device, groups) = self.kgpu_parts();
+        // v2's ops 1-4 are v1's (the size check above has admitted only
+        // the interface's own ops).
         match op {
             abi::KGPU_OP_CONTEXT_CREATE => device.create(pid, arg),
             abi::KGPU_OP_CONTEXT_DESTROY => device.destroy(pid, arg),
-            abi::KGPU_OP_SUBMIT => device.submit(groups, host, caller, pid, arg),
-            _ => device.wait(host, pid, tid, arg),
+            abi::KGPU_OP_SUBMIT => device.submit(groups, host, caller, pid, interface, arg),
+            abi::KGPU_OP_WAIT => device.wait(host, pid, tid, arg),
+            abi::KGPU2_OP_CONTEXT_STATUS => device.status(pid, arg),
+            // Slice 5 Task 5.
+            _ => Err(Errno::EOPNOTSUPP),
         }
     }
 
@@ -730,10 +868,14 @@ impl ProcessTable {
     ///
     /// Retirement queues nothing for detached contexts, so the outbox stays
     /// empty and there is nothing to kick.
-    pub fn kgpu_reset(&mut self) {
+    ///
+    /// Returns the restart delay in ms, or -1 to stay down (ruling G6), at
+    /// host monotonic time `now_ns`; the host obeys it.
+    pub fn kgpu_reset(&mut self, now_ns: u64) -> i32 {
         let (device, groups) = self.kgpu_parts();
-        device.reset(groups);
+        let delay = device.reset(groups, now_ns);
         self.kgpu_apply_retirements();
+        delay
     }
 
     /// Whether the host can render (`KgpuDevice::set_renderer_available`).
@@ -942,7 +1084,7 @@ mod tests {
     impl<H: HostIO> Fixture<H> {
         fn request(&mut self, op: i32, arg: &mut [u8]) -> Result<ParkOutcome, Errno> {
             self.table
-                .kgpu_request(&mut self.host, self.pid, self.pid, op, arg)
+                .kgpu_request(&mut self.host, self.pid, self.pid, KgpuInterface::V1, op, arg)
         }
 
         fn peek(&mut self, addr: u32, len: usize) -> Vec<u8> {
@@ -1221,7 +1363,7 @@ mod tests {
         ] {
             assert_eq!(
                 f.table
-                    .kgpu_request(&mut f.host, loner, loner, op, &mut arg),
+                    .kgpu_request(&mut f.host, loner, loner, KgpuInterface::V1, op, &mut arg),
                 Err(Errno::EOPNOTSUPP)
             );
         }
@@ -1524,7 +1666,7 @@ mod tests {
         assert_eq!(f.pinned(), 1, "both submissions pin the one stream page");
         wake_events();
 
-        f.table.kgpu_reset();
+        f.table.kgpu_reset(0);
         f.table.kgpu_settle(&f.host);
         let done = decisions();
         assert_eq!(done.len(), 1);
@@ -1576,7 +1718,7 @@ mod tests {
         // Exit queues a destroy; the executor dies before it is drained.
         assert!(f.table.get_mut(f.pid).unwrap().record_normal_exit(0));
         f.table.kgpu_settle(&f.host);
-        f.table.kgpu_reset();
+        f.table.kgpu_reset(0);
         assert!(f.drain().is_empty());
         assert_eq!(f.pinned(), 0);
     }
@@ -1728,7 +1870,7 @@ mod tests {
         let mut arg = destroy_arg(context);
         assert_eq!(
             f.table
-                .kgpu_request(&mut f.host, other, other, DESTROY, &mut arg),
+                .kgpu_request(&mut f.host, other, other, KgpuInterface::V1, DESTROY, &mut arg),
             Err(Errno::EPERM)
         );
         f.drain();
@@ -1936,5 +2078,266 @@ mod tests {
             records(&f.drain()),
             vec![(SubmissionKind::ContextDestroy, context, 0)]
         );
+    }
+
+    // ---- kandelo.kgpu.v2 (slice 5 Task 4, rulings G6 and G7) ----
+
+    fn status_arg(context: u32) -> Vec<u8> {
+        let mut arg = vec![0u8; core::mem::size_of::<abi::KgpuContextStatus>()];
+        arg[0..4].copy_from_slice(&context.to_le_bytes());
+        arg
+    }
+
+    impl<H: HostIO> Fixture<H> {
+        fn request_v2(&mut self, op: i32, arg: &mut [u8]) -> Result<ParkOutcome, Errno> {
+            self.table
+                .kgpu_request(&mut self.host, self.pid, self.pid, KgpuInterface::V2, op, arg)
+        }
+
+        /// `KGPU2_OP_CONTEXT_STATUS`: (status, reset).
+        fn status(&mut self, context: u32) -> Result<(i32, u32), Errno> {
+            let mut arg = status_arg(context);
+            self.request_v2(abi::KGPU2_OP_CONTEXT_STATUS, &mut arg)?;
+            Ok((
+                i32::from_le_bytes(arg[8..12].try_into().unwrap()),
+                u32_at(&arg, 12),
+            ))
+        }
+
+        fn write_buffers_v2(&mut self, buffers: &[abi::KgpuBufferV2]) {
+            let mut bytes = Vec::new();
+            for b in buffers {
+                bytes.extend_from_slice(&b.addr.to_le_bytes());
+                bytes.extend_from_slice(&b.len.to_le_bytes());
+                bytes.extend_from_slice(&b.access.to_le_bytes());
+                bytes.extend_from_slice(&b.fd.to_le_bytes());
+                bytes.extend_from_slice(&b.handle.to_le_bytes());
+            }
+            self.poke(TABLE, &bytes);
+        }
+
+        fn lose_with(&mut self, context: u32, status: i32) {
+            let mut bytes = [0u8; abi::COMPLETION_SIZE];
+            encode_completion(
+                &mut bytes,
+                &Completion {
+                    kind: CompletionKind::ContextLost,
+                    context,
+                    seqno: 0,
+                    status,
+                    aux: 0,
+                    time_us: 0,
+                },
+            )
+            .unwrap();
+            self.table.kgpu_complete(&self.host, &bytes).unwrap();
+            self.table.kgpu_settle(&self.host);
+        }
+    }
+
+    const EPROTO: i32 = -(Errno::EPROTO as i32);
+    const EIO: i32 = -(Errno::EIO as i32);
+    const SECOND: u64 = 1_000_000_000;
+
+    #[test]
+    fn context_status_reports_executor_errno() {
+        let mut f = grouped();
+        let faulted = f.create();
+        let lost = f.create();
+        let live = f.create();
+        f.drain();
+        assert_eq!(f.status(live), Ok((0, abi::KGPU_RESET_NONE)));
+        // The executor's own errno, and the class it implies: a refusal of
+        // the context's own call is its fault; a lost renderer is no one's.
+        f.lose_with(faulted, EPROTO);
+        f.lose_with(lost, EIO);
+        assert_eq!(f.status(faulted), Ok((EPROTO, abi::KGPU_RESET_GUILTY)));
+        assert_eq!(f.status(lost), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
+        assert_eq!(f.status(live), Ok((0, abi::KGPU_RESET_NONE)));
+        // Destroyed, never created, or a nonzero flag.
+        f.request(DESTROY, &mut destroy_arg(faulted)).unwrap();
+        f.drain();
+        assert_eq!(f.status(faulted), Err(Errno::ENOENT));
+        assert_eq!(f.status(999), Err(Errno::ENOENT));
+        let mut flagged = status_arg(live);
+        flagged[4] = 1;
+        assert_eq!(
+            f.request_v2(abi::KGPU2_OP_CONTEXT_STATUS, &mut flagged),
+            Err(Errno::EINVAL)
+        );
+        // Status is a model answer: it queues nothing for the executor.
+        assert!(f.drain().is_empty());
+    }
+
+    #[test]
+    fn a_kernel_fault_and_a_second_report_keep_the_first_status() {
+        let mut f = grouped();
+        let context = f.create();
+        f.drain();
+        // A malformed batch: the kernel's own conclusion, a device fault.
+        assert_eq!(
+            f.table.kgpu_complete(&f.host, &[0u8; 3]),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(f.status(context), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
+        // The executor's later report of the same loss changes nothing.
+        f.lose_with(context, EPROTO);
+        assert_eq!(f.status(context), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
+    }
+
+    #[test]
+    fn reset_status_unknown_after_device_reset() {
+        let mut f = grouped();
+        let guilty = f.create();
+        let idle = f.create();
+        f.drain();
+        f.lose_with(guilty, EPROTO);
+        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
+        assert_eq!(f.status(idle), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
+        // A context the executor had already faulted keeps its own cause.
+        assert_eq!(f.status(guilty), Ok((EPROTO, abi::KGPU_RESET_GUILTY)));
+    }
+
+    #[test]
+    fn restart_policy_backs_off_after_three_resets() {
+        let mut f = grouped();
+        // At most three resets in any trailing 60 s restart after 100 ms.
+        for at in [0, 1, 2] {
+            assert_eq!(f.table.kgpu_reset(at * SECOND), 100, "reset at {at} s");
+        }
+        // A fourth inside the window stays down: a crash-looping renderer
+        // must not churn.
+        assert_eq!(f.table.kgpu_reset(3 * SECOND), -1);
+        assert_eq!(f.table.kgpu_reset(59 * SECOND), -1);
+        // Once the window has passed the earlier resets, it restarts again.
+        assert_eq!(f.table.kgpu_reset(120 * SECOND), 100);
+        assert_eq!(RESTART_LIMIT, 3);
+        assert_eq!(RESTART_WINDOW_NS, 60 * SECOND);
+    }
+
+    #[test]
+    fn restart_replays_no_context_of_the_dead_executor() {
+        let mut f = grouped();
+        let old = f.create();
+        f.drain();
+        assert_eq!(f.table.kgpu_reset(0), 100);
+        // The host obeys the delay, starts a new worker, then sets the
+        // renderer: the replay (contexts only, until Tasks 6 and 8a)
+        // queues nothing, since every old context is lost and detached.
+        f.table.kgpu_set_renderer(true);
+        assert!(f.drain().is_empty());
+        assert_eq!(f.status(old), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
+        assert_eq!(f.submit(old, 0).0, Err(Errno::EIO));
+        let fresh = f.create();
+        assert_eq!(
+            records(&f.drain()),
+            vec![(SubmissionKind::ContextCreate, fresh, 0)]
+        );
+        assert_eq!(f.status(fresh), Ok((0, abi::KGPU_RESET_NONE)));
+    }
+
+    #[test]
+    fn v2_bo_entry_and_fence_export_answer_eopnotsupp_until_implemented() {
+        let mut f = grouped();
+        let mut arg = create_arg();
+        f.request_v2(abi::KGPU2_OP_CONTEXT_CREATE, &mut arg).unwrap();
+        let context = u32_at(&arg, 4);
+        f.drain();
+        // A BO entry (slice 5 Task 6).
+        f.write_buffers_v2(&[abi::KgpuBufferV2 {
+            addr: 0,
+            len: 0,
+            access: abi::KGPU_ACCESS_BO | KGPU_ACCESS_READ,
+            fd: 3,
+            handle: 1,
+        }]);
+        let mut submit = submit_arg(context, 16, 1);
+        assert_eq!(
+            f.request_v2(abi::KGPU2_OP_SUBMIT, &mut submit),
+            Err(Errno::EOPNOTSUPP)
+        );
+        assert_eq!(f.pinned(), 0);
+        assert!(f.drain().is_empty());
+        // A memory entry must say it names no BO.
+        f.write_buffers_v2(&[abi::KgpuBufferV2 {
+            fd: 0,
+            ..abi::KgpuBufferV2::memory(u64::from(DATA), 64, KGPU_ACCESS_WRITE)
+        }]);
+        assert_eq!(
+            f.request_v2(abi::KGPU2_OP_SUBMIT, &mut submit_arg(context, 16, 1)),
+            Err(Errno::EINVAL)
+        );
+        // Fence export (slice 5 Task 5).
+        let mut export = vec![0u8; core::mem::size_of::<abi::KgpuFenceExport>()];
+        export[0..4].copy_from_slice(&context.to_le_bytes());
+        assert_eq!(
+            f.request_v2(abi::KGPU2_OP_FENCE_EXPORT, &mut export),
+            Err(Errno::EOPNOTSUPP)
+        );
+        assert_eq!(f.pinned(), 0);
+        assert!(f.drain().is_empty());
+    }
+
+    #[test]
+    fn v1_and_v2_both_served() {
+        let mut f = grouped();
+        // v1 keeps exactly its four ops: 5 and 6 are v2's only.
+        for op in [abi::KGPU2_OP_CONTEXT_STATUS, abi::KGPU2_OP_FENCE_EXPORT] {
+            let size = abi::op_arg_size_v2(op).unwrap();
+            assert_eq!(f.request(op, &mut vec![0u8; size]), Err(Errno::EINVAL));
+        }
+        assert_eq!(f.request_v2(7, &mut vec![0u8; 16]), Err(Errno::EINVAL));
+        // Each interface's own sizes: v2's status struct is 16 bytes.
+        assert_eq!(
+            f.request_v2(abi::KGPU2_OP_CONTEXT_STATUS, &mut vec![0u8; 8]),
+            Err(Errno::EINVAL)
+        );
+        // A v1 submit's 16-byte entries and a v2 submit's 24-byte entries
+        // of the same range make the same record, on one device.
+        let v1 = f.create();
+        let mut arg = create_arg();
+        f.request_v2(abi::KGPU2_OP_CONTEXT_CREATE, &mut arg).unwrap();
+        let v2 = u32_at(&arg, 4);
+        f.write_buffers(&[KgpuBuffer {
+            addr: u64::from(DATA),
+            len: 64,
+            access: KGPU_ACCESS_WRITE,
+        }]);
+        let (result, first) = f.submit(v1, 1);
+        assert_eq!(result, Ok(ParkOutcome::Done(0)));
+        f.write_buffers_v2(&[abi::KgpuBufferV2::memory(u64::from(DATA), 64, KGPU_ACCESS_WRITE)]);
+        let mut submit = submit_arg(v2, 16, 1);
+        assert_eq!(
+            f.request_v2(abi::KGPU2_OP_SUBMIT, &mut submit),
+            Ok(ParkOutcome::Done(0))
+        );
+        let second = u64::from_le_bytes(submit[32..40].try_into().unwrap());
+        assert_eq!(second, first + 1);
+        let bytes = f.drain();
+        let mut at = 0;
+        let mut seen = Vec::new();
+        while at < bytes.len() {
+            let view = decode_submission(&bytes[at..]).unwrap();
+            if view.header.kind == SubmissionKind::Submit {
+                let entry = view.buffer(0).unwrap();
+                seen.push((view.header.context, entry.access, entry.extent(0), entry.bo));
+            }
+            at += view.encoded_len;
+        }
+        let data = Some(f.extents(DATA, 64)[0]);
+        assert_eq!(
+            seen,
+            vec![(v1, KGPU_ACCESS_WRITE, data, 0), (v2, KGPU_ACCESS_WRITE, data, 0)]
+        );
+        // Both wait through their own interface.
+        f.complete(CompletionKind::Retired, v1, first).unwrap();
+        f.complete(CompletionKind::Retired, v2, second).unwrap();
+        assert_eq!(f.request(WAIT, &mut wait_arg(v1, first, 0)), Ok(ParkOutcome::Done(0)));
+        assert_eq!(
+            f.request_v2(abi::KGPU2_OP_WAIT, &mut wait_arg(v2, second, 0)),
+            Ok(ParkOutcome::Done(0))
+        );
+        assert_eq!(f.status(v1), Ok((0, abi::KGPU_RESET_NONE)));
+        assert_eq!(f.pinned(), 0);
     }
 }

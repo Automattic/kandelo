@@ -292,6 +292,12 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
         crate::extension_requests::KGPU_V1,
         [desc!(0, InOut, arg!(1), required)]
     ),
+    entry!(
+        // kgpu.v2 op argument: as KGPU_V1, with v2's op sizes
+        // (`kgpu::op_arg_size_v2`).
+        crate::extension_requests::KGPU_V2,
+        [desc!(0, InOut, arg!(1), required)]
+    ),
 ];
 
 /// The descriptor entry for a channel request: a base syscall first, then an

@@ -70,8 +70,11 @@ SOURCE="${CARGO_TARGET_DIR:-target}/wasm32-unknown-kandelo/release/libkandelo_gl
 # surfaceless platform needs. An entry point that is only declared would
 # become an unresolved symbol at the program's link instead; a stray one
 # would be an export no header names. The lists are read from the headers
-# themselves, so they cannot drift from them.
+# themselves, so they cannot drift from them. The GL extensions the driver
+# exposes add their entry points, read from gl2ext.h's block for each:
+# GL_EXT_robustness (slice 5 Task 4, ruling G6).
 GL2_H=libc/musl-overlay/include/GLES2/gl2.h
+GL2EXT_H=libc/musl-overlay/include/GLES2/gl2ext.h
 EGL_H=libc/musl-overlay/include/EGL/egl.h
 EXPECTED_GL="$(sed -n 's/^GL_APICALL .*GL_APIENTRY \([A-Za-z0-9_]*\) (.*/\1/p' "$GL2_H")"
 EXPECTED_EGL="$(awk '
@@ -80,12 +83,19 @@ EXPECTED_EGL="$(awk '
         sub(/ \(.*/, ""); sub(/.*EGLAPIENTRY /, ""); print
     }' "$EGL_H")"
 test "$(wc -l <<<"$EXPECTED_GL")" -eq 142 || { echo "error: expected 142 GLES 2.0 functions in $GL2_H" >&2; exit 1; }
+EXPECTED_GLEXT="$(for extension in GL_EXT_robustness; do
+    awk -v x="$extension" '
+        $0 == "#ifndef " x { f = 1 }
+        f && /^GL_APICALL / { sub(/ \(.*/, ""); sub(/.*GL_APIENTRY /, ""); print }
+        f && $0 == "#endif /* " x " */" { f = 0 }' "$GL2EXT_H"
+done)"
+test "$(wc -l <<<"$EXPECTED_GLEXT")" -eq 4 || { echo "error: expected 4 GL_EXT_robustness functions in $GL2EXT_H" >&2; exit 1; }
 test "$(wc -l <<<"$EXPECTED_EGL")" -eq 34 || { echo "error: expected 34 EGL 1.4 functions in $EGL_H" >&2; exit 1; }
-EXPECTED="$(printf '%s\n%s\neglGetPlatformDisplay\n' "$EXPECTED_GL" "$EXPECTED_EGL" | sort)"
+EXPECTED="$(printf '%s\n%s\n%s\neglGetPlatformDisplay\n' "$EXPECTED_GL" "$EXPECTED_GLEXT" "$EXPECTED_EGL" | sort)"
 DEFINED="$(llvm-nm --defined-only "$SOURCE" 2>/dev/null \
     | sed -nE 's/^[0-9a-f]+ T ((gl|egl)[A-Za-z0-9_]*)$/\1/p' | sort -u)"
 if [ "$DEFINED" != "$EXPECTED" ]; then
-    echo "error: $SOURCE does not define exactly the GLES 2.0 and EGL 1.4 entry points:" >&2
+    echo "error: $SOURCE does not define exactly the GLES 2.0, GL_EXT_robustness and EGL 1.4 entry points:" >&2
     { diff <(echo "$EXPECTED") <(echo "$DEFINED") || true; } | sed -n 's/^</  missing:/p; s/^>/  extra:/p' >&2
     exit 1
 fi

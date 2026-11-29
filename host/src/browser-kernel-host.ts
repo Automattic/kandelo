@@ -113,6 +113,12 @@ export interface BrowserKernelOptions {
    */
   gpuExecutorUrl?: string;
   /**
+   * Browser specs only: hooks the kgpu GPU worker runs
+   * (`GpuWorkerInit.testHooks`), such as losing its WebGL context after a
+   * number of records. Not for embedders.
+   */
+  gpuTestHooks?: { loseContextAfter?: number };
+  /**
    * Kandelo exchange: whether the platform may start the image's agent
    * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
    * `"on-demand"` (the default) or `"off"`, fixed for the machine's
@@ -905,6 +911,7 @@ export class BrowserKernel {
           config: {
             experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
             gpuExecutorUrl: this.options.gpuExecutorUrl,
+            ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
             maxWorkers: this.options.maxWorkers,
             maxMemoryPages: this.maxPages,
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
@@ -1176,6 +1183,18 @@ export class BrowserKernel {
     return validateMemoryGroupUsage(await this.request(requestId, {
       type: "get_memory_group_usage", requestId,
     }));
+  }
+
+  /**
+   * Start a new kgpu GPU worker after a device reset, and set the renderer
+   * again once it is ready. The kernel restarts the device by itself after
+   * a reset unless its restart limit (three resets in 60 s) was reached;
+   * this is the manual restart after that. Nothing without a renderer.
+   * Mirrors `NodeKernelHost.restartGpu`.
+   */
+  async restartGpu(): Promise<void> {
+    const requestId = this.nextRequestId++;
+    await this.request(requestId, { type: "restart_gpu", requestId });
   }
 
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {

@@ -125,6 +125,14 @@ gl_tokens! {
     GL_RENDERER = 0x1F01;
     GL_VERSION = 0x1F02;
     GL_EXTENSIONS = 0x1F03;
+    // GL_EXT_robustness.
+    GL_GUILTY_CONTEXT_RESET_EXT = 0x8253;
+    GL_INNOCENT_CONTEXT_RESET_EXT = 0x8254;
+    GL_UNKNOWN_CONTEXT_RESET_EXT = 0x8255;
+    GL_CONTEXT_ROBUST_ACCESS_EXT = 0x90F3;
+    GL_RESET_NOTIFICATION_STRATEGY_EXT = 0x8256;
+    GL_LOSE_CONTEXT_ON_RESET_EXT = 0x8252;
+    GL_NO_RESET_NOTIFICATION_EXT = 0x8261;
     GL_SHADING_LANGUAGE_VERSION = 0x8B8C;
     GL_COLOR_BUFFER_BIT = 0x00004000;
     GL_DEPTH_BUFFER_BIT = 0x00000100;
@@ -394,8 +402,10 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 /// that render to textures mostly use RGBA bytes (Ruling S16).
 /// `GL_OES_standard_derivatives` gives fragment shaders `dFdx`, `dFdy` and
 /// `fwidth`, core in the GLSL ES 3.00 the driver emits, and its hint
-/// (slice 4b F4).
-pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives";
+/// (slice 4b F4). `GL_EXT_robustness` reports a context reset and bounds
+/// reads by the caller's buffer size (ruling G6); its robust buffer access
+/// is WebGL 2's own.
+pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 
@@ -461,6 +471,15 @@ fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) 
         }
         Some(out)
     })
+}
+
+/// `glGetGraphicsResetStatusEXT` (EXT_robustness): the reset the current
+/// context was lost to, reported once. It answers from the model, with no
+/// kgpu call, and works on a lost context, which every other call skips.
+/// No current context answers `GL_NO_ERROR`.
+pub fn graphics_reset_status(g: &mut impl Gpu) -> GLenum {
+    let Some((_, r)) = egl::current() else { return GL_NO_ERROR };
+    call(g, |drv, _| drv.context_mut(r).map(|c| c.gl.take_reset_status())).unwrap_or(GL_NO_ERROR)
 }
 
 /// `glGetError`.
@@ -611,7 +630,7 @@ fn apply_wait(g: &mut impl Gpu, call: &'static str, seqno: u64, result: Result<(
             true
         }
         Err(errno) => {
-            with_context(g, |c, _| c.fail(call, "wait", errno));
+            with_context(g, |c, dev| c.fail(dev, call, "wait", errno));
             false
         }
     }
@@ -671,6 +690,42 @@ pub unsafe fn read_pixels(
     type_: GLenum,
     pixels: *mut u8,
 ) {
+    unsafe { read_pixels_bounded(g, x, y, width, height, format, type_, None, pixels) }
+}
+
+/// `glReadnPixelsEXT` (EXT_robustness): `glReadPixels` into a buffer of
+/// `buf_size` bytes. A read that needs more is `GL_INVALID_OPERATION` and
+/// writes nothing.
+///
+/// # Safety
+/// `pixels` is NULL or writable for `buf_size` bytes.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn readn_pixels(
+    g: &mut impl Gpu,
+    x: GLint,
+    y: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    format: GLenum,
+    type_: GLenum,
+    buf_size: GLsizei,
+    pixels: *mut u8,
+) {
+    unsafe { read_pixels_bounded(g, x, y, width, height, format, type_, Some(buf_size), pixels) }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn read_pixels_bounded(
+    g: &mut impl Gpu,
+    x: GLint,
+    y: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    format: GLenum,
+    type_: GLenum,
+    buf_size: Option<GLsizei>,
+    pixels: *mut u8,
+) {
     let pending = with_context(g, |c, dev| -> Option<PendingRead> {
         let gl = &mut c.gl;
         if width < 0 || height < 0 {
@@ -711,6 +766,13 @@ pub unsafe fn read_pixels(
         let row = width as u64 * bpp as u64;
         let stride = row.next_multiple_of(gl.pack_alignment() as u64);
         let len = stride * (height as u64 - 1) + row;
+        // EXT_robustness: a read past the caller's buffer writes nothing.
+        if let Some(size) = buf_size
+            && (size < 0 || (size as u64) < len)
+        {
+            gl.set_error(if size < 0 { GL_INVALID_VALUE } else { GL_INVALID_OPERATION });
+            return None;
+        }
         if pixels.is_null() || len > MAX_READ_BYTES {
             gl.set_error(GL_INVALID_VALUE);
             return None;
@@ -729,7 +791,7 @@ pub unsafe fn read_pixels(
         let clip = Clip { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
         let bytes = (format, type_) == (GL_RGBA, GL_UNSIGNED_BYTE);
         let (target, staging) = if bytes && (clip.x, clip.y, clip.w, clip.h) == (x, y, width, height) && stride == row {
-            (Buffer { addr: pixels as usize as u64, len: len as u32, access: KGPU_ACCESS_WRITE }, None)
+            (Buffer::memory(pixels as usize as u64, len as u32, KGPU_ACCESS_WRITE), None)
         } else {
             let mut staging = Vec::new();
             let staging_len = clip.w as usize * clip.h as usize * 4;
@@ -739,7 +801,7 @@ pub unsafe fn read_pixels(
             }
             staging.resize(staging_len, 0);
             let target =
-                Buffer { addr: staging.as_mut_ptr() as usize as u64, len: staging_len as u32, access: KGPU_ACCESS_WRITE };
+                Buffer::memory(staging.as_mut_ptr() as usize as u64, staging_len as u32, KGPU_ACCESS_WRITE);
             (target, Some((staging, clip)))
         };
         // Last, since it records what it returns as sent.
@@ -755,7 +817,7 @@ pub unsafe fn read_pixels(
         }
         c.call = "glReadPixels";
         if let Err(errno) = c.cmds.record_read_pixels(dev, (clip.x, clip.y, clip.w, clip.h), target) {
-            c.fail("glReadPixels", "submit", errno);
+            c.fail(dev, "glReadPixels", "submit", errno);
             return None;
         }
         let seqno = c.flush(dev, "glReadPixels").ok()??;

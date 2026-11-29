@@ -110,6 +110,32 @@ pub mod kgpu_v1 {
     ];
 }
 
+/// GPU command submission, version 2 (Rust GPU slice 5, ruling G7): v1's
+/// ops with buffer entries that may name a BO, plus context status and
+/// fence export. Frozen when the slice's batch merges.
+///
+/// WHY no link allowance (`LINK_ALLOWANCE`): the allowance file
+/// (`libc/glue/kandelo-link-imports.txt`) is a build input of every
+/// package, so adding a name to it would re-key every package. The Rust
+/// driver names the import's module itself, which wasm-ld accepts without
+/// the allowance; slice 8 adds v2 to it in its world rebuild.
+pub mod kgpu_v2 {
+    pub const MODULE: &str = "kandelo.kgpu.v2";
+    pub const IMPORT: &str = "__kandelo_kgpu_v2";
+    /// Whether `cargo xtask program-extensions` lists `IMPORT` in the
+    /// link allowance.
+    pub const LINK_ALLOWANCE: bool = false;
+    /// As v1's; `NOT_SUPPORTED` also answers an op or entry kind a later
+    /// task of the slice implements.
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("INVALID_ARGUMENT", -22),
+        ("INVALID_ADDRESS", -14),
+        ("NO_DEVICE", -19),
+        ("NOT_SUPPORTED", -95),
+        ("TIMED_OUT", -62),
+    ];
+}
+
 /// The grouped SDK delegates private frame allocation to the actual kernel.
 /// This required namespace is independent of both the base ABI and the physical
 /// memory layout namespace; no ordinary executable requests it.
@@ -125,6 +151,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_v1::MODULE, stack_v1::IMPORT),
     (klog_v1::MODULE, klog_v1::IMPORT),
     (kgpu_v1::MODULE, kgpu_v1::IMPORT),
+    (kgpu_v2::MODULE, kgpu_v2::IMPORT),
 ];
 
 /// The function import a known extension module supplies.

@@ -107,7 +107,7 @@ function fakeShell(worker: MockWorkerHandle) {
 }
 
 function harness(memory: () => WebAssembly.Memory | null = (() => { const m = backing(); return () => m; })(),
-  { drained = [] as Uint8Array[], zombie = false } = {}) {
+  { drained = [] as Uint8Array[], zombie = false, resetDelay = -1 } = {}) {
   const calls: string[] = [];
   const workers: MockWorkerHandle[] = [];
   const diagnostics: string[] = [];
@@ -121,7 +121,9 @@ function harness(memory: () => WebAssembly.Memory | null = (() => { const m = ba
       completed.push({ bytes: records.slice(), group: new Uint8Array(memory()!.buffer).slice() });
       return 0;
     },
-    reset: () => { calls.push("reset"); },
+    // The kernel's restart decision (ruling G6); -1 keeps the device down,
+    // so these cases see one session each unless they ask for a restart.
+    reset: () => { calls.push("reset"); return resetDelay; },
     setRenderer: available => { calls.push(`renderer ${available}`); },
   };
   const host = new KgpuHost({
@@ -171,7 +173,8 @@ describe("KgpuHost lifecycle", () => {
     workers[0]!.gone();
     await settle();
     expect(calls.filter(call => call === "reset")).toHaveLength(1);
-    // No automatic restart, and the renderer is not set again.
+    // The kernel kept the device down (-1): no restart, and the renderer
+    // is not set again.
     expect(calls).not.toContain("renderer true");
     expect(host.status()).toMatchObject({ state: "down", resets: 1, workersStarted: 1 });
     host.onKick();
@@ -189,6 +192,58 @@ describe("KgpuHost lifecycle", () => {
     await settle();
     expect(calls.filter(call => call === "reset")).toHaveLength(1);
     expect(workers[0]!.terminations).toBe(1);
+  });
+
+  it("restarts_after_the_kernel_delay (G6)", async () => {
+    // The kernel answers the reset with a delay; the host obeys it with a
+    // new worker, and sets the renderer only once that one is ready.
+    const { host, calls, workers, diagnostics } = harness(undefined, { resetDelay: 20 });
+    host.onKick();
+    await settle();
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await settle();
+    expect(host.status()).toMatchObject({ state: "down", resets: 1, workersStarted: 1 });
+    await new Promise(resolve => setTimeout(resolve, 40));
+    await settle();
+    expect(workers).toHaveLength(2);
+    expect(calls).not.toContain("renderer true");
+    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
+    await settle();
+    expect(calls.at(-1)).toBe("renderer true");
+    expect(host.status()).toMatchObject({ state: "running", workersStarted: 2, resets: 1 });
+    expect(diagnostics.some(d => /stays down/.test(d))).toBe(false);
+  });
+
+  it("stays_down_when_the_kernel_says_so (G6)", async () => {
+    const { host, calls, workers, diagnostics } = harness(undefined, { resetDelay: -1 });
+    host.onKick();
+    await settle();
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    await settle();
+    expect(workers).toHaveLength(1);
+    expect(diagnostics.some(d => /stays down/.test(d))).toBe(true);
+    // The embedder's restart still works (BrowserKernel.restartGpu).
+    const restarted = host.restart();
+    await settle();
+    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
+    await restarted;
+    expect(calls.at(-1)).toBe("renderer true");
+  });
+
+  it("terminate_cancels_a_scheduled_restart (G6)", async () => {
+    const { host, workers } = harness(undefined, { resetDelay: 20 });
+    host.onKick();
+    await settle();
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await settle();
+    await host.terminate();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    await settle();
+    expect(workers).toHaveLength(1);
   });
 
   it("sets the renderer again only once a restarted worker is ready", async () => {

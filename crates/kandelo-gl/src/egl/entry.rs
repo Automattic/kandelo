@@ -47,6 +47,7 @@ use crate::gles::{
     glUniform4i, glUniform4iv, glUniformMatrix2fv, glUniformMatrix3fv, glUniformMatrix4fv, glDrawArrays,
     glDrawElements,
 };
+use crate::gles::{glGetGraphicsResetStatusEXT, glGetnUniformfvEXT, glGetnUniformivEXT, glReadnPixelsEXT};
 use crate::kgpu::KgpuDevice;
 use core::ffi::{CStr, c_char, c_void};
 
@@ -466,6 +467,7 @@ procs! {
     glUniform1iv, glUniform2f, glUniform2fv, glUniform2i, glUniform2iv, glUniform3f, glUniform3fv,
     glUniform3i, glUniform3iv, glUniform4f, glUniform4fv, glUniform4i, glUniform4iv, glUniformMatrix2fv,
     glUniformMatrix3fv, glUniformMatrix4fv, glDrawArrays, glDrawElements,
+    glGetGraphicsResetStatusEXT, glReadnPixelsEXT, glGetnUniformfvEXT, glGetnUniformivEXT,
 }
 
 /// `eglGetProcAddress` over a name without its terminator: the address of

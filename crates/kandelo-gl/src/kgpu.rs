@@ -1,9 +1,11 @@
-//! The driver's one seam to the kernel: the `kandelo.kgpu.v1` program
-//! extension.
+//! The driver's one seam to the kernel: the `kandelo.kgpu.v2` program
+//! extension (Rust GPU slice 5, ruling G7). Every op goes through v2;
+//! v1 stays served for older programs until slice 8.
 //!
 //! Ownership: everything above this module models EGL and GL state in
 //! process; only `Device` reaches the kernel, and only to create and destroy
-//! kgpu contexts, submit `kgpu-stream` command buffers and wait for them.
+//! kgpu contexts, submit `kgpu-stream` command buffers, wait for them and
+//! ask a lost context's status.
 //! Keeping that seam a trait lets native tests run the same driver code over
 //! `FakeDevice` and count exactly how many kgpu trips each GL call makes.
 //!
@@ -13,20 +15,27 @@
 //! header's sizes and offsets as well.
 
 use core::mem::{offset_of, size_of};
-use wasm_posix_shared::kgpu::{KgpuContextCreate, KgpuContextDestroy, KgpuSubmit, KgpuWait};
+use wasm_posix_shared::kgpu::{
+    KgpuContextCreate, KgpuContextDestroy, KgpuContextStatus, KgpuFenceExport, KgpuSubmit, KgpuWait,
+};
 pub use wasm_posix_shared::kgpu::{
-    KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM, KGPU_OP_CONTEXT_CREATE,
-    KGPU_OP_CONTEXT_DESTROY, KGPU_OP_SUBMIT, KGPU_OP_WAIT,
+    KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM, KGPU_RESET_GUILTY,
+    KGPU_RESET_INNOCENT, KGPU_RESET_NONE, KGPU_RESET_UNKNOWN, KGPU2_OP_CONTEXT_CREATE,
+    KGPU2_OP_CONTEXT_DESTROY, KGPU2_OP_CONTEXT_STATUS, KGPU2_OP_FENCE_EXPORT, KGPU2_OP_SUBMIT,
+    KGPU2_OP_WAIT,
 };
 
-/// One guest memory range a submission reads or writes (`struct kgpu_buffer`).
-pub type Buffer = wasm_posix_shared::kgpu::KgpuBuffer;
+/// One submission buffer-table entry (`struct kgpu_buffer_v2`); the driver
+/// lists only guest memory so far (`Buffer::memory`).
+pub type Buffer = wasm_posix_shared::kgpu::KgpuBufferV2;
 
 const _: () = {
     assert!(size_of::<KgpuContextCreate>() == 8);
     assert!(size_of::<KgpuContextDestroy>() == 8);
     assert!(size_of::<KgpuSubmit>() == 40);
-    assert!(size_of::<Buffer>() == 16);
+    assert!(size_of::<Buffer>() == 24);
+    assert!(size_of::<KgpuContextStatus>() == 16);
+    assert!(size_of::<KgpuFenceExport>() == 24);
     assert!(size_of::<KgpuWait>() == 24);
     assert!(offset_of!(KgpuSubmit, stream_addr) == 8);
     assert!(offset_of!(KgpuSubmit, buffers_addr) == 24);
@@ -36,7 +45,7 @@ const _: () = {
 };
 
 /// The kernel operations the driver uses. Every error is a negative errno,
-/// exactly as `__kandelo_kgpu_v1` returns it.
+/// exactly as `__kandelo_kgpu_v2` returns it.
 pub trait Device {
     /// Creates a kgpu context and returns its id.
     fn context_create(&mut self) -> Result<u32, i32>;
@@ -47,16 +56,25 @@ pub trait Device {
     /// Waits until `seqno` on `context` retires. A negative `timeout_ns`
     /// waits forever; zero polls.
     fn wait(&mut self, context: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32>;
+    /// Why `context` was lost (ruling G6): the executor's errno (0 while
+    /// live) and its `KGPU_RESET_*` class. A model answer: the kernel
+    /// decides it from what it stored, with no GPU work.
+    fn status(&mut self, context: u32) -> Result<(i32, u32), i32>;
+    /// A `sync_file` fd for `seqno` of `context` (slice 5 Task 5; the
+    /// kernel answers `-EOPNOTSUPP` until then).
+    fn fence_export(&mut self, context: u32, seqno: u64) -> Result<i32, i32>;
 }
 
-/// The real device: the `kandelo.kgpu.v1` import of the program the driver
-/// is linked into.
+/// The real device: the `kandelo.kgpu.v2` import of the program the driver
+/// is linked into. The module is named here, so wasm-ld takes the import
+/// without the SDK's link allowance (`libc/glue/kandelo-link-imports.txt`),
+/// which stays unchanged until slice 8 (review I5).
 pub struct KgpuDevice;
 
 #[cfg(target_arch = "wasm32")]
-#[link(wasm_import_module = "kandelo.kgpu.v1")]
+#[link(wasm_import_module = "kandelo.kgpu.v2")]
 unsafe extern "C" {
-    fn __kandelo_kgpu_v1(arg: *mut u8, size: i32, op: i32) -> i32;
+    fn __kandelo_kgpu_v2(arg: *mut u8, size: i32, op: i32) -> i32;
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -64,7 +82,7 @@ const EINVAL: i32 = 22;
 
 #[cfg(target_arch = "wasm32")]
 fn call<T>(op: i32, arg: &mut T) -> Result<i32, i32> {
-    let r = unsafe { __kandelo_kgpu_v1(arg as *mut T as *mut u8, size_of::<T>() as i32, op) };
+    let r = unsafe { __kandelo_kgpu_v2(arg as *mut T as *mut u8, size_of::<T>() as i32, op) };
     if r < 0 { Err(r) } else { Ok(r) }
 }
 
@@ -72,12 +90,12 @@ fn call<T>(op: i32, arg: &mut T) -> Result<i32, i32> {
 impl Device for KgpuDevice {
     fn context_create(&mut self) -> Result<u32, i32> {
         let mut arg = KgpuContextCreate { flags: 0, context: 0 };
-        call(KGPU_OP_CONTEXT_CREATE, &mut arg)?;
+        call(KGPU2_OP_CONTEXT_CREATE, &mut arg)?;
         Ok(arg.context)
     }
 
     fn context_destroy(&mut self, context: u32) -> Result<(), i32> {
-        call(KGPU_OP_CONTEXT_DESTROY, &mut KgpuContextDestroy { context, pad: 0 }).map(drop)
+        call(KGPU2_OP_CONTEXT_DESTROY, &mut KgpuContextDestroy { context, pad: 0 }).map(drop)
     }
 
     fn submit(&mut self, context: u32, stream: &[u8], buffers: &[Buffer]) -> Result<u64, i32> {
@@ -92,12 +110,24 @@ impl Device for KgpuDevice {
             buffers_addr: buffers.as_ptr() as usize as u64,
             seqno: 0,
         };
-        call(KGPU_OP_SUBMIT, &mut arg)?;
+        call(KGPU2_OP_SUBMIT, &mut arg)?;
         Ok(arg.seqno)
     }
 
     fn wait(&mut self, context: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32> {
-        call(KGPU_OP_WAIT, &mut KgpuWait { context, flags: 0, seqno, timeout_ns }).map(drop)
+        call(KGPU2_OP_WAIT, &mut KgpuWait { context, flags: 0, seqno, timeout_ns }).map(drop)
+    }
+
+    fn status(&mut self, context: u32) -> Result<(i32, u32), i32> {
+        let mut arg = KgpuContextStatus { context, flags: 0, status: 0, reset: 0 };
+        call(KGPU2_OP_CONTEXT_STATUS, &mut arg)?;
+        Ok((arg.status, arg.reset))
+    }
+
+    fn fence_export(&mut self, context: u32, seqno: u64) -> Result<i32, i32> {
+        let mut arg = KgpuFenceExport { context, flags: 0, seqno, fd: -1, pad: 0 };
+        call(KGPU2_OP_FENCE_EXPORT, &mut arg)?;
+        Ok(arg.fd)
     }
 }
 
@@ -114,6 +144,12 @@ impl Device for KgpuDevice {
         unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
     }
     fn wait(&mut self, _context: u32, _seqno: u64, _timeout_ns: i64) -> Result<(), i32> {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
+    fn status(&mut self, _context: u32) -> Result<(i32, u32), i32> {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
+    fn fence_export(&mut self, _context: u32, _seqno: u64) -> Result<i32, i32> {
         unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
     }
 }
@@ -135,6 +171,8 @@ mod fake {
         ContextDestroy,
         Submit,
         Wait,
+        Status,
+        FenceExport,
     }
 
     /// One recorded kgpu trip. A submit is recorded decoded, so tests
@@ -145,6 +183,8 @@ mod fake {
         ContextDestroy { context: u32 },
         Submit { context: u32, stream_context: u32, commands: Vec<Command>, buffers: Vec<Buffer> },
         Wait { context: u32, seqno: u64, timeout_ns: i64 },
+        Status { context: u32 },
+        FenceExport { context: u32, seqno: u64 },
     }
 
     /// A device that records every call and, unless a scripted error is
@@ -185,6 +225,9 @@ mod fake {
         /// `BufferRead` results to write when their submission retires:
         /// (context, seqno, address, bytes).
         pending_writes: Vec<(u32, u64, usize, Vec<u8>)>,
+        /// What `status` answers for each context, (errno, reset); a
+        /// context not listed is live: (0, KGPU_RESET_NONE).
+        statuses: alloc::collections::BTreeMap<u32, (i32, u32)>,
     }
 
     impl FakeDevice {
@@ -197,6 +240,12 @@ mod fake {
         pub fn fail_next(&mut self, op: FakeOp, errno: i32) {
             assert!(errno < 0, "a kgpu error is a negative errno");
             self.script.push_back((op, errno));
+        }
+
+        /// The kernel's status of `context` from now on: lost with `errno`
+        /// (negative) and `reset`, as the executor reported it.
+        pub fn set_status(&mut self, context: u32, errno: i32, reset: u32) {
+            self.statuses.insert(context, (errno, reset));
         }
 
         /// From now on, each `ReadPixels` writes `rgba` into every pixel of
@@ -328,9 +377,30 @@ mod fake {
             }
             Ok(())
         }
+
+        fn status(&mut self, context: u32) -> Result<(i32, u32), i32> {
+            self.status_of(context)
+        }
+
+        fn fence_export(&mut self, context: u32, seqno: u64) -> Result<i32, i32> {
+            self.export_of(context, seqno)
+        }
     }
 
     impl FakeDevice {
+        fn status_of(&mut self, context: u32) -> Result<(i32, u32), i32> {
+            self.log.push(Call::Status { context });
+            self.scripted(FakeOp::Status)?;
+            Ok(self.statuses.get(&context).copied().unwrap_or((0, super::KGPU_RESET_NONE)))
+        }
+
+        fn export_of(&mut self, context: u32, seqno: u64) -> Result<i32, i32> {
+            self.log.push(Call::FenceExport { context, seqno });
+            self.scripted(FakeOp::FenceExport)?;
+            // As the kernel answers until slice 5 Task 5.
+            Err(-95)
+        }
+
         /// Applies the last logged submit's buffer records to `stores`, as
         /// the executor would run them, and queues each `BufferRead`'s
         /// result for its retirement.
@@ -392,7 +462,7 @@ mod tests {
         encoder.clear_color(0.0, 0.5, 1.0, 1.0).unwrap();
         encoder.clear(kgpu_stream::CLEAR_COLOR_BIT).unwrap();
         let len = encoder.finish().unwrap();
-        let pixels = Buffer { addr: 0x1000, len: 64, access: KGPU_ACCESS_WRITE };
+        let pixels = Buffer::memory(0x1000, 64, KGPU_ACCESS_WRITE);
         assert_eq!(device.submit(context, &bytes[..len], &[pixels]), Ok(1));
         assert_eq!(device.wait(context, 1, -1), Ok(()));
         assert_eq!(device.context_destroy(context), Ok(()));

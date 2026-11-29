@@ -21,6 +21,7 @@ export type {
   GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -67,6 +68,7 @@ import type {
   GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -226,6 +228,8 @@ export interface InitMessage {
      * GPU worker's executor. Absent, the machine has no renderer and kgpu
      * context creation answers ENODEV. */
     gpuExecutorUrl?: string;
+    /** Specs only: `BrowserKernelOptions.gpuTestHooks`. */
+    gpuTestHooks?: { loseContextAfter?: number };
     maxWorkers: number;
     maxMemoryPages: number;
     /** Ceiling for the kernel's own wasm address space, in 64 KiB pages. */
@@ -514,6 +518,7 @@ export type MainToKernelMessage =
   | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
+  | RestartGpuRequestMessage
   | MouseInjectMessage
   | InputEventInjectMessage
   | InputEventBatchInjectMessage

@@ -321,7 +321,7 @@ impl CommandBuffer {
         }
         self.make_room(dev, MAX_RECORD)?;
         self.record(dev, command(self.buffers.len() as u32))?;
-        self.buffers.push(Buffer { addr: staging.as_ptr() as usize as u64, len, access: KGPU_ACCESS_READ });
+        self.buffers.push(Buffer::memory(staging.as_ptr() as usize as u64, len, KGPU_ACCESS_READ));
         self.staging.push(staging);
         Ok(())
     }
@@ -343,7 +343,7 @@ impl CommandBuffer {
         self.record(dev, command(core::array::from_fn(|i| first + i as u32)))?;
         for bytes in staging {
             let len = u32::try_from(bytes.len()).expect("an upload fits a kgpu buffer");
-            self.buffers.push(Buffer { addr: bytes.as_ptr() as usize as u64, len, access: KGPU_ACCESS_READ });
+            self.buffers.push(Buffer::memory(bytes.as_ptr() as usize as u64, len, KGPU_ACCESS_READ));
             self.staging.push(bytes);
         }
         Ok(())

@@ -167,7 +167,7 @@ fn query_strings_exact() {
     assert_eq!(q(&mut e, DISPLAY, EGL_VENDOR), Some("Kandelo"));
     assert_eq!(q(&mut e, DISPLAY, EGL_VERSION), Some("1.5 kandelo-gl"));
     assert_eq!(q(&mut e, DISPLAY, EGL_CLIENT_APIS), Some("OpenGL_ES"));
-    assert_eq!(q(&mut e, DISPLAY, EGL_EXTENSIONS), Some("EGL_KHR_surfaceless_context EGL_KHR_no_config_context"));
+    assert_eq!(q(&mut e, DISPLAY, EGL_EXTENSIONS), Some("EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_create_context_robustness"));
     assert_eq!(error(), EGL_SUCCESS);
     assert_eq!(q(&mut e, DISPLAY, EGL_WIDTH), None);
     assert_eq!(error(), EGL_BAD_PARAMETER);
@@ -350,7 +350,6 @@ fn es1_and_es3_contexts_bad_match() {
         &[EGL_CONTEXT_CLIENT_VERSION, 1, EGL_NONE],
         &[EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE],
         &[EGL_CONTEXT_MAJOR_VERSION, 2, EGL_CONTEXT_MINOR_VERSION, 1, EGL_NONE],
-        &[EGL_CONTEXT_MAJOR_VERSION, 2, EGL_CONTEXT_OPENGL_ROBUST_ACCESS, EGL_TRUE, EGL_NONE],
     ] {
         assert_eq!(e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, attribs), NO_HANDLE);
         assert_eq!(error(), EGL_BAD_MATCH, "{attribs:x?}");

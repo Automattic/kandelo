@@ -4572,6 +4572,13 @@ port.on("message", (msg: MainToKernelMessage) => {
         result: kernelWorker.wasmModules.stats(),
       });
       break;
+    case "restart_gpu":
+      void kernelWorker.restartKgpu().then(
+        () => post({ type: "response", requestId: msg.requestId, result: undefined }),
+        (err: unknown) => post({ type: "response", requestId: msg.requestId, result: undefined,
+          error: (err as Error)?.message ?? String(err) }),
+      );
+      break;
     case "enum_procs": {
       // Snapshot the kernel's process table for the Inspector → Procs tab.
       // Mirrors the Browser-side handler in browser-kernel-worker-entry.ts.

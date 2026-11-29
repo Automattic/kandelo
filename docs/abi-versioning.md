@@ -365,6 +365,29 @@ unchanged. The kernel now answers 304 with `ENOSYS` rather than the old
 fake success. Together these are kernel-host changes, so
 `HOST_ADAPTER_VERSION` advances from 5 to 6.
 
+### The `kandelo.kgpu.v2` extension (Rust GPU slice 5)
+
+`kandelo.kgpu.v2` is a new [program extension](program-extensions.md#gpu-command-submission-version-2),
+served beside `kandelo.kgpu.v1`, not a change to v1: a v2 program imports
+`kandelo.kgpu.v2.__kandelo_kgpu_v2`, which a host that does not serve it
+refuses before instantiation. The process worker forwards it as kernel-host
+request `extension_requests::KGPU_V2` (603), whose descriptor is in the
+`extension_requests` section. Every program-surface section stays
+byte-identical, so the program digest is unchanged and `ABI_VERSION` stays
+56. The request, its descriptor, and `kernel_kgpu_reset` now answering a
+restart delay are kernel-host changes. They extend `HOST_ADAPTER_VERSION`
+43, which slice 5 bumped once for all of its kernel-host changes, because
+the slice's parts merge together.
+
+`__kandelo_kgpu_v2` is kept out of `libc/glue/kandelo-link-imports.txt`
+(`linkAllowance: false` in `abi/program-extensions.json`): that file is a
+build input of every package. Its header is generated outside the sysroot
+(`crates/kgpu-stream/include/kandelo/kgpu_v2.h`) for the same reason, and
+`<kandelo/kgpu.h>` (v1) is unchanged. Slice 8 retires v1 and moves both in
+one world rebuild. The admission lists that name v2 (`crates/program-abi`,
+`crates/wasm-artifact`) are inputs of the fork-instrumentation tool, so
+fork-instrumented program packages rebuild once; no other package does.
+
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never

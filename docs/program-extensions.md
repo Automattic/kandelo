@@ -208,7 +208,9 @@ moves records:
   or a decided wait reaches the guest.
 - `kernel_kgpu_set_renderer` says whether a renderer exists. Without one,
   context creation answers `-19`.
-- `kernel_kgpu_reset` resets the device after the host's GPU worker dies.
+- `kernel_kgpu_reset` resets the device after the host's GPU worker dies,
+  and answers the restart delay in ms the kernel decided, or -1 to stay
+  down (see [version 2](#gpu-command-submission-version-2)).
   The host calls it after closing the worker's session port and
   terminating it. On Node the worker's exit is observed first. In browsers
   `Worker.terminate()` returns before the worker has stopped, but the GPU
@@ -259,13 +261,19 @@ host terminates it, and only after
 termination completes does it call `kernel_kgpu_reset`. The same happens,
 before any further record reaches the worker, when the group backing it was
 given has been replaced (its group removed and another created): records
-name offsets into the current backing, which that worker cannot see. A renderer-less
-device stays down until the embedder calls the kernel worker's
-`restartKgpu()`; there is no automatic restart. The executor's memory has a
+name offsets into the current backing, which that worker cannot see. The
+kernel then decides whether the device restarts (ruling G6; see
+[version 2](#gpu-command-submission-version-2), "Loss and restart"): after
+at most three resets in 60 s the host starts a new worker 100 ms later,
+and past that the device stays down until the embedder's
+`BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. The
+executor's memory has a
 16 MiB ceiling. `host/src/kgpu/protocol.ts` gives the arithmetic, and
 `runtime-memory-profile.ts` budgets it.
 
-**Status.** The interface is served, and `kandelo.kgpu.v1` is in the
+**Status.** The interface is served, unchanged, beside
+[version 2](#gpu-command-submission-version-2), which the Rust GL driver
+uses; slice 8 retires v1. `kandelo.kgpu.v1` is in the
 implemented-extension and grouped-worker lists (Rust and TypeScript).
 Every op from a program outside a memory group answers `-95`. A renderer
 exists only where the embedder provides one. In browsers that needs
@@ -278,6 +286,99 @@ Firefox and WebKit builds; native iOS Safari is unverified. On Node it needs
 Without a renderer, context creation answers `-19`. The device addresses
 group memory only while the machine has a single memory-group backing,
 because records name backing offsets, not groups.
+
+## GPU command submission version 2
+
+Module `kandelo.kgpu.v2` supplies `__kandelo_kgpu_v2`, with v1's
+signature, errors and blocking rules:
+
+```text
+(arg: pointer, size: i32, op: i32) -> i32
+```
+
+It is the interface the Rust GL driver (`crates/kandelo-gl`) uses from
+Rust GPU slice 5 on. Its structs are in `crates/shared/src/kgpu.rs`,
+generated into `crates/kgpu-stream/include/kandelo/kgpu_v2.h`. That header
+is outside the sysroot on purpose: the sysroot is a build input of every
+package, so a header there would re-key them all. Slice 8 moves it.
+
+| op | name | struct | bytes |
+|---|---|---|---|
+| 1 | `KGPU2_OP_CONTEXT_CREATE` | `kgpu2_context_create` (v1's) | 8 |
+| 2 | `KGPU2_OP_CONTEXT_DESTROY` | `kgpu2_context_destroy` (v1's) | 8 |
+| 3 | `KGPU2_OP_SUBMIT` | `kgpu2_submit` (v1's layout; `buffers_addr` names `kgpu2_buffer` entries) | 40 |
+| 4 | `KGPU2_OP_WAIT` | `kgpu2_wait` (v1's) | 24 |
+| 5 | `KGPU2_OP_CONTEXT_STATUS` | `kgpu2_context_status { context, flags, status /*out*/, reset /*out*/ }` | 16 |
+| 6 | `KGPU2_OP_FENCE_EXPORT` | `kgpu2_fence_export { context, flags, seqno, fd /*out*/, pad }` | 24 |
+
+- **Buffer entries.** `kgpu2_buffer { addr: u64, len: u32, access: u32,
+  fd: i32, handle: u32 }` is 24 bytes. A memory entry has `fd` -1 and
+  `handle` 0; any other value there is `-22`. A BO entry has
+  `access & KGPU_ACCESS_BO` (4), `addr` 0 and `len` 0, and names the BO by
+  a DRM fd with its GEM handle, or by a PRIME fd with `handle` 0. Until
+  slice 5 Task 6 a BO entry answers `-95`, and the submission commits
+  nothing.
+- **Fence export** answers `-95` until slice 5 Task 5.
+- **Context status** answers from what the kernel stored, with no GPU
+  work. `status` is 0 for a live context, else the negative errno it was
+  lost with: the executor's own (`-71` a refused call, `-12` out of GPU
+  memory, `-95` a renderer below the driver's limits), or `-5` for a lost
+  renderer or a device reset. `reset` is the reset class:
+  `KGPU_RESET_NONE` (0) while live, `KGPU_RESET_GUILTY` (1) for a fault of
+  the context's own work, `KGPU_RESET_UNKNOWN` (3) for `-5`.
+  `KGPU_RESET_INNOCENT` (2) is defined but never produced: one context's
+  fault changes no other context. A context keeps its first loss's
+  status: a later reset does not overwrite a fault the executor already
+  reported. A context destroyed or never created answers `-2`, another
+  process's `-1`, and a nonzero `flags` `-22`.
+
+**Request.** The process worker serves the import with kernel-host request
+`extension_requests::KGPU_V2` (603) and an InOut descriptor sized by
+`size`, as v1's 602. It answers `-22` before issuing the request unless
+`size` is the op's struct size in `KGPU2_OP_ARG_SIZES` (generated into
+`host/src/generated/abi.ts`). Both requests reach the one kernel device:
+a v1 program and a v2 program share its contexts' rules, sequence
+numbers and outbox, and each sees only its own interface's ops and
+sizes. v1's ops 5 and 6 stay `-22`.
+
+**Link allowance.** `__kandelo_kgpu_v2` is not in
+`libc/glue/kandelo-link-imports.txt` (`linkAllowance: false` in
+`abi/program-extensions.json`). That file is a build input of every
+package. The Rust driver names the import's module itself
+(`#[link(wasm_import_module = "kandelo.kgpu.v2")]`), which wasm-ld accepts
+without the allowance (`v2_import_links_without_allowance` in
+`host/test/kgpu-gl-link.test.ts`). C code including `kgpu_v2.h` gets the
+same through its `import_module` attribute. Slice 8 adds v2 to the
+allowance in its world rebuild.
+
+**Loss and restart (ruling G6).** A device reset (`kernel_kgpu_reset`)
+answers the restart delay the kernel decided: 100 ms if this is at most
+the third reset in the trailing 60 s of host monotonic time
+(`RESTART_LIMIT`, `RESTART_WINDOW_NS` in `crates/runtime-core/src/dri/kgpu`),
+else -1, and the device stays down. The kernel worker's `KgpuHost` only
+obeys it: after the delay it starts a new GPU worker and sets the renderer
+once that worker is ready, and the kernel then replays the device state to
+it. In slice 5 Task 4 that replay covers contexts, which need nothing: every
+context of the dead executor is lost, and a guest that wants one again
+creates it. Until the renderer is set again, context creation answers
+`-19`. `BrowserKernel.restartGpu()` and `NodeKernelHost.restartGpu()` are
+the manual restart for a device the kernel kept down.
+
+**Guest robustness.** The driver reports a reset through
+`GL_EXT_robustness` and `EGL_EXT_create_context_robustness`. When a kgpu
+call answers `-5`, it asks the context's status once and writes
+`kandelo-gl: <call>: GPU context lost: <errno name> (<meaning>)`. With
+`EGL_LOSE_CONTEXT_ON_RESET_EXT`, `glGetGraphicsResetStatusEXT` reports the
+reset once (`GL_GUILTY_CONTEXT_RESET_EXT` or
+`GL_UNKNOWN_CONTEXT_RESET_EXT`), then `GL_NO_ERROR`; it answers from the
+driver's model, with no kgpu call, so it learns of a loss only at the next
+kgpu call the driver already makes (a submit, a wait or a flush poll).
+With the default `EGL_NO_RESET_NOTIFICATION_EXT` it always answers
+`GL_NO_ERROR`, though the context is lost all the same.
+
+**Status.** Served beside v1 on Node and in browsers, and in the
+implemented-extension and grouped-worker lists. v2 is frozen when the Rust
+GPU slice 5 batch merges: any later change is a new version.
 
 See [optional source-line maps](fork-instrumentation.md#optional-source-line-maps)
 and the [Rust debugging workflow](rust-target.md#source-diagnostics-and-backtraces).

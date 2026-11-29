@@ -1008,9 +1008,10 @@ These are open limits of the stack or of this record, not results.
   6 to 10 GPix/s on Chromium (Slice 5 Task 2, above). That is the rate of
   a queue eight submissions deep behind WebGL, not of a native driver, and
   only `performance.blend` on Chromium has been rerun.
-- **A WebGL context loss ends kgpu for the run.** After a renderer loss
-  every later case of the chunk fails at its first GL object, because the
-  device is not restarted (architecture, Known gaps).
+- **A WebGL context loss resets the device.** Since slice 5 Task 4 the
+  kernel restarts it, at most three times in 60 s. Whether the later cases
+  of a dEQP chunk that met a loss recover has not been run; dEQP-EGL
+  robustness runs in slice 5 Task 11.
 - **Seamless cube filtering.** WebGL 2 filters cube maps across face
   edges (ES 3.0.6 §3.8.9.1) and cannot turn it off; GLES 2.0 filters each
   face alone. `LINEAR` cube sampling near a face edge differs (slice 4b

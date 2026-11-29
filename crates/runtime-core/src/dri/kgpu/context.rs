@@ -35,6 +35,32 @@ pub struct Context {
     /// The executor that knew the context is gone (`KgpuDevice::reset`). A
     /// replacement executor never saw it, so destroying it sends nothing.
     pub detached: bool,
+    /// Why the context was lost, for `KGPU2_OP_CONTEXT_STATUS` (ruling
+    /// G6): 0 while live, else the first loss's negative errno -- the
+    /// executor's own, or `-EIO` for a device fault or reset.
+    pub lost_status: i32,
+    /// The first loss's `KGPU_RESET_*` class.
+    pub reset: u32,
+}
+
+impl Context {
+    /// Record the context's first loss; a later report of the same loss
+    /// (the executor's after the kernel's own fault, or a reset after an
+    /// executor fault) keeps the first cause.
+    pub fn note_loss(&mut self, status: i32) {
+        if self.lost_status != 0 {
+            return;
+        }
+        // A loss is always an error; a nonnegative status from the host is
+        // read as a lost device rather than as success.
+        let status = if status < 0 { status } else { -(Errno::EIO as i32) };
+        self.lost_status = status;
+        self.reset = if status == -(Errno::EIO as i32) {
+            wasm_posix_shared::kgpu::KGPU_RESET_UNKNOWN
+        } else {
+            wasm_posix_shared::kgpu::KGPU_RESET_GUILTY
+        };
+    }
 }
 
 pub struct Contexts {
@@ -66,6 +92,8 @@ impl Contexts {
                 lost: false,
                 released: false,
                 detached: false,
+                lost_status: 0,
+                reset: wasm_posix_shared::kgpu::KGPU_RESET_NONE,
             },
         );
         Ok(id)

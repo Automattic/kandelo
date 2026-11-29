@@ -18,6 +18,7 @@ export type {
   GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -64,6 +65,7 @@ import type {
   GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -391,6 +393,7 @@ export type MainToKernelMessage =
   | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
+  | RestartGpuRequestMessage
   | SignalProcessMessage
   | EnumProcsRequestMessage
   | ReadProcMapsRequestMessage

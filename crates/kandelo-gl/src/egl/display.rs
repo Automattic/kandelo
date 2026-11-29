@@ -18,12 +18,17 @@ use core::ffi::CStr;
 
 const ENODEV: i32 = 19;
 const EOPNOTSUPP: i32 = 95;
+const EIO: i32 = 5;
 
 pub const VENDOR: &CStr = c"Kandelo";
 /// Display and client version alike: `<major>.<minor> <vendor info>`.
 pub const VERSION: &CStr = c"1.5 kandelo-gl";
 pub const CLIENT_APIS: &CStr = c"OpenGL_ES";
-pub const DISPLAY_EXTENSIONS: &CStr = c"EGL_KHR_surfaceless_context EGL_KHR_no_config_context";
+/// `EGL_EXT_create_context_robustness` (ruling G6): robust buffer access,
+/// which WebGL 2 guarantees, and a reset notification strategy, which
+/// `GL_EXT_robustness` reports.
+pub const DISPLAY_EXTENSIONS: &CStr =
+    c"EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_create_context_robustness";
 /// The client extensions. `EGL_MESA_platform_surfaceless` needs EGL 1.5 or
 /// `EGL_EXT_platform_base`; the client version is 1.5, so the core
 /// `eglGetPlatformDisplay` serves it. `EGL_EXT_platform_base` is not
@@ -151,7 +156,14 @@ fn probe(dev: &mut impl Device) -> Result<()> {
     let accepted = dev
         .submit(context, &header[..len], &[])
         .and_then(|seqno| dev.wait(context, seqno, -1))
-        .map_err(|errno| super::context::report_kgpu_failure("eglInitialize", "probe", errno));
+        .map_err(|errno| {
+            // A loss names the executor's errno, as a context's does (G6).
+            if errno == -EIO {
+                super::context::report_context_lost(dev, "eglInitialize", context);
+            } else {
+                super::context::report_kgpu_failure("eglInitialize", "probe", errno);
+            }
+        });
     let destroyed = dev.context_destroy(context).map_err(|errno| {
         crate::diag(format_args!("eglInitialize: kgpu context destroy failed: {}", crate::Errno(errno)));
     });

@@ -202,6 +202,10 @@ egl_tokens! {
     EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY = 0x31BD;
     EGL_NO_RESET_NOTIFICATION = 0x31BE;
     EGL_LOSE_CONTEXT_ON_RESET = 0x31BF;
+    // EGL_EXT_create_context_robustness's names for an OpenGL ES context;
+    // the strategy values are the EGL 1.5 ones above.
+    EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT = 0x30BF;
+    EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT = 0x3138;
 
     EGL_OPENGL_ES_API = 0x30A0;
     EGL_OPENVG_API = 0x30A1;

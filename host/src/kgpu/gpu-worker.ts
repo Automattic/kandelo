@@ -126,8 +126,11 @@ function validInit(message: unknown): message is GpuWorkerInit {
     && (m.executorBytes instanceof ArrayBuffer || typeof m.executorUrl === "string");
 }
 
-async function openRenderer(init: GpuWorkerInit, onLost: () => void): Promise<KgpuBackend> {
-  if (init.renderer === "null") return createNullBackend();
+/** The renderer's backend, and (specs only, `testHooks`) how to lose its
+ * WebGL context on purpose. */
+async function openRenderer(init: GpuWorkerInit, onLost: () => void):
+    Promise<{ backend: KgpuBackend; loseContext?: () => void }> {
+  if (init.renderer === "null") return { backend: createNullBackend() };
   let context: KgpuWebgl2Context | null;
   if (init.webgl2Factory !== undefined) {
     const factory = await import(/* @vite-ignore */ init.webgl2Factory) as { createWebGL2Context?: () => KgpuWebgl2Context };
@@ -137,7 +140,10 @@ async function openRenderer(init: GpuWorkerInit, onLost: () => void): Promise<Kg
     context = createOffscreenWebgl2();
   }
   if (!context) throw new Error("this realm cannot create a WebGL 2 context");
-  return createWebgl2Backend(context, onLost, { checkEachCall: init.checkEachCall === true });
+  const backend = createWebgl2Backend(context, onLost, { checkEachCall: init.checkEachCall === true });
+  const gl = context.gl as { getExtension?(name: string): { loseContext(): void } | null };
+  const extension = init.testHooks?.loseContextAfter === undefined ? null : gl.getExtension?.("WEBGL_lose_context") ?? null;
+  return extension ? { backend, loseContext: () => extension.loseContext() } : { backend };
 }
 
 /** Start the worker from its init message; `report` reaches the kernel
@@ -150,13 +156,18 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
   try {
     let shell: GpuShell | null = null;
     let lostBeforeStart = false;
-    const backend = await openRenderer(init, () => {
+    const { backend, loseContext } = await openRenderer(init, () => {
       if (shell) shell.rendererLost();
       else lostBeforeStart = true;
     });
     const bytes = init.executorBytes ?? await (await fetch(init.executorUrl!)).arrayBuffer();
     const memory = new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES });
     shell = new GpuShell(init, backend, memory, fail);
+    const after = init.testHooks?.loseContextAfter;
+    if (after !== undefined) {
+      if (!loseContext) throw new Error("testHooks.loseContextAfter needs WEBGL_lose_context");
+      shell.loseContextAfter(after, loseContext);
+    }
     const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() });
     shell.attach(instance.exports as unknown as ExecutorExports);
     if (lostBeforeStart || backend.isLost()) throw new Error(RENDERER_LOST);
@@ -203,6 +214,10 @@ export class GpuShell {
   #pollTimer: ReturnType<typeof setTimeout> | null = null;
   /** The renderer is gone (a lost WebGL context). */
   #rendererLost = false;
+  /** Specs only (`GpuWorkerInit.testHooks`): records left before the
+   * worker loses its WebGL context on purpose, and how. */
+  #loseAfter = -1;
+  #loseContext: (() => void) | null = null;
 
   // Plain fields, not parameter properties: Node's type stripping cannot
   // emit those.
@@ -556,6 +571,13 @@ export class GpuShell {
     this.fail(new Error(RENDERER_LOST));
   }
 
+  /** Specs only: lose the WebGL context, as a browser may at any time,
+   * once `records` more records have been handled. */
+  loseContextAfter(records: number, lose: () => void): void {
+    this.#loseAfter = records;
+    this.#loseContext = lose;
+  }
+
   /** Doorbell, and the poll timer: move every record and completion that
    * can move now. */
   pump(): void {
@@ -691,6 +713,7 @@ export class GpuShell {
       this.#live.delete(context);
       this.#lost.delete(context);
     }
+    if (this.#loseAfter > 0 && --this.#loseAfter === 0) this.#loseContext!();
   }
 
   /** Copy a submit's stream bytes, extent by extent, from the group backing

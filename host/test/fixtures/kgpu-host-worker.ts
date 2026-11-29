@@ -24,7 +24,12 @@ const { scenario, renderer } = workerData as { scenario: string; renderer: 'webg
  * another kgpu program (host/test/kgpu-gl-link.test.ts, the EGL cases of
  * host/test/kgpu-host.test.ts) with no arguments. */
 const program: string = workerData.program ?? '/bin/kgpu-host';
-const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie'].includes(scenario);
+const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie', 'robust-crash'].includes(scenario);
+/** Scenarios that show the device down after a reset hold the restarted
+ * worker too: the kernel restarts the device 100 ms after a reset (ruling
+ * G6), and the renderer is set only once that worker is ready, so holding
+ * its init keeps the down state observable for as long as the case needs. */
+const holdRestart = ['crash-exit', 'lose'].includes(scenario);
 /** The `zombie` scenario's first GPU worker outlives `terminate()`, as a
  * browser worker can (R21/R22): terminating it only resolves, and `crash`
  * raises an error event the GPU host sees as the worker failing. */
@@ -36,10 +41,24 @@ const loseFirst = scenario === 'lose';
 /** The first GPU worker of a holding scenario: its init message is held
  * until `release`, and `kill` terminates it without the GPU host asking. */
 let held: { release(): void; kill(): Promise<number>; crash(): void } | undefined;
+/** The restarted worker of a `holdRestart` scenario, held the same way. */
+let heldRestart: { release(): void } | undefined;
 function createGpuWorker(): WorkerHandle {
   const real = createNodeGpuWorker();
+  if (holdRestart && held && !heldRestart) {
+    let queue: [unknown, Transferable[] | undefined][] | null = [];
+    heldRestart = { release() { const q = queue!; queue = null; for (const [m, t] of q) real.postMessage(m, t); } };
+    return {
+      postMessage(message: unknown, transfer?: Transferable[]) { if (queue) queue.push([message, transfer]); else real.postMessage(message, transfer); },
+      on: ((event: string, handler: (...args: any[]) => void) => real.on(event as 'exit', handler)) as WorkerHandle['on'],
+      off: ((event: string, handler: (...args: any[]) => void) => real.off(event as 'exit', handler)) as WorkerHandle['off'],
+      terminate: () => real.terminate(),
+    };
+  }
   if (!hold || held) return real;
-  let queue: [unknown, Transferable[] | undefined][] | null = [];
+  // `robust-crash` keeps only the kill handle: its worker must run the
+  // eglInitialize probe, so its init is not held.
+  let queue: [unknown, Transferable[] | undefined][] | null = scenario === 'robust-crash' ? null : [];
   const rewrite = (message: unknown) => {
     const init = message as { webgl2Factory?: string };
     if (loseFirst && typeof init?.webgl2Factory === 'string') init.webgl2Factory += '?lose=first-clear';
@@ -105,7 +124,8 @@ async function execute() {
     return lines(pid, prefix)[0]!;
   };
   /** Launch `program` grouped; `exited` settles when its exit publishes. */
-  const launch = async (...args: string[]) => {
+  const launch = (...args: string[]) => launchPath(program, ...args);
+  const launchPath = async (program: string, ...args: string[]) => {
     const pid = await retry(() => kernel.createProcess(CAPTURED_STDIO));
     if (args[0] === 'lose') await retry(() => kernel.installHostStdinPipe(pid));
     let done = false;
@@ -132,6 +152,13 @@ async function execute() {
     }
   };
   const status = () => kernel.kgpuStatus();
+  /** The kernel's automatic restart has started the second GPU worker. */
+  const restartStarted = async () => {
+    for (const deadline = Date.now() + 30_000; (status()?.workersStarted ?? 0) < 2;) {
+      if (Date.now() > deadline) throw Error(`no automatic restart: ${JSON.stringify(debug())}`);
+      await sleep(10);
+    }
+  };
   debug = () => ({ stdout: Object.fromEntries(stdout), stderr, fatal, diagnostics, status: status() });
 
   note(scenario);
@@ -179,9 +206,13 @@ async function execute() {
       await held!.kill();
       result.code = await within(p.exited, 30_000, 'exit after kill');
       result.exitedAfterKill = p.done();
+      // The kernel's 100 ms restart has started a new worker, whose init
+      // is held: the renderer stays unset until it is ready.
+      await restartStarted();
       const create = await launch('create');
       await within(create.exited, 30_000, 'create exit');
       result.createAfterReset = lines(create.pid, 'create')[0]?.[0];
+      heldRestart!.release();
       await kernel.restartKgpu();
       const again = await launch('clear');
       await within(again.exited, 60_000, 'clear after restart');
@@ -223,19 +254,37 @@ async function execute() {
     held!.release();
     await waitFor(p.pid, 'wait');
     // The lost renderer must take the device down through the worker's
-    // failure and the kernel reset, with no help from the test.
-    for (const deadline = Date.now() + 30_000; status()!.state !== 'down';) {
-      if (Date.now() > deadline) throw Error(`no reset after the renderer was lost: ${JSON.stringify(debug())}`);
-      await sleep(10);
-    }
+    // failure and the kernel reset, with no help from the test; the
+    // kernel's restart then starts a new worker, held here.
+    await restartStarted();
     kernel.appendStdinData(p.pid, new Uint8Array([0x67]));
     result.code = await within(p.exited, 30_000, 'exit after loss');
     result.stdout = p.out();
+    heldRestart!.release();
     await kernel.restartKgpu();
     const again = await launch('clear');
     await within(again.exited, 60_000, 'clear after restart');
     result.createAfterRestart = lines(again.pid, 'create')[0]?.[0];
     result.pixelsAfterRestart = lines(again.pid, 'pixel');
+  } else if (scenario === 'robust-crash') {
+    // kgpu-egl-robust clears and finishes frame after frame; once it is
+    // rendering, its GPU worker is killed. The program prints the reset
+    // status at its next glFinish and exits, and the kernel restarts the
+    // device by itself (ruling G6).
+    const p = await launch('1000000');
+    await waitFor(p.pid, 'strategy');
+    await sleep(100);
+    result.exitedBeforeKill = p.done();
+    await held!.kill();
+    result.code = await within(p.exited, 30_000, 'exit after kill');
+    result.stdout = p.out();
+    await restartStarted();
+    // No embedder call starts a worker here: restartKgpu only waits for
+    // the one the kernel's restart started to be ready.
+    await kernel.restartKgpu();
+    const again = await launchPath('/bin/kgpu-egl-clear');
+    result.againCode = await within(again.exited, 60_000, 'clear after the restart');
+    result.againStdout = again.out();
   } else throw Error('unknown scenario ' + scenario);
   result.imagesAfter = await images();
   result.pinnedAfter = await pinned();

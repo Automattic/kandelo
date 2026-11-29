@@ -71,7 +71,7 @@ beforeAll(async () => {
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-host', grouped(new URL('./fixtures/kgpu-host.c', import.meta.url), [streamInclude]), 0o755);
-    for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo', 'kgpu-egl-triangle']) {
+    for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo', 'kgpu-egl-triangle', 'kgpu-egl-robust']) {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }
     fs.writeFile('/bin/kgpu-egl-state', grouped(new URL('./fixtures/kgpu-egl-state.c', import.meta.url), [glArchive]), 0o755);
@@ -212,6 +212,28 @@ describe('kgpu host', () => {
     expect(r.waitedWhileHeld).toBe(false);
     expect(lines(r.stdout, 'wait')).toEqual([[-EIO]]);
     expect(r.status.resets).toBe(1);
+    expect(r.pinnedAfter).toBe(0);
+  }, 240_000);
+
+  it('worker_crash_restarts_device', async () => {
+    // Slice 5 Task 4 (ruling G6): kgpu-egl-robust asks for
+    // GL_LOSE_CONTEXT_ON_RESET_EXT and renders frame after frame; its GPU
+    // worker is killed meanwhile. The program reports the reset the kernel recorded,
+    // and the kernel restarts the device by itself: a second program then
+    // clears and reads back on the new worker.
+    const r = await scenario('robust-crash', 'webgl2', { program: '/bin/kgpu-egl-robust', stderr: 'any' });
+    expect(r.exitedBeforeKill).toBe(false);
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.stdout).toContain('extensions 1 1\n');
+    expect(r.stdout).toContain('strategy 0x8252 robust 0\n');
+    expect(r.stdout).toContain('reset 0x8255\n');
+    expect(r.stderr).toBe('kandelo-gl: glFinish: GPU context lost: EIO (renderer lost or device reset)\n');
+    expect(r.againCode, r.againStdout).toBe(0);
+    expect(r.againStdout).toBe([...[0, 63, 127].map(i => `pixel ${i} 51 102 153 255`), 'egl ok', ''].join('\n'));
+    // One reset, and exactly one more worker: the kernel's restart, not an
+    // embedder's.
+    expect(r.status.resets).toBe(1);
+    expect(r.status.workersStarted).toBe(2);
     expect(r.pinnedAfter).toBe(0);
   }, 240_000);
 
@@ -369,7 +391,8 @@ describe('kandelo-gl on the kgpu host', () => {
     // the 4096 kandelo-gl reports, so the executor refuses every context
     // (ENOTSUP) and the probe's wait sees the context lost.
     const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-clear', stderr: 'any', double: '?limits=low' });
-    expect(r.stderr).toBe('kandelo-gl: eglInitialize: GPU context lost\n');
+    // The driver asks the kernel why (ruling G6) and names the executor's errno.
+    expect(r.stderr).toBe('kandelo-gl: eglInitialize: GPU context lost: EOPNOTSUPP (renderer below limits)\n');
     expect(r.stdout).toBe('kgpu-egl-clear: eglInitialize failed: 0x3001\n');
     expect(r.code).toBe(1);
     expect(r.status.resets).toBe(0);
@@ -385,7 +408,7 @@ describe('kandelo-gl on the kgpu host', () => {
     expect(r.exitedWhileHeld).toBe(false);
     // The wait fails with EIO: one diagnostic, EGL stays uninitialized,
     // and the program exits.
-    expect(r.stderr).toBe('kandelo-gl: eglInitialize: GPU context lost\n');
+    expect(r.stderr).toBe('kandelo-gl: eglInitialize: GPU context lost: EIO (renderer lost or device reset)\n');
     expect(r.stdout).toBe('kgpu-egl-clear: eglInitialize failed: 0x3001\n');
     expect(r.code).toBe(1);
     expect(r.status.resets).toBe(1);

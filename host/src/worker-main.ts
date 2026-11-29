@@ -61,9 +61,11 @@ import {
   CH_SYSCALL,
   CH_TOTAL_SIZE,
   EXTENSION_REQUEST_KGPU_V1,
+  EXTENSION_REQUEST_KGPU_V2,
   EXTENSION_REQUEST_KLOG_V1,
   HOST_INTERCEPTED_SYSCALLS,
   KGPU_OP_ARG_SIZES,
+  KGPU2_OP_ARG_SIZES,
   POSIX_ARG_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
@@ -152,6 +154,9 @@ import {
   KGPU_IMPORT,
   KGPU_INVALID_ARGUMENT,
   KGPU_MODULE,
+  KGPU2_IMPORT,
+  KGPU2_INVALID_ARGUMENT,
+  KGPU2_MODULE,
   KLOG_IMPORT,
   KLOG_INVALID_ARGUMENT,
   KLOG_MODULE,
@@ -1214,9 +1219,23 @@ export function buildDlopenImports(
     ]);
     return errno !== 0 ? -errno : result;
   };
+  // `kandelo.kgpu.v2`: the same device through request 603, with v2's op
+  // set and sizes (ruling G7); the kernel decides every op.
+  const kgpu2Import = (arg: number | bigint, size: number, op: number): number => {
+    if (!Object.hasOwn(KGPU2_OP_ARG_SIZES, op) || KGPU2_OP_ARG_SIZES[op] !== size) {
+      return KGPU2_INVALID_ARGUMENT;
+    }
+    const { result, errno } = invokeChannelSyscall(EXTENSION_REQUEST_KGPU_V2, [
+      arg,
+      size,
+      op,
+    ]);
+    return errno !== 0 ? -errno : result;
+  };
   const extensionImports: WebAssembly.Imports = {
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [KGPU_MODULE]: { [KGPU_IMPORT]: kgpuImport },
+    [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
     ...(stackProgramBytes === undefined ? {} : {
       [STACK_MODULE]: {
         [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,

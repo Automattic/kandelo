@@ -9674,19 +9674,25 @@ export class CentralizedKernelWorker {
    * lose every context, release every pin and discard the outbox
    * (`kernel_kgpu_reset`, Ruling R15). Never call it while a worker could
    * still touch group memory. Parked waits are decided by the wake drain.
+   * Returns the kernel's restart delay in ms, or -1 to stay down.
    */
-  resetKgpu(): void {
+  resetKgpu(): number {
+    let delay = -1;
     this.#runImmediateKernelEntry("reset kgpu device", entry => {
-      const reset = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_reset as (() => void) | undefined;
+      const reset = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_reset as (() => number) | undefined;
       if (typeof reset !== "function") throw new Error("kernel has no kernel_kgpu_reset export");
-      reset();
+      // The kernel's restart decision (ruling G6): a delay in ms, or -1.
+      delay = reset() | 0;
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return undefined;
     });
+    return delay;
   }
 
   /** Start a new GPU worker after a reset and set the renderer again once it
-   * is ready; nothing without a configured renderer. */
+   * is ready; nothing without a configured renderer. The kernel restarts
+   * the device by itself after a reset unless its restart limit was
+   * reached; this is the embedder's manual restart. */
   restartKgpu(): Promise<void> {
     return this.#kgpuHost?.restart() ?? Promise.resolve();
   }

@@ -446,6 +446,17 @@ pub struct State {
     /// The sticky error flag (§2.5): the first error since the last
     /// `glGetError`.
     error: GLenum,
+    /// GL_EXT_robustness (ruling G6): whether the context was created with
+    /// robust buffer access, which WebGL 2 always provides.
+    robust_access: bool,
+    /// `GL_LOSE_CONTEXT_ON_RESET_EXT` rather than the default
+    /// `GL_NO_RESET_NOTIFICATION_EXT`.
+    lose_context_on_reset: bool,
+    /// The reset `glGetGraphicsResetStatusEXT` has yet to report (a
+    /// `GL_*_CONTEXT_RESET_EXT`), or `GL_NO_ERROR`. It is set when the
+    /// driver learns of the loss, at a kgpu call it already makes, and
+    /// reported once.
+    pending_reset: GLenum,
     // 6.2 Vertex array data.
     attribs: [Attrib; MAX_VERTEX_ATTRIBS],
     /// The vertex array state the executor holds, as encoded so far.
@@ -603,8 +614,17 @@ impl Default for State {
 
 impl State {
     pub fn new() -> Self {
+        Self::with_robustness(false, false)
+    }
+
+    /// A context's state with its `EGL_EXT_create_context_robustness`
+    /// choices.
+    pub fn with_robustness(robust_access: bool, lose_context_on_reset: bool) -> Self {
         Self {
             error: GL_NO_ERROR,
+            robust_access,
+            lose_context_on_reset,
+            pending_reset: GL_NO_ERROR,
             attribs: [ATTRIB; MAX_VERTEX_ATTRIBS],
             vertex_sent: super::draw::VertexSent::new(),
             array_buffer: 0,
@@ -1963,6 +1983,28 @@ impl State {
 
     /// `glGet*` of `pname`, or `None` if it is not one (`GL_INVALID_ENUM`
     /// for the caller to record).
+    /// The context was lost with kgpu reset class `reset`
+    /// (`KGPU_RESET_*`): remember what `glGetGraphicsResetStatusEXT` will
+    /// report. Without `GL_LOSE_CONTEXT_ON_RESET_EXT` it reports nothing
+    /// (EXT_robustness: `NO_RESET_NOTIFICATION_EXT` answers `GL_NO_ERROR`),
+    /// though the context is lost all the same.
+    pub fn note_reset(&mut self, reset: u32) {
+        if !self.lose_context_on_reset || self.pending_reset != GL_NO_ERROR {
+            return;
+        }
+        self.pending_reset = match reset {
+            crate::kgpu::KGPU_RESET_GUILTY => GL_GUILTY_CONTEXT_RESET_EXT,
+            crate::kgpu::KGPU_RESET_INNOCENT => GL_INNOCENT_CONTEXT_RESET_EXT,
+            _ => GL_UNKNOWN_CONTEXT_RESET_EXT,
+        };
+    }
+
+    /// `glGetGraphicsResetStatusEXT`: the pending reset, once, then
+    /// `GL_NO_ERROR`. A model answer, with no kgpu call.
+    pub fn take_reset_status(&mut self) -> GLenum {
+        core::mem::replace(&mut self.pending_reset, GL_NO_ERROR)
+    }
+
     pub fn query(&self, pname: GLenum) -> Option<Value> {
         let fbs = self.snapshot();
         let color = fbs.color;
@@ -1972,6 +2014,12 @@ impl State {
         let [front, back] = &self.stencil;
         let unit = self.active_texture;
         Some(match pname {
+            GL_RESET_NOTIFICATION_STRATEGY_EXT => Value::enumerant(if self.lose_context_on_reset {
+                GL_LOSE_CONTEXT_ON_RESET_EXT
+            } else {
+                GL_NO_RESET_NOTIFICATION_EXT
+            }),
+            GL_CONTEXT_ROBUST_ACCESS_EXT => Value::bool(self.robust_access),
             GL_ARRAY_BUFFER_BINDING => Value::Uint(self.array_buffer),
             GL_ELEMENT_ARRAY_BUFFER_BINDING => Value::Uint(self.element_array_buffer),
             GL_VIEWPORT => Value::ints(self.viewport),

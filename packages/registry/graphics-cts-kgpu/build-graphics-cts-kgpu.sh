@@ -62,7 +62,8 @@ cmake -S "$src" -B "$build" \
 cmake --build "$build" --target deqp-gles2 --parallel "$build_jobs"
 # The linked program reaches the GPU only through the Rust driver: its
 # imports are the kernel's, the C runtime's env imports, and the one
-# kandelo.kgpu.v1 entry point, and no import names GL or EGL.
+# kandelo.kgpu.v2 entry point (the driver's interface since Rust GPU slice
+# 5), and no import names GL or EGL.
 python3 - "$build/modules/gles2/deqp-gles2.wasm" <<'PY'
 import re
 import sys
@@ -113,12 +114,12 @@ while at < len(data):
             imports.append((module, field))
     at += size
 modules = {module for module, _ in imports}
-bad = sorted(modules - {"env", "kernel", "kandelo.kgpu.v1"})
-gl = sorted(f"{m}.{f}" for m, f in imports if re.search(r"(^|[._])e?gl", f, re.I) and m != "kandelo.kgpu.v1")
-kgpu = sorted(f for m, f in imports if m == "kandelo.kgpu.v1")
-if bad or gl or kgpu != ["__kandelo_kgpu_v1"]:
+bad = sorted(modules - {"env", "kernel", "kandelo.kgpu.v2"})
+gl = sorted(f"{m}.{f}" for m, f in imports if re.search(r"(^|[._])e?gl", f, re.I) and m != "kandelo.kgpu.v2")
+kgpu = sorted(f for m, f in imports if m == "kandelo.kgpu.v2")
+if bad or gl or kgpu != ["__kandelo_kgpu_v2"]:
     raise SystemExit(f"deqp-gles2.wasm GPU imports are not the Rust driver's: modules {bad}, GL names {gl}, kgpu {kgpu}")
-print(f"deqp-gles2.wasm: {len(imports)} imports; GPU only through kandelo.kgpu.v1")
+print(f"deqp-gles2.wasm: {len(imports)} imports; GPU only through kandelo.kgpu.v2")
 PY
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 source "$repo_root/scripts/install-local-binary.sh"

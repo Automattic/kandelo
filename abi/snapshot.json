@@ -1598,6 +1598,17 @@
             "type": "arg"
           }
         }
+      ],
+      "603": [
+        {
+          "argIndex": 0,
+          "direction": "inout",
+          "required": true,
+          "size": {
+            "argIndex": 1,
+            "type": "arg"
+          }
+        }
       ]
     }
   },
@@ -4776,7 +4787,7 @@
     {
       "kind": "func",
       "name": "kernel_kgpu_reset",
-      "signature": "() -> ()"
+      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
