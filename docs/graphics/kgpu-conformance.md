@@ -811,11 +811,13 @@ body had run with sane values; that record is in this file's history.
 
 These are open limits of the stack or of this record, not results.
 
-- **WebKit `color_clear`.** Seven cases fail on WebKit only. The guest
-  driver's `glClear` runs wrongly there after a long history: a confirmed
-  JavaScriptCore defect
+- **WebKit `color_clear`.** Through slice 4b Task 6c, seven cases failed
+  on WebKit only: the guest driver's `glClear` ran wrongly there after a
+  long history, a confirmed JavaScriptCore defect
   ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)),
-  with no workaround (above).
+  with no workaround (above). In the Task 7 run (WebKit at `18bff107bb`)
+  all 19 passed: that build did not hit the defect, and why was not
+  examined. The defect is unchanged, so a later build can meet it again.
 - **Stream retention is bounded by polling, not capped.** The driver keeps
   each submitted stream and upload staging copy until it retires. A flush
   holding eight streams, or more than 16 MiB of staging, polls the oldest;

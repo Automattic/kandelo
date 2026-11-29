@@ -8844,8 +8844,10 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
 - **The per-flush poll is unmeasured.** A flush that holds eight submitted
   streams, or more than 16 MiB of upload staging, makes one zero-timeout
   `kgpu wait` to retire the oldest. No benchmark has measured it.
-- **WebKit clears after a long history.** Seven dEQP `color_clear` cases
-  fail on WebKit 26.6 only. After about 36,000 calls the driver's
+- **WebKit clears after a long history.** Through slice 4b Task 6c, seven
+  dEQP `color_clear` cases failed on WebKit 26.6 only; in the Task 7 run
+  all 19 passed, a build that did not hit the defect for reasons not
+  examined, and the defect itself is unchanged. After about 36,000 calls the driver's
   `glClear` treats a changed scissor or color mask as unchanged, so it
   never sends the `SetState`. Chromium runs the same `deqp-gles2.wasm`
   correctly. It is a confirmed JavaScriptCore defect: on ARM64 the

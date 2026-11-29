@@ -4873,8 +4873,12 @@ compiles the same module correctly. Chromium and Firefox are correct.
 Kandelo meets it in the kgpu GL driver (`crates/kandelo-gl`): after about
 36,000 calls, `glClear` treats a changed scissor box or color mask as
 unchanged and sends no state update, so seven dEQP
-`functional.color_clear` cases fail on WebKit only
-([kgpu conformance](graphics/kgpu-conformance.md)). The shape is ordinary
+`functional.color_clear` cases failed on WebKit only through slice 4b Task
+6c ([kgpu conformance](graphics/kgpu-conformance.md)).
+In the slice 4b Task 7 run (WebKit at `18bff107bb`) all 19 passed: that
+build did not hit the defect, and why was not examined. The compiler defect
+itself is unchanged (the standalone reproduction still stands), so a later
+driver build or any other guest code can meet it again. The shape is ordinary
 compiler output, so any guest WebAssembly can produce it, and WebKit-only
 misbehavior that appears only after a long run may share the cause. There
 is no workaround in the tree; the registry entry lists the platform-level

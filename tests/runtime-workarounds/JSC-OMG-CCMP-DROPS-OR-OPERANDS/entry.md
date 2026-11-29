@@ -75,8 +75,12 @@ same cause.
 
 None. No code in the tree works around this defect, so it has no tagged
 sites; the two documents that disclose it are listed in
-`sites_without_tags`. WebKit stays at 12 Pass, 7 Fail on
-`functional.color_clear`.
+`sites_without_tags`. WebKit stayed at 12 Pass, 7 Fail on
+`functional.color_clear` through slice 4b Task 6c.
+In the slice 4b Task 7 run (WebKit at `18bff107bb`) all 19 passed: that
+build did not hit the defect, and why was not examined. The compiler defect
+itself is unchanged (the standalone reproduction still stands), so a later
+driver build or any other guest code can meet it again.
 
 The maintainer chose option 1 below on 2026-11-29: no workaround, wait for
 a WebKit fix, and revisit if the defect reaches a Safari release. The
