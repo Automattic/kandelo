@@ -214,6 +214,22 @@ export function decodeDrawState(w: Uint32Array): KgpuDrawState {
   };
 }
 
+/** `decodeDrawState`'s inverse: the 31 wire words of `d`, written into
+ * `w` from word `at`, each float as its exact float32 bits. */
+export function encodeDrawState(d: KgpuDrawState, w: Uint32Array, at = 0): void {
+  const f = new Float32Array(w.buffer, w.byteOffset, w.length);
+  const words = [d.flags, ...d.blendEquation, ...d.blendFunc];
+  words.forEach((v, i) => { w[at + i] = v; });
+  d.blendColor.forEach((v, i) => { f[at + 7 + i] = v; });
+  w[at + 11] = d.depthFunc;
+  f[at + 12] = d.depthRange[0]; f[at + 13] = d.depthRange[1];
+  w[at + 14] = d.stencilRef; w[at + 15] = d.stencilValueMask; w[at + 16] = d.stencilWritemask;
+  d.stencilOps.flat().forEach((v, i) => { w[at + 17 + i] = v; });
+  w[at + 25] = d.cullFace; w[at + 26] = d.frontFace;
+  f[at + 27] = d.polygonOffset[0]; f[at + 28] = d.polygonOffset[1];
+  f[at + 29] = d.sampleCoverageValue; f[at + 30] = d.lineWidth;
+}
+
 /** GLES 2.0's initial draw-time state, as a new kgpu context has it. */
 export const INITIAL_DRAW_STATE: KgpuDrawState = {
   flags: 0, blendEquation: [0x8006, 0x8006], blendFunc: [1, 0, 1, 0], blendColor: [0, 0, 0, 0],

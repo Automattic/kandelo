@@ -248,9 +248,10 @@ const ENOTSUP: i32 = neg(Errno::ENOTSUP);
 const EBUSY: i32 = neg(Errno::EBUSY);
 
 /// The most RGBA8 bytes a sub-copy through executor memory reads at once
-/// (module docs). The executor's memory is at most 16 MiB, of which the
-/// shell's transport buffers take about 6; 256 KiB is 16 rows of the
-/// widest image, and the converted rows take at most as much again.
+/// (module docs). The executor's memory grows to at most 256 MiB
+/// (`build-wasm.sh`), and the shell refuses any one allocation past
+/// 16 MiB (`wasm.rs`, `MAX_ALLOCATION`); 256 KiB is 16 rows of the widest
+/// image, and the converted rows take at most as much again.
 pub const COPY_CHUNK_BYTES: usize = 256 << 10;
 /// A context's surface names and which one is bound, in a fixed array so
 /// validating a stream against a scratch copy never allocates.
@@ -838,13 +839,15 @@ impl ProgramLocations {
 type LocationChanges = Vec<(u32, Option<ProgramLocations>)>;
 
 /// Ruling F9: the most bytes the executor's persistent tables may hold
-/// across every context. The executor's memory also holds the shell's
+/// across every context. The executor's memory (at most 256 MiB, with no
+/// one allocation past 16 MiB: `COPY_CHUNK_BYTES`) also holds the shell's
 /// transport buffers (about 6 MiB at most) and each stream's own work: a
 /// stream's commands (bounded by `KGPU_MAX_STREAM`), its interface copies
 /// (`prog::MAX_STREAM_INTERFACE_BYTES`), the copy-on-write clones of one
-/// context's tables while it is planned, a staged uniform run (256 KiB)
-/// and a sub-copy's chunks (`COPY_CHUNK_BYTES`). Those are bounded per
-/// stream and stay within the memory this ceiling leaves free, so their
+/// context's tables while it is planned (at most this ceiling again), a
+/// staged uniform run (256 KiB) and a sub-copy's chunks
+/// (`COPY_CHUNK_BYTES`). Those are bounded per stream and stay well within
+/// the memory this ceiling leaves free, so their
 /// allocations, including the `BTreeMap` inserts and `Cow::to_mut` clones
 /// in planning, which have no fallible form, are kept within that
 /// headroom rather than made fallible. A stream whose tables would pass
@@ -1006,7 +1009,20 @@ impl<B: Backend> Executor<B> {
             // two sides disagree about this context; it can't be trusted.
             return self.fault(h.context, h.seqno, EEXIST);
         }
-        let result = if self.backend.is_lost() {
+        // A new context's entry is accounted like its tables (Ruling F9),
+        // before the backend makes anything: with no room for it, it is
+        // lost at once, and the renderer never sees it.
+        let bytes = footprint(
+            &Textures::new(),
+            &Buffers::new(),
+            &Renderbuffers::new(),
+            &Framebuffers::default(),
+            &Programs::default(),
+            &Locations::new(),
+        );
+        let result = if self.persistent + bytes > self.ceiling {
+            Err(ENOMEM)
+        } else if self.backend.is_lost() {
             Err(EIO)
         } else {
             self.backend
@@ -1015,6 +1031,7 @@ impl<B: Backend> Executor<B> {
         };
         match result {
             Ok(()) => {
+                self.persistent += bytes;
                 self.contexts.insert(
                     h.context,
                     State::Live(Live {
@@ -1026,26 +1043,9 @@ impl<B: Backend> Executor<B> {
                         framebuffers: Framebuffers::default(),
                         programs: Programs::default(),
                         locations: Locations::new(),
-                        footprint: 0,
+                        footprint: bytes,
                     }),
                 );
-                // A new context's entry is accounted like its tables; with
-                // no room for it, it is lost at once.
-                let bytes = footprint(
-                    &Textures::new(),
-                    &Buffers::new(),
-                    &Renderbuffers::new(),
-                    &Framebuffers::default(),
-                    &Programs::default(),
-                    &Locations::new(),
-                );
-                if self.persistent + bytes > self.ceiling {
-                    return self.fault(h.context, h.seqno, ENOMEM);
-                }
-                self.persistent += bytes;
-                if let Some(State::Live(live)) = self.contexts.get_mut(&h.context) {
-                    live.footprint = bytes;
-                }
                 completion(CompletionKind::ContextReady, h, 0)
             }
             Err(status) => {
@@ -1879,8 +1879,8 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
 /// A `DrawState` WebGL 2 takes as the GLES 2.0 state it carries (module
 /// docs): GLES enumerants, clamped values in [0, 1], a depth range WebGL
 /// accepts (near at most far, WebGL 1.0 §6.12 as WebGL 2 keeps it), a
-/// positive line width, and blend factors `draw::webgl_blend_func` can
-/// give WebGL. Otherwise `EINVAL`.
+/// positive line width, finite polygon offsets, and blend factors
+/// `draw::webgl_blend_func` can give WebGL. Otherwise `EINVAL`.
 fn check_draw_state(d: &kgpu_stream::DrawState) -> Result<(), i32> {
     let unit = |v: f32| (0.0..=1.0).contains(&v);
     let [src, dst, src_a, dst_a] = d.blend_func;
@@ -1902,6 +1902,7 @@ fn check_draw_state(d: &kgpu_stream::DrawState) -> Result<(), i32> {
         && [draw::FRONT, draw::BACK, draw::FRONT_AND_BACK].contains(&d.cull_face)
         && (d.front_face == draw::CW || d.front_face == draw::CCW)
         && unit(d.sample_coverage_value)
+        && d.polygon_offset.iter().all(|v| v.is_finite())
         && d.line_width > 0.0
         && d.line_width.is_finite();
     if ok { Ok(()) } else { Err(EINVAL) }

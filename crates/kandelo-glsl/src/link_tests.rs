@@ -444,6 +444,19 @@ fn uniform_reflection_arrays_and_structs() {
     // Static uses of the built-ins.
     assert!(p.uses.position && p.uses.frag_color);
     assert!(!p.uses.frag_data && !p.uses.point_size && !p.uses.frag_coord);
+    assert!(p.uses.depth_range);
+}
+
+#[test]
+fn depth_uses_are_static_uses_in_either_stage() {
+    // The driver lowers a reversed depth range only for a program that
+    // reads neither gl_FragCoord nor gl_DepthRange (kandelo-gl draw_state).
+    let none = links(&vs("", "gl_Position = vec4(0.0);"), &fs("", "gl_FragColor = vec4(1.0);"));
+    assert!(!none.uses.frag_coord && !none.uses.depth_range);
+    let vertex = links(&vs("", "gl_Position = vec4(gl_DepthRange.far);"), &fs("", "gl_FragColor = vec4(1.0);"));
+    assert!(vertex.uses.depth_range && !vertex.uses.frag_coord);
+    let fragment = links(&vs("", "gl_Position = vec4(0.0);"), &fs("", "gl_FragColor = gl_FragCoord;"));
+    assert!(fragment.uses.frag_coord && !fragment.uses.depth_range);
 }
 
 #[test]

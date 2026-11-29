@@ -492,11 +492,16 @@ fn check_draw(c: &mut Context, call: &str, mode: GLenum, count: GLsizei) -> Resu
     if c.gl.programs().sampler_conflict().is_some() {
         return fail(c, GL_INVALID_OPERATION);
     }
+    // A boundary refuses only a draw WebGL would be asked to make: a
+    // zero-count draw draws nothing, so nothing is refused.
+    if count == 0 {
+        return Ok(false);
+    }
     if let Err(boundary) = c.gl.draw_state() {
         refuse_boundary(c, call, boundary);
         return Err(());
     }
-    Ok(count > 0)
+    Ok(true)
 }
 
 /// Review focus 1: whether each enabled array the program reads from a
@@ -626,7 +631,7 @@ pub unsafe fn draw_elements(g: &mut impl Gpu, mode: GLenum, count: GLsizei, type
 /// `prepare_arrays`, then the target, the clear-time and draw-time state,
 /// the samplers, the indices if WebGL cannot read them in place, and the
 /// draw record.
-fn run_draw(g: &mut impl Gpu, call: &'static str, plan: DrawPlan) {
+fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
     let range = with_context(g, |c, dev| -> Option<(u32, u32)> {
         let (lo, hi) = match &plan.indexed {
             None => (plan.first, plan.first + plan.count - 1),
@@ -642,6 +647,15 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, plan: DrawPlan) {
         };
         if !arrays_cover(c, call, hi) {
             return None;
+        }
+        // Indices WebGL cannot read in place are staged now, before the
+        // program, uniforms and arrays are queued, so a GL_OUT_OF_MEMORY
+        // leaves nothing of the draw behind.
+        if let Some((type_, count, source)) = &mut plan.indexed {
+            if let Err(error) = stage_indices(c, dev, *type_, *count, source) {
+                c.gl.set_error(error);
+                return None;
+            }
         }
         c.sync_program(dev, call);
         if let Err(error) = c.flush_uniforms(dev, call) {
@@ -663,40 +677,19 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, plan: DrawPlan) {
         None => return,
     }
     with_context(g, |c, dev| {
-        let draw_record = match &plan.indexed {
+        let draw_record = match plan.indexed {
             None => Command::Draw { mode: plan.mode, first: plan.first, count: plan.count },
             Some((type_, count, source)) => {
-                let size = draw::index_size(*type_).expect("checked") as usize;
-                let bytes = *count as usize * size;
                 let (buffer, offset) = match source {
-                    Indices::Buffer { buffer, offset } if offset % size == 0 => {
-                        (c.gl.buffer(*buffer).exec().expect("a store holding the indices"), *offset as u32)
+                    Indices::Buffer { buffer, offset } => {
+                        (c.gl.buffer(buffer).exec().expect("a store holding the indices"), offset as u32)
                     }
-                    // A client array, or an offset WebGL refuses (not a
-                    // multiple of the index size): staged.
-                    _ => {
-                        let staged = match source {
-                            Indices::Client(copy) => c.stage(dev, || {
-                                let mut out = format::staging(bytes)?;
-                                out.extend_from_slice(copy);
-                                Some(out)
-                            }),
-                            Indices::Buffer { buffer, offset } => {
-                                let contents = c.gl.buffer(*buffer).contents().expect("read back").to_vec();
-                                c.stage(dev, || {
-                                    let mut out = format::staging(bytes)?;
-                                    out.extend_from_slice(&contents[*offset..*offset + bytes]);
-                                    Some(out)
-                                })
-                            }
-                        };
-                        match staged.and_then(|copy| c.upload_indices(dev, call, copy)) {
-                            Ok(exec) => (exec, 0),
-                            Err(error) => return c.gl.set_error(error),
-                        }
-                    }
+                    Indices::Client(copy) => match c.upload_indices(dev, call, copy) {
+                        Ok(exec) => (exec, 0),
+                        Err(error) => return c.gl.set_error(error),
+                    },
                 };
-                Command::DrawIndexed { mode: plan.mode, count: *count, type_: *type_, buffer, offset }
+                Command::DrawIndexed { mode: plan.mode, count, type_, buffer, offset }
             }
         };
         let target = match c.gl.sync_target() {
@@ -719,11 +712,14 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, plan: DrawPlan) {
             Err(texture) => {
                 // GLES 2.0 §4.4.3: a texture sampled while it is the color
                 // image drawn to gives undefined results; WebGL 2 refuses
-                // the draw. Skipped, with no GL error.
-                crate::diag(format_args!(
-                    "{call}: texture {texture} is sampled while it is the color image drawn to (a feedback loop); \
-                     the draw is skipped"
-                ));
+                // the draw. Skipped, with no GL error, and reported once
+                // per context.
+                if c.gl.first_feedback_report() {
+                    crate::diag(format_args!(
+                        "{call}: texture {texture} is sampled while it is the color image drawn to (a feedback \
+                         loop); the draw is skipped"
+                    ));
+                }
                 return;
             }
         };
@@ -733,6 +729,33 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, plan: DrawPlan) {
         c.push(dev, call, draw_record);
         c.gl.vertex_sent_mut().forget_enabled_currents();
     });
+}
+
+/// Makes `source` a staged copy (`Indices::Client`) when WebGL cannot read
+/// it in place: an element-buffer offset that is not a multiple of the
+/// index size is copied from the driver's copy of the buffer, only the
+/// draw's `count` indices, through fallible staging. Also checks that the
+/// index staging buffer exists or can be named, so `upload_indices`
+/// cannot fail once the draw's other records are queued.
+fn stage_indices(c: &mut Context, dev: &mut impl Device, type_: GLenum, count: u32, source: &mut Indices) -> Result<(), GLenum> {
+    let size = draw::index_size(type_).expect("checked") as usize;
+    if let Indices::Buffer { buffer, offset } = *source {
+        if offset % size == 0 {
+            return Ok(());
+        }
+        let bytes = count as usize * size;
+        let copy = {
+            let mut out = c.stage(dev, || format::staging(bytes))?;
+            let contents = c.gl.buffer(buffer).contents().expect("read back above");
+            out.extend_from_slice(&contents[offset..offset + bytes]);
+            out
+        };
+        *source = Indices::Client(copy);
+    }
+    if c.gl.vertex_sent_mut().index_staging.is_none() && c.gl.exec_buffers_mut().full() {
+        return Err(GL_OUT_OF_MEMORY);
+    }
+    Ok(())
 }
 
 impl Context {

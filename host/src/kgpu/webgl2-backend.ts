@@ -54,7 +54,7 @@
  */
 import {
   DRAW_FLAGS, EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOTSUP, EPROTO, INITIAL_DRAW_STATE, type KgpuBackend,
-  type KgpuDrawState,
+  type KgpuDrawState, encodeDrawState,
 } from "./backend.ts";
 
 // WebGL 2 enumerants (the WebGL 2 specification's values), named here so the
@@ -376,9 +376,9 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     activeUnit: 0,
     /** Each unit's bindings, keyed `unit * 2 + (cube ? 1 : 0)`. */
     textures: new Map<number, unknown>(),
-    /** The fixed-function state the last draw applied, as a key; null
-     * once a clear or blit has changed part of it. */
-    fixed: null as string | null,
+    /** The fixed-function state the last draw applied, as its exact words
+     * (`fixedWords`); null once a clear or blit has changed part of it. */
+    fixed: null as Uint32Array | null,
     /** Each generic attribute's current value, as GL holds it (NaN where
      * a draw read the attribute's array: it is then treated as unknown and
      * set again before it is next read, whatever the platform keeps). */
@@ -536,6 +536,21 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     black.set(target, texture);
     return texture;
   };
+  /** The fixed-function state a draw of `state` applies, as words: the
+   * viewport, scissor box, scissor test, dither, color and depth masks,
+   * then the draw state's 31 wire words (`encodeDrawState`). One scratch
+   * array, reused per draw. */
+  const fixedScratch = new Uint32Array(14 + 31);
+  const fixedWords = (state: Context): Uint32Array => {
+    const w = fixedScratch;
+    state.viewport.forEach((v, i) => { w[i] = v; });
+    state.scissor.forEach((v, i) => { w[4 + i] = v; });
+    w[8] = +state.scissorTest; w[9] = +state.dither;
+    state.colorMask.forEach((v, i) => { w[10 + i] = +v; });
+    w[13] = +state.depthMask;
+    encodeDrawState(state.draw, w, 14);
+    return w;
+  };
   /** Apply everything a draw of `context` reads to the GL context, which
    * other contexts' work shares (each binding through `held`): the target,
    * the clear-time and draw-time state, the program, the vertex array
@@ -545,9 +560,10 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     const state = target(context);
     if (!state) return null;
     const d = state.draw;
-    const key = JSON.stringify([state.viewport, state.scissor, state.scissorTest, state.dither, state.colorMask,
-      state.depthMask, d]);
-    if (held.fixed !== key) {
+    // Compared word by word, floats by their bits: a key that printed the
+    // values (JSON) would map NaN and the infinities to one string.
+    const key = fixedWords(state);
+    if (!held.fixed || held.fixed.some((word, i) => word !== key[i])) {
       gl.viewport(...state.viewport);
       (state.scissorTest ? gl.enable : gl.disable).call(gl, GL.SCISSOR_TEST);
       gl.scissor(...state.scissor);
@@ -579,7 +595,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       gl.polygonOffset(...d.polygonOffset);
       gl.sampleCoverage(d.sampleCoverageValue, (d.flags & DRAW_FLAGS.SAMPLE_COVERAGE_INVERT) !== 0);
       gl.lineWidth(d.lineWidth);
-      held.fixed = key;
+      held.fixed = key.slice();
     }
     useProgram(state.programs.get(state.program)?.program ?? null);
     bindVertexArray(state.vertexArray);

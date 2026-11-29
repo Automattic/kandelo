@@ -87,6 +87,18 @@ impl Gl {
         (g, name)
     }
 
+    /// A context current with a 4x4 pbuffer of EGL config `id` (1: no
+    /// depth or stencil, 2: depth 24, 3: depth 24 and stencil 8).
+    pub(super) fn current_pbuffer_config(id: EGLint) -> Self {
+        let mut g = Self::init();
+        let config = egl::config::by_id(id).map(|c| egl::config_handle(c.id())).unwrap();
+        let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, &ES2);
+        let attribs = [egl::EGL_WIDTH, 4, egl::EGL_HEIGHT, 4, egl::EGL_NONE];
+        let s = g.drv.create_pbuffer_surface(DISPLAY, config, &attribs);
+        assert_eq!(g.make_current(s, c), 1);
+        g
+    }
+
     pub(super) fn current_surfaceless() -> Self {
         let mut g = Self::init();
         let c = g.context();

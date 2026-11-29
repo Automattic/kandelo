@@ -2658,6 +2658,21 @@ fn a_refused_uniform_upload_faults_its_context_with_eproto() {
 }
 
 #[test]
+fn a_context_past_the_ceiling_is_lost_before_the_backend_makes_it() {
+    // Ruling F9: a new context's entry is accounted before the backend
+    // creates anything. With no room, it is lost at once with ENOMEM, the
+    // renderer never sees it, and its destroy is still answered.
+    let mut exec = recording();
+    exec.set_ceiling(1);
+    assert_eq!(create(&mut exec, 7), completion(CompletionKind::ContextLost, 7, 0, ENOMEM));
+    assert!(!exec.backend().calls.iter().any(|c| matches!(c, Call::CreateContext { .. })));
+    assert_eq!(exec.persistent_bytes(), 0);
+    // The kernel's view (R4): a lost entry until its destroy; a second
+    // create of the id is still a disagreement.
+    assert_eq!(create(&mut exec, 7).kind, CompletionKind::ContextLost);
+}
+
+#[test]
 fn persistent_tables_are_bounded_across_contexts() {
     // Ruling F9: every context's tables together stay under the ceiling.
     // A context near it leaves another working; a stream that would pass
@@ -2760,6 +2775,8 @@ fn draw_records_follow_webgl() {
     let reversed = DrawState { depth_range: [1.0, 0.0], ..DrawState::INITIAL };
     let bad_enum = DrawState { depth_func: 0x0208, ..DrawState::INITIAL };
     let no_width = DrawState { line_width: 0.0, ..DrawState::INITIAL };
+    let nan_offset = DrawState { polygon_offset: [f32::NAN, 0.0], ..DrawState::INITIAL };
+    let infinite_offset = DrawState { polygon_offset: [0.0, f32::INFINITY], ..DrawState::INITIAL };
     let saturate_dst = DrawState { blend_func: [draw::ONE, draw::SRC_ALPHA_SATURATE, draw::ONE, draw::ZERO], ..DrawState::INITIAL };
     let tri = |first, count| Command::Draw { mode: draw::TRIANGLES, first, count };
     let indexed = |count, type_, buffer, offset| Command::DrawIndexed { mode: draw::TRIANGLES, count, type_, buffer, offset };
@@ -2768,6 +2785,8 @@ fn draw_records_follow_webgl() {
         (Command::DrawState(reversed), EINVAL),
         (Command::DrawState(bad_enum), EINVAL),
         (Command::DrawState(no_width), EINVAL),
+        (Command::DrawState(nan_offset), EINVAL),
+        (Command::DrawState(infinite_offset), EINVAL),
         (Command::DrawState(saturate_dst), EINVAL),
         (Command::TextureBind { unit: 32, target: tex::TEXTURE_2D, texture: 0 }, EINVAL),
         (Command::TextureBind { unit: 0, target: 0x0de0, texture: 0 }, EINVAL),

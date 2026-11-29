@@ -115,6 +115,8 @@ pub struct SpecialUses {
     pub frag_coord: bool,
     pub point_coord: bool,
     pub front_facing: bool,
+    /// `gl_DepthRange` (§7.5), in either stage.
+    pub depth_range: bool,
 }
 
 /// A link's result: `GL_LINK_STATUS`, the info log, and the reflection.
@@ -184,6 +186,7 @@ pub fn link(input: LinkInput) -> LinkedProgram {
         frag_coord: f.used("gl_FragCoord"),
         point_coord: f.used("gl_PointCoord"),
         front_facing: f.used("gl_FrontFacing"),
+        depth_range: v.used("gl_DepthRange") || f.used("gl_DepthRange"),
     };
     let mut program = l.finish();
     if program.ok() {

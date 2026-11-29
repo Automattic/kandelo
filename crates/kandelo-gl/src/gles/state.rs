@@ -570,7 +570,8 @@ pub enum Boundary {
     /// Front and back stencil references or masks that differ in the
     /// stencil buffer's bits, with the stencil test on (WebGL 1.0 §6.10).
     StencilFaces,
-    /// A depth range with near past far, with the depth test on (WebGL 1.0
+    /// A depth range with near past far, with the depth test on or a
+    /// program that reads `gl_FragCoord` or `gl_DepthRange` (WebGL 1.0
     /// §6.12).
     DepthRange,
 }
@@ -582,7 +583,10 @@ impl Boundary {
                 "a constant-color blend factor against a constant-alpha one, with a blend color whose RGB differs from its alpha"
             }
             Boundary::StencilFaces => "front and back stencil references or masks that differ, with the stencil test on",
-            Boundary::DepthRange => "a depth range whose near value is past its far one, with the depth test on",
+            Boundary::DepthRange => {
+                "a depth range whose near value is past its far one, with the depth test on or a program reading \
+                 gl_FragCoord or gl_DepthRange"
+            },
         }
     }
 }
@@ -1677,9 +1681,18 @@ impl State {
     ///   §6.10): the front face's, where the back's agree in the stencil
     ///   bits or the test is off (then neither is used: a disabled test
     ///   passes and writes no stencil, §4.1.4);
-    /// - a depth range with near past far is sent ordered when the depth
-    ///   test is off, which leaves depth unused (§4.1.5);
+    /// - a depth range with near past far is sent ordered when nothing
+    ///   observes it: the depth test is off, so no depth is tested or
+    ///   written (§4.1.5), and the program statically uses neither
+    ///   `gl_FragCoord`, whose z is the window depth (§2.12.1, GLSL ES
+    ///   1.00 §7.2), nor `gl_DepthRange` (§7.5). Any static use of
+    ///   `gl_FragCoord` counts, since the front end does not track which
+    ///   of its components are read;
     /// - the line width is clamped to the aliased range (§3.4);
+    /// - a non-finite polygon offset factor or units, whose offset §3.5.5's
+    ///   arithmetic leaves undefined, is sent finite: an infinity as the
+    ///   largest float of its sign, NaN as 0 (queries still answer the
+    ///   value set);
     /// - the blend factors must have a WebGL form
     ///   (`draw::webgl_blend_func`, F5); the executor lowers them.
     pub fn draw_state(&self) -> Result<DrawState, Boundary> {
@@ -1694,7 +1707,8 @@ impl State {
             return Err(Boundary::StencilFaces);
         }
         let [near, far] = self.depth_range;
-        if self.depth_test && near > far {
+        let depth_read = self.executable().is_some_and(|e| e.uses.frag_coord || e.uses.depth_range);
+        if near > far && (self.depth_test || depth_read) {
             return Err(Boundary::DepthRange);
         }
         let blend_func = [self.blend_src[0], self.blend_dst[0], self.blend_src[1], self.blend_dst[1]];
@@ -1723,7 +1737,7 @@ impl State {
             stencil_ops: [front, back].map(|s| [s.func, s.fail, s.depth_fail, s.depth_pass]),
             cull_face: self.cull_face_mode,
             front_face: self.front_face,
-            polygon_offset: self.polygon_offset,
+            polygon_offset: self.polygon_offset.map(|v| if v.is_nan() { 0.0 } else { v.clamp(f32::MIN, f32::MAX) }),
             sample_coverage_value: self.sample_coverage_value,
             line_width: self.line_width.clamp(min, max),
         })
@@ -1741,7 +1755,17 @@ impl State {
 
     /// Records that `boundary` was hit; true the first time in this context.
     pub fn first_report(&mut self, boundary: Boundary) -> bool {
-        let bit = 1 << boundary as u32;
+        self.report_bit(1 << boundary as u32)
+    }
+
+    /// Records that a draw was skipped for a feedback loop (a sampled
+    /// texture that is the color image drawn to); true the first time in
+    /// this context.
+    pub fn first_feedback_report(&mut self) -> bool {
+        self.report_bit(1 << 31)
+    }
+
+    fn report_bit(&mut self, bit: u32) -> bool {
         let first = self.reported & bit == 0;
         self.reported |= bit;
         first

@@ -8291,7 +8291,10 @@ constant-alpha one in the RGB pair under a blend color whose RGB is not its
 alpha (F5; otherwise `kgpu_stream::draw::webgl_blend_func` lowers it in the
 executor), front and back stencil references or masks that differ in the
 stencil bits with the stencil test on (WebGL 1.0 §6.10), and a depth range
-with near past far with the depth test on (§6.12). Indices past the
+with near past far with the depth test on or a program that statically
+uses `gl_FragCoord` or `gl_DepthRange` (§6.12; otherwise nothing observes
+the range and it is sent ordered). A zero-count draw is never refused
+for a boundary. Indices past the
 element buffer's store are `GL_INVALID_OPERATION`, as WebGL requires, and
 client indices no staging buffer can hold `GL_OUT_OF_MEMORY` (review focus
 5). An element buffer without a driver copy is read back once (Ruling
@@ -8692,7 +8695,8 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   constant-color blend factor against a constant-alpha one whose blend
   color's RGB is not its alpha (F5), differing front and back stencil
   references or masks with the stencil test on, and a depth range with
-  near past far with the depth test on. Each draw of one is
+  near past far with the depth test on or a program reading
+  `gl_FragCoord` or `gl_DepthRange`. Each draw of one is
   `GL_INVALID_OPERATION` with one diagnostic per context
   ([kgpu conformance](graphics/kgpu-conformance.md)).
 - **GLSL front-end limits.** Dynamic indexing of sampler arrays is a

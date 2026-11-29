@@ -45,7 +45,9 @@ test.beforeAll(async () => {
     }
     writeFileSync(join(out, 'kernel.wasm'), readFileSync(resolveBinary('kernel.wasm')));
     writeFileSync(join(out, 'kandelo_gpu_executor32.wasm'), readFileSync(resolveBinary('kandelo_gpu_executor32.wasm')));
-    writeFileSync(join(out, 'index.html'), '<!doctype html><title>kgpu EGL triangle</title>');
+    // An empty icon: otherwise Chromium asks for /favicon.ico, whose 404
+    // is a console error unrelated to the stack.
+    writeFileSync(join(out, 'index.html'), '<!doctype html><title>kgpu EGL triangle</title><link rel="icon" href="data:,">');
 });
 test.afterAll(() => { if (out) rmSync(out, { recursive: true, force: true }); });
 
@@ -113,7 +115,7 @@ function pixel(stdout: string, x: number, y: number): number[] {
 test('egl_triangle_draws_on_the_engine_webgl2', async ({ page }, info) => {
     test.setTimeout(120000);
     const consoleErrors: string[] = [];
-    page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
+    page.on('console', message => { if (message.type() === 'error') consoleErrors.push(`${message.text()} (${message.location().url})`); });
     const pageErrors = await open(page);
     const result = await machine(page, 1);
     const version = page.context().browser()?.version() ?? 'unknown';
@@ -139,6 +141,6 @@ test('egl_triangle_draws_on_the_engine_webgl2', async ({ page }, info) => {
     expect(run.pinned).toBe(0);
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);
-    expect(consoleErrors.filter(e => e.includes('kgpu'))).toEqual([]);
+    expect(consoleErrors).toEqual([]);
     expect(await memoryBoundaryFailures(page)).toEqual([]);
 });

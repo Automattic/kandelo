@@ -11,7 +11,9 @@ import {
   createWebGL2Context, type DoubleBuffer, type DoubleProgram, type DoubleRenderbuffer, type DoubleTexture,
   type DoubleVertexArray,
 } from "./support/kgpu-webgl2-double";
-import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM, EPROTO } from "../src/kgpu/backend";
+import {
+  EEXIST, EINVAL, EIO, ENOENT, ENOMEM, EPROTO, INITIAL_DRAW_STATE, decodeDrawState, encodeDrawState,
+} from "../src/kgpu/backend";
 
 const SCISSOR_TEST = 0x0c11, RGBA8 = 0x8058, DEPTH_COMPONENT24 = 0x81a6, DEPTH24_STENCIL8 = 0x88f0;
 
@@ -869,6 +871,48 @@ describe("WebGL 2 backend", () => {
     expect(backend.draw(1, TRIANGLES, 0, 3)).toBe(0);
     (inner as unknown as { drawElements(m: number, c: number, t: number, o: number): void }).drawElements(TRIANGLES, 3, USHORT, 0);
     expect(gl.getError()).toBe(0x0502);
+  });
+
+  it("encodes a draw state as its exact wire words", () => {
+    // encodeDrawState inverts decodeDrawState bit for bit, floats included
+    // (-0 and 0 differ), so the backend's fixed-state key is exact.
+    const words = new Uint32Array(31).map((_, i) => (i * 0x9e3779b9) >>> 0);
+    const floats = new Float32Array(words.buffer);
+    for (const i of [7, 8, 9, 10, 12, 13, 27, 28, 29, 30]) floats[i] = i === 27 ? -0 : i / 64;
+    const out = new Uint32Array(33);
+    encodeDrawState(decodeDrawState(words), out, 2);
+    expect(Array.from(out.subarray(2))).toEqual(Array.from(words));
+  });
+
+  it("applies the fixed-function state again only when its words change", () => {
+    const { context, inner } = programDouble();
+    const offsets: unknown[][] = [];
+    const polygonOffset = inner.polygonOffset!.bind(inner);
+    inner.polygonOffset = (...args: unknown[]) => { offsets.push(args); return polygonOffset(...args); };
+    const backend = createWebgl2Backend(context);
+    const PASS_VS = "#version 300 es\nlayout(location=0) in highp vec4 _ka_pos;\nvoid main() { (gl_Position = _ka_pos); }\n";
+    const FS0 = "#version 300 es\nprecision mediump float;\nlayout(location=0) out highp vec4 _gFragColor;\n"
+      + "void main() { (_gFragColor = vec4(1.0)); }\n";
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createSurface(1, 1, 4, 4, 0, 0)).toBe(0);
+    backend.bindSurface(1, 1);
+    expect(backend.createProgram(1, 5, PASS_VS, FS0, [[0, "_ka_pos"]], [])).toBe(0);
+    backend.useProgram(1, 5);
+    const quad = new Uint8Array(new Float32Array([-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1]).buffer);
+    expect(backend.createBuffer(1, 1, 0)).toBe(0);
+    expect(backend.bufferData(1, 1, 0, quad.length, 0x88e4, quad)).toBe(0);
+    expect(backend.attribPointer(1, 0, 1, 4, 0x1406, 0, 0, 0)).toBe(0);
+    backend.attribEnable(1, 0, 1);
+    expect(backend.draw(1, 4, 0, 3)).toBe(0);
+    expect(backend.draw(1, 4, 0, 3)).toBe(0);
+    expect(offsets).toEqual([[0, 0]]);
+    // Only the sign of a zero differs: other words, so applied again.
+    backend.drawState(1, { ...INITIAL_DRAW_STATE, polygonOffset: [-0, 0] });
+    expect(backend.draw(1, 4, 0, 3)).toBe(0);
+    backend.drawState(1, { ...INITIAL_DRAW_STATE, polygonOffset: [2, 1] });
+    expect(backend.draw(1, 4, 0, 3)).toBe(0);
+    expect(backend.draw(1, 4, 0, 3)).toBe(0);
+    expect(offsets).toEqual([[0, 0], [-0, 0], [2, 1]]);
   });
 
   it("models WebGL 2's deletion of the program in use", () => {

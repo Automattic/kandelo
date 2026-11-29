@@ -410,8 +410,12 @@ These are open limits of the stack or of this record, not results.
   - front and back stencil references, value masks or writemasks that
     differ in the stencil buffer's bits, with the stencil test on (WebGL
     1.0 §6.10);
-  - a depth range with near past far, with the depth test on (WebGL 1.0
-    §6.12).
+  - a depth range with near past far, with the depth test on, or with a
+    program that statically uses `gl_FragCoord` (whose z is the window
+    depth) or `gl_DepthRange` (WebGL 1.0 §6.12). Only where nothing
+    observes the range (the test off and neither built-in used) is it
+    sent ordered and the draw made. Any static use of `gl_FragCoord`
+    counts, since the front end does not track which components are read.
 - **Each draw reads `getError`.** The WebGL 2 backend checks every draw for
   a refusal, a synchronous round trip to the renderer. Its cost is not
   measured.
