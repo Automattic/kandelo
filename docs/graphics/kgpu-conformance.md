@@ -24,6 +24,199 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 4b Task 7: the whole suite on three engines
+
+Run 2026-11-29 on Playwright headless Firefox 155.0, WebKit 26.6 and
+Chromium 153.0.8010.12, one engine at a time in that order, `--stack kgpu`,
+25-case chunks, `KANDELO_CTS_MAX_ATTEMPTS=60`. The selector was `all`
+(19,825 cases), with one exception. The `performance` group runs about 22 s
+a case on this stack, about 10 hours an engine, so each of its five
+subgroups ran one 25-case chunk (`#000`). That is 113 of its 1,783 cases,
+and 18,155 cases per engine in all. Every other group ran whole.
+
+Two driver defects were found and fixed during the runs (below), so the
+engines did not all run one build:
+
+- **Firefox** ran the whole selection at `cd3d6affd9`. It then reran
+  `buffer`, `draw` and `performance.shader#000` after the first fix
+  (`18bff107bb`), and `rasterization`, `clipping` and `draw` after the
+  second (`d8add63de6`).
+- **WebKit** ran the whole selection at `18bff107bb`, then reran
+  `rasterization`, `clipping` and `draw` at `d8add63de6`.
+- **Chromium** ran the whole selection at `d8add63de6`.
+
+The final artifacts are `deqp-gles2` `891765af…` (16,965,419 B) and
+`libkandelo_gl.a` 1,708,810 B. The kernel (`bb8c9227…`) and GPU executor
+(`64ea4d24…`) are unchanged since Task 6c. Where a case ran more than once,
+the table gives its last result, except as marked.
+
+| Family | Cases | Firefox 155.0 P / F / NS / C | WebKit 26.6 P / F / NS / C | Chromium 153 P / F / NS / C |
+|---|---:|---|---|---|
+| `accuracy.interpolation` | 32 | 32 / 0 / 0 / 0 | 32 / 0 / 0 / 0 | 32 / 0 / 0 / 0 |
+| `accuracy.texture` | 164 | 164 / 0 / 0 / 0 | 164 / 0 / 0 / 0 | 164 / 0 / 0 / 0 |
+| `capability.extensions` | 78 | 2 / 0 / 76 / 0 | 2 / 0 / 76 / 0 | 2 / 0 / 76 / 0 |
+| `capability.limits` | 10 | 10 / 0 / 0 / 0 | 10 / 0 / 0 / 0 | 10 / 0 / 0 / 0 |
+| `functional.attribute_location` | 57 | 57 / 0 / 0 / 0 | 57 / 0 / 0 / 0 | 57 / 0 / 0 / 0 |
+| `functional.buffer` | 49 | 49 / 0 / 0 / 0 | 49 / 0 / 0 / 0 | 49 / 0 / 0 / 0 |
+| `functional.clip_control` | 8 | 0 / 0 / 8 / 0 | 0 / 0 / 8 / 0 | 0 / 0 / 8 / 0 |
+| `functional.clipping` | 602 | 594 / 0 / 8 / 0 | 594 / 0 / 8 / 0 | 594 / 0 / 8 / 0 |
+| `functional.color_clear` | 19 | 19 / 0 / 0 / 0 | 19 / 0 / 0 / 0 | 19 / 0 / 0 / 0 |
+| `functional.debug_marker` | 3 | 0 / 0 / 3 / 0 | 0 / 0 / 3 / 0 | 0 / 0 / 3 / 0 |
+| `functional.default_vertex_attrib` | 40 | 40 / 0 / 0 / 0 | 40 / 0 / 0 / 0 | 40 / 0 / 0 / 0 |
+| `functional.depth_range` | 28 | 28 / 0 / 0 / 0 | 28 / 0 / 0 / 0 | 28 / 0 / 0 / 0 |
+| `functional.depth_stencil_clear` | 11 | 11 / 0 / 0 / 0 | 11 / 0 / 0 / 0 | 11 / 0 / 0 / 0 |
+| `functional.dither` | 20 | 20 / 0 / 0 / 0 | 20 / 0 / 0 / 0 | 20 / 0 / 0 / 0 |
+| `functional.draw` | 101 | 101 / 0 / 0 / 0 | 101 / 0 / 0 / 0 | 101 / 0 / 0 / 0 |
+| `functional.fbo` | 711 | 487 / 0 / 224 / 0 | 487 / 0 / 224 / 0 | 487 / 0 / 224 / 0 |
+| `functional.flush_finish` | 5 | 5 / 0 / 0 / 0 | 2 / 0 / 0 / 0 (3 CW) | 5 / 0 / 0 / 0 |
+| `functional.fragment_ops` | 1,923 | 1,923 / 0 / 0 / 0 | 1,923 / 0 / 0 / 0 | 1,923 / 0 / 0 / 0 |
+| `functional.implementation_limits` | 16 | 16 / 0 / 0 / 0 | 16 / 0 / 0 / 0 | 16 / 0 / 0 / 0 |
+| `functional.lifetime` | 33 | 33 / 0 / 0 / 0 | 33 / 0 / 0 / 0 | 33 / 0 / 0 / 0 |
+| `functional.light_amount` | 19 | 19 / 0 / 0 / 0 | 19 / 0 / 0 / 0 | 19 / 0 / 0 / 0 |
+| `functional.multisample` | 16 | 0 / 0 / 16 / 0 | 0 / 0 / 16 / 0 | 0 / 0 / 16 / 0 |
+| `functional.multisampled_render_to_texture` | 1 | 0 / 0 / 1 / 0 | 0 / 0 / 1 / 0 | 0 / 0 / 1 / 0 |
+| `functional.negative_api` | 246 | 237 / 0 / 9 / 0 | 237 / 0 / 9 / 0 | 237 / 0 / 9 / 0 |
+| `functional.polygon_offset` | 14 | 14 / 0 / 0 / 0 | 14 / 0 / 0 / 0 | 14 / 0 / 0 / 0 |
+| `functional.prerequisite` | 3 | 3 / 0 / 0 / 0 | 3 / 0 / 0 / 0 | 3 / 0 / 0 / 0 |
+| `functional.rasterization` | 52 | 41 / 0 / 9 / 0 (2 QW) | 41 / 0 / 9 / 0 (2 QW) | 41 / 0 / 9 / 0 (2 QW) |
+| `functional.read_pixels` | 8 | 8 / 0 / 0 / 0 | 8 / 0 / 0 / 0 | 8 / 0 / 0 / 0 |
+| `functional.shader_api` | 38 | 38 / 0 / 0 / 0 | 38 / 0 / 0 / 0 | 38 / 0 / 0 / 0 |
+| `functional.shaders` | 10,252 | 10,239 / 13 / 0 / 0 | 10,251 / 1 / 0 / 0 | 10,251 / 1 / 0 / 0 |
+| `functional.state_query` | 396 | 396 / 0 / 0 / 0 | 396 / 0 / 0 / 0 | 396 / 0 / 0 / 0 |
+| `functional.texture` | 976 | 834 / 29 / 113 / 0 | 841 / 22 / 113 / 0 | 841 / 22 / 113 / 0 |
+| `functional.uniform_api` | 1,267 | 1,267 / 0 / 0 / 0 | 1,267 / 0 / 0 / 0 | 1,267 / 0 / 0 / 0 |
+| `functional.vertex_arrays` | 571 | 571 / 0 / 0 / 0 | 571 / 0 / 0 / 0 | 571 / 0 / 0 / 0 |
+| `info.extensions` | 1 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 |
+| `info.render_target` | 1 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 |
+| `info.renderer` | 1 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 |
+| `info.shading_language_version` | 1 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 |
+| `info.vendor` | 1 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 |
+| `info.version` | 1 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 | 1 / 0 / 0 / 0 |
+| `performance.api` | 25 of 346 | 25 / 0 / 0 / 0 | 25 / 0 / 0 / 0 | 25 / 0 / 0 / 0 |
+| `performance.blend` | 13 | 13 / 0 / 0 / 0 | 13 / 0 / 0 / 0 | 13 / 0 / 0 / 0 ‡ |
+| `performance.compiler` | 25 of 368 | 25 / 0 / 0 / 0 | 25 / 0 / 0 / 0 | 25 / 0 / 0 / 0 |
+| `performance.shader` | 25 of 856 | 25 / 0 / 0 / 0 | 25 / 0 / 0 / 0 | 25 / 0 / 0 / 0 |
+| `performance.texture` | 25 of 200 | 25 / 0 / 0 / 0 | 25 / 0 / 0 / 0 | 25 / 0 / 0 / 0 ‡ |
+| `stress.draw` | 22 | 22 / 0 / 0 / 0 | 0 / 21 / 0 / 0 (1 CW) † | 22 / 0 / 0 / 0 |
+| `stress.long` | 28 | 28 / 0 / 0 / 0 | 28 / 0 / 0 / 0 | 28 / 0 / 0 / 0 |
+| `stress.memory` | 80 | 0 / 0 / 80 / 0 | 0 / 0 / 80 / 0 | 0 / 0 / 80 / 0 |
+| `stress.special_float` | 21 | 19 / 0 / 2 / 0 | 19 / 0 / 2 / 0 | 19 / 0 / 2 / 0 |
+| `stress.vertex_arrays` | 116 | 116 / 0 / 0 / 0 | 116 / 0 / 0 / 0 | 116 / 0 / 0 / 0 |
+| **Total** | 18,155 run of 19,825 | 17,562 / 42 / 549 / 0 (2 QW) | 17,556 / 44 / 549 / 0 (4 CW, 2 QW) | 17,581 / 23 / 549 / 0 (2 QW) |
+
+† WebKit's `stress.draw`: 21 Fail and 1 CompatibilityWarning in the full
+run, all 22 passing when the chunk was rerun alone (see below).
+‡ Chromium lost its WebGL context after the last case of these chunks
+(see below).
+
+Wall time to the last chunk:
+
+- **Firefox: 6,758 s.** That is 5,704 s for everything before the
+  `performance` group plus `performance.api#000`, then 1,054 s for `stress`,
+  one lost chunk and the performance samples. It includes about 200 s of
+  rerunning `performance.api#000`, and it shared the machine with this
+  task's native tests and rebuild.
+- **WebKit: 3,838 s.**
+- **Chromium: 3,378 s.** The job took 4,120 s to exit, because Playwright
+  stalled after the last chunk and was stopped once every chunk's result
+  was on disk.
+
+The machine was shared with other sessions' jobs throughout.
+
+**Failures by class:**
+
+- **Seamless cube filtering, a WebGL 2 boundary: 23 cases on every
+  engine.** These are `texture.mipmap.cube` 6, `texture.vertex.cube` 16 and
+  `shaders.texture_functions.vertex.texturecubelod`. They are the same 23
+  on all three engines (Known gaps).
+- **Firefox only: 19 cases.**
+  - 12 `shaders.invariance` cases
+    ([`FIREFOX-INVARIANT-POSITION-IGNORED`](../../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md),
+    confirmed).
+  - 7 projected-mipmap cases: `texture.mipmap.2d.projected` 6 and
+    `mipmap.cube.projected.nearest_linear`. These are suspected engine
+    behavior: they pass on WebKit and Chromium from the same binary, with
+    no standalone reproduction.
+  - These 42 Firefox failures are identical, case for case, to Tasks 6
+    and 6b.
+- **WebKit `stress.draw`, 21 Fail: a WebGL context loss.**
+  - The chunk's first case, `unaligned_data.draw_elements.indices.unaligned_buffer.index_short`,
+    ran 16 s, and the GPU worker reported "WebGL context lost". That case
+    ended as a CompatibilityWarning.
+  - After a renderer loss, kgpu stays down for the machine's life (the
+    architecture's Known gaps: restart is not public). So every later case
+    of the chunk failed at its first `glCreateShader`.
+  - The chunk passed 22/22 when rerun alone, and its first case passed
+    alone too.
+  - The chunk ran straight after `performance.texture#000` in the same
+    browser. The likely cause is that chunk's queued GPU work (see the
+    Chromium losses below). That is an inference: it is not reproduced.
+- **WebKit `flush_finish`, 3 CompatibilityWarning.** These are
+  "Suspicious performance behavior" from dEQP's timing heuristics for
+  `glFlush` and `glFinish`. They pass on Firefox and Chromium.
+- **Chromium `performance.blend#000` and `performance.texture#000`.**
+  - Every case passed, then the WebGL context was lost 150 s and 300 s
+    after the last case started. This reproduced on a rerun of both
+    chunks.
+  - The cause is the stack's retirement rule. A submission retires when
+    the executor has issued it to WebGL, not when the GPU has finished it,
+    so `glFinish` returns before the work is complete (ES 2.0.25 §5.1
+    requires completion). dEQP's performance calibration therefore queues
+    far more GPU-bound work than it times. For example, 5,500 blended
+    512x512 draws per frame are reported as 43 TPix/s.
+  - Chromium's GPU process then works through that backlog and gives up
+    the context.
+  - So the `performance` group's numbers are not real on this stack.
+    Retiring work on GPU completion belongs to slice 5's fences (design,
+    Fences).
+
+**Driver defects found and fixed in Task 7:**
+
+1. **Widened indices were restaged on every draw** (`18bff107bb`). Firefox
+   `performance.shader#000` gave two ResourceErrors, "glGetError() returned
+   GL_OUT_OF_MEMORY". Its 256x256 grid's u16 indices reach 65535, so each
+   draw widened and staged 1.5 MB, held until it retired. An element
+   buffer now keeps one widened copy. After the fix, `buffer`, `draw` and
+   `performance.shader#000` pass, 175 of 175 on Firefox.
+2. **`gl_PointSize` was not clamped to the reported range** (`d8add63de6`).
+   WebKit `rasterization.limits.points` drew a size-80 point unclamped,
+   because the driver reports `[1, 64]` but the renderer's own range is
+   larger. The vertex wrapper now clamps it (§3.3). After the fix,
+   `rasterization`, `clipping` and `draw` pass on WebKit and Firefox:
+   736 Pass, 17 NS and 2 QualityWarning each.
+
+Also fixed: the WebGL 2 backend no longer logs a program create that fails
+after the renderer is lost as "WebGL refused" (`69c118a056`). The Chromium
+reruns above still log two such lines. In both, the compile failed with an
+empty info log before WebGL reported the context lost.
+
+**No engine refused an emitted program for a reason in the program.** The
+only refusal lines in any run are those two compiles on Chromium. They are
+two trivial shaders that compile elsewhere in the same run, they failed
+with empty info logs, and the context was lost right after each.
+
+**NotSupported** is the same 549 on every engine:
+
+- **capability.extensions 76:** extensions not exposed.
+- **fbo 224:** as in Task 6.
+- **texture 113:** compressed formats and `GL_OES_texture_half_float`.
+- **stress.memory 80:** "OOM tests disabled", the runner's default.
+- **The rest, 56:**
+  - negative_api 9;
+  - clipping 8 and rasterization 9 (wide lines);
+  - multisample 16 and multisampled_render_to_texture 1;
+  - clip_control 8 and debug_marker 3 (extensions not exposed);
+  - stress.special_float 2 (half-float color buffers).
+
+Evidence: `.context/s4bt7-kgpu-cts/` of the producing worktree holds, per
+run:
+
+- `summary.json`, `cases.tsv.gz`, the runner log and the per-chunk records
+  (`chunks.tgz`);
+- the QPA logs of the cases discussed above;
+- `table.py`, which builds this table, and `run-all.sh`;
+- `engine-chunks.txt`, the chunk list.
+
 ### Slice 4b Task 6c: fragment operations with constant blend folding (Firefox only)
 
 Run 2026-11-29 at commit `68693f166d`, after conflicting constant blend
@@ -675,18 +868,32 @@ These are open limits of the stack or of this record, not results.
   commute and are exact with depth writes off, as shadow volumes draw
   them; with depth writes on, a later primitive's depth test depends on
   the order.
-- **Widened indices are restaged on every draw.** WebGL 2 always restarts
-  a primitive at the index type's largest value (WebGL 2.0 §5.18), so a
-  draw whose indices reach 255 (`GL_UNSIGNED_BYTE`) or 65535
-  (`GL_UNSIGNED_SHORT`) has them widened to the next type, staged and
-  uploaded again on every such draw, even from a static element buffer.
-  Widened indices past an executor buffer's 64 MiB are
-  `GL_OUT_OF_MEMORY`. The follow-up is a widened shadow twin per element
-  buffer, invalidated when its data changes. The cost is not measured
-  (slice 4b Task 7 measures it).
-- **Each draw reads `getError`.** The WebGL 2 backend checks every draw for
-  a refusal, a synchronous round trip to the renderer. Its cost is not
-  measured.
+- **Widened client indices are restaged on every draw.** WebGL 2 always
+  restarts a primitive at the index type's largest value (WebGL 2.0
+  §5.18), so a draw whose indices reach 255 (`GL_UNSIGNED_BYTE`) or 65535
+  (`GL_UNSIGNED_SHORT`) has them widened to the next type. Since slice 4b
+  Task 7, an element buffer read at an aligned offset keeps one widened
+  copy, uploaded again only when its store changes. Client indices and
+  unaligned offsets are still widened, staged and uploaded on every such
+  draw. Widened indices past an executor buffer's 64 MiB are
+  `GL_OUT_OF_MEMORY`. The cost is not measured.
+- **Each draw and uniform upload reads `getError`.** The WebGL 2 backend
+  checks each for a refusal, a synchronous round trip to the renderer:
+  about 31 µs on Chromium, 28 µs on Firefox and 7 µs on WebKit, 89% to 98%
+  of a uniform upload and draw
+  ([measurement](../measurements/2026-11-29-kgpu-draw-crossing.md)).
+  Draw-heavy dEQP cases are slow for this, and the whole `performance`
+  group takes about 22 s a case. A change to the checks needs a ruling,
+  since they keep one context's refused call from reaching another's.
+- **`glFinish` returns before the GPU finishes.** A submission retires
+  when the GPU worker has issued it to WebGL, so `glFinish` returns before
+  the work completes (ES 2.0.25 §5.1 requires completion). The
+  `performance` group's numbers are therefore not real, and its
+  GPU-bound chunks can leave a backlog that loses the WebGL context
+  (Task 7, above). Slice 5's fences own the fix.
+- **A WebGL context loss ends kgpu for the run.** After a renderer loss
+  every later case of the chunk fails at its first GL object, because the
+  device is not restarted (architecture, Known gaps).
 - **Seamless cube filtering.** WebGL 2 filters cube maps across face
   edges (ES 3.0.6 §3.8.9.1) and cannot turn it off; GLES 2.0 filters each
   face alone. `LINEAR` cube sampling near a face edge differs (slice 4b

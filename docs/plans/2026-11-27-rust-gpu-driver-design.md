@@ -387,6 +387,68 @@ reviewed series.
    - **Shader extensions** such as `GL_OES_standard_derivatives` are 4b
      decisions; 4a exposes none.
 
+   *As built (2026-11-29): slice 4 is done.* Slice 4b
+   ([plan](2026-11-28-rust-gpu-slice4b-plan.md), scope rulings F1-F7 in
+   its header, F8b-F12 in its ledger) added the GLSL ES 3.00 emitter,
+   executor programs, uniforms, vertex arrays with S15's buffer twins,
+   draws and the full draw state. The whole dEQP-GLES2 suite ran on
+   Firefox, WebKit and Chromium
+   ([results](../graphics/kgpu-conformance.md)). How each obligation
+   above was met, and where the build departed from the plan:
+   - **Uniform state belongs to the executable,** as planned. Each link's
+     executable keeps its own values, and a failed relink keeps the old
+     executable in use with its values.
+   - **Sampler-array indexing (F1)** uses a select chain over the
+     constant indices instead of unrolling. An index past the end takes
+     the last element. Any other dynamic sampler index stays a compile
+     error.
+   - **Out-of-range dynamic indices (F2)** are clamped, and stores
+     through them are dropped.
+   - **Attribute aliasing (F3)** gives one `highp vec4` input per shared
+     location.
+   - **Precision** is kept on every declaration. Where the IR has none,
+     the emitter writes highp, which only raises it.
+   - **Shader extensions (F4):** `GL_OES_standard_derivatives` only.
+   - **Buffer twins.** S15 holds. Ruling F8b replaced "shadow every
+     buffer": the driver copies only element-bound uploads, and reads a
+     buffer back once (`BufferRead`) where the CPU must see it.
+   - **Draw states WebGL 2 refuses** became emulations instead of
+     boundaries:
+     - F10 draws differing stencil faces in two passes, a documented
+       approximation;
+     - F11 emulates a reversed depth range exactly, with a driver vertex
+       uniform;
+     - F12 folds a constant-color against constant-alpha blend into the
+       fragment shader, exact for fixed-point color buffers. F12 replaced
+       F5's boundary.
+
+     The two driver uniforms take one vector each, so the driver reports
+     255 vertex and 223 fragment uniform vectors.
+   - **Primitive restart.** WebGL 2 always restarts at the index type's
+     largest value, so the driver widens indices that hold it. An
+     element buffer keeps one widened copy, made at its first such draw.
+     Client indices are widened and staged per draw.
+   - **Deleted attachments.** An attachment keeps a deleted object alive
+     (ES 2.0.25 Appendix C.1.3). Slice 3 had made it incomplete.
+   - **Executor memory (F9).** Persistent executor memory is accounted
+     across contexts against an 8 MiB ceiling.
+   - **Point size.** The driver reports `[1, 64]` and the renderer
+     clamps only to its own range, so the vertex wrapper clamps
+     `gl_PointSize` (found on WebKit in Task 7).
+   - **Not met: seamless cube filtering.** It remains a WebGL 2
+     boundary.
+   - **Not met: `glFinish` completion.** A submission retires when the
+     executor has issued it to WebGL, so `glFinish` returns before the GPU
+     finishes (ES 2.0.25 §5.1). GPU-bound work can then pile up: dEQP's
+     performance cases made Chromium lose its WebGL context. This moves to
+     slice 5's fences.
+   - **A measured cost.** The WebGL 2 backend reads `getError` after
+     every uniform upload and draw, as the isolation guard between kgpu
+     contexts. On Chromium that synchronous round trip dominates the
+     per-draw cost
+     ([measurement](../measurements/2026-11-29-kgpu-draw-crossing.md)).
+     Changing it needs its own ruling.
+
    Slice 7's bring-up should watch for applications that the strict
    invariance and uniform-precision link rules (rulings E10 and E11)
    refuse where native drivers only warn.

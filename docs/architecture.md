@@ -8093,8 +8093,8 @@ clamps it to the stencil bits (§4.1.4). Binding an unused name creates the
 object (§2.9, §3.7.13, §4.4); a texture keeps the target it was first
 bound to. A bound framebuffer object's bits are its attachments' when it
 is complete, and 0 when it is not (§4.4.6 leaves them undefined).
-`glUseProgram(0)` is valid, and every
-nonzero name is `GL_INVALID_VALUE`, since no program objects exist yet.
+`glUseProgram(0)` is valid; the program objects it takes are described
+below (slices 4a and 4b).
 
 Textures have their whole model (`gles/texture.rs`, `gles/format.rs`): each
 object's target, every face and level's width, height, format and type,
@@ -8382,9 +8382,20 @@ context's index staging buffer, whose store is created with the element
 target hint. WebGL 2 always restarts a primitive at the index type's
 largest value (WebGL 2.0 §5.18), which GLES 2.0 draws as a vertex, so a
 draw whose largest index is 255 (`GL_UNSIGNED_BYTE`) or 65535
-(`GL_UNSIGNED_SHORT`) stages its indices widened to the next type; the
+(`GL_UNSIGNED_SHORT`) draws them widened to the next type; the
 executor accepts `GL_UNSIGNED_INT` in `DrawIndexed` for these alone
 (stream version 15), and the application still cannot draw with it.
+Client indices, and indices at an unaligned offset, are staged widened
+per draw. Indices at an aligned offset of an element buffer are read from
+the buffer's widened copy (`buffer::Widened`), an executor buffer of its
+own holding the whole store widened. It is made at the first such draw,
+uploaded again only after `glBufferData` or `glBufferSubData` changes the
+store, and destroyed with the buffer. Before Task 7 these were restaged at
+every draw too, each copy held until its draw retired; dEQP's shader
+performance cases, which draw a 256x256 grid many times between waits, ran
+the heap out (`GL_OUT_OF_MEMORY`). A store too large to widen within
+64 MiB, or no executor buffer name left for the copy, falls back to
+staging the draw's own indices.
 A sampled texture that is not complete for sampling (§3.8.2)
 binds texture 0, for which the executor binds a 1x1 (0, 0, 0, 1) texture of
 the target; a destroyed texture leaves its units black in both the model of
@@ -8572,9 +8583,13 @@ E6-E12 were made while it was carried out and are recorded here.
   shared location once (§2.10.4 allows aliasing). Aliasing is recorded
   for slice 4b. Uniforms and varyings are packed by Appendix A §7 against
   the limits slice 3 reports, which the `gl_Max*` constants equal.
-- **No shader extensions** in slice 4a: `#extension` with `require` fails
-  the compile, and `enable` or `warn` warns. `GL_EXTENSIONS` is
-  unchanged.
+- **Shader extensions.** Slice 4a exposed none. Slice 4b exposes
+  `GL_OES_standard_derivatives` (ruling F4): its macro is defined,
+  `#extension` with it works as GLSL ES 1.00 §3.4 says, and `dFdx`,
+  `dFdy` and `fwidth` emit as GLSL ES 3.00's core functions.
+  `#extension all : warn` enables every supported extension with a
+  warning on use (ruling E13). `#extension` of any other with `require`
+  fails the compile, and `enable` or `warn` warns.
 - **Bounded on hostile input.** Real nesting (parentheses, blocks, calls,
   constructors, and assignments and unary operators toward the same count;
   rulings E7 and E9) stops at 64 levels with a compile error. Operator and
@@ -8608,6 +8623,56 @@ compile status only, not link status or reflection.
 `tests/memory_bound.rs` measures the peak heap of `check_shader` on
 hostile 1 MiB sources and macro bombs, and bounds their time.
 
+**The GLSL ES 3.00 emitter** (slice 4b, `crates/kandelo-glsl/src/emit/`,
+whose module documentation lists each rewrite and its reason). A
+successful link emits both shaders from the checked IR as GLSL ES 3.00
+that WebGL 2 compiles, and records the map from source names to emitted
+names and locations that the interface table carries. The text is fully
+macro-expanded, with `#version 300 es` as its only directive. User
+identifiers become `_k` + their name, so no GLSL ES 3.00 keyword or
+built-in collides, and emitter names start with `_g`; a name past
+WebGL's 1,024 characters becomes `_l<n>`, numbered alike in both stages.
+`attribute` and `varying` become located `in` and `out`, and the texture
+functions take their GLSL ES 3.00 names. Constants are written as the
+folded values, with `intBitsToFloat` of the bits for a float a decimal
+cannot carry exactly. Declarations nothing uses, and functions `main`
+does not reach, are left out. Every declaration states its precision,
+and where the IR has none the emitter writes highp, which only raises it.
+The rulings it carries:
+- **F1.** A sampler-array argument indexed by a loop index calls a helper
+  that selects among the constant indices; an index past the end takes the
+  last element.
+- **F2.** Every other dynamic index is clamped to the array, and a store
+  through an out-of-range index is dropped by a guard, with its operands
+  evaluated once, in order.
+- **F3.** Attributes sharing a location are one `highp vec4` input, of
+  which each name reads a view.
+- **F4.** `dFdx`, `dFdy` and `fwidth` are core.
+
+WebGL 2 refuses `,` operands and `?:` results of void, array or
+array-holding structure type, which GLSL ES 1.00 allows; these go through
+forwarder functions (`_gw`, `_gq`, `_ga`) that keep the source's order of
+evaluation. The vertex wrapper `main` (F11) and the fragment wrapper `main`
+(F12) are described under draws below. The vertex wrapper also clamps a
+written `gl_PointSize` to the `[1, 64]` the driver reports as
+`GL_ALIASED_POINT_SIZE_RANGE` (§3.3), since the renderer clamps only to
+its own, larger, range (`kandelo_glsl::POINT_SIZE_RANGE`). The checker refuses a sampler as a
+`,` or `?:` operand (GLSL ES 1.00 §4.1.7, which allows samplers only as
+uniforms and arguments), and the linker refuses structures nested past
+WebGL's 4 levels, so the model never accepts a program that WebGL
+rejects. Two WebGL refusals are left as boundaries. A uniform path past
+1,024 characters gets no WebGL location. A uniform the linker counts
+active by static use but WebGL finds inactive (used only by a function
+`main` does not reach, or an unread field of a used structure) resolves
+to null. In both cases the driver keeps the value in its model and the
+backend ignores the upload. glslang validates and links every emitted
+program of dEQP's shader corpus, 1,795 in all, and checks the
+reflection both ways (`tests/emit_oracle.rs`). In the whole dEQP-GLES2
+runs on Firefox, WebKit and Chromium, no engine refused an emitted program
+for a reason in the program. The only refusals were two compiles on
+Chromium that failed with empty logs just before its WebGL context was
+lost ([kgpu conformance](graphics/kgpu-conformance.md)).
+
 The front end and the program API cost about 0.5 MB of archive. With
 them, `libkandelo_gl.a` grew from 947,654 to 1,467,482 bytes, and its
 code and data (`llvm-size -t`) from 255,230 to 587,405 bytes. Before
@@ -8618,8 +8683,10 @@ E5): the file is 3.9% over it, and its code and data are within it
 
 Only the state a clear obeys is encoded, as one `SetState` before a clear
 that follows a change; the scissor box is sent only while the scissor test
-is on. Draw-only state is modeled and queryable, not encoded, until draws
-arrive. Calling a function the model does not implement yet with a current
+is on. Draw-time state is encoded at each draw (`DrawState`, below).
+Since slice 4b every `gl2.h` function is implemented, so the stub table
+(`gles/stubs.rs`) is empty; the path stays for any later entry point.
+Calling a function the model does not implement with a current
 context writes `kandelo-gl: <function> not implemented` and calls
 `abort()` once the driver lock is released (`gles/stubs.rs`). With no
 current context, and on a lost one, every GL call does nothing:
@@ -8750,7 +8817,22 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   framebuffer objects. Clears of a surface are not checked, so an error
   one leaves would fault the next checked call, which may be another
   context's. Each check is a synchronous round trip to the renderer in
-  the GPU worker (not a guest wait), and none has been measured.
+  the GPU worker (not a guest wait). Uniform uploads and draws are checked
+  too, and for them the cost was measured
+  ([kgpu draw crossing](measurements/2026-11-29-kgpu-draw-crossing.md)).
+  One check takes about 31 µs on Chromium 153, 28 µs on Firefox 155 and
+  7 µs on WebKit 26.6. A uniform upload and a draw cost 1.2 to 1.6 µs
+  together without their two checks, so the checks are 89% to 98% of the
+  pair. Changing them changes the isolation guard, so it needs a ruling.
+  The other checks were not measured.
+- **`glFinish` waits for issue, not completion.** A submission retires
+  when the executor has issued its commands to WebGL, so `glFinish`, and a
+  fence's wait, return before the GPU has finished the work. ES 2.0.25 §5.1
+  requires completion. A GPU-bound program can queue far more work than it
+  waits for. dEQP's performance cases do, and Chromium 153 then lost its
+  WebGL context 150 s and 300 s into the backlog
+  ([kgpu conformance](graphics/kgpu-conformance.md)). Retiring on GPU
+  completion belongs to slice 5's fences.
 - **The per-flush poll is unmeasured.** A flush that holds eight submitted
   streams, or more than 16 MiB of upload staging, makes one zero-timeout
   `kgpu wait` to retire the oldest. No benchmark has measured it.
@@ -8775,10 +8857,33 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   back-facing primitives of one draw overlap and their per-fragment
   operations do not commute, the result can differ from GL's in-order
   processing.
-- **GLSL front-end limits.** Dynamic indexing of sampler arrays is a
-  compile error until slice 4b lowers it. `GL_OES_standard_derivatives` is the one
-  shader extension exposed (slice 4b F4, in `GL_EXTENSIONS`, with its
-  hint); shaders that require any other fail to compile. The strict invariance and uniform-precision link rules (rulings
+- **The blend fold assumes fixed-point color buffers.** The fragment
+  wrapper clamps every color to [0, 1] (F12). That is exact because every
+  color buffer GLES 2.0 and this driver expose is fixed-point, so GL clamps
+  before blending anyway (§4.1.8). Exposing a floating-point color buffer
+  (for example `EXT_color_buffer_half_float`) would make both the clamp
+  and the fold wrong, so it needs F12 revisited first.
+- **Seamless cube filtering.** WebGL 2 always filters cube maps across
+  face edges (ES 3.0.6 §3.8.9.1) and cannot turn that off; GLES 2.0
+  filters each face alone (§3.7.7). `LINEAR` cube sampling near a face
+  edge differs: 23 dEQP-GLES2 cases on every engine
+  ([kgpu conformance](graphics/kgpu-conformance.md)). It is a WebGL 2
+  boundary.
+- **Widened client indices are restaged on every draw.** A draw whose
+  largest index is the type's restart value (255 or 65535) has its
+  indices widened (WebGL 2.0 §5.18). From an element buffer at an aligned
+  offset they come from the buffer's widened copy, made once. Client
+  indices, and an unaligned offset, are widened, staged and uploaded at
+  each such draw, and each staging copy is held until its draw retires.
+  Retention is still bounded by polling, not by waiting: many such draws
+  between waits can still run the heap out (`GL_OUT_OF_MEMORY`). The cost
+  is not measured.
+- **GLSL front-end limits.** A sampler array indexed by anything but a
+  constant or an Appendix A §A.4 loop index is a compile error (GLSL ES
+  3.00 cannot express it; F1 lowers the loop index).
+  `GL_OES_standard_derivatives` is the one shader extension exposed
+  (slice 4b F4, in `GL_EXTENSIONS`, with its hint); shaders that require
+  any other fail to compile. The strict invariance and uniform-precision link rules (rulings
   E10 and E11) may refuse programs that permissive native drivers accept
   with a warning; slice 7's application bring-up will show whether that
   matters. `glGetShaderPrecisionFormat` answers the guaranteed minimums,
@@ -8814,9 +8919,6 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   archives and those test variants go away with the old stack, so a
   wasm64 GL program fails to link. Lifting the limitation depends on
   memory groups gaining memory64.
-- **Most GL functions abort.** Every GLES 2.0 and EGL 1.4 entry point
-  links, but a GL function the model does not implement yet, or a valid
-  enum it does not model, aborts the program with a `kandelo-gl:` line.
 - **No sharing.** `eglCreateContext` with a share context is
   `EGL_BAD_MATCH`. A pbuffer's storage lives in the kgpu context it was
   first made current with. Making it current with another context is
