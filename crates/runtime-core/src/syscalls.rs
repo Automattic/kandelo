@@ -4518,9 +4518,8 @@ fn open_access_mask(oflags: u32, st: &WasmStat) -> u32 {
     if oflags & O_TRUNC != 0 {
         amode |= W_OK;
     }
-    if st.st_mode & S_IFMT == S_IFDIR {
-        amode |= X_OK;
-    }
+    // Directory reads require read permission on the target. Path
+    // resolution checks search permission on directory components it traverses.
     amode
 }
 
@@ -25516,6 +25515,55 @@ mod tests {
             "a `/` path leaked to host_lstat: {:?}",
             host.lstat_paths,
         );
+    }
+
+    #[test]
+    fn directory_open_for_read_does_not_require_target_search_permission() {
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let mut root = Process::new(1);
+        let mut user = user_process(2);
+        let mut host = MockHostIO::new();
+
+        for (dir, child) in [
+            (b"/read-only-dir".as_slice(), b"/read-only-dir/entry".as_slice()),
+            (b"/tmp/read-only-dir".as_slice(), b"/tmp/read-only-dir/entry".as_slice()),
+        ] {
+            sys_mkdir(&mut root, &mut host, dir, 0o755).unwrap();
+            let fd = sys_open(&mut root, &mut host, child, O_CREAT | O_RDWR, 0o644).unwrap();
+            sys_close(&mut root, &mut host, fd).unwrap();
+            sys_chmod(&mut root, &mut host, dir, 0o444).unwrap();
+
+            let from_open = sys_open(&mut user, &mut host, dir, O_RDONLY | O_DIRECTORY, 0).unwrap();
+            let from_openat =
+                sys_openat(&mut user, &mut host, AT_FDCWD, dir, O_RDONLY | O_DIRECTORY, 0).unwrap();
+            for fd in [from_open, from_openat] {
+                let mut entries = [0u8; 256];
+                let written = sys_getdents64(&mut user, &mut host, fd, &mut entries).unwrap();
+                assert!(entries[..written].windows(6).any(|name| name == b"entry\0"));
+                assert_eq!(
+                    sys_openat(&mut user, &mut host, fd, b"entry", O_RDONLY, 0),
+                    Err(Errno::EACCES),
+                );
+                sys_close(&mut user, &mut host, fd).unwrap();
+            }
+
+            assert_eq!(sys_open(&mut user, &mut host, child, O_RDONLY, 0), Err(Errno::EACCES));
+            assert_eq!(
+                sys_open(&mut user, &mut host, dir, O_PATH | O_DIRECTORY, 0),
+                Err(Errno::EACCES),
+            );
+
+            sys_chmod(&mut root, &mut host, dir, 0o111).unwrap();
+            assert_eq!(
+                sys_open(&mut user, &mut host, dir, O_RDONLY | O_DIRECTORY, 0),
+                Err(Errno::EACCES),
+            );
+            let child_fd = sys_open(&mut user, &mut host, child, O_RDONLY, 0).unwrap();
+            sys_close(&mut user, &mut host, child_fd).unwrap();
+        }
     }
 
     /// `open` on a tmpfs path enforces the same search/access/parent-write

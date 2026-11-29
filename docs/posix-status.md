@@ -267,7 +267,7 @@ as dense list indexes.
 
 | Function | Status | Notes |
 |----------|--------|-------|
-| `opendir()` | Partial | In-kernel for `/` and the scratch mounts, whose directory entries come from the kernel's own tree; host-delegated through the DirStream table under a host-mounted directory. Entry-at-a-time iteration. Stores resolved path for rewinddir. |
+| `opendir()` | Partial | In-kernel for `/` and the scratch mounts, whose directory entries come from the kernel's own tree; host-delegated through the DirStream table under a host-mounted directory. Opening a directory for reading requires read permission on that directory and search permission on the path prefix. Resolving children still requires directory search permission. Entry-at-a-time iteration. Stores resolved path for rewinddir. |
 | `readdir()` | Full | Returns WasmDirent (d_ino, d_type, d_namlen) + name buffer. Synthesizes "." and ".." entries before host entries. Tracks position for telldir/seekdir. |
 | `closedir()` | Full | Frees DirStream slot, delegates to host. |
 | `rewinddir()` | Full | Reopens the directory via its stored path and resets the position to zero. The replacement is opened before the live iterator is retired, so a failed reopen leaves the previous stream and position intact. |
