@@ -541,6 +541,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
    * then the draw state's 31 wire words (`encodeDrawState`). One scratch
    * array, reused per draw. */
   const fixedScratch = new Uint32Array(14 + 31);
+  const fixedScratchFloats = new Float32Array(fixedScratch.buffer);
   const fixedWords = (state: Context): Uint32Array => {
     const w = fixedScratch;
     state.viewport.forEach((v, i) => { w[i] = v; });
@@ -548,8 +549,14 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     w[8] = +state.scissorTest; w[9] = +state.dither;
     state.colorMask.forEach((v, i) => { w[10 + i] = +v; });
     w[13] = +state.depthMask;
-    encodeDrawState(state.draw, w, 14);
+    encodeDrawState(state.draw, w, 14, fixedScratchFloats);
     return w;
+  };
+  /** Whether `key` differs from the fixed-function words GL holds. */
+  const fixedChanged = (key: Uint32Array): boolean => {
+    if (!held.fixed) return true;
+    for (let i = 0; i < key.length; i++) if (held.fixed[i] !== key[i]) return true;
+    return false;
   };
   /** Apply everything a draw of `context` reads to the GL context, which
    * other contexts' work shares (each binding through `held`): the target,
@@ -563,7 +570,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     // Compared word by word, floats by their bits: a key that printed the
     // values (JSON) would map NaN and the infinities to one string.
     const key = fixedWords(state);
-    if (!held.fixed || held.fixed.some((word, i) => word !== key[i])) {
+    if (fixedChanged(key)) {
       gl.viewport(...state.viewport);
       (state.scissorTest ? gl.enable : gl.disable).call(gl, GL.SCISSOR_TEST);
       gl.scissor(...state.scissor);
@@ -595,7 +602,8 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       gl.polygonOffset(...d.polygonOffset);
       gl.sampleCoverage(d.sampleCoverageValue, (d.flags & DRAW_FLAGS.SAMPLE_COVERAGE_INVERT) !== 0);
       gl.lineWidth(d.lineWidth);
-      held.fixed = key.slice();
+      if (held.fixed) held.fixed.set(key);
+      else held.fixed = key.slice();
     }
     useProgram(state.programs.get(state.program)?.program ?? null);
     bindVertexArray(state.vertexArray);

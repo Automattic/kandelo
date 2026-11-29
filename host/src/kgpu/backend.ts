@@ -215,16 +215,21 @@ export function decodeDrawState(w: Uint32Array): KgpuDrawState {
 }
 
 /** `decodeDrawState`'s inverse: the 31 wire words of `d`, written into
- * `w` from word `at`, each float as its exact float32 bits. */
-export function encodeDrawState(d: KgpuDrawState, w: Uint32Array, at = 0): void {
-  const f = new Float32Array(w.buffer, w.byteOffset, w.length);
-  const words = [d.flags, ...d.blendEquation, ...d.blendFunc];
-  words.forEach((v, i) => { w[at + i] = v; });
-  d.blendColor.forEach((v, i) => { f[at + 7 + i] = v; });
+ * `w` from word `at`, each float as its exact float32 bits. `f` is a
+ * float view of `w`'s words; a caller on a per-draw path passes one it
+ * keeps, so nothing is allocated. */
+export function encodeDrawState(d: KgpuDrawState, w: Uint32Array, at = 0,
+  f = new Float32Array(w.buffer, w.byteOffset, w.length)): void {
+  w[at] = d.flags;
+  w[at + 1] = d.blendEquation[0]; w[at + 2] = d.blendEquation[1];
+  for (let i = 0; i < 4; i++) w[at + 3 + i] = d.blendFunc[i]!;
+  for (let i = 0; i < 4; i++) f[at + 7 + i] = d.blendColor[i]!;
   w[at + 11] = d.depthFunc;
   f[at + 12] = d.depthRange[0]; f[at + 13] = d.depthRange[1];
   w[at + 14] = d.stencilRef; w[at + 15] = d.stencilValueMask; w[at + 16] = d.stencilWritemask;
-  d.stencilOps.flat().forEach((v, i) => { w[at + 17 + i] = v; });
+  for (let face = 0; face < 2; face++) {
+    for (let i = 0; i < 4; i++) w[at + 17 + face * 4 + i] = d.stencilOps[face]![i]!;
+  }
   w[at + 25] = d.cullFace; w[at + 26] = d.frontFace;
   f[at + 27] = d.polygonOffset[0]; f[at + 28] = d.polygonOffset[1];
   f[at + 29] = d.sampleCoverageValue; f[at + 30] = d.lineWidth;
