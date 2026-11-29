@@ -5,6 +5,7 @@ import { NodeKernelHost } from "../../host/src/node-kernel-host";
 import { findRepoRoot, tryResolveBinary } from "../../host/src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsFile } from "../../host/src/vfs/image-helpers";
+import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../web-libs/kandelo-session/src/vfs-capacity";
 
 export const SERVICE_DEMO_ENV = [
   "HOME=/root",
@@ -52,6 +53,7 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
   // will, and this call site is exactly the sort that forgets.
   const fs = KandeloImageFs.create();
   fs.loadImage(image, { maxDecompressedBytes: 1024 * 1024 * 1024 });
+  fs.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
   await options.configure?.(fs);
 
   const rootfsImage = await fs.saveImage();
