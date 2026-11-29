@@ -113,6 +113,26 @@ describe("ForkFunctionCatalog", () => {
     expect(() => catalog.encode(foreign)).toThrow("absent from");
   });
 
+  it("publishes recipes only after every catalog entry is valid", () => {
+    const source = new WebAssembly.Instance(catalogModule()).exports
+      .__wpk_fork_function_catalog as WebAssembly.Table;
+    const value = source.get(0);
+    const table = new WebAssembly.Table({ element: "anyfunc", initial: 2 });
+    table.set(0, value);
+
+    const catalog = new ForkFunctionCatalog();
+    catalog.register(7, source);
+    expect(() => catalog.register(2, table)).toThrow("non-function entry 1");
+    expect(catalog.encode(value)).toEqual({ moduleActivation: 7, ordinal: 0 });
+
+    table.set(1, value);
+    catalog.register(2, table);
+    expect(catalog.encode(value)).toEqual({ moduleActivation: 2, ordinal: 0 });
+    expect(catalog.decode({ moduleActivation: 2, ordinal: 1 })).toBe(value);
+    catalog.unregister(2);
+    expect(catalog.encode(value)).toEqual({ moduleActivation: 7, ordinal: 0 });
+  });
+
   it("rebinds shared function aliases when a module is unloaded", () => {
     const module = catalogModule();
     const source = new WebAssembly.Instance(module).exports

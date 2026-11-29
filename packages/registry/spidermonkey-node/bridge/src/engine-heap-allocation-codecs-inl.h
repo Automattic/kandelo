@@ -114,12 +114,12 @@ class NativeAllocationProfile final:public v8::AllocationProfile {
 void NativeHeapAllocations::Install(){
   auto state=owner.owner.lock();CHECK(state);auto* cx=state->cx;
   CHECK(!cx->nativeCellAllocationObserver||cx->nativeCellAllocationData==this);
-  CHECK(!cx->nativeNurseryWeakObserver||cx->nativeCellAllocationData==this);
-  cx->nativeCellAllocationData=this;cx->nativeCellAllocationObserver=Observe;cx->nativeNurseryWeakObserver=NurseryWeak;
+  CHECK(cx->nativeNurseryWeakObserver);
+  cx->nativeCellAllocationData=this;cx->nativeCellAllocationObserver=Observe;
 }
 void NativeHeapAllocations::Retire(){
   auto state=owner.owner.lock();CHECK(state);auto* cx=state->cx;CHECK(cx->nativeCellAllocationData==this);
-  cx->nativeCellAllocationObserver=nullptr;cx->nativeNurseryWeakObserver=nullptr;cx->nativeCellAllocationData=nullptr;
+  cx->nativeCellAllocationObserver=nullptr;cx->nativeCellAllocationData=nullptr;
   sampling.reset();tracking.reset();
 }
 void RetireNativeHeapAllocations(HeapProfiler& owner){
@@ -192,6 +192,9 @@ std::shared_ptr<NativeHeapAllocations> RequireNativeHeapAllocations(HeapProfiler
 }
 }
 namespace v8 {
+void UpdateNativeHeapNurseryEdges(JSContext* cx, void* profiler) {
+  internal::NativeHeapAllocations::NurseryWeak(cx, profiler);
+}
 void HeapProfiler::StartTrackingHeapObjects(bool trackAllocations){
   auto& owner=*reinterpret_cast<internal::HeapProfiler*>(this);owner.AssertLive();
   auto state=owner.owner.lock();CHECK(state);auto retained=state->heapProfiler;

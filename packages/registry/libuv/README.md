@@ -1,5 +1,12 @@
 # libuv loop backend
 
+Revision 13 adds opt-in 64-bit filesystem timestamps through
+`uv_kandelo_fs_stat64`, `uv_kandelo_fs_lstat64`, `uv_kandelo_fs_fstat64`,
+and `uv_kandelo_fs_poll_start64`. The original stat and polling APIs keep
+their layouts and symbols. The new stat requests return `uv_kandelo_stat64_t`
+through `uv_fs_get_ptr`. Release the result with `uv_fs_req_cleanup`.
+Polling callbacks can read the wide results for the duration of the callback.
+
 Revision 9 includes musl's `sys/sysinfo.h` in the portable CPU/load source
 partition. The unchanged upstream load-average fallback needs its structure
 and function declarations. The shared OS now returns `ENOSYS` when accounting
@@ -78,6 +85,8 @@ The current `getrusage`, `sysinfo` and procfs RSS placeholders cannot provide
 these measurements, and mapped ranges or file-cache pages are not substitutes.
 See the [libuv memory contract](https://github.com/libuv/libuv/blob/v1.52.1/docs/src/misc.rst)
 and the startup batch's source/runtime evidence distinction.
+
+Kandelo uses libuv’s POSIX timestamp conversions for path, symlink and open-descriptor updates. Path operations call `utimensat`; the symlink form passes `AT_SYMLINK_NOFOLLOW`. Descriptor operations use `futimens`. The separate `libuv-fs-timestamps` guest control checks fractional timestamps, dates beyond 2038, and the identity of renamed and unlinked open files on rootfs and tmpfs.
 
 This is an initial event-loop backend, not complete libuv support. OS-specific
 physical-memory/resource/CPU/network-interface reporting remains incomplete.

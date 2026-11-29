@@ -7,20 +7,22 @@
 #include <memory>
 #include <new>
 #include <utility>
-#include "js/TracingAPI.h"
 #include "v8-source-api/cppgc-heap-statistics.h"
 
 namespace v8 {
 class CppHeap;
+struct RootTraceContext;
 template<class T> class TracedReference;
 }
 namespace cppgc {
 class Visitor {
-  JSTracer* tracer_;
+  const v8::RootTraceContext& context_;
+
  public:
-  explicit Visitor(JSTracer* tracer):tracer_(tracer){}
-  template<class T> void Trace(const v8::TracedReference<T>& value)const {
-    value.Trace(tracer_);
+  // The adapter lends this context for the duration of edge enumeration.
+  explicit Visitor(const v8::RootTraceContext& context) : context_(context) {}
+  template<class T> void Trace(const v8::TracedReference<T>& value) const {
+    value.Trace(context_);
   }
 };
 namespace internal {

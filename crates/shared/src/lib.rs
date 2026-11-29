@@ -1906,6 +1906,7 @@ pub mod signal {
 
     // sigaction sa_flags
     pub const SA_RESTART: u32 = 0x10000000;
+    pub const SA_RESETHAND: u32 = 0x80000000;
     pub const SA_NOCLDSTOP: u32 = 1;
     pub const SA_NOCLDWAIT: u32 = 2;
     pub const SA_SIGINFO: u32 = 4;

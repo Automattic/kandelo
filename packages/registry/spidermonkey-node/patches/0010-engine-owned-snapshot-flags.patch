@@ -16,7 +16,7 @@
 
    // Specify this explicitly to avoid being affected by V8 changes to the
    // default value.
-+#if !defined(KANDELO_SPIDERMONKEY_ENGINE)
++#if !defined(KANDELO_NODE_ENGINE_NO_SNAPSHOT_REHASH)
    V8::SetFlagsFromString("--rehash-snapshot");
 +#endif
 

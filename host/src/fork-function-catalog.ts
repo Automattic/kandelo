@@ -41,28 +41,36 @@ export class ForkFunctionCatalog {
     if (this.catalogs.has(moduleActivation)) {
       throw new Error(`function catalog ${moduleActivation} is already registered`);
     }
-    const entries: Array<CallableFunction> = [];
-    for (let ordinal = 0; ordinal < table.length; ordinal++) {
+    const length = table.length;
+    const entries = new Array<CallableFunction>(length);
+    // Validate the whole table before publishing any reverse recipes.
+    for (let ordinal = 0; ordinal < length; ordinal++) {
       const value = table.get(ordinal);
       if (typeof value !== "function") {
         throw new Error(
           `function catalog ${moduleActivation} has non-function entry ${ordinal}`,
         );
       }
-      entries.push(value);
-      const recipes = this.recipesByFunction.get(value) ?? [];
-      if (!recipes.some((recipe) =>
-        recipe.moduleActivation === moduleActivation
-        && recipe.ordinal === ordinal
-      )) {
-        recipes.push({ moduleActivation, ordinal });
-        recipes.sort(
-          (left, right) =>
-            left.moduleActivation - right.moduleActivation
-            || left.ordinal - right.ordinal,
-        );
-        this.recipesByFunction.set(value, recipes);
+      entries[ordinal] = value;
+    }
+
+    for (let ordinal = 0; ordinal < length; ordinal++) {
+      const value = entries[ordinal]!;
+      const recipes = this.recipesByFunction.get(value);
+      if (!recipes) {
+        this.recipesByFunction.set(value, [{ moduleActivation, ordinal }]);
+        continue;
       }
+      let position = recipes.length;
+      while (position > 0 && recipes[position - 1]!.moduleActivation > moduleActivation) {
+        position--;
+      }
+      // Within one activation, monotonically increasing ordinals make the
+      // first recipe canonical. Decode still uses every entry in the table.
+      if (position > 0 && recipes[position - 1]!.moduleActivation === moduleActivation) {
+        continue;
+      }
+      recipes.splice(position, 0, { moduleActivation, ordinal });
     }
     this.catalogs.set(moduleActivation, { table, entries });
   }

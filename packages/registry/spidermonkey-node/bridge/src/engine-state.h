@@ -12,10 +12,14 @@
 #include "js/Modules.h"
 
 namespace v8 {
+struct RootTraceContext {
+  JSTracer* tracer;
+};
 namespace internal {class CpuProfiler;class HeapProfiler;}
 void RetireNativeCpuProfilers(State&);
 void RetireNativeHeapProfiler(State&);
 void UpdateNativeHeapWeakEdges(State&,JSTracer*);
+void UpdateNativeHeapNurseryEdges(JSContext*, void*);
 struct CatchScope;
 struct NativeMemoryMeasurements;
 struct NativeSourceRegistry;
@@ -53,6 +57,7 @@ struct State {
   std::mutex globalRootsMutex;
   GlobalRoot* globalRootsHead=nullptr;
   std::vector<std::shared_ptr<GlobalRoot>> weakGlobals;
+  bool deliveringWeakCallback=false;
   std::vector<std::unique_ptr<Data>> eternalRoots;
   // V8's primitive constants use Isolate root slots, not HandleScope storage.
   // These values must survive a nested scope's return.

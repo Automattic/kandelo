@@ -49,7 +49,27 @@ struct GlobalRoot {
   // never exposes a moving JS pointer or accidentally keeps a weak target alive.
   std::unique_ptr<Data> strong;
   JS::Heap<JSObject*> weak{nullptr};
+  // A nursery post-barrier would make this edge strong during minor GC.
+  // The nursery weak observer updates this pointer before nursery storage is
+  // reclaimed. Tenured targets stay in the major collector's weak-edge table.
+  JSObject* nurseryWeak = nullptr;
   bool weakMode=false;
+
+  bool HasWeakTarget() const { return nurseryWeak || weak.unbarrieredGet(); }
+
+  JSObject* ReadWeakTarget() const {
+    return nurseryWeak ? nurseryWeak : weak.get();
+  }
+
+  void SetWeakTarget(JSObject* target) {
+    nurseryWeak = nullptr;
+    if (target && js::gc::IsInsideNursery(target)) {
+      weak = nullptr;
+      nurseryWeak = target;
+    } else {
+      weak = target;
+    }
+  }
   std::shared_ptr<WeakGlobalCallback> weakCallback;
   GlobalRoot* inventoryPrevious=nullptr;
   GlobalRoot* inventoryNext=nullptr;
@@ -68,7 +88,7 @@ std::pair<size_t,size_t> NativeGlobalHandleBytes(State& state){
   std::lock_guard lock(state.globalRootsMutex);size_t capacity=0,used=0;
   for(auto* root=state.globalRootsHead;root;root=root->inventoryNext){
     CHECK_LE(sizeof(GlobalRoot),SIZE_MAX-capacity);capacity+=sizeof(GlobalRoot);
-    const bool occupied=root->weakMode?root->weak.unbarrieredGet()!=nullptr:
+    const bool occupied=root->weakMode?root->HasWeakTarget():
         root->strong&&root->strong->cell().value.initialized();
     if(occupied){CHECK_LE(sizeof(GlobalRoot),SIZE_MAX-used);used+=sizeof(GlobalRoot);}
   }
@@ -92,20 +112,18 @@ Local<Data> ReadGlobalRoot(Isolate* isolate,const std::shared_ptr<GlobalRoot>& r
   auto& frame=Current(isolate);if(!root)return {};
   CHECK(root->state.lock()==frame.state);frame.state->AssertForeground();
   JS::RootedValue value(frame.cx);
-  if(root->weakMode){if(!root->weak)return {};value.setObject(*root->weak);}
+  if (root->weakMode) {
+    JSObject* target = root->ReadWeakTarget();
+    if (!target) return {};
+    value.setObject(*target);
+  }
   else {if(!root->strong||!root->strong->cell().value.initialized())return {};value=root->strong->cell().value;}
   if(root->strong->IsValue()&&!JS_WrapValue(frame.cx,&value))return {};return frame.OwnClone(*root->strong,value);
 }
 bool GlobalRootIsEmpty(const std::shared_ptr<GlobalRoot>& root) {
   if(!root)return true;
   if(auto state=root->state.lock())state->AssertForeground();
-  return root->weakMode?!root->weak:!root->strong||!root->strong->cell().value.initialized();
-}
-JSObject* BorrowGlobalObject(const std::shared_ptr<GlobalRoot>& root) {
-  if(!root)return nullptr;
-  if(root->weakMode)return root->weak;
-  if(!root->strong||!root->strong->cell().value.initialized())return nullptr;
-  const auto value=root->strong->cell().value.get();CHECK(value.isObject());return &value.toObject();
+  return root->weakMode?!root->HasWeakTarget():!root->strong||!root->strong->cell().value.initialized();
 }
 void MakeGlobalWeak(Isolate* isolate,const std::shared_ptr<GlobalRoot>& root) {
   auto& frame=Current(isolate);CHECK(root&&root->state.lock()==frame.state&&!root->weakMode&&root->strong);
@@ -114,41 +132,59 @@ void MakeGlobalWeak(Isolate* isolate,const std::shared_ptr<GlobalRoot>& root) {
   // but their actual collector backing is still an object. Preserve the typed
   // native wrapper/factory while weakening that real object edge.
   CHECK(root->strong->cell().value.isObject());JS::RootedObject object(frame.cx,UnwrapObject(frame.cx,root->strong->cell().value));CHECK(object);
-  // Weak-zone callbacks update tenured edges. Promote a nursery target while
-  // its actual strong root is still installed, before publishing a weak edge.
-  // This avoids treating a nursery post-barrier as a strong weak-handle root.
-  if(js::gc::IsInsideNursery(object)){
-    JS::PrepareForFullGC(frame.cx);JS::NonIncrementalGC(frame.cx,JS::GCOptions::Normal,JS::GCReason::API);
-    CHECK(!js::gc::IsInsideNursery(object));
-  }
-  // The registry retains only native records. These edges are deliberately
-  // weak and are updated by the engine's weak-zone callback, never traced.
-  frame.state->weakGlobals.push_back(root);root->weak=object;root->weakMode=true;root->strong->cell().value.reset();
+  frame.state->weakGlobals.push_back(root);
+  root->SetWeakTarget(object);
+  root->weakMode = true;
+  root->strong->cell().value.reset();
 }
 void UpdateEngineWeakEdges(JSTracer* tracer,void* raw) {
   auto* state=static_cast<State*>(raw);
-  if(state->cppHeap)state->cppHeap->UpdateWeakEdges(tracer);
+  if (state->cppHeap) state->cppHeap->UpdateWeakEdges(RootTraceContext{tracer});
   UpdateNativeHeapWeakEdges(*state,tracer);
   for(auto it=state->weakGlobals.begin();it!=state->weakGlobals.end();){
     auto& root=*it;
-    if(root.use_count()==1){root->weak=nullptr;it=state->weakGlobals.erase(it);}
+    if(root.use_count()==1){root->SetWeakTarget(nullptr);it=state->weakGlobals.erase(it);}
     else {if(root->weak)JS_UpdateWeakPointerAfterGC(tracer,&root->weak);++it;}
   }
 }
-void FinalizeEngineWeakCallbacks(JS::GCContext*,JSFinalizeStatus status,void* raw) {
-  if(status!=JSFINALIZE_GROUP_START)return;
-  auto* state=static_cast<State*>(raw);state->AssertForeground();
-  // GROUP_START follows weak-edge clearing and precedes a possible mutator
-  // yield. Deferring deletion to the loop would let a native weak pointer be
-  // upgraded after its JS wrapper died but before its native owner retired.
-  // Parameter callbacks may reset handles and retire native resources here;
-  // they must not allocate JS values or invoke JavaScript.
+// Clear all edges for the collecting phase before delivering callbacks.
+// Parameter callbacks may retire native resources without allocating GC cells
+// or invoking JavaScript. Deliver before the mutator can reuse a native owner.
+void DeliverEngineWeakCallbacks(State* state) {
+  state->AssertForeground();
   for(size_t index=0;index<state->weakGlobals.size();++index){
     auto root=state->weakGlobals[index];auto callback=root->weakCallback;
-    if(!root->weakMode||root->weak||!callback||callback->cancelled)continue;
-    callback->cancelled=true;callback->callback(&state->isolate);
+    if(!root->weakMode||root->HasWeakTarget()||!callback||callback->cancelled)continue;
+    callback->cancelled=true;
+    CHECK(!state->deliveringWeakCallback);
+    state->deliveringWeakCallback=true;
+    auto restore=mozilla::MakeScopeExit([&]{state->deliveringWeakCallback=false;});
+    callback->callback(&state->isolate);
     CHECK(!callback->registered);
   }
+}
+void FinalizeEngineWeakCallbacks(JS::GCContext*, JSFinalizeStatus status, void* raw) {
+  if (status == JSFINALIZE_GROUP_START) {
+    DeliverEngineWeakCallbacks(static_cast<State*>(raw));
+  }
+}
+void UpdateEngineNurseryWeakEdges(JSContext* cx, void* profiler) {
+  auto it = nativeEngineOwners.find(cx);
+  CHECK(it != nativeEngineOwners.end());
+  auto* state = it->second.get();
+  state->AssertForeground();
+  for (const auto& root : state->weakGlobals) {
+    if (js::gc::Cell* target = root->nurseryWeak) {
+      const bool survives = js::Nursery::getForwardedPointer(&target);
+      root->SetWeakTarget(survives ? static_cast<JSObject*>(target) : nullptr);
+    }
+  }
+  if (profiler) UpdateNativeHeapNurseryEdges(cx, profiler);
+  DeliverEngineWeakCallbacks(state);
+  // Dead promises may release their native persistent long before a major GC.
+  std::erase_if(state->weakGlobals, [](const auto& root) {
+    return root.use_count() == 1;
+  });
 }
 }
 
@@ -258,9 +294,16 @@ Isolate::~Isolate(){
   std::lock_guard lock(native_interrupt_mutex_);
   CHECK(api_interrupts_queue_.empty()&&!native_interrupts_accepting_);
 }
-void Isolate::InitializeNativeInterrupts(JSContext* cx){
-  CHECK(cx&&cx==js::TlsContext.get()&&!native_interrupt_context_);
-  native_interrupt_context_=cx;native_interrupts_accepting_=true;
+void Isolate::InitializeNativeInterrupts(State& state) {
+  CHECK(state.cx && state.cx == js::TlsContext.get() && !native_interrupt_state_);
+  native_interrupt_state_ = &state;
+  native_interrupts_accepting_ = true;
+}
+void Isolate::RequestNativeInterruptDelivery() {
+  // RequestInterrupt holds the queue mutex. The owning State outlives
+  // admission and is retired only after all producers have stopped.
+  CHECK(native_interrupt_state_);
+  JS_RequestInterruptCallback(native_interrupt_state_->cx);
 }
 void Isolate::DrainNativeInterruptsForCleanup(){
   auto state=owner.lock();CHECK(state&&state->cx==js::TlsContext.get());
@@ -282,7 +325,9 @@ void Isolate::CloseNativeInterrupts(){
   // callbacks before closing admission, rather than dropping their payloads.
   DrainNativeInterruptsForCleanup();
   std::lock_guard lock(native_interrupt_mutex_);
-  CHECK(api_interrupts_queue_.empty());native_interrupts_accepting_=false;
+  CHECK(api_interrupts_queue_.empty());
+  native_interrupts_accepting_ = false;
+  native_interrupt_state_ = nullptr;
 }
 static bool DispatchNativeEngineInterrupts(JSContext* cx){
   CHECK(cx==js::TlsContext.get());
@@ -313,7 +358,9 @@ static bool RegisterNativeEngineState(const std::shared_ptr<State>& state){
     JS_RemoveWeakPointerZonesCallback(cx,UpdateEngineWeakEdges);
     JS_ReportOutOfMemory(cx);return false;
   }
-  state->isolate.InitializeNativeInterrupts(cx);
+  CHECK(!cx->nativeNurseryWeakObserver);
+  cx->nativeNurseryWeakObserver = UpdateEngineNurseryWeakEdges;
+  state->isolate.InitializeNativeInterrupts(*state);
   bridge::RegisterProcessContext();
   return true;
 }
@@ -333,9 +380,11 @@ static void RetireNativeEngineState(JSContext* cx){
   // Retire only orphaned bookkeeping, never live native objects or callbacks.
   for(auto& root:state->weakGlobals){
     CHECK_EQ(root.use_count(),1);CHECK(root->strong&&!root->strong->cell().value.initialized());
-    CHECK(!root->weakCallback||!root->weakCallback->registered);root->weak=nullptr;
+    CHECK(!root->weakCallback||!root->weakCallback->registered);root->SetWeakTarget(nullptr);
   }
   state->weakGlobals.clear();
+  CHECK(cx->nativeNurseryWeakObserver == UpdateEngineNurseryWeakEdges);
+  cx->nativeNurseryWeakObserver = nullptr;
   // Drop every engine-owned strong root while the context and GC callbacks
   // still exist. A copied Eternal contains an index, never an owning JS edge.
   state->eternalRoots.clear();state->apiSymbols.clear();state->apiPrivateNames.clear();
