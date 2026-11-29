@@ -3942,7 +3942,8 @@ The compactor's ordinary failure backoff does not delay a demand request.
 
 After successful activation, the worker retries the original operation. This
 also covers namespace mutations such as create and rename; their path bytes
-are retained while waiting. Regular-file `O_NONBLOCK` does not bypass storage
+are retained while waiting, including operations sent as opaque records by
+existing binaries. Regular-file `O_NONBLOCK` does not bypass storage
 maintenance. An actual compaction failure completes current waiters with its
 storage errno (`ENOSPC` for quota, `ENOMEM` for admission, otherwise `EIO`),
 without caching that failure for future calls. Existing logical capacity
