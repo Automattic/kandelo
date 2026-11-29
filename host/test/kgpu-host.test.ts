@@ -31,6 +31,7 @@ import {
   KGPU_SUBMISSION_SUBMIT,
 } from '../src/generated/abi';
 import { RecordAssembler } from '../src/kgpu/records';
+import { NodeKernelHost } from '../src/node-kernel-host';
 import { ByteRing, RING_DATA_BYTES } from '../src/device-worker/ring';
 import { GpuShell, startGpuWorker } from '../src/kgpu/gpu-worker';
 import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
@@ -71,6 +72,7 @@ beforeAll(async () => {
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-host', grouped(new URL('./fixtures/kgpu-host.c', import.meta.url), [streamInclude]), 0o755);
+    fs.writeFile('/bin/kgpu-bo', grouped(new URL('./fixtures/kgpu-bo.c', import.meta.url), [streamInclude]), 0o755);
     for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo', 'kgpu-egl-triangle', 'kgpu-egl-robust', 'kgpu-egl-fence']) {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }
@@ -236,6 +238,32 @@ describe('kgpu host', () => {
     expect(r.status.workersStarted).toBe(2);
     expect(r.pinnedAfter).toBe(0);
   }, 240_000);
+
+  it('restart_replays_live_bos', async () => {
+    // Slice 5 Task 6 (ruling G6): on a kgpu display machine the restarted
+    // executor first receives a BoCreate for every live kgpu BO, so a
+    // program that keeps listing its BO works again after a worker crash.
+    // Without the replay the new executor would not know the BO, and the
+    // listing would fault the device again.
+    const r = await scenario('bo-crash', 'webgl2', { program: '/bin/kgpu-bo', stderr: 'any' });
+    expect(r.firstRound, `${r.stdout}\n${r.stderr}\n${JSON.stringify(r.diagnostics)}`).toEqual([0, 0, 0, 0]);
+    expect(r.code, r.stdout).toBe(0);
+    const rounds = lines(r.stdout, 'round');
+    expect(rounds.some(([, c, s, w]) => c !== 0 || s !== 0 || w !== 0), r.stdout).toBe(true);
+    expect(r.stdout).toContain('recovered\n');
+    expect(r.status.resets).toBe(1);
+    expect(r.status.workersStarted).toBe(2);
+    expect(r.pinnedAfter).toBe(0);
+  }, 240_000);
+
+  it('attach_kms_canvas_throws_on_display_machine', async () => {
+    const r = await scenario('display-attach', 'null');
+    expect(r.attach).toBe('Error: a kgpu display machine presents through gpuDisplay');
+    // The embedder refuses it before the kernel worker is asked.
+    const host = new NodeKernelHost({ kgpuDisplay: {} });
+    expect(() => host.kmsAttachCanvas(0, {} as OffscreenCanvas))
+      .toThrow('a kgpu display machine presents through gpuDisplay');
+  }, 120_000);
 
   it('webgl_context_loss_loses_every_context', async () => {
     const r = await scenario('lose');

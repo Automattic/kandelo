@@ -899,6 +899,7 @@ export const HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS = [
   "kernel_kgpu_complete",
   "kernel_kgpu_drain",
   "kernel_kgpu_reset",
+  "kernel_kgpu_set_display",
   "kernel_kgpu_set_renderer",
   "kernel_kms_cursor_configure",
   "kernel_kms_cursor_read",

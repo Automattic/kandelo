@@ -603,7 +603,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                         .get(&handle).ok_or(Errno::ENOENT)?;
                     if !crate::dri::with_registry(|r| r.get(bo_id).is_some_and(|bo|
                         bo.size >= u64::from(width) * u64::from(height) * 4
-                            && (bo.tier == crate::dri::BoTier::CpuShared
+                            && (!bo.tier.is_device_only()
                                 || (bo.bpp == 32 && bo.width == width && bo.height >= height))))
                     { return Err(Errno::EINVAL); }
                     Some(crate::ofd::KmsFb { bo_id, width, height,
@@ -1209,7 +1209,7 @@ fn kms_add_framebuffer_target(
     // A GPU-tier BO is a native texture with no byte addressing, so its
     // view starts at the texture origin.
     if min_size > bo_size
-        || (tier == crate::dri::BoTier::GpuTexture
+        || (tier.is_device_only()
             && (offset != 0 || req.pitches[0] != bo_stride
                 || req.width > bo_width || req.height > bo_height))
     {

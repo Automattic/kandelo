@@ -279,6 +279,11 @@ unsafe extern "C" {
     /// A UTF-8 diagnostic line in executor memory, for the console.
     #[link_name = "diag"]
     fn import_diag(ptr: u32, len: u32);
+    /// 0, or a negative errno (slice 5 ruling G9).
+    #[link_name = "bo_create"]
+    fn import_bo_create(bo: u32, width: u32, height: u32, rgb_only: u32) -> i32;
+    #[link_name = "bo_destroy"]
+    fn import_bo_destroy(bo: u32);
 }
 
 fn status(code: i32) -> Result<(), i32> {
@@ -610,6 +615,12 @@ impl Backend for ImportBackend {
     }
     fn diag(&mut self, line: &str) {
         unsafe { import_diag(line.as_ptr() as u32, line.len() as u32) }
+    }
+    fn bo_create(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool) -> Result<(), i32> {
+        status(unsafe { import_bo_create(bo, width, height, u32::from(rgb_only)) })
+    }
+    fn bo_destroy(&mut self, bo: u32) {
+        unsafe { import_bo_destroy(bo) }
     }
 }
 

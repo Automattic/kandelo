@@ -383,6 +383,13 @@ pub trait Backend {
     fn run_checked(&mut self, ok: bool);
     /// One diagnostic line for a developer (the GPU worker's console).
     fn diag(&mut self, line: &str);
+    /// Give kgpu BO `bo` device storage of `width` x `height` (slice 5
+    /// ruling G9): RGB8 when `rgb_only`, else RGBA8, zeroed, stored top
+    /// row first. The executor calls it in a device run, so a platform
+    /// refusal (out of memory) faults the device, never a context.
+    fn bo_create(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool) -> Result<(), i32>;
+    /// Free BO `bo`'s storage; no record names it again.
+    fn bo_destroy(&mut self, bo: u32);
 }
 
 /// The backend for a host with no renderer (Node without an
@@ -537,6 +544,12 @@ impl Backend for NullBackend {
     fn release_bindings(&mut self) {}
     fn run_checked(&mut self, _: bool) {}
     fn diag(&mut self, _: &str) {}
+    // A display machine's BOs exist with no renderer (slice 5 ruling G13):
+    // the null backend keeps no storage, and draws nothing into it.
+    fn bo_create(&mut self, _: u32, _: u32, _: u32, _: bool) -> Result<(), i32> {
+        Ok(())
+    }
+    fn bo_destroy(&mut self, _: u32) {}
 }
 
 /// One backend call, as `RecordingBackend` saw it.
@@ -805,6 +818,15 @@ pub enum Call {
         context: u32,
         framebuffer: u32,
     },
+    BoCreate {
+        bo: u32,
+        width: u32,
+        height: u32,
+        rgb_only: bool,
+    },
+    BoDestroy {
+        bo: u32,
+    },
 }
 
 /// Records every call so native tests can assert the exact sequence the
@@ -836,6 +858,8 @@ pub struct RecordingBackend {
     pub read_pixel: fn(i32, i32) -> [u8; 4],
     pub create_program_result: Result<(), i32>,
     pub uniform_result: Result<(), i32>,
+    /// What `bo_create` answers (after recording the call).
+    pub bo_create_result: Result<(), i32>,
     /// `create_program` marks the renderer lost.
     pub lose_on_create_program: bool,
     /// The memory group's backing as `read_guest` reads it, from offset 0.
@@ -885,6 +909,7 @@ impl RecordingBackend {
             read_pixel: |x, y| [x as u8, y as u8, 0x40, 0xff],
             create_program_result: Ok(()),
             uniform_result: Ok(()),
+            bo_create_result: Ok(()),
             lose_on_create_program: false,
             guest: Vec::new(),
             parameters: Vec::new(),
@@ -1188,6 +1213,13 @@ impl Backend for RecordingBackend {
     }
     fn is_lost(&self) -> bool {
         self.lost
+    }
+    fn bo_create(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool) -> Result<(), i32> {
+        self.record(Call::BoCreate { bo, width, height, rgb_only })?;
+        self.bo_create_result
+    }
+    fn bo_destroy(&mut self, bo: u32) {
+        let _ = self.record(Call::BoDestroy { bo });
     }
     fn fence_insert(&mut self) -> Result<u32, i32> {
         if let Some(status) = self.fence_insert_result {

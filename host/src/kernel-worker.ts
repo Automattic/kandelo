@@ -7127,6 +7127,9 @@ export class CentralizedKernelWorker {
     this.setInputCanvasDims(ABSOLUTE_POINTER_EXTENT, ABSOLUTE_POINTER_EXTENT);
     // A renderer exists only where the embedder configured a WebGL 2 GPU
     // worker and its executor; the worker itself starts on the first kick.
+    // A kgpu display machine (Rust GPU slice 5 ruling G1) is decided once,
+    // before any process can make a GPU buffer or a GL context.
+    if (this.config.kgpu?.display === true) this.setKgpuDisplay();
     if (this.#kgpuHost?.rendererAvailable) this.setKgpuRenderer(true);
     // The vblank pump runs only when something needs it: an attached KMS
     // canvas or stats view (attachKmsCanvas starts it too), or a program
@@ -9615,6 +9618,17 @@ export class CentralizedKernelWorker {
 
   /** Whether this host can render. Without a renderer (the default), guest
    * context creation fails with ENODEV rather than appearing to work. */
+  /** Make this a kgpu display machine (`kernel_kgpu_set_display`). */
+  setKgpuDisplay(): void {
+    this.#runImmediateKernelEntry("set kgpu display", entry => {
+      const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_display as
+        ((attached: number) => void) | undefined;
+      if (typeof set !== "function") throw new Error("kernel has no kernel_kgpu_set_display export");
+      set(1);
+      return undefined;
+    });
+  }
+
   setKgpuRenderer(available: boolean): void {
     this.#runImmediateKernelEntry("set kgpu renderer", entry => {
       const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_renderer as
@@ -35158,6 +35172,7 @@ export class CentralizedKernelWorker {
     statsSab?: SharedArrayBuffer,
     opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas; bitmapPort?: MessagePort },
   ): void {
+    if (this.config.kgpu?.display === true) throw new Error("a kgpu display machine presents through gpuDisplay");
     // An embedder may attach a NEW OffscreenCanvas for the same CRTC;
     // a presenter cached against the old canvas would keep painting the
     // orphaned bitmap (getContext on the new canvas is never called).

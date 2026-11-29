@@ -395,6 +395,16 @@ the GPU shell interface 4 are unchanged. v2's wire contract is recorded in
 the kgpu2 entry's `wire` map of `abi/program-extensions.json`
 (`cargo xtask program-extensions --check` fails on any change to it).
 
+Slice 5 Task 6 implements v2's BO entries. Their guest layout
+(`KgpuBufferV2`) was defined and recorded in Task 4, so the `wire` map and
+the program digest are unchanged. The kernel-host side changed and extends
+`HOST_ADAPTER_VERSION` 43: the `kernel_kgpu_set_display` export, and BO
+records whose payloads are `BoCreatePayload` (16 bytes) and
+`BoDestroyPayload` (8 bytes; the codec now lets `BoDestroy` carry a
+payload). The executor's `bo_create` and `bo_destroy` backend imports
+raise the GPU shell interface to 5. The kgpu protocol stays 2, which
+defined both record kinds, and the command stream is unchanged.
+
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never

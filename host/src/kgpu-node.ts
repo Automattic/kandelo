@@ -25,8 +25,9 @@ export function createNodeGpuWorker(): WorkerHandle {
   }));
 }
 
-export function nodeKgpuConfig(webgl2Factory: string | undefined): KgpuHostConfig {
-  if (webgl2Factory === undefined) return { renderer: "null", createWorker: createNodeGpuWorker };
+export function nodeKgpuConfig(webgl2Factory: string | undefined, display = false): KgpuHostConfig {
+  const shown = display ? { display } : {};
+  if (webgl2Factory === undefined) return { renderer: "null", createWorker: createNodeGpuWorker, ...shown };
   const executorBytes = Uint8Array.from(readFileSync(resolveBinary("kandelo_gpu_executor32.wasm"))).buffer;
-  return { renderer: "webgl2", createWorker: createNodeGpuWorker, executor: { executorBytes }, webgl2Factory };
+  return { renderer: "webgl2", createWorker: createNodeGpuWorker, executor: { executorBytes }, webgl2Factory, ...shown };
 }

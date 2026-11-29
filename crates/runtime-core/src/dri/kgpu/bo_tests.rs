@@ -1,0 +1,354 @@
+// kgpu BOs in the kernel (Rust GPU slice 5 ruling G9): their device
+// records, BO entries in submissions, their lifetime while work is in
+// flight (review focus 5), their implicit fences (G8) and the restart
+// replay (G6).
+
+use super::*;
+use crate::dri::fence::{SwTimeline, Timeline, Usage};
+use crate::dri::kgpu::DisplayGuard;
+use wasm_posix_shared::dri::*;
+use wasm_posix_shared::flags::O_RDWR;
+
+/// The BO registry is process-global under test; each test holds it.
+fn display() -> (std::sync::MutexGuard<'static, ()>, DisplayGuard) {
+    let guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    crate::dri::bo::reset_registry();
+    (guard, DisplayGuard::on())
+}
+
+fn ioctl<H: HostIO>(f: &mut Fixture<H>, fd: i32, request: u32, buf: &mut [u8]) -> Result<(), Errno> {
+    let proc = f.table.get_mut(f.pid).unwrap();
+    crate::syscalls::sys_ioctl_local(proc, &mut f.host, fd, request, buf, &mut Default::default())
+}
+
+/// A descriptor of a new open file, with `dri` as its DRI sidecar (the
+/// fixture's storage host serves no path lookups, so the render node is
+/// installed as `sys_open` installs it).
+fn install<H: HostIO>(f: &mut Fixture<H>, dri: Option<crate::ofd::DriOfdState>) -> i32 {
+    let proc = f.table.get_mut(f.pid).unwrap();
+    let ofd = proc.ofd_table.create(crate::ofd::FileType::CharDevice, O_RDWR, -8, b"/dev/dri/renderD128".to_vec());
+    proc.ofd_table.get_mut(ofd).unwrap().dri_state = dri.map(crate::IoBox::new);
+    proc.fd_table.alloc(crate::fd::OpenFileDescRef(ofd), 0).unwrap()
+}
+
+fn open_drm<H: HostIO>(f: &mut Fixture<H>) -> i32 {
+    install(f, Some(crate::ofd::DriOfdState::RenderNode(crate::ofd::DriFdState::default())))
+}
+
+/// A 4x4 kgpu BO of `format` on DRM file `fd`: (GEM handle, BoId).
+fn gpu_bo<H: HostIO>(f: &mut Fixture<H>, fd: i32, format: u32) -> (u32, BoId) {
+    let mut buf = [0u8; 16];
+    for (i, v) in [4u32, 4, format, 5].into_iter().enumerate() {
+        buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    ioctl(f, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap();
+    let handle = u32_at(&buf, 8);
+    let proc = f.table.get(f.pid).unwrap();
+    let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+    let bo = *proc.ofd_table.get(index).unwrap().dri().unwrap().gem.borrow().handles.get(&handle).unwrap();
+    (handle, bo)
+}
+
+fn gem_close<H: HostIO>(f: &mut Fixture<H>, fd: i32, handle: u32) {
+    let mut buf = [0u8; 8];
+    buf[..4].copy_from_slice(&handle.to_le_bytes());
+    ioctl(f, fd, DRM_IOCTL_GEM_CLOSE, &mut buf).unwrap();
+}
+
+fn prime_fd<H: HostIO>(f: &mut Fixture<H>, fd: i32, handle: u32) -> i32 {
+    let mut buf = [0u8; 12];
+    buf[..4].copy_from_slice(&handle.to_le_bytes());
+    buf[8..12].copy_from_slice(&(-1i32).to_le_bytes());
+    ioctl(f, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &mut buf).unwrap();
+    u32_at(&buf, 8) as i32
+}
+
+fn bo_entry(access: u32, fd: i32, handle: u32) -> abi::KgpuBufferV2 {
+    abi::KgpuBufferV2 { addr: 0, len: 0, access: access | abi::KGPU_ACCESS_BO, fd, handle }
+}
+
+/// One v2 submission of the fixture's stream with `entries`.
+fn submit_v2<H: HostIO>(f: &mut Fixture<H>, context: u32, entries: &[abi::KgpuBufferV2])
+    -> (Result<ParkOutcome, Errno>, u64) {
+    f.write_buffers_v2(entries);
+    let mut arg = submit_arg(context, 16, entries.len() as u32);
+    let result = f.request_v2(SUBMIT, &mut arg);
+    (result, u64_at(&arg, 32))
+}
+
+/// A drained record, decoded: kind, payload, and each buffer's (access,
+/// bo, extent count).
+type Decoded = (SubmissionKind, Vec<u8>, Vec<(u32, u32, u32)>);
+
+fn decoded(bytes: &[u8]) -> Vec<Decoded> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let view = decode_submission(&bytes[at..]).unwrap();
+        let buffers = (0..view.buffer_count())
+            .map(|i| view.buffer(i).map(|b| (b.access, b.bo, b.extent_count())).unwrap())
+            .collect();
+        out.push((view.header.kind, view.payload().to_vec(), buffers));
+        at += view.encoded_len;
+    }
+    out
+}
+
+fn create_payload(bo: BoId, fourcc: u32) -> Vec<u8> {
+    abi::BoCreatePayload { bo, width: 4, height: 4, fourcc }.encode().to_vec()
+}
+
+fn destroy_payload(bo: BoId) -> Vec<u8> {
+    abi::BoDestroyPayload { bo, pad: 0 }.encode().to_vec()
+}
+
+fn kinds(records: &[Decoded]) -> Vec<SubmissionKind> {
+    records.iter().map(|r| r.0).collect()
+}
+
+fn fences_of(bo: BoId, write: bool) -> Vec<Fence> {
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.wait_set(write))
+}
+
+#[test]
+fn gpu_bo_queues_its_bo_create_at_the_next_entry() {
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (_, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_XRGB8888);
+    f.table.kgpu_settle(&f.host);
+    let records = decoded(&f.drain());
+    assert_eq!(records, vec![(SubmissionKind::BoCreate, create_payload(bo, DRM_FORMAT_XRGB8888), vec![])]);
+    // The executor answers it at once with a Retired naming no submission,
+    // which the kernel accepts and which changes nothing.
+    let context = f.create();
+    f.complete(CompletionKind::Retired, 0, 0).unwrap();
+    assert_eq!(f.table.kgpu_parts().0.contexts.get(context).map(|c| (c.lost, c.last_retired)), Some((false, 0)));
+}
+
+#[test]
+fn bo_entry_resolves_handle_and_prime_fd() {
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (handle, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let (other_handle, other) = gpu_bo(&mut f, fd, DRM_FORMAT_ABGR8888);
+    let prime = prime_fd(&mut f, fd, other_handle);
+    let context = f.create();
+    f.drain();
+    let (result, _) = submit_v2(&mut f, context, &[
+        bo_entry(abi::KGPU_ACCESS_WRITE, fd, handle),
+        bo_entry(abi::KGPU_ACCESS_READ, prime, 0),
+    ]);
+    assert_eq!(result, Ok(ParkOutcome::Done(0)));
+    let records = decoded(&f.drain());
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].0, SubmissionKind::Submit);
+    // A kgpu BO is named by its kernel BoId, with no extents.
+    assert_eq!(records[0].2, vec![
+        (abi::KGPU_ACCESS_WRITE | abi::KGPU_ACCESS_BO, bo, 0),
+        (abi::KGPU_ACCESS_READ | abi::KGPU_ACCESS_BO, other, 0),
+    ]);
+    // A BO entry must say how it is used, and name no memory.
+    for bad in [
+        bo_entry(0, fd, handle),
+        abi::KgpuBufferV2 { addr: u64::from(DATA), ..bo_entry(abi::KGPU_ACCESS_READ, fd, handle) },
+        abi::KgpuBufferV2 { len: 4, ..bo_entry(abi::KGPU_ACCESS_READ, fd, handle) },
+        // A PRIME file names its BO itself.
+        bo_entry(abi::KGPU_ACCESS_READ, prime, 1),
+    ] {
+        assert_eq!(submit_v2(&mut f, context, &[bad]).0, Err(Errno::EINVAL), "{bad:?}");
+    }
+    assert!(f.drain().is_empty());
+}
+
+#[test]
+fn bo_entry_of_unowned_handle_is_enoent() {
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (handle, _) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let prime = prime_fd(&mut f, fd, handle);
+    let context = f.create();
+    f.drain();
+    // A handle this file does not hold.
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle + 7)]).0,
+        Err(Errno::ENOENT));
+    // A descriptor that is neither a DRM nor a PRIME file, and one that is
+    // not open.
+    let pipe = install(&mut f, None);
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, pipe, 0)]).0, Err(Errno::EBADF));
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, 999, 0)]).0, Err(Errno::EBADF));
+    // A PRIME file still names its BO after the handle is closed.
+    gem_close(&mut f, fd, handle);
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, prime, 0)]).0,
+        Ok(ParkOutcome::Done(0)));
+    assert_eq!(f.pinned(), 1, "the stream is pinned");
+}
+
+#[test]
+fn cpu_bo_without_group_storage_is_einval() {
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    // A dumb BO under handle 9 (the storage host backs no CREATE_DUMB).
+    let bo = crate::dri::with_registry(|r| r.try_alloc(4, 4, 32).map(|bo| bo.id)).unwrap();
+    let handle = 9;
+    {
+        let proc = f.table.get(f.pid).unwrap();
+        let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        proc.ofd_table.get(index).unwrap().dri().unwrap().gem.borrow_mut().handles.insert(handle, bo);
+    }
+    let context = f.create();
+    f.drain();
+    // Never mapped into the group: the executor has no way to reach it.
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EINVAL));
+    assert!(f.drain().is_empty());
+    assert_eq!(f.pinned(), 0);
+}
+
+#[test]
+fn bo_held_until_submission_retires() {
+    // Review focus 5: GEM_CLOSE, and the file closing at exit, while a
+    // submission that lists the BO is in flight.
+    for exit in [false, true] {
+        let _g = display();
+        let mut f = grouped();
+        let fd = open_drm(&mut f);
+        let (handle, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+        let context = f.create();
+        f.drain();
+        let (result, seqno) = submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_WRITE, fd, handle)]);
+        assert_eq!(result, Ok(ParkOutcome::Done(0)));
+        f.drain();
+        if exit {
+            let proc = f.table.get_mut(f.pid).unwrap();
+            crate::syscalls::sys_close(proc, &mut f.host, fd).unwrap();
+            assert!(f.table.get_mut(f.pid).unwrap().record_normal_exit(0));
+        } else {
+            gem_close(&mut f, fd, handle);
+        }
+        f.table.kgpu_settle(&f.host);
+        let before = decoded(&f.drain());
+        assert!(!kinds(&before).contains(&SubmissionKind::BoDestroy), "exit {exit}: the work still uses it");
+        assert!(crate::dri::with_registry(|r| r.get(bo).is_some()));
+        f.complete(CompletionKind::Retired, context, seqno).unwrap();
+        // The destroy follows the retirement, as the last record naming it.
+        assert_eq!(decoded(&f.drain()), vec![(SubmissionKind::BoDestroy, destroy_payload(bo), vec![])], "exit {exit}");
+        assert!(crate::dri::with_registry(|r| r.get(bo).is_none()));
+        assert!(!crate::dri::with_registry(|r| r.take_kgpu_release(bo)), "nothing left for the host");
+    }
+}
+
+#[test]
+fn write_entry_sets_exclusive_kgpu_fence() {
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (handle, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let context = f.create();
+    f.drain();
+    let (_, write) = submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_WRITE, fd, handle)]);
+    let writers = fences_of(bo, false);
+    assert_eq!(writers.len(), 1);
+    assert!(writers[0].ring_ordered_for_kgpu());
+    assert_eq!((writers[0].seqno(), writers[0].driver_name()), (write, "kgpu"));
+    let (_, read) = submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]);
+    // The reader joins; the writer stays the only fence a read waits for.
+    assert_eq!(fences_of(bo, false).len(), 1);
+    let all = fences_of(bo, true);
+    assert!(all.iter().any(|fence| fence.seqno() == read));
+    f.drain();
+    f.complete(CompletionKind::Retired, context, read).unwrap();
+    assert!(writers[0].is_signaled(), "retirement signals the BO's fences");
+    assert!(fences_of(bo, true).is_empty());
+}
+
+#[test]
+fn foreign_writer_fence_parks_submit() {
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (handle, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let context = f.create();
+    f.drain();
+    let mut timeline = SwTimeline::new("sw_sync", Timeline::Static("foreign"));
+    let writer = timeline.create_fence(1, 0);
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&writer, Usage::Write));
+    let next = f.table.kgpu_parts().0.next_seqno;
+    // A read waits for the foreign writer: nothing commits, the task is
+    // parked uninterruptibly, and the fence is armed to wake it.
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EAGAIN));
+    assert!(crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
+    assert!(writer.signaling_enabled());
+    assert!(f.drain().is_empty());
+    assert_eq!((f.pinned(), f.table.kgpu_parts().0.next_seqno), (0, next));
+    // Only the submitting thread is parked: the device, its outbox and
+    // every other submission go on.
+    assert!(!crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid + 1));
+    let (other, _) = submit_v2(&mut f, context, &[]);
+    assert_eq!(other, Ok(ParkOutcome::Done(0)));
+    assert_eq!(kinds(&decoded(&f.drain())), vec![SubmissionKind::Submit]);
+    // The host re-executes the parked request once the fence signals.
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EAGAIN));
+    timeline.inc(1, 0);
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0,
+        Ok(ParkOutcome::Done(0)));
+    assert!(!crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
+    // A foreign reader parks a writer, not another reader.
+    let reader = timeline.create_fence(2, 0);
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&reader, Usage::Read));
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0,
+        Ok(ParkOutcome::Done(0)));
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_WRITE, fd, handle)]).0, Err(Errno::EAGAIN));
+    // An answer other than the park ends the park's record (here, the
+    // context was lost meanwhile).
+    f.lose_with(context, -(Errno::EPROTO as i32));
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_WRITE, fd, handle)]).0, Err(Errno::EIO));
+    assert!(!crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
+}
+
+#[test]
+fn kgpu_writer_fence_does_not_park_kgpu_reader() {
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (handle, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let a = f.create();
+    let b = f.create();
+    f.drain();
+    let (_, _) = submit_v2(&mut f, a, &[bo_entry(abi::KGPU_ACCESS_WRITE, fd, handle)]);
+    assert!(!fences_of(bo, false)[0].is_signaled());
+    // Another context's read is ordered behind the write in the one ring.
+    assert_eq!(submit_v2(&mut f, b, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Ok(ParkOutcome::Done(0)));
+    assert_eq!(submit_v2(&mut f, b, &[bo_entry(abi::KGPU_ACCESS_WRITE, fd, handle)]).0, Ok(ParkOutcome::Done(0)));
+    assert!(!crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
+}
+
+#[test]
+fn restart_recreates_live_bos() {
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (a_handle, a) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let (b_handle, b) = gpu_bo(&mut f, fd, DRM_FORMAT_XBGR8888);
+    let context = f.create();
+    let (_, _) = submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_WRITE, fd, a_handle)]);
+    f.drain();
+    assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
+    // While the device is down nothing is queued: a BO made now, and one
+    // released now (b), change only the device's table.
+    let (_, c) = gpu_bo(&mut f, fd, DRM_FORMAT_XRGB8888);
+    gem_close(&mut f, fd, b_handle);
+    f.table.kgpu_settle(&f.host);
+    assert!(f.drain().is_empty());
+    assert!(crate::dri::with_registry(|r| r.get(b).is_none()));
+    // The replacement executor first gets every live BO, zeroed, in id
+    // order; the in-flight hold on `a` died with the dead executor.
+    f.table.kgpu_set_renderer(true);
+    assert_eq!(decoded(&f.drain()), vec![
+        (SubmissionKind::BoCreate, create_payload(a, DRM_FORMAT_ARGB8888), vec![]),
+        (SubmissionKind::BoCreate, create_payload(c, DRM_FORMAT_XRGB8888), vec![]),
+    ]);
+    assert_eq!(crate::dri::with_registry(|r| r.get(a).map(|bo| bo.refcount)), Some(1));
+}

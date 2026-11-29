@@ -677,7 +677,10 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       const [texture, face] = boundFor(target);
       if (!texture) return fail(face === 0 ? INVALID_ENUM : INVALID_OPERATION);
       const bpp = PIXEL_FORMATS[`${format}/${type}`];
-      if (bpp === undefined || internalformat !== format) return fail(INVALID_OPERATION);
+      // An unsized format, or RGBA8/RGB8 with its unsized format (kgpu BO
+      // storage, slice 5 ruling G9), as WebGL 2 accepts them.
+      const sized = internalformat === 0x8058 ? 0x1908 : internalformat === 0x8051 ? 0x1907 : internalformat;
+      if (bpp === undefined || sized !== format) return fail(INVALID_OPERATION);
       if (width < 0 || height < 0 || border !== 0) return fail(INVALID_VALUE);
       const packed = type !== UNSIGNED_BYTE;
       if (pixels && (packed ? !(pixels instanceof Uint16Array) : !(pixels instanceof Uint8Array))) return fail(INVALID_OPERATION);

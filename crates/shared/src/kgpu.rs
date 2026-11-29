@@ -31,9 +31,11 @@
 //! ```
 //!
 //! Which parts a record carries depends on its kind: a `Submit` has a
-//! stream and buffers; `BoCreate` a payload; `Display` buffers and a
-//! payload; `ContextCreate`, `ContextDestroy` and `BoDestroy` nothing
-//! beyond the header. A buffer entry is guest memory (`bo` 0, READ/WRITE
+//! stream and buffers; `BoCreate` and `BoDestroy` a payload
+//! (`BoCreatePayload`, `BoDestroyPayload`); `Display` buffers and a
+//! payload; `ContextCreate` and `ContextDestroy` nothing beyond the
+//! header. BO records belong to no context: their `context` and `seqno`
+//! are 0. A buffer entry is guest memory (`bo` 0, READ/WRITE
 //! extents), a CPU-tier BO (READ/WRITE extents and its `bo`), or a kgpu BO
 //! (`KGPU_ACCESS_BO`, no extents, its `bo`).
 //!
@@ -155,10 +157,9 @@ pub struct KgpuBuffer {
 }
 
 /// One v2 submission buffer-table entry. A memory entry is guest memory:
-/// `fd` -1 and `handle` 0. A BO entry has `access & KGPU_ACCESS_BO`, `addr`
-/// 0 and `len` 0, and names the BO by a DRM fd with `handle` its GEM
-/// handle, or by a PRIME fd with `handle` 0 (BO entries answer
-/// `-EOPNOTSUPP` until slice 5 Task 6).
+/// `fd` -1 and `handle` 0. A BO entry has `access & KGPU_ACCESS_BO`, with
+/// READ and/or WRITE, `addr` 0 and `len` 0, and names the BO by a DRM fd
+/// with `handle` its GEM handle, or by a PRIME fd with `handle` 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct KgpuBufferV2 {
@@ -173,6 +174,87 @@ impl KgpuBufferV2 {
     /// A guest memory range.
     pub const fn memory(addr: u64, len: u32, access: u32) -> Self {
         Self { addr, len, access, fd: -1, handle: 0 }
+    }
+}
+
+/// The payload of a `BoCreate` record: a kgpu BO the executor must give
+/// device storage (slice 5 ruling G9). `bo` is the kernel `BoId`, never 0;
+/// `fourcc` is one of the four formats `kgpu_bo_rgb_only` accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct BoCreatePayload {
+    pub bo: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+}
+
+/// The payload of a `BoDestroy` record: the kernel's last reference to
+/// kgpu BO `bo` is gone, and no queued record names it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct BoDestroyPayload {
+    pub bo: u32,
+    pub pad: u32,
+}
+
+pub const BO_CREATE_PAYLOAD_SIZE: usize = 16;
+pub const BO_DESTROY_PAYLOAD_SIZE: usize = 8;
+
+const _: () = {
+    assert!(core::mem::size_of::<BoCreatePayload>() == BO_CREATE_PAYLOAD_SIZE);
+    assert!(core::mem::size_of::<BoDestroyPayload>() == BO_DESTROY_PAYLOAD_SIZE);
+};
+
+impl BoCreatePayload {
+    pub fn encode(&self) -> [u8; BO_CREATE_PAYLOAD_SIZE] {
+        let mut out = [0u8; BO_CREATE_PAYLOAD_SIZE];
+        for (i, v) in [self.bo, self.width, self.height, self.fourcc].into_iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    /// The payload, if `bytes` is exactly one with a nonzero BO, a nonzero
+    /// size and a kgpu BO format.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != BO_CREATE_PAYLOAD_SIZE {
+            return None;
+        }
+        let w = |i: usize| u32::from_le_bytes([bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2], bytes[i * 4 + 3]]);
+        let p = Self { bo: w(0), width: w(1), height: w(2), fourcc: w(3) };
+        (p.bo != 0 && p.width != 0 && p.height != 0 && kgpu_bo_rgb_only(p.fourcc).is_some()).then_some(p)
+    }
+}
+
+impl BoDestroyPayload {
+    pub fn encode(&self) -> [u8; BO_DESTROY_PAYLOAD_SIZE] {
+        let mut out = [0u8; BO_DESTROY_PAYLOAD_SIZE];
+        out[..4].copy_from_slice(&self.bo.to_le_bytes());
+        out
+    }
+
+    /// The payload, if `bytes` is exactly one with a nonzero BO and zero
+    /// padding.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != BO_DESTROY_PAYLOAD_SIZE || bytes[4..] != [0; 4] {
+            return None;
+        }
+        let bo = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        (bo != 0).then_some(Self { bo, pad: 0 })
+    }
+}
+
+/// The device storage a kgpu BO of DRM `fourcc` has (slice 5 ruling G9):
+/// `Some(false)` for `ARGB8888` and `ABGR8888` (WebGL `RGBA8`),
+/// `Some(true)` for `XRGB8888` and `XBGR8888` (`RGB8`, so sampling reads
+/// alpha 1), `None` for every other format, which has no kgpu BO.
+pub const fn kgpu_bo_rgb_only(fourcc: u32) -> Option<bool> {
+    // DRM fourccs: 'AR24', 'AB24', 'XR24', 'XB24'.
+    match fourcc {
+        0x3432_5241 | 0x3432_4241 => Some(false),
+        0x3432_5258 | 0x3432_4258 => Some(true),
+        _ => None,
     }
 }
 
@@ -309,7 +391,7 @@ impl SubmissionKind {
     }
 
     fn carries_payload(self) -> bool {
-        matches!(self, Self::BoCreate | Self::Display)
+        matches!(self, Self::BoCreate | Self::BoDestroy | Self::Display)
     }
 }
 
@@ -957,8 +1039,34 @@ mod tests {
         }
     }
 
+    /// BO record payloads (slice 5 ruling G9) round-trip, and decode only
+    /// what the kernel could have sent.
+    #[test]
+    fn bo_payloads_round_trip_and_refuse_what_the_kernel_never_sends() {
+        let create = BoCreatePayload { bo: 7, width: 64, height: 32, fourcc: 0x3432_4258 };
+        assert_eq!(BoCreatePayload::decode(&create.encode()), Some(create));
+        for bad in [
+            BoCreatePayload { bo: 0, ..create },
+            BoCreatePayload { width: 0, ..create },
+            BoCreatePayload { height: 0, ..create },
+            BoCreatePayload { fourcc: 0x3631_4752, ..create },
+        ] {
+            assert_eq!(BoCreatePayload::decode(&bad.encode()), None, "{bad:?}");
+        }
+        assert_eq!(BoCreatePayload::decode(&create.encode()[..12]), None);
+        let destroy = BoDestroyPayload { bo: 7, pad: 0 };
+        assert_eq!(BoDestroyPayload::decode(&destroy.encode()), Some(destroy));
+        assert_eq!(BoDestroyPayload::decode(&[7, 0, 0, 0, 1, 0, 0, 0]), None, "nonzero padding");
+        assert_eq!(BoDestroyPayload::decode(&[0; 8]), None);
+        assert_eq!(kgpu_bo_rgb_only(0x3432_5241), Some(false)); // ARGB8888
+        assert_eq!(kgpu_bo_rgb_only(0x3432_4241), Some(false)); // ABGR8888
+        assert_eq!(kgpu_bo_rgb_only(0x3432_5258), Some(true)); // XRGB8888
+        assert_eq!(kgpu_bo_rgb_only(0x3432_4258), Some(true)); // XBGR8888
+        assert_eq!(kgpu_bo_rgb_only(0x3631_4752), None); // RGB565
+    }
+
     /// A payload follows the buffers, padded to 4 bytes, and only the
-    /// kinds that carry one may (BoCreate and Display).
+    /// kinds that carry one may (BoCreate, BoDestroy and Display).
     #[test]
     fn payload_round_trips_after_the_buffers() {
         let mut buf = [0xaau8; 256];
@@ -994,12 +1102,14 @@ mod tests {
         let n = encode_submission(&mut buf, &header(SubmissionKind::BoCreate), &[], &[], &[0; 16])
             .unwrap();
         assert_eq!(decode_submission(&buf[..n]).unwrap().payload(), &[0; 16]);
+        let n = encode_submission(&mut buf, &header(SubmissionKind::BoDestroy), &[], &[], &[0; 8])
+            .unwrap();
+        assert_eq!(decode_submission(&buf[..n]).unwrap().payload(), &[0; 8]);
         // Kinds that carry no payload.
         for kind in [
             SubmissionKind::Submit,
             SubmissionKind::ContextCreate,
             SubmissionKind::ContextDestroy,
-            SubmissionKind::BoDestroy,
         ] {
             assert_eq!(
                 encode_submission(&mut buf, &header(kind), &[], &[], &[1, 2, 3, 4]),

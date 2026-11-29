@@ -16744,6 +16744,16 @@ pub extern "C" fn kernel_kgpu_set_renderer(available: u32) {
     table.kgpu_set_renderer(available != 0);
 }
 
+/// Whether this is a kgpu display machine (Rust GPU slice 5 ruling G1):
+/// `attached != 0` makes `DRM_IOCTL_WPK_CREATE_GPU_BO` allocate kgpu BOs,
+/// which the kgpu executor stores, and refuses old-stack GL contexts with
+/// `ENODEV`. The host calls it once at init, before any process runs.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_set_display(attached: u32) {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_set_display(attached != 0);
+}
+
 /// Distinct group-memory frames that device pins hold, over every memory
 /// group: frames a device may still read or write, which the allocator will
 /// not reuse until the device releases them. Inspection only.

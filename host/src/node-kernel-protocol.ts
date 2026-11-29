@@ -149,6 +149,8 @@ export interface InitMessage {
     experimentalMemoryGroup?: TrustedMemoryGroupOptions;
     /** See `NodeKernelHostOptions.kgpuWebGL2Factory`. */
     kgpuWebGL2Factory?: string;
+    /** `NodeKernelHostOptions.kgpuDisplay` was given: a kgpu display machine. */
+    kgpuDisplay?: boolean;
     maxWorkers: number;
     maxPages?: number;
     kernelMaxPages?: number;

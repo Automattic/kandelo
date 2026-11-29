@@ -1040,7 +1040,7 @@ pub(crate) fn owned_resource_prepare_mmap(
     // Exact FILE/BO authority changes custody, not mmap range semantics.
     // Accept the same bounded prefix through owned and public entry points;
     // the staged constructor still preserves every replacement mapping.
-    if tier == crate::dri::BoTier::GpuTexture || len as u64 > rounded {
+    if tier.is_device_only() || len as u64 > rounded {
         return Err(Errno::EINVAL);
     }
     let identity = if packet.action == W::MMAP_EXACT {
@@ -1200,10 +1200,8 @@ pub(crate) fn owned_resource_bo_info(
     crate::dri::with_registry(|registry| {
         let bo = registry.get(bo).ok_or(Errno::EBADF)?;
         packet.body[..8].copy_from_slice(&bo.size.to_le_bytes());
-        let tier = match bo.tier {
-            crate::dri::BoTier::CpuShared => 0,
-            crate::dri::BoTier::GpuTexture => 1,
-        };
+        // 1: no CPU storage (either GPU tier), so no mapping.
+        let tier = if bo.tier.is_device_only() { 1 } else { 0 };
         for (offset, value) in [
             (8, bo.width),
             (12, bo.height),

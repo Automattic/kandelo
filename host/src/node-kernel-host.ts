@@ -108,6 +108,14 @@ export interface NodeKernelHostOptions {
    * answers ENODEV.
    */
   kgpuWebGL2Factory?: string;
+  /**
+   * Make this a kgpu display machine (Rust GPU slice 5 ruling G1): GPU
+   * buffers are kgpu buffers the GPU worker stores, old-stack GL is
+   * refused, and KMS presents through the GPU worker, not through
+   * `kmsAttachCanvas`. Until slice 8 every other machine keeps the old
+   * GPU tier.
+   */
+  kgpuDisplay?: Record<string, never>;
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
   /** Opt-in fixed-size image-file overwrites journaled at this absolute path. */
@@ -554,6 +562,7 @@ export class NodeKernelHost {
           config: {
             experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
             kgpuWebGL2Factory: this.options.kgpuWebGL2Factory,
+            ...(this.options.kgpuDisplay === undefined ? {} : { kgpuDisplay: true }),
             maxWorkers,
             maxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.options.kernelMaxPages),
@@ -823,6 +832,7 @@ export class NodeKernelHost {
     stats?: SharedArrayBuffer,
     opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas },
   ): void {
+    if (this.options.kgpuDisplay !== undefined) throw new Error("a kgpu display machine presents through gpuDisplay");
     this.sendToWorker({ type: "kms_attach_canvas", crtcId, canvas, stats, opts });
   }
 

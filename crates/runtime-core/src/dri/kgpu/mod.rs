@@ -44,8 +44,7 @@
 //! other consumer waits for retirement.
 //!
 //! A submission whose BOs carry pending fences of another source must wait
-//! for them before it commits (slice 5 Task 6 adds BO entries and that
-//! park). It parks rather than queueing because a committed submission
+//! for them before it commits (`submit`). It parks rather than queueing because a committed submission
 //! takes its place in the device's single FIFO outbox, and holding one back
 //! there would stall every context and display record behind it.
 //! `dri/implicit_sync.rs`'s reason -- that no queue exists -- does not
@@ -56,6 +55,16 @@
 //! out-fence completes at a vblank, from the GPU worker or, while the
 //! device is down, from the timer clock (G6, slice 5 Task 8a); neither
 //! depends on any guest thread or on the device being up.
+//!
+//! # BOs (ruling G9)
+//!
+//! On a kgpu display machine (`display_attached`) a GPU BO is device
+//! storage the executor holds. The device keeps the live ones (`bos`), so
+//! a replacement executor is given each again (`restart_replay`); queues
+//! `BoCreate` and `BoDestroy` as the DRM ioctls and the BO registry note
+//! them; resolves a submission's BO entries; and holds each listed BO
+//! until the submission retires, so its `BoDestroy` follows its last use
+//! in the ring (review focus 5).
 
 extern crate alloc;
 
@@ -79,6 +88,10 @@ use wasm_posix_shared::kgpu::{
 use wasm_posix_shared::memory_group::ReceiptRecord;
 
 use crate::dri::fence::{Fence, Source as FenceSource};
+use crate::dri::{BoId, BoTier};
+use crate::io_owner::IoArc;
+use crate::memory_group::object::SharedPages;
+use crate::process::Process;
 use crate::memory_group::MemoryGroups;
 use crate::memory_group::storage::{DevicePinId, DeviceRange};
 use crate::process::HostIO;
@@ -121,12 +134,53 @@ pub const RESTART_WINDOW_NS: u64 = 60_000_000_000;
 /// How long after a reset the host starts the new GPU worker.
 pub const RESTART_DELAY_MS: i32 = 100;
 
-/// A submission the executor has not retired: its frames stay pinned.
+/// A submission the executor has not retired: its frames stay pinned,
+/// and the BOs it lists stay alive (review focus 5).
 struct InFlight {
     context: u32,
     /// The memory group whose storage issued `pin`.
     group: u32,
     pin: DevicePinId,
+    /// A kernel reference to each kgpu BO the submission lists, so a
+    /// `GEM_CLOSE` or exit while it runs cannot end the BO: its
+    /// `BoDestroy` follows the retirement.
+    bos: Vec<BoId>,
+    /// The storage of each CPU BO the submission lists by extents. Holding
+    /// it keeps those frames from being swept back into the pool; it is
+    /// held, never read.
+    #[allow(dead_code)]
+    cpu: Vec<IoArc<SharedPages>>,
+}
+
+impl InFlight {
+    /// Release everything the submission held.
+    fn release(self, groups: &mut MemoryGroups) {
+        groups.device_unpin(self.group, self.pin);
+        if !self.bos.is_empty() {
+            crate::dri::with_registry(|registry| {
+                for bo in &self.bos {
+                    registry.release_device_hold(*bo);
+                }
+            });
+        }
+    }
+}
+
+/// A live kgpu BO as the device knows it (ruling G9): what its executor
+/// storage is, so a replacement executor can be given it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DeviceBo {
+    width: u32,
+    height: u32,
+    fourcc: u32,
+}
+
+/// A change to the set of live kgpu BOs, noted where the device is not in
+/// hand (the DRM ioctl and the BO registry) and applied at its next entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BoEvent {
+    Created { bo: BoId, bo_info: DeviceBo },
+    Released(BoId),
 }
 
 pub struct KgpuDevice {
@@ -147,6 +201,9 @@ pub struct KgpuDevice {
     /// when a completion decides its point (ruling G8). Only points above
     /// their context's `last_retired` are here.
     fences: BTreeMap<(u32, u64), Fence>,
+    /// Every live kgpu BO (ruling G9), whose executor storage the device
+    /// has asked for, or will at the restart replay.
+    bos: BTreeMap<BoId, DeviceBo>,
 }
 
 impl Default for KgpuDevice {
@@ -166,6 +223,7 @@ impl KgpuDevice {
             resets: Vec::new(),
             replay_pending: false,
             fences: BTreeMap::new(),
+            bos: BTreeMap::new(),
         }
     }
 
@@ -184,19 +242,97 @@ impl KgpuDevice {
     }
 
     /// Queue what a replacement executor needs of the device state before
-    /// any new work (ruling G6). Slice 5 Task 4 covers contexts, and there
-    /// is nothing of them to send: every context of the dead executor is
-    /// lost and detached (`reset`), and a guest that wants one again
-    /// creates it, learning of the reset through `GL_EXT_robustness`.
+    /// any new work (ruling G6).
     ///
-    /// Hooks: Task 6 queues a `BoCreate` (contents zero, as VRAM after a
-    /// Linux GPU reset) for every live kgpu BO here, and Task 8a then the
-    /// current display state.
+    /// - Contexts: nothing. Every context of the dead executor is lost and
+    ///   detached (`reset`), and a guest that wants one again creates it,
+    ///   learning of the reset through `GL_EXT_robustness`.
+    /// - BOs: a `BoCreate` for every live kgpu BO, in id order. The new
+    ///   executor's storage starts zeroed, as VRAM does after a Linux GPU
+    ///   reset: the contents are lost, the buffer is not.
+    ///
+    /// Hook: Task 8a then queues the current display state.
     fn restart_replay(&mut self) {
         debug_assert!(
             self.contexts.ids().into_iter().all(|id| self.contexts.get(id).is_some_and(|c| c.detached)),
             "only contexts of the dead executor exist before the restart"
         );
+        // BOs created or released while the device was down change the set
+        // first, so the replay names exactly the live ones.
+        self.apply_bo_events();
+        let live: Vec<(BoId, DeviceBo)> = self.bos.iter().map(|(bo, info)| (*bo, *info)).collect();
+        for (bo, info) in live {
+            // Cleanup-like: it has no caller to retry, so it may wait in
+            // the backlog. Out of memory leaves the BO unknown to the
+            // executor, and a submission naming it faults the device.
+            let _ = self.queue_bo_create(bo, info);
+        }
+    }
+
+    /// Apply the BO creations and releases noted since the last entry
+    /// (`note_bo_created`, `note_bo_released`), in order. While the device
+    /// is down (a reset whose replay has not run) only the table changes:
+    /// no executor knows the dead BOs, and the replay creates the live
+    /// ones. A `BoDestroy` is queued only after every record that names
+    /// the BO, since in-flight work and (Task 8a) scanouts hold it.
+    fn apply_bo_events(&mut self) {
+        for event in take_bo_events() {
+            match event {
+                BoEvent::Created { bo, bo_info } => {
+                    self.bos.insert(bo, bo_info);
+                    if !self.replay_pending {
+                        let _ = self.queue_bo_create(bo, bo_info);
+                    }
+                }
+                BoEvent::Released(bo) => {
+                    if self.bos.remove(&bo).is_some() && !self.replay_pending {
+                        let _ = self.queue_bo_record(
+                            SubmissionKind::BoDestroy,
+                            &abi::BoDestroyPayload { bo, pad: 0 }.encode(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn queue_bo_create(&mut self, bo: BoId, info: DeviceBo) -> Result<(), Errno> {
+        let payload = abi::BoCreatePayload {
+            bo,
+            width: info.width,
+            height: info.height,
+            fourcc: info.fourcc,
+        };
+        self.queue_bo_record(SubmissionKind::BoCreate, &payload.encode())
+    }
+
+    /// Queue a device BO record. It has no caller to send back, so it may
+    /// wait in the backlog, like exit cleanup; the BO registry's memory
+    /// budget bounds how many there can be.
+    fn queue_bo_record(&mut self, kind: SubmissionKind, payload: &[u8]) -> Result<(), Errno> {
+        let size = abi::SUBMISSION_HEADER_SIZE + payload.len();
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(|_| Errno::ENOMEM)?;
+        bytes.resize(size, 0);
+        abi::encode_submission(
+            &mut bytes,
+            &SubmissionHeader {
+                kind,
+                context: 0,
+                seqno: 0,
+            },
+            &[],
+            &[],
+            payload,
+        )
+        .map_err(|_| Errno::EINVAL)?;
+        self.queue.reserve()?;
+        self.queue.push(Record {
+            bytes,
+            context: 0,
+            submit: None,
+        });
+        Ok(())
     }
 
     /// The restart policy (ruling G6), decided at a reset at host
@@ -251,8 +387,9 @@ impl KgpuDevice {
     /// waits for completion rather than for issue. `aux` and `time_us` are
     /// the host's and change nothing decided here.
     ///
-    /// The seqno-0 `Retired` that answers a lost context's destroy names no
-    /// submission, so it is accepted and changes nothing.
+    /// The seqno-0 `Retired` that answers a lost context's destroy, and the
+    /// one of context 0 that answers a device BO record, name no
+    /// submission, so they are accepted and change nothing.
     ///
     /// Each wakes the parked waiters it concerns through the parking
     /// owner's dirty-source set; `ProcessTable::kgpu_settle` decides them.
@@ -301,7 +438,7 @@ impl KgpuDevice {
     /// (`restart_delay`), decided at host monotonic time `now_ns`.
     pub fn reset(&mut self, groups: &mut MemoryGroups, now_ns: u64) -> i32 {
         for (_, work) in core::mem::take(&mut self.in_flight) {
-            groups.device_unpin(work.group, work.pin);
+            work.release(groups);
         }
         self.queue = Outbox::new();
         self.renderer_available = false;
@@ -395,7 +532,7 @@ impl KgpuDevice {
             .collect();
         for seqno in retired {
             if let Some(work) = self.in_flight.remove(&seqno) {
-                groups.device_unpin(work.group, work.pin);
+                work.release(groups);
             }
         }
         // The context may be gone (destroyed, or its process exited); its
@@ -432,7 +569,7 @@ impl KgpuDevice {
         }
         for seqno in dropped {
             if let Some(work) = self.in_flight.remove(&seqno) {
-                groups.device_unpin(work.group, work.pin);
+                work.release(groups);
             }
         }
         self.signal_fences(id, u64::MAX, -(Errno::EIO as i32), now_ns);
@@ -583,9 +720,23 @@ impl KgpuDevice {
     /// committed submission instead would strand its `seqno` in a staged
     /// argument no completion record can carry back to the guest.
     ///
-    /// v1 and v2 differ only in the buffer-table entry each `buffers_addr`
-    /// names (`KgpuBuffer`, `KgpuBufferV2`). A v2 BO entry answers
-    /// `EOPNOTSUPP` until slice 5 Task 6 gives the device BOs.
+    /// v1 and v2 differ in the buffer-table entry each `buffers_addr` names
+    /// (`KgpuBuffer`, `KgpuBufferV2`). A v2 entry may name a BO instead of
+    /// guest memory (ruling G9), as a Linux execbuffer lists its BOs: by a
+    /// DRM file's GEM handle, or by a PRIME file (`resolve_bo`). A kgpu BO
+    /// becomes a record entry with no extents; a CPU BO with group storage
+    /// becomes the extents of that storage. Either is held until the
+    /// submission retires (review focus 5).
+    ///
+    /// Implicit fences (ruling G8): before it commits, a submission waits
+    /// for the pending fences of its BOs that ring order does not already
+    /// satisfy (writers for a READ entry, every fence for a WRITE one).
+    /// The calling thread parks (`EAGAIN`, re-executed when a fence
+    /// signals); only it waits, and it waits uninterruptibly
+    /// (`implicit_sync::waits_uninterruptibly`), as Linux's execbuffer never
+    /// fails a job with `EINTR` once its dependencies are known. Once it
+    /// commits, each WRITE entry gets the submission's kgpu fence as its
+    /// exclusive writer, and each READ entry as a reader.
     #[allow(clippy::too_many_arguments)]
     fn submit(
         &mut self,
@@ -593,6 +744,8 @@ impl KgpuDevice {
         host: &mut dyn HostIO,
         caller: ReceiptRecord,
         pid: u32,
+        tid: u32,
+        proc: Option<&Process>,
         interface: KgpuInterface,
         arg: &mut [u8],
     ) -> Result<ParkOutcome, Errno> {
@@ -638,55 +791,76 @@ impl KgpuDevice {
         if buffer_count != 0 {
             groups.device_read(caller, buffers_addr, &mut table, host)?;
         }
+        let mut entries: Vec<Entry> = Vec::new();
+        entries
+            .try_reserve_exact(buffer_count as usize)
+            .map_err(|_| Errno::ENOMEM)?;
+        for entry in table.chunks_exact(entry_size) {
+            let mode = u32_at(entry, offset_of!(KgpuBuffer, access));
+            let addr = u64_at(entry, offset_of!(KgpuBuffer, addr));
+            let len = u32_at(entry, offset_of!(KgpuBuffer, len));
+            const RW: u32 = abi::KGPU_ACCESS_READ | abi::KGPU_ACCESS_WRITE;
+            if interface == KgpuInterface::V2 {
+                if mode & !(RW | abi::KGPU_ACCESS_BO) != 0 {
+                    return Err(Errno::EINVAL);
+                }
+                let fd = u32_at(entry, offset_of!(abi::KgpuBufferV2, fd)) as i32;
+                let handle = u32_at(entry, offset_of!(abi::KgpuBufferV2, handle));
+                if mode & abi::KGPU_ACCESS_BO != 0 {
+                    if mode & RW == 0 || addr != 0 || len != 0 {
+                        return Err(Errno::EINVAL);
+                    }
+                    let bo = resolve_bo(proc.ok_or(Errno::ESRCH)?, fd, handle)?;
+                    entries.push(bo_entry(bo, mode & RW, caller.group)?);
+                    continue;
+                }
+                // A memory entry names no BO.
+                if fd != -1 || handle != 0 {
+                    return Err(Errno::EINVAL);
+                }
+            }
+            if mode == 0 || mode & !RW != 0 {
+                return Err(Errno::EINVAL);
+            }
+            entries.push(Entry::Memory(DeviceRange {
+                addr,
+                len,
+                write: mode & abi::KGPU_ACCESS_WRITE != 0,
+            }, mode));
+        }
+
+        // Implicit fences, before anything is committed (ruling G8).
+        if self.wait_for_foreign_fences(pid, tid, &entries) {
+            return Err(Errno::EAGAIN);
+        }
+
+        let seqno = self.next_seqno;
+        let next = seqno.checked_add(1).ok_or(Errno::EOVERFLOW)?;
+
         let mut ranges = Vec::new();
         ranges
-            .try_reserve_exact(1 + buffer_count as usize)
+            .try_reserve_exact(1 + entries.len())
             .map_err(|_| Errno::ENOMEM)?;
         ranges.push(DeviceRange {
             addr: stream_addr,
             len: stream_len,
             write: false,
         });
-        let mut access = Vec::new();
-        access
-            .try_reserve_exact(buffer_count as usize)
-            .map_err(|_| Errno::ENOMEM)?;
-        for entry in table.chunks_exact(entry_size) {
-            let mode = u32_at(entry, offset_of!(KgpuBuffer, access));
-            if interface == KgpuInterface::V2 {
-                if mode & !(abi::KGPU_ACCESS_READ | abi::KGPU_ACCESS_WRITE | abi::KGPU_ACCESS_BO) != 0 {
-                    return Err(Errno::EINVAL);
-                }
-                if mode & abi::KGPU_ACCESS_BO != 0 {
-                    // Slice 5 Task 6.
-                    return Err(Errno::EOPNOTSUPP);
-                }
-                // A memory entry names no BO.
-                if u32_at(entry, offset_of!(abi::KgpuBufferV2, fd)) != u32::MAX
-                    || u32_at(entry, offset_of!(abi::KgpuBufferV2, handle)) != 0
-                {
-                    return Err(Errno::EINVAL);
-                }
-            }
-            if mode == 0 || mode & !(abi::KGPU_ACCESS_READ | abi::KGPU_ACCESS_WRITE) != 0 {
-                return Err(Errno::EINVAL);
-            }
-            access.push(mode);
-            ranges.push(DeviceRange {
-                addr: u64_at(entry, offset_of!(KgpuBuffer, addr)),
-                len: u32_at(entry, offset_of!(KgpuBuffer, len)),
-                write: mode & abi::KGPU_ACCESS_WRITE != 0,
-            });
-        }
-        let seqno = self.next_seqno;
-        let next = seqno.checked_add(1).ok_or(Errno::EOVERFLOW)?;
+        ranges.extend(entries.iter().filter_map(|entry| match entry {
+            Entry::Memory(range, _) => Some(*range),
+            _ => None,
+        }));
 
         // The exact record size is known only once the ranges are
         // translated; the storage owner lets the room check run between
         // translation and pinning, so a refusal pins nothing.
         let queue = &self.queue;
-        let (extents, pin) = groups.device_translate_and_pin(caller, &ranges, host, |extents| {
-            let size = record_size(extents)?;
+        let entries_ref = &entries;
+        let mut all: Vec<Vec<abi::Extent>> = Vec::new();
+        let all_ref = &mut all;
+        let (_, pin) = groups.device_translate_and_pin(caller, &ranges, host, |translated| {
+            *all_ref = layout_extents(translated, entries_ref)?;
+            let size = record_size(all_ref)?;
             if size > OUTBOX_CAPACITY {
                 // It could never be drained.
                 return Err(Errno::E2BIG);
@@ -699,31 +873,142 @@ impl KgpuDevice {
         })?;
         // Everything after the pin either commits or releases it; the room
         // checked above is still there, since this entry is the only writer.
-        if let Err(error) = self.encode_and_queue(id, seqno, &extents, &access) {
-            groups.device_unpin(caller.group, pin);
+        let holds = match take_bo_holds(&entries) {
+            Ok(holds) => holds,
+            Err(error) => {
+                groups.device_unpin(caller.group, pin);
+                return Err(error);
+            }
+        };
+        let work = InFlight {
+            context: id,
+            group: caller.group,
+            pin,
+            bos: holds,
+            cpu: entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Cpu { pages, .. } => Some(pages.clone()),
+                    _ => None,
+                })
+                .collect(),
+        };
+        if let Err(error) = self.encode_and_queue(id, seqno, &all, &entries) {
+            work.release(groups);
             return Err(error);
         }
-        self.in_flight.insert(
-            seqno,
-            InFlight {
-                context: id,
-                group: caller.group,
-                pin,
-            },
-        );
+        self.in_flight.insert(seqno, work);
         self.next_seqno = next;
+        self.fence_bos(id, seqno, &entries);
         put_u64(arg, offset_of!(KgpuSubmit, seqno), seqno);
         Ok(ParkOutcome::Done(0))
     }
 
+    /// Whether task `(pid, tid)` must wait before committing a submission
+    /// of `entries`: some BO it lists has a pending fence that ring order
+    /// does not satisfy (ruling G8). If so the task is recorded as parked
+    /// uninterruptibly and each such fence has signaling enabled, so its
+    /// completion wakes the host's retry; otherwise any earlier record of
+    /// a park ends.
+    fn wait_for_foreign_fences(&self, pid: u32, tid: u32, entries: &[Entry]) -> bool {
+        let mut pending: Vec<Fence> = Vec::new();
+        if crate::dri::fence::implicit_fences_exist() {
+            crate::dri::with_registry(|registry| {
+                for entry in entries {
+                    let (bo, write) = match entry {
+                        Entry::Kgpu { bo, access } | Entry::Cpu { bo, access, .. } => {
+                            (*bo, access & abi::KGPU_ACCESS_WRITE != 0)
+                        }
+                        Entry::Memory(..) => continue,
+                    };
+                    if let Some(bo) = registry.get_mut(bo) {
+                        pending.extend(
+                            bo.reservation
+                                .wait_set(write)
+                                .into_iter()
+                                .filter(|fence| !fence.ring_ordered_for_kgpu()),
+                        );
+                    }
+                }
+            });
+        }
+        if pending.is_empty() {
+            crate::dri::implicit_sync::forget_task(pid, tid);
+            return false;
+        }
+        for fence in &pending {
+            fence.enable_signaling();
+        }
+        crate::dri::implicit_sync::park_task(pid, tid);
+        true
+    }
+
+    /// The kgpu fence of point `seqno` of `context`, pending until a
+    /// completion decides it: one fence per point, shared by every export
+    /// and BO reservation of it.
+    fn point_fence(&mut self, context: u32, seqno: u64) -> Option<Fence> {
+        let (fence_context, timeline) = {
+            let c = self.contexts.get(context)?;
+            (c.fence_context, c.timeline.clone())
+        };
+        Some(
+            self.fences
+                .entry((context, seqno))
+                .or_insert_with(|| {
+                    Fence::pending(
+                        fence_context,
+                        seqno,
+                        "kgpu",
+                        crate::dri::fence::Timeline::Named(timeline),
+                        FenceSource::Kgpu { context, seqno },
+                    )
+                })
+                .clone(),
+        )
+    }
+
+    /// A committed submission's implicit fences (ruling G8): its point
+    /// becomes each WRITE entry's exclusive writer and each READ entry's
+    /// reader.
+    fn fence_bos(&mut self, context: u32, seqno: u64, entries: &[Entry]) {
+        let listed: Vec<(BoId, bool)> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Kgpu { bo, access } | Entry::Cpu { bo, access, .. } => {
+                    Some((*bo, access & abi::KGPU_ACCESS_WRITE != 0))
+                }
+                Entry::Memory(..) => None,
+            })
+            .collect();
+        if listed.is_empty() {
+            return;
+        }
+        let Some(fence) = self.point_fence(context, seqno) else {
+            return;
+        };
+        crate::dri::with_registry(|registry| {
+            for (bo, write) in listed {
+                if let Some(bo) = registry.get_mut(bo) {
+                    let usage = if write {
+                        crate::dri::fence::Usage::Write
+                    } else {
+                        crate::dri::fence::Usage::Read
+                    };
+                    bo.reservation.add(&fence, usage);
+                }
+            }
+        });
+    }
+
     /// Encode a submit record and queue it in the outbox, which the caller
-    /// has proved has room for it.
+    /// has proved has room for it. `extents` is the stream's, then each
+    /// entry's (none for a kgpu BO).
     fn encode_and_queue(
         &mut self,
         context: u32,
         seqno: u64,
         extents: &[Vec<abi::Extent>],
-        access: &[u32],
+        entries: &[Entry],
     ) -> Result<(), Errno> {
         let size = record_size(extents)?;
         let (stream, buffers) = extents.split_first().ok_or(Errno::EINVAL)?;
@@ -731,12 +1016,13 @@ impl KgpuDevice {
         specs
             .try_reserve_exact(buffers.len())
             .map_err(|_| Errno::ENOMEM)?;
-        for (extents, access) in buffers.iter().zip(access) {
-            specs.push(BufferSpec {
-                access: *access,
-                bo: 0,
-                extents,
-            });
+        for (extents, entry) in buffers.iter().zip(entries) {
+            let (access, bo) = match entry {
+                Entry::Memory(_, access) => (*access, 0),
+                Entry::Kgpu { bo, access } => (access | abi::KGPU_ACCESS_BO, *bo),
+                Entry::Cpu { bo, access, .. } => (*access, *bo),
+            };
+            specs.push(BufferSpec { access, bo, extents });
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(size).map_err(|_| Errno::ENOMEM)?;
@@ -815,19 +1101,7 @@ impl KgpuDevice {
                 Ok(fence)
             }
             Some(Err(error)) => Err(error),
-            None => Ok(self
-                .fences
-                .entry((id, seqno))
-                .or_insert_with(|| {
-                    Fence::pending(
-                        fence_context,
-                        seqno,
-                        "kgpu",
-                        crate::dri::fence::Timeline::Named(timeline),
-                        FenceSource::Kgpu { context: id, seqno },
-                    )
-                })
-                .clone()),
+            None => self.point_fence(id, seqno).ok_or(Errno::ENOENT),
         }
     }
 
@@ -873,6 +1147,267 @@ impl KgpuDevice {
         })?;
         Ok(ParkOutcome::Parked(generation))
     }
+}
+
+/// One buffer-table entry of a submission, resolved (ruling G9).
+enum Entry {
+    /// Guest memory, with its `KGPU_ACCESS_*` mode.
+    Memory(DeviceRange, u32),
+    /// A kgpu BO: device storage, listed with READ and/or WRITE.
+    Kgpu { bo: BoId, access: u32 },
+    /// A CPU BO with group storage: the extents of that storage.
+    Cpu {
+        bo: BoId,
+        access: u32,
+        extents: Vec<abi::Extent>,
+        pages: IoArc<SharedPages>,
+    },
+}
+
+/// The BO a v2 BO entry names for process `proc`: GEM handle `handle` of
+/// DRM file `fd`, or the BO of PRIME file `fd` with `handle` 0. An fd that
+/// is neither is `EBADF`; a handle the file does not hold, or a PRIME file
+/// whose BO is gone, is `ENOENT`.
+fn resolve_bo(proc: &Process, fd: i32, handle: u32) -> Result<BoId, Errno> {
+    let index = proc.fd_table.get(fd)?.ofd_ref.0;
+    let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
+    if let Some(dri) = ofd.dri() {
+        return dri.gem.borrow().handles.get(&handle).copied().ok_or(Errno::ENOENT);
+    }
+    if let Some(prime) = ofd.prime_bo() {
+        if handle != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let cookie = crate::dri::with_registry(|r| r.get(prime.bo_id).and_then(|bo| bo.prime_cookie));
+        return if cookie == Some(prime.cookie) { Ok(prime.bo_id) } else { Err(Errno::ENOENT) };
+    }
+    Err(Errno::EBADF)
+}
+
+/// The record entry BO `bo` becomes, listed with `access` by a caller of
+/// memory group `group`: a kgpu BO by name, a CPU BO by the extents of its
+/// group storage (in the caller's group, `EACCES` otherwise). A CPU BO
+/// without group storage has nothing the executor can reach, and an
+/// old-stack GPU BO is the kernel worker's own: both are `EINVAL`.
+fn bo_entry(bo: BoId, access: u32, group: u32) -> Result<Entry, Errno> {
+    crate::dri::with_registry(|registry| {
+        let tier = registry.get(bo).ok_or(Errno::ENOENT)?.tier;
+        let size = registry.get(bo).map_or(0, |b| b.size);
+        match tier {
+            BoTier::Kgpu => Ok(Entry::Kgpu { bo, access }),
+            BoTier::GpuTexture => Err(Errno::EINVAL),
+            BoTier::CpuShared => {
+                let storage = registry.group_storage(bo).ok_or(Errno::EINVAL)?;
+                if storage.group() != group {
+                    return Err(Errno::EACCES);
+                }
+                let pages = storage.physical().map_err(|_| Errno::EINVAL)?;
+                let page = u64::from(wasm_posix_shared::program_extensions::memory_group_v3::PAGE_BYTES);
+                let extents = pages.with_pages(|_, frames| -> Result<Vec<abi::Extent>, Errno> {
+                    let mut out: Vec<abi::Extent> = Vec::new();
+                    let mut at = 0u64;
+                    while at < size {
+                        let frame = *frames.get((at / page) as usize).ok_or(Errno::EINVAL)?;
+                        let offset = u64::from(frame) * page;
+                        let len = page.min(size - at) as u32;
+                        match out.last_mut() {
+                            Some(last) if last.offset + u64::from(last.len) == offset => last.len += len,
+                            _ => {
+                                out.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+                                out.push(abi::Extent { offset, len, pad: 0 });
+                            }
+                        }
+                        at += u64::from(len);
+                    }
+                    Ok(out)
+                })??;
+                if extents.is_empty() {
+                    return Err(Errno::EINVAL);
+                }
+                Ok(Entry::Cpu { bo, access, extents, pages })
+            }
+        }
+    })
+}
+
+/// Every record buffer's extents in table order: `translated` holds the
+/// stream's and then each memory entry's, in order; a kgpu BO has none and
+/// a CPU BO its own.
+fn layout_extents(translated: &[Vec<abi::Extent>], entries: &[Entry]) -> Result<Vec<Vec<abi::Extent>>, Errno> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(1 + entries.len()).map_err(|_| Errno::ENOMEM)?;
+    let mut memory = translated.iter();
+    out.push(memory.next().ok_or(Errno::EINVAL)?.clone());
+    for entry in entries {
+        out.push(match entry {
+            Entry::Memory(..) => memory.next().ok_or(Errno::EINVAL)?.clone(),
+            Entry::Kgpu { .. } => Vec::new(),
+            Entry::Cpu { extents, .. } => extents.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// A kernel reference to each kgpu BO `entries` list, for the submission's
+/// life (review focus 5); all or none.
+fn take_bo_holds(entries: &[Entry]) -> Result<Vec<BoId>, Errno> {
+    let mut holds = Vec::new();
+    holds.try_reserve_exact(entries.len()).map_err(|_| Errno::ENOMEM)?;
+    crate::dri::with_registry(|registry| {
+        for entry in entries {
+            if let Entry::Kgpu { bo, .. } = entry {
+                if registry.incref(*bo).is_none() {
+                    for held in &holds {
+                        registry.release_device_hold(*held);
+                    }
+                    return Err(Errno::EOVERFLOW);
+                }
+                holds.push(*bo);
+            }
+        }
+        Ok(holds)
+    })
+}
+
+/// State the device shares with code that has no process table in hand:
+/// whether this is a kgpu display machine (ruling G1), the BO changes the
+/// DRM ioctls and the BO registry note for the device's next entry, and
+/// which processes have had the old-stack GL refusal reported.
+struct Shared {
+    display: bool,
+    bo_events: Vec<BoEvent>,
+    gl_refused: Vec<u32>,
+}
+
+#[cfg(not(test))]
+struct SharedGlobal(core::cell::UnsafeCell<Shared>);
+
+#[cfg(not(test))]
+// SAFETY: as `RetiredGlobal`.
+unsafe impl Sync for SharedGlobal {}
+
+#[cfg(not(test))]
+static SHARED: SharedGlobal = SharedGlobal(core::cell::UnsafeCell::new(Shared {
+    display: false,
+    bo_events: Vec::new(),
+    gl_refused: Vec::new(),
+}));
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_SHARED: core::cell::RefCell<Shared> = const { core::cell::RefCell::new(Shared {
+        display: false,
+        bo_events: Vec::new(),
+        gl_refused: Vec::new(),
+    }) };
+}
+
+fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
+    #[cfg(test)]
+    {
+        return TEST_SHARED.with(|shared| f(&mut shared.borrow_mut()));
+    }
+    #[cfg(not(test))]
+    f(unsafe { &mut *SHARED.0.get() })
+}
+
+/// Whether this is a kgpu display machine (ruling G1,
+/// `kernel_kgpu_set_display`): GPU BOs are kgpu BOs, and old-stack GL is
+/// refused.
+pub fn display_attached() -> bool {
+    with_shared(|shared| shared.display)
+}
+
+/// A kgpu BO was allocated (`WPK_CREATE_GPU_BO` on a display machine); the
+/// device asks the executor for its storage at its next entry.
+pub(crate) fn note_bo_created(bo: BoId, width: u32, height: u32, fourcc: u32) -> Result<(), Errno> {
+    with_shared(|shared| {
+        shared.bo_events.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        shared.bo_events.push(BoEvent::Created {
+            bo,
+            bo_info: DeviceBo { width, height, fourcc },
+        });
+        Ok(())
+    })
+}
+
+/// A kgpu BO's last kernel reference is gone (`BoRegistry::decref`).
+pub(crate) fn note_bo_released(bo: BoId) {
+    with_shared(|shared| shared.bo_events.push(BoEvent::Released(bo)));
+}
+
+fn take_bo_events() -> Vec<BoEvent> {
+    with_shared(|shared| core::mem::take(&mut shared.bo_events))
+}
+
+/// The answer to an old-stack GL context creation on a kgpu display
+/// machine (ruling G1): `ENODEV`, before the host is asked, with one named
+/// diagnostic per process. Old-stack GL would otherwise fail piecemeal on
+/// kgpu BOs, which the old host GL cannot reach.
+pub(crate) fn refuse_old_gl(host: &mut dyn HostIO, pid: u32) -> Errno {
+    let first = with_shared(|shared| {
+        if shared.gl_refused.contains(&pid) {
+            return false;
+        }
+        shared.gl_refused.push(pid);
+        true
+    });
+    if first {
+        crate::kmsg::klog(
+            host,
+            crate::kmsg::KlogSite::HostCapabilityUnavailable,
+            format_args!("kandelo: old-stack GL is not served on a kgpu display machine (pid {pid})"),
+        );
+    }
+    Errno::ENODEV
+}
+
+#[cfg(test)]
+pub(crate) fn old_gl_refusals_reported(pid: u32) -> bool {
+    with_shared(|shared| shared.gl_refused.contains(&pid))
+}
+
+/// Tests: this thread is a kgpu display machine until the guard drops.
+#[cfg(test)]
+pub(crate) struct DisplayGuard;
+
+#[cfg(test)]
+impl DisplayGuard {
+    pub(crate) fn on() -> Self {
+        with_shared(|shared| {
+            shared.display = true;
+            shared.bo_events.clear();
+            shared.gl_refused.clear();
+        });
+        DisplayGuard
+    }
+}
+
+#[cfg(test)]
+impl Drop for DisplayGuard {
+    fn drop(&mut self) {
+        with_shared(|shared| {
+            shared.display = false;
+            shared.bo_events.clear();
+            shared.gl_refused.clear();
+        });
+    }
+}
+
+/// Tests: the BO ids noted created (`true`) or released, in order, not yet
+/// applied by a device.
+#[cfg(test)]
+pub(crate) fn pending_bo_events() -> Vec<(BoId, bool)> {
+    with_shared(|shared| {
+        shared
+            .bo_events
+            .iter()
+            .map(|event| match *event {
+                BoEvent::Created { bo, .. } => (bo, true),
+                BoEvent::Released(bo) => (bo, false),
+            })
+            .collect()
+    })
 }
 
 /// The encoded size of a submit record whose stream is `extents[0]` and
@@ -947,13 +1482,21 @@ impl ProcessTable {
             .memory_group_task(pid, tid)?
             .ok_or(Errno::EOPNOTSUPP)?
             .record();
-        let (device, groups) = self.kgpu_parts();
+        let (device, groups, proc) = self.kgpu_parts_for(pid);
         // v2's ops 1-4 are v1's (the size check above has admitted only
         // the interface's own ops).
         match op {
             abi::KGPU_OP_CONTEXT_CREATE => device.create(pid, arg),
             abi::KGPU_OP_CONTEXT_DESTROY => device.destroy(pid, arg),
-            abi::KGPU_OP_SUBMIT => device.submit(groups, host, caller, pid, interface, arg),
+            abi::KGPU_OP_SUBMIT => {
+                let result = device.submit(groups, host, caller, pid, tid, proc, interface, arg);
+                // Any answer but a park on implicit fences ends the task's
+                // park record, so its signals are no longer held.
+                if result != Err(Errno::EAGAIN) {
+                    crate::dri::implicit_sync::forget_task(pid, tid);
+                }
+                result
+            }
             abi::KGPU_OP_WAIT => device.wait(host, pid, tid, arg),
             abi::KGPU2_OP_CONTEXT_STATUS => device.status(pid, arg),
             abi::KGPU2_OP_FENCE_EXPORT => {
@@ -977,6 +1520,8 @@ impl ProcessTable {
         let now = crate::dri::sync_file::monotonic_now(host).unwrap_or(0);
         let (device, groups) = self.kgpu_parts();
         let result = device.complete(groups, records, now);
+        // A retirement may have dropped a BO's last reference.
+        self.kgpu_apply_bo_events();
         self.kgpu_kick_if_filled(&*host, was_empty);
         result
     }
@@ -1003,6 +1548,10 @@ impl ProcessTable {
         let delay = device.reset(groups, now_ns);
         self.kgpu_apply_retirements();
         delay
+    }
+
+    fn kgpu_apply_bo_events(&mut self) {
+        self.kgpu_parts().0.apply_bo_events();
     }
 
     /// Whether the host can render (`KgpuDevice::set_renderer_available`).
@@ -1044,7 +1593,23 @@ impl ProcessTable {
         }
     }
 
+    /// Whether this is a kgpu display machine (ruling G1).
+    pub fn kgpu_display_attached(&self) -> bool {
+        display_attached()
+    }
+
+    /// Make this a kgpu display machine, or not (ruling G1). The host sets
+    /// it once at init (`kernel_kgpu_set_display`), before any process can
+    /// make a GPU BO or a GL context.
+    pub fn kgpu_set_display(&mut self, attached: bool) {
+        with_shared(|shared| shared.display = attached);
+    }
+
+    /// Destroy the contexts of retired processes, and apply the BO changes
+    /// noted since the last entry; both queue records, so every kgpu entry
+    /// runs this first.
     fn kgpu_apply_retirements(&mut self) {
+        self.kgpu_apply_bo_events();
         let pids = take_retired_processes();
         let mut pending = pids.iter();
         while let Some(&pid) = pending.next() {
@@ -1071,6 +1636,8 @@ pub(crate) fn note_process_retired(pid: u32) {
             pids.push(pid);
         }
     });
+    // A later image of the pid gets its own old-stack GL diagnostic.
+    with_shared(|shared| shared.gl_refused.retain(|&p| p != pid));
 }
 
 fn take_retired_processes() -> Vec<u32> {
@@ -1128,6 +1695,11 @@ mod tests {
 
     mod stream {
         pub use kgpu_stream::{KGPU_STREAM_MAGIC as MAGIC, KGPU_STREAM_VERSION as VERSION};
+    }
+
+    // `bo_tests.rs` uses this module's fixture.
+    mod bo_tests {
+        include!("bo_tests.rs");
     }
 
     const PAGE: u32 = layout::PAGE_BYTES;
@@ -2390,13 +2962,13 @@ mod tests {
     }
 
     #[test]
-    fn v2_bo_entry_answers_eopnotsupp_until_implemented() {
+    fn v2_bo_entry_names_an_open_file_and_memory_entries_name_none() {
         let mut f = grouped();
         let mut arg = create_arg();
         f.request_v2(abi::KGPU2_OP_CONTEXT_CREATE, &mut arg).unwrap();
         let context = u32_at(&arg, 4);
         f.drain();
-        // A BO entry (slice 5 Task 6).
+        // A BO entry (slice 5 Task 6) of a descriptor that is not open.
         f.write_buffers_v2(&[abi::KgpuBufferV2 {
             addr: 0,
             len: 0,
@@ -2407,7 +2979,7 @@ mod tests {
         let mut submit = submit_arg(context, 16, 1);
         assert_eq!(
             f.request_v2(abi::KGPU2_OP_SUBMIT, &mut submit),
-            Err(Errno::EOPNOTSUPP)
+            Err(Errno::EBADF)
         );
         assert_eq!(f.pinned(), 0);
         assert!(f.drain().is_empty());

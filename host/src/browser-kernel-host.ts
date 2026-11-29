@@ -120,6 +120,14 @@ export interface BrowserKernelOptions {
    */
   gpuTestHooks?: { loseContextAfter?: number };
   /**
+   * Make this a kgpu display machine (Rust GPU slice 5 ruling G1): GPU
+   * buffers are kgpu buffers the GPU worker stores, old-stack GL is
+   * refused, and KMS presents through the GPU worker to `port`'s display
+   * sink, not through `kmsAttachCanvas`. Needs `gpuExecutorUrl`. Until
+   * slice 8 every other machine keeps the old GPU tier.
+   */
+  gpuDisplay?: { port: MessagePort };
+  /**
    * Kandelo exchange: whether the platform may start the image's agent
    * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
    * `"on-demand"` (the default) or `"off"`, fixed for the machine's
@@ -475,6 +483,12 @@ export class BrowserKernel {
   private audioActivityListeners = new Set<(active: boolean) => void>();
 
   constructor(options: BrowserKernelOptions = {}) {
+    if (options.gpuDisplay !== undefined) {
+      if (options.gpuExecutorUrl === undefined) throw new Error("gpuDisplay needs gpuExecutorUrl");
+      if (typeof MessagePort === "function" && !(options.gpuDisplay.port instanceof MessagePort)) {
+        throw new Error("gpuDisplay.port must be a MessagePort");
+      }
+    }
     // Resolve the reservation budget before anything sizes an address space.
     // On WebKit a declared ceiling is charged whether or not it is used, so
     // this is a real allocation decision, not presentation.
@@ -913,6 +927,7 @@ export class BrowserKernel {
             experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
             gpuExecutorUrl: this.options.gpuExecutorUrl,
             ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
+            ...(this.options.gpuDisplay === undefined ? {} : { gpuDisplay: true }),
             maxWorkers: this.options.maxWorkers,
             maxMemoryPages: this.maxPages,
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
@@ -1602,6 +1617,7 @@ export class BrowserKernel {
    * canvases and sends bounded device ImageBitmaps directly to that realm. */
   kmsAttachBitmapRelay(crtcId: number, canvas: OffscreenCanvas, stats?: SharedArrayBuffer,
     opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas }): void {
+    if (this.options.gpuDisplay !== undefined) throw new Error('a kgpu display machine presents through gpuDisplay');
     if (!this.initialized || this.shuttingDown) throw new Error('Kernel is unavailable');
     if (this.kmsBitmapWorkers.has(crtcId)) throw new Error('KMS bitmap display already attached');
     const canvases = opts?.cursorCanvas ? [canvas, opts.cursorCanvas] : [canvas];
@@ -1625,6 +1641,7 @@ export class BrowserKernel {
     stats?: SharedArrayBuffer,
     opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas },
   ): void {
+    if (this.options.gpuDisplay !== undefined) throw new Error("a kgpu display machine presents through gpuDisplay");
     // Grouped graphics must keep presentation in a disposable device realm.
     // The ordinary app uses this API too, so choosing a group backend must
     // carry its ownership policy through the existing KMS surface.

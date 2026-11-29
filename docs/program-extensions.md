@@ -315,9 +315,14 @@ package, so a header there would re-key them all. Slice 8 moves it.
   fd: i32, handle: u32 }` is 24 bytes. A memory entry has `fd` -1 and
   `handle` 0; any other value there is `-22`. A BO entry has
   `access & KGPU_ACCESS_BO` (4), `addr` 0 and `len` 0, and names the BO by
-  a DRM fd with its GEM handle, or by a PRIME fd with `handle` 0. Until
-  slice 5 Task 6 a BO entry answers `-95`, and the submission commits
-  nothing.
+  a DRM fd with its GEM handle, or by a PRIME fd with `handle` 0, and
+  must carry READ and/or WRITE (`-22` otherwise). A descriptor that is
+  neither a DRM nor a PRIME file is `-9`; a handle the file does not
+  hold, or a PRIME file whose BO is gone, `-2`; a CPU BO without memory
+  group storage, or an old-tier GPU BO, `-22`; a CPU BO of another
+  group's storage `-13`. A submission whose BOs carry pending fences of
+  another source waits for them before it commits, uninterruptibly
+  (`docs/architecture.md` "kgpu buffer objects").
 - **Fence export** (ruling G8) installs a close-on-exec `sync_file` for
   submission `seqno` of the caller's own context and writes its
   descriptor to `fd`. Its fence is pending until that submission retires,

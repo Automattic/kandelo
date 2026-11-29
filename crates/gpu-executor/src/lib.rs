@@ -243,8 +243,9 @@ use kgpu_stream::{
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
-    Completion, CompletionKind, Extent, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_MAX_STREAM,
-    SubmissionHeader, SubmissionKind, SubmissionView, decode_submission,
+    BoCreatePayload, BoDestroyPayload, Completion, CompletionKind, Extent, KGPU_ACCESS_BO, KGPU_ACCESS_READ,
+    KGPU_ACCESS_WRITE, KGPU_MAX_STREAM, SubmissionHeader, SubmissionKind, SubmissionView, decode_submission,
+    kgpu_bo_rgb_only,
 };
 
 /// The most surfaces one context may hold at once. A guest driver needs one
@@ -1000,13 +1001,15 @@ struct Run {
 /// `GE_INTERFACE_VERSION` in `host/src/kgpu/gpu-worker.ts`, which
 /// `build-wasm.sh` checks against the built module.
 ///
+/// 5: `bo_create` and `bo_destroy` (slice 5 Task 6, kgpu BOs).
+///
 /// 1: protocol 2's fences (slice 5 Task 1). 2: readbacks named by
 /// `ReadTarget` (Task 2). 3: one error check per run: `get_error`,
 /// `release_bindings`, `run_checked` and `diag`, and `ge_handle`'s output
 /// capacity (Task 3). 4: `ge_handle` writes every completion a record
 /// decided, up to its capacity, and answers `-EFAULT` rather than drop
 /// one (Task 3 review M7).
-pub const GE_INTERFACE_VERSION: u32 = 4;
+pub const GE_INTERFACE_VERSION: u32 = 5;
 
 /// Encode `done` into `out`, whole completions from the start; the bytes
 /// written, or `None` (writing nothing) if they do not all fit: a dropped
@@ -1030,6 +1033,17 @@ pub const GE_DEVICE_FAULT: u32 = u32::MAX;
 struct Fenced {
     fence: u32,
     retire: Vec<(u32, u64)>,
+}
+
+/// A kgpu BO's device storage, as the executor's device table holds it
+/// (slice 5 ruling G9). It belongs to no context: the kernel names it in
+/// a submission's buffer table when the submission may use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bo {
+    pub width: u32,
+    pub height: u32,
+    /// RGB8 storage (`XRGB8888`, `XBGR8888`): sampling reads alpha 1.
+    pub rgb_only: bool,
 }
 
 pub struct Executor<B: Backend> {
@@ -1064,6 +1078,15 @@ pub struct Executor<B: Backend> {
     persistent: usize,
     /// `PERSISTENT_CEILING`, lower in tests.
     ceiling: usize,
+    /// Every kgpu BO the kernel has created and not destroyed (ruling G9).
+    bos: BTreeMap<u32, Bo>,
+    /// The BOs the current run's submissions list WRITE (ruling G4): what
+    /// zero on fault clears (slice 5 Task 7) before another reader can see
+    /// what a faulted run wrote. Cleared when a run ends.
+    run_write_bos: Vec<u32>,
+    /// Each context fault's `run_write_bos`, for tests.
+    #[cfg(test)]
+    pub(crate) faulted_write_bos: Vec<(u32, Vec<u32>)>,
 }
 
 impl<B: Backend> Executor<B> {
@@ -1081,7 +1104,16 @@ impl<B: Backend> Executor<B> {
             limits_met: false,
             persistent: 0,
             ceiling: PERSISTENT_CEILING,
+            bos: BTreeMap::new(),
+            run_write_bos: Vec::new(),
+            #[cfg(test)]
+            faulted_write_bos: Vec::new(),
         }
+    }
+
+    /// The device BO table (ruling G9).
+    pub fn bos(&self) -> &BTreeMap<u32, Bo> {
+        &self.bos
     }
 
     /// The bytes every live context's tables are accounted at (Ruling F9).
@@ -1164,6 +1196,7 @@ impl<B: Backend> Executor<B> {
             }
             RunOwner::Device => self.device_checked(status),
         }
+        self.run_write_bos.clear();
     }
 
     /// The backend's check (`drain_errors`). A renderer that leaves more
@@ -1262,7 +1295,95 @@ impl<B: Backend> Executor<B> {
     /// a failure inside a record (`fail`).
     fn fault_run(&mut self, context: u32, run: Run, seqno: u64, status: i32) -> Completion {
         let _written_by = run;
+        // Task 7 zeroes what the run wrote into these, in a device run,
+        // before the fault is reported.
+        let write_bos = core::mem::take(&mut self.run_write_bos);
+        #[cfg(test)]
+        self.faulted_write_bos.push((context, write_bos));
+        #[cfg(not(test))]
+        drop(write_bos);
         self.fault(context, seqno, status)
+    }
+
+    /// A device record (`BoCreate`, `BoDestroy`; slice 5 ruling G9). It
+    /// runs as a device run (review I1) and, as a control record, answers
+    /// at once (ruling G3): a `Retired` of context 0 and seqno 0, which
+    /// names no submission, so the kernel changes nothing for it. A failure
+    /// faults the device, never a context, and answers nothing: the shell
+    /// stops at the device fault. A record the kernel could not have sent (a malformed
+    /// payload, a header naming a context, a second create of one id, a
+    /// destroy of an unknown one) means the two sides disagree about the
+    /// device, which faults it too.
+    fn bo_record(&mut self, view: &SubmissionView<'_>, stream: &[u8]) -> Option<Completion> {
+        let h = view.header;
+        let well_formed = h.context == 0 && h.seqno == 0 && stream.is_empty() && view.buffer_count() == 0;
+        let outcome = match h.kind {
+            SubmissionKind::BoCreate => match BoCreatePayload::decode(view.payload()) {
+                Some(p) if well_formed && !self.bos.contains_key(&p.bo) => {
+                    let rgb_only = kgpu_bo_rgb_only(p.fourcc).unwrap_or(false);
+                    let made = self.device_run(|exec| {
+                        exec.issued();
+                        exec.backend.bo_create(p.bo, p.width, p.height, rgb_only)
+                    });
+                    match made {
+                        // A refusal its check found has faulted the device
+                        // already (`device_checked`); the BO has no storage.
+                        Ok(()) if self.device_fault => Ok(()),
+                        Ok(()) => {
+                            self.bos.insert(p.bo, Bo { width: p.width, height: p.height, rgb_only });
+                            Ok(())
+                        }
+                        Err(status) => Err(alloc::format!(
+                            "kgpu: device storage for BO {} ({}x{}) failed: {}",
+                            p.bo,
+                            p.width,
+                            p.height,
+                            errno_name(status)
+                        )),
+                    }
+                }
+                Some(p) if well_formed => Err(alloc::format!("kgpu: BoCreate of BO {}, which exists", p.bo)),
+                _ => Err(alloc::format!("kgpu: malformed BoCreate record")),
+            },
+            _ => match BoDestroyPayload::decode(view.payload()) {
+                Some(p) if well_formed && self.bos.remove(&p.bo).is_some() => {
+                    self.device_run(|exec| {
+                        exec.issued();
+                        exec.backend.bo_destroy(p.bo)
+                    });
+                    Ok(())
+                }
+                Some(p) if well_formed => Err(alloc::format!("kgpu: BoDestroy of unknown BO {}", p.bo)),
+                _ => Err(alloc::format!("kgpu: malformed BoDestroy record")),
+            },
+        };
+        if let Err(line) = outcome {
+            self.backend.diag(&line);
+            self.device_fault = true;
+        }
+        if self.device_fault {
+            return None;
+        }
+        Some(completion(CompletionKind::Retired, h, 0))
+    }
+
+    /// The BOs a submission lists (ruling G9), each with its access. Every
+    /// one must be in the device table: the kernel lists only live kgpu
+    /// BOs, created before the submission was queued, so an unknown one
+    /// means the two sides disagree about the device.
+    fn listed_bos(&self, view: &SubmissionView<'_>) -> Result<Vec<(u32, u32)>, u32> {
+        let mut listed = Vec::new();
+        for index in 0..view.buffer_count() {
+            let Some(buffer) = view.buffer(index) else { continue };
+            if buffer.access & KGPU_ACCESS_BO == 0 {
+                continue;
+            }
+            if !self.bos.contains_key(&buffer.bo) {
+                return Err(buffer.bo);
+            }
+            listed.push((buffer.bo, buffer.access));
+        }
+        Ok(listed)
     }
 
     /// Handle one submission record. `record` is the kernel's submission
@@ -1292,6 +1413,9 @@ impl<B: Backend> Executor<B> {
         if header.kind == SubmissionKind::ContextDestroy {
             return Some(self.destroy(header));
         }
+        if matches!(header.kind, SubmissionKind::BoCreate | SubmissionKind::BoDestroy) {
+            return self.bo_record(&view, stream);
+        }
         self.begin(RunOwner::Context(header.context), header.seqno);
         if header.kind != SubmissionKind::Submit && !stream.is_empty() {
             return Some(self.fail(header.context, header.seqno, EPROTO));
@@ -1310,11 +1434,9 @@ impl<B: Backend> Executor<B> {
                 }
                 None
             }
-            // Protocol 2 kinds whose executor side a later slice 5 task
-            // adds (BOs in Task 6, display records in Task 8a).
-            SubmissionKind::BoCreate | SubmissionKind::BoDestroy | SubmissionKind::Display => {
-                Some(self.fail(header.context, header.seqno, EPROTO))
-            }
+            SubmissionKind::BoCreate | SubmissionKind::BoDestroy => unreachable!("handled above"),
+            // The protocol 2 kind whose executor side slice 5 Task 8a adds.
+            SubmissionKind::Display => Some(self.fail(header.context, header.seqno, EPROTO)),
         }
     }
 
@@ -1547,6 +1669,26 @@ impl<B: Backend> Executor<B> {
 
     fn submit(&mut self, view: &SubmissionView<'_>, stream: &[u8]) -> Completion {
         let h = view.header;
+        // The BOs the submission lists (ruling G9). Its WRITE ones join the
+        // run's record before any of its commands runs, so a fault anywhere
+        // in the run covers them (zero on fault, Task 7).
+        match self.listed_bos(view) {
+            Ok(listed) => {
+                for (bo, access) in listed {
+                    if access & KGPU_ACCESS_WRITE != 0 && !self.run_write_bos.contains(&bo) {
+                        self.run_write_bos.push(bo);
+                    }
+                }
+            }
+            Err(bo) => {
+                self.backend.diag(&alloc::format!(
+                    "kgpu: context {} seqno {} lists BO {bo}, which the device does not hold",
+                    h.context, h.seqno
+                ));
+                self.device_fault = true;
+                return completion(CompletionKind::ContextLost, h, EIO);
+            }
+        }
         let planned = match self.contexts.get(&h.context) {
             None => return completion(CompletionKind::ContextLost, h, ENOENT),
             Some(State::Lost) => return completion(CompletionKind::ContextLost, h, EIO),

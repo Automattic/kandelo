@@ -1221,7 +1221,7 @@ async function handleInit(msg: InitMessage) {
       imageBuildDeterminism: msg.config.imageBuildDeterminism,
       // The kgpu GPU worker: renderer "null" unless the embedder supplied a
       // WebGL 2 factory (kgpu-node.ts).
-      kgpu: nodeKgpuConfig(msg.config.kgpuWebGL2Factory),
+      kgpu: nodeKgpuConfig(msg.config.kgpuWebGL2Factory, msg.config.kgpuDisplay === true),
     },
     io,
     {

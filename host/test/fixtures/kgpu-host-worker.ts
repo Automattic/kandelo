@@ -24,7 +24,9 @@ const { scenario, renderer } = workerData as { scenario: string; renderer: 'webg
  * another kgpu program (host/test/kgpu-gl-link.test.ts, the EGL cases of
  * host/test/kgpu-host.test.ts) with no arguments. */
 const program: string = workerData.program ?? '/bin/kgpu-host';
-const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie', 'robust-crash'].includes(scenario);
+const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie', 'robust-crash', 'bo-crash'].includes(scenario);
+/** Scenarios on a kgpu display machine (Rust GPU slice 5 ruling G1). */
+const display = ['bo-crash', 'display-attach'].includes(scenario);
 /** Scenarios that show the device down after a reset hold the restarted
  * worker too: the kernel restarts the device 100 ms after a reset (ruling
  * G6), and the renderer is set only once that worker is ready, so holding
@@ -58,7 +60,7 @@ function createGpuWorker(): WorkerHandle {
   if (!hold || held) return real;
   // `robust-crash` keeps only the kill handle: its worker must run the
   // eglInitialize probe, so its init is not held.
-  let queue: [unknown, Transferable[] | undefined][] | null = scenario === 'robust-crash' ? null : [];
+  let queue: [unknown, Transferable[] | undefined][] | null = ['robust-crash', 'bo-crash'].includes(scenario) ? null : [];
   const rewrite = (message: unknown) => {
     const init = message as { webgl2Factory?: string };
     if (loseFirst && typeof init?.webgl2Factory === 'string') init.webgl2Factory += '?lose=first-clear';
@@ -90,7 +92,7 @@ async function execute() {
   const exits = new Map<number, (code: number) => void>();
   // The Node kernel worker's own configuration, with the factory standing
   // in for the embedder's and the GPU worker wrapped for holding.
-  const kgpu = { ...nodeKgpuConfig(renderer === 'webgl2' ? workerData.webgl2Factory : undefined), createWorker: createGpuWorker };
+  const kgpu = { ...nodeKgpuConfig(renderer === 'webgl2' ? workerData.webgl2Factory : undefined, display), createWorker: createGpuWorker };
   const kernel = new CentralizedKernelWorker({
     maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
   }, new NodePlatformIO(), {
@@ -285,6 +287,24 @@ async function execute() {
     const again = await launchPath('/bin/kgpu-egl-clear');
     result.againCode = await within(again.exited, 60_000, 'clear after the restart');
     result.againStdout = again.out();
+  } else if (scenario === 'bo-crash') {
+    // Slice 5 Task 6 (rulings G6, G9): kgpu-bo makes a GPU BO and lists it
+    // in submission after submission; its GPU worker is killed after the
+    // first. The kernel restarts the device, which must first give the new
+    // executor the live BO, or the program's next listing faults it.
+    const p = await launch();
+    await waitFor(p.pid, 'round');
+    result.firstRound = lines(p.pid, 'round')[0];
+    await held!.kill();
+    result.code = await within(p.exited, 60_000, 'exit after the restart');
+    result.stdout = p.out();
+  } else if (scenario === 'display-attach') {
+    // A kgpu display machine presents through the GPU worker, so the
+    // kernel worker's own KMS presenters refuse to attach.
+    try {
+      kernel.attachKmsCanvas(0, {} as OffscreenCanvas);
+      result.attach = 'attached';
+    } catch (error) { result.attach = String(error); }
   } else throw Error('unknown scenario ' + scenario);
   result.imagesAfter = await images();
   result.pinnedAfter = await pinned();

@@ -143,6 +143,18 @@ pub fn gate(proc: &Process, tid: u32) -> Result<(), Errno> {
     Err(Errno::EAGAIN)
 }
 
+/// Record task `(pid, tid)` as parked uninterruptibly on implicit fences
+/// outside the GL gate: a kgpu submission whose BOs carry pending fences
+/// of another source (`dri::kgpu`, ruling G8). The caller has enabled
+/// signaling on each fence and answers `EAGAIN`.
+pub fn park_task(pid: u32, tid: u32) {
+    with_waiters(|w| {
+        if !w.contains(&(pid, tid)) {
+            w.push((pid, tid));
+        }
+    });
+}
+
 /// Whether `tid` is parked at the gate, so a caught signal stays pending.
 pub fn waits_uninterruptibly(pid: u32, tid: u32) -> bool {
     with_waiters(|w| w.contains(&(pid, tid)))

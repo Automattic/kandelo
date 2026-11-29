@@ -98,7 +98,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 4;
+const GE_INTERFACE_VERSION = 5;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -401,6 +401,9 @@ export class GpuShell {
       get_error: () => b.getError() >>> 0,
       release_bindings: () => b.releaseBindings(),
       run_checked: (ok: number) => this.#runChecked(ok !== 0),
+      bo_create: (bo: number, width: number, height: number, rgbOnly: number) =>
+        b.boCreate(bo >>> 0, width >>> 0, height >>> 0, rgbOnly !== 0),
+      bo_destroy: (bo: number) => b.boDestroy(bo >>> 0),
       diag: (ptr: number, len: number) => {
         // The executor's own memory: a failure is an executor defect.
         const bytes = this.#executorBytes(ptr >>> 0, len >>> 0);

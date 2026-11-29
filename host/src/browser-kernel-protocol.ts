@@ -232,6 +232,8 @@ export interface InitMessage {
     gpuExecutorUrl?: string;
     /** Specs only: `BrowserKernelOptions.gpuTestHooks`. */
     gpuTestHooks?: { loseContextAfter?: number };
+    /** `BrowserKernelOptions.gpuDisplay` was given: a kgpu display machine. */
+    gpuDisplay?: boolean;
     maxWorkers: number;
     maxMemoryPages: number;
     /** Ceiling for the kernel's own wasm address space, in 64 KiB pages. */

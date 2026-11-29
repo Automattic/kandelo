@@ -50,6 +50,7 @@ const backend = {
   create_framebuffer: "function", destroy_framebuffer: "function", framebuffer_attach: "function",
   bind_framebuffer: "function", fence_insert: "function", fence_status: "function", fence_delete: "function",
   get_error: "function", release_bindings: "function", run_checked: "function", diag: "function",
+  bo_create: "function", bo_destroy: "function",
 };
 const imports = WebAssembly.Module.imports(module);
 const seen = new Set();

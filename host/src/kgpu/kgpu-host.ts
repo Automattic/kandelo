@@ -83,6 +83,9 @@ export interface KgpuHostConfig {
   /** Specs only: hooks the first GPU worker runs
    * (`GpuWorkerInit.testHooks`). */
   testHooks?: GpuWorkerInit["testHooks"];
+  /** A kgpu display machine (Rust GPU slice 5 ruling G1): the kernel
+   * worker sets `kernel_kgpu_set_display(1)` at init. */
+  display?: boolean;
 }
 
 export interface KgpuHostOptions extends KgpuHostConfig {

@@ -7235,8 +7235,8 @@ signal is a kernel invariant violation and stops the kernel. Sources:
   other consumer -- `poll`, a `sync_file` merge, sync-object waits, the
   implicit-sync gates, KMS on a machine whose presenter is the kernel
   worker's, the CPU -- sees it pending until retirement. A submission whose
-  BOs carry pending fences of another source will park its thread before
-  it commits (slice 5 Task 6, with BO entries): a committed submission
+  BOs carry pending fences of another source parks its thread before it
+  commits (see "kgpu buffer objects" below): a committed submission
   takes its place in the single FIFO, so holding one back there would
   stall every context and display record behind it. That park cannot
   deadlock for a reason of its own, not the GL gate's "no queue" one
@@ -7303,8 +7303,9 @@ has. A KMS plane update without an explicit `IN_FENCE_FD` waits for its
 framebuffer buffer's unsignaled writers, as `drm_gem_plane_helper_prepare_fb`
 does (an explicit in-fence overrides them); while no buffer holds a fence
 that costs one integer test per commit. Old-stack GL rendering adds no
-implicit fences: under D-17 it is complete in submission order. (kgpu
-submissions add theirs with BO entries, slice 5 Task 6.)
+implicit fences: under D-17 it is complete in submission order. A kgpu
+submission adds its own kgpu fence to every BO it lists: as the exclusive
+writer for a WRITE entry, as a reader for a READ one.
 
 GL work waits for implicit fences too, as a Linux driver makes a job that
 reads a buffer wait for its writers and a job that writes it wait for every
@@ -8104,10 +8105,10 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   with an injected clock (`restart_policy_backs_off_after_three_resets`);
   `KgpuHost` only obeys it. After the delay it starts a new GPU worker and,
   once that is ready, sets the renderer; the kernel then queues
-  `restart_replay()` before any new work. In Task 4 the replay covers
-  contexts, which need nothing, since every context of the dead executor
-  is lost and detached; Task 6 adds the BOs (re-created zeroed) and Task 8a
-  the display state. A device the kernel keeps down stays so until
+  `restart_replay()` before any new work: contexts need nothing, since
+  every context of the dead executor is lost and detached, and every live
+  kgpu BO gets a `BoCreate` (re-created zeroed); Task 8a adds the display
+  state. A device the kernel keeps down stays so until
   `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
   `setRenderer` the kernel's entry gate retries is made only while the
   worker it was for is still the live one, so a worker that fails first
@@ -8124,6 +8125,107 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   `WEBGL_lose_context.loseContext()` in Firefox, WebKit and Chromium):
   the program reports `GL_UNKNOWN_CONTEXT_RESET_EXT`, and the next program
   renders on the restarted worker.
+
+### kgpu buffer objects
+
+On a kgpu display machine (slice 5 ruling G1) a GPU buffer is device
+storage the executor holds, not a texture of the kernel worker's
+(ruling G9).
+
+- **The display machine.** `BrowserKernelOptions.gpuDisplay = { port }`
+  (which needs `gpuExecutorUrl`) or `NodeKernelHostOptions.kgpuDisplay =
+  {}` makes one; the kernel worker calls `kernel_kgpu_set_display(1)` at
+  init, before any process runs. `kmsAttachCanvas` and
+  `kmsAttachBitmapRelay` throw "a kgpu display machine presents through
+  gpuDisplay" there, at the embedder and again in the kernel worker. The
+  display port carries nothing until slice 5 Task 8b. Every other machine
+  keeps the old GPU tier until slice 8.
+- **Old-stack GL is refused there.** `GLIO_CREATE_CONTEXT` answers
+  `ENODEV` before asking the host, and writes `kandelo: old-stack GL is
+  not served on a kgpu display machine (pid <p>)` to the kernel log once
+  per process image. The old host GL cannot reach kgpu BOs, so it would
+  otherwise fail piecemeal.
+- **Formats and tier.** `DRM_IOCTL_WPK_CREATE_GPU_BO` there makes a
+  `BoTier::Kgpu` BO of `ARGB8888` or `ABGR8888` (RGBA8 storage) or
+  `XRGB8888` or `XBGR8888` (RGB8, so sampling reads alpha 1); any other
+  format, or a zero size, is `EINVAL`. Its stride is the LINEAR
+  equivalent. Storage is top row first, as a DRM buffer's is.
+  `WPK_CHECK_BO_FORMAT` accepts a format of the same storage. The host
+  holds nothing of it: no `host_gbm_*` call is made for it, and its
+  final release sends nothing to the host
+  (`BoRegistry::take_kgpu_release`).
+- **No CPU storage (review I3).** `BoTier::is_device_only()` is true for
+  both GPU tiers, and every test that means "has no CPU storage" uses it:
+  `MODE_MAP_DUMB`, both mmap paths (a PRIME fd, and a forged DRM offset),
+  the owned-resource map and its tier code, the ADDFB2 view rule (origin
+  and pitch) and the legacy cursor. The tests that mean "backed by the old
+  host GL" (planar image import, copy-only surface publication) refuse a
+  kgpu BO with `EINVAL`. Each has a test named for its operation.
+- **Device records.** The DRM ioctl and the BO registry cannot reach the
+  device, so a creation and a final release are noted
+  (`kgpu::note_bo_created`, `note_bo_released`) and applied at the
+  device's next entry, which every syscall's settle pass and every kgpu op
+  makes first: `BoCreate { bo, width, height, fourcc }` and
+  `BoDestroy { bo }`, records of context 0 with 16- and 8-byte payloads
+  (`kgpu::BoCreatePayload`, `BoDestroyPayload`). They have no caller to
+  send back, so like exit cleanup they may wait in the outbox's backlog;
+  the BO registry's memory budget bounds them. The executor answers each at
+  once with a `Retired` of context 0 and seqno 0, which names no
+  submission.
+- **Listing BOs.** A `kandelo.kgpu.v2` buffer entry with
+  `KGPU_ACCESS_BO`, READ and/or WRITE, `addr` 0 and `len` 0 names a BO by
+  a DRM fd and GEM handle, or by a PRIME fd and handle 0, as a Linux
+  execbuffer lists its BOs. Resolution is for the calling process: a
+  descriptor that is neither is `EBADF`; a handle the file does not hold,
+  or a PRIME file whose BO is gone, `ENOENT`. A kgpu BO becomes a record
+  entry with its `BoId` and no extents. A CPU BO with group storage in the
+  caller's group becomes the extents of that storage (another group's is
+  `EACCES`); one without group storage, and an old-tier GPU BO, are
+  `EINVAL`. Until slice 5 Task 7 adds stream ops that use BOs, the
+  executor only checks that each listed BO is in its device table (an
+  unknown one faults the device) and records, per run, the BOs listed
+  WRITE, which Task 7's zero on fault clears (`Executor::fault_run`).
+- **Held until retired (review focus 5).** A submission takes a kernel
+  reference to each kgpu BO it lists (`InFlight::bos`) and holds the
+  storage of each CPU BO (so its frames are not swept), released only
+  when it retires, is dropped by a loss or the device resets. So a
+  `GEM_CLOSE`, or the file closing at exit, while work is in flight leaves
+  the BO alive, and its `BoDestroy` follows the retirement, as the last
+  record naming it. Scanouts hold their BOs the same way in Task 8a.
+- **Implicit fences (ruling G8).** Before it commits, a submission waits
+  for each listed BO's pending fences that ring order does not satisfy:
+  writers for a READ entry, every fence for a WRITE one, skipping fences
+  whose pending leaves are all kgpu (`Fence::ring_ordered_for_kgpu`). It
+  commits nothing and answers `EAGAIN`, so the host re-executes the request
+  when a fence signals; the calling thread is recorded as waiting
+  uninterruptibly (`implicit_sync::park_task`), so a caught signal stays
+  pending, and only that thread waits: the device, its outbox and every
+  other submission go on. Any other answer ends the record. After it
+  commits, the submission's kgpu fence becomes each WRITE entry's
+  exclusive writer and each READ entry's reader.
+- **Executor storage.** The executor keeps a device table
+  (`Executor::bos`) and gives each BO storage at its `BoCreate`, in a
+  device run (review I1): a refusal there, a second create of one id, a
+  destroy of an unknown one or a malformed payload faults the device,
+  never a context. The WebGL 2 backend makes an RGBA8 or RGB8 texture,
+  zeroed (`texImage2D` with no source), in no context's table, and leaves
+  it unbound; the null backend keeps nothing.
+- **Memory.** BO storage is WebGL texture memory, owned by the browser's
+  GPU process (or the Node embedder's renderer), not WebAssembly memory or
+  a `SharedArrayBuffer`. So no `host/src/runtime-memory-profile.ts`
+  reservation applies, and WebKit's reservation budget is unchanged. What
+  the executor's own memory keeps per BO is one table entry (a few dozen
+  bytes); the number of BOs is bounded by the kernel's BO registry budget
+  (`IO_MEMORY`). A texture the platform cannot allocate is an
+  `OUT_OF_MEMORY` at the device run's check, which faults the device.
+- **Evidence.** Kernel: `dri::kgpu::tests::bo_tests` and
+  `syscalls::tests::kgpu_tiers`, with mutation checks of the hold, the
+  ring-order filter, the replay, the fence update and each converted tier
+  site. Executor: `bo_create_destroy_device_table`,
+  `duplicate_bo_create_faults_device`, `bo_create_oom_faults_device_not_context`,
+  `faulted_run_records_its_listed_write_bos`. Node: `restart_replays_live_bos`
+  (a program keeps listing its BO across a killed GPU worker) and
+  `attach_kms_canvas_throws_on_display_machine`.
 
 ### Error checks once per context run
 
@@ -9156,10 +9258,19 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   signaled": the wait continues until the condition holds, as Mesa's fence
   syncs do. Fence timestamps are the time the kernel learned of the
   retirement, not the GPU's completion time, which WebGL does not report.
-- **Foreign fences on BOs wait for BOs.** Until slice 5 Task 6 gives
-  submissions BO entries, no kgpu submission can name a buffer carrying
-  another source's fence, so the submit-time park of ruling G8 and its
-  display-machine half (Task 8a) are not yet exercised end to end.
+- **BOs are listed but not yet used.** Until slice 5 Task 7 adds stream
+  ops that draw into or sample a BO, a submission can list BOs (and so
+  hold them and carry their fences) but no command touches them, and zero
+  on fault has nothing to clear. The positive path of a CPU BO entry (one
+  with group storage) has no test of its own yet.
+- **Foreign fences on BOs.** The submit-time park of ruling G8 is tested
+  natively with a software timeline's fence; its display-machine half,
+  a KMS out-fence completing while the device is down, comes with
+  Task 8a.
+- **A display machine presents nothing yet.** Until slice 5 Tasks 8a and
+  8b a kgpu display machine refuses the kernel worker's presenters but has
+  no presenter of its own, and the GPU worker starts only with a
+  renderer.
 
 ## Signal Subsystem
 

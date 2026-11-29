@@ -2165,6 +2165,35 @@ pub(crate) fn handle_dri_ioctl_target(
             }
             let mut req: WpkDrmGpuBoCreate =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
+            // On a kgpu display machine (Rust GPU slice 5 ruling G1) a GPU bo
+            // is a kgpu bo: executor device storage of one of four 32-bit
+            // formats (G9; any other is EINVAL, so libgbm fails a required
+            // GPU allocation as it does without a renderer). The kgpu
+            // device asks the executor for its storage at its next entry,
+            // which comes before any submission could name the bo.
+            if crate::dri::kgpu::display_attached() {
+                let (next_handle, mut prepared_handle) = prepare_dri_handle(proc, ofd_idx)?;
+                let (bo_id, stride) = crate::dri::with_registry(|r| {
+                    r.try_alloc_kgpu(req.width, req.height, req.format).map(|bo| (bo.id, bo.stride))
+                })?;
+                if let Err(error) = crate::dri::kgpu::note_bo_created(bo_id, req.width, req.height, req.format) {
+                    // The device never learned of it, so its release names
+                    // nothing there either.
+                    crate::dri::with_registry(|r| {
+                        r.decref(bo_id);
+                        r.take_kgpu_release(bo_id);
+                    });
+                    return Err(error);
+                }
+                *prepared_handle.value_mut() = bo_id;
+                let handle = publish_dri_handle(proc, ofd_idx, next_handle, prepared_handle);
+                req.format = handle;
+                req.usage = stride;
+                unsafe {
+                    core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req);
+                }
+                return Ok(());
+            }
             // A GPU-tier bo is a host texture of the format's own storage
             // (R8, RG8, RGB565, RGBA8, RGB10_A2 or RGBA16F), so its LINEAR-
             // equivalent stride and size follow the format's bytes per
@@ -2227,7 +2256,7 @@ pub(crate) fn handle_dri_ioctl_target(
             // scanout/render-only bo) rather than handing back an offset
             // that the mmap path would then fail to decode.
             let is_gpu = crate::dri::with_registry(|r| {
-                r.get(bo_id).map(|b| b.tier == crate::dri::BoTier::GpuTexture)
+                r.get(bo_id).map(|b| b.tier.is_device_only())
             });
             if is_gpu == Some(true) {
                 return Err(Errno::EINVAL);
@@ -2342,9 +2371,16 @@ pub(crate) fn handle_dri_ioctl_target(
             if buf.len() < core::mem::size_of::<WpkDrmCheckBoFormat>() { return Err(Errno::EINVAL); }
             let req: WpkDrmCheckBoFormat = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             let bo_id=owned_dri_bo(proc,ofd_idx,req.handle,0,owned)?;
-            let compatible = crate::dri::with_registry(|r| r.get(bo_id).map(|bo|
-                bo.tier == crate::dri::bo::BoTier::CpuShared
-                    || gpu_storage_import_compatible(bo.format, req.format)))
+            // A kgpu bo's storage is RGBA8 or RGB8 (ruling G9): a claimed
+            // format must name the same one, so ARGB and ABGR are each
+            // other's views, and so are XRGB and XBGR.
+            use wasm_posix_shared::kgpu::kgpu_bo_rgb_only;
+            let compatible = crate::dri::with_registry(|r| r.get(bo_id).map(|bo| match bo.tier {
+                crate::dri::bo::BoTier::CpuShared => true,
+                crate::dri::bo::BoTier::GpuTexture => gpu_storage_import_compatible(bo.format, req.format),
+                crate::dri::bo::BoTier::Kgpu => kgpu_bo_rgb_only(req.format).is_some()
+                    && kgpu_bo_rgb_only(req.format) == kgpu_bo_rgb_only(bo.format),
+            }))
                 .ok_or(Errno::ENOENT)?;
             if compatible { Ok(()) } else { Err(Errno::EINVAL) }
         }
@@ -2425,6 +2461,8 @@ pub(crate) fn handle_dri_ioctl_target(
                             && gpu_storage_import_compatible(bo.format, info.plane_formats[plane])
                             && info.plane_width(req.width, plane) <= bo.width
                             && info.plane_height(req.height, plane) <= bo.height,
+                        // The old host GL has no view of a kgpu bo.
+                        crate::dri::bo::BoTier::Kgpu => false,
                     }).unwrap_or(false));
                 if !valid { return Err(Errno::EINVAL); }
             }
@@ -2685,6 +2723,11 @@ pub(crate) fn handle_dri_ioctl_target(
                     return Err(Errno::EINVAL);
                 }
             }
+            // A kgpu display machine serves GL only through kgpu (Rust GPU
+            // slice 5 ruling G1): the old host GL cannot reach kgpu bos.
+            if crate::dri::kgpu::display_attached() {
+                return Err(crate::dri::kgpu::refuse_old_gl(host, pid as u32));
+            }
             let (ctx_id, session_id);
             {
                 let dri = dri_state_mut(proc, ofd_idx)?;
@@ -2854,7 +2897,9 @@ pub(crate) fn handle_dri_ioctl_target(
                             wasm_posix_shared::dri::DRM_FORMAT_ARGB8888].contains(&attrs.reserved[2])
                             && attrs.reserved[3] == target.stride
                     };
-                    Some(format_valid && source.tier == crate::dri::BoTier::GpuTexture
+                    // The old host GL has no view of a kgpu bo (ruling G9).
+                    Some(format_valid && target.tier != crate::dri::BoTier::Kgpu
+                        && source.tier == crate::dri::BoTier::GpuTexture
                         && source.bpp == 32 && target.bpp == 32
                         && (source.width, source.height, target.width, target.height)
                             == (attrs.width, attrs.height, attrs.width, attrs.height))
@@ -3331,6 +3376,10 @@ pub fn apply_dri_release_effects(pid: i32, effects: Vec<DriReleaseEffect>, host:
 pub fn apply_dri_release_effect(pid: i32, effect: DriReleaseEffect, host: &mut (impl HostIO + ?Sized)) {
     let status = match effect {
         DriReleaseEffect::UnbindBo {bo_id, addr, len} => host.gbm_bo_unbind(pid, bo_id, addr, len),
+        // A kgpu bo's release already reached the kgpu device, which owns
+        // its storage; the host holds nothing of it.
+        DriReleaseEffect::DestroyBo(bo) if crate::dri::with_registry(|r| r.take_kgpu_release(bo)) =>
+            wasm_posix_shared::dri_cleanup_status::COMPLETE,
         DriReleaseEffect::DestroyBo(bo) => host.gbm_bo_destroy(pid, bo),
         DriReleaseEffect::RemoveFramebuffer(fb) => host.kms_rmfb(pid, fb),
         DriReleaseEffect::HideCursor { fb_id } => {
@@ -13363,7 +13412,7 @@ fn mmap_region_for_ofd(
             let (bo_size, bo_tier) =
                 crate::dri::with_registry(|r| r.get(bo_id).map(|b| (b.size, b.tier)))
                     .ok_or(Errno::EINVAL)?;
-            if bo_tier == crate::dri::BoTier::GpuTexture {
+            if bo_tier.is_device_only() {
                 return Err(Errno::EINVAL);
             }
             // do_mmap: a writable shared mapping needs a writable file, so
@@ -13464,7 +13513,7 @@ fn mmap_region_for_ofd(
             // GPU-tier bos have no CPU-side SAB. MAP_DUMB already refuses
             // to hand out an offset for them, but guard the mmap path too
             // (a caller could forge the encoded offset directly).
-            if bo_tier == crate::dri::BoTier::GpuTexture {
+            if bo_tier.is_device_only() {
                 return Err(Errno::EINVAL);
             }
             let has_local_handle = ofd
@@ -71026,6 +71075,239 @@ impl HostIO for RelSymlinkMock {
                 sys_connect(&mut proc, &mut host, late, &sockaddr(b"/dev/log")),
                 Err(Errno::ENOENT)
             );
+        }
+    }
+
+    /// kgpu BOs (Rust GPU slice 5 ruling G9) at the DRM ioctls, and each
+    /// tier test that means "no CPU storage" or "old host GL" (review I3).
+    mod kgpu_tiers {
+        use super::*;
+        use crate::dri::BoTier;
+        use crate::dri::kgpu::DisplayGuard;
+        use wasm_posix_shared::dri::*;
+
+        fn registry() -> std::sync::MutexGuard<'static, ()> {
+            let guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            crate::dri::bo::reset_registry();
+            guard
+        }
+
+        /// `WPK_CREATE_GPU_BO`: (handle, stride, BoId).
+        fn gpu_bo(proc: &mut Process, host: &mut MockHostIO, fd: i32, width: u32, height: u32, format: u32)
+            -> Result<(u32, u32, crate::dri::BoId), Errno> {
+            let out = kms_ioctl(proc, host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO,
+                WpkDrmGpuBoCreate { width, height, format, usage: 5 })?;
+            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+            let bo = *dri_state(proc, ofd).unwrap().gem.borrow().handles.get(&out.format).unwrap();
+            Ok((out.format, out.usage, bo))
+        }
+
+        fn tier(bo: crate::dri::BoId) -> Option<BoTier> {
+            crate::dri::with_registry(|r| r.get(bo).map(|b| b.tier))
+        }
+
+        #[test]
+        fn gpu_bo_on_display_machine_is_kgpu_tier() {
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (_, stride, bo) = gpu_bo(&mut proc, &mut host, fd, 17, 3, DRM_FORMAT_XBGR8888).unwrap();
+            assert_eq!(tier(bo), Some(BoTier::Kgpu));
+            assert_eq!(stride, 17 * 4, "the LINEAR-equivalent stride");
+            assert_eq!(crate::dri::with_registry(|r| r.get(bo).map(|b| b.format)), Some(DRM_FORMAT_XBGR8888));
+            assert!(host.gbm_gpu_bo_create_calls.is_empty(), "the host holds nothing of a kgpu BO");
+            assert_eq!(crate::dri::kgpu::pending_bo_events(), alloc::vec![(bo, true)]);
+            // Its final release reaches the kgpu device, not the host.
+            sys_close(&mut proc, &mut host, fd).unwrap();
+            assert!(host.gbm_bo_destroy_calls.is_empty());
+            assert_eq!(crate::dri::kgpu::pending_bo_events(), alloc::vec![(bo, true), (bo, false)]);
+        }
+
+        #[test]
+        fn gpu_bo_off_display_machine_keeps_old_tier() {
+            let _r = registry();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (_, _, bo) = gpu_bo(&mut proc, &mut host, fd, 8, 8, DRM_FORMAT_ARGB8888).unwrap();
+            assert_eq!(tier(bo), Some(BoTier::GpuTexture));
+            assert_eq!(host.gbm_gpu_bo_create_calls.len(), 1);
+            assert!(crate::dri::kgpu::pending_bo_events().is_empty());
+            sys_close(&mut proc, &mut host, fd).unwrap();
+            assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
+        }
+
+        #[test]
+        fn unsupported_fourcc_is_einval() {
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            // RGB565 has old-tier GPU storage, but no kgpu BO (G9).
+            for (w, h, format) in [(8, 8, DRM_FORMAT_RGB565), (8, 8, 0), (0, 8, DRM_FORMAT_ARGB8888),
+                (8, 0, DRM_FORMAT_ARGB8888)] {
+                assert_eq!(gpu_bo(&mut proc, &mut host, fd, w, h, format).map(|_| ()), Err(Errno::EINVAL), "{format:#x}");
+            }
+            for format in [DRM_FORMAT_ARGB8888, DRM_FORMAT_ABGR8888, DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888] {
+                gpu_bo(&mut proc, &mut host, fd, 2, 2, format).unwrap();
+            }
+            assert_eq!(crate::dri::kgpu::pending_bo_events().len(), 4, "a refusal notes nothing");
+            assert!(host.gbm_gpu_bo_create_calls.is_empty());
+        }
+
+        #[test]
+        fn kgpu_bo_reports_gpu_tier() {
+            // MAP_DUMB (syscalls.rs, the `is_gpu` test): no CPU storage.
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (handle, _, _) = gpu_bo(&mut proc, &mut host, fd, 8, 8, DRM_FORMAT_ARGB8888).unwrap();
+            assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_MAP_DUMB,
+                WpkDrmModeMapDumb { handle, ..Default::default() }).map(|_| ()), Err(Errno::EINVAL));
+        }
+
+        #[test]
+        fn kgpu_bo_cpu_paths_refused() {
+            // Both CPU mmap paths: a PRIME fd at offset 0, and the DRM
+            // file's encoded offset forged without MAP_DUMB.
+            use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ};
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (handle, _, bo) = gpu_bo(&mut proc, &mut host, fd, 8, 8, DRM_FORMAT_ARGB8888).unwrap();
+            let prime = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD,
+                WpkDrmPrimeHandle { handle, flags: 0, fd: -1 }).unwrap().fd;
+            assert_eq!(sys_mmap(&mut proc, &mut host, 0, 0x10000, PROT_READ, MAP_SHARED, prime, 0),
+                Err(Errno::EINVAL));
+            assert_eq!(sys_mmap(&mut proc, &mut host, 0, 0x10000, PROT_READ, MAP_SHARED, fd, (u64::from(bo) << 12) as i64),
+                Err(Errno::EINVAL));
+            assert!(host.gbm_bo_bind_calls.is_empty());
+        }
+
+        #[test]
+        fn addfb2_kgpu_bo_requires_zero_offset() {
+            // ADDFB2 (ioctl_kms.rs): a device-only BO has no byte
+            // addressing, so its view starts at the origin with its pitch.
+            use crate::dri::kms;
+            let _master = crate::dri::master::lock_for_test();
+            let _r = registry();
+            kms::reset_for_test();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = kms_master_card0(&mut proc, &mut host);
+            let (handle, stride, _) = gpu_bo(&mut proc, &mut host, fd, 64, 64, DRM_FORMAT_XRGB8888).unwrap();
+            let mut request = WpkDrmModeFbCmd2 { width: 32, height: 32, pixel_format: DRM_FORMAT_XRGB8888,
+                ..Default::default() };
+            request.handles[0] = handle;
+            request.pitches[0] = stride;
+            request.offsets[0] = 4;
+            assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).map(|_| ()),
+                Err(Errno::EINVAL), "a CPU BO of this size would accept it");
+            request.offsets[0] = 0;
+            request.pitches[0] = stride + 4;
+            assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).map(|_| ()),
+                Err(Errno::EINVAL));
+            request.pitches[0] = stride;
+            kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).unwrap();
+        }
+
+        #[test]
+        fn kms_kgpu_bo_not_cpu_scanned() {
+            // The legacy cursor (ioctl_kms.rs): a device-only BO cannot be
+            // read as bytes, so it must be the cursor's exact width.
+            use crate::dri::kms;
+            let _master = crate::dri::master::lock_for_test();
+            let _r = registry();
+            kms::reset_for_test();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            host.cursor_supported = true;
+            let fd = kms_master_card0(&mut proc, &mut host);
+            let (handle, _, _) = gpu_bo(&mut proc, &mut host, fd, 64, 64, DRM_FORMAT_ARGB8888).unwrap();
+            assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CURSOR,
+                WpkDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, width: 32, height: 32, handle,
+                    ..Default::default() }).map(|_| ()), Err(Errno::EINVAL), "a CPU BO this size would do");
+        }
+
+        #[test]
+        fn check_bo_format_applies_the_kgpu_storage_rule() {
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (rgba, _, _) = gpu_bo(&mut proc, &mut host, fd, 4, 4, DRM_FORMAT_ARGB8888).unwrap();
+            let (rgb, _, _) = gpu_bo(&mut proc, &mut host, fd, 4, 4, DRM_FORMAT_XBGR8888).unwrap();
+            let check = |proc: &mut Process, host: &mut MockHostIO, handle: u32, format: u32| {
+                kms_ioctl(proc, host, fd, DRM_IOCTL_WPK_CHECK_BO_FORMAT,
+                    WpkDrmCheckBoFormat { handle, format, ..Default::default() }).map(|_| ())
+            };
+            for (handle, format, ok) in [
+                (rgba, DRM_FORMAT_ARGB8888, true), (rgba, DRM_FORMAT_ABGR8888, true),
+                (rgba, DRM_FORMAT_XRGB8888, false), (rgba, DRM_FORMAT_RGB565, false),
+                (rgb, DRM_FORMAT_XRGB8888, true), (rgb, DRM_FORMAT_XBGR8888, true),
+                (rgb, DRM_FORMAT_ARGB8888, false),
+            ] {
+                assert_eq!(check(&mut proc, &mut host, handle, format).is_ok(), ok, "{handle} {format:#x}");
+            }
+        }
+
+        #[test]
+        fn old_gl_image_paths_refuse_kgpu_bo() {
+            // The image paths that mean "backed by the old host GL" refuse
+            // a kgpu BO. A display machine has no old GL context, so this
+            // reaches the path off one, with a BO made kgpu by hand.
+            use wasm_posix_shared::gl;
+            let _r = registry();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (plane, _, bo) = gpu_bo(&mut proc, &mut host, fd, 8, 8, DRM_FORMAT_R8).unwrap();
+            crate::dri::with_registry(|r| r.get_mut(bo).unwrap().tier = BoTier::Kgpu);
+            glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
+            let attrs = gl::GlContextAttrs { client_version: 2, share_context_id: 0, flags: 0, context_id: 0 };
+            let context = kms_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, attrs).unwrap();
+            glio_test_bind(&mut proc, &mut host, fd);
+            let request = WpkDrmImportPlanarImage { ctx_id: context.context_id, width: 8, height: 8,
+                format: DRM_FORMAT_NV12, bo_handles: [plane, plane, 0], pitches: [8, 8, 0], offsets: [0, 0, 0],
+                color_space: WPK_YUV_BT709, full_range: 1, ..Default::default() };
+            assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE, request).map(|_| ()),
+                Err(Errno::EINVAL));
+            assert!(host.gl_import_planar_image_calls.is_empty());
+            crate::dri::with_registry(|r| r.get_mut(bo).unwrap().tier = BoTier::GpuTexture);
+        }
+
+        #[test]
+        fn old_stack_gl_refused_on_display_machine() {
+            use wasm_posix_shared::gl;
+            let _r = registry();
+            crate::kmsg::reset_test_ring();
+            let mut proc = Process::new(7);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
+            let _display = DisplayGuard::on();
+            let attrs = gl::GlContextAttrs { client_version: 2, share_context_id: 0, flags: 0, context_id: 0 };
+            for _ in 0..2 {
+                assert_eq!(kms_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, attrs).map(|_| ()),
+                    Err(Errno::ENODEV));
+            }
+            assert!(host.gl_create_context_sessions.is_empty(), "the host is never asked");
+            assert!(crate::dri::kgpu::old_gl_refusals_reported(7));
+            let needle = b"kandelo: old-stack GL is not served on a kgpu display machine (pid 7)";
+            let logged = crate::kmsg::with_ring(|ring| (ring.oldest_seq()..ring.head_seq())
+                .filter(|&seq| ring.read_at(seq).is_ok_and(|r| r.text.windows(needle.len()).any(|w| w == needle)))
+                .count());
+            assert_eq!(logged, 1, "one diagnostic per process");
         }
     }
 }

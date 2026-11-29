@@ -746,6 +746,14 @@ impl ProcessTable {
     ) -> (&mut crate::dri::kgpu::KgpuDevice, &mut crate::memory_group::MemoryGroups) {
         (&mut self.kgpu, &mut self.memory_groups)
     }
+    /// `kgpu_parts`, with process `pid` to resolve the descriptors a
+    /// submission names its BOs by.
+    pub(crate) fn kgpu_parts_for(
+        &mut self,
+        pid: u32,
+    ) -> (&mut crate::dri::kgpu::KgpuDevice, &mut crate::memory_group::MemoryGroups, Option<&Process>) {
+        (&mut self.kgpu, &mut self.memory_groups, self.processes.get(&pid))
+    }
     /// Seal admission and stop one current member selected by the actual
     /// group/image ledger. The returned PID requests native notification only;
     /// execution fences, reference retirement and physical reuse stay with

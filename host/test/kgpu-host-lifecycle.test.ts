@@ -541,6 +541,30 @@ describe("WebGL 2 backend", () => {
     expect(backend.createSurface(1, 2, 4, 4, 0, 0)).toBe(-EIO);
   });
 
+  it("bo_storage_is_zeroed_device_storage_left_unbound", () => {
+    // Slice 5 ruling G9: an RGBA8 or RGB8 texture per kgpu BO, zeroed, in
+    // no context's table, and never left bound for a context run.
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const gl = context.gl as any;
+    const made: any[] = [];
+    const create = gl.createTexture.bind(gl);
+    gl.createTexture = () => { const t = create(); made.push(t); return t; };
+    const backend = createWebgl2Backend(context, () => {});
+    expect(backend.boCreate(3, 8, 4, false)).toBe(0);
+    expect(backend.boCreate(4, 2, 2, true)).toBe(0);
+    expect(gl.getError()).toBe(0);
+    const [rgba, rgb] = made;
+    const image = (t: any) => t.images.get(`${0x0de1}:0`);
+    expect([image(rgba).width, image(rgba).height, image(rgba).format]).toEqual([8, 4, 0x1908]);
+    expect(image(rgb).format).toBe(0x1907);
+    expect(image(rgba).data.every((b: number) => b === 0)).toBe(true);
+    expect(gl.bindings().textures).toEqual([]);
+    expect(() => backend.boCreate(3, 8, 4, false)).toThrow(/already has storage/);
+    backend.boDestroy(3);
+    expect(rgba.deleted).toBe(true);
+    expect(rgb.deleted).toBe(false);
+  });
+
   it("throws on a fence id it never made, rather than report a lost renderer", () => {
     // Review of Task 1, minor 3: the executor reads any negative status as
     // a lost renderer and faults every context with EIO, without a reset.
@@ -1481,7 +1505,7 @@ describe("Task 3 review fixes", () => {
     } as GpuWorkerInit, createNullBackend(), new WebAssembly.Memory({ initial: 1 }), error => failures.push(error));
     let next = 16;
     shell.attach({
-      ge_version: () => 2, ge_interface: () => 4, ge_alloc: (n: number) => { const at = next; next += n; return at; },
+      ge_version: () => 2, ge_interface: () => 5, ge_alloc: (n: number) => { const at = next; next += n; return at; },
       ge_handle: () => 0, ge_poll: () => 0, ge_pending: () => 0, ...exports,
     } as never);
     return { shell, failures };
@@ -1573,7 +1597,7 @@ describe("GPU worker handshake (Task 2 review M4)", () => {
     } as GpuWorkerInit, createNullBackend(), new WebAssembly.Memory({ initial: 1 }), () => {});
     // The same kgpu protocol, but an executor from before the shell
     // interface had a version (slice 5 Task 2), and one of another version.
-    expect(() => shell.attach({ ge_version: () => 2 } as never)).toThrow(/shell interface none, expected 4: a stale/);
-    expect(() => shell.attach({ ge_version: () => 2, ge_interface: () => 2 } as never)).toThrow(/shell interface 2, expected 4/);
+    expect(() => shell.attach({ ge_version: () => 2 } as never)).toThrow(/shell interface none, expected 5: a stale/);
+    expect(() => shell.attach({ ge_version: () => 2, ge_interface: () => 2 } as never)).toThrow(/shell interface 2, expected 5/);
   });
 });

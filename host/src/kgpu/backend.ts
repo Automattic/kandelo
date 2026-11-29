@@ -202,6 +202,13 @@ export interface KgpuBackend {
    * cached state a refused call may have left naming what GL never took,
    * so it is all applied again (Task 3 review M5). */
   forgetState(): void;
+  /** Give kgpu BO `bo` device storage (slice 5 ruling G9): an RGB8
+   * texture when `rgbOnly`, else RGBA8, `width` x `height`, zeroed, with
+   * texel row 0 the image's top row. 0, or a negative errno. The executor
+   * calls it in a device run, so a refusal faults the device. */
+  boCreate(bo: number, width: number, height: number, rgbOnly: boolean): number;
+  /** Free BO `bo`'s storage. */
+  boDestroy(bo: number): void;
 }
 
 /** kgpu_stream::DrawState, field by field (stencil ops are [func, fail,

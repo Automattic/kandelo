@@ -3118,11 +3118,11 @@ fn draw_after_readback_still_fences() {
 
 #[test]
 fn unimplemented_v2_kinds_fault_eproto() {
-    for kind in [SubmissionKind::BoCreate, SubmissionKind::BoDestroy, SubmissionKind::Display] {
+    for kind in [SubmissionKind::Display] {
         let mut exec = recording();
         create(&mut exec, 7);
         let mut out = vec![0u8; 64];
-        let payload: &[u8] = if kind == SubmissionKind::BoDestroy { &[] } else { &[0; 16] };
+        let payload: &[u8] = &[0; 16];
         let n = encode_submission(&mut out, &SubmissionHeader { kind, context: 7, seqno: 0 }, &[], &[], payload).unwrap();
         assert_eq!(
             exec.handle_record(&out[..n], &[]),
@@ -3545,4 +3545,148 @@ fn encode_completions_never_drops_one() {
     assert_eq!(crate::encode_completions(&mut out, &done), Some(3 * COMPLETION_SIZE));
     assert_eq!(crate::encode_completions(&mut out[..2 * COMPLETION_SIZE], &done), None);
     assert_eq!(crate::encode_completions(&mut out, &[]), Some(0));
+}
+
+// --- kgpu BOs (slice 5 ruling G9) ---
+
+const ARGB8888: u32 = 0x3432_5241;
+const XBGR8888: u32 = 0x3432_4258;
+
+/// A device BO record of `kind` with `payload`, as the kernel encodes it.
+fn bo_record(kind: SubmissionKind, context: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; 64];
+    let n = encode_submission(&mut out, &SubmissionHeader { kind, context, seqno: 0 }, &[], &[], payload).unwrap();
+    out.truncate(n);
+    out
+}
+
+fn bo_create(bo: u32, width: u32, height: u32, fourcc: u32) -> Vec<u8> {
+    let payload = wasm_posix_shared::kgpu::BoCreatePayload { bo, width, height, fourcc }.encode();
+    bo_record(SubmissionKind::BoCreate, 0, &payload)
+}
+
+fn bo_destroy(bo: u32) -> Vec<u8> {
+    bo_record(SubmissionKind::BoDestroy, 0, &wasm_posix_shared::kgpu::BoDestroyPayload { bo, pad: 0 }.encode())
+}
+
+/// A submit of `s` whose table lists kgpu BOs `(access, bo)` after one
+/// WRITE memory entry.
+fn submit_listing(context: u32, seqno: u64, s: &[u8], bos: &[(u32, u32)]) -> Vec<u8> {
+    let dst = [ext(0x2000, 64)];
+    let mut specs = vec![BufferSpec { access: KGPU_ACCESS_WRITE, bo: 0, extents: &dst }];
+    specs.extend(bos.iter().map(|&(access, bo)| BufferSpec {
+        access: access | wasm_posix_shared::kgpu::KGPU_ACCESS_BO,
+        bo,
+        extents: &[],
+    }));
+    let mut out = vec![0u8; 4096];
+    let n = encode_submission(&mut out, &SubmissionHeader { kind: SubmissionKind::Submit, context, seqno },
+        &[ext(0x1000, s.len() as u32)], &specs, &[]).unwrap();
+    out.truncate(n);
+    out
+}
+
+#[test]
+fn bo_create_destroy_device_table() {
+    let mut exec = recording();
+    // A control record answers at once, naming no submission (ruling G3).
+    assert_eq!(exec.handle_record(&bo_create(3, 64, 32, ARGB8888), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.handle_record(&bo_create(5, 8, 8, XBGR8888), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.bos().get(&3), Some(&Bo { width: 64, height: 32, rgb_only: false }));
+    assert_eq!(exec.bos().get(&5), Some(&Bo { width: 8, height: 8, rgb_only: true }));
+    assert_eq!(exec.handle_record(&bo_destroy(3), &[]), Some(retired(0, 0)));
+    assert!(!exec.bos().contains_key(&3));
+    assert_eq!(exec.backend().calls, vec![
+        Call::BoCreate { bo: 3, width: 64, height: 32, rgb_only: false },
+        Call::BoCreate { bo: 5, width: 8, height: 8, rgb_only: true },
+        Call::BoDestroy { bo: 3 },
+    ]);
+    // Each ran as a device run, checked on both sides (review I1).
+    assert_eq!(exec.backend().checks, vec![1, 2, 3]);
+    assert!(!exec.device_faulted());
+}
+
+#[test]
+fn duplicate_bo_create_faults_device() {
+    // Anything the kernel could not have sent is a protocol violation.
+    for (setup, bad) in [
+        (Some(bo_create(3, 4, 4, ARGB8888)), bo_create(3, 4, 4, ARGB8888)),
+        (None, bo_destroy(9)),
+        (None, bo_create(3, 4, 4, 0x3631_4752)), // RGB565: no kgpu BO
+        (None, bo_create(0, 4, 4, ARGB8888)),
+        (None, bo_record(SubmissionKind::BoCreate, 7, &wasm_posix_shared::kgpu::BoCreatePayload {
+            bo: 3, width: 4, height: 4, fourcc: ARGB8888 }.encode())),
+        (None, bo_record(SubmissionKind::BoDestroy, 0, &[1, 0, 0, 0, 1, 0, 0, 0])),
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        if let Some(record) = setup {
+            exec.handle_record(&record, &[]);
+        }
+        assert_eq!(exec.handle_record(&bad, &[]), None);
+        assert!(exec.device_faulted(), "{bad:?}");
+        assert_eq!(exec.backend().diags.len(), 1);
+    }
+}
+
+#[test]
+fn bo_create_oom_faults_device_not_context() {
+    // Review I1: storage belongs to no context. A refusal reported as a
+    // GL error and one reported by the call both fault the device.
+    for flag in [true, false] {
+        let mut exec = recording();
+        create(&mut exec, 1);
+        let s = first_clear(1);
+        assert_eq!(handle(&mut exec, &submit(1, 10, s.len(), &[]), &s), vec![]);
+        if flag {
+            exec.backend_mut().raise_on =
+                Some(|call| matches!(call, Call::BoCreate { .. }).then_some(crate::backend::GL_OUT_OF_MEMORY));
+        } else {
+            exec.backend_mut().bo_create_result = Err(-12);
+        }
+        assert_eq!(handle(&mut exec, &bo_create(3, 4096, 4096, ARGB8888), &[]), vec![],
+            "context 1's run passed its check before the device run");
+        assert!(exec.device_faulted(), "flag {flag}");
+        assert!(!exec.bos().contains_key(&3));
+        // Context 1 is not charged: its run was checked and posted.
+        assert_eq!(exec.backend().checked.last().map(|&(_, ok)| ok), Some(true));
+        assert!(exec.backend().diags.iter().all(|d| !d.contains("context 1")), "{:?}", exec.backend().diags);
+    }
+}
+
+#[test]
+fn unknown_listed_bo_faults_device() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    let s = first_clear(1);
+    assert_eq!(exec.handle_record(&submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 4)]), &s),
+        Some(completion(CompletionKind::ContextLost, 1, 10, EIO)));
+    assert!(exec.device_faulted());
+}
+
+#[test]
+fn faulted_run_records_its_listed_write_bos() {
+    // Zero on fault (Task 7) needs, per run, the BOs its submissions list
+    // WRITE: two submits of one run, a READ listing that is not one, and a
+    // run of another context that keeps its own.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    for bo in [3, 4, 5] {
+        exec.handle_record(&bo_create(bo, 4, 4, ARGB8888), &[]);
+    }
+    exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+    let a = first_clear(1);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &a, &[(KGPU_ACCESS_WRITE, 3), (KGPU_ACCESS_READ, 4)]), &a),
+        vec![]);
+    let again = clear_only(1);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 11, &again, &[(KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 5),
+        (KGPU_ACCESS_WRITE, 3)]), &again), vec![]);
+    let b = clear_and_read(2);
+    assert_eq!(handle(&mut exec, &submit_listing(2, 12, &b, &[(KGPU_ACCESS_WRITE, 4)]), &b),
+        vec![completion(CompletionKind::ContextLost, 1, 11, EPROTO)]);
+    assert_eq!(exec.faulted_write_bos, vec![(1, vec![3, 5])]);
+    // Context 2's run passes, and its record ends with the run.
+    end_pump(&mut exec);
+    assert_eq!(exec.faulted_write_bos.len(), 1);
 }

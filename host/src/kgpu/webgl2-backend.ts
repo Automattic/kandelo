@@ -78,6 +78,9 @@ const GL = {
   NEAREST: 0x2600,
   RENDERBUFFER: 0x8d41,
   RGBA8: 0x8058,
+  RGB8: 0x8051,
+  RGB: 0x1907,
+  LINEAR: 0x2601,
   COLOR_ATTACHMENT0: 0x8ce0,
   FRAMEBUFFER_COMPLETE: 0x8cd5,
   RGBA: 0x1908,
@@ -385,6 +388,9 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   const isLost = () => lost || gl.isContextLost();
   /** The executor's fences: id -> WebGLSync. */
   const fences = new Map<number, unknown>();
+  /** Each kgpu BO's storage (slice 5 ruling G9), by kernel BO id: a
+   * texture of the one WebGL 2 context, which no context's table holds. */
+  const bos = new Map<number, unknown>();
   let nextFence = 1;
   /** What the one GL context holds now, for the bindings and the program
    * GL keeps context-wide. Every kgpu context shares the GL context, so a
@@ -1260,6 +1266,30 @@ ${fragment}`);
       if (sync === undefined) return;
       fences.delete(fence);
       if (!isLost()) gl.deleteSync(sync);
+    },
+    boCreate(bo, width, height, rgbOnly) {
+      // The kernel never reuses a BO id and the executor refuses a second
+      // create, so an existing entry is an executor defect.
+      if (bos.has(bo)) throw new Error(`kgpu BO ${bo} already has storage: a GPU worker defect`);
+      if (isLost()) return -EIO;
+      const texture = gl.createTexture();
+      if (!texture) return -ENOMEM;
+      bindTextureObject(GL.TEXTURE_2D, texture);
+      // A null source gives zeroed storage (WebGL 2.0 §5.14.8). An
+      // OUT_OF_MEMORY refusal surfaces at the device run's check.
+      gl.texImage2D(GL.TEXTURE_2D, 0, rgbOnly ? GL.RGB8 : GL.RGBA8, width, height, 0, rgbOnly ? GL.RGB : GL.RGBA,
+        GL.UNSIGNED_BYTE, null);
+      gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+      // Device storage is never left bound for a context run to reach.
+      bindTextureObject(GL.TEXTURE_2D, null);
+      bos.set(bo, texture);
+      return 0;
+    },
+    boDestroy(bo) {
+      const texture = bos.get(bo);
+      if (texture === undefined) return;
+      bos.delete(bo);
+      if (!isLost()) deleteTexture(texture);
     },
     getParameter(pname, index) {
       const value = gl.getParameter(pname);

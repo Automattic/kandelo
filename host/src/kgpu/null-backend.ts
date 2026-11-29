@@ -72,5 +72,9 @@ export function createNullBackend(): KgpuBackend {
     fenceInsert: () => 1,
     fenceStatus: () => 1,
     fenceDelete: () => {},
+    // A display machine has BOs without a renderer (slice 5 ruling G13);
+    // there is no storage to keep, and nothing ever draws into it.
+    boCreate: () => 0,
+    boDestroy: () => {},
   };
 }
