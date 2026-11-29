@@ -8749,7 +8749,11 @@ export class CentralizedKernelWorker {
             });
           },
         }, this.#requireMainScratchRegion(), this.#kernelInstance!));
-      } catch (error) { if (error instanceof RangeError) result = -ENOMEM; else throw error; }
+      } catch (error) {
+        this.#rethrowKernelEntryFatal(error);
+        if (error instanceof RangeError) result = -ENOMEM;
+        else throw error;
+      }
       return undefined;
     });
     return result;
@@ -9298,6 +9302,7 @@ export class CentralizedKernelWorker {
         this.#preparedGroupExecReservations.add(state);
         if (reply.effect === MEMORY_GROUP_PROTOCOL.driver.effects.complete) backend = this.#finishGroupedExecPreparation(state, reply, entry);
       } catch (error) {
+        this.#rethrowKernelEntryFatal(error);
         if (!(error instanceof PreparedExecTargetError)) throw error;
         refusal = error;
       }
@@ -9564,6 +9569,7 @@ export class CentralizedKernelWorker {
             this.#memoryGroupProtocolError('Unknown exec platform effect');
         }
       } catch (cause) {
+        this.#rethrowKernelEntryFatal(cause);
         const retained = await retryKernelEntryResult(() => this.#execControlCall(state, commands.platformFailed, issued));
         if (retained.effect !== effects.containFailure) this.#memoryGroupProtocolError('Kernel lost failed exec custody');
         return this.containMemoryGroupExecFailure(cause);
@@ -23380,6 +23386,7 @@ export class CentralizedKernelWorker {
         pending.cancel = undefined;
       }
     } catch (error) {
+      this.#rethrowKernelEntryFatal(error);
       if (!(error instanceof GroupMemoryStorageRefusal) || pending.operation !== undefined) throw error;
       this.#completeForkWithinKernelEntry(pending.channel, pending.args, -1, error.errno, entry);
       this.#completeGroupForkDriverTransport(pending, undefined, entry); return;
@@ -23620,6 +23627,7 @@ export class CentralizedKernelWorker {
         pending.cancel = undefined;
       }
     } catch (error) {
+      this.#rethrowKernelEntryFatal(error);
       if (!(error instanceof GroupMemoryStorageRefusal) || pending.operation !== undefined) throw error;
       // Refused admission retained no Rust driver or transaction.
       this.#completeGroupDriverTransport(pending, { effect: protocol.effects.complete, flags: protocol.flags.deliver,
