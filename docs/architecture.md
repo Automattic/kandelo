@@ -7245,8 +7245,12 @@ signal is a kernel invariant violation and stops the kernel. Sources:
   old-stack GL, the only producer of host GL fences, is refused there), and
   an out-fence completes at a vblank, from the GPU worker or, while the
   device is down, from the timer clock (G6, Task 8a), never from a guest
-  thread. `out_fence_completes_while_kgpu_device_is_down` pins the kernel
-  half; Task 8a's `flip_completes_while_device_down` the display half.
+  thread. `out_fence_completes_from_the_vblank_pump_alone` pins that the
+  out-fence depends on nothing of the GPU device; Task 8a's
+  `submit_parked_on_out_fence_completes_while_device_down` and
+  `flip_completes_while_device_down` drive it with the device down, and
+  the GPU hang watchdog (ruling F17, "Loss, status and restart") bounds a
+  hung worker that is not detected as down.
 
 **Waking waiters.** A signal (or a sync object gaining a fence) queues one
 coalesced `TYPE_READABLE` wake record with the reserved index

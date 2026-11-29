@@ -813,6 +813,15 @@ fn robust_access_out_of_range_draws_never_reach_webgl() {
     assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
     unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, 2usize as *const core::ffi::c_void) };
     assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    // An offset that is not a multiple of the index size, inside the
+    // store, is legal GLES 2.0. WebGL would refuse it in place, so the
+    // driver stages the draw's indices and the executor sees offset 0 of
+    // the staging buffer (Task 5 review M7: no refusal reaches WebGL).
+    let from_unaligned = g.dev.log().len();
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 1, GL_UNSIGNED_SHORT, 1usize as *const core::ffi::c_void) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert!(draw_records(&sent_since(&mut g, from_unaligned)).iter()
+        .all(|c| !matches!(c, Command::DrawIndexed { offset, .. } if offset % 2 != 0)));
     assert!(draw_records(&sent_since(&mut g, from)).iter().all(|c| !matches!(c, Command::Draw { .. } | Command::DrawIndexed { .. })));
     // The context is not lost: an in-range draw still reaches the GPU.
     let from = g.dev.log().len();

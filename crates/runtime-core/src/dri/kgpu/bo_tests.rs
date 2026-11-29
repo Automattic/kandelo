@@ -437,3 +437,28 @@ fn parked_submitter_released_by_hang_reset() {
     assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EIO));
     assert!(!crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
 }
+
+// --- Task 5 review M8 ---
+
+#[test]
+fn failed_kgpu_fence_polls_readable() {
+    // Linux's sync_file_poll reports an error-signaled fence readable, as a
+    // signaled one: a lost context's pending point must not hang poll().
+    let mut f = grouped();
+    let context = f.create();
+    let seqno = f.submit_drained(context);
+    let fd = f.export(context, seqno).unwrap();
+    assert!(!f.readable(fd));
+    f.lose_with(context, -(Errno::EPROTO as i32));
+    assert_eq!(f.fence_of(fd).status().get_status(), -(Errno::EIO as i32));
+    assert!(f.readable(fd));
+}
+
+#[test]
+fn a_failed_clock_read_keeps_the_last_time() {
+    let mut device = KgpuDevice::new();
+    assert_eq!(device.completion_time(Ok(500)), 500);
+    assert_eq!(device.completion_time(Err(Errno::EINVAL)), 500, "not 0");
+    assert_eq!(device.completion_time(Ok(400)), 500, "never earlier than a time already used");
+    assert_eq!(device.completion_time(Ok(900)), 900);
+}

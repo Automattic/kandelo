@@ -69,6 +69,9 @@ pub trait Device {
     /// fence signaled: `poll(2)`. A negative `timeout_ns` waits forever;
     /// zero polls. `-ETIME` when the time runs out first.
     fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32>;
+    /// Whether `fd` is a `sync_file`: `SYNC_IOC_FILE_INFO` succeeds on it,
+    /// as Mesa checks an imported native fence fd (Task 5 review M3).
+    fn fd_is_sync_file(&mut self, fd: i32) -> bool;
     /// A new close-on-exec descriptor of `fd` (`F_DUPFD_CLOEXEC`).
     fn fd_dup(&mut self, fd: i32) -> Result<i32, i32>;
     /// Closes `fd`, which the driver owns.
@@ -144,6 +147,10 @@ impl Device for KgpuDevice {
         fdio::wait(fd, timeout_ns)
     }
 
+    fn fd_is_sync_file(&mut self, fd: i32) -> bool {
+        fdio::is_sync_file(fd)
+    }
+
     fn fd_dup(&mut self, fd: i32) -> Result<i32, i32> {
         fdio::dup(fd)
     }
@@ -179,11 +186,18 @@ mod fdio {
         fn close_fd(fd: c_int) -> c_int;
         fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
         fn __errno_location() -> *mut c_int;
+        fn ioctl(fd: c_int, request: c_int, ...) -> c_int;
     }
 
     const POLLIN: i16 = 0x001;
     const POLLERR: i16 = 0x008;
+    const POLLHUP: i16 = 0x010;
     const POLLNVAL: i16 = 0x020;
+    const EIO: i32 = 5;
+    /// `SYNC_IOC_FILE_INFO` (`wasm_posix_shared::dri_sync`), with its
+    /// 56-byte `struct sync_file_info`.
+    const SYNC_IOC_FILE_INFO: u32 = wasm_posix_shared::dri_sync::SYNC_IOC_FILE_INFO;
+    const SYNC_FILE_INFO_BYTES: usize = 56;
     const F_DUPFD_CLOEXEC: c_int = 1030;
     const CLOCK_MONOTONIC: c_int = 1;
     const EINTR: c_int = 4;
@@ -226,7 +240,21 @@ mod fdio {
             if pfd.revents & (POLLIN | POLLERR) != 0 {
                 return Ok(());
             }
+            // A hangup without POLLIN can never become readable, and any
+            // other answer would only repeat: fail rather than spin (Task 5
+            // review M3).
+            if pfd.revents & POLLHUP != 0 {
+                return Err(-EIO);
+            }
+            return Err(-EINVAL);
         }
+    }
+
+    /// Whether `fd` answers `SYNC_IOC_FILE_INFO`, as only a `sync_file`
+    /// does (Mesa's import check).
+    pub fn is_sync_file(fd: i32) -> bool {
+        let mut info = [0u8; SYNC_FILE_INFO_BYTES];
+        unsafe { ioctl(fd, SYNC_IOC_FILE_INFO as c_int, info.as_mut_ptr()) == 0 }
     }
 
     pub fn dup(fd: i32) -> Result<i32, i32> {
@@ -264,6 +292,9 @@ impl Device for KgpuDevice {
     fn fd_wait(&mut self, _fd: i32, _timeout_ns: i64) -> Result<(), i32> {
         unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
     }
+    fn fd_is_sync_file(&mut self, _fd: i32) -> bool {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
     fn fd_dup(&mut self, _fd: i32) -> Result<i32, i32> {
         unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
     }
@@ -274,10 +305,20 @@ impl Device for KgpuDevice {
 
 #[cfg(any(test, feature = "fake"))]
 pub use fake::{Call, FakeDevice, FakeOp};
+#[cfg(test)]
+pub use fake::DRIVER_LOCK_HELD;
 
 #[cfg(any(test, feature = "fake"))]
 mod fake {
     use super::{Buffer, Device};
+
+    #[cfg(test)]
+    std::thread_local! {
+        /// Whether this thread holds the driver lock, as a test's `Gpu`
+        /// sets it around its `locked` (Task 5 review I1).
+        pub static DRIVER_LOCK_HELD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
     use alloc::collections::VecDeque;
     use alloc::vec::Vec;
     use kgpu_stream::Command;
@@ -327,6 +368,11 @@ mod fake {
     #[derive(Default)]
     pub struct FakeDevice {
         log: Vec<Call>,
+        /// For each `wait` and `fd_wait`, in order, whether the driver lock
+        /// was held when it was made (`DRIVER_LOCK_HELD`).
+        pub waits_under_lock: Vec<bool>,
+        /// Descriptors that are open but not `sync_file`s.
+        pub non_sync_fds: Vec<i32>,
         script: VecDeque<(FakeOp, i32)>,
         next_context: u32,
         next_seqno: u64,
@@ -485,6 +531,8 @@ mod fake {
 
         fn wait(&mut self, context: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32> {
             self.log.push(Call::Wait { context, seqno, timeout_ns });
+            #[cfg(test)]
+            self.waits_under_lock.push(DRIVER_LOCK_HELD.with(|held| held.get()));
             self.check_unread();
             if let Err(errno) = self.scripted(FakeOp::Wait) {
                 // -EIO: the renderer lost the context, and the kernel has
@@ -527,7 +575,13 @@ mod fake {
         /// Ready unless a scripted error (such as `-ETIME`) answers it.
         fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32> {
             self.log.push(Call::FdWait { fd, timeout_ns });
+            #[cfg(test)]
+            self.waits_under_lock.push(DRIVER_LOCK_HELD.with(|held| held.get()));
             self.scripted(FakeOp::FdWait)
+        }
+
+        fn fd_is_sync_file(&mut self, fd: i32) -> bool {
+            !self.non_sync_fds.contains(&fd)
         }
 
         fn fd_dup(&mut self, fd: i32) -> Result<i32, i32> {

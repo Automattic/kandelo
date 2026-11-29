@@ -1332,25 +1332,34 @@ fn client_wait_timeout_and_satisfied() {
 #[test]
 fn client_wait_blocks_only_the_calling_thread() {
     // The wait runs with the driver lock released: another thread's EGL
-    // or GL call proceeds while one thread waits with a timeout.
-    struct Shared<'a>(&'a Mutex<Egl>);
+    // or GL call proceeds while one thread waits with a timeout. The fake
+    // device records whether the lock was held at each wait, so a wait
+    // made inside `locked` fails this test (Task 5 review I1), and the
+    // hooks count their calls, so a wait that bypasses them does too.
+    use crate::kgpu::DRIVER_LOCK_HELD;
+    struct Shared<'a>(&'a Mutex<Egl>, usize);
     impl crate::gles::Gpu for Shared<'_> {
         type Dev = FakeDevice;
         fn locked<R>(&mut self, f: impl FnOnce(&mut Driver, &mut FakeDevice) -> R) -> R {
             let mut e = self.0.lock().unwrap();
             let e = &mut *e;
-            f(&mut e.drv, &mut e.dev)
+            DRIVER_LOCK_HELD.with(|held| held.set(true));
+            let out = f(&mut e.drv, &mut e.dev);
+            DRIVER_LOCK_HELD.with(|held| held.set(false));
+            out
         }
         fn wait(&mut self, _: u32, _: u64) -> core::result::Result<(), i32> {
             unreachable!()
         }
         fn wait_timeout(&mut self, kgpu: u32, seqno: u64, timeout_ns: i64) -> core::result::Result<(), i32> {
+            self.1 += 1;
             // Another thread can take the driver lock during the wait.
             let other = std::thread::scope(|scope| scope.spawn(|| self.0.lock().map(|_| ()).is_ok()).join().unwrap());
             assert!(other, "the driver lock is free during the wait");
             self.0.lock().unwrap().dev.wait(kgpu, seqno, timeout_ns)
         }
         fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> core::result::Result<(), i32> {
+            self.1 += 1;
             let other = std::thread::scope(|scope| scope.spawn(|| self.0.lock().map(|_| ()).is_ok()).join().unwrap());
             assert!(other, "the driver lock is free during the wait");
             self.0.lock().unwrap().dev.fd_wait(fd, timeout_ns)
@@ -1361,9 +1370,51 @@ fn client_wait_blocks_only_the_calling_thread() {
     e.clear();
     let sync = e.sync(EGL_SYNC_FENCE, &[]);
     let imported = e.sync(EGL_SYNC_NATIVE_FENCE_ANDROID, &[EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EGLAttrib, 7]);
+    let before = e.dev.waits_under_lock.len();
     let shared = Mutex::new(e);
-    assert_eq!(sync::client_wait_sync(&mut Shared(&shared), DISPLAY, sync, 0, 1_000), EGL_CONDITION_SATISFIED);
-    assert_eq!(sync::client_wait_sync(&mut Shared(&shared), DISPLAY, imported, 0, 1_000), EGL_CONDITION_SATISFIED);
+    let mut gpu = Shared(&shared, 0);
+    assert_eq!(sync::client_wait_sync(&mut gpu, DISPLAY, sync, 0, 1_000), EGL_CONDITION_SATISFIED);
+    assert_eq!(sync::client_wait_sync(&mut gpu, DISPLAY, imported, 0, 1_000), EGL_CONDITION_SATISFIED);
+    assert_eq!(gpu.1, 2, "both waits went through the unlocked hooks");
+    assert_eq!(shared.lock().unwrap().dev.waits_under_lock[before..], [false, false]);
+}
+
+#[test]
+fn imported_fd_must_be_a_sync_file() {
+    // Task 5 review M3: an fd that answers no SYNC_IOC_FILE_INFO is
+    // refused at import, as Mesa refuses it.
+    let mut e = Egl::init();
+    e.current();
+    e.dev.non_sync_fds.push(9);
+    let refused = e.sync(EGL_SYNC_NATIVE_FENCE_ANDROID, &[EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EGLAttrib, 9]);
+    assert_eq!(refused, NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+    let accepted = e.sync(EGL_SYNC_NATIVE_FENCE_ANDROID, &[EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EGLAttrib, 7]);
+    assert_ne!(accepted, NO_HANDLE);
+}
+
+#[test]
+fn zero_timeout_client_wait_never_blocks() {
+    // Task 5 review M4: EGL_SYNC_FLUSH_COMMANDS_BIT with a zero timeout
+    // flushes, but the submission throttle that flush arms must not wait.
+    let mut e = Egl::init();
+    e.current();
+    let r = crate::egl::current().unwrap().1;
+    let mut sync = NO_HANDLE;
+    for _ in 0..crate::gles::cmdbuf::RECLAIM_AT + 2 {
+        e.clear();
+        sync = e.sync(EGL_SYNC_FENCE, &[]);
+    }
+    e.clear();
+    let held = e.drv.context_mut(r).unwrap().cmds.in_flight();
+    assert!(held + 1 >= crate::gles::cmdbuf::RECLAIM_AT, "the next flush arms the throttle ({held} held)");
+    e.dev.fail_next(FakeOp::Wait, ETIME);
+    let before = e.dev.log().len();
+    assert_eq!(sync::client_wait_sync(&mut e, DISPLAY, sync, EGL_SYNC_FLUSH_COMMANDS_BIT, 0), EGL_TIMEOUT_EXPIRED);
+    let blocking: Vec<&Call> = e.dev.log()[before..].iter()
+        .filter(|c| matches!(c, Call::Wait { timeout_ns, .. } if *timeout_ns != 0)).collect();
+    assert!(blocking.is_empty(), "{blocking:?}");
+    assert!(e.dev.log()[before..].iter().any(|c| matches!(c, Call::Submit { .. })), "it flushed");
 }
 
 #[test]

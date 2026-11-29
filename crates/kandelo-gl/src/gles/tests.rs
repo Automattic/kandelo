@@ -237,6 +237,9 @@ fn the_stream_is_the_encoder_s() {
         fn fd_wait(&mut self, _: i32, _: i64) -> Result<(), i32> {
             unreachable!()
         }
+        fn fd_is_sync_file(&mut self, _: i32) -> bool {
+            unreachable!()
+        }
         fn fd_dup(&mut self, _: i32) -> Result<i32, i32> {
             unreachable!()
         }

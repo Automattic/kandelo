@@ -176,10 +176,21 @@ fn kgpu2_wire() -> std::collections::BTreeMap<String, u64> {
         // The size the import admits for the op is its struct's.
         put(&format!("{name}.argBytes"), k::op_arg_size_v2(op).expect("a v2 op") as u64);
     }
+    /// Whether a field's integer type is signed (Task 5 review M6): -1
+    /// converts only into a signed type.
+    fn signed<T: TryFrom<i8>>(_: &T) -> u64 {
+        u64::from(T::try_from(-1i8).is_ok())
+    }
     macro_rules! layout {
         ($ty:ident { $($field:ident),* }) => {{
             put(concat!(stringify!($ty), ".bytes"), size_of::<k::$ty>() as u64);
-            $(put(concat!(stringify!($ty), ".", stringify!($field)), offset_of!(k::$ty, $field) as u64);)*
+            // SAFETY: every kgpu argument struct is plain integers, for
+            // which all-zero bytes are a valid value.
+            let value: k::$ty = unsafe { core::mem::zeroed() };
+            $(
+                put(concat!(stringify!($ty), ".", stringify!($field)), offset_of!(k::$ty, $field) as u64);
+                put(concat!(stringify!($ty), ".", stringify!($field), ".signed"), signed(&value.$field));
+            )*
         }};
     }
     layout!(KgpuContextCreate { flags, context });
@@ -189,6 +200,9 @@ fn kgpu2_wire() -> std::collections::BTreeMap<String, u64> {
     layout!(KgpuWait { context, flags, seqno, timeout_ns });
     layout!(KgpuContextStatus { context, flags, status, reset });
     layout!(KgpuFenceExport { context, flags, seqno, fd, pad });
+    // Program-visible limits (Task 5 review M6).
+    put("MAX_STREAM", k::KGPU_MAX_STREAM as u64);
+    put("MAX_BUFFERS", k::KGPU_MAX_BUFFERS as u64);
     put("ACCESS_READ", k::KGPU_ACCESS_READ as u64);
     put("ACCESS_WRITE", k::KGPU_ACCESS_WRITE as u64);
     put("ACCESS_BO", k::KGPU_ACCESS_BO as u64);

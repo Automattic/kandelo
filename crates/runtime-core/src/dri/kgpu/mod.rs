@@ -223,6 +223,10 @@ pub struct KgpuDevice {
     /// The watchdog has reported a hang; it reports nothing more until
     /// the device is reset.
     hung: bool,
+    /// The last host monotonic time read for a completion: the stamp of
+    /// fences a completion signals when the clock cannot be read, so a
+    /// failed read never stamps 0 (Task 5 review M8).
+    last_clock_ns: i64,
 }
 
 impl Default for KgpuDevice {
@@ -245,7 +249,19 @@ impl KgpuDevice {
             bos: BTreeMap::new(),
             last_progress_ns: 0,
             hung: false,
+            last_clock_ns: 0,
         }
+    }
+
+    /// The time to stamp completions with: `reading`, or, if the clock
+    /// could not be read, the last time that was, which is never later
+    /// than the truth (fences are stamped when the kernel learned of the
+    /// completion, Known gaps).
+    fn completion_time(&mut self, reading: Result<i64, Errno>) -> i64 {
+        if let Ok(now) = reading {
+            self.last_clock_ns = self.last_clock_ns.max(now);
+        }
+        self.last_clock_ns
     }
 
     /// The GPU hang watchdog (ruling F17), at host monotonic time
@@ -1583,8 +1599,9 @@ impl ProcessTable {
     pub fn kgpu_complete(&mut self, host: &mut dyn HostIO, records: &[u8]) -> Result<(), Errno> {
         let was_empty = self.kgpu_parts().0.queue.is_empty();
         self.kgpu_apply_retirements();
-        let now = crate::dri::sync_file::monotonic_now(host).unwrap_or(0);
+        let reading = crate::dri::sync_file::monotonic_now(host);
         let (device, groups) = self.kgpu_parts();
+        let now = device.completion_time(reading);
         let result = device.complete(groups, records, now);
         // A retirement may have dropped a BO's last reference.
         self.kgpu_apply_bo_events();

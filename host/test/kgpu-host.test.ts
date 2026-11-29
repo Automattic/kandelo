@@ -256,6 +256,18 @@ describe('kgpu host', () => {
     expect(r.pinnedAfter).toBe(0);
   }, 240_000);
 
+  it('node_kernel_host_reports_gpu_status (Task 5 review M8)', async () => {
+    // The embedder's inspection call, over the kernel worker protocol: a
+    // machine without a renderer has a GPU host that has started nothing.
+    const host = new NodeKernelHost({ maxWorkers: 2 });
+    try {
+      await host.init();
+      expect(await host.getGpuStatus()).toMatchObject({ state: 'idle', workersStarted: 0, resets: 0 });
+    } finally {
+      await host.destroy().catch(() => {});
+    }
+  }, 120_000);
+
   it('attach_kms_canvas_throws_on_display_machine', async () => {
     const r = await scenario('display-attach', 'null');
     expect(r.attach).toBe('Error: a kgpu display machine presents through gpuDisplay');

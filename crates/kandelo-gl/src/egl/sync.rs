@@ -158,6 +158,12 @@ impl Driver {
         // Both kinds need a current context, as Mesa requires (EGL 1.5
         // §3.8.1 for EGL_SYNC_FENCE).
         let context = self.current_context_handle()?;
+        // An imported fd must be a sync_file (Task 5 review M3), as Mesa
+        // checks with SYNC_IOC_FILE_INFO: a regular file would poll ready
+        // at once, and a pipe could never signal.
+        if fd != EGL_NO_NATIVE_FENCE_FD_ANDROID && !dev.fd_is_sync_file(fd) {
+            return Err(EGL_BAD_PARAMETER);
+        }
         let handle = next_handle(&mut self.next_sync, TAG_SYNC)?;
         let sync = if fd != EGL_NO_NATIVE_FENCE_FD_ANDROID {
             Sync { kind, source: Source::Fd(fd), signaled: false, waiters: 0, destroyed: false }
@@ -323,7 +329,7 @@ impl Driver {
 /// released (module docs), so only the calling thread blocks.
 pub fn client_wait_sync(g: &mut impl Gpu, dpy: usize, sync: usize, flags: EGLint, timeout: u64) -> EGLint {
     // Under the lock: what to wait for, after the flush the flag asks for.
-    let begun = crate::gles::call(g, |drv, dev| -> Result<Option<Target>> {
+    let begin = |drv: &mut Driver, dev: &mut _| -> Result<Option<Target>> {
         let s = drv.live_sync(dpy, sync)?;
         if s.signaled {
             return Ok(None);
@@ -337,7 +343,11 @@ pub fn client_wait_sync(g: &mut impl Gpu, dpy: usize, sync: usize, flags: EGLint
             let _ = c.flush(dev, "eglClientWaitSync");
         }
         Ok(Some(target))
-    });
+    };
+    // A zero timeout never blocks (Task 5 review M4): the submission
+    // throttle a flush here arms is left for the context's next call, as
+    // Mesa's flush on a zero-timeout client wait does not wait either.
+    let begun = if timeout == 0 { g.locked(begin) } else { crate::gles::call(g, begin) };
     let target = match begun {
         Ok(None) => {
             thread::set_error(EGL_SUCCESS);

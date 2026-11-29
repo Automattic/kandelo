@@ -331,8 +331,12 @@ package, so a header there would re-key them all. Slice 8 moves it.
   `-5`. A seqno at or below the context's last retired one (and 0, which
   names no work) gives an already signaled fence; a later seqno of a
   context already lost gives a fence failed with `-5`. A seqno never
-  assigned, or one the context will never reach (another context's), is
-  `-22`, as is a nonzero `flags` or `pad`; a context destroyed or never
+  assigned, or one above every submission of the context still in flight
+  (which the context will never reach), is `-22`, as is a nonzero
+  `flags` or `pad`. The test is the context's own retirement, not whose
+  submission the seqno was: another context's seqno at or below this
+  context's last retired one gives a signaled fence, and one between
+  that and this context's last in-flight submission a pending one; a context destroyed or never
   created is `-2`, another process's `-1`. Every export of one pending
   point shares one kernel fence, so their merge is that fence. The fence's
   driver is `kgpu` and its timeline `kgpu-<context>`

@@ -435,22 +435,20 @@ fn kms_atomic_crtc_invalid_params_fence() {
 
 /// Review M6 (ruling G8), the kernel half: a KMS out-fence is the only
 /// fence of another source a kgpu display machine can hold pending, and a
-/// kgpu submission parks on one. It must complete with the GPU device down
-/// (reset, its renderer gone), from the vblank pump alone, so such a park
-/// can never wait on the device it is parked for. On a kgpu display
-/// machine those vblanks come from `KgpuHost`'s timer-mode `VblankClock`
-/// while the device is down (slice 5 Task 8a,
-/// `flip_completes_while_device_down`).
+/// kgpu submission parks on one. It completes from the vblank pump alone:
+/// the out-fence and the pump share no kgpu state, so nothing about the
+/// GPU device can hold it back (Task 5 review M2: this fixture's KMS state
+/// is not a kgpu display machine's, so the device itself is not driven
+/// down here). Driving the vblanks through a table whose device is down
+/// needs display records, which come with slice 5 Task 8a and its named
+/// test `submit_parked_on_out_fence_completes_while_device_down`; on such
+/// a machine those vblanks come from `KgpuHost`'s timer-mode
+/// `VblankClock` while the device is down (`flip_completes_while_device_down`).
 #[test]
-fn out_fence_completes_while_kgpu_device_is_down() {
+fn out_fence_completes_from_the_vblank_pump_alone() {
     let _locks = locks();
     let mut igt = Igt::open();
     igt.setup();
-    let mut table = crate::process_table::ProcessTable::new();
-    table.kgpu_set_renderer(true);
-    // The device goes down: the GPU worker is gone and no restart has
-    // happened yet.
-    assert_eq!(table.kgpu_reset(0), crate::dri::kgpu::RESTART_DELAY_MS);
     let crtc = kms::CRTC_ID;
     let out_fence = igt.crtc("OUT_FENCE_PTR");
     assert_eq!(igt.commit(ATOMIC_NONBLOCK, &[(crtc, &[(out_fence, OUT_FENCE)])]), Ok(()));
