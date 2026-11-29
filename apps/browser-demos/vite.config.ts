@@ -1043,35 +1043,39 @@ export default defineConfig(() => {
       // Before the SourceOnly store, and like it `enforce: "pre"`: the
       // store's middleware answers the pinned path this route rewrites a
       // lazy-asset request to, so this one must run first.
-      devLazyAssets({
-        serve: sourceOnlyViteAssets === null
-          ? batchedResolverFiles({
-            projectionPath: path.resolve(
-              repoRoot,
-              "local-binaries/source-only-v1/.kandelo/source-only-program-projection-v1.json",
-            ),
-            identity: (file) => {
-              try {
-                const metadata = fs.statSync(file);
-                return `${metadata.size}:${metadata.mtimeMs}`;
-              } catch {
-                return null;
-              }
+      devLazyAssets(sourceOnlyViteAssets === null
+          ? {
+            prepareOnStart: process.env.KANDELO_BROWSER_TEST_PREPARE_LAZY_ASSETS === "1",
+            ...batchedResolverFiles({
+              projectionPath: path.resolve(
+                repoRoot,
+                "local-binaries/source-only-v1/.kandelo/source-only-program-projection-v1.json",
+              ),
+              identity: (file) => {
+                try {
+                  const metadata = fs.statSync(file);
+                  return `${metadata.size}:${metadata.mtimeMs}`;
+                } catch {
+                  return null;
+                }
+              },
+              listMembers: (file) =>
+                (JSON.parse(fs.readFileSync(file, "utf8")) as {
+                  nodes: { members: { mirrorPath: string }[] }[];
+                }).nodes.flatMap((node) => node.members.map((member) => member.mirrorPath)),
+              resolveBatch: (relPaths) =>
+                withProgramIndexFreshness(() => resolveIndependentBinaries(relPaths)),
+              resolveOne: tryResolveBinary,
+              approve: (file) => binaryDevAccess.approve(file),
+            }),
+          }
+          : {
+            serve(relPath) {
+              const pinned = sourceOnlyViteAssets.servePath(relPath);
+              return pinned === null ? null : { kind: "path", path: pinned };
             },
-            listMembers: (file) =>
-              (JSON.parse(fs.readFileSync(file, "utf8")) as {
-                nodes: { members: { mirrorPath: string }[] }[];
-              }).nodes.flatMap((node) => node.members.map((member) => member.mirrorPath)),
-            resolveBatch: (relPaths) =>
-              withProgramIndexFreshness(() => resolveIndependentBinaries(relPaths)),
-            resolveOne: tryResolveBinary,
-            approve: (file) => binaryDevAccess.approve(file),
-          })
-          : (relPath) => {
-            const pinned = sourceOnlyViteAssets.servePath(relPath);
-            return pinned === null ? null : { kind: "path", path: pinned };
           },
-      }),
+      ),
       ...(sourceOnlyViteAssets === null
         ? []
         : [sourceOnlyViteAssets.plugin()]),

@@ -488,12 +488,18 @@ function checkBrowserDependencies({ runPath, catalog, selected }) {
   for (const productId of catalog.productIds) {
     const product = catalog.productById(productId);
     const packageNames = productPackageNames(product);
+    // The bootstrap CLI selects the wasm64 variant of a package with a
+    // trailing 64. Only the image's output stem can identify this target.
+    const [imagePackage] = product.output.split(".", 1);
+    const imageTarget = product.architecture === "wasm64" ? `${imagePackage}64` : imagePackage;
+    const bootstrapImage = new RegExp(`^[\\t ]*bootstrap_target[\\t ]+${escapeRegExp(imageTarget)}(?=\\s|$)`, "m");
     let matches = [...targetFunctions].filter(([target, functionName]) => {
       if (productId === "platform-rootfs" && target === "rootfs") return true;
       const body = functionBodies.get(functionName) ?? "";
       if (new RegExp(`\\bbootstrap_target[ \\t]+${escapeRegExp(productId)}(?=\\s|$)`, "m").test(body)) {
         return true;
       }
+      if (bootstrapImage.test(body)) return true;
       if (product.builder !== undefined && body.includes(product.builder)) return true;
       return packageNames.some((pkg) => {
         const pattern = escapeRegExp(pkg);

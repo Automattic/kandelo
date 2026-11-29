@@ -2894,23 +2894,18 @@ the target's origin, never its path or query, and the dev server logs the same
 line, so a guest's failed download says whether a name, a connection or a
 timeout failed.
 
-**Cancellation through the service worker.** Cancelling a proxied read
-reaches the relay once response headers have arrived: cancelling the body
-cancels the proxied transfer. Before headers it depends on the browser. The
-service worker copies the page request's abort signal onto the proxied
-request, but measured on 2026-09-26 in Playwright Chromium and WebKit, a page
-abort before headers never fired that signal (a plain pass-through
-`fetch(event.request)` behaved the same way). The upstream request then runs
-until it answers. This is a browser boundary, not relay behavior: a direct
-abort of a relay request cancels upstream in both engines.
+**Cancellation through the service worker.** Aborting a proxied range
+read after response bytes arrive closes the upstream transfer in Chromium,
+Firefox and WebKit. Firefox needs a worker-owned response stream to
+propagate the abort. Cancelling the response reader alone still leaves the
+connection open on the tested Firefox path. See the
+[Firefox range abort reproduction](../tests/runtime-workarounds/FIREFOX-SERVICE-WORKER-RANGE-ABORT/entry.md).
 
-The 2026-10-19 Playwright Firefox check did not close the upstream transfer
-within ten seconds after aborting a page read after its first body chunk.
-The same failure reproduced using current main's service worker and the
-unchanged development relay; Chromium and WebKit passed that check.
-Service-worker body cancellation propagation is therefore not guaranteed
-on the tested Firefox path either. This does not affect the proxy's
-ability to return range bytes, but an abandoned transfer can remain open.
+Before headers, cancellation depends on the browser. The service worker
+carries the page request's abort signal into the proxied fetch. In
+Playwright Chromium and WebKit on 2026-09-26, an abort before headers left
+that signal pending, including in a plain pass-through worker. A direct
+abort of a relay request cancels upstream in both engines.
 
 **Reading an answer.** A `200` answer to a ranged request is legal HTTP: any
 server or relay may ignore `Range`. Kandelo code that issues a ranged read
@@ -3098,6 +3093,14 @@ that header. A policy that does not govern scripts, such as WordPress admin's
 blob-iframe adapter is therefore unavailable in those documents; ordinary
 HTML, assets, requests and same-origin iframes still use the bridge.
 
+Firefox 155 sends same-origin `fetch()` requests with `keepalive: true` to
+its network endpoint even when a service worker controls the page. The
+WordPress site editor uses that option to save user preferences. On Firefox,
+the bridge helper issues these requests as ordinary fetches when their URLs
+address the current computer's app. The request then reaches the guest HTTP
+server while the document is alive. See the
+[standalone routing check](../tests/runtime-workarounds/FIREFOX-KEEPALIVE-SERVICE-WORKER/entry.md).
+
 ## VFS Images
 
 Kandelo-provided images follow the [FHS layout](filesystem-layout.md).
@@ -3221,7 +3224,9 @@ resolves it under the lazy-asset directory the page passes
   (`apps/browser-demos/vite/dev-lazy-assets.ts`). The route passes the
   member path to the same binary resolver the Node host uses for lazy
   assets (the pinned SourceOnly store under `./run.sh browser`), and only
-  that exact answer is served. Outside SourceOnly the route streams the
+  that exact answer is served. Outside SourceOnly, the browser test server resolves the
+  projected package members before listening so the first guest download
+  can start without waiting for index validation. The route streams the
   resolver's file itself, byte for byte. It does not hand the file to
   Vite's `/@fs/` route, which runs a path with no extension (a shell
   script such as sfwbar's `kandelo-sfwbar`) or a JavaScript or CSS

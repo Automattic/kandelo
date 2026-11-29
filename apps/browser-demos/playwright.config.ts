@@ -86,6 +86,7 @@ function playwrightWebServerEnvironment(
     }
   }
   childEnvironment.KANDELO_BROWSER_TEST_NO_HMR = "1";
+  childEnvironment.KANDELO_BROWSER_TEST_PREPARE_LAZY_ASSETS = "1";
   return childEnvironment;
 }
 

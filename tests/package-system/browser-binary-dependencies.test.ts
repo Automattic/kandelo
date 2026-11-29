@@ -23,7 +23,6 @@ import {
   firstTomlString,
   inspectBrowserBinaryDependencies,
   packageOutputOwners,
-  registryPackagesWithoutBuildToml,
 } from "../../scripts/browser-binary-package-roots.mjs";
 import { browserAssetImportsForPolicy } from "../../scripts/ci-check-browser-assets";
 
@@ -160,12 +159,11 @@ describe("browser binary dependencies", () => {
     );
   });
 
-  it("requires a build.toml sidecar for every fetchable registry package", () => {
+  it("requires a build.toml sidecar for every registry package with a build", () => {
     const missingBuildToml = registryPackageDirs()
       .filter((packageDir) => {
         const manifest = readFileSync(join(packageDir, "package.toml"), "utf8");
-        const packageName = firstTomlString(manifest, "name");
-        if (packageName && registryPackagesWithoutBuildToml.has(packageName)) {
+        if (firstTomlString(manifest, "kind") === "source" && !/^\s*\[build\]/m.test(manifest)) {
           return false;
         }
         return !existsSync(join(packageDir, "build.toml"));
