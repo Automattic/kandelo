@@ -63,7 +63,7 @@ beforeAll(async () => {
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-host', grouped(new URL('./fixtures/kgpu-host.c', import.meta.url), [streamInclude]), 0o755);
-    for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo']) {
+    for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo', 'kgpu-egl-triangle']) {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }
     fs.writeFile('/bin/kgpu-egl-state', grouped(new URL('./fixtures/kgpu-egl-state.c', import.meta.url), [glArchive]), 0o755);
@@ -250,6 +250,27 @@ describe('kandelo-gl on the kgpu host', () => {
     const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-fbo' });
     expect(r.code, r.stdout).toBe(0);
     expect(r.stdout).toBe(fboExpected);
+    expect(r.pinnedAfter).toBe(0);
+    expect(r.status.resets).toBe(0);
+  }, 240_000);
+
+  it('egl_triangle_draws_and_reads_back', async () => {
+    // programs/kgpu-egl-triangle.c (slice 4b Task 5) over the WebGL 2
+    // double, which compiles the emitted programs with glslang, applies
+    // WebGL 2's draw-time refusals and rasterizes these pass-through
+    // programs. A refusal anywhere would lose the context (stderr).
+    const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-triangle' });
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.stdout).toBe([
+      // Interpolated: 0.96875, 0.015625, 0.015625 of full scale.
+      'pixel 0,0 247 4 4 255',
+      'pixel 63,0 0 255 0 255',
+      'pixel 0,63 0 0 255 255',
+      'pixel 63,63 0 0 0 255',
+      // Program B's uniform, uploaded after program A's draws.
+      'pixel 32,32 255 255 0 255',
+      'triangle ok', '',
+    ].join('\n'));
     expect(r.pinnedAfter).toBe(0);
     expect(r.status.resets).toBe(0);
   }, 240_000);
