@@ -16710,7 +16710,7 @@ pub extern "C" fn kernel_kgpu_complete(in_ptr: *const u8, len: u32) -> i32 {
         unsafe { slice::from_raw_parts(in_ptr, len as usize) }
     };
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.kgpu_complete(&WasmHostIO, records) {
+    match table.kgpu_complete(&mut WasmHostIO, records) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }

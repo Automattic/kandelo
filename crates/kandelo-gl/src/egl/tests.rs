@@ -167,7 +167,10 @@ fn query_strings_exact() {
     assert_eq!(q(&mut e, DISPLAY, EGL_VENDOR), Some("Kandelo"));
     assert_eq!(q(&mut e, DISPLAY, EGL_VERSION), Some("1.5 kandelo-gl"));
     assert_eq!(q(&mut e, DISPLAY, EGL_CLIENT_APIS), Some("OpenGL_ES"));
-    assert_eq!(q(&mut e, DISPLAY, EGL_EXTENSIONS), Some("EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_create_context_robustness"));
+    assert_eq!(q(&mut e, DISPLAY, EGL_EXTENSIONS), Some(
+        "EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_create_context_robustness \
+         EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync"
+    ));
     assert_eq!(error(), EGL_SUCCESS);
     assert_eq!(q(&mut e, DISPLAY, EGL_WIDTH), None);
     assert_eq!(error(), EGL_BAD_PARAMETER);
@@ -860,7 +863,7 @@ fn get_proc_address_known_and_unknown() {
     assert_eq!(get_error as usize, eglGetError as *const () as usize);
     // Defined nowhere in this library: EGL 1.5 functions the driver does
     // not define yet, an extension's suffixed name, and near misses.
-    for name in ["eglCreateSync", "eglGetPlatformDisplayEXT", "", "eglgeterror", "egl"] {
+    for name in ["eglCreateImage", "eglGetPlatformDisplayEXT", "", "eglgeterror", "egl"] {
         assert!(get_proc_address(name.as_bytes()).is_none(), "{name}");
     }
 }
@@ -980,10 +983,18 @@ fn every_egl14_function_is_exported() {
     let mut exported: Vec<&str> =
         entry::exported_names().iter().copied().filter(|n| n.starts_with("egl")).collect();
     exported.sort_unstable();
-    // Beyond EGL 1.4, only EGL 1.5's eglGetPlatformDisplay, which the
-    // surfaceless platform needs.
-    let extra: Vec<&str> = exported.iter().copied().filter(|n| !expected.contains(n)).collect();
-    assert_eq!(extra, ["eglGetPlatformDisplay"]);
+    // Beyond EGL 1.4: EGL 1.5's eglGetPlatformDisplay, which the
+    // surfaceless platform needs, and the sync functions of EGL 1.5 and of
+    // the three sync extensions the display lists.
+    let mut extra: Vec<&str> = exported.iter().copied().filter(|n| !expected.contains(n)).collect();
+    extra.sort_unstable();
+    let mut syncs = vec![
+        "eglGetPlatformDisplay", "eglCreateSync", "eglDestroySync", "eglClientWaitSync", "eglGetSyncAttrib",
+        "eglWaitSync", "eglCreateSyncKHR", "eglDestroySyncKHR", "eglClientWaitSyncKHR", "eglGetSyncAttribKHR",
+        "eglWaitSyncKHR", "eglDupNativeFenceFDANDROID",
+    ];
+    syncs.sort_unstable();
+    assert_eq!(extra, syncs);
     let missing: Vec<&str> = expected.iter().copied().filter(|n| !exported.contains(n)).collect();
     assert!(missing.is_empty(), "not exported: {missing:?}");
     for name in expected {
@@ -1176,4 +1187,299 @@ fn wait_native_has_no_native_rendering_to_wait_for() {
     assert_eq!(e.drv.destroy_surface(&mut e.dev, DISPLAY, s), T);
     assert_eq!(e.drv.wait_native(EGL_CORE_NATIVE_ENGINE), F);
     assert_eq!(error(), EGL_BAD_CURRENT_SURFACE);
+}
+
+// ---- Sync objects (slice 5 Task 5, ruling G8) ----
+
+impl crate::gles::Gpu for Egl {
+    type Dev = FakeDevice;
+    fn locked<R>(&mut self, f: impl FnOnce(&mut Driver, &mut FakeDevice) -> R) -> R {
+        f(&mut self.drv, &mut self.dev)
+    }
+    fn wait(&mut self, kgpu: u32, seqno: u64) -> core::result::Result<(), i32> {
+        self.dev.wait(kgpu, seqno, -1)
+    }
+    fn wait_timeout(&mut self, kgpu: u32, seqno: u64, timeout_ns: i64) -> core::result::Result<(), i32> {
+        self.dev.wait(kgpu, seqno, timeout_ns)
+    }
+    fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> core::result::Result<(), i32> {
+        self.dev.fd_wait(fd, timeout_ns)
+    }
+}
+
+const ETIME: i32 = -62;
+
+impl Egl {
+    /// A current context on a 4x4 pbuffer, its kgpu context id.
+    fn current(&mut self) -> u32 {
+        let (c, s) = (self.context(), self.pbuffer(4, 4));
+        assert_eq!(self.make_current(s, c), T);
+        self.drv.live_context(c).unwrap().kgpu
+    }
+
+    fn sync(&mut self, kind: EGLint, attribs: &[EGLAttrib]) -> usize {
+        self.drv.create_sync(&mut self.dev, DISPLAY, kind as EGLenum, attribs)
+    }
+
+    fn status(&mut self, sync: usize) -> EGLAttrib {
+        let mut v = 0;
+        assert_eq!(self.drv.get_sync_attrib(&mut self.dev, DISPLAY, sync, EGL_SYNC_STATUS, Some(&mut v)), T);
+        v
+    }
+
+    /// Queue a clear on the current context.
+    fn clear(&mut self) {
+        crate::gles::clear(self, crate::gles::GL_COLOR_BUFFER_BIT);
+    }
+}
+
+#[test]
+fn fence_sync_flushes_and_records_seqno() {
+    let mut e = Egl::init();
+    let kgpu = e.current();
+    e.clear();
+    let before = e.dev.log().len();
+    let sync = e.sync(EGL_SYNC_FENCE, &[EGL_NONE as EGLAttrib]);
+    assert_ne!(sync, NO_HANDLE, "error {:#x}", error());
+    // The queued clear is submitted (EGL 1.5 §3.8.1: glFlush semantics).
+    let submitted: Vec<&Call> = e.dev.log()[before..].iter().collect();
+    assert!(matches!(submitted[..], [Call::Submit { context, .. }] if *context == kgpu), "{submitted:?}");
+    let seqno = e.dev.log().iter().filter(|c| matches!(c, Call::Submit { .. })).count() as u64;
+    // Created unsignaled, of type fence, on the prior-commands condition.
+    let mut v = 0;
+    assert_eq!(e.drv.get_sync_attrib(&mut e.dev, DISPLAY, sync, EGL_SYNC_TYPE, Some(&mut v)), T);
+    assert_eq!(v, EGL_SYNC_FENCE as EGLAttrib);
+    assert_eq!(e.drv.get_sync_attrib(&mut e.dev, DISPLAY, sync, EGL_SYNC_CONDITION, Some(&mut v)), T);
+    assert_eq!(v, EGL_SYNC_PRIOR_COMMANDS_COMPLETE as EGLAttrib);
+    e.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(e.status(sync), EGL_UNSIGNALED as EGLAttrib);
+    assert_eq!(e.dev.log().last(), Some(&Call::Wait { context: kgpu, seqno, timeout_ns: 0 }));
+    // Nothing queued: the sync is that same last submission, and nothing
+    // more is submitted.
+    let calls = e.dev.calls();
+    let again = e.sync(EGL_SYNC_FENCE, &[]);
+    assert_eq!(e.dev.calls(), calls);
+    e.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(e.status(again), EGL_UNSIGNALED as EGLAttrib);
+    assert_eq!(e.dev.log().last(), Some(&Call::Wait { context: kgpu, seqno, timeout_ns: 0 }));
+    // Errors: no current context, an unsupported type, a bad attribute.
+    assert_eq!(e.release(), T);
+    assert_eq!(e.sync(EGL_SYNC_FENCE, &[]), NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_MATCH);
+    e.current();
+    for kind in [EGL_SYNC_REUSABLE_KHR, EGL_SYNC_CL_EVENT, 0] {
+        assert_eq!(e.sync(kind, &[]), NO_HANDLE);
+        assert_eq!(error(), EGL_BAD_PARAMETER);
+    }
+    assert_eq!(e.sync(EGL_SYNC_FENCE, &[EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EGLAttrib, -1]), NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_ATTRIBUTE);
+    // A context that never submitted (surfaceless, nothing queued) has
+    // nothing to wait for.
+    let mut fresh = Egl::init();
+    let c = fresh.context();
+    assert_eq!(fresh.make_current(NO_HANDLE, c), T);
+    let calls = fresh.dev.calls();
+    let sync = fresh.sync(EGL_SYNC_FENCE, &[]);
+    assert_eq!(fresh.status(sync), EGL_SIGNALED as EGLAttrib);
+    assert_eq!(fresh.dev.calls(), calls);
+    assert_eq!(fresh.drv.destroy_sync(&mut fresh.dev, DISPLAY, sync), T);
+    assert_eq!(fresh.drv.destroy_sync(&mut fresh.dev, DISPLAY, sync), F);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+}
+
+#[test]
+fn client_wait_timeout_and_satisfied() {
+    let mut e = Egl::init();
+    let kgpu = e.current();
+    e.clear();
+    let sync = e.sync(EGL_SYNC_FENCE, &[]);
+    let seqno = 2;
+    // The time runs out: EGL_TIMEOUT_EXPIRED, still unsignaled.
+    e.dev.fail_next(FakeOp::Wait, ETIME);
+    assert_eq!(sync::client_wait_sync(&mut e, DISPLAY, sync, 0, 1_000_000), EGL_TIMEOUT_EXPIRED);
+    assert_eq!(e.dev.log().last(), Some(&Call::Wait { context: kgpu, seqno, timeout_ns: 1_000_000 }));
+    // EGL_FOREVER waits with no limit.
+    assert_eq!(sync::client_wait_sync(&mut e, DISPLAY, sync, 0, sync::EGL_FOREVER), EGL_CONDITION_SATISFIED);
+    assert_eq!(e.dev.log().last(), Some(&Call::Wait { context: kgpu, seqno, timeout_ns: -1 }));
+    assert_eq!(error(), EGL_SUCCESS);
+    // Satisfied from now on, from the model.
+    let calls = e.dev.calls();
+    assert_eq!(sync::client_wait_sync(&mut e, DISPLAY, sync, 0, 0), EGL_CONDITION_SATISFIED);
+    assert_eq!(e.dev.calls(), calls);
+    // EGL_SYNC_FLUSH_COMMANDS_BIT submits the current context's queue first.
+    e.clear();
+    let late = e.sync(EGL_SYNC_FENCE, &[]);
+    e.clear();
+    let before = e.dev.log().len();
+    assert_eq!(sync::client_wait_sync(&mut e, DISPLAY, late, EGL_SYNC_FLUSH_COMMANDS_BIT, 5), EGL_CONDITION_SATISFIED);
+    assert!(matches!(e.dev.log()[before], Call::Submit { .. }));
+    assert!(matches!(e.dev.log()[before + 1], Call::Wait { timeout_ns: 5, .. }));
+    // A lost context: the loss diagnostic once, and the waiter is
+    // released, not hung.
+    diags();
+    e.clear();
+    let lost = e.sync(EGL_SYNC_FENCE, &[]);
+    e.dev.set_status(kgpu, -5, crate::kgpu::KGPU_RESET_UNKNOWN);
+    e.dev.fail_next(FakeOp::Wait, -5);
+    assert_eq!(sync::client_wait_sync(&mut e, DISPLAY, lost, 0, sync::EGL_FOREVER), EGL_CONDITION_SATISFIED);
+    assert_eq!(e.status(lost), EGL_SIGNALED as EGLAttrib);
+    assert_eq!(diags(), ["kandelo-gl: eglClientWaitSync: GPU context lost: EIO (renderer lost or device reset)\n"]);
+    // A bad handle.
+    assert_eq!(sync::client_wait_sync(&mut e, DISPLAY, 0x40, 0, 0), EGL_FALSE);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+}
+
+#[test]
+fn client_wait_blocks_only_the_calling_thread() {
+    // The wait runs with the driver lock released: another thread's EGL
+    // or GL call proceeds while one thread waits with a timeout.
+    struct Shared<'a>(&'a Mutex<Egl>);
+    impl crate::gles::Gpu for Shared<'_> {
+        type Dev = FakeDevice;
+        fn locked<R>(&mut self, f: impl FnOnce(&mut Driver, &mut FakeDevice) -> R) -> R {
+            let mut e = self.0.lock().unwrap();
+            let e = &mut *e;
+            f(&mut e.drv, &mut e.dev)
+        }
+        fn wait(&mut self, _: u32, _: u64) -> core::result::Result<(), i32> {
+            unreachable!()
+        }
+        fn wait_timeout(&mut self, kgpu: u32, seqno: u64, timeout_ns: i64) -> core::result::Result<(), i32> {
+            // Another thread can take the driver lock during the wait.
+            let other = std::thread::scope(|scope| scope.spawn(|| self.0.lock().map(|_| ()).is_ok()).join().unwrap());
+            assert!(other, "the driver lock is free during the wait");
+            self.0.lock().unwrap().dev.wait(kgpu, seqno, timeout_ns)
+        }
+        fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> core::result::Result<(), i32> {
+            let other = std::thread::scope(|scope| scope.spawn(|| self.0.lock().map(|_| ()).is_ok()).join().unwrap());
+            assert!(other, "the driver lock is free during the wait");
+            self.0.lock().unwrap().dev.fd_wait(fd, timeout_ns)
+        }
+    }
+    let mut e = Egl::init();
+    e.current();
+    e.clear();
+    let sync = e.sync(EGL_SYNC_FENCE, &[]);
+    let imported = e.sync(EGL_SYNC_NATIVE_FENCE_ANDROID, &[EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EGLAttrib, 7]);
+    let shared = Mutex::new(e);
+    assert_eq!(sync::client_wait_sync(&mut Shared(&shared), DISPLAY, sync, 0, 1_000), EGL_CONDITION_SATISFIED);
+    assert_eq!(sync::client_wait_sync(&mut Shared(&shared), DISPLAY, imported, 0, 1_000), EGL_CONDITION_SATISFIED);
+}
+
+#[test]
+fn dup_native_fence_fd_exports_once() {
+    let mut e = Egl::init();
+    let kgpu = e.current();
+    e.clear();
+    let sync = e.sync(EGL_SYNC_NATIVE_FENCE_ANDROID, &[EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EGLAttrib, -1]);
+    assert_ne!(sync, NO_HANDLE, "error {:#x}", error());
+    let exports = |e: &Egl| e.dev.log().iter().filter(|c| matches!(c, Call::FenceExport { .. })).count();
+    assert_eq!(exports(&e), 1);
+    assert!(e.dev.log().contains(&Call::FenceExport { context: kgpu, seqno: 2 }));
+    let a = e.drv.dup_native_fence_fd(&mut e.dev, DISPLAY, sync);
+    let b = e.drv.dup_native_fence_fd(&mut e.dev, DISPLAY, sync);
+    assert!(a >= 0 && b >= 0 && a != b);
+    assert_eq!(exports(&e), 1, "one export, then dups");
+    let exported = e.dev.open_fds()[0];
+    assert_eq!(e.dev.log().iter().filter(|c| **c == Call::FdDup { fd: exported }).count(), 2);
+    // Without an fd it is a prior-commands sync on the kgpu point.
+    let mut v = 0;
+    assert_eq!(e.drv.get_sync_attrib(&mut e.dev, DISPLAY, sync, EGL_SYNC_CONDITION, Some(&mut v)), T);
+    assert_eq!(v, EGL_SYNC_PRIOR_COMMANDS_COMPLETE as EGLAttrib);
+    // A plain fence sync has no native fence.
+    let fence = e.sync(EGL_SYNC_FENCE, &[]);
+    assert_eq!(e.drv.dup_native_fence_fd(&mut e.dev, DISPLAY, fence), EGL_NO_NATIVE_FENCE_FD_ANDROID);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+    // An imported fd: the sync owns it, polls it, dups it, and closes it
+    // when destroyed.
+    let imported = e.sync(EGL_SYNC_NATIVE_FENCE_ANDROID, &[EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EGLAttrib, 42]);
+    assert_eq!(e.drv.get_sync_attrib(&mut e.dev, DISPLAY, imported, EGL_SYNC_CONDITION, Some(&mut v)), T);
+    assert_eq!(v, EGL_SYNC_NATIVE_FENCE_SIGNALED_ANDROID as EGLAttrib);
+    e.dev.fail_next(FakeOp::FdWait, ETIME);
+    assert_eq!(e.status(imported), EGL_UNSIGNALED as EGLAttrib);
+    assert_eq!(e.dev.log().last(), Some(&Call::FdWait { fd: 42, timeout_ns: 0 }));
+    assert!(e.drv.dup_native_fence_fd(&mut e.dev, DISPLAY, imported) >= 0);
+    assert_eq!(e.dev.log().last(), Some(&Call::FdDup { fd: 42 }));
+    assert_eq!(e.drv.destroy_sync(&mut e.dev, DISPLAY, imported), T);
+    assert_eq!(e.dev.log().last(), Some(&Call::FdClose { fd: 42 }));
+    // Destroying the exporting sync closes its export; the dups are the
+    // program's.
+    assert_eq!(e.drv.destroy_sync(&mut e.dev, DISPLAY, sync), T);
+    assert_eq!(e.dev.log().last(), Some(&Call::FdClose { fd: exported }));
+    // A failed export fails the creation.
+    diags();
+    e.clear();
+    e.dev.fail_next(FakeOp::FenceExport, -24);
+    assert_eq!(e.sync(EGL_SYNC_NATIVE_FENCE_ANDROID, &[]), NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_ALLOC);
+    assert_eq!(diags(), ["kandelo-gl: eglCreateSync: kgpu fence export failed: EMFILE\n"]);
+}
+
+#[test]
+fn wait_sync_on_kgpu_fence_makes_no_wait() {
+    let mut e = Egl::init();
+    e.current();
+    e.clear();
+    let sync = e.sync(EGL_SYNC_FENCE, &[]);
+    let native = e.sync(EGL_SYNC_NATIVE_FENCE_ANDROID, &[]);
+    // Ring order: later work of any kgpu context follows the sync's
+    // submission in the one device FIFO.
+    let calls = e.dev.calls();
+    assert_eq!(sync::wait_sync(&mut e, DISPLAY, sync, 0), T);
+    assert_eq!(sync::wait_sync(&mut e, DISPLAY, native, 0), T);
+    assert_eq!(e.dev.calls(), calls);
+    // An imported sync_file is waited for on the CPU, without limit.
+    let imported = e.sync(EGL_SYNC_NATIVE_FENCE_ANDROID, &[EGL_SYNC_NATIVE_FENCE_FD_ANDROID as EGLAttrib, 9]);
+    assert_eq!(sync::wait_sync(&mut e, DISPLAY, imported, 0), T);
+    assert_eq!(e.dev.log().last(), Some(&Call::FdWait { fd: 9, timeout_ns: -1 }));
+    let calls = e.dev.calls();
+    assert_eq!(sync::wait_sync(&mut e, DISPLAY, imported, 0), T, "signaled: no second wait");
+    assert_eq!(e.dev.calls(), calls);
+    // Flags must be 0, and a current context is needed.
+    assert_eq!(sync::wait_sync(&mut e, DISPLAY, sync, 1), F);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+    assert_eq!(e.release(), T);
+    assert_eq!(sync::wait_sync(&mut e, DISPLAY, sync, 0), F);
+    assert_eq!(error(), EGL_BAD_MATCH);
+}
+
+#[test]
+fn get_sync_attrib_signaled_is_cached() {
+    let mut e = Egl::init();
+    let kgpu = e.current();
+    e.clear();
+    let sync = e.sync(EGL_SYNC_FENCE, &[]);
+    // Unsignaled: each status query is one zero-timeout poll.
+    for _ in 0..2 {
+        e.dev.fail_next(FakeOp::Wait, ETIME);
+        let calls = e.dev.calls();
+        assert_eq!(e.status(sync), EGL_UNSIGNALED as EGLAttrib);
+        assert_eq!(e.dev.calls(), calls + 1);
+    }
+    assert_eq!(e.status(sync), EGL_SIGNALED as EGLAttrib);
+    assert_eq!(e.dev.log().last(), Some(&Call::Wait { context: kgpu, seqno: 2, timeout_ns: 0 }));
+    // Seen signaled: no kgpu call from now on.
+    let calls = e.dev.calls();
+    for _ in 0..3 {
+        assert_eq!(e.status(sync), EGL_SIGNALED as EGLAttrib);
+    }
+    assert_eq!(e.dev.calls(), calls);
+    // A destroyed kgpu context's work has all retired (Ruling S13).
+    e.clear();
+    let gone = e.sync(EGL_SYNC_FENCE, &[]);
+    e.dev.fail_next(FakeOp::Wait, -2);
+    assert_eq!(e.status(gone), EGL_SIGNALED as EGLAttrib);
+    // Errors: an unknown attribute, a NULL value, a bad handle.
+    let mut v = 0;
+    assert_eq!(e.drv.get_sync_attrib(&mut e.dev, DISPLAY, sync, EGL_WIDTH, Some(&mut v)), F);
+    assert_eq!(error(), EGL_BAD_ATTRIBUTE);
+    assert_eq!(e.drv.get_sync_attrib(&mut e.dev, DISPLAY, sync, EGL_SYNC_TYPE, None), F);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+    assert_eq!(e.drv.get_sync_attrib(&mut e.dev, DISPLAY, 0x40, EGL_SYNC_TYPE, Some(&mut v)), F);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+    // eglTerminate destroys every sync.
+    assert_eq!(e.drv.terminate(&mut e.dev, DISPLAY), T);
+    assert_eq!(e.drv.initialize(&mut e.dev, DISPLAY, None, None), T);
+    assert_eq!(e.drv.get_sync_attrib(&mut e.dev, DISPLAY, sync, EGL_SYNC_TYPE, Some(&mut v)), F);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
 }

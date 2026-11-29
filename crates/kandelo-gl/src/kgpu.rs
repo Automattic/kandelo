@@ -4,8 +4,9 @@
 //!
 //! Ownership: everything above this module models EGL and GL state in
 //! process; only `Device` reaches the kernel, and only to create and destroy
-//! kgpu contexts, submit `kgpu-stream` command buffers, wait for them and
-//! ask a lost context's status.
+//! kgpu contexts, submit `kgpu-stream` command buffers, wait for them, ask
+//! a lost context's status, export a submission's fence as a `sync_file`,
+//! and poll, duplicate and close the `sync_file` fds EGL syncs own.
 //! Keeping that seam a trait lets native tests run the same driver code over
 //! `FakeDevice` and count exactly how many kgpu trips each GL call makes.
 //!
@@ -60,9 +61,18 @@ pub trait Device {
     /// live) and its `KGPU_RESET_*` class. A model answer: the kernel
     /// decides it from what it stored, with no GPU work.
     fn status(&mut self, context: u32) -> Result<(i32, u32), i32>;
-    /// A `sync_file` fd for `seqno` of `context` (slice 5 Task 5; the
-    /// kernel answers `-EOPNOTSUPP` until then).
+    /// A close-on-exec `sync_file` fd for submission `seqno` of
+    /// `context` (`KGPU2_OP_FENCE_EXPORT`, ruling G8): signaled once that
+    /// submission retires.
     fn fence_export(&mut self, context: u32, seqno: u64) -> Result<i32, i32>;
+    /// Waits until `fd` (a `sync_file`) is readable, which it is once its
+    /// fence signaled: `poll(2)`. A negative `timeout_ns` waits forever;
+    /// zero polls. `-ETIME` when the time runs out first.
+    fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32>;
+    /// A new close-on-exec descriptor of `fd` (`F_DUPFD_CLOEXEC`).
+    fn fd_dup(&mut self, fd: i32) -> Result<i32, i32>;
+    /// Closes `fd`, which the driver owns.
+    fn fd_close(&mut self, fd: i32);
 }
 
 /// The real device: the `kandelo.kgpu.v2` import of the program the driver
@@ -129,6 +139,105 @@ impl Device for KgpuDevice {
         call(KGPU2_OP_FENCE_EXPORT, &mut arg)?;
         Ok(arg.fd)
     }
+
+    fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32> {
+        fdio::wait(fd, timeout_ns)
+    }
+
+    fn fd_dup(&mut self, fd: i32) -> Result<i32, i32> {
+        fdio::dup(fd)
+    }
+
+    fn fd_close(&mut self, fd: i32) {
+        fdio::close(fd)
+    }
+}
+
+/// The libc calls on `sync_file` descriptors, from the C runtime the
+/// driver is linked into.
+#[cfg(target_arch = "wasm32")]
+mod fdio {
+    use core::ffi::{c_int, c_long};
+
+    #[repr(C)]
+    struct PollFd {
+        fd: c_int,
+        events: i16,
+        revents: i16,
+    }
+
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: i64,
+        tv_nsec: c_long,
+    }
+
+    unsafe extern "C" {
+        fn ppoll(fds: *mut PollFd, nfds: u32, timeout: *const Timespec, sigmask: *const core::ffi::c_void) -> c_int;
+        fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+        #[link_name = "close"]
+        fn close_fd(fd: c_int) -> c_int;
+        fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
+        fn __errno_location() -> *mut c_int;
+    }
+
+    const POLLIN: i16 = 0x001;
+    const POLLERR: i16 = 0x008;
+    const POLLNVAL: i16 = 0x020;
+    const F_DUPFD_CLOEXEC: c_int = 1030;
+    const CLOCK_MONOTONIC: c_int = 1;
+    const EINTR: c_int = 4;
+    const EINVAL: i32 = 22;
+    const ETIME: i32 = 62;
+
+    fn errno() -> i32 {
+        unsafe { *__errno_location() }
+    }
+
+    fn now_ns() -> i64 {
+        let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) };
+        ts.tv_sec.saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec as i64)
+    }
+
+    /// `ppoll` for `POLLIN` until `timeout_ns` passes (negative: forever).
+    /// A signal handler's interruption resumes the wait for the time left:
+    /// an EGL wait has no `EINTR` answer.
+    pub fn wait(fd: i32, timeout_ns: i64) -> Result<(), i32> {
+        let deadline = (timeout_ns >= 0).then(|| now_ns().saturating_add(timeout_ns));
+        loop {
+            let mut pfd = PollFd { fd, events: POLLIN, revents: 0 };
+            let left = deadline.map(|d| d.saturating_sub(now_ns()).max(0));
+            let ts = left.map(|ns| Timespec { tv_sec: ns / 1_000_000_000, tv_nsec: (ns % 1_000_000_000) as c_long });
+            let ts_ptr = ts.as_ref().map_or(core::ptr::null(), |t| t as *const Timespec);
+            let r = unsafe { ppoll(&mut pfd, 1, ts_ptr, core::ptr::null()) };
+            if r < 0 {
+                if errno() == EINTR {
+                    continue;
+                }
+                return Err(-errno());
+            }
+            if r == 0 {
+                return Err(-ETIME);
+            }
+            if pfd.revents & POLLNVAL != 0 {
+                return Err(-EINVAL);
+            }
+            if pfd.revents & (POLLIN | POLLERR) != 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    pub fn dup(fd: i32) -> Result<i32, i32> {
+        let r = unsafe { fcntl(fd, F_DUPFD_CLOEXEC, 0) };
+        if r < 0 { Err(-errno()) } else { Ok(r) }
+    }
+
+    pub fn close(fd: i32) {
+        // The fd is the driver's own; there is nothing to do if it fails.
+        unsafe { close_fd(fd) };
+    }
 }
 
 /// Native builds have no kgpu: the driver runs there only over `FakeDevice`.
@@ -152,6 +261,15 @@ impl Device for KgpuDevice {
     fn fence_export(&mut self, _context: u32, _seqno: u64) -> Result<i32, i32> {
         unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
     }
+    fn fd_wait(&mut self, _fd: i32, _timeout_ns: i64) -> Result<(), i32> {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
+    fn fd_dup(&mut self, _fd: i32) -> Result<i32, i32> {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
+    fn fd_close(&mut self, _fd: i32) {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
 }
 
 #[cfg(any(test, feature = "fake"))]
@@ -173,6 +291,8 @@ mod fake {
         Wait,
         Status,
         FenceExport,
+        FdWait,
+        FdDup,
     }
 
     /// One recorded kgpu trip. A submit is recorded decoded, so tests
@@ -185,6 +305,9 @@ mod fake {
         Wait { context: u32, seqno: u64, timeout_ns: i64 },
         Status { context: u32 },
         FenceExport { context: u32, seqno: u64 },
+        FdWait { fd: i32, timeout_ns: i64 },
+        FdDup { fd: i32 },
+        FdClose { fd: i32 },
     }
 
     /// A device that records every call and, unless a scripted error is
@@ -228,6 +351,10 @@ mod fake {
         /// What `status` answers for each context, (errno, reset); a
         /// context not listed is live: (0, KGPU_RESET_NONE).
         statuses: alloc::collections::BTreeMap<u32, (i32, u32)>,
+        /// The fds an export or dup made and no close has closed yet.
+        open_fds: Vec<i32>,
+        /// The last fd number handed out; the first is 100.
+        last_fd: i32,
     }
 
     impl FakeDevice {
@@ -265,6 +392,17 @@ mod fake {
         /// them, in submission order.
         pub fn reads(&self) -> &[Vec<u8>] {
             &self.reads
+        }
+
+        /// The `sync_file` fds exports and dups made that are still open.
+        pub fn open_fds(&self) -> &[i32] {
+            &self.open_fds
+        }
+
+        fn new_fd(&mut self) -> i32 {
+            self.last_fd = self.last_fd.max(99) + 1;
+            self.open_fds.push(self.last_fd);
+            self.last_fd
         }
 
         /// How many kgpu trips the driver has made.
@@ -385,6 +523,23 @@ mod fake {
         fn fence_export(&mut self, context: u32, seqno: u64) -> Result<i32, i32> {
             self.export_of(context, seqno)
         }
+
+        /// Ready unless a scripted error (such as `-ETIME`) answers it.
+        fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32> {
+            self.log.push(Call::FdWait { fd, timeout_ns });
+            self.scripted(FakeOp::FdWait)
+        }
+
+        fn fd_dup(&mut self, fd: i32) -> Result<i32, i32> {
+            self.log.push(Call::FdDup { fd });
+            self.scripted(FakeOp::FdDup)?;
+            Ok(self.new_fd())
+        }
+
+        fn fd_close(&mut self, fd: i32) {
+            self.log.push(Call::FdClose { fd });
+            self.open_fds.retain(|&open| open != fd);
+        }
     }
 
     impl FakeDevice {
@@ -397,8 +552,7 @@ mod fake {
         fn export_of(&mut self, context: u32, seqno: u64) -> Result<i32, i32> {
             self.log.push(Call::FenceExport { context, seqno });
             self.scripted(FakeOp::FenceExport)?;
-            // As the kernel answers until slice 5 Task 5.
-            Err(-95)
+            Ok(self.new_fd())
         }
 
         /// Applies the last logged submit's buffer records to `stores`, as

@@ -72,7 +72,8 @@ SOURCE="${CARGO_TARGET_DIR:-target}/wasm32-unknown-kandelo/release/libkandelo_gl
 # would be an export no header names. The lists are read from the headers
 # themselves, so they cannot drift from them. The GL extensions the driver
 # exposes add their entry points, read from gl2ext.h's block for each:
-# GL_EXT_robustness (slice 5 Task 4, ruling G6).
+# GL_EXT_robustness (slice 5 Task 4, ruling G6). EGL 1.5's sync functions
+# and the EGL sync extensions' follow (slice 5 Task 5).
 GL2_H=libc/musl-overlay/include/GLES2/gl2.h
 GL2EXT_H=libc/musl-overlay/include/GLES2/gl2ext.h
 EGL_H=libc/musl-overlay/include/EGL/egl.h
@@ -91,11 +92,31 @@ EXPECTED_GLEXT="$(for extension in GL_EXT_robustness; do
 done)"
 test "$(wc -l <<<"$EXPECTED_GLEXT")" -eq 4 || { echo "error: expected 4 GL_EXT_robustness functions in $GL2EXT_H" >&2; exit 1; }
 test "$(wc -l <<<"$EXPECTED_EGL")" -eq 34 || { echo "error: expected 34 EGL 1.4 functions in $EGL_H" >&2; exit 1; }
-EXPECTED="$(printf '%s\n%s\n%s\neglGetPlatformDisplay\n' "$EXPECTED_GL" "$EXPECTED_GLEXT" "$EXPECTED_EGL" | sort)"
+# EGL 1.5's sync functions, each checked to be declared in egl.h's 1.5
+# block, and the entry points of the sync extensions the display lists
+# (slice 5 Task 5), read from eglext.h's block for each. EGL_KHR_wait_sync
+# appears there twice, so the names are deduplicated.
+EGLEXT_H=libc/musl-overlay/include/EGL/eglext.h
+EXPECTED_EGL15="eglCreateSync eglDestroySync eglClientWaitSync eglGetSyncAttrib eglWaitSync eglGetPlatformDisplay"
+DECLARED_EGL15="$(awk '
+    /^#ifndef EGL_VERSION_/ { v = $2 }
+    v == "EGL_VERSION_1_5" && /^EGLAPI / { sub(/ \(.*/, ""); sub(/.*EGLAPIENTRY /, ""); print }' "$EGL_H")"
+for name in $EXPECTED_EGL15; do
+    grep -qx "$name" <<<"$DECLARED_EGL15" || { echo "error: $name is not an EGL 1.5 function in $EGL_H" >&2; exit 1; }
+done
+EXPECTED_EGLEXT="$(for extension in EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync; do
+    awk -v x="$extension" '
+        $0 == "#ifndef " x { f = 1 }
+        f && /^EGLAPI / { sub(/ \(.*/, ""); sub(/.*EGLAPIENTRY /, ""); print }
+        f && $0 == "#endif /* " x " */" { f = 0 }' "$EGLEXT_H"
+done | sort -u)"
+test "$(wc -l <<<"$EXPECTED_EGLEXT")" -eq 6 || { echo "error: expected 6 sync extension functions in $EGLEXT_H" >&2; exit 1; }
+EXPECTED="$(printf '%s\n%s\n%s\n%s\n' "$EXPECTED_GL" "$EXPECTED_GLEXT" "$EXPECTED_EGL" "$EXPECTED_EGLEXT" \
+    | cat - <(tr ' ' '\n' <<<"$EXPECTED_EGL15") | sort)"
 DEFINED="$(llvm-nm --defined-only "$SOURCE" 2>/dev/null \
     | sed -nE 's/^[0-9a-f]+ T ((gl|egl)[A-Za-z0-9_]*)$/\1/p' | sort -u)"
 if [ "$DEFINED" != "$EXPECTED" ]; then
-    echo "error: $SOURCE does not define exactly the GLES 2.0, GL_EXT_robustness and EGL 1.4 entry points:" >&2
+    echo "error: $SOURCE does not define exactly the GLES 2.0, GL_EXT_robustness, EGL 1.4 and EGL sync entry points:" >&2
     { diff <(echo "$EXPECTED") <(echo "$DEFINED") || true; } | sed -n 's/^</  missing:/p; s/^>/  extra:/p' >&2
     exit 1
 fi

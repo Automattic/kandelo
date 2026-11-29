@@ -318,7 +318,21 @@ package, so a header there would re-key them all. Slice 8 moves it.
   a DRM fd with its GEM handle, or by a PRIME fd with `handle` 0. Until
   slice 5 Task 6 a BO entry answers `-95`, and the submission commits
   nothing.
-- **Fence export** answers `-95` until slice 5 Task 5.
+- **Fence export** (ruling G8) installs a close-on-exec `sync_file` for
+  submission `seqno` of the caller's own context and writes its
+  descriptor to `fd`. Its fence is pending until that submission retires,
+  which the executor reports only once the GPU has completed it, then
+  signals with no error; a context loss or device reset fails it with
+  `-5`. A seqno at or below the context's last retired one (and 0, which
+  names no work) gives an already signaled fence; a later seqno of a
+  context already lost gives a fence failed with `-5`. A seqno never
+  assigned, or one the context will never reach (another context's), is
+  `-22`, as is a nonzero `flags` or `pad`; a context destroyed or never
+  created is `-2`, another process's `-1`. Every export of one pending
+  point shares one kernel fence, so their merge is that fence. The fence's
+  driver is `kgpu` and its timeline `kgpu-<context>`
+  (`SYNC_IOC_FILE_INFO`). It never blocks and queues nothing for the GPU.
+  The driver's `EGL_ANDROID_native_fence_sync` exports through it.
 - **Context status** answers from what the kernel stored, with no GPU
   work. `status` is 0 for a live context, else the negative errno it was
   lost with: the executor's own (`-71` a refused call, `-12` out of GPU

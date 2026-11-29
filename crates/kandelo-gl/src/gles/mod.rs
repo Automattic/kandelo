@@ -419,6 +419,12 @@ pub trait Gpu {
     /// `kgpu` retires. It waits forever: only a loss or a defect ends it
     /// early.
     fn wait(&mut self, kgpu: u32, seqno: u64) -> Result<(), i32>;
+    /// As `wait`, for at most `timeout_ns` (negative: forever), answering
+    /// `-ETIME` if that passes first (`eglClientWaitSync`).
+    fn wait_timeout(&mut self, kgpu: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32>;
+    /// Waits, without the driver lock, until the `sync_file` `fd` is
+    /// readable, for at most `timeout_ns` (`Device::fd_wait`).
+    fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32>;
 }
 
 /// The process's driver state behind the global lock, and the real device.
@@ -431,6 +437,12 @@ impl Gpu for Global {
     }
     fn wait(&mut self, kgpu: u32, seqno: u64) -> Result<(), i32> {
         KgpuDevice.wait(kgpu, seqno, -1)
+    }
+    fn wait_timeout(&mut self, kgpu: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32> {
+        KgpuDevice.wait(kgpu, seqno, timeout_ns)
+    }
+    fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32> {
+        KgpuDevice.fd_wait(fd, timeout_ns)
     }
 }
 

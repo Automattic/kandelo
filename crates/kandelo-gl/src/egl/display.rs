@@ -26,9 +26,10 @@ pub const VERSION: &CStr = c"1.5 kandelo-gl";
 pub const CLIENT_APIS: &CStr = c"OpenGL_ES";
 /// `EGL_EXT_create_context_robustness` (ruling G6): robust buffer access,
 /// which WebGL 2 guarantees, and a reset notification strategy, which
-/// `GL_EXT_robustness` reports.
-pub const DISPLAY_EXTENSIONS: &CStr =
-    c"EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_create_context_robustness";
+/// `GL_EXT_robustness` reports. The three sync extensions (slice 5 Task
+/// 5) are EGL sync objects over kgpu fences (`sync`).
+pub const DISPLAY_EXTENSIONS: &CStr = c"EGL_KHR_surfaceless_context EGL_KHR_no_config_context \
+    EGL_EXT_create_context_robustness EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync";
 /// The client extensions. `EGL_MESA_platform_surfaceless` needs EGL 1.5 or
 /// `EGL_EXT_platform_base`; the client version is 1.5, so the core
 /// `eglGetPlatformDisplay` serves it. `EGL_EXT_platform_base` is not
@@ -109,6 +110,7 @@ impl Driver {
                 for s in self.surfaces.values_mut() {
                     s.deleted = true;
                 }
+                self.terminate_syncs(dev);
                 self.reap(dev, "eglTerminate");
             }
             // Destroyed contexts whose work has retired since are freed

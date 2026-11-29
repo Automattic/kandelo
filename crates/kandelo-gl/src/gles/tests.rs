@@ -31,6 +31,14 @@ impl Gpu for Gl {
         self.waits += 1;
         self.dev.wait(kgpu, seqno, -1)
     }
+    fn wait_timeout(&mut self, kgpu: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32> {
+        self.waits += 1;
+        self.dev.wait(kgpu, seqno, timeout_ns)
+    }
+    fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32> {
+        self.waits += 1;
+        self.dev.fd_wait(fd, timeout_ns)
+    }
 }
 
 /// One driver shared by threads, as the global lock shares it.
@@ -43,6 +51,12 @@ impl Gpu for &Mutex<Gl> {
     }
     fn wait(&mut self, kgpu: u32, seqno: u64) -> Result<(), i32> {
         self.lock().unwrap().wait(kgpu, seqno)
+    }
+    fn wait_timeout(&mut self, kgpu: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32> {
+        self.lock().unwrap().wait_timeout(kgpu, seqno, timeout_ns)
+    }
+    fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32> {
+        self.lock().unwrap().fd_wait(fd, timeout_ns)
     }
 }
 
@@ -218,6 +232,15 @@ fn the_stream_is_the_encoder_s() {
             unreachable!()
         }
         fn fence_export(&mut self, _: u32, _: u64) -> Result<i32, i32> {
+            unreachable!()
+        }
+        fn fd_wait(&mut self, _: i32, _: i64) -> Result<(), i32> {
+            unreachable!()
+        }
+        fn fd_dup(&mut self, _: i32) -> Result<i32, i32> {
+            unreachable!()
+        }
+        fn fd_close(&mut self, _: i32) {
             unreachable!()
         }
     }

@@ -388,6 +388,13 @@ one world rebuild. The admission lists that name v2 (`crates/program-abi`,
 `crates/wasm-artifact`) are inputs of the fork-instrumentation tool, so
 fork-instrumented program packages rebuild once; no other package does.
 
+Slice 5 Task 5 implements op 6 (fence export) in the kernel. The op, its
+struct and the request were defined in Task 4, and no record kind, import,
+export or descriptor changed, so `HOST_ADAPTER_VERSION` 43, protocol 2 and
+the GPU shell interface 4 are unchanged. v2's wire contract is recorded in
+the kgpu2 entry's `wire` map of `abi/program-extensions.json`
+(`cargo xtask program-extensions --check` fails on any change to it).
+
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never

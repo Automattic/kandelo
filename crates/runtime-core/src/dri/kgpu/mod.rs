@@ -23,6 +23,39 @@
 //! Grouped programs only: the executor reaches guest memory through the
 //! group's shared backing, which a process outside a memory group does not
 //! have, so every op from such a process fails with `EOPNOTSUPP`.
+//!
+//! # Fences (ruling G8)
+//!
+//! `KGPU2_OP_FENCE_EXPORT` turns a point of a context's work into a kernel
+//! fence (`fence::Source::Kgpu`) in a `sync_file`, so a GPU completion can
+//! cross into every explicit-synchronization interface: `poll`, merges,
+//! sync objects, dma-buf implicit fences, KMS in-fences. Each kgpu context
+//! has its own fence context, and a fence's seqno is its submission's.
+//!
+//! A kgpu fence is pending until its submission retires, which the executor
+//! reports only once the GPU has completed it (protocol 2). D-17's
+//! created-signaled rule for host GL fences does not apply. The device
+//! keeps the exported fences that are still pending (`fences`) and signals
+//! them from the completions: `retire` with 0, a loss or reset with `-EIO`.
+//!
+//! Only the executor is satisfied by ring order: a display record or later
+//! submission queued behind a fence's submission in the one outbox runs
+//! after it, so it never waits (`Fence::ring_ordered_for_kgpu`). Every
+//! other consumer waits for retirement.
+//!
+//! A submission whose BOs carry pending fences of another source must wait
+//! for them before it commits (slice 5 Task 6 adds BO entries and that
+//! park). It parks rather than queueing because a committed submission
+//! takes its place in the device's single FIFO outbox, and holding one back
+//! there would stall every context and display record behind it.
+//! `dri/implicit_sync.rs`'s reason -- that no queue exists -- does not
+//! apply to kgpu, which has one. Why the park cannot deadlock (review M6):
+//! on a kgpu display machine the only pending fences of another source are
+//! KMS out-fences. Sync objects attach only signaled stubs, and host GL
+//! fences cannot exist because old-stack GL is refused there (G1). An
+//! out-fence completes at a vblank, from the GPU worker or, while the
+//! device is down, from the timer clock (G6, slice 5 Task 8a); neither
+//! depends on any guest thread or on the device being up.
 
 extern crate alloc;
 
@@ -45,6 +78,7 @@ use wasm_posix_shared::kgpu::{
 };
 use wasm_posix_shared::memory_group::ReceiptRecord;
 
+use crate::dri::fence::{Fence, Source as FenceSource};
 use crate::memory_group::MemoryGroups;
 use crate::memory_group::storage::{DevicePinId, DeviceRange};
 use crate::process::HostIO;
@@ -109,6 +143,10 @@ pub struct KgpuDevice {
     /// A reset has happened and the replacement executor has not yet
     /// been given the device state (`restart_replay`).
     replay_pending: bool,
+    /// Exported fences still pending, by (context, seqno): each signals
+    /// when a completion decides its point (ruling G8). Only points above
+    /// their context's `last_retired` are here.
+    fences: BTreeMap<(u32, u64), Fence>,
 }
 
 impl Default for KgpuDevice {
@@ -127,6 +165,7 @@ impl KgpuDevice {
             next_seqno: 1,
             resets: Vec::new(),
             replay_pending: false,
+            fences: BTreeMap::new(),
         }
     }
 
@@ -217,11 +256,13 @@ impl KgpuDevice {
     ///
     /// Each wakes the parked waiters it concerns through the parking
     /// owner's dirty-source set; `ProcessTable::kgpu_settle` decides them.
-    pub fn complete(&mut self, groups: &mut MemoryGroups, records: &[u8]) -> Result<(), Errno> {
+    /// The exported fences a record decides signal at `now_ns` (host
+    /// `CLOCK_MONOTONIC`), when the kernel learned of the completion.
+    pub fn complete(&mut self, groups: &mut MemoryGroups, records: &[u8], now_ns: i64) -> Result<(), Errno> {
         let batch = match self.parse_completions(records) {
             Ok(batch) => batch,
             Err(Errno::EINVAL) => {
-                self.fault(groups);
+                self.fault(groups, now_ns);
                 return Err(Errno::EINVAL);
             }
             Err(error) => return Err(error),
@@ -235,8 +276,10 @@ impl KgpuDevice {
                 continue;
             }
             match record.kind {
-                CompletionKind::Retired => self.retire(groups, record),
-                CompletionKind::ContextLost => self.lose(groups, record.context, true, record.status),
+                CompletionKind::Retired => self.retire(groups, record, now_ns),
+                CompletionKind::ContextLost => {
+                    self.lose(groups, record.context, true, record.status, now_ns)
+                }
                 CompletionKind::ContextReady => {}
                 // Refused by `parse_completions`.
                 CompletionKind::Vblank => {}
@@ -275,6 +318,11 @@ impl KgpuDevice {
                 context: id,
                 seqno: u64::MAX,
             });
+        }
+        // No submission of the dead executor will retire.
+        let now = i64::try_from(now_ns).unwrap_or(i64::MAX);
+        for (_, fence) in core::mem::take(&mut self.fences) {
+            fence.signal(-(Errno::EIO as i32), now);
         }
         // A request the host is retrying now fails for good, or (a create)
         // meets the missing renderer.
@@ -317,13 +365,28 @@ impl KgpuDevice {
     /// kernel's conclusion, not the executor's report, so nothing promises
     /// the executor has stopped touching drained work: those pins stay until
     /// a `Retired` covers them or the host resets the device.
-    fn fault(&mut self, groups: &mut MemoryGroups) {
+    fn fault(&mut self, groups: &mut MemoryGroups, now_ns: i64) {
         for id in self.contexts.ids() {
-            self.lose(groups, id, false, -(Errno::EIO as i32));
+            self.lose(groups, id, false, -(Errno::EIO as i32), now_ns);
         }
     }
 
-    fn retire(&mut self, groups: &mut MemoryGroups, record: Completion) {
+    /// Signal (with `error`) every pending exported fence of `context` at
+    /// or below `through`.
+    fn signal_fences(&mut self, context: u32, through: u64, error: i32, now_ns: i64) {
+        let due: Vec<(u32, u64)> = self
+            .fences
+            .range((context, 0)..=(context, through))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in due {
+            if let Some(fence) = self.fences.remove(&key) {
+                fence.signal(error, now_ns);
+            }
+        }
+    }
+
+    fn retire(&mut self, groups: &mut MemoryGroups, record: Completion, now_ns: i64) {
         let retired: Vec<u64> = self
             .in_flight
             .range(..=record.seqno)
@@ -340,6 +403,7 @@ impl KgpuDevice {
         if let Some(context) = self.contexts.get_mut(record.context) {
             context.last_retired = context.last_retired.max(record.seqno);
         }
+        self.signal_fences(record.context, record.seqno, 0, now_ns);
         note(WakeSource::KgpuSeqno {
             device: DEVICE,
             context: record.context,
@@ -353,8 +417,10 @@ impl KgpuDevice {
     /// is already gone from the table (its process exited with work in
     /// flight): the executor promises not to touch them. `status` is the
     /// loss's errno (the executor's, or `-EIO` for the kernel's own
-    /// conclusion), kept for `KGPU2_OP_CONTEXT_STATUS`.
-    fn lose(&mut self, groups: &mut MemoryGroups, id: u32, release: bool, status: i32) {
+    /// conclusion), kept for `KGPU2_OP_CONTEXT_STATUS`. The context's
+    /// pending exported fences fail with `-EIO` at `now_ns`, as its waits
+    /// do: its work will never be reported retired.
+    fn lose(&mut self, groups: &mut MemoryGroups, id: u32, release: bool, status: i32, now_ns: i64) {
         let mut dropped = self.queue.drop_submits(id);
         if release {
             dropped.extend(
@@ -369,6 +435,7 @@ impl KgpuDevice {
                 groups.device_unpin(work.group, work.pin);
             }
         }
+        self.signal_fences(id, u64::MAX, -(Errno::EIO as i32), now_ns);
         let Some(context) = self.contexts.get_mut(id) else {
             return;
         };
@@ -714,6 +781,56 @@ impl KgpuDevice {
         Ok(ParkOutcome::Done(0))
     }
 
+    /// `KGPU2_OP_FENCE_EXPORT`'s fence: point `seqno` of the caller's own
+    /// context, decided as a wait on it would be. A point that has retired
+    /// (or seqno 0, which names no work) is a signaled stub; one of a lost
+    /// context that had not retired is a fence failed with `-EIO`; a seqno
+    /// never assigned, or one the context will never reach, is `EINVAL`.
+    /// A pending point's fence is kept, so every export of it shares one
+    /// fence, until a completion decides it.
+    fn export_fence(&mut self, pid: u32, arg: &[u8], now_ns: i64) -> Result<Fence, Errno> {
+        let id = u32_at(arg, offset_of!(abi::KgpuFenceExport, context));
+        let seqno = u64_at(arg, offset_of!(abi::KgpuFenceExport, seqno));
+        if u32_at(arg, offset_of!(abi::KgpuFenceExport, flags)) != 0
+            || u32_at(arg, offset_of!(abi::KgpuFenceExport, pad)) != 0
+        {
+            return Err(Errno::EINVAL);
+        }
+        let context = self.contexts.owned(id, pid)?;
+        if seqno >= self.next_seqno {
+            return Err(Errno::EINVAL);
+        }
+        let (fence_context, timeline) = (context.fence_context, context.timeline.clone());
+        match self.decide_wait(id, seqno) {
+            Some(Ok(())) => Ok(Fence::stub(now_ns)),
+            Some(Err(Errno::EIO)) => {
+                let fence = Fence::pending(
+                    fence_context,
+                    seqno,
+                    "kgpu",
+                    crate::dri::fence::Timeline::Named(timeline),
+                    FenceSource::Kgpu { context: id, seqno },
+                );
+                fence.signal(-(Errno::EIO as i32), now_ns);
+                Ok(fence)
+            }
+            Some(Err(error)) => Err(error),
+            None => Ok(self
+                .fences
+                .entry((id, seqno))
+                .or_insert_with(|| {
+                    Fence::pending(
+                        fence_context,
+                        seqno,
+                        "kgpu",
+                        crate::dri::fence::Timeline::Named(timeline),
+                        FenceSource::Kgpu { context: id, seqno },
+                    )
+                })
+                .clone()),
+        }
+    }
+
     fn wait(
         &mut self,
         host: &mut dyn HostIO,
@@ -839,18 +956,28 @@ impl ProcessTable {
             abi::KGPU_OP_SUBMIT => device.submit(groups, host, caller, pid, interface, arg),
             abi::KGPU_OP_WAIT => device.wait(host, pid, tid, arg),
             abi::KGPU2_OP_CONTEXT_STATUS => device.status(pid, arg),
-            // Slice 5 Task 5.
-            _ => Err(Errno::EOPNOTSUPP),
+            abi::KGPU2_OP_FENCE_EXPORT => {
+                let now = crate::dri::sync_file::monotonic_now(host)?;
+                let fence = device.export_fence(pid, arg, now)?;
+                let proc = self.get_mut(pid).ok_or(Errno::ESRCH)?;
+                let file = crate::dri::sync_file::SyncFile::new(fence);
+                let fd = crate::dri::sync_file::install_fd(proc, file, true)?;
+                put_u32(arg, offset_of!(abi::KgpuFenceExport, fd), fd as u32);
+                Ok(ParkOutcome::Done(0))
+            }
+            _ => Err(Errno::EINVAL),
         }
     }
 
-    /// Apply completion records the host GPU adapter delivered.
-    pub fn kgpu_complete(&mut self, host: &dyn HostIO, records: &[u8]) -> Result<(), Errno> {
+    /// Apply completion records the host GPU adapter delivered. The fences
+    /// they decide are stamped with the host's `CLOCK_MONOTONIC` now.
+    pub fn kgpu_complete(&mut self, host: &mut dyn HostIO, records: &[u8]) -> Result<(), Errno> {
         let was_empty = self.kgpu_parts().0.queue.is_empty();
         self.kgpu_apply_retirements();
+        let now = crate::dri::sync_file::monotonic_now(host).unwrap_or(0);
         let (device, groups) = self.kgpu_parts();
-        let result = device.complete(groups, records);
-        self.kgpu_kick_if_filled(host, was_empty);
+        let result = device.complete(groups, records, now);
+        self.kgpu_kick_if_filled(&*host, was_empty);
         result
     }
 
@@ -1259,7 +1386,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let result = self.table.kgpu_complete(&self.host, &bytes);
+            let result = self.table.kgpu_complete(&mut self.host, &bytes);
             self.table.kgpu_settle(&self.host);
             result
         }
@@ -1919,10 +2046,10 @@ mod tests {
             )
             .unwrap();
         }
-        assert_eq!(f.table.kgpu_complete(&f.host, &batch), Err(Errno::EINVAL));
+        assert_eq!(f.table.kgpu_complete(&mut f.host, &batch), Err(Errno::EINVAL));
         assert_eq!(f.pinned(), 1, "no record of the batch applied");
         assert_eq!(
-            f.table.kgpu_complete(&f.host, &[0u8; abi::COMPLETION_SIZE - 1]),
+            f.table.kgpu_complete(&mut f.host, &[0u8; abi::COMPLETION_SIZE - 1]),
             Err(Errno::EINVAL),
             "a partial record"
         );
@@ -1937,7 +2064,7 @@ mod tests {
         f.drain();
         assert_eq!(
             f.table
-                .kgpu_complete(&f.host, &[0u8; abi::COMPLETION_SIZE - 1]),
+                .kgpu_complete(&mut f.host, &[0u8; abi::COMPLETION_SIZE - 1]),
             Err(Errno::EINVAL)
         );
         f.table.kgpu_settle(&f.host);
@@ -1978,14 +2105,14 @@ mod tests {
         let mut bytes = [0u8; abi::COMPLETION_SIZE];
         assert_eq!(encode_completion(&mut bytes, &completion), Ok(32));
         assert_eq!(abi::decode_completion(&bytes), Ok(completion));
-        assert_eq!(f.table.kgpu_complete(&f.host, &bytes), Ok(()));
+        assert_eq!(f.table.kgpu_complete(&mut f.host, &bytes), Ok(()));
         f.table.kgpu_settle(&f.host);
         assert_eq!(f.pinned(), 0);
         let mut arg = wait_arg(context, seqno, 0);
         assert_eq!(f.request(WAIT, &mut arg), Ok(ParkOutcome::Done(0)));
         // A protocol 1 (24-byte) completion is not a whole record.
         assert_eq!(
-            f.table.kgpu_complete(&f.host, &bytes[..24]),
+            f.table.kgpu_complete(&mut f.host, &bytes[..24]),
             Err(Errno::EINVAL)
         );
     }
@@ -2001,7 +2128,7 @@ mod tests {
         f.drain();
         let mut bytes = [0u8; abi::COMPLETION_SIZE];
         bytes[0] = 9;
-        assert_eq!(f.table.kgpu_complete(&f.host, &bytes), Err(Errno::EINVAL));
+        assert_eq!(f.table.kgpu_complete(&mut f.host, &bytes), Err(Errno::EINVAL));
         f.table.kgpu_settle(&f.host);
         for context in [first, second] {
             assert_eq!(f.submit(context, 0).0, Err(Errno::EIO), "context {context}");
@@ -2130,7 +2257,7 @@ mod tests {
                 },
             )
             .unwrap();
-            self.table.kgpu_complete(&self.host, &bytes).unwrap();
+            self.table.kgpu_complete(&mut self.host, &bytes).unwrap();
             self.table.kgpu_settle(&self.host);
         }
     }
@@ -2176,7 +2303,7 @@ mod tests {
         f.drain();
         // A malformed batch: the kernel's own conclusion, a device fault.
         assert_eq!(
-            f.table.kgpu_complete(&f.host, &[0u8; 3]),
+            f.table.kgpu_complete(&mut f.host, &[0u8; 3]),
             Err(Errno::EINVAL)
         );
         assert_eq!(f.status(context), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
@@ -2263,7 +2390,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_bo_entry_and_fence_export_answer_eopnotsupp_until_implemented() {
+    fn v2_bo_entry_answers_eopnotsupp_until_implemented() {
         let mut f = grouped();
         let mut arg = create_arg();
         f.request_v2(abi::KGPU2_OP_CONTEXT_CREATE, &mut arg).unwrap();
@@ -2292,13 +2419,6 @@ mod tests {
         assert_eq!(
             f.request_v2(abi::KGPU2_OP_SUBMIT, &mut submit_arg(context, 16, 1)),
             Err(Errno::EINVAL)
-        );
-        // Fence export (slice 5 Task 5).
-        let mut export = vec![0u8; core::mem::size_of::<abi::KgpuFenceExport>()];
-        export[0..4].copy_from_slice(&context.to_le_bytes());
-        assert_eq!(
-            f.request_v2(abi::KGPU2_OP_FENCE_EXPORT, &mut export),
-            Err(Errno::EOPNOTSUPP)
         );
         assert_eq!(f.pinned(), 0);
         assert!(f.drain().is_empty());
@@ -2365,5 +2485,192 @@ mod tests {
         );
         assert_eq!(f.status(v1), Ok((0, abi::KGPU_RESET_NONE)));
         assert_eq!(f.pinned(), 0);
+    }
+
+    // ---- kgpu fences (slice 5 Task 5, ruling G8) ----
+
+    fn export_arg(context: u32, seqno: u64) -> Vec<u8> {
+        let mut arg = vec![0u8; core::mem::size_of::<abi::KgpuFenceExport>()];
+        arg[0..4].copy_from_slice(&context.to_le_bytes());
+        arg[8..16].copy_from_slice(&seqno.to_le_bytes());
+        arg
+    }
+
+    impl<H: HostIO> Fixture<H> {
+        /// `KGPU2_OP_FENCE_EXPORT`: the new `sync_file` descriptor.
+        fn export(&mut self, context: u32, seqno: u64) -> Result<i32, Errno> {
+            let mut arg = export_arg(context, seqno);
+            self.request_v2(abi::KGPU2_OP_FENCE_EXPORT, &mut arg)?;
+            Ok(i32::from_le_bytes(arg[16..20].try_into().unwrap()))
+        }
+
+        /// The fence the `sync_file` at `fd` holds.
+        fn fence_of(&self, fd: i32) -> crate::dri::fence::Fence {
+            let proc = self.table.get(self.pid).unwrap();
+            crate::dri::sync_file::from_fd(proc, fd)
+                .expect("a sync_file")
+                .fence()
+                .clone()
+        }
+
+        /// `poll(2)` readiness of the `sync_file` at `fd`.
+        fn readable(&self, fd: i32) -> bool {
+            let proc = self.table.get(self.pid).unwrap();
+            crate::dri::sync_file::from_fd(proc, fd).unwrap().poll_readable()
+        }
+
+        /// One submit and its drain: the executor has the work.
+        fn submit_drained(&mut self, context: u32) -> u64 {
+            let (result, seqno) = self.submit(context, 0);
+            assert_eq!(result, Ok(ParkOutcome::Done(0)));
+            self.drain();
+            seqno
+        }
+    }
+
+    use crate::dri::fence::{Status, SwTimeline, Timeline};
+
+    #[test]
+    fn kgpu_fence_pending_until_retired() {
+        let mut f = grouped();
+        let context = f.create();
+        f.drain();
+        let first = f.submit_drained(context);
+        let second = f.submit_drained(context);
+        let fd1 = f.export(context, first).unwrap();
+        let fd2 = f.export(context, second).unwrap();
+        let (a, b) = (f.fence_of(fd1), f.fence_of(fd2));
+        // Pending until the submission retires: not created signaled, as
+        // the D-17 host GL fence on the shared context is.
+        assert_eq!(a.status(), Status::Pending);
+        assert_eq!(b.status(), Status::Pending);
+        // One fence context per kgpu context, its seqnos the submissions'.
+        assert_eq!(a.context(), b.context());
+        assert_eq!((a.seqno(), b.seqno()), (first, second));
+        assert_eq!(a.driver_name(), "kgpu");
+        assert_eq!(a.timeline_name(), alloc::format!("kgpu-{context}"));
+        // A second export of the same point shares its fence.
+        let again = f.export(context, first).unwrap();
+        assert!(f.fence_of(again).ptr_eq(&a));
+        // Another context's fences are on another fence context.
+        let other = f.create();
+        f.drain();
+        let theirs = f.submit_drained(other);
+        let fd3 = f.export(other, theirs).unwrap();
+        assert_ne!(f.fence_of(fd3).context(), a.context());
+        // Retiring the first signals it, with no error, and not the second.
+        crate::dri::fence::take_wake();
+        f.complete(CompletionKind::Retired, context, first).unwrap();
+        assert!(matches!(a.status(), Status::Signaled { error: 0, .. }));
+        assert_eq!(b.status(), Status::Pending);
+        assert!(crate::dri::fence::take_wake(), "a signal retries parked pollers");
+        // A retirement covers every earlier point of its context.
+        f.complete(CompletionKind::Retired, context, second).unwrap();
+        assert!(matches!(b.status(), Status::Signaled { error: 0, .. }));
+        assert_eq!(f.fence_of(fd3).status(), Status::Pending);
+    }
+
+    #[test]
+    fn kgpu_fence_errors_on_loss_and_reset() {
+        let mut f = grouped();
+        let lost = f.create();
+        let other = f.create();
+        f.drain();
+        let done = f.submit_drained(lost);
+        let a = f.submit_drained(lost);
+        let b = f.submit_drained(other);
+        f.complete(CompletionKind::Retired, lost, done).unwrap();
+        let (fa, fb) = (f.export(lost, a).unwrap(), f.export(other, b).unwrap());
+        // The executor loses one context: its pending fences fail with
+        // EIO; the other context's are untouched.
+        f.lose_with(lost, EPROTO);
+        assert_eq!(f.fence_of(fa).status().get_status(), EIO);
+        assert_eq!(f.fence_of(fb).status(), Status::Pending);
+        // Work retired before the loss still exports as a success, and a
+        // later point of the lost context as a fence failed with EIO.
+        let stub = f.export(lost, done).unwrap();
+        assert_eq!(f.fence_of(stub).status().get_status(), 1);
+        let late = f.export(lost, a).unwrap();
+        assert_eq!(f.fence_of(late).status().get_status(), EIO);
+        // A device reset fails every pending fence with EIO.
+        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
+        assert_eq!(f.fence_of(fb).status().get_status(), EIO);
+    }
+
+    #[test]
+    fn fence_export_sync_file_polls_ready_after_retire() {
+        let mut f = grouped();
+        let context = f.create();
+        f.drain();
+        let seqno = f.submit_drained(context);
+        let fd = f.export(context, seqno).unwrap();
+        // A close-on-exec, read-only sync_file.
+        let proc = f.table.get(f.pid).unwrap();
+        assert_eq!(
+            proc.fd_table.get(fd).unwrap().fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC,
+            wasm_posix_shared::fd_flags::FD_CLOEXEC
+        );
+        assert!(!f.readable(fd), "not ready while the GPU has the work");
+        f.complete(CompletionKind::Retired, context, seqno).unwrap();
+        assert!(f.readable(fd), "ready once the submission retired");
+        // Export is a model answer: it queues nothing for the executor.
+        assert!(f.drain().is_empty());
+    }
+
+    #[test]
+    fn export_retired_seqno_is_signaled_stub() {
+        let mut f = grouped();
+        let context = f.create();
+        f.drain();
+        let seqno = f.submit_drained(context);
+        f.complete(CompletionKind::Retired, context, seqno).unwrap();
+        let fd = f.export(context, seqno).unwrap();
+        assert!(f.readable(fd));
+        assert_eq!(f.fence_of(fd).status().get_status(), 1);
+        // Seqno 0 names no work: as a wait on it, it has completed.
+        let zero = f.export(context, 0).unwrap();
+        assert_eq!(f.fence_of(zero).status().get_status(), 1);
+        // A seqno never assigned, or one this context will never reach.
+        assert_eq!(f.export(context, seqno + 1), Err(Errno::EINVAL));
+        let other = f.create();
+        f.drain();
+        let theirs = f.submit_drained(other);
+        assert_eq!(f.export(context, theirs), Err(Errno::EINVAL));
+        // Only the owner exports; a destroyed context is gone; flags and
+        // padding must be zero.
+        assert_eq!(f.export(999, 1), Err(Errno::ENOENT));
+        let mut flagged = export_arg(context, seqno);
+        flagged[4] = 1;
+        assert_eq!(f.request_v2(abi::KGPU2_OP_FENCE_EXPORT, &mut flagged), Err(Errno::EINVAL));
+        let mut padded = export_arg(context, seqno);
+        padded[20] = 1;
+        assert_eq!(f.request_v2(abi::KGPU2_OP_FENCE_EXPORT, &mut padded), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn merge_kgpu_with_sw_fence_waits_for_both() {
+        let mut f = grouped();
+        let context = f.create();
+        f.drain();
+        let seqno = f.submit_drained(context);
+        let fd = f.export(context, seqno).unwrap();
+        let kgpu = f.fence_of(fd);
+        let mut timeline = SwTimeline::new("sw_sync", Timeline::Static("merge"));
+        let sw = timeline.create_fence(1, 0);
+        let merged = crate::dri::fence::Fence::merge(&[kgpu.clone(), sw.clone()]);
+        timeline.inc(1, 5);
+        assert_eq!(merged.status(), Status::Pending, "the kgpu point has not retired");
+        f.complete(CompletionKind::Retired, context, seqno).unwrap();
+        assert!(merged.is_signaled());
+        // The other order.
+        let next = f.submit_drained(context);
+        let fd = f.export(context, next).unwrap();
+        let kgpu = f.fence_of(fd);
+        let sw = timeline.create_fence(2, 0);
+        let merged = crate::dri::fence::Fence::merge(&[kgpu, sw]);
+        f.complete(CompletionKind::Retired, context, next).unwrap();
+        assert_eq!(merged.status(), Status::Pending, "the software point has not signaled");
+        timeline.inc(1, 6);
+        assert!(merged.is_signaled());
     }
 }

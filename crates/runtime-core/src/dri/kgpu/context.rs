@@ -11,6 +11,7 @@
 extern crate alloc;
 
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 
 use wasm_posix_shared::Errno;
@@ -41,6 +42,12 @@ pub struct Context {
     pub lost_status: i32,
     /// The first loss's `KGPU_RESET_*` class.
     pub reset: u32,
+    /// The fence context of the context's exported fences
+    /// (`fence::context_alloc` at create): one timeline per kgpu context,
+    /// whose seqnos are its submissions', so a merge keeps the later point.
+    pub fence_context: u64,
+    /// That timeline's name, `kgpu-<id>` (`SYNC_IOC_FILE_INFO`).
+    pub timeline: Rc<str>,
 }
 
 impl Context {
@@ -94,6 +101,8 @@ impl Contexts {
                 detached: false,
                 lost_status: 0,
                 reset: wasm_posix_shared::kgpu::KGPU_RESET_NONE,
+                fence_context: crate::dri::fence::context_alloc(),
+                timeline: Rc::from(alloc::format!("kgpu-{id}")),
             },
         );
         Ok(id)

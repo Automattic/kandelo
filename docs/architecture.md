@@ -7219,6 +7219,34 @@ signal is a kernel invariant violation and stops the kernel. Sources:
   The host learns of new work, and of fences the kernel released, only from
   the coalesced `IDX_FENCE_HOST_WORK` wake event, so a machine with no
   waited separate-context fence does no fence work at all.
+- *kgpu*: a kgpu submission (Rust GPU slice 5, ruling G8). The new stack's
+  driver turns a point of a context's work into a fence with
+  `KGPU2_OP_FENCE_EXPORT` (`crates/runtime-core/src/dri/kgpu`). Each kgpu
+  context has its own fence context, its seqnos the submissions', and
+  `SYNC_IOC_FILE_INFO` names the driver `kgpu` and the timeline
+  `kgpu-<context>`. **D-17 does not apply**: a kgpu fence is pending
+  until its submission retires, which the executor reports only once the
+  GPU has completed it (protocol 2), and the kernel signals it then from
+  the completion, stamped with the time the kernel learned of it. A
+  context loss or device reset fails it with `-EIO`. Only the executor's
+  own consumers may treat it as complete earlier, by ring order: a display
+  record or later submission queued behind its submission in the device's
+  one FIFO outbox runs after it (`Fence::ring_ordered_for_kgpu`). Every
+  other consumer -- `poll`, a `sync_file` merge, sync-object waits, the
+  implicit-sync gates, KMS on a machine whose presenter is the kernel
+  worker's, the CPU -- sees it pending until retirement. A submission whose
+  BOs carry pending fences of another source will park its thread before
+  it commits (slice 5 Task 6, with BO entries): a committed submission
+  takes its place in the single FIFO, so holding one back there would
+  stall every context and display record behind it. That park cannot
+  deadlock for a reason of its own, not the GL gate's "no queue" one
+  below: on a kgpu display machine the only pending fences of another
+  source are KMS out-fences (sync objects attach signaled stubs, and
+  old-stack GL, the only producer of host GL fences, is refused there), and
+  an out-fence completes at a vblank, from the GPU worker or, while the
+  device is down, from the timer clock (G6, Task 8a), never from a guest
+  thread. `out_fence_completes_while_kgpu_device_is_down` pins the kernel
+  half; Task 8a's `flip_completes_while_device_down` the display half.
 
 **Waking waiters.** A signal (or a sync object gaining a fence) queues one
 coalesced `TYPE_READABLE` wake record with the reserved index
@@ -7274,8 +7302,9 @@ reports `POLLIN` once writers have signaled and `POLLOUT` once every fence
 has. A KMS plane update without an explicit `IN_FENCE_FD` waits for its
 framebuffer buffer's unsignaled writers, as `drm_gem_plane_helper_prepare_fb`
 does (an explicit in-fence overrides them); while no buffer holds a fence
-that costs one integer test per commit. GL rendering adds no implicit
-fences: under D-17 it is complete in submission order.
+that costs one integer test per commit. Old-stack GL rendering adds no
+implicit fences: under D-17 it is complete in submission order. (kgpu
+submissions add theirs with BO entries, slice 5 Task 6.)
 
 GL work waits for implicit fences too, as a Linux driver makes a job that
 reads a buffer wait for its writers and a job that writes it wait for every
@@ -9118,7 +9147,19 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   thread is inside an EGL or GL call is outside what POSIX allows a child
   to rely on. If `pthread_atfork` fails, the driver reports it and retries
   at the next `eglInitialize`; a child forked meanwhile reuses the parent's
-  context ids, which the kernel refuses.
+  context ids, which the kernel refuses. Its EGL syncs' fds (an imported
+  `sync_file`, a native fence's export) stay open in the child with them.
+- **EGL syncs.** `EGL_KHR_reusable_sync` is not exposed, and
+  `EGL_SYNC_CL_EVENT` (EGL 1.5 core, which needs OpenCL) is
+  `EGL_BAD_PARAMETER`. A sync destroyed while another thread waits on it
+  is not signaled early, as EGL 1.5 says a waiter is woken "as if
+  signaled": the wait continues until the condition holds, as Mesa's fence
+  syncs do. Fence timestamps are the time the kernel learned of the
+  retirement, not the GPU's completion time, which WebGL does not report.
+- **Foreign fences on BOs wait for BOs.** Until slice 5 Task 6 gives
+  submissions BO entries, no kgpu submission can name a buffer carrying
+  another source's fence, so the submit-time park of ruling G8 and its
+  display-machine half (Task 8a) are not yet exercised end to end.
 
 ## Signal Subsystem
 

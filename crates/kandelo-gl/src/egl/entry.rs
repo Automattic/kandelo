@@ -49,6 +49,7 @@ use crate::gles::{
 };
 use crate::gles::{glGetGraphicsResetStatusEXT, glGetnUniformfvEXT, glGetnUniformivEXT, glReadnPixelsEXT};
 use crate::kgpu::KgpuDevice;
+use alloc::vec::Vec;
 use core::ffi::{CStr, c_char, c_void};
 
 static DRIVER: DriverLock<Driver> = DriverLock::new(Driver::new());
@@ -408,6 +409,90 @@ pub extern "C" fn eglReleaseThread() -> EGLBoolean {
     with_driver(|d, dev| d.release_thread(dev))
 }
 
+// --- Sync objects (EGL 1.5 §3.8; `super::sync`) ---------------------------
+
+/// # Safety
+/// `attrib_list` is NULL or `EGL_NONE`-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglCreateSync(dpy: Handle, type_: EGLenum, attrib_list: *const EGLAttrib) -> Handle {
+    let attribs = unsafe { self::attrib_list(attrib_list, EGL_NONE as EGLAttrib) };
+    h(with_driver(|d, dev| d.create_sync(dev, dpy as usize, type_, attribs)))
+}
+
+/// EGL_KHR_fence_sync's form, with `EGLint` attributes.
+///
+/// # Safety
+/// `attrib_list` is NULL or `EGL_NONE`-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglCreateSyncKHR(dpy: Handle, type_: EGLenum, attrib_list: *const EGLint) -> Handle {
+    let attribs: Vec<EGLAttrib> =
+        unsafe { self::attrib_list(attrib_list, EGL_NONE) }.iter().map(|&v| v as EGLAttrib).collect();
+    h(with_driver(|d, dev| d.create_sync(dev, dpy as usize, type_, &attribs)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglDestroySync(dpy: Handle, sync: Handle) -> EGLBoolean {
+    with_driver(|d, dev| d.destroy_sync(dev, dpy as usize, sync as usize))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglDestroySyncKHR(dpy: Handle, sync: Handle) -> EGLBoolean {
+    eglDestroySync(dpy, sync)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglClientWaitSync(dpy: Handle, sync: Handle, flags: EGLint, timeout: u64) -> EGLint {
+    super::sync::client_wait_sync(&mut crate::gles::Global, dpy as usize, sync as usize, flags, timeout)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglClientWaitSyncKHR(dpy: Handle, sync: Handle, flags: EGLint, timeout: u64) -> EGLint {
+    eglClientWaitSync(dpy, sync, flags, timeout)
+}
+
+/// # Safety
+/// `value` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglGetSyncAttrib(dpy: Handle, sync: Handle, attribute: EGLint, value: *mut EGLAttrib) -> EGLBoolean {
+    let value = unsafe { value.as_mut() };
+    with_driver(|d, dev| d.get_sync_attrib(dev, dpy as usize, sync as usize, attribute, value))
+}
+
+/// EGL_KHR_fence_sync's form, answering an `EGLint`.
+///
+/// # Safety
+/// `value` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglGetSyncAttribKHR(dpy: Handle, sync: Handle, attribute: EGLint, value: *mut EGLint) -> EGLBoolean {
+    let value = unsafe { value.as_mut() };
+    with_driver(|d, dev| {
+        let mut wide: EGLAttrib = 0;
+        let ok = d.get_sync_attrib(dev, dpy as usize, sync as usize, attribute, value.is_some().then_some(&mut wide));
+        if ok == EGL_TRUE as EGLBoolean
+            && let Some(value) = value
+        {
+            *value = wide as EGLint;
+        }
+        ok
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglWaitSync(dpy: Handle, sync: Handle, flags: EGLint) -> EGLBoolean {
+    super::sync::wait_sync(&mut crate::gles::Global, dpy as usize, sync as usize, flags)
+}
+
+/// EGL_KHR_wait_sync's form, which answers an `EGLint`.
+#[unsafe(no_mangle)]
+pub extern "C" fn eglWaitSyncKHR(dpy: Handle, sync: Handle, flags: EGLint) -> EGLint {
+    eglWaitSync(dpy, sync, flags) as EGLint
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglDupNativeFenceFDANDROID(dpy: Handle, sync: Handle) -> EGLint {
+    with_driver(|d, dev| d.dup_native_fence_fd(dev, dpy as usize, sync as usize))
+}
+
 /// `void (*)(void)`, as `eglGetProcAddress` returns it.
 pub type Proc = unsafe extern "C" fn();
 
@@ -442,6 +527,9 @@ procs! {
     eglSwapInterval, eglWaitClient, eglReleaseThread, eglGetProcAddress, eglCreateWindowSurface,
     eglCreatePixmapSurface, eglCreatePbufferFromClientBuffer, eglBindTexImage, eglReleaseTexImage,
     eglSurfaceAttrib, eglCopyBuffers, eglWaitGL, eglWaitNative,
+    eglCreateSync, eglDestroySync, eglClientWaitSync, eglGetSyncAttrib, eglWaitSync,
+    eglCreateSyncKHR, eglDestroySyncKHR, eglClientWaitSyncKHR, eglGetSyncAttribKHR, eglWaitSyncKHR,
+    eglDupNativeFenceFDANDROID,
     glGetError, glGetString, glGetBooleanv, glGetIntegerv, glGetFloatv, glViewport, glClearColor,
     glClear, glReadPixels, glFlush, glFinish, glActiveTexture, glBindBuffer, glBindFramebuffer,
     glBindRenderbuffer, glBindTexture, glBlendColor, glBlendEquation, glBlendEquationSeparate, glBlendFunc,

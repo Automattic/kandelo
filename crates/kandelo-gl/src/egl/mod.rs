@@ -16,9 +16,12 @@
 //!
 //! The model makes no kgpu call except where the GPU must act: the
 //! `eglInitialize` probe (create and destroy one context), `eglCreateContext`
-//! and the destruction of a context, and submissions when a context is
+//! and the destruction of a context, submissions when a context is
 //! flushed (released by `eglMakeCurrent`, `eglSwapBuffers`, `eglWaitClient`,
-//! surface destruction). Nothing here waits. Queries never reach the device.
+//! surface destruction, `eglCreateSync`), and sync objects' status polls,
+//! fence exports and waits (`sync`). Only `eglClientWaitSync` and
+//! `eglWaitSync` on a `sync_file` wait, with the driver lock released.
+//! Other queries never reach the device.
 //!
 //! Skeleton limits (docs/plans/2026-11-28-rust-gpu-slice2-plan.md):
 //! surfaceless platform and pbuffers only; no share contexts; a surface's
@@ -30,6 +33,7 @@ pub mod context;
 pub mod display;
 mod entry;
 pub mod surface;
+pub mod sync;
 pub mod thread;
 #[cfg(test)]
 mod tests;
@@ -215,6 +219,25 @@ egl_tokens! {
     EGL_OPENVG_IMAGE = 0x3096;
 
     EGL_PLATFORM_SURFACELESS_MESA = 0x31DD;
+
+    // Sync objects (EGL 1.5 §3.8, EGL_KHR_fence_sync, EGL_KHR_wait_sync,
+    // EGL_ANDROID_native_fence_sync).
+    EGL_SYNC_PRIOR_COMMANDS_COMPLETE = 0x30F0;
+    EGL_SYNC_STATUS = 0x30F1;
+    EGL_SIGNALED = 0x30F2;
+    EGL_UNSIGNALED = 0x30F3;
+    EGL_TIMEOUT_EXPIRED = 0x30F5;
+    EGL_CONDITION_SATISFIED = 0x30F6;
+    EGL_SYNC_TYPE = 0x30F7;
+    EGL_SYNC_CONDITION = 0x30F8;
+    EGL_SYNC_FENCE = 0x30F9;
+    EGL_SYNC_REUSABLE_KHR = 0x30FA;
+    EGL_SYNC_CL_EVENT = 0x30FE;
+    EGL_SYNC_FLUSH_COMMANDS_BIT = 0x0001;
+    EGL_SYNC_NATIVE_FENCE_ANDROID = 0x3144;
+    EGL_SYNC_NATIVE_FENCE_FD_ANDROID = 0x3145;
+    EGL_SYNC_NATIVE_FENCE_SIGNALED_ANDROID = 0x3146;
+    EGL_NO_NATIVE_FENCE_FD_ANDROID = -1;
 }
 
 /// `EGL_DEFAULT_DISPLAY`, `EGL_NO_DISPLAY`, `EGL_NO_CONTEXT`,
@@ -223,6 +246,9 @@ pub const NO_HANDLE: usize = 0;
 /// The one display's handle.
 pub const DISPLAY: usize = 1;
 
+/// Syncs take tag 0: their counter starts at 1, so no sync is the null
+/// handle.
+const TAG_SYNC: usize = 0;
 const TAG_CONFIG: usize = 1;
 const TAG_CONTEXT: usize = 2;
 const TAG_SURFACE: usize = 3;
@@ -254,8 +280,11 @@ pub struct Driver {
     epoch: u32,
     next_context: usize,
     next_surface: usize,
+    next_sync: usize,
     contexts: BTreeMap<usize, Context>,
     surfaces: BTreeMap<usize, Surface>,
+    /// EGL sync objects (`sync`).
+    syncs: BTreeMap<usize, sync::Sync>,
     /// Destroyed contexts' command buffers whose submissions have not all
     /// retired, each with its kgpu context still undestroyed (Ruling S13,
     /// `gles::cmdbuf`). `poll_retiring` frees each, then destroys its
@@ -302,8 +331,10 @@ impl Driver {
             epoch: 0,
             next_context: 1,
             next_surface: 1,
+            next_sync: 1,
             contexts: BTreeMap::new(),
             surfaces: BTreeMap::new(),
+            syncs: BTreeMap::new(),
             retiring: Vec::new(),
             #[cfg(test)]
             _drop_probe: DropProbe,

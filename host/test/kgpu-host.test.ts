@@ -71,7 +71,7 @@ beforeAll(async () => {
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-host', grouped(new URL('./fixtures/kgpu-host.c', import.meta.url), [streamInclude]), 0o755);
-    for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo', 'kgpu-egl-triangle', 'kgpu-egl-robust']) {
+    for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo', 'kgpu-egl-triangle', 'kgpu-egl-robust', 'kgpu-egl-fence']) {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }
     fs.writeFile('/bin/kgpu-egl-state', grouped(new URL('./fixtures/kgpu-egl-state.c', import.meta.url), [glArchive]), 0o755);
@@ -369,6 +369,20 @@ describe('kandelo-gl on the kgpu host', () => {
     expect(finish).toBeGreaterThanOrEqual(190);
     expect(readback).toBeLessThan(190);
     expect(r.stdout.endsWith('finish ok\n')).toBe(true);
+    expect(r.pinnedAfter).toBe(0);
+    expect(r.status.resets).toBe(0);
+  }, 240_000);
+
+  it('native_fence_fd_polls_ready_after_retirement', async () => {
+    // Ruling G8: an EGL native fence is a kgpu fence in a sync_file. It is
+    // pending until its submission retires, which here waits for the
+    // double's held WebGL fence (500 ms): a zero-timeout poll() finds it
+    // not ready, an unbounded one returns once the GPU has completed.
+    const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-fence', double: '?fences=hold500' });
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.stdout).toMatch(/^driver kgpu timeline kgpu-\d+$/m);
+    expect(r.stdout).toContain('poll0 0\npoll 1\nstatus signaled\nwait satisfied\n');
+    expect(r.stdout.endsWith('fence ok\n')).toBe(true);
     expect(r.pinnedAfter).toBe(0);
     expect(r.status.resets).toBe(0);
   }, 240_000);
