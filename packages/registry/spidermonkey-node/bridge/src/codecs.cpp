@@ -463,6 +463,13 @@ Local<Value> Argument(Isolate* isolate, int index) {
   auto& f = Current(isolate); MOZ_RELEASE_ASSERT(f.arguments);
   JS::RootedValue value(f.cx, f.arguments->get(index)); return f.OwnValue(value);
 }
+namespace {
+void ReturnRaw(Isolate* isolate,const JS::Value& value) {
+  auto& f=Current(isolate);if(JS_IsExceptionPending(f.cx))return;
+  CHECK(f.arguments || f.propertyHolder);
+  f.callbackReturn.set(value);
+}
+}
 void Return(Isolate* isolate, Local<Value> value) {
   if (!value.IsEmpty()) ReturnRaw(isolate, Input(value));
 }
@@ -513,12 +520,12 @@ struct CatchScope {
       // that real engine failure rather than clearing it or reporting success.
       return;
     }
-    bridge::MaybeAbortOnUncaught(&state.isolate,pending.exception(),pending.stack());
+    bridge::NativeExceptionServices::MaybeAbortOnUncaught(&state.isolate,pending.exception(),pending.stack());
     exception=pending.exception();stack=pending.stack();status=pendingStatus;
     JS_ClearPendingException(cx);
     if(verbose&&status!=JS::ExceptionStatus::OutOfMemory){
       JS::RootedValue value(cx,exception);JS::RootedObject frames(cx,stack);
-      (void)bridge::ReportNativeException(&state.isolate,value,frames);
+      (void)bridge::NativeExceptionServices::ReportNativeException(&state.isolate,value,frames);
     }
   }
   ~CatchScope() {
@@ -553,13 +560,13 @@ static void CompleteNativeApiException(State& state,bool pendingAtEntry) {
       !JS_IsExceptionPending(cx)||cx->exceptionStatus()==JS::ExceptionStatus::OutOfMemory)return;
   JS::ExceptionStack pending(cx);
   if(!JS::GetPendingExceptionStack(cx,&pending))return;
-  bridge::MaybeAbortOnUncaught(&state.isolate,pending.exception(),pending.stack());
+  bridge::NativeExceptionServices::MaybeAbortOnUncaught(&state.isolate,pending.exception(),pending.stack());
   // V8 reports an uncaught API failure with a clean exception state, then
   // clears the internal exception on return. Original Node listeners own
   // process._fatalException, output and exit policy. Preserve a new failure
   // from reporting, or the original failure if no listener could handle it.
   JS::AutoSaveExceptionState saved(cx);
-  const bool reported=bridge::ReportNativeException(&state.isolate,pending.exception(),pending.stack());
+  const bool reported=bridge::NativeExceptionServices::ReportNativeException(&state.isolate,pending.exception(),pending.stack());
   if(!reported&&!JS_IsExceptionPending(cx)&&!cx->isNativeExecutionTerminating())saved.restore();
   else saved.drop();
 }

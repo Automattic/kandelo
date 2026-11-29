@@ -557,7 +557,7 @@ bool AccessStack(JSContext* cx, const JS::CallArgs& args, bool set) {
         preparing = true;
         auto clear = mozilla::MakeScopeExit([&] { preparing = false; });
         bool handled=false;
-        if(!v8::bridge::PrepareNativeStack(cx,key,trace,&handled,&result))return false;
+        if(!v8::bridge::NativeExceptionServices::PrepareNativeStack(cx,key,trace,&handled,&result))return false;
         if(!handled){
         JS::RootedValue callback(cx, JS::GetReservedSlot(state, PrepareCallback));
         if (callback.isObject()) {

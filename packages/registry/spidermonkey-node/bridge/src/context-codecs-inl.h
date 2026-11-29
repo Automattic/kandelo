@@ -567,10 +567,10 @@ bool ReportMicrotaskException(Isolate* isolate){
   if(cx->exceptionStatus()==JS::ExceptionStatus::OutOfMemory)FatalOutOfMemory(isolate,"Microtask execution",true);
   if(!JS::CurrentGlobalOrNull(cx))return false;
   JS::ExceptionStack stack(cx);if(!JS::StealPendingExceptionStack(cx,&stack))return false;
-  MaybeAbortOnUncaught(isolate,stack.exception(),stack.stack());
-  return ReportNativeException(isolate,stack.exception(),stack.stack());
+  NativeExceptionServices::MaybeAbortOnUncaught(isolate,stack.exception(),stack.stack());
+  return NativeExceptionServices::ReportNativeException(isolate,stack.exception(),stack.stack());
 }
-void MaybeAbortOnUncaught(Isolate* isolate,JS::HandleValue error,JS::HandleObject stack){
+void NativeExceptionServices::MaybeAbortOnUncaught(Isolate* isolate,JS::HandleValue error,JS::HandleObject stack){
   if(!AbortOnUncaughtEnabled())return;
   auto state=isolate->owner.lock();CHECK(state&&isolate->native_);state->AssertForeground();
   auto* cx=state->cx;if(cx->isNativeExecutionTerminating())return;
@@ -584,7 +584,7 @@ void MaybeAbortOnUncaught(Isolate* isolate,JS::HandleValue error,JS::HandleObjec
   }
   kandelo_v8_graceful_fatal("Aborting on uncaught JavaScript exception");
 }
-bool ReportNativeException(Isolate* isolate,JS::HandleValue error,JS::HandleObject saved){
+bool NativeExceptionServices::ReportNativeException(Isolate* isolate,JS::HandleValue error,JS::HandleObject saved){
   auto state=isolate->owner.lock();CHECK(state&&isolate->native_);state->AssertForeground();
   auto* cx=state->cx;auto& listeners=isolate->native_->messageListeners;
   if(listeners.empty()||!JS::CurrentGlobalOrNull(cx))return false;
@@ -723,7 +723,7 @@ Local<Context> Context::New(Isolate* isolate,ExtensionConfiguration* extensions,
     intercepted?&nativeInterceptedGlobalClass:&nativeNodeGlobalClass,
     nullptr,JS::DontFireOnNewGlobalHook,options));
   if(!global)return {};
-  bridge::ApplyUncaughtStackCapture(isolate,JS::GetObjectRealmOrNull(global));
+  bridge::NativeExceptionServices::ApplyUncaughtStackCapture(isolate,JS::GetObjectRealmOrNull(global));
   auto context=frame.OwnContext(global);Context::Scope home(context);
   JS::RootedObject storage(frame.cx,EnsureContextEmbedderStorage(frame,*context.operator->()));
   if(intercepted){

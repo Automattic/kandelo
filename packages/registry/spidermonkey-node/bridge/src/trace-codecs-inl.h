@@ -9,11 +9,6 @@ Local<Value> True(Isolate* isolate) { return Boolean::New(isolate,true); }
 Local<Value> False(Isolate* isolate) { return Boolean::New(isolate,false); }
 Local<Value> Factory::undefined_value() { return Undefined(isolate); }
 Local<Object> Receiver(Isolate* isolate) { auto& f=Current(isolate);CHECK(f.receiver.isObject());return f.Own<Object>(f.receiver); }
-void ReturnRaw(Isolate* isolate,const JS::Value& value) {
-  auto& f=Current(isolate);if(JS_IsExceptionPending(f.cx))return;
-  CHECK(f.arguments || f.propertyHolder);
-  f.callbackReturn.set(value);
-}
 MaybeLocal<Value> Object::Get(Local<Context> context,Local<Value> property) {
   auto& f=Current(context->isolate);
   if (f.state->deliveringWeakCallback) {

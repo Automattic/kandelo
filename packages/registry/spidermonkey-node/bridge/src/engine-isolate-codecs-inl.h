@@ -367,10 +367,10 @@ void Isolate::SetCaptureStackTraceForUncaughtExceptions(bool capture,int limit,S
   // SpiderMonkey otherwise stops retaining primitive throw stacks after a
   // heuristic quota. Node's explicit capture setting must keep every throw.
   if(data.cx)for(js::RealmsIter realm(data.cx->runtime());!realm.done();realm.next())
-    bridge::ApplyUncaughtStackCapture(this,realm);
+    bridge::NativeExceptionServices::ApplyUncaughtStackCapture(this,realm);
 }
 namespace bridge {
-void ApplyUncaughtStackCapture(Isolate* isolate,JS::Realm* realm){
+void NativeExceptionServices::ApplyUncaughtStackCapture(Isolate* isolate,JS::Realm* realm){
   CHECK(isolate&&isolate->native_&&realm);auto& data=*isolate->native_;
   data.AssertForeground();CHECK(data.cx==js::TlsContext.get());
   realm->isUnlimitedStacksCapturingEnabled=data.captureUncaughtStacks;
@@ -406,7 +406,7 @@ void Isolate::SetPrepareStackTraceCallback(PrepareStackTraceCallback callback){
   native_->prepareStackTrace=callback;
 }
 namespace bridge {
-bool PrepareNativeStack(JSContext* cx,JS::HandleValue error,JS::HandleObject trace,bool* handled,JS::MutableHandleValue output){
+bool NativeExceptionServices::PrepareNativeStack(JSContext* cx,JS::HandleValue error,JS::HandleObject trace,bool* handled,JS::MutableHandleValue output){
   auto state=ReadNativeEngineState(cx);CHECK(state&&state->cx==cx);state->AssertForeground();
   auto& isolate=state->isolate;CHECK(isolate.native_);auto callback=isolate.native_->prepareStackTrace;
   *handled=callback!=nullptr;if(!callback)return true;

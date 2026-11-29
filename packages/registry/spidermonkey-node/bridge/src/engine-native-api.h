@@ -935,6 +935,7 @@ struct ModifyCodeGenerationFromStringsResult {bool codegen_allowed=false;MaybeLo
 using AllowWasmCodeGenerationCallback=bool(*)(Local<Context>,Local<String>);
 using ModifyCodeGenerationFromStringsCallback2=ModifyCodeGenerationFromStringsResult(*)(Local<Context>,Local<Value>,bool);
 namespace bridge {
+struct NativeExceptionServices;
 bool SourcePhaseImportsEnabled();
 bool AbortOnUncaughtEnabled();
 void CheckExternalMemoryDelta(int64_t);
@@ -942,11 +943,7 @@ void CheckExternalMemoryDelta(int64_t);
 void CallFatalErrorHandler(const char*);
 void OnNativeCallCompleted(Isolate*,const std::shared_ptr<NativeMicrotaskData>&);
 bool ReportMicrotaskException(Isolate*);
-bool ReportNativeException(Isolate*,JS::HandleValue,JS::HandleObject);
-void MaybeAbortOnUncaught(Isolate*,JS::HandleValue,JS::HandleObject);
-void ApplyUncaughtStackCapture(Isolate*,JS::Realm*);
 int UncaughtStackFrameLimit(Isolate*);
-bool PrepareNativeStack(JSContext*,JS::HandleValue,JS::HandleObject,bool*,JS::MutableHandleValue);
 }
 class ResourceConstraints {
   size_t maxOld_=0,maxYoung_=0,codeRange_=0;
@@ -976,11 +973,8 @@ class Isolate {
   friend void bridge::CallFatalErrorHandler(const char*);
   friend void bridge::OnNativeCallCompleted(Isolate*,const std::shared_ptr<NativeMicrotaskData>&);
   friend bool bridge::ReportMicrotaskException(Isolate*);
-  friend bool bridge::ReportNativeException(Isolate*,JS::HandleValue,JS::HandleObject);
-  friend void bridge::MaybeAbortOnUncaught(Isolate*,JS::HandleValue,JS::HandleObject);
-  friend void bridge::ApplyUncaughtStackCapture(Isolate*,JS::Realm*);
+  friend struct bridge::NativeExceptionServices;
   friend int bridge::UncaughtStackFrameLimit(Isolate*);
-  friend bool bridge::PrepareNativeStack(JSContext*,JS::HandleValue,JS::HandleObject,bool*,JS::MutableHandleValue);
   using InterruptEntry=std::pair<InterruptCallback,void*>;
   std::mutex native_interrupt_mutex_;
   std::queue<InterruptEntry> api_interrupts_queue_;
@@ -1223,7 +1217,6 @@ bool PropertyShouldThrowOnError(Isolate*);
 Local<Value> PropertyData(Isolate*);
 Local<Value> CallbackData(Isolate*);
 Local<Value> CallbackNewTarget(Isolate*);
-void ReturnRaw(Isolate*, const JS::Value&);
 void ReturnNull(Isolate*);
 template<class T> class ReturnValue {
   Isolate* isolate_;

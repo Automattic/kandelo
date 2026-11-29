@@ -3,6 +3,20 @@
 
 #include "js/TypeDecls.h"
 
+namespace v8 {
+class Isolate;
+namespace bridge {
+// Handle conversion and dispatch from SpiderMonkey's pending error state
+// into the existing Node-facing message and stack callbacks.
+struct NativeExceptionServices {
+  static bool ReportNativeException(Isolate*,JS::HandleValue,JS::HandleObject);
+  static void MaybeAbortOnUncaught(Isolate*,JS::HandleValue,JS::HandleObject);
+  static void ApplyUncaughtStackCapture(Isolate*,JS::Realm*);
+  static bool PrepareNativeStack(JSContext*,JS::HandleValue,JS::HandleObject,bool*,JS::MutableHandleValue);
+};
+}  // namespace bridge
+}  // namespace v8
+
 namespace kandelo::node {
 // Install before original primordials snapshot the realm's Error intrinsics.
 JSObject* CreateErrorStackState(JSContext* cx);
