@@ -18,6 +18,7 @@ const scriptDir = dirname(new URL(import.meta.url).pathname);
 async function main() {
     const mainWasm = resolve(scriptDir, "main.wasm");
     const libPath = resolve(scriptDir, "hello-lib.so");
+    const guestLibrary = "/usr/lib/hello-lib.so";
 
     if (!existsSync(mainWasm) || !existsSync(libPath)) {
         console.error("Build artifacts not found. Run: bash examples/dlopen/build.sh");
@@ -26,7 +27,9 @@ async function main() {
 
     const result = await runCentralizedProgram({
         programPath: mainWasm,
-        argv: ["main", libPath],
+        argv: ["main", guestLibrary],
+        useDefaultRootfs: false,
+        execPrograms: new Map([[guestLibrary, libPath]]),
         timeout: 10_000,
     });
 

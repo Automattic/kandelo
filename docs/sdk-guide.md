@@ -1344,16 +1344,13 @@ The cache currently retains only 16 MiB of modules briefly; the LLVM tools
 are larger, so sharing/reclamation for repeated large tool launches remains
 follow-up work. See [Firefox executable-code limit](browser-support.md#firefox-executable-code-limit).
 
-The bundled WebKit engine passes the C cases and small C++ programs,
-but reports native Wasm call-stack exhaustion while Clang instantiates
-the templates used by `<random>`. The compile job (`clang -cc1`, which
-the clang driver runs as a child process when a command both compiles
-and links) dies with SIGSEGV, and the driver reports `unable to execute
-command: Segmentation fault` and exits 1; the worker diagnostic says
-`Maximum call stack size exceeded` inside `clang::Sema`. This engine stack is separate from the linear-memory C
-stack. Use Node, Chromium, or Firefox for this template-heavy case. The
-browser test checks the exact WebKit failure rather than accepting any
-compiler error or claiming that case compiled.
+WebKit has reached its native Wasm call-stack limit while Clang
+instantiates the templates used by `<random>`. The `clang -cc1` compile job
+dies with SIGSEGV, the driver exits 1, and the worker reports
+`Maximum call stack size exceeded` inside `clang::Sema`. This stack is
+separate from the C stack in linear memory. The browser test checks the
+program's exit status and output on a successful compile. It records only
+the paired driver and worker diagnostics as evidence of the stack limit.
 
 Compiler acceptance boots the actual base shell on Node and in a browser.
 `host/test/clang-in-guest.test.ts` checks deferred image entries and one

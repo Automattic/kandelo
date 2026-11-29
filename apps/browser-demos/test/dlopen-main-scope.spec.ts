@@ -17,6 +17,11 @@ test.beforeAll(() => {
     ["-O2", "-ldl", "-Wl,--export-dynamic", fixtureSource, "-o", fixtureWasm],
     { cwd: repoRoot, stdio: "pipe" },
   );
+  execFileSync(
+    join(repoRoot, "scripts/run-wasm-fork-instrument.sh"),
+    [fixtureWasm, "-o", fixtureWasm],
+    { cwd: repoRoot, stdio: "pipe" },
+  );
 });
 
 test.afterAll(() => {
