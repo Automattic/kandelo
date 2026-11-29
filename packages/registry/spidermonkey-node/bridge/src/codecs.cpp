@@ -72,6 +72,7 @@
 #include "js/TracingAPI.h"
 #include "js/WeakMap.h"
 #include "js/Wrapper.h"
+#include "js/friend/ErrorMessages.h"
 #include "vm/BigIntType.h"
 #include "kandelo-node/error-stack.h"
 #include "kandelo-node/buffer-memory.h"
@@ -672,6 +673,16 @@ static Local<Value> IntrinsicError(Local<String> input,Local<Value> options,JSEx
   JS::RootedValue result(f.cx);
   if(!JS::CreateErrorFromOptions(f.cx,kind,message,argument,&result))return {};
   return f.OwnValue(result);
+}
+bool bridge::IsNativeStackOverflow(Local<Value> exception) {
+  if (exception.IsEmpty()) return false;
+  JS::HandleValue value = Input(exception);
+  if (!value.isObject()) return false;
+  JSContext* cx = Frame::current->cx;
+  JSObject* error = js::CheckedUnwrapDynamic(&value.toObject(), cx, false);
+  if (!error || !error->is<js::ErrorObject>()) return false;
+  const JSErrorReport* report = error->as<js::ErrorObject>().getErrorReport();
+  return report && report->errorNumber == JSMSG_OVER_RECURSED;
 }
 Local<Value> Exception::Error(Local<String> input,Local<Value> options) { return IntrinsicError(input,options,JSEXN_ERR); }
 Local<Value> Exception::RangeError(Local<String> input,Local<Value> options) { return IntrinsicError(input,options,JSEXN_RANGEERR); }

@@ -942,6 +942,7 @@ void CheckExternalMemoryDelta(int64_t);
 void CallFatalErrorHandler(const char*);
 void OnNativeCallCompleted(Isolate*,const std::shared_ptr<NativeMicrotaskData>&);
 bool ReportMicrotaskException(Isolate*);
+bool IsNativeStackOverflow(Local<Value>);
 int UncaughtStackFrameLimit(Isolate*);
 }
 class ResourceConstraints {

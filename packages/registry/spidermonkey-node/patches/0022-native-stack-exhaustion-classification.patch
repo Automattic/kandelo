@@ -1,0 +1,10 @@
+--- a/src/node_errors.cc
++++ b/src/node_errors.cc
+@@ -699,4 +699,7 @@
+ // stack overflow specially in TryCatchScope - instead of immediately
+ // exiting, we can use the red zone to re-throw to user code.
+ static bool IsStackOverflowError(Isolate* isolate, Local<Value> exception) {
++  // Keep Node's recovery policy and its V8-compatible fallback. The engine
++  // bridge can recognize real stack exhaustion from its native diagnostic.
++  if (v8::bridge::IsNativeStackOverflow(exception)) return true;
+   if (!exception->IsNativeError()) return false;
