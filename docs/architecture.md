@@ -7970,7 +7970,8 @@ report on the project's test machines: textures, cube maps, renderbuffers
 and viewports of 4096, 16 vertex attributes, 16 texture image units each
 for fragments and vertices and 32 combined, 256 vertex (the driver
 reports 255, keeping one for its depth uniform, ruling F11) and 224
-fragment uniform vectors, 15 varying vectors, 4 subpixel bits, points from 1 to 64
+fragment uniform vectors (it reports 223, keeping one for its blend
+uniform, ruling F12), 15 varying vectors, 4 subpixel bits, points from 1 to 64
 (Firefox on Apple GPUs reports 64, WebKit 511) and lines of width 1.
 
 When the worker exits, throws, reports a fault or breaks the protocol, the
@@ -8289,19 +8290,34 @@ negative count or first (`GL_INVALID_VALUE`), an incomplete framebuffer
 nothing and is no error: ES 2.0.25 §2.10.3 says the results are undefined
 "However, this is not an error" (the plan's constraint list named
 `GL_INVALID_OPERATION`; the spec wins). Samplers of different types on one
-unit are `GL_INVALID_OPERATION` (§2.10.5). One GLES 2.0 state has no
-WebGL 2 draw and is a documented boundary, `GL_INVALID_OPERATION`
-with one diagnostic per context: a constant-color blend factor against a
-constant-alpha one in the RGB pair under a blend color whose RGB is not its
-alpha (F5; otherwise `kgpu_stream::draw::webgl_blend_func` lowers it in the
-executor). A depth range with near past far, which WebGL refuses (WebGL
+unit are `GL_INVALID_OPERATION` (§2.10.5). A constant-color blend factor
+(`CONSTANT_COLOR`, `ONE_MINUS_CONSTANT_COLOR`) against a constant-alpha
+one (`CONSTANT_ALPHA`, `ONE_MINUS_CONSTANT_ALPHA`) as the source and
+destination RGB factors, which GLES 2.0 allows and WebGL refuses ("Blending
+With Constant Color", WebGL 1.0 §6.13, for `srcRGB` and `dstRGB` only;
+`kgpu_stream::draw::constant_blend_conflict`), is drawn exactly (ruling
+F12, `State::blend_fold`). In such a pair the source RGB factor is a
+constant of the blend color. Every emitted fragment shader that writes a
+color runs the program's `main` as `_kmain` from a wrapper `main` that
+writes the output as `clamp(color, 0.0, 1.0) * _gBlendSrc`, and the
+driver sets `_gBlendSrc` (`kandelo_glsl::BLEND_UNIFORM`, a highp vec4) to
+that factor's RGB and 1, and sends WebGL `GL_ONE` for the source RGB
+factor; the alpha factors are sent as set. Otherwise, and with blending
+off, `_gBlendSrc` is 1s. This is exact: every GLES 2.0 color buffer is
+fixed-point, so GL clamps the color to [0, 1] before blending (§4.1.8),
+and the three blend equations are linear in the source term; the clamp
+alone changes nothing the buffer stores. A shader that writes no color
+declares no output and no `_gBlendSrc` (GLES leaves the color undefined);
+WebGL finds the uniform inactive and the backend ignores its uploads. The
+executor refuses a `DrawState` with such a pair (`EINVAL`, stream version
+16), so WebGL is never given one. A depth range with near past far, which WebGL refuses (WebGL
 1.0 §6.12), is emulated exactly (ruling F11): the driver sends WebGL the
 range ordered, and every emitted vertex shader runs the program's `main`
 as `_kmain` from a wrapper `main` that then multiplies `gl_Position.z` by
 `_gDepth.w`. `_gDepth` (`kandelo_glsl::DEPTH_UNIFORM`, a highp vec4) is
 the driver's uniform: GLES's near, far and `far - near` as set, and -1
 when near is past far, else 1. Negating clip z makes WebGL's window z,
-(n' - f')/2 · (-z) + (n' + f')/2 with n' = far and f' = near, equal
+(f' - n')/2 · (-z) + (n' + f')/2 with n' = far and f' = near, equal
 GLES's (f - n)/2 · z + (n + f)/2 (§2.12.1), so depth tests, depth writes
 and `gl_FragCoord.z` see GLES's value; clipping (§2.12) is symmetric in z
 and polygon offset (§3.5.5) uses |dz|. `gl_DepthRange` (GLSL ES 1.00 §7.5)
@@ -8311,15 +8327,21 @@ an emitter-defined structure, which also stands for the type, so WebGL's
 built-in, which holds the ordered range, is never read (nor its Firefox
 defect, `FIREFOX-VERTEX-DEPTH-RANGE-UNIFORM`). The interface table names
 `_gDepth` at location 4,095 (`uniform::DEPTH_LOCATION`, the last the
-stream allows; program locations from there are a boundary). Each
-executable keeps the value last uploaded, and `Context::flush_depth`, after
-`flush_uniforms`, uploads it inline (`UniformData`, `GL_FLOAT_VEC4`) only
-when it differs, so a new executable's first draw uploads it once (WebGL
-starts it at zero). The uniform takes one vertex uniform vector, so the
-driver reports `GL_MAX_VERTEX_UNIFORM_VECTORS` 255
-(`kgpu_stream::limits::MAX_VERTEX_UNIFORM_VECTORS`, the linker's packing
-limit and `gl_MaxVertexUniformVectors`) and requires 256 of the renderer,
-WebGL 2's minimum. WebGL 1.0 §6.10 takes one stencil
+stream allows) and `_gBlendSrc` at 4,094 (`uniform::BLEND_LOCATION`);
+program locations from 4,094 are a boundary, which the packing limits
+keep any program from reaching. Each executable keeps the values last
+uploaded, and `Context::flush_driver_uniforms`, after `flush_uniforms`,
+uploads each inline (`UniformData`, `GL_FLOAT_VEC4`) only when it
+differs, so a new executable's first draw uploads both once (WebGL starts
+them at zero). `_gDepth` takes one vertex uniform vector and `_gBlendSrc`
+one fragment uniform vector, so the driver reports
+`GL_MAX_VERTEX_UNIFORM_VECTORS` 255 and `GL_MAX_FRAGMENT_UNIFORM_VECTORS`
+223 (`kgpu_stream::limits`, which are also the linker's packing limits and
+`gl_MaxVertexUniformVectors` and `gl_MaxFragmentUniformVectors`) and
+requires 256 and 224 of the renderer, WebGL 2's minimums
+(`RESERVED_VERTEX_UNIFORM_VECTORS`, `RESERVED_FRAGMENT_UNIFORM_VECTORS`).
+A fragment shader that reads `gl_DepthRange` also declares `_gDepth`; the
+linker packs it there as one whole vec4 row, not as three floats. WebGL 1.0 §6.10 takes one stencil
 reference and pair of masks for both faces (each face keeps its own
 function and ops). Where front and back differ in the stencil bits with
 the test on, points and lines use the front state (§4.1.4), and with
@@ -8333,9 +8355,10 @@ primitives in order, and the passes draw every front-facing primitive
 before every back-facing one. The result differs only where front- and
 back-facing primitives of one draw overlap and their per-fragment
 operations do not commute (for example `GL_REPLACE` against `GL_INCR`, or
-blending); shadow volumes' `GL_INCR_WRAP` against `GL_DECR_WRAP` commute.
-the range and it is sent ordered). A zero-count draw is never refused
-for a boundary. Indices past the
+blending). Shadow volumes' `GL_INCR_WRAP` against `GL_DECR_WRAP` commute
+with depth writes off, as shadow volumes draw them; with depth writes on,
+the depth test of a later primitive depends on the order. A zero-count
+draw sends nothing. Indices past the
 element buffer's store are `GL_INVALID_OPERATION`, as WebGL requires, and
 client indices no staging buffer can hold `GL_OUT_OF_MEMORY` (review focus
 5). An element buffer without a driver copy is read back once (Ruling
@@ -8738,11 +8761,12 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   branch on the OR being zero
   ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
   There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
-- **Draw-time boundary.** WebGL 2 cannot draw a constant-color blend
-  factor against a constant-alpha one whose blend color's RGB is not its
-  alpha (F5). Each such draw is `GL_INVALID_OPERATION` with one diagnostic
-  per context ([kgpu conformance](graphics/kgpu-conformance.md)). A
-  reversed depth range is emulated (F11), not a boundary.
+- **One fragment uniform vector is the driver's.** WebGL 2 refuses a
+  constant-color blend factor against a constant-alpha one in the RGB
+  pair; the driver folds the source factor into the fragment shader (F12),
+  which takes one of WebGL's 224 fragment uniform vectors, so it reports
+  223. A reversed depth range is emulated the same way (F11), at one vertex
+  vector. Neither is a draw-time boundary.
 - **Two-sided stencil is approximated.** A polygon draw whose front and
   back stencil references or masks differ, with culling off, is drawn in
   two passes, front faces then back faces (F10). Where front- and

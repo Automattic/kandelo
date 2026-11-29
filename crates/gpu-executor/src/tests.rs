@@ -2740,27 +2740,26 @@ fn draw_records_follow_webgl() {
     use kgpu_stream::{DrawState, draw};
     let mut exec = draw_ready();
     let before = exec.backend().calls.len();
-    // A blend of constant color against constant alpha under a grey blend
-    // color reaches the backend with the alpha factor lowered (F5).
-    let mixed = DrawState {
+    // The state reaches the backend as sent: constant factors of either
+    // family, mixed in the alpha pair only, which WebGL takes.
+    let constants = DrawState {
         flags: draw::FLAG_BLEND,
-        blend_func: [draw::CONSTANT_COLOR, draw::ONE_MINUS_CONSTANT_ALPHA, draw::ONE, draw::ZERO],
-        blend_color: [0.5; 4],
+        blend_func: [draw::CONSTANT_COLOR, draw::ONE_MINUS_CONSTANT_COLOR, draw::CONSTANT_ALPHA, draw::CONSTANT_COLOR],
+        blend_color: [0.5, 0.25, 0.75, 0.125],
         ..DrawState::INITIAL
     };
     let commands = [
-        Command::DrawState(mixed),
+        Command::DrawState(constants),
         Command::TextureBind { unit: 31, target: tex::TEXTURE_2D, texture: 3 },
         Command::TextureBind { unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 0 },
         Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 },
         Command::DrawIndexed { mode: draw::TRIANGLES, count: 3, type_: draw::UNSIGNED_SHORT, buffer: 2, offset: 2 },
     ];
     assert_eq!(run(&mut exec, 7, 2, &encode(&commands)), completion(CompletionKind::Retired, 7, 2, 0));
-    let lowered = DrawState { blend_func: [draw::CONSTANT_COLOR, draw::ONE_MINUS_CONSTANT_COLOR, draw::ONE, draw::ZERO], ..mixed };
     assert_eq!(
         calls_after(&exec, before),
         [
-            Call::DrawState { context: 7, state: lowered },
+            Call::DrawState { context: 7, state: constants },
             Call::TextureBind { context: 7, unit: 31, target: tex::TEXTURE_2D, texture: 3 },
             Call::TextureBind { context: 7, unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 0 },
             Call::Draw { context: 7, mode: draw::TRIANGLES, first: 0, count: 3 },
@@ -2771,7 +2770,17 @@ fn draw_records_follow_webgl() {
         ]
     );
     // Each malformed record faults before anything runs.
-    let unmixable = DrawState { blend_color: [0.5, 0.5, 0.25, 0.5], ..mixed };
+    // A constant-color factor against a constant-alpha one in the RGB
+    // pair, which WebGL refuses (WebGL 1.0 §6.13): under any blend color,
+    // grey too, and with blending off (the driver folds it, F12).
+    let mixed = DrawState {
+        flags: draw::FLAG_BLEND,
+        blend_func: [draw::CONSTANT_COLOR, draw::ONE_MINUS_CONSTANT_ALPHA, draw::ONE, draw::ZERO],
+        blend_color: [0.5; 4],
+        ..DrawState::INITIAL
+    };
+    let mixed_off = DrawState { flags: 0, ..mixed };
+    let mixed_reversed = DrawState { blend_func: [draw::CONSTANT_ALPHA, draw::CONSTANT_COLOR, draw::ONE, draw::ZERO], ..mixed };
     let reversed = DrawState { depth_range: [1.0, 0.0], ..DrawState::INITIAL };
     let bad_enum = DrawState { depth_func: 0x0208, ..DrawState::INITIAL };
     let no_width = DrawState { line_width: 0.0, ..DrawState::INITIAL };
@@ -2781,7 +2790,9 @@ fn draw_records_follow_webgl() {
     let tri = |first, count| Command::Draw { mode: draw::TRIANGLES, first, count };
     let indexed = |count, type_, buffer, offset| Command::DrawIndexed { mode: draw::TRIANGLES, count, type_, buffer, offset };
     for (command, status) in [
-        (Command::DrawState(unmixable), EINVAL),
+        (Command::DrawState(mixed), EINVAL),
+        (Command::DrawState(mixed_off), EINVAL),
+        (Command::DrawState(mixed_reversed), EINVAL),
         (Command::DrawState(reversed), EINVAL),
         (Command::DrawState(bad_enum), EINVAL),
         (Command::DrawState(no_width), EINVAL),

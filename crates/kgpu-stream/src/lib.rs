@@ -18,6 +18,13 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 16 refuses a `DrawState` whose RGB blend factors mix the
+//! constant-color and constant-alpha families, which WebGL 2 refuses
+//! (`draw::constant_blend_conflict`), whatever the blend color; the guest
+//! driver folds such a source factor into the fragment shader instead
+//! (slice 4b ruling F12). Version 15 streams are refused: their executor
+//! lowered the mix under a grey blend color, and their driver sent it.
+//!
 //! Version 14 adds what a draw needs beyond the vertex arrays and the
 //! program (`draw`): `DrawState`, the rasterization and per-fragment state
 //! a draw obeys that a clear does not (blending, the depth and stencil
@@ -116,7 +123,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 15;
+pub const KGPU_STREAM_VERSION: u16 = 16;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -386,7 +393,15 @@ pub mod limits {
     /// the program's own: the driver's depth uniform (slice 4b ruling
     /// F11, `kandelo_glsl::DEPTH_UNIFORM`).
     pub const RESERVED_VERTEX_UNIFORM_VECTORS: i32 = 1;
-    pub const MAX_FRAGMENT_UNIFORM_VECTORS: i32 = 224;
+    /// What the driver reports: one vector below what it requires of the
+    /// renderer (`RESERVED_FRAGMENT_UNIFORM_VECTORS`).
+    pub const MAX_FRAGMENT_UNIFORM_VECTORS: i32 = 223;
+    /// The fragment uniform vectors an emitted fragment shader takes
+    /// beside the program's own: the driver's blend uniform (slice 4b
+    /// ruling F12, `kandelo_glsl::BLEND_UNIFORM`). The driver's depth
+    /// uniform, where a fragment shader reads `gl_DepthRange`, counts
+    /// against the program's own as one vector, as the linker packs it.
+    pub const RESERVED_FRAGMENT_UNIFORM_VECTORS: i32 = 1;
     pub const MAX_VARYING_VECTORS: i32 = 15;
     /// The aliased point size range. Its top is the lowest the three
     /// engines report (Firefox 155 on Apple GPUs: 1..64; WebKit: 1..511;
@@ -783,9 +798,9 @@ pub mod uni {
 /// definition.
 /// What draws read beyond the vertex arrays and the program (version 14):
 /// the enumerants and bounds of `DrawState` and `TextureBind`, and the one
-/// definition of how the executor lowers GLES 2.0 blend factors WebGL 2
-/// refuses (slice 4b F5), which the guest driver also reads to decide the
-/// draws it must refuse instead.
+/// definition of the GLES 2.0 blend factors WebGL 2 refuses
+/// (`constant_blend_conflict`, version 16), which the executor refuses and
+/// the guest driver lowers (slice 4b ruling F12).
 pub mod draw {
     /// The words of `DrawState`.
     pub const STATE_WORDS: usize = 31;
@@ -868,16 +883,6 @@ pub mod draw {
     /// One past the largest texture unit (`GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS`).
     pub const UNITS: u32 = super::limits::MAX_COMBINED_TEXTURE_IMAGE_UNITS as u32;
 
-    /// A color factor of the constant-alpha family's counterpart in the
-    /// constant-color family, else itself.
-    const fn color_family(f: u32) -> u32 {
-        match f {
-            CONSTANT_ALPHA => CONSTANT_COLOR,
-            ONE_MINUS_CONSTANT_ALPHA => ONE_MINUS_CONSTANT_COLOR,
-            f => f,
-        }
-    }
-
     const fn is_color(f: u32) -> bool {
         f == CONSTANT_COLOR || f == ONE_MINUS_CONSTANT_COLOR
     }
@@ -886,31 +891,23 @@ pub mod draw {
         f == CONSTANT_ALPHA || f == ONE_MINUS_CONSTANT_ALPHA
     }
 
-    /// The blend factors to give WebGL 2 for `func` (source RGB,
-    /// destination RGB, source alpha, destination alpha) under the blend
-    /// `color`, or `None` if no WebGL 2 call blends as GLES 2.0 would.
+    /// Whether `func` (source RGB, destination RGB, source alpha,
+    /// destination alpha) is a pair WebGL 2 refuses: a source and
+    /// destination RGB factor of which one is of the constant-color family
+    /// (`CONSTANT_COLOR`, `ONE_MINUS_CONSTANT_COLOR`) and the other of the
+    /// constant-alpha family (`CONSTANT_ALPHA`, `ONE_MINUS_CONSTANT_ALPHA`).
+    /// WebGL 1.0 §6.13 makes `blendFuncSeparate` refuse it with
+    /// `INVALID_OPERATION` whether blending is on or not, and WebGL 2
+    /// keeps the rule; it names the RGB pair only, so the alpha factors
+    /// may mix the families. GLES 2.0 allows it (§4.1.8).
     ///
-    /// WebGL refuses a source and destination RGB factor where one is of
-    /// the constant-color family and the other of the constant-alpha
-    /// family (WebGL 1.0 §6.13, kept by WebGL 2). Where the blend color's
-    /// red, green and blue all equal its alpha the two families give the
-    /// same factor, so the alpha one is replaced with its color
-    /// counterpart (slice 4b F5); with blending off the factors are unused
-    /// and are replaced the same way. Otherwise the draw cannot be made:
-    /// `None`, which the guest driver answers with `GL_INVALID_OPERATION`
-    /// and a diagnostic, a documented boundary. The alpha factors may mix
-    /// freely: for alpha both families are the constant alpha.
-    pub fn webgl_blend_func(func: [u32; 4], color: [f32; 4], blending: bool) -> Option<[u32; 4]> {
-        let [src, dst, src_a, dst_a] = func;
-        let mixed = (is_color(src) && is_alpha(dst)) || (is_alpha(src) && is_color(dst));
-        if !mixed {
-            return Some(func);
-        }
-        let [r, g, b, a] = color;
-        if blending && !(r == a && g == a && b == a) {
-            return None;
-        }
-        Some([color_family(src), color_family(dst), src_a, dst_a])
+    /// The executor refuses such a `DrawState` (`EINVAL`). The guest
+    /// driver never sends one: in a conflict the source RGB factor is a
+    /// constant, and it multiplies the fragment shader's output by it and
+    /// sends `ONE` (slice 4b ruling F12).
+    pub const fn constant_blend_conflict(func: [u32; 4]) -> bool {
+        let [src, dst, _, _] = func;
+        (is_color(src) && is_alpha(dst)) || (is_alpha(src) && is_color(dst))
     }
 }
 
@@ -1121,7 +1118,7 @@ pub const REQUIRED_LIMITS: &[Limit] = {
         at_least(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, 0, MAX_COMBINED_TEXTURE_IMAGE_UNITS),
         at_least(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, 0, MAX_VERTEX_TEXTURE_IMAGE_UNITS),
         at_least(GL_MAX_TEXTURE_IMAGE_UNITS, 0, MAX_TEXTURE_IMAGE_UNITS),
-        at_least(GL_MAX_FRAGMENT_UNIFORM_VECTORS, 0, MAX_FRAGMENT_UNIFORM_VECTORS),
+        at_least(GL_MAX_FRAGMENT_UNIFORM_VECTORS, 0, MAX_FRAGMENT_UNIFORM_VECTORS + RESERVED_FRAGMENT_UNIFORM_VECTORS),
     ]
 };
 
@@ -1379,8 +1376,9 @@ pub struct DrawState {
     pub flags: u32,
     /// RGB, alpha.
     pub blend_equation: [u32; 2],
-    /// Source RGB, destination RGB, source alpha, destination alpha, as
-    /// GLES has them; the executor gives WebGL `draw::webgl_blend_func`.
+    /// Source RGB, destination RGB, source alpha, destination alpha: GLES
+    /// enumerants WebGL takes as they are, never a
+    /// `draw::constant_blend_conflict`.
     pub blend_func: [u32; 4],
     pub blend_color: [f32; 4],
     pub depth_func: u32,
@@ -2787,24 +2785,37 @@ mod tests {
     }
 
     #[test]
-    fn blend_constant_mix_lowered_or_refused() {
-        // F5: WebGL 2 refuses a constant-color factor against a
-        // constant-alpha one in the RGB pair. With the blend color's RGB
-        // equal to its alpha the alpha family is the color family; with
-        // blending off the factors are unused; otherwise no WebGL call
-        // blends as GLES would.
+    fn constant_blend_conflicts_are_the_rgb_pair_mixing_families() {
+        // WebGL 1.0 §6.13, kept by WebGL 2: a source and destination RGB
+        // factor of which one is of the constant-color family and the
+        // other of the constant-alpha family. The alpha pair may mix them.
         use draw::*;
-        let mixed = [CONSTANT_COLOR, ONE_MINUS_CONSTANT_ALPHA, CONSTANT_ALPHA, ONE];
-        let grey = [0.5, 0.5, 0.5, 0.5];
-        assert_eq!(webgl_blend_func(mixed, grey, true), Some([CONSTANT_COLOR, ONE_MINUS_CONSTANT_COLOR, CONSTANT_ALPHA, ONE]));
-        assert_eq!(webgl_blend_func(mixed, [0.5, 0.5, 0.25, 0.5], true), None);
-        assert_eq!(webgl_blend_func(mixed, [0.5, 0.5, 0.25, 0.5], false), Some([CONSTANT_COLOR, ONE_MINUS_CONSTANT_COLOR, CONSTANT_ALPHA, ONE]));
-        let reversed = [ONE_MINUS_CONSTANT_ALPHA, CONSTANT_COLOR, ONE, ONE];
-        assert_eq!(webgl_blend_func(reversed, [1.0, 0.0, 0.0, 1.0], true), None);
-        // Mixes in the alpha pair, and unmixed RGB pairs, pass unchanged.
-        for func in [[ONE, ZERO, CONSTANT_COLOR, CONSTANT_ALPHA], [CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA, ONE, ZERO]] {
-            assert_eq!(webgl_blend_func(func, [0.1, 0.2, 0.3, 0.4], true), Some(func));
+        let color = [CONSTANT_COLOR, ONE_MINUS_CONSTANT_COLOR];
+        let alpha = [CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA];
+        for c in color {
+            for a in alpha {
+                assert!(constant_blend_conflict([c, a, ONE, ZERO]), "{c:#x} {a:#x}");
+                assert!(constant_blend_conflict([a, c, ONE, ZERO]), "{a:#x} {c:#x}");
+                assert!(!constant_blend_conflict([ONE, ZERO, c, a]), "{c:#x} {a:#x}");
+                assert!(!constant_blend_conflict([c, c, a, c]));
+                assert!(!constant_blend_conflict([a, a, c, a]));
+                assert!(!constant_blend_conflict([c, ONE, a, ZERO]));
+            }
         }
+        assert!(!constant_blend_conflict(DrawState::INITIAL.blend_func));
+    }
+
+    #[test]
+    fn rejects_version_15_stream() {
+        // v16: the executor refuses a constant-color factor against a
+        // constant-alpha one in the RGB pair, whatever the blend color,
+        // which a v15 driver sent for the v15 executor to lower (slice 4b
+        // F5; F12 folds it into the fragment shader in the driver).
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v15 = buf[..n].to_vec();
+        v15[4..6].copy_from_slice(&15u16.to_le_bytes());
+        assert_eq!(decode(&v15).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

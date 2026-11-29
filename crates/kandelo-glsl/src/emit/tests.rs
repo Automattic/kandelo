@@ -75,10 +75,10 @@ fn emits_version_300_es_first() {
     has(&e.vertex, "layout(location=0) in highp vec4 _kpos;");
     has(&e.vertex, "out highp vec4 _kv;");
     has(&e.fragment, "in mediump vec4 _kv;");
-    has(
-        &e.fragment,
-        "layout(location=0) out highp vec4 _gFragColor;",
-    );
+    // gl_FragColor is a plain variable the wrapper main writes to the
+    // output, folded by the blend uniform (ruling F12).
+    has(&e.fragment, "highp vec4 _gFragColor;\n");
+    has(&e.fragment, "layout(location=0) out highp vec4 _gFragOut;");
     assert_eq!(e.attributes, Vec::from([(0, String::from("_kpos"))]));
 }
 
@@ -176,7 +176,7 @@ fn fragdata_dynamic_index_via_temp() {
     has(t, "void _kmain() {");
     has(
         t,
-        "void main() {\n  _kmain();\n  _gFragOut = _gFragData[0];\n}",
+        "void main() {\n  _kmain();\n  _gFragOut = clamp(_gFragData[0], 0.0, 1.0) * _gBlendSrc;\n}",
     );
     // The dynamic store is guarded: an out-of-range index writes nothing.
     assert_eq!(
@@ -1064,4 +1064,48 @@ fn depth_range_reads_the_driver_uniform() {
     let def = e.fragment.find("struct _gsgl_").unwrap();
     assert!(def < e.fragment.find("_kfar").unwrap(), "{}", e.fragment);
     lacks(&e.vertex, "struct");
+}
+
+#[test]
+fn fragment_output_is_clamped_and_folded_by_the_blend_uniform() {
+    // Ruling F12: WebGL refuses a constant-color factor against a
+    // constant-alpha one in the RGB pair. The driver folds the source RGB
+    // factor, a constant, into the fragment output and blends with ONE.
+    // GLES 2.0's color buffers are fixed-point, so the color is clamped to
+    // [0, 1] before blending (§4.1.8): clamp, then scale, is what GL
+    // blends with. The user's main runs as _kmain, so an early return or a
+    // write after another still reaches the output.
+    let f = "precision mediump float;\nuniform bool b;\n\
+             void main() { gl_FragColor = vec4(2.0); if (b) return; gl_FragColor = vec4(-1.0); }\n";
+    let e = emitted(VS, f);
+    let t = &e.fragment;
+    has(t, "uniform highp vec4 _gBlendSrc;\n");
+    has(t, "highp vec4 _gFragColor;\n");
+    lacks(t, "out highp vec4 _gFragColor");
+    has(t, "layout(location=0) out highp vec4 _gFragOut;\n");
+    has(t, "void _kmain() {");
+    assert!(
+        t.ends_with("void main() {\n  _kmain();\n  _gFragOut = clamp(_gFragColor, 0.0, 1.0) * _gBlendSrc;\n}\n"),
+        "{t}"
+    );
+    assert_eq!(t.matches("void main()").count(), 1, "{t}");
+    // gl_FragData's element 0 is the output, folded the same way.
+    let f = "precision mediump float;\nvoid main() { gl_FragData[0] = vec4(0.5); }\n";
+    let e = emitted(VS, f);
+    has(&e.fragment, "uniform highp vec4 _gBlendSrc;\n");
+    assert!(
+        e.fragment
+            .ends_with("void main() {\n  _kmain();\n  _gFragOut = clamp(_gFragData[0], 0.0, 1.0) * _gBlendSrc;\n}\n"),
+        "{}",
+        e.fragment
+    );
+    // A shader that writes no color has no output to fold (GLES leaves
+    // the color undefined) and keeps its own main.
+    let f = "precision mediump float;\nvoid main() { discard; }\n";
+    let e = emitted(VS, f);
+    lacks(&e.fragment, "_gBlendSrc");
+    lacks(&e.fragment, "_kmain");
+    // The vertex shader has no use for it.
+    lacks(&e.vertex, "_gBlendSrc");
+    assert_eq!(BLEND_UNIFORM, "_gBlendSrc");
 }

@@ -18,8 +18,9 @@
 //! draw time by `draw`, which also lowers the arrays WebGL 2 refuses
 //! (client memory, `GL_FIXED`, and strides and offsets outside WebGL's
 //! rules). Blend factors that combine a constant color with a constant
-//! alpha, which WebGL 2 refuses, are lowered by the executor where the
-//! blend color allows and are otherwise a boundary (F5, `Boundary`).
+//! alpha in the RGB pair, which WebGL 2 refuses, are lowered here: the
+//! constant source factor is folded into the fragment shader's output
+//! (ruling F12, `blend_fold`).
 //!
 //! Object names are bound here. Binding an unused nonzero name creates
 //! the object (§2.9, §3.7.13, §4.4.1, §4.4.3). Textures have their whole
@@ -562,8 +563,8 @@ pub struct State {
     /// What each texture unit the executor samples holds, as encoded:
     /// (target, executor texture or 0 for black).
     sent_units: [Option<(GLenum, u32)>; TEXTURE_UNITS],
-    /// The draw-time boundaries already reported in this context, by bit
-    /// (`Boundary`): each is written once.
+    /// The draw-time diagnostics already written in this context, by bit:
+    /// each is written once.
     reported: u32,
 }
 
@@ -573,26 +574,6 @@ pub struct State {
 enum Orphan {
     Texture(Texture),
     Renderbuffer(Renderbuffer),
-}
-
-/// A GLES 2.0 draw state no WebGL 2 draw can express, a documented kgpu
-/// boundary (`docs/graphics/kgpu-conformance.md`): the draw is refused
-/// with `GL_INVALID_OPERATION` and one diagnostic per context.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Boundary {
-    /// A constant-color blend factor against a constant-alpha one in the
-    /// RGB pair under a blend color whose RGB is not its alpha (F5).
-    BlendConstants,
-}
-
-impl Boundary {
-    pub fn describe(self) -> &'static str {
-        match self {
-            Boundary::BlendConstants => {
-                "a constant-color blend factor against a constant-alpha one, with a blend color whose RGB differs from its alpha"
-            }
-        }
-    }
 }
 
 /// The executor draw-time state of one GLES draw: one pass, or two when
@@ -1761,8 +1742,7 @@ impl State {
     }
 
     /// The draw-time state as the executor takes it (`kgpu_stream::DrawState`),
-    /// lowered where WebGL 2 needs another form of the same draw, or the
-    /// boundary that makes the draw impossible (`Boundary`):
+    /// lowered where WebGL 2 needs another form of the same draw:
     ///
     /// - the stencil reference is clamped to the stencil bits (§4.1.4).
     ///   WebGL 1.0 §6.10 takes one reference and pair of masks for both
@@ -1784,9 +1764,10 @@ impl State {
     /// - a depth range with near past far, which WebGL refuses (WebGL 1.0
     ///   §6.12), is sent ordered (ruling F11). The emitted vertex shader
     ///   multiplies `gl_Position.z` by the driver's depth uniform's sign,
-    ///   -1 here (`Context::flush_depth`): WebGL's window z, (n' - f')/2
-    ///   * -z + (n' + f')/2 with n' = far and f' = near, is GLES's (f -
-    ///   n)/2 * z + (n + f)/2 (§2.12.1), so depth tests, depth writes and
+    ///   -1 here (`Context::flush_driver_uniforms`): WebGL's window z,
+    ///   (f' - n')/2 * -z + (n' + f')/2 with n' = far and f' = near, is
+    ///   GLES's (f - n)/2 * z + (n + f)/2 (§2.12.1), so depth tests, depth
+    ///   writes and
     ///   `gl_FragCoord.z` see GLES's value. Clipping (§2.12) is symmetric
     ///   in z, and polygon offset (§3.5.5) depends only on |dz|.
     ///   `gl_DepthRange` reads the uniform's GLES values (§7.5);
@@ -1795,9 +1776,12 @@ impl State {
     ///   arithmetic leaves undefined, is sent finite: an infinity as the
     ///   largest float of its sign, NaN as 0 (queries still answer the
     ///   value set);
-    /// - the blend factors must have a WebGL form
-    ///   (`draw::webgl_blend_func`, F5); the executor lowers them.
-    pub fn draw_state(&self, mode: GLenum) -> Result<DrawPasses, Boundary> {
+    /// - a constant source RGB factor against a destination RGB factor of
+    ///   the other constant family, which WebGL refuses
+    ///   (`draw::constant_blend_conflict`), is sent as `GL_ONE`, and the
+    ///   fragment shader multiplies its output by the factor (ruling F12,
+    ///   `blend_fold`).
+    pub fn draw_state(&self, mode: GLenum) -> DrawPasses {
         let bits = self.snapshot().stencil.clamp(0, 31) as u32;
         let mask = if bits == 0 { 0 } else { (1u32 << bits) - 1 };
         let [front, back] = &self.stencil;
@@ -1816,10 +1800,7 @@ impl State {
             (true, true, true, _) => (1, false),
             (true, true, false, _) => (0, true),
         };
-        let blend_func = [self.blend_src[0], self.blend_dst[0], self.blend_src[1], self.blend_dst[1]];
-        if draw::webgl_blend_func(blend_func, self.blend_color, self.blend).is_none() {
-            return Err(Boundary::BlendConstants);
-        }
+        let (blend_func, _) = self.blend_fold();
         let [near, far] = self.depth_range;
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
         let [min, max] = limits::ALIASED_LINE_WIDTH_RANGE.map(|v| v as f32);
@@ -1854,13 +1835,51 @@ impl State {
             line_width: self.line_width.clamp(min, max),
         };
         if !split {
-            return Ok(DrawPasses { first: with_face(&self.stencil[face], base), second: None });
+            return DrawPasses { first: with_face(&self.stencil[face], base), second: None };
         }
         let culling = |cull_face| DrawState { flags: base.flags | draw::FLAG_CULL_FACE, cull_face, ..base };
-        Ok(DrawPasses {
+        DrawPasses {
             first: with_face(front, culling(GL_BACK)),
             second: Some(with_face(back, culling(GL_FRONT))),
-        })
+        }
+    }
+
+    /// Ruling F12: the blend factors a draw sends (source RGB, destination
+    /// RGB, source alpha, destination alpha), and the driver's blend
+    /// uniform (`kandelo_glsl::BLEND_UNIFORM`), which the emitted fragment
+    /// shader multiplies its clamped color by.
+    ///
+    /// WebGL 1.0 §6.13, which WebGL 2 keeps, refuses a source and
+    /// destination RGB factor where one is of the constant-color family
+    /// and the other of the constant-alpha family
+    /// (`draw::constant_blend_conflict`); GLES 2.0 allows it (§4.1.8). The
+    /// rule names the RGB pair only, so the alpha factors are sent as set.
+    /// In a conflict the source RGB factor is a constant (§4.1.8, Table
+    /// 4.2): `(R_c, G_c, B_c)`, its complement, `A_c` or `1 - A_c` of the
+    /// blend color. The source term GL blends is that factor times the
+    /// fragment color clamped to [0, 1], which every GLES 2.0 color buffer
+    /// does, being fixed-point (§4.1.8, "Blending"); the blend equations
+    /// are `FUNC_ADD`, `FUNC_SUBTRACT` and `FUNC_REVERSE_SUBTRACT`, linear
+    /// in it. So the factor is the uniform's RGB, and the source factor
+    /// sent is `GL_ONE`. Its alpha, and its RGB elsewhere, are 1. With
+    /// blending off the factors are unused: the uniform is 1s, and the
+    /// source factor is still sent as `GL_ONE`, so WebGL is never given the
+    /// pair.
+    pub fn blend_fold(&self) -> ([GLenum; 4], [f32; 4]) {
+        let func = [self.blend_src[0], self.blend_dst[0], self.blend_src[1], self.blend_dst[1]];
+        if !draw::constant_blend_conflict(func) {
+            return (func, [1.0; 4]);
+        }
+        // `glBlendColor` stored each channel clamped to [0, 1] (§4.1.8).
+        let [r, g, b, a] = self.blend_color;
+        let [fr, fg, fb] = match func[0] {
+            GL_CONSTANT_COLOR => [r, g, b],
+            GL_ONE_MINUS_CONSTANT_COLOR => [1.0 - r, 1.0 - g, 1.0 - b],
+            GL_CONSTANT_ALPHA => [a; 3],
+            _ => [1.0 - a; 3],
+        };
+        let factor = if self.blend { [fr, fg, fb, 1.0] } else { [1.0; 4] };
+        ([GL_ONE, func[1], func[2], func[3]], factor)
     }
 
     /// The `DrawState` that brings the executor's draw-time state to
@@ -1877,11 +1896,6 @@ impl State {
     #[cfg(test)]
     pub(crate) fn sent_draw_state_for_tests(&self) -> (i32, u32) {
         (self.sent_draw_state.stencil_ref, self.sent_draw_state.stencil_value_mask)
-    }
-
-    /// Records that `boundary` was hit; true the first time in this context.
-    pub fn first_report(&mut self, boundary: Boundary) -> bool {
-        self.report_bit(1 << boundary as u32)
     }
 
     /// Records that a draw was skipped for a feedback loop (a sampled

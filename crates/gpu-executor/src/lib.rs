@@ -125,9 +125,10 @@
 //! - Draw-time records (stream version 14): a `DrawState` holds GLES 2.0
 //!   enumerants WebGL 2 takes, values in [0, 1] where GL clamps them, a
 //!   depth range with near at most far and a positive line width, and
-//!   blend factors WebGL can be given (`draw::webgl_blend_func`, which the
-//!   executor applies: a constant-color factor against a constant-alpha
-//!   one is lowered when the blend color makes them equal, slice 4b F5);
+//!   blend factors WebGL can be given: no constant-color factor against a
+//!   constant-alpha one in the RGB pair (`draw::constant_blend_conflict`,
+//!   stream version 16; the guest driver folds such a source factor into
+//!   the fragment shader, slice 4b ruling F12);
 //!   a `TextureBind` names a unit below `draw::UNITS`, a 2D or cube target
 //!   and texture 0 (the unit samples (0, 0, 0, 1)) or a live texture of
 //!   that target (`ENOENT`, `EINVAL`). A `Draw` or `DrawIndexed` has a
@@ -1364,12 +1365,7 @@ impl<B: Backend> Executor<B> {
                 Command::ProgramDestroy { program } => self.backend.destroy_program(context, program),
                 Command::ProgramUse { program } => self.backend.use_program(context, program),
                 Command::UniformData(u) => self.upload_uniform(view, &u)?,
-                Command::DrawState(d) => {
-                    let blending = d.flags & draw::FLAG_BLEND != 0;
-                    // `check_draw_state` found a WebGL form.
-                    let func = draw::webgl_blend_func(d.blend_func, d.blend_color, blending).ok_or(EINVAL)?;
-                    self.backend.draw_state(context, &kgpu_stream::DrawState { blend_func: func, ..d });
-                }
+                Command::DrawState(d) => self.backend.draw_state(context, &d),
                 Command::TextureBind { unit, target, texture } => self.backend.texture_bind(context, unit, target, texture),
                 Command::Draw { mode, first, count } => {
                     let result = self.backend.draw(context, mode, first, count);
@@ -1880,20 +1876,19 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
 /// A `DrawState` WebGL 2 takes as the GLES 2.0 state it carries (module
 /// docs): GLES enumerants, clamped values in [0, 1], a depth range WebGL
 /// accepts (near at most far, WebGL 1.0 §6.12 as WebGL 2 keeps it), a
-/// positive line width, finite polygon offsets, and blend factors
-/// `draw::webgl_blend_func` can give WebGL. Otherwise `EINVAL`.
+/// positive line width, finite polygon offsets, and blend factors that
+/// are no `draw::constant_blend_conflict`. Otherwise `EINVAL`.
 fn check_draw_state(d: &kgpu_stream::DrawState) -> Result<(), i32> {
     let unit = |v: f32| (0.0..=1.0).contains(&v);
     let [src, dst, src_a, dst_a] = d.blend_func;
     let src_ok = |f: u32| draw::BLEND_FACTORS.contains(&f) || f == draw::SRC_ALPHA_SATURATE;
-    let blending = d.flags & draw::FLAG_BLEND != 0;
     let ok = d.blend_equation.iter().all(|e| draw::BLEND_EQUATIONS.contains(e))
         && src_ok(src)
         && src_ok(src_a)
         && draw::BLEND_FACTORS.contains(&dst)
         && draw::BLEND_FACTORS.contains(&dst_a)
         && d.blend_color.iter().all(|&c| unit(c))
-        && draw::webgl_blend_func(d.blend_func, d.blend_color, blending).is_some()
+        && !draw::constant_blend_conflict(d.blend_func)
         && draw::COMPARE_FUNCS.contains(&d.depth_func)
         && d.depth_range.iter().all(|&r| unit(r))
         && d.depth_range[0] <= d.depth_range[1]

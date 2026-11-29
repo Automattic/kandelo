@@ -551,9 +551,23 @@ fn uniform_and_varying_packing_limits() {
     // 255: one of WebGL's 256 is the driver's depth uniform (F11).
     links(&v_uniforms(255), &fs("", ""));
     fails(&v_uniforms(256), &fs("", ""), "uniform");
+    // 223: one of WebGL's 224 is the driver's blend uniform (F12).
     let f_uniforms = |n: u32| fs(&format!("uniform vec4 u[{n}];"), "gl_FragColor = u[0];");
-    links(&vs("", ""), &f_uniforms(224));
-    fails(&vs("", ""), &f_uniforms(225), "uniform");
+    links(&vs("", ""), &f_uniforms(223));
+    fails(&vs("", ""), &f_uniforms(224), "uniform");
+    // A fragment shader's gl_DepthRange is the driver's depth uniform, a
+    // whole vec4 row (F11), not three floats that could share the
+    // columns a vec3 array leaves free.
+    let f_vec3 = |n: u32, depth: bool| {
+        let read = if depth { " + gl_DepthRange.near" } else { "" };
+        fs(&format!("uniform vec3 u[{n}];"), &format!("gl_FragColor = vec4(u[0]{read}, 1.0);"))
+    };
+    links(&vs("", ""), &f_vec3(223, false));
+    fails(&vs("", ""), &f_vec3(224, false), "uniform");
+    links(&vs("", ""), &f_vec3(222, true));
+    fails(&vs("", ""), &f_vec3(223, true), "uniform");
+    links(&vs("", ""), &fs("uniform vec4 u[222];", "gl_FragColor = u[0] + gl_DepthRange.far;"));
+    fails(&vs("", ""), &fs("uniform vec4 u[223];", "gl_FragColor = u[0] + gl_DepthRange.far;"), "uniform");
     // Unused uniforms do not count; a mat2 takes two rows.
     links(
         &vs(

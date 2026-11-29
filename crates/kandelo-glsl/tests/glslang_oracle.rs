@@ -38,7 +38,7 @@ const OVERRIDES: &[(&str, i64)] = &[
     ("MaxVertexTextureImageUnits", 16),
     ("MaxCombinedTextureImageUnits", 32),
     ("MaxTextureImageUnits", 16),
-    ("MaxFragmentUniformVectors", 224),
+    ("MaxFragmentUniformVectors", 223),
     ("MaxDrawBuffers", 1),
     // Appendix A: 1 allows more than the limit, 0 applies it. Ruling
     // E8 keeps only the sampler-array limit (§A.5).

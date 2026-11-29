@@ -54,7 +54,14 @@ pub const MAX_VARYING_VECTORS: i32 = 15;
 pub const MAX_VERTEX_TEXTURE_IMAGE_UNITS: i32 = 16;
 pub const MAX_COMBINED_TEXTURE_IMAGE_UNITS: i32 = 32;
 pub const MAX_TEXTURE_IMAGE_UNITS: i32 = 16;
-pub const MAX_FRAGMENT_UNIFORM_VECTORS: i32 = 224;
+/// One below WebGL 2's guaranteed 224 (ES 3.0 Table 6.33): every emitted
+/// fragment shader that writes a color also declares the driver's blend
+/// uniform, one vector (ruling F12, `emit::BLEND_UNIFORM`), and must still
+/// fit. It equals `kgpu_stream::limits::MAX_FRAGMENT_UNIFORM_VECTORS`.
+/// The driver's depth uniform, which a fragment shader using
+/// `gl_DepthRange` declares, counts within it as a whole vector
+/// (`link`).
+pub const MAX_FRAGMENT_UNIFORM_VECTORS: i32 = 223;
 pub const MAX_DRAW_BUFFERS: i32 = 1;
 
 /// The checked IR of one shader, beside its typed tree.

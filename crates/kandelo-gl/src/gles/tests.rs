@@ -1351,7 +1351,7 @@ const TABLE: &[(&str, GLenum, Initial)] = &[
     ("MAX_COMBINED_TEXTURE_IMAGE_UNITS", GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, I(&[32])),
     ("MAX_VERTEX_TEXTURE_IMAGE_UNITS", GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, I(&[16])),
     ("MAX_TEXTURE_IMAGE_UNITS", GL_MAX_TEXTURE_IMAGE_UNITS, I(&[16])),
-    ("MAX_FRAGMENT_UNIFORM_VECTORS", GL_MAX_FRAGMENT_UNIFORM_VECTORS, I(&[224])),
+    ("MAX_FRAGMENT_UNIFORM_VECTORS", GL_MAX_FRAGMENT_UNIFORM_VECTORS, I(&[223])),
     ("MAX_RENDERBUFFER_SIZE", GL_MAX_RENDERBUFFER_SIZE, I(&[4096])),
     // 6.21 Implementation-dependent pixel depths.
     ("RED_BITS", GL_RED_BITS, I(&[8])),
@@ -2087,4 +2087,27 @@ fn entry_points_map_their_arguments() {
         assert_eq!(drv.terminate(&mut dev, DISPLAY), 1);
     });
     assert!(diags().is_empty());
+}
+
+#[test]
+fn linker_limits_are_the_reported_limits() {
+    // The front end packs against, and gl_Max*UniformVectors report, the
+    // values glGetIntegerv reports: one vector of each stage below what
+    // the renderer must give, for the driver's depth uniform (F11) and
+    // blend uniform (F12).
+    use kandelo_glsl::check;
+    use kgpu_stream::limits;
+    assert_eq!(check::MAX_VERTEX_UNIFORM_VECTORS, limits::MAX_VERTEX_UNIFORM_VECTORS);
+    assert_eq!(check::MAX_FRAGMENT_UNIFORM_VECTORS, limits::MAX_FRAGMENT_UNIFORM_VECTORS);
+    assert_eq!(limits::MAX_VERTEX_UNIFORM_VECTORS + limits::RESERVED_VERTEX_UNIFORM_VECTORS, 256);
+    assert_eq!(limits::MAX_FRAGMENT_UNIFORM_VECTORS + limits::RESERVED_FRAGMENT_UNIFORM_VECTORS, 224);
+    for (pname, value) in [
+        (GL_MAX_VERTEX_UNIFORM_VECTORS, check::MAX_VERTEX_UNIFORM_VECTORS),
+        (GL_MAX_FRAGMENT_UNIFORM_VECTORS, check::MAX_FRAGMENT_UNIFORM_VECTORS),
+        (GL_MAX_VARYING_VECTORS, check::MAX_VARYING_VECTORS),
+        (GL_MAX_VERTEX_ATTRIBS, check::MAX_VERTEX_ATTRIBS),
+    ] {
+        let (mut g, _) = Gl::current_pbuffer(4, 4);
+        assert_eq!(ints(&mut g, pname), [value], "{pname:#x}");
+    }
 }

@@ -3,7 +3,7 @@
 //! driver encodes, only when they change.
 
 use super::draw::{index_range, max_index};
-use super::tests::{Gl, diags};
+use super::tests::{Gl, diags, ints};
 use super::*;
 use crate::kgpu::Call;
 use core::ffi::c_char;
@@ -601,39 +601,185 @@ fn state_sent_only_when_changed() {
     assert_eq!(draw_records(&sent_since(&mut g, from)), [draw]);
 }
 
+/// The blend uniform uploads (ruling F12) in `commands`: each one's
+/// values.
+fn blend_uploads(commands: &[Command]) -> Vec<[f32; 4]> {
+    commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::UniformData(u) if u.location == kgpu_stream::prog::MAX_UNIFORM_LOCATIONS - 2 => {
+                assert_eq!((u.count, u.type_, u.src), (1, GL_FLOAT_VEC4, kgpu_stream::uni::INLINE), "{u:?}");
+                Some([0, 1, 2, 3].map(|i| f32::from_bits(u.data[i])))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn blend_constant_mix_lowered_or_refused() {
-    // F5: the GLES factors go to the executor, which lowers the mix where
-    // the blend color allows; where it does not, the draw is a boundary:
-    // GL_INVALID_OPERATION and one diagnostic per context.
+fn constant_blend_conflicts_fold_the_source_factor_into_the_shader() {
+    // Ruling F12. WebGL 1.0 §6.13 (kept by WebGL 2) refuses a source and
+    // destination RGB factor of which one is of the constant-color family
+    // and the other of the constant-alpha family. The source RGB factor is
+    // then a constant, so the driver sends ONE for it and sets _gBlendSrc
+    // to its value, which the fragment shader multiplies its clamped color
+    // by. The alpha factors are sent as set: the rule is on the RGB pair
+    // only.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     triangle(&mut g);
-    let mixed = [GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ONE, GL_ZERO];
+    let draw = Command::Draw { mode: 4, first: 0, count: 3 };
+    let color = [0.25, 0.5, 0.75, 0.125];
+    let cases = [
+        // (src RGB, dst RGB, the factor folded in)
+        (GL_CONSTANT_COLOR, GL_CONSTANT_ALPHA, [0.25, 0.5, 0.75]),
+        (GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_ALPHA, [0.25, 0.5, 0.75]),
+        (GL_ONE_MINUS_CONSTANT_COLOR, GL_CONSTANT_ALPHA, [0.75, 0.5, 0.25]),
+        (GL_ONE_MINUS_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_ALPHA, [0.75, 0.5, 0.25]),
+        (GL_CONSTANT_ALPHA, GL_CONSTANT_COLOR, [0.125; 3]),
+        (GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_COLOR, [0.125; 3]),
+        (GL_ONE_MINUS_CONSTANT_ALPHA, GL_CONSTANT_COLOR, [0.875; 3]),
+        (GL_ONE_MINUS_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_COLOR, [0.875; 3]),
+    ];
+    // The alpha pair mixes the families too, which WebGL allows.
+    let alpha = [GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_ALPHA];
+    // The executable starts at identity, and a factor equal to the last
+    // one uploaded is not sent again.
+    let mut held = [1.0; 4];
+    for (src, dst, [r, gr, b]) in cases {
+        state(&mut g, |s| {
+            s.enable(GL_BLEND, true);
+            s.blend_func_separate(src, dst, alpha[0], alpha[1]);
+            s.blend_color(color[0], color[1], color[2], color[3]);
+        })
+        .unwrap();
+        let from = g.dev.log().len();
+        draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+        let sent = sent_since(&mut g, from);
+        let want = [r, gr, b, 1.0];
+        let uploads: &[[f32; 4]] = if want == held { &[] } else { &[want] };
+        assert_eq!(blend_uploads(&sent), uploads, "{src:#x} {dst:#x}");
+        held = want;
+        let records = draw_records(&sent);
+        let Some(Command::DrawState(d)) = records.first() else { panic!("{records:?}") };
+        assert_eq!(d.blend_func, [GL_ONE, dst, alpha[0], alpha[1]], "{src:#x} {dst:#x}");
+        assert_eq!(d.blend_color, color);
+        assert_eq!(records.last(), Some(&draw));
+        // An upload precedes the draw record.
+        if let Some(upload) = sent.iter().position(|c| matches!(c, Command::UniformData(_))) {
+            assert!(upload < sent.iter().position(|c| *c == draw).unwrap());
+        }
+        // The model answers the factors as set (§6.1).
+        let v = [GL_BLEND_SRC_RGB, GL_BLEND_DST_RGB, GL_BLEND_SRC_ALPHA, GL_BLEND_DST_ALPHA].map(|p| ints(&mut g, p)[0]);
+        assert_eq!(v.map(|x| x as GLenum), [src, dst, alpha[0], alpha[1]]);
+    }
+    assert!(diags().is_empty(), "{:?}", diags());
+}
+
+#[test]
+fn blend_uniform_is_identity_on_other_draws_and_uploaded_only_on_change() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    let identity = [1.0; 4];
+    // A new executable's first draw uploads identity, since WebGL starts
+    // the uniform at zero.
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(blend_uploads(&sent_since(&mut g, from)), [identity]);
+    // Unchanged: nothing more.
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(blend_uploads(&sent_since(&mut g, from)), Vec::<[f32; 4]>::new());
+    // Constant factors WebGL takes, ordinary blending and a constant-alpha
+    // mix in the alpha pair only stay at identity, sent as set.
+    let ordinary = [
+        [GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR, GL_ONE, GL_ZERO],
+        [GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_CONSTANT_COLOR, GL_CONSTANT_ALPHA],
+        [GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE],
+    ];
+    for f in ordinary {
+        state(&mut g, |s| {
+            s.enable(GL_BLEND, true);
+            s.blend_func_separate(f[0], f[1], f[2], f[3]);
+            s.blend_color(0.25, 0.5, 0.75, 0.125);
+        })
+        .unwrap();
+        let from = g.dev.log().len();
+        draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+        let sent = sent_since(&mut g, from);
+        assert_eq!(blend_uploads(&sent), Vec::<[f32; 4]>::new(), "{f:?}");
+        let Some(Command::DrawState(d)) = draw_records(&sent).first().copied() else { panic!("{sent:?}") };
+        assert_eq!(d.blend_func, f);
+    }
+    // A conflict uploads its factor once, however many draws use it.
+    state(&mut g, |s| s.blend_func_separate(GL_CONSTANT_COLOR, GL_CONSTANT_ALPHA, GL_ONE, GL_ZERO)).unwrap();
+    let from = g.dev.log().len();
+    for _ in 0..3 {
+        draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    }
+    assert_eq!(blend_uploads(&sent_since(&mut g, from)), [[0.25, 0.5, 0.75, 1.0]]);
+    // A new blend color is a new factor.
+    state(&mut g, |s| s.blend_color(0.5, 0.5, 0.5, 0.5)).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(blend_uploads(&sent_since(&mut g, from)), [[0.5, 0.5, 0.5, 1.0]]);
+    // With blending off the factors are unused: identity, and still ONE
+    // for the source factor, so WebGL is never given the pair.
+    state(&mut g, |s| s.enable(GL_BLEND, false)).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let sent = sent_since(&mut g, from);
+    assert_eq!(blend_uploads(&sent), [identity]);
+    let Some(Command::DrawState(d)) = draw_records(&sent).first().copied() else { panic!("{sent:?}") };
+    assert_eq!(d.blend_func, [GL_ONE, GL_CONSTANT_ALPHA, GL_ONE, GL_ZERO]);
+    // Back to an ordinary function with blending on: identity is held.
     state(&mut g, |s| {
         s.enable(GL_BLEND, true);
-        s.blend_func_separate(mixed[0], mixed[1], mixed[2], mixed[3]);
-        s.blend_color(0.5, 0.5, 0.5, 0.5);
+        s.blend_func_separate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
     })
     .unwrap();
     let from = g.dev.log().len();
     draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(blend_uploads(&sent_since(&mut g, from)), Vec::<[f32; 4]>::new());
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
-    let want = DrawState { flags: kdraw::FLAG_BLEND, blend_func: mixed, blend_color: [0.5; 4], ..DrawState::INITIAL };
-    let records = draw_records(&sent_since(&mut g, from));
-    assert_eq!(records[0], Command::DrawState(want));
-    state(&mut g, |s| s.blend_color(0.5, 0.25, 0.5, 0.5)).unwrap();
-    let from = g.dev.log().len();
-    for _ in 0..2 {
-        draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
-        assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
-    }
-    assert!(draw_records(&sent_since(&mut g, from)).is_empty());
-    let d = diags();
-    assert_eq!(d.len(), 1, "{d:?}");
-    assert!(d[0].contains("glDrawArrays: WebGL 2 cannot draw a constant-color blend factor"), "{d:?}");
-    // With blending off the factors are unused: the draw is made.
-    state(&mut g, |s| s.enable(GL_BLEND, false)).unwrap();
+    assert!(diags().is_empty(), "{:?}", diags());
+}
+
+#[test]
+fn blend_uniform_follows_the_executable_in_use() {
+    // Like the depth uniform, the value is the WebGL program's: each
+    // executable is brought to the draw's factor, to its own program.
+    let mut g = Gl::current_pbuffer_config(2);
+    let a = program_from(&mut g, POS_VS, FS);
+    array_buffer(&mut g, &floats(&[0.0; 12]));
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, 0);
+    enable(&mut g, 0, true);
+    state(&mut g, |s| {
+        s.enable(GL_BLEND, true);
+        s.blend_func_separate(GL_ONE_MINUS_CONSTANT_ALPHA, GL_CONSTANT_COLOR, GL_ONE, GL_ZERO);
+        s.blend_color(0.0, 0.0, 0.0, 0.25);
+    })
+    .unwrap();
     draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    program_from(&mut g, "attribute vec4 a_pos; void main() { gl_Position = -a_pos; }", FS);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let sent = sent_since(&mut g, from);
+    assert_eq!(blend_uploads(&sent), [[0.75, 0.75, 0.75, 1.0]]);
+    let program = sent.iter().find_map(|c| match c {
+        Command::UniformData(u) if u.location == kgpu_stream::prog::MAX_UNIFORM_LOCATIONS - 2 => Some(u.program),
+        _ => None,
+    });
+    let use_b = sent.iter().find_map(|c| match c {
+        Command::ProgramUse { program } => Some(*program),
+        _ => None,
+    });
+    assert_eq!(program, use_b);
+    // a already holds the factor.
+    use_program(&mut g, a);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(blend_uploads(&sent_since(&mut g, from)), Vec::<[f32; 4]>::new());
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
 
@@ -924,8 +1070,9 @@ fn two_stencil_passes_reorder_front_against_back_primitives() {
     // GL_REPLACE (reference 5) from stencil 0, GL gives 0 + 1 = 1, then 5:
     // 5. The two passes give 5, then 6: 6. The ops do not commute, so the
     // result differs. Where they commute (GL_INCR_WRAP against
-    // GL_DECR_WRAP, as shadow volumes use) or the faces do not overlap,
-    // it is exact. This pins the order, front pass first, that makes the
+    // GL_DECR_WRAP with depth writes off, as shadow volumes draw them;
+    // with depth writes on, a later primitive's depth test depends on the
+    // order) or the faces do not overlap, it is exact. This pins the order, front pass first, that makes the
     // result 6: the conformance record documents it.
     let mut g = Gl::current_pbuffer_config(3);
     program(&mut g);

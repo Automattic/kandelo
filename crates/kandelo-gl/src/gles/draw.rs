@@ -451,28 +451,15 @@ enum Indices {
     Client(Vec<u8>),
 }
 
-/// Writes the diagnostic for `boundary` once per context and answers
-/// `GL_INVALID_OPERATION` (`state::Boundary`).
-fn refuse_boundary(c: &mut Context, call: &str, boundary: state::Boundary) {
-    if c.gl.first_report(boundary) {
-        crate::diag(format_args!(
-            "{call}: WebGL 2 cannot draw {}; the draw is refused with GL_INVALID_OPERATION (a kgpu boundary)",
-            boundary.describe()
-        ));
-    }
-    c.gl.set_error(GL_INVALID_OPERATION);
-}
-
 /// The checks every draw makes first, in this order (GLES 2.0.25 §2.8,
 /// §2.10.3, §2.10.5, §4.4.5, plan constraints): an unknown mode is
 /// `GL_INVALID_ENUM`, a negative count `GL_INVALID_VALUE`, an incomplete
 /// framebuffer `GL_INVALID_FRAMEBUFFER_OPERATION`. With no program in use
 /// the draw does nothing and is no error (§2.10.3: "the results ... are
 /// undefined. However, this is not an error"). Samplers of different
-/// types on one unit are `GL_INVALID_OPERATION` (§2.10.5), and so is a
-/// state WebGL 2 cannot draw (`state::Boundary`). `Ok(false)`: nothing to
-/// draw, with no error.
-fn check_draw(c: &mut Context, call: &str, mode: GLenum, count: GLsizei) -> Result<bool, ()> {
+/// types on one unit are `GL_INVALID_OPERATION` (§2.10.5). `Ok(false)`:
+/// nothing to draw, with no error.
+fn check_draw(c: &mut Context, mode: GLenum, count: GLsizei) -> Result<bool, ()> {
     let fail = |c: &mut Context, error| {
         c.gl.set_error(error);
         Err(())
@@ -492,16 +479,8 @@ fn check_draw(c: &mut Context, call: &str, mode: GLenum, count: GLsizei) -> Resu
     if c.gl.programs().sampler_conflict().is_some() {
         return fail(c, GL_INVALID_OPERATION);
     }
-    // A boundary refuses only a draw WebGL would be asked to make: a
-    // zero-count draw draws nothing, so nothing is refused.
-    if count == 0 {
-        return Ok(false);
-    }
-    if let Err(boundary) = c.gl.draw_state(mode) {
-        refuse_boundary(c, call, boundary);
-        return Err(());
-    }
-    Ok(true)
+    // A zero-count draw draws nothing, so nothing is sent.
+    Ok(count != 0)
 }
 
 /// Review focus 1: whether each enabled array the program reads from a
@@ -540,7 +519,7 @@ pub fn draw_arrays(g: &mut impl Gpu, mode: GLenum, first: GLint, count: GLsizei)
             c.gl.set_error(GL_INVALID_VALUE);
             return None;
         }
-        match check_draw(c, call, mode, count) {
+        match check_draw(c, mode, count) {
             Ok(true) => {}
             _ => return None,
         }
@@ -573,7 +552,7 @@ pub unsafe fn draw_elements(g: &mut impl Gpu, mode: GLenum, count: GLsizei, type
             c.gl.set_error(GL_INVALID_ENUM);
             return None;
         }
-        match check_draw(c, call, mode, count) {
+        match check_draw(c, mode, count) {
             Ok(true) => {}
             _ => return None,
         }
@@ -627,7 +606,8 @@ pub unsafe fn draw_elements(g: &mut impl Gpu, mode: GLenum, count: GLsizei, type
 
 /// What follows a draw's checks (slice 4b Task 5 obligation 2): the
 /// vertex range (an indexed draw's from its indices, F7), the range check
-/// (review focus 1), `sync_program`, `flush_uniforms`, then
+/// (review focus 1), `sync_program`, `flush_uniforms` and
+/// `flush_driver_uniforms`, then
 /// `prepare_arrays`, then the target, the clear-time and draw-time state,
 /// the samplers, the indices if WebGL cannot read them in place, and the
 /// draw record.
@@ -662,7 +642,7 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
             c.gl.set_error(error);
             return None;
         }
-        c.flush_depth(dev, call);
+        c.flush_driver_uniforms(dev, call);
         Some((lo, hi))
     })
     .flatten();
@@ -704,7 +684,7 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
         if let Some(set_state) = c.gl.sync_clear_state() {
             c.push(dev, call, set_state);
         }
-        let passes = c.gl.draw_state(plan.mode).expect("check_draw found a WebGL form");
+        let passes = c.gl.draw_state(plan.mode);
         if let Some(draw_state) = c.gl.sync_draw_state(passes.first) {
             c.push(dev, call, draw_state);
         }

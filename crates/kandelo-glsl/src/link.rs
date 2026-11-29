@@ -593,6 +593,19 @@ impl Linker {
                 );
                 return;
             }
+            // A fragment shader's gl_DepthRange is the driver's depth
+            // uniform, `uniform highp vec4 _gDepth` (ruling F11): one whole
+            // row of the fragment grid, not three floats that could share
+            // the columns others leave free. The vertex shader declares
+            // _gDepth whatever it reads, and its limit leaves that row out
+            // (`check::MAX_VERTEX_UNIFORM_VECTORS`); its gl_DepthRange is
+            // counted as its three floats.
+            if var.builtin && in_fragment {
+                items[1].push(Item {
+                    shape: Shape::Vec4,
+                    count: 1,
+                });
+            }
             for leaf in &mut uniforms[first..] {
                 if !var.builtin {
                     leaf.location_base = location;
@@ -601,7 +614,7 @@ impl Linker {
                 let sampler = leaf.ty == crate::reflect::gl::SAMPLER_2D
                     || leaf.ty == crate::reflect::gl::SAMPLER_CUBE;
                 for (stage, used) in [in_vertex, in_fragment].into_iter().enumerate() {
-                    if !used {
+                    if !used || (var.builtin && stage == 1) {
                         continue;
                     }
                     if sampler {

@@ -99,14 +99,21 @@ fn program_create_sent_at_link() {
     let pairs = |v: &[(u32, String)]| v.iter().map(|(l, n)| (*l, n.clone())).collect::<Vec<_>>();
     assert_eq!(table.attributes().map(|(l, n)| (l, n.to_string())).collect::<Vec<_>>(), pairs(&linked.attributes));
     let mut uniforms: Vec<(u32, String)> = linked.uniforms.iter().map(|(l, n)| (*l as u32, n.clone())).collect();
-    // Then the driver's depth uniform (ruling F11), at the last location.
+    // Then the driver's blend uniform (ruling F12) and depth uniform
+    // (ruling F11), at the last two locations.
+    uniforms.push((prog::MAX_UNIFORM_LOCATIONS - 2, String::from(kandelo_glsl::BLEND_UNIFORM)));
     uniforms.push((prog::MAX_UNIFORM_LOCATIONS - 1, String::from(kandelo_glsl::DEPTH_UNIFORM)));
     assert_eq!(table.uniforms().map(|(l, n, _)| (l, n.to_string())).collect::<Vec<_>>(), uniforms);
     // Each location carries its element's GL type (stream version 13).
     let types: Vec<u32> = table.uniforms().map(|(_, _, t)| t).collect();
-    assert_eq!(types, [GL_FLOAT_MAT4, GL_FLOAT_VEC4, GL_FLOAT_VEC4, GL_FLOAT_VEC4, GL_SAMPLER_2D, GL_FLOAT_VEC4], "{uniforms:?}");
-    // mvp, tint[0], tint[1], color, tex: one per driver location; _gDepth.
-    assert_eq!(create.uniforms, 6);
+    assert_eq!(
+        types,
+        [GL_FLOAT_MAT4, GL_FLOAT_VEC4, GL_FLOAT_VEC4, GL_FLOAT_VEC4, GL_SAMPLER_2D, GL_FLOAT_VEC4, GL_FLOAT_VEC4],
+        "{uniforms:?}"
+    );
+    // mvp, tint[0], tint[1], color, tex: one per driver location;
+    // _gBlendSrc and _gDepth.
+    assert_eq!(create.uniforms, 7);
     assert_eq!(create.attributes, 2, "pos, and m, whose input takes two locations");
     // A failed link sends nothing.
     let from = g.dev.log().len();

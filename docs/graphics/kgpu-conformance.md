@@ -607,14 +607,17 @@ These are open limits of the stack or of this record, not results.
   no shipped image opens the kgpu device yet. Slice 3 added GPU-worker
   objects with their own lifetimes, so it is due when slice 6 moves the
   demos.
-- **Draw-time boundaries (slice 4b Task 5).** `glDrawArrays` and
-  `glDrawElements` are implemented, but WebGL 2 has no draw for one GLES
-  2.0 state, refused with `GL_INVALID_OPERATION` and one `kandelo-gl:`
-  diagnostic per context: a constant-color blend factor
-  (`CONSTANT_COLOR`, `ONE_MINUS_CONSTANT_COLOR`) against a constant-alpha
-  one in the RGB pair, when the blend color's RGB is not its alpha (F5;
-  WebGL 1.0 §6.13). With the RGB equal to the alpha, or blending off, the
-  executor lowers the factors and the draw is made. A reversed depth range
+- **Draw states WebGL 2 refuses are emulated (slice 4b).** A
+  constant-color blend factor (`CONSTANT_COLOR`,
+  `ONE_MINUS_CONSTANT_COLOR`) against a constant-alpha one
+  (`CONSTANT_ALPHA`, `ONE_MINUS_CONSTANT_ALPHA`) as the source and
+  destination RGB factors, which WebGL 1.0 §6.13 refuses, is drawn exactly
+  (ruling F12): the source RGB factor is then a constant, so the emitted
+  fragment shader writes `clamp(color, 0.0, 1.0)` times the driver's
+  `_gBlendSrc` uniform holding it, and WebGL blends with `GL_ONE` for that
+  factor. GLES 2.0's color buffers are fixed-point, so GL clamps before
+  blending (§4.1.8) and the result is GL's. The uniform takes one fragment
+  uniform vector, so `GL_MAX_FRAGMENT_UNIFORM_VECTORS` is 223. A reversed depth range
   (near past far, which WebGL 1.0 §6.12 refuses) is emulated exactly
   (ruling F11): WebGL gets the range ordered, the emitted vertex shader
   negates `gl_Position.z` under the driver's `_gDepth` uniform, and
@@ -636,7 +639,9 @@ These are open limits of the stack or of this record, not results.
   `GL_REPLACE` (pinned by
   `two_stencil_passes_reorder_front_against_back_primitives`), or
   blending. Shadow volumes' `GL_INCR_WRAP` against `GL_DECR_WRAP`
-  commute and are exact.
+  commute and are exact with depth writes off, as shadow volumes draw
+  them; with depth writes on, a later primitive's depth test depends on
+  the order.
 - **Widened indices are restaged on every draw.** WebGL 2 always restarts
   a primitive at the index type's largest value (WebGL 2.0 §5.18), so a
   draw whose indices reach 255 (`GL_UNSIGNED_BYTE`) or 65535

@@ -31,11 +31,18 @@
 //!   built from its columns). Declarations nothing uses are left out
 //!   (inputs, uniforms and fragment varyings), and so are functions
 //!   `main` does not reach.
-//! - **Fragment outputs.** `gl_FragColor` becomes `layout(location=0)
-//!   out highp vec4 _gFragColor`. `gl_FragData` becomes a temporary array
-//!   `_gFragData[1]`, which GLSL ES 3.00 may index dynamically and an
-//!   output array may not; the user's `main` becomes `_kmain`, and a new
-//!   `main` calls it and copies the array to the output at the end.
+//! - **Fragment outputs.** `gl_FragColor` becomes a variable
+//!   `_gFragColor`, and `gl_FragData` a temporary array `_gFragData[1]`,
+//!   which GLSL ES 3.00 may index dynamically and an output array may
+//!   not. The user's `main` becomes `_kmain`, and a new `main` calls it
+//!   and then writes `layout(location=0) out highp vec4 _gFragOut` as
+//!   `clamp(color, 0.0, 1.0) * _gBlendSrc` ([`BLEND_UNIFORM`], ruling
+//!   F12). The driver sets `_gBlendSrc` to a constant source RGB factor
+//!   WebGL refuses against its destination factor, and blends with
+//!   `ONE`; otherwise it holds 1s. GLES 2.0's color buffers are all
+//!   fixed-point, so GL clamps the color before blending (§4.1.8) and
+//!   the clamp changes nothing stored. A shader that writes no color
+//!   declares no output, as before.
 //! - **Depth range** (ruling F11). Every vertex shader declares the
 //!   driver's `uniform highp vec4 _gDepth` ([`DEPTH_UNIFORM`]); the user's
 //!   `main` becomes `_kmain`, and a new `main` calls it and then
@@ -167,6 +174,15 @@ use names::LongNames;
 /// those are all `_k` + their name. WebGL's own `gl_DepthRange` is never
 /// read.
 pub const DEPTH_UNIFORM: &str = "_gDepth";
+
+/// The driver's blend uniform (ruling F12): `uniform highp vec4
+/// _gBlendSrc`, declared by every fragment shader that writes a color,
+/// whose output is `clamp(color, 0.0, 1.0) * _gBlendSrc`. Its RGB is the
+/// source RGB blend factor where that factor is of the constant-color or
+/// constant-alpha family and the destination RGB factor of the other,
+/// which WebGL refuses together (WebGL 1.0 §6.13); the driver then sends
+/// WebGL `ONE` for the source factor. Otherwise, and always for alpha, 1.
+pub const BLEND_UNIFORM: &str = "_gBlendSrc";
 
 /// A linked program as GLSL ES 3.00 for WebGL 2, and how the driver's
 /// names and locations map onto it.

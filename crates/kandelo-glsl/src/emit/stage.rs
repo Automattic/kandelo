@@ -21,7 +21,8 @@ use crate::types::{Base, Scalar, StructId, Type};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FragOut {
     None,
-    /// `gl_FragColor` is the output `_gFragColor`.
+    /// `gl_FragColor` is the variable `_gFragColor`, written to the output
+    /// `_gFragOut` by the wrapper `main`.
     Color,
     /// `gl_FragData` is the temporary `_gFragData`, copied to the output
     /// `_gFragOut` by the wrapper `main`.
@@ -132,8 +133,23 @@ pub(super) fn emit(
             ExternalDeclaration::Declaration(d) => e.global(d, &mut out),
         }
     }
-    if e.frag == FragOut::Data {
-        out.push_str("void main() {\n  _kmain();\n  _gFragOut = _gFragData[0];\n}\n");
+    let color = match e.frag {
+        FragOut::None => None,
+        FragOut::Color => Some("_gFragColor"),
+        FragOut::Data => Some("_gFragData[0]"),
+    };
+    if let Some(color) = color {
+        // Ruling F12: the driver folds a constant source RGB factor WebGL
+        // refuses into _gBlendSrc and blends with ONE (else it holds 1s).
+        // Every GLES 2.0 color buffer is fixed-point, so GL clamps the
+        // color to [0, 1] before blending (§4.1.8): clamp, then scale, is
+        // the source term GL blends, and clamping alone changes nothing
+        // the buffer stores.
+        let _ = write!(
+            out,
+            "void main() {{\n  _kmain();\n  _gFragOut = clamp({color}, 0.0, 1.0) * {};\n}}\n",
+            super::BLEND_UNIFORM
+        );
     }
     if stage == Stage::Vertex {
         // Ruling F11: with GLES's near past far, the driver sends WebGL the
@@ -384,10 +400,16 @@ impl Emitter<'_> {
                     .variables
                     .iter()
                     .any(|v| v.builtin && v.used && self.sym(v.name) == "gl_FragColor");
+                if self.frag != FragOut::None {
+                    // The driver's blend uniform (ruling F12), read by the
+                    // wrapper main.
+                    let _ = writeln!(out, "uniform highp vec4 {};", super::BLEND_UNIFORM);
+                }
                 match self.frag {
                     FragOut::None => {}
                     FragOut::Color => {
-                        out.push_str("layout(location=0) out highp vec4 _gFragColor;\n");
+                        out.push_str("highp vec4 _gFragColor;\n");
+                        out.push_str("layout(location=0) out highp vec4 _gFragOut;\n");
                     }
                     FragOut::Data => {
                         out.push_str("highp vec4 _gFragData[1];\n");
@@ -442,9 +464,9 @@ impl Emitter<'_> {
     /// A function's name.
     pub(super) fn function_name(&self, sym: crate::symbol::Symbol, out: &mut String) {
         match self.sym(sym) {
-            // A wrapper main follows: the fragment output copy, or the
-            // vertex depth negation (ruling F11).
-            "main" if self.frag == FragOut::Data || self.stage == Stage::Vertex => out.push_str("_kmain"),
+            // A wrapper main follows: the fragment output, clamped and
+            // folded (ruling F12), or the vertex depth negation (F11).
+            "main" if self.frag != FragOut::None || self.stage == Stage::Vertex => out.push_str("_kmain"),
             "main" => out.push_str("main"),
             name => self.long.user(out, name),
         }
