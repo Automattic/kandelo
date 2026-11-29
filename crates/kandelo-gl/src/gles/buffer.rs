@@ -81,7 +81,14 @@ pub struct Buffer {
 /// WebGL 2 always restarts a primitive at the type's largest value (WebGL
 /// 2.0 §5.18) and GLES 2.0 draws it as a vertex. It is made at the first
 /// draw that needs it and uploaded again only after the store changes, so
-/// a static buffer is not restaged per draw.
+/// a static buffer is not restaged per draw. `glBufferSubData` widens only
+/// the indices it changes into a fresh copy (`buffer_sub_data`), so
+/// streamed index updates cost their own size, not the store's;
+/// `glBufferData` destroys the copy, so a re-specified store holds no
+/// executor memory for indices it may never widen again. Draws that
+/// alternate the index type on one store re-widen the whole store at each
+/// change of type; no known program does that with restart-valued
+/// indices.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Widened {
     pub exec: u32,
@@ -122,6 +129,12 @@ impl Buffer {
 
     pub(crate) fn set_widened(&mut self, widened: Widened) {
         self.widened = Some(widened);
+    }
+
+    /// The widened copy, removed: its executor buffer is the caller's to
+    /// destroy.
+    fn take_widened(&mut self) -> Option<Widened> {
+        self.widened.take()
     }
 
     /// The store changed: a widened copy no longer holds its indices.
@@ -221,7 +234,12 @@ pub unsafe fn buffer_data(g: &mut impl Gpu, target: GLenum, size: GLsizeiptr, da
         buffer.size = size;
         buffer.usage = usage;
         buffer.shadow = shadow;
-        buffer.invalidate_widened();
+        // A re-specified store drops its widened copy (`Widened`).
+        if let Some(w) = buffer.take_widened() {
+            names.release();
+            c.push(dev, CALL, Command::BufferDestroy { buffer: w.exec });
+        }
+        let (buffer, names) = c.gl.buffer_and_names(name);
         // Nothing to give the executor: it holds no buffer for this one,
         // and an empty store holds nothing it could read.
         if buffer.exec.is_none() && size == 0 {
@@ -275,9 +293,33 @@ pub unsafe fn buffer_sub_data(g: &mut impl Gpu, target: GLenum, offset: GLintptr
         if let Some(shadow) = &mut buffer.shadow {
             shadow[offset as usize..(offset + size) as usize].copy_from_slice(&bytes);
         }
-        buffer.invalidate_widened();
+        // A fresh widened copy (`Widened`) takes the changed indices,
+        // widened, so it stays fresh: the whole indices the change
+        // touches, within the whole indices the copy holds.
+        let patch = match (buffer.widened.filter(|w| w.fresh), buffer.shadow.is_some()) {
+            (Some(w), true) => {
+                let from = w.from as u32;
+                let start = offset / from * from;
+                let end = (offset + size).div_ceil(from).saturating_mul(from).min(store / from * from);
+                (start < end).then_some((w.exec, w.from, start, end))
+            }
+            _ => {
+                buffer.invalidate_widened();
+                None
+            }
+        };
         let exec = buffer.exec.expect("a store with a size has an executor buffer");
         c.push_upload(dev, CALL, |src| Command::BufferSubData { buffer: exec, offset, size, src }, bytes);
+        if let Some((wide, from, start, end)) = patch {
+            let Ok(mut out) = c.stage(dev, || format::staging(2 * (end - start) as usize)) else {
+                c.gl.buffer_and_names(name).0.invalidate_widened();
+                return Ok(());
+            };
+            let shadow = c.gl.buffer(name).contents().expect("checked above");
+            super::draw::widen_into(&shadow[start as usize..end as usize], from, &mut out);
+            let (offset, size) = (2 * start, 2 * (end - start));
+            c.push_upload(dev, CALL, |src| Command::BufferSubData { buffer: wide, offset, size, src }, out);
+        }
         Ok(())
     });
 }

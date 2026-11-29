@@ -1451,22 +1451,42 @@ fn widened_copy_is_reused_until_the_store_changes() {
         })
         .collect();
     assert_eq!(offsets, [0, 4]);
-    // glBufferSubData changes the store: the next draw uploads the copy
-    // again, under the same executor name, with the new indices.
+    // glBufferSubData widens what it changes into the copy, which stays
+    // fresh: the next draw uploads nothing of the store again. An
+    // unaligned change takes every index it touches.
     let three = 3u16.to_le_bytes();
-    unsafe { buffer_sub_data(&mut g, GL_ELEMENT_ARRAY_BUFFER, 0, 2, three.as_ptr().cast()) };
+    let wide_patches = |sent: &[Command]| -> Vec<(u32, u32)> {
+        sent.iter()
+            .filter_map(|c| match c {
+                Command::BufferSubData { buffer, offset, size, .. } if *buffer == wide => Some((*offset, *size)),
+                _ => None,
+            })
+            .collect()
+    };
     let reads = g.dev.reads().len();
     let from = g.dev.log().len();
+    unsafe { buffer_sub_data(&mut g, GL_ELEMENT_ARRAY_BUFFER, 0, 2, three.as_ptr().cast()) };
+    unsafe { buffer_sub_data(&mut g, GL_ELEMENT_ARRAY_BUFFER, 5, 2, [7u8, 9].as_ptr().cast()) };
     draw(&mut g, 0);
     let changed = sent_since(&mut g, from);
-    assert_eq!(uploads(&changed, wide), 1, "{changed:?}");
-    let expected: Vec<u8> = [3u32, 1, 65535, 2].iter().flat_map(|i| i.to_le_bytes()).collect();
-    assert!(g.dev.reads()[reads..].contains(&expected));
-    // So does glBufferData.
+    assert_eq!(uploads(&changed, wide), 0, "{changed:?}");
+    assert_eq!(wide_patches(&changed), [(0, 4), (8, 8)], "{changed:?}");
+    let wide_bytes = |indices: &[u32]| -> Vec<u8> { indices.iter().flat_map(|i| i.to_le_bytes()).collect() };
+    assert!(g.dev.reads()[reads..].contains(&wide_bytes(&[3])));
+    // Bytes 5 and 6 are index 2's high byte and index 3's low byte.
+    assert!(g.dev.reads()[reads..].contains(&wide_bytes(&[0x07ff, 9])));
+    // glBufferData destroys the copy; the next draw that needs one makes
+    // a new one.
+    let from = g.dev.log().len();
     unsafe { buffer_data(&mut g, GL_ELEMENT_ARRAY_BUFFER, shorts.len() as GLsizeiptr, shorts.as_ptr().cast(), GL_STATIC_DRAW) };
+    let respecified = sent_since(&mut g, from);
+    assert!(respecified.contains(&Command::BufferDestroy { buffer: wide }), "{respecified:?}");
     let from = g.dev.log().len();
     draw(&mut g, 0);
-    assert_eq!(uploads(&sent_since(&mut g, from), wide), 1);
+    let sent = sent_since(&mut g, from);
+    let Some(&Command::DrawIndexed { buffer: wide, offset: 0, .. }) = sent.last() else { panic!("{sent:?}") };
+    assert!(sent.contains(&Command::BufferCreate { buffer: wide }), "{sent:?}");
+    assert_eq!(uploads(&sent, wide), 1);
     // Deleting the buffer destroys both executor buffers.
     let own = with_context(&mut g, |c, _| c.gl.buffer(elements).exec().unwrap()).unwrap();
     let from = g.dev.log().len();
@@ -1474,6 +1494,35 @@ fn widened_copy_is_reused_until_the_store_changes() {
     let sent = sent_since(&mut g, from);
     assert!(sent.contains(&Command::BufferDestroy { buffer: own }), "{sent:?}");
     assert!(sent.contains(&Command::BufferDestroy { buffer: wide }), "{sent:?}");
+}
+
+#[test]
+fn widened_copy_staging_failure_stages_the_draw_instead() {
+    // Slice 4b review: the copy widens the whole store, up to
+    // buf::MAX_SIZE. Where the heap cannot hold that, the draw stages its
+    // own indices widened, as it did before the copy existed, rather than
+    // fail a draw whose own indices fit.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    program(&mut g);
+    let client = vec![0f32; 65536 * 4];
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, client.as_ptr() as usize);
+    enable(&mut g, 0, true);
+    let shorts: Vec<u8> = [0u16, 1, 65535, 2].iter().flat_map(|i| i.to_le_bytes()).collect();
+    let elements = element_buffer(&mut g, &shorts);
+    // Both tries of the store's copy fail (the second after reclaiming).
+    format::fail_staging(2);
+    let from = g.dev.log().len();
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, core::ptr::null()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    let Some(&Command::DrawIndexed { buffer, offset: 0, .. }) = sent.last() else { panic!("{sent:?}") };
+    // The draw's own 3 indices at 4 bytes, not the store's 4.
+    let own = |c: &Command| {
+        matches!(c, Command::BufferData { buffer: b, size: 12, .. } | Command::BufferSubData { buffer: b, size: 12, .. } if *b == buffer)
+    };
+    assert!(sent.iter().any(own), "{sent:?}");
+    assert!(!sent.iter().any(|c| matches!(c, Command::BufferData { size: 16, .. })), "{sent:?}");
+    assert!(with_context(&mut g, |c, _| c.gl.buffer(elements).widened().is_none()).unwrap());
 }
 
 #[test]
