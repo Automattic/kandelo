@@ -8294,7 +8294,9 @@ with one diagnostic per context: a constant-color blend factor against a
 constant-alpha one in the RGB pair under a blend color whose RGB is not its
 alpha (F5; otherwise `kgpu_stream::draw::webgl_blend_func` lowers it in the
 executor), front and back stencil references or masks that differ in the
-stencil bits with the stencil test on (WebGL 1.0 §6.10), and a depth range
+stencil bits with the stencil test on in a draw of polygons with culling
+off (WebGL 1.0 §6.10; points and lines use the front state, and with
+culling on the one face drawn sends its own), and a depth range
 with near past far with the depth test on or a program that statically
 uses `gl_FragCoord` or `gl_DepthRange` (§6.12; otherwise nothing observes
 the range and it is sent ordered). A zero-count draw is never refused
@@ -8704,7 +8706,8 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
 - **Draw-time boundaries.** WebGL 2 cannot draw three GLES 2.0 states: a
   constant-color blend factor against a constant-alpha one whose blend
   color's RGB is not its alpha (F5), differing front and back stencil
-  references or masks with the stencil test on, and a depth range with
+  references or masks with the stencil test on in a polygon draw with
+  culling off, and a depth range with
   near past far with the depth test on or a program reading
   `gl_FragCoord` or `gl_DepthRange`. Each draw of one is
   `GL_INVALID_OPERATION` with one diagnostic per context

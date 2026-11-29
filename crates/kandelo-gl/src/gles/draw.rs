@@ -497,7 +497,7 @@ fn check_draw(c: &mut Context, call: &str, mode: GLenum, count: GLsizei) -> Resu
     if count == 0 {
         return Ok(false);
     }
-    if let Err(boundary) = c.gl.draw_state() {
+    if let Err(boundary) = c.gl.draw_state(mode) {
         refuse_boundary(c, call, boundary);
         return Err(());
     }
@@ -703,7 +703,7 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
         if let Some(set_state) = c.gl.sync_clear_state() {
             c.push(dev, call, set_state);
         }
-        let want = c.gl.draw_state().expect("check_draw found a WebGL form");
+        let want = c.gl.draw_state(plan.mode).expect("check_draw found a WebGL form");
         if let Some(draw_state) = c.gl.sync_draw_state(want) {
             c.push(dev, call, draw_state);
         }

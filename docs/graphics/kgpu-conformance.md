@@ -408,8 +408,11 @@ These are open limits of the stack or of this record, not results.
     §6.13). With the RGB equal to the alpha, or blending off, the executor
     lowers the factors and the draw is made;
   - front and back stencil references, value masks or writemasks that
-    differ in the stencil buffer's bits, with the stencil test on (WebGL
-    1.0 §6.10);
+    differ in the stencil buffer's bits, with the stencil test on, in a
+    draw of polygons with culling off (WebGL 1.0 §6.10). Points and lines
+    use the front state only (§4.1.4), and with culling on only one face
+    reaches the test (§3.5.1), so those draws are made with that face's
+    reference and masks;
   - a depth range with near past far, with the depth test on, or with a
     program that statically uses `gl_FragCoord` (whose z is the window
     depth) or `gl_DepthRange` (WebGL 1.0 §6.12). Only where nothing

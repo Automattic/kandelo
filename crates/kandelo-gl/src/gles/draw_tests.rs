@@ -1036,3 +1036,40 @@ fn restart_valued_indices_are_widened() {
     let sent = sent_since(&mut g, from);
     assert!(matches!(sent.last(), Some(Command::DrawIndexed { type_: GL_UNSIGNED_BYTE, .. })), "{sent:?}");
 }
+
+#[test]
+fn stencil_faces_lowered_where_one_face_is_used() {
+    // §4.1.4: points and lines use the front stencil state; §3.5.1: culled
+    // polygons never reach the test. Where only one face's reference and
+    // masks can be used, the draw is made with that face's.
+    let mut g = Gl::current_pbuffer_config(3);
+    triangle(&mut g);
+    state(&mut g, |s| {
+        s.enable(GL_STENCIL_TEST, true);
+        s.stencil_func_separate(GL_FRONT, GL_EQUAL, 1, 0x0f);
+        s.stencil_func_separate(GL_BACK, GL_EQUAL, 2, 0xf0);
+    })
+    .unwrap();
+    let sent_ref = |g: &mut Gl, mode: GLenum| -> Option<(i32, u32)> {
+        let from = g.dev.log().len();
+        draw_arrays(g, mode, 0, 3);
+        let error = get_error(g);
+        let records = draw_records(&sent_since(g, from));
+        let state = records.iter().rev().find_map(|c| match c {
+            Command::DrawState(d) => Some((d.stencil_ref, d.stencil_value_mask)),
+            _ => None,
+        });
+        (error == GL_NO_ERROR).then(|| state.unwrap_or_else(|| with_context(g, |c, _| c.gl.sent_draw_state_for_tests()).unwrap()))
+    };
+    // GL_LINES (1) and GL_POINTS (0): the front face's.
+    assert_eq!(sent_ref(&mut g, 1), Some((1, 0x0f)));
+    assert_eq!(sent_ref(&mut g, 0), Some((1, 0x0f)));
+    // Triangles with both faces drawn: a boundary.
+    assert_eq!(sent_ref(&mut g, GL_TRIANGLES_MODE), None);
+    // Back faces culled: the front's; front faces culled: the back's.
+    state(&mut g, |s| s.enable(GL_CULL_FACE, true)).unwrap();
+    assert_eq!(sent_ref(&mut g, GL_TRIANGLES_MODE), Some((1, 0x0f)));
+    state(&mut g, |s| s.cull_face(GL_FRONT)).unwrap();
+    assert_eq!(sent_ref(&mut g, GL_TRIANGLES_MODE), Some((2, 0xf0)));
+    let _ = diags();
+}

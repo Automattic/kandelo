@@ -1765,7 +1765,10 @@ impl State {
     ///   one reference and pair of masks serve both faces (WebGL 1.0
     ///   §6.10): the front face's, where the back's agree in the stencil
     ///   bits or the test is off (then neither is used: a disabled test
-    ///   passes and writes no stencil, §4.1.4);
+    ///   passes and writes no stencil, §4.1.4), or where only one face's
+    ///   state can be used: points and lines use the front state (§4.1.4),
+    ///   and with culling on only the faces culling keeps reach the test
+    ///   (§3.5.1; `GL_FRONT` culled, the back state is sent);
     /// - a depth range with near past far is sent ordered when nothing
     ///   observes it: the depth test is off, so no depth is tested or
     ///   written (§4.1.5), and the program statically uses neither
@@ -1780,7 +1783,7 @@ impl State {
     ///   value set);
     /// - the blend factors must have a WebGL form
     ///   (`draw::webgl_blend_func`, F5); the executor lowers them.
-    pub fn draw_state(&self) -> Result<DrawState, Boundary> {
+    pub fn draw_state(&self, mode: GLenum) -> Result<DrawState, Boundary> {
         let bits = self.snapshot().stencil.clamp(0, 31) as u32;
         let mask = if bits == 0 { 0 } else { (1u32 << bits) - 1 };
         let [front, back] = &self.stencil;
@@ -1788,9 +1791,17 @@ impl State {
         let faces_differ = reference(front) != reference(back)
             || front.value_mask & mask != back.value_mask & mask
             || front.writemask & mask != back.writemask & mask;
-        if self.stencil_test && faces_differ {
-            return Err(Boundary::StencilFaces);
-        }
+        // The face whose reference and masks the draw sends: 0 front, 1
+        // back. Points and lines are front-facing (§4.1.4: their stencil
+        // state is the front state); culled polygons never reach the test.
+        let polygons = mode >= kgpu_stream::draw::TRIANGLES;
+        let face = match (self.stencil_test && faces_differ, polygons, self.cull_face, self.cull_face_mode) {
+            (false, ..) | (true, false, ..) => 0,
+            (true, true, true, GL_BACK | GL_FRONT_AND_BACK) => 0,
+            (true, true, true, _) => 1,
+            (true, true, false, _) => return Err(Boundary::StencilFaces),
+        };
+        let sent = &self.stencil[face];
         let [near, far] = self.depth_range;
         let depth_read = self.executable().is_some_and(|e| e.uses.frag_coord || e.uses.depth_range);
         if near > far && (self.depth_test || depth_read) {
@@ -1816,9 +1827,9 @@ impl State {
             blend_color: self.blend_color,
             depth_func: self.depth_func,
             depth_range: if near > far { [far, near] } else { [near, far] },
-            stencil_ref: reference(front),
-            stencil_value_mask: front.value_mask,
-            stencil_writemask: front.writemask,
+            stencil_ref: reference(sent),
+            stencil_value_mask: sent.value_mask,
+            stencil_writemask: sent.writemask,
             stencil_ops: [front, back].map(|s| [s.func, s.fail, s.depth_fail, s.depth_pass]),
             cull_face: self.cull_face_mode,
             front_face: self.front_face,
@@ -1836,6 +1847,12 @@ impl State {
         }
         self.sent_draw_state = want;
         Some(Command::DrawState(want))
+    }
+
+    /// The stencil reference and value mask the executor holds, for tests.
+    #[cfg(test)]
+    pub(crate) fn sent_draw_state_for_tests(&self) -> (i32, u32) {
+        (self.sent_draw_state.stencil_ref, self.sent_draw_state.stencil_value_mask)
     }
 
     /// Records that `boundary` was hit; true the first time in this context.
