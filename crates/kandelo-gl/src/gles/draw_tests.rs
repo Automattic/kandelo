@@ -813,16 +813,21 @@ fn robust_access_out_of_range_draws_never_reach_webgl() {
     assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
     unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, 2usize as *const core::ffi::c_void) };
     assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
-    // An offset that is not a multiple of the index size, inside the
-    // store, is legal GLES 2.0. WebGL would refuse it in place, so the
-    // driver stages the draw's indices and the executor sees offset 0 of
-    // the staging buffer (Task 5 review M7: no refusal reaches WebGL).
-    let from_unaligned = g.dev.log().len();
-    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 1, GL_UNSIGNED_SHORT, 1usize as *const core::ffi::c_void) };
-    assert_eq!(get_error(&mut g), GL_NO_ERROR);
-    assert!(draw_records(&sent_since(&mut g, from_unaligned)).iter()
-        .all(|c| !matches!(c, Command::DrawIndexed { offset, .. } if offset % 2 != 0)));
     assert!(draw_records(&sent_since(&mut g, from)).iter().all(|c| !matches!(c, Command::Draw { .. } | Command::DrawIndexed { .. })));
+    // An offset that is not a multiple of the index size, inside the
+    // store: ES 2.0 §2.9's alignment rule is a requirement on the client,
+    // whose violation is undefined, not an error. WebGL would refuse it in
+    // place, so the driver stages the draw's indices and the executor
+    // sees an aligned offset of the staging buffer (Task 5 review M7: no
+    // refusal reaches WebGL). Indices in range (all zero), so the draw is
+    // sent (Task 6 review I3: this case must be able to fail).
+    element_buffer(&mut g, &[0u8; 8]);
+    let from_unaligned = g.dev.log().len();
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, 1usize as *const core::ffi::c_void) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = draw_records(&sent_since(&mut g, from_unaligned));
+    assert!(matches!(sent.last(), Some(Command::DrawIndexed { count: 3, type_: GL_UNSIGNED_SHORT, offset, .. }) if offset % 2 == 0),
+        "{sent:?}");
     // The context is not lost: an in-range draw still reaches the GPU.
     let from = g.dev.log().len();
     draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
