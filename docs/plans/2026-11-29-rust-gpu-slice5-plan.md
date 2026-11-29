@@ -39,6 +39,10 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
   - Slice 5 replaces it with one drain per context run, before another context's work, with the deferred error attributed to the run's position in the streams (Task 3).
   - It is measured before and after on Firefox, WebKit and Chromium with `apps/browser-demos/test/kgpu-crossing-bench.spec.ts`.
   - One context's refused call must never be reported to another.
+  - A refused call must not leak another context's data before its check runs (G4). Three guards close the gaps that per-call checks used to cover:
+    - the backend's binding cache is cleared after a failed check;
+    - a run's readbacks are held until its check passes;
+    - a check runs before any command that writes a listed BO.
 - **R21/R22 (the browser terminate race) close in slice 5, in Task 2.** In browsers the device reset runs as soon as `Worker.terminate()` returns, while the worker may still be writing a readback into frames the reset releases.
   - Slice 5 closes it rather than slice 6 because Task 4 adds automatic restart, which makes resets routine instead of terminal.
   - The fix removes the race at the root: the GPU worker never writes guest memory (ruling G5), and a failed session's ports are closed, so a worker that outlives `terminate()` has nowhere to write.
@@ -60,16 +64,18 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
 
 ## Scope decisions for this slice (G0–G13)
 
-- **G0. One slice, three parts.** Each part ends green and can be reviewed alone:
+- **G0. One slice, three parts.** Each part ends green and can be reviewed alone, but the three merge together in the batch PR (see G7's single version bump):
+  - **Task 0** settles the weak-link question (G12) before anything depends on it.
   - **5a, Tasks 1–4:** completion, error checks, readback transport, loss and restart.
   - **5b, Task 5:** fences.
-  - **5c, Tasks 6–10:** BOs, display, GBM and Wayland.
+  - **5c, Tasks 6–10:** BOs, display (8a kernel and ring, 8b presenter and sink), GBM and Wayland.
 
   Task 11 is the slice's validation.
 - **G1. A kgpu display machine is opted into at construction, until slice 8.** A machine built with a GPU display is a kgpu display machine (`BrowserKernelOptions.gpuDisplay = { port: MessagePort }`, which needs `gpuExecutorUrl`, or `NodeKernelHostOptions.kgpuDisplay = {}`).
   - The kernel learns it from the new `kernel_kgpu_set_display(1)` at init.
   - On such a machine, `DRM_IOCTL_WPK_CREATE_GPU_BO` makes kgpu BOs, KMS display effects go into the kgpu outbox instead of the `host_kms_*` imports, and vblanks come from the GPU worker.
   - On such a machine `attachKmsCanvas` throws, and a `kmsAttachBitmapRelay` option is refused at construction: "a kgpu display machine presents through gpuDisplay".
+  - Old-stack GL is refused on such a machine. Every kernel path that would call `HostIO::gl_create_context` answers `ENODEV` and writes one named diagnostic: `kandelo: old-stack GL is not served on a kgpu display machine (pid <p>)`. Without that refusal, old-stack GL would fail piecemeal on kgpu BOs.
   - Every other machine, including today's kgpu test machines that pass no display, keeps the old GPU tier and the kernel worker's presenters unchanged.
   - Slice 8 makes every machine a kgpu display machine and deletes the other branch. This follows the `--stack kgpu` precedent. It is a per-machine device choice that exists only on the integration branch, not a runtime fallback (Open decision 1).
 - **G2. Presentation goes through ImageBitmaps, relayed by the kernel worker.**
@@ -83,6 +89,8 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
   - At the end of each pump the executor makes one backend fence (WebGL `fenceSync`) covering every submit run since the last one.
   - The shell polls fences between tasks: after each pump, at each vblank, and on a `setTimeout(…, 1)` chain while any fence is pending. WebGL updates sync status only between tasks.
   - `ge_poll` reports `Retired` for the highest seqno per context of each signaled batch, in batch order.
+  - **Batches ending in a synchronous readback retire at once, with no fence.** That is a batch whose last executed command is a `ReadPixels`, a `BufferRead`, or an internal `read_rgba8` that ends a stream. WebGL's synchronous read has then returned, and every other consumer of GPU results is either ring-ordered or a readback itself. So `glReadPixels` round trips pay no task hop.
+  - Task 1 measures, per engine, how long a worker without `requestAnimationFrame` takes to see a fence signal.
   - Pins and the driver's held streams stay until then. Swap throttling (G11) bounds how much a program can queue (Open decision 6).
   - Control records (create, destroy, BO and display records) still answer at once.
 - **G4. One error drain per context run (F14).**
@@ -91,9 +99,15 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
   - A non-`NO_ERROR` result faults the run's context: `OUT_OF_MEMORY` gives `ENOMEM`, anything else `EPROTO`, and a lost renderer `EIO`. The fault comes with a diagnostic naming the context, the first and last seqno of the run, and the command indices where the run started and ended.
   - Submits of that context after the refused call, inside the same run, are not retired. They answer `ContextLost`.
   - Immediate checks stay only where the executor branches on the result: the blit-attach probe that falls back with `ENOTSUP`, program creation, and reads.
+  - **Nothing a refused call taints may escape before the check (review C1).** The WebGL 2 backend caches the bindings GL holds (`held`). A refused bind leaves that cache naming a binding GL never made, so later calls in the run could use another context's object. So:
+    - **The cache is cleared.** After a failed check the backend clears `held`, so the next call rebinds everything.
+    - **Readbacks wait for the check.** The shell holds a run's readback payloads and posts them (G5) only once the run's check passes. A fault drops them.
+    - **BO writes wait for a check.** The executor runs `check()` before every command that writes a BO listed by the submission: a draw or clear into an EGLImage sibling, or `PresentBlit` into a front. A failure faults the context before the write.
+    - **Window storage is cleared.** Window surfaces are device storage (G9), so a failed check also clears to zero every window surface the faulted run drew into.
+  - **Device work has its own run (review I1).** `BoCreate` storage, display uploads and presents, and fence insertion, polling and deletion belong to no context. Each runs as a "device run", with `check()` before (closing the previous context's run) and after. A failure in a device run faults the device: the GPU worker reports itself failed, and the device is reset (G6). It is never charged to a context.
   - `GpuWorkerInit.checkEachCall` (default false) restores a check after every call, for attribution when debugging. It changes only how precisely a refusal is located, never which context faults.
 - **G5. The GPU worker never writes guest memory (R21/R22).**
-  - `ReadPixels`, `BufferRead` and every other WRITE-buffer result goes into a fresh `ArrayBuffer`, posted on the session port as `{type: "readback", context, seqno, buffer, offset, bytes}` with the buffer transferred.
+  - `ReadPixels`, `BufferRead` and every other WRITE-buffer result goes into a fresh `ArrayBuffer`, posted on the session port as `{type: "readback", context, seqno, buffer, offset, bytes}` with the buffer transferred. Posting waits for the run's check (G4).
   - Each `Retired` completion carries in `aux` the session's cumulative count of readback messages posted before it.
   - `KgpuHost` keeps the extents of every forwarded submit that has WRITE entries. It writes each payload at those extents, and delivers a completion only once it has received `aux` payloads.
   - The worker still reads guest memory (stream copies, uploads, CPU scanout). A worker that outlives `terminate()` can therefore read, but every output it has (rings, port, display relay) belongs to a session the kernel worker has closed.
@@ -107,21 +121,42 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
   - **The guest extension.** A new program extension module, `kandelo.kgpu.v2` with import `__kandelo_kgpu_v2`, is defined once, in Task 4, by the table in Task 4. Ops a later task implements answer `-95` until that task lands, and v2 is frozen when the branch merges.
   - **v1 stays.** `kandelo.kgpu.v1` stays served, unchanged, until slice 8 retires it with the sysroot switch. Retiring it now would change the sysroot's `<kandelo/kgpu.h>` and re-key every package (Open decision 2).
   - **The v2 header** (`kgpu_v2.h`) is generated next to `kgpu_stream.h` in `crates/kgpu-stream/include`, outside the sysroot.
+  - **No link allowance for v2 (review I5).** `__kandelo_kgpu_v2` is kept out of `libc/glue/kandelo-link-imports.txt`. `libc/glue` is a build-input digest (`build_deps.rs`), so adding it would re-key every package. `cargo xtask program-extensions` gains a per-extension `link_allowance: bool`, false for v2.
+    - The Rust driver names the import's module explicitly (`#[link(wasm_import_module = "kandelo.kgpu.v2")]`), and Task 4's `kgpu-gl-link` check proves wasm-ld accepts it with the allowance unchanged. If wasm-ld refuses it, stop and report.
+    - Slice 8 adds v2 to the allowance in its world rebuild.
   - **Kernel-host version.** `HOST_ADAPTER_VERSION` goes from 42 to 43 once, in Task 1. Later kernel-host changes on this branch extend 43 and its history line.
+    - One bump is correct because parts 5a–5c merge together in the batch PR (G0), so no build between them ships.
+    - If the parts were ever merged separately, each would need its own bump.
   - **The kernel–executor protocol.** `KGPU_PROTOCOL_VERSION` goes from 1 to 2 once, in Task 1, which defines every v2 record. Record kinds a later task implements are refused as `EPROTO` faults until then.
   - **The command stream.** `KGPU_STREAM_VERSION` is bumped per task that adds ops, as before (17 in Task 7).
   - **Unchanged.** `ABI_VERSION` (56) and the program digest do not change.
 - **G8. kgpu fences.**
   - A kgpu fence is pending until its submission retires. The created-signaled rule of D-17 does not apply.
   - It is satisfied by ring order for executor consumers only. A display record, or a later submission, queued after the fence's submission never waits for it. Every other consumer (`poll`, `sync_file`, sync-object waits, the CPU) waits for retirement.
-  - A submission whose BO entries carry unsignaled fences from any other source parks the submitting thread before it commits. The wait is uninterruptible, by the same rule and reasoning as `dri/implicit_sync.rs`, and cannot deadlock: no kgpu fence depends on a guest thread.
+  - A submission whose BO entries carry unsignaled fences from any other source parks the submitting thread before it commits. The wait is uninterruptible, as in `dri/implicit_sync.rs`.
+    - **Why park rather than queue.** That file's reason, "no queue in which a job could wait", does not apply to kgpu, which has a queue. The reason here is that a committed submission takes its place in the device's single FIFO outbox, so holding one back would stall every context and every display record behind it.
+    - **Why it cannot deadlock (review M6).** On a kgpu display machine, the only fences of another source that can be pending are KMS out-fences. Sync objects attach only signaled stubs, and old-stack host GL fences cannot exist, since old-stack GL is refused there (G1). A KMS out-fence is completed by a vblank: from the GPU worker, or from the timer fallback while the device is down (G6). Neither depends on any guest thread.
+    - Task 8a tests an out-fence wait while the device is down.
   - `eglWaitSync` on a kgpu fence returns at once (ring order). On an imported foreign `sync_file` it waits on the CPU, which can only delay work, never reorder it.
 - **G9. kgpu BOs.**
   - **Formats.** A kgpu BO is device storage of one of four fourccs: `ARGB8888` and `ABGR8888` as WebGL `RGBA8`, and `XRGB8888` and `XBGR8888` as `RGB8`, so sampling one reads alpha 1. Any other fourcc is `EINVAL`: libgbm then fails a required GPU allocation, as it does today without a renderer.
+  - **Device-only BOs (review I3).** `BoTier::is_device_only(self) -> bool` is true for `GpuTexture` and `Kgpu`. Every existing `== BoTier::GpuTexture` test that means "has no CPU storage" uses it, each with a test. Today those are:
+    - `syscalls_owned.rs:1043` and `:1205`;
+    - `syscalls.rs:2230`, `:2424` (the ADDFB2 offset rule), `:13366` and `:13467`;
+    - `ioctl_kms.rs:1212`.
+
+    The tests that mean "backed by old host GL" (`syscalls.rs:2851–2857`, image export and import) refuse `Kgpu` with `EINVAL`.
   - **Layout.** Storage is top-row-first, as DRM buffers are: texel row 0 is the image's top row for every consumer.
   - **Submissions list their BOs.** A submission names the BOs it uses in its buffer table, as a Linux execbuffer does. A stream may touch a BO-backed object only in a submission that lists that BO, else `EACCES` faults the context.
   - **Siblings.** An EGLImage sibling texture gets a WebGL sampler object of its own, so each GL texture keeps its own parameters while the siblings share one WebGL texture.
-  - **Window surfaces.** A window surface's back buffer is a BO, so any context may draw to it. Its depth and stencil buffers are device objects keyed by (BO, depth bits, stencil bits). `eglSwapBuffers` blits back into front y-flipped, so the front is top-row-first.
+  - **Window surfaces.** A window surface's storage is executor-private device storage, keyed by the back BO that libgbm or libwayland-egl hands the driver. So any context may bind it, but its draws write no BO, and G4's per-BO-write check does not tax ordinary window rendering.
+    - Binding it requires the back BO in the submission's buffer table, which is the authority to use it.
+    - The back BO's own storage is never written. Neither library exposes a back buffer to the program or a compositor.
+    - Its depth and stencil buffers are device storage keyed by (back BO, depth bits, stencil bits).
+    - `eglSwapBuffers` copies the window storage into the front BO, y-flipped (`PresentBlit`), so the front is top-row-first. That is the one BO write per frame.
+  - **GEM handles (review I4).** The driver keeps its own DRM open file: `open("/dev/dri/renderD128")` on every platform. All its imports live there, in a refcounted handle table (`drm::Handles`). The EGLImage and each of its siblings hold a reference, and `GEM_CLOSE` happens only when the last reference drops. A PRIME reimport that returns an existing handle adds a reference.
+    - The handles of window frames from libgbm (or libwayland-egl's GBM device) belong to that library's open file.
+    - The driver lists them through its alias from `_wpk_gbm_device_acquire_fd`, which shares that file's handle namespace. It never imports or closes a handle there.
 - **G10. CPU-tier dma-buf EGLImages are `EGL_BAD_MATCH`.** The driver writes one diagnostic naming the boundary. No target program's GL path needs them: Wayland GL clients hand GPU-tier fronts, and `foot` uses `wl_shm`. Slice 7 adds them if bring-up needs them (Open decision 5).
 - **G11. Swap.**
   - **Throttling.** Every window `eglSwapBuffers` first waits for the seqno of the swap two before it (a real GPU wait), so at most two frames are in flight.
@@ -132,6 +167,11 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
   - A program that links neither library therefore links unchanged.
   - The driver defines the weak EGL hooks `libwayland-egl` calls: `_wpk_egl_window_retarget` and `_wpk_egl_request_native_drain`.
   - `libgbm`, `libwayland-egl` and `libdrm` do not change. If rustc or wasm-ld refuses a weak function import, stop and report; do not add a C shim or `--allow-undefined`.
+  - Task 0 decides whether this works, before any task depends on it (review I6).
+  - **Native layouts (review M5).** `wpk_gbm_frame` (fd, handle, width, height, format, pitch, two owner pointers) and `wpk_wlegl_frame` (fd, handle, width, height, two owner pointers) differ. Each gets its own `#[repr(C)]` mirror with size and offset asserts.
+    - The contracts of `_wpk_gbm_device_metadata` and `_wpk_gbm_surface_metadata` are their definitions in `libc/glue/libgbm_stub.c` (lines 158 and 275), not declarations in `gbm_window.h`.
+    - A `wpk_gbm_window_retirement` capsule passed to `_wpk_gbm_window_release_pending` must stay globally reachable until both of its fields clear, as `gbm_window.h` requires. The driver keeps these in a process-global static list.
+  - **CPU-front GBM surfaces are refused (review I8).** `_wpk_gbm_window_prepare` allocates a CPU-tier front when the surface's flags include `GBM_BO_USE_WRITE`, `GBM_BO_USE_LINEAR` or `GBM_BO_USE_CURSOR` (`libgbm_stub.c:1426–1427`), and `PresentBlit` needs a kgpu front. So `eglCreateWindowSurface` reads the flags (`_wpk_gbm_surface_metadata`) and refuses such a surface with `EGL_BAD_MATCH` and one diagnostic: `kandelo-gl: GBM surface flags 0x<f> need a CPU front, which kgpu windows do not support`.
 - **G13. Node.**
   - With `kgpuDisplay`, the GPU worker starts for display even without a renderer, and the executor's presenter runs over the null backend, which draws nothing.
   - `VblankClock` falls back to its timer.
@@ -145,15 +185,17 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
 - **The old stack is untouched.** `host/src/webgl`, the `host_gl_*` imports, the C GL/EGL libraries, `libgbm`, `libwayland-egl` and the kernel worker's KMS presenters are unchanged. Only machines of ruling G1 take the new path.
 - **Never wait unless the GPU must answer.** These may wait: `glFinish`, `glReadPixels`, `glReadnPixelsEXT`, a buffer read-back, `eglClientWaitSync`, the swap throttle (G11), the Wayland frame-callback wait, and a free-front wait.
   - These answer from the model, with no kgpu call: `glGetGraphicsResetStatusEXT`, `eglGetSyncAttrib` on a sync already seen signaled, and every query. The model learns of a loss at the next kgpu call the driver already makes (a submit, wait or flush poll).
-- **Rust decides.** These policies live in Rust (kernel or executor): retirement, error-check placement, restart, presenter composition, format conversion, gamma and cursor composition, and which BOs a stream may touch. TypeScript performs WebGL, canvas, ImageBitmap, `requestAnimationFrame` and copy effects only.
+- **Rust decides.** These policies live in Rust (kernel or executor): retirement, error-check placement, restart, presenter composition, the choice of scanout-conversion shader, gamma and cursor composition, and which BOs a stream may touch. TypeScript performs WebGL, canvas, ImageBitmap, `requestAnimationFrame` and copy effects only.
 - **No hidden round trips.** A native test counts kgpu calls for every new modeled answer.
 
 ## Review focus
 
-1. **Another context's call between a refused call and its check (F14).**
-   - The presenter's own draws at a vblank, the executor's internal work for a context (seeds, blits, converted copies) and the next record's context must each be preceded by the run check.
-   - A refusal must fault only the context whose run made it, never the presenter or the next context.
-   - Pinned in Task 3 (`presenter_runs_after_check`, `refusal_reported_to_its_context_only`) and Task 8.
+1. **Another context's call, or another context's data, between a refused call and its check (F14).**
+   - The run check must come before each of these: the presenter's own draws at a vblank, device work, the executor's internal work for a context (seeds, blits, converted copies), and the next record's context.
+   - A refused bind must not let the same run read or write another context's object into a readback or a BO.
+   - A refusal must fault only the context whose run made it, never the presenter, the device or the next context.
+   - Pinned in Task 3: `presenter_runs_after_check`, `refusal_reported_to_its_context_only`, `refused_bind_leaks_nothing` (WebGL double) and `device_run_failure_faults_device`.
+   - Also pinned in Task 8b.
 2. **A program that never releases buffers.**
    - A GBM program that never calls `gbm_surface_release_buffer`, and a Wayland compositor that never sends `wl_buffer.release`, must block or fail only that program's swap: `EGL_BAD_ALLOC` on GBM, a blocking dispatch of the private queue on Wayland.
    - The GPU worker, the kernel and other processes must never stall.
@@ -162,18 +204,41 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
    - Pending commits must still complete, from timer vblanks while the device is down.
    - After restart the scanout shows the BO's zeroed contents until it is redrawn, with no fault and no stale image.
    - A program waiting for a flip event must never hang.
-   - Pinned in Task 4 (`flip_completes_while_device_down`) and Task 8 (`restart_replays_display_state`).
+   - Pinned in Task 8a (`flip_completes_while_device_down`, `restart_replays_display_state`).
 4. **Hidden page or a slow sink.**
    - With `requestAnimationFrame` stopped in a hidden tab, vblanks stay at 60 Hz (`VblankClock`'s timer).
    - Frames do not queue: at most one is unacknowledged, and later ones are skipped, not buffered.
-   - Pinned in Task 8 (`sink_backpressure_skips_frames`, `hidden_page_keeps_vblank_rate`).
+   - Pinned in Task 8b (`sink_backpressure_skips_frames`, `hidden_page_keeps_vblank_rate`).
 5. **A BO freed while in use.**
    - A process may exit, `GEM_CLOSE` or `RMFB` while its BO is in flight, scanned out or pending in a flip.
    - The kernel keeps the BO until its last in-flight submission retires and until a display record that stops scanning it out has been applied.
    - `BoDestroy` always follows its last use in the ring.
-   - Pinned in Task 6 (`bo_held_until_submission_retires`) and Task 8 (`scanout_holds_bo_until_replacement_applied`).
+   - Pinned in Task 6 (`bo_held_until_submission_retires`) and Task 8a (`scanout_holds_bo_until_replacement_applied`).
 
 ---
+
+### Task 0: Prove weak native hooks link from the Rust archive (G12, review I6)
+
+A short experiment, before anything depends on it. On wasm, a `#[linkage = "extern_weak"]` static may lower to a data symbol, which fails against libgbm's function definitions with a symbol type mismatch. Tasks 9–11 depend on the answer.
+
+**Files:**
+- Create: `.scratch/kgpu-weak-probe-<run>/` (disposable): a probe staticlib crate, `hook_def.c` (defines `int _wpk_probe_hook(int)`) and `main.c`, which calls the probe's Rust function. That function calls the hook if it is non-null and prints `called` or `absent`.
+- Record: the findings in the slice ledger (`.superpowers/sdd/2026-11-29-rust-gpu-slice5-plan/progress.md`), and later in Task 9's commit body.
+
+- [ ] **Step 1: Build the probe** with the real target spec and flags of `crates/kandelo-gl/build-archive.sh`: `--target sdk/rust/wasm32-unknown-kandelo.json`, `-Z build-std=core,alloc,compiler_builtins`, `panic=abort` and LTO. It declares:
+
+```rust
+#![feature(linkage)]
+extern "C" { #[linkage = "extern_weak"] static _wpk_probe_hook: Option<unsafe extern "C" fn(i32) -> i32>; }
+```
+
+- [ ] **Step 2: Link it twice** through the SDK (`scripts/dev-shell.sh sdk/bin/wasm32posix-cc …`): once with `hook_def.c`, once without.
+- [ ] **Step 3: Inspect** both with `wasm-objdump -x` and run both on Node (`runCentralizedProgram`). Pass means all of these:
+  - no symbol-type-mismatch error from wasm-ld;
+  - no `env._wpk_probe_hook` import and no `GOT.func` import;
+  - the defined build prints `called`, and the undefined build prints `absent`.
+- [ ] **Step 4: On failure, stop and report** with the wasm-ld output and both objdumps. Do not substitute a C shim or `--allow-undefined` (G12). The controller then decides with the maintainer before Task 7.
+- [ ] **Step 5: No commit** (the probe is scratch). Append the result line to the ledger.
 
 ## Part 5a: completion, error checks, readbacks, loss
 
@@ -220,12 +285,14 @@ fn fence_delete(&mut self, fence: u32);
   - The recording backend scripts fence latency: `RecordingBackend::hold_fences(bool)`.
   - The null backend signals at once.
   - The WebGL 2 backend uses `fenceSync(SYNC_GPU_COMMANDS_COMPLETE, 0)` and `getSyncParameter(SYNC_STATUS)`.
-- **Executor rule (G3).** `Executor::flush()` makes one fence covering the submits run since the last fence. `Executor::poll(out)` answers one `Retired` per context per signaled batch, with the batch's highest seqno for that context, oldest batch first.
+- **Executor rule (G3).** `Executor::flush()` makes one fence covering the submits run since the last fence. A batch whose last executed command is a synchronous readback (G3) gets no fence: `flush()` queues its `Retired` records at once. `Executor::poll(out)` answers one `Retired` per context per signaled batch, with the batch's highest seqno for that context, oldest batch first.
+  - Fence calls run as a device run (G4) once Task 3 lands.
   - A context that faulted after a submit ran gets no `Retired` for it: its `ContextLost` covers it.
   - A context destroyed with a pending batch still gets its `Retired`, which the kernel needs to unpin.
   - A lost renderer (`fence_status < 0`) faults every live context with `EIO`.
 - **Kernel.** `KgpuDevice::complete` accepts `Retired` for any drained submit, as now, and refuses an unknown kind as a malformed batch. Waits are unchanged, so `glFinish` (flush, then wait) now waits for completion.
 - **Shell.** `GpuShell` calls `ge_flush` at the end of each `#run`. It calls `ge_poll` after each run and on a `setTimeout(…, 1)` chain while the executor has pending batches (`ge_pending() -> u32`, an export added here). It pushes the polled completions like the others.
+  - **Reentrancy (review M4).** Every `ge_poll` call, including the timer chain's, runs inside the shell's `#pumping` guard, through one `#enter(fn)` helper that `pump()` also uses. So a renderer loss raised inside a fence call is reported only after the executor has returned, as `pump()` does today (`gpu-worker.ts` `rendererLost`).
 - **Version.** `HOST_ADAPTER_VERSION` goes to 43: the completion and submission wire is kernel-host surface.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -237,6 +304,9 @@ fn fence_delete(&mut self, fence: u32);
     - `destroy_with_pending_batch_still_retires`
     - `lost_renderer_faults_live_contexts_eio`
     - `control_records_answer_immediately`
+    - `readback_batch_retires_without_fence`: a submit ending in `ReadPixels` makes no `fence_insert` and gets its `Retired` from that pump's `flush`.
+    - `draw_after_readback_still_fences`: a batch with a draw after its last read is fenced.
+  - Shell (vitest, double): `renderer_loss_in_poll_reported_after_return` (M4).
   - Kernel:
     - `completion_v2_round_trips`
     - `unknown_completion_kind_faults_device`
@@ -256,7 +326,12 @@ fn fence_delete(&mut self, fence: u32);
   - Expect: no "WebGL context lost" in the run's diagnostics or result files, and every case Pass. Expect `performance.blend` fill rates below 1 TPix/s, against the 43 TPix/s that recorded the old backlog. Record each chunk's wall time: honest calibration makes the chunks shorter.
   - `KANDELO_CTS_CHUNKS='performance.texture#000,stress.draw#000' … gles2 webkit all --stack kgpu`, in one browser. Expect `stress.draw` 22/22.
   - Record both in `docs/graphics/kgpu-conformance.md` under a "Slice 5 Task 1" heading, with build ids.
-- [ ] **Step 6: Commit** `GPU: Retire kgpu work when the GPU completes it`. The body names F13 and the protocol and host-adapter bumps.
+- [ ] **Step 6: Measure fence-signal latency (review I2).**
+  - Add a test to `kgpu-crossing-bench.spec.ts` (tagged `@slow`): `fence latency`. A GPU worker with `requestAnimationFrame` removed submits a 4x4 clear 200 times, waiting for each `Retired` in turn.
+  - Record the median and 95th percentile of the time from `ge_flush` to the `Retired` push, per engine, on Firefox, WebKit and Chromium.
+  - Record also the same for a clear followed by `ReadPixels`, which retires at once.
+  - Write them to `docs/measurements/2026-11-30-kgpu-fence-latency.md`. Expect the readback case to show no task hop. The plain case is whatever it is; record it, since `glFinish`'s cost now includes it.
+- [ ] **Step 7: Commit** `GPU: Retire kgpu work when the GPU completes it`. The body names F13 and the protocol and host-adapter bumps.
 
 ### Task 2: Readbacks through the kernel worker (G5, R21/R22)
 
@@ -275,7 +350,7 @@ pub struct ReadTarget { pub seqno: u64, pub buffer: u32, pub offset: u32, pub le
 ```
 
   The executor has checked `len` against the WRITE entry, as now.
-- **The shell posts readbacks.** The `read_pixels` and `read_buffer` imports gather into a fresh `ArrayBuffer` and post it on the session port as `{type: "readback", context, seqno, buffer, offset, bytes}` with `[bytes]` transferred. Each posted message increments `#readbacks`. Every completion the shell pushes carries `aux = #readbacks` (mod 2^32), counted before the push.
+- **The shell posts readbacks.** (Task 3 makes them wait for their run's check.) The `read_pixels` and `read_buffer` imports gather into a fresh `ArrayBuffer` and post it on the session port as `{type: "readback", context, seqno, buffer, offset, bytes}` with `[bytes]` transferred. Each posted message increments `#readbacks`. Every completion the shell pushes carries `aux = #readbacks` (mod 2^32), counted before the push.
 - **The kernel worker writes them.** `KgpuHost` keeps, per forwarded submit with a WRITE entry, `(context, seqno) -> extents per buffer`, parsed from the drained record (`records.ts`, `writeExtents(record)`).
   - On each readback it checks `offset + bytes.length` against that buffer's total, and writes across the extents.
   - It holds completions until it has received `aux` readbacks, then delivers them in order.
@@ -305,25 +380,45 @@ pub struct ReadTarget { pub seqno: u64, pub buffer: u32, pub offset: u32, pub le
 
 **Interfaces:**
 - **Produces:** `fn check(&mut self) -> i32;` in `Backend`. It returns 0, `-ENOMEM` for `OUT_OF_MEMORY`, `-EPROTO` for any other error, or `-EIO` if the renderer is lost. It drains at most 16 flags; a 17th is `-EPROTO`.
-- **Executor.** It tracks `run: Option<Run { context, first_seqno, last_seqno, first_command, last_command }>`.
-  - It calls `check()` before handling a record of another context, before `flush()` returns, before the presenter (Task 8), and after the branch-on-result calls of G4.
-  - A failed check faults `run.context` with the mapped errno. Its `diag` line is `kgpu: context <c> refused a call in seqno <a>..<b>, commands <i>..<j>: <errno>`, written through the backend's console import.
-- **Backend.** Every method that today returns `status()` returns 0 without `getError`, except those G4 keeps. `checkEachCall: boolean` in `GpuWorkerInit` makes the backend call `check()` itself after each call and remember the first failure for the executor's next `check()`.
-- **Bench.** `kgpu-crossing-bench.spec.ts` gains the variant "per-run check", with one `check()` per submit.
+- **Executor.** It tracks `run: Option<Run>`, where `enum RunOwner { Context(u32), Device }` and `struct Run { owner: RunOwner, first_seqno, last_seqno, first_command, last_command, wrote_windows: Vec<u32> }`.
+  - **When it checks.** It calls `check()` before handling a record of another owner, before `flush()` returns, before and after every device run, before every command that writes a listed BO (G4), and after the branch-on-result calls of G4.
+  - **A device run** brackets `bo_create`, the presenter's uploads and `present` (Task 8b), and `fence_insert`, `fence_status` and `fence_delete`. Its failure makes `ge_handle`, `ge_flush` or `ge_poll` return `GE_DEVICE_FAULT` (`u32::MAX`), and the shell then reports the worker failed (device reset, G6).
+  - **A context fault** faults `run.owner`'s context with the mapped errno. Its `diag` line is `kgpu: context <c> refused a call in seqno <a>..<b>, commands <i>..<j>: <errno>`, written through the backend's console import.
+  - A failed context check also calls `Backend::clear_window(surface)` for each entry of `wrote_windows`.
+- **Backend.** `check()` returns the result above. After any nonzero result it has also cleared `held`, its record of GL's bindings (`webgl2-backend.ts`), so the next call rebinds from scratch. A new trait method:
+
+```rust
+/// Zero a window surface's device storage (G4: a faulted run drew into it).
+fn clear_window(&mut self, surface_bo: u32);
+```
+
+  - Every method that today returns `status()` returns 0 without `getError`, except those G4 keeps.
+  - `checkEachCall: boolean` in `GpuWorkerInit` makes the backend call `check()` itself after each call and remember the first failure for the executor's next `check()`.
+- **Shell.** Readback payloads (Task 2) are staged in `#staged: ReadbackMessage[]`. They are posted when the executor reports the run's check passed: the new import `run_checked(ok: u32)`, called by the executor after each context check. A failed check drops them, and `aux` counts posted messages only.
+- **Bench.** `kgpu-crossing-bench.spec.ts` gains two variants: "per-run check", with one `check()` per submit, and "draw into a listed BO", with one check per draw (Task 7's sibling target). Recording the second shows what G4's BO-write rule costs a compositor that renders into BOs.
 
 - [ ] **Step 1: Write the failing tests** (executor with the recording backend scripting errors; double for Node):
   - `refusal_reported_to_its_context_only`: context A's draw is refused, then context B's draw runs in the same pump. A is lost with `EPROTO`, B retires, and B's later reads are correct.
   - `multiple_error_flags_drained`: two scripted flags give one `check` and no flag left for the next run.
   - `out_of_memory_maps_to_enomem`
   - `same_context_runs_share_one_check`: five submits of one context cost one `check` call.
-  - `presenter_runs_after_check`: a scripted presenter call is preceded by `check` (stubbed until Task 8, then live).
+  - `presenter_runs_after_check`: a scripted presenter call is preceded by `check` (stubbed until Task 8b, then live).
   - `check_each_call_same_outcome`: the same scripted refusal faults the same context in both modes, and only the diagnostic's command range narrows.
+  - `device_run_failure_faults_device`: a scripted error inside `fence_insert`, and one inside `bo_create`, each make the call return `GE_DEVICE_FAULT`, and no context is charged.
+  - `bo_write_preceded_by_check` (written now against a stub BO-write command, live in Task 7).
+  - `readbacks_dropped_on_failed_check`: a run with a `ReadPixels` and then a scripted refusal posts no readback message, and `aux` does not advance.
+  - `refused_bind_leaks_nothing` (C1). Node, over the WebGL 2 double, which gains `refuseNext(callName)` and keeps GL's real bindings apart from the backend's `held` cache.
+    - Context A uploads a texture of 0xA5 bytes and draws with it.
+    - Context B's `bindTexture` is refused. Then, in the same run, B draws sampling unit 0 into its pbuffer, reads it back into guest memory, and draws into a listed sibling BO (stubbed until Task 7, then the real op).
+    - No 0xA5 byte reaches B's guest buffer: the readback is dropped. The sibling BO's contents stay zero: the check before the BO write faults B first.
+    - B is lost with `EPROTO`, and A's next draw and read are correct.
+    - After the fault, the double shows that the backend rebinds everything (`held` was cleared).
 - [ ] **Step 2: Run and confirm they fail.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the executor and Node tests (PASS). Then `kgpu-egl-triangle.spec.ts` on three engines.
 - [ ] **Step 5: Measure.**
   - Run `kgpu-crossing-bench.spec.ts` before (the Task 2 commit) and after, on Firefox, WebKit and Chromium, one engine at a time, through agent-job. Use the same method as the 2026-11-29 note: 20 repetitions after 3 warm-ups, with the machine load recorded.
-  - Write `docs/measurements/2026-11-30-kgpu-run-check.md` with per-draw medians and spread. A claim needs a win beyond run-to-run spread; if any engine does not show one, say so.
+  - Write `docs/measurements/2026-11-30-kgpu-run-check.md` with per-draw medians and spread for both variants. A claim needs a win beyond run-to-run spread; if any engine does not show one, say so. Task 7 reruns the "draw into a listed BO" variant once siblings exist, and adds it to the note.
 - [ ] **Step 6: Commit** `GPU: Check WebGL errors once per context run`.
 
 ### Task 4: Loss, status, restart and `kandelo.kgpu.v2` (G6, G7)
@@ -364,8 +459,8 @@ pub struct ReadTarget { pub seqno: u64, pub buffer: u32, pub offset: u32, pub le
   - A context destroyed or never created answers `-ENOENT`.
 - **Restart, decided in the kernel.** `kernel_kgpu_reset() -> i32` returns the restart delay (100) or -1, by `RESTART_LIMIT = 3` resets per `RESTART_WINDOW_NS = 60_000_000_000` of host monotonic time.
   - `KgpuHost` restarts after the delay, then calls `setRenderer(true)`.
-  - The kernel then queues `restart_replay()`. Here it covers contexts only; Task 6 adds BOs and Task 8 display state.
-  - While the state is `down` or `resetting` on a kgpu display machine, `KgpuHost.onDown`/`onUp` callbacks start and stop the kernel worker's `VblankClock` in timer-only mode.
+  - The kernel then queues `restart_replay()`. Here it covers contexts only; Task 6 adds BOs and Task 8a display state.
+  - The timer-mode vblanks while the device is down (G6) come with display machines, in Task 8a.
 - **Embedder.** `BrowserKernel.restartGpu(): Promise<void>` and `NodeKernelHost.restartGpu()`, over the kernel worker's `restartKgpu()`.
 - **Driver.** `Device` gains:
 
@@ -399,14 +494,21 @@ fn fence_export(&mut self, context: u32, seqno: u64) -> Result<i32, i32>;
     - `readn_pixels_bounds_buf_size` (`GL_INVALID_OPERATION` when `bufSize` is short, EXT_robustness)
     - `robust_context_attributes`
   - Node: `worker_crash_restarts_device`. Kill the GPU worker under `kgpu-egl-robust`, which prints the reset status, then exits. A second run of `kgpu-egl-clear` reads 51 102 153 255 after the automatic restart.
-  - Node: `flip_completes_while_device_down` (Review focus 3; written now with a dumb-buffer page flip on a kgpu display machine, and passing after Task 8). Until Task 8 it is `it.todo` with that name.
+  - Link: in `kgpu-gl-link.test.ts`, `v2_import_links_without_allowance`.
+    - `libc/glue/kandelo-link-imports.txt` is byte-identical to `HEAD` and holds no `__kandelo_kgpu_v2` line.
+    - The linked program imports `kandelo.kgpu.v2.__kandelo_kgpu_v2`.
+    - wasm-ld reported no undefined symbol.
   - Browser `kgpu-reset.spec.ts`, three engines:
     - A test hook (`GpuWorkerInit.testHooks.loseContextAfter`, used only by specs) calls `WEBGL_lose_context.loseContext()` after N records.
     - `kgpu-egl-robust` reports `GL_UNKNOWN_CONTEXT_RESET_EXT`.
     - The next run succeeds.
     - `devicePinnedFrames` is 0 after both.
 - [ ] **Step 2: Run and confirm they fail.**
-- [ ] **Step 3: Implement.** Regenerate `abi/program-extensions.json` (`cargo xtask program-extensions`), the generated host constants, `kgpu_v2.h` and `abi/snapshot.json`. Rebuild `libkandelo_gl.a`, the executor, the kernel and the programs.
+- [ ] **Step 3: Implement.**
+  - Declare `kgpu_v2` with `link_allowance: false` (G7, review I5), so `cargo xtask program-extensions` leaves `libc/glue/kandelo-link-imports.txt` unchanged.
+  - Regenerate `abi/program-extensions.json` (`cargo xtask program-extensions`), the generated host constants, `kgpu_v2.h` and `abi/snapshot.json`.
+  - Check `git status --short libc/glue` is empty before rebuilding. A change there would re-key every package.
+  - Rebuild `libkandelo_gl.a`, the executor, the kernel and the programs.
 - [ ] **Step 4: Run.**
   - The cargo command of Task 1, plus `-p kandelo-gl -p wasm-posix-program-abi`.
   - `scripts/dev-shell.sh bash -c 'cd host && npx vitest run test/kgpu-host.test.ts test/kgpu-host-lifecycle.test.ts test/kgpu-gl-link.test.ts'`. `kgpu-gl-link` must now list `kandelo.kgpu.v2.__kandelo_kgpu_v2` as the only GPU import.
@@ -479,13 +581,19 @@ fn fence_export(&mut self, context: u32, seqno: u64) -> Result<i32, i32>;
 
 **Interfaces:**
 - **Produces:**
-  - `BoTier::Kgpu`.
+  - `BoTier::Kgpu`, and `BoTier::is_device_only(self) -> bool` (G9).
   - `ProcessTable::kgpu_set_display(bool)` and `kgpu_display_attached() -> bool`.
   - `kernel_kgpu_set_display(attached: u32)`, extending host adapter 43.
+- **Existing tier tests (review I3).**
+  - Each site G9 lists switches to `is_device_only()`.
+  - The old-host-GL sites (`syscalls.rs:2851–2857`) refuse `Kgpu` with `EINVAL`.
+  - Re-grep `BoTier::GpuTexture` before you start, and give any site added since this plan the same decision and its own test.
+- **Old-stack GL refused (G1).** On a display machine, every caller of `HostIO::gl_create_context` answers `ENODEV` before calling the host, and writes G1's diagnostic once per process.
 - **BO creation.** On a display machine, `WPK_CREATE_GPU_BO` allocates `BoTier::Kgpu` for the four G9 fourccs (`EINVAL` otherwise) and queues `BoCreate { bo, width, height, fourcc }`. That is a `SubmissionKind::BoCreate` record with a 16-byte payload.
   - `MODE_MAP_DUMB` on it is `EINVAL`, as for GPU-tier BOs today.
   - `WPK_CHECK_BO_FORMAT` applies G9's storage rule.
-- **BO destruction.** The final release queues `BoDestroy { bo }`. The release happens only once no in-flight submission holds the BO (`InFlight` gains `bos: Vec<BoId>`, each a kernel BO reference taken at submit) and no scanout holds it (Task 8).
+- **BO destruction.** The final release queues `BoDestroy { bo }`. The release happens only once no in-flight submission holds the BO (`InFlight` gains `bos: Vec<BoId>`, each a kernel BO reference taken at submit) and no scanout holds it (Task 8a).
+- **Executor storage.** The executor allocates a BO's storage at `BoCreate`, in a device run (G4). A failure there faults the device, not the next context.
 - **BO entries in submissions.** The kernel resolves each `KgpuBufferV2` BO entry for the calling process: a DRM file's GEM handle, or a PRIME file (`EBADF`, `ENOENT`).
   - A kgpu BO becomes a record entry `{access | BO, 0 extents, bo}`.
   - A CPU BO with group storage becomes its READ/WRITE extents, pinned with the submission.
@@ -514,52 +622,85 @@ fn bo_destroy(&mut self, bo: u32);
     - `foreign_writer_fence_parks_submit` (a `SwTimeline` writer fence parks it until signaled)
     - `kgpu_writer_fence_does_not_park_kgpu_reader`
     - `restart_recreates_live_bos`
+    - One test per converted tier site (I3), named for the operation it guards:
+      - `kgpu_bo_owned_map_refused` (`syscalls_owned.rs:1043`) and `kgpu_bo_owned_tier_code` (`:1205`);
+      - `kgpu_bo_reports_gpu_tier` (`syscalls.rs:2230`);
+      - `addfb2_kgpu_bo_requires_zero_offset` (`:2424`);
+      - `kgpu_bo_cpu_paths_refused` (`:13366`, `:13467`);
+      - `kms_kgpu_bo_not_cpu_scanned` (`ioctl_kms.rs:1212`);
+      - `old_gl_image_paths_refuse_kgpu_bo` (`syscalls.rs:2851–2857`).
+    - `old_stack_gl_refused_on_display_machine` (`ENODEV`, one diagnostic, no host call)
   - Executor:
     - `bo_create_destroy_device_table`
     - `duplicate_bo_create_faults_device`
+    - `bo_create_oom_faults_device_not_context` (I1)
   - Node: `attach_kms_canvas_throws_on_display_machine`.
 - [ ] **Step 2: Run and confirm they fail.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the kernel and executor tests, the Node kgpu tests and `check-abi-version.sh` (PASS). Also run the old stack's `host/test/gbm-*.test.ts`; a machine off G1 is unchanged.
 - [ ] **Step 5: Commit** `GPU: Back GPU buffer objects with the kgpu executor`.
 
-### Task 7: BO-backed surfaces, blits and EGLImages (G9, G10)
+### Task 7: Window storage, present blits and EGLImages (G9, G10)
 
 **Files:**
 - Modify:
   - `crates/kgpu-stream/src/lib.rs` (`KGPU_STREAM_VERSION` 17), with a regenerated `kgpu_stream.h`;
   - `crates/gpu-executor/src/{lib.rs,backend.rs,tests.rs}`, `host/src/kgpu/{webgl2-backend.ts,backend.ts,gpu-worker.ts}`, the double;
   - `crates/kandelo-gl/src/egl/{image.rs (new),display.rs,mod.rs,entry.rs}`, `crates/kandelo-gl/src/gles/{texture.rs,framebuffer.rs,draw.rs,cmdbuf.rs,entry.rs}`, `crates/kandelo-gl/src/kgpu.rs` (`Buffer::bo`);
-  - `crates/kandelo-gl/src/drm.rs` (new): the driver's own DRM fd, PRIME import and `GEM_CLOSE`, over musl `open`/`ioctl`.
+  - `crates/kandelo-gl/src/drm.rs` (new): the driver's own DRM open file, PRIME import, the refcounted handle table and `GEM_CLOSE`, over musl `open`/`ioctl`;
+  - `scripts/build-programs.sh`: a `kgpu-egl-image.c` arm (review M3) that links `$SYSROOT/lib/libgbm.a` and `$SYSROOT/lib/libdrm.a` after `libkandelo_gl.a`, and never the old-stack `libEGL.a`/`libGLESv2.a`.
 - Create: `programs/kgpu-egl-image.c`.
 - Test: stream, executor and driver tests, `host/test/kgpu-host.test.ts`, `apps/browser-demos/test/kgpu-egl-image.spec.ts`.
 
 **Interfaces:**
 - **New stream ops.** Each `buffer` is an index of a BO entry in the submission's buffer table.
-  - `SurfaceBo = 40 { surface, buffer, depth_bits, stencil_bits }`: a per-context surface whose color is the BO and whose depth and stencil are the device's for (BO, bits).
-  - `BoBlit = 41 { src_buffer, dst_buffer, flip_y }`: a whole-BO copy of equal sizes. It needs no context state and changes none.
+  - `WindowSurface = 40 { surface, buffer, depth_bits, stencil_bits }`: a per-context surface name for the window storage keyed by the listed back BO (G9). The storage is created at its first use as device storage sized to the BO; the BO's own storage is not touched. Its depth and stencil are the device's for (back BO, bits). Draws and clears into it write no BO.
+  - `PresentBlit = 41 { surface, dst_buffer, flip_y }`: copy a window surface's color into the listed front BO, y-flipped. The sizes must be equal (`EINVAL`). It changes no context state.
   - `TextureFromBo = 42 { texture, buffer }` and `RenderbufferFromBo = 43 { renderbuffer, buffer }`: the object becomes a sibling of the BO.
   - Destroying a sibling, or re-specifying it (`TextureImage`, `RenderbufferStorage`), ends the sibling relation. A re-specified sibling is a fresh object, which is the orphaning of OES_EGL_image.
-- **Executor rule.** Any command that touches a BO-backed object needs that BO in the stream's buffer table: binding, sampling, attaching or clearing a sibling, or binding a BO surface. Otherwise `EACCES` faults the context. A `TextureBind` of a sibling binds a per-(context, texture) WebGL sampler holding the texture's parameters.
+- **Executor rules.**
+  - Any command that touches a BO-backed object needs that BO in the stream's buffer table: binding, sampling, attaching or clearing a sibling, binding a window surface, or a `PresentBlit`'s front. Otherwise `EACCES` faults the context.
+  - **Check before BO writes (G4, C1).** `PresentBlit`, and every draw or clear whose target has a sibling attached, are preceded by `check()`.
+  - **Window writes are recorded.** Every draw or clear into a window surface adds it to the run's `wrote_windows`.
+  - **Siblings keep their own parameters.** A `TextureBind` of a sibling binds a per-(context, texture) WebGL sampler holding the texture's parameters.
 - **Backend:**
 
 ```rust
-fn surface_from_bo(&mut self, context: u32, surface: u32, bo: u32, depth_bits: u8, stencil_bits: u8) -> Result<(), i32>;
-fn bo_blit(&mut self, src: u32, dst: u32, flip_y: bool) -> Result<(), i32>;
+fn window_surface(&mut self, context: u32, surface: u32, back_bo: u32, width: u32, height: u32,
+                  rgb_only: bool, depth_bits: u8, stencil_bits: u8) -> Result<(), i32>;
+fn present_blit(&mut self, context: u32, surface: u32, front_bo: u32, flip_y: bool) -> Result<(), i32>;
 fn texture_from_bo(&mut self, context: u32, texture: u32, bo: u32) -> Result<(), i32>;
 fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32>;
 ```
 
-  The WebGL 2 backend gives a renderbuffer sibling the BO's texture and attaches it with `framebufferTexture2D`.
-- **The driver's DRM fd.** `drm::DriverFd::get(display) -> Result<i32, i32>`: on GBM, an alias from `_wpk_gbm_device_acquire_fd` (Task 9); otherwise `open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC)` at the first need.
+  The WebGL 2 backend gives a renderbuffer sibling the BO's texture and attaches it with `framebufferTexture2D`. Task 3's `clear_window(back_bo)` zeroes the window storage.
+- **The driver's DRM file and handles (G9, review I4):**
+
+```rust
+pub struct Handles { /* handle -> (references, BoKey) */ }
+impl Handles {
+    /// PRIME_FD_TO_HANDLE on the driver's own file; a handle already in the
+    /// table (a PRIME reimport) gains a reference instead of a second entry.
+    pub fn import(&mut self, prime_fd: i32) -> Result<u32, i32>;
+    pub fn retain(&mut self, handle: u32);
+    /// GEM_CLOSE when the last reference drops.
+    pub fn release(&mut self, handle: u32);
+}
+```
+
+  - `drm::driver_fd() -> Result<i32, i32>` opens `/dev/dri/renderD128` (`O_RDWR | O_CLOEXEC`) once per process, at first need, on every platform.
+  - The EGLImage holds one reference to its handle, and so does each sibling made from it, until the sibling is destroyed or orphaned. So `eglDestroyImage` right after `glEGLImageTargetTexture2DOES` keeps the handle while the texture uses it.
+  - The window frames of Tasks 9 and 10 are listed with the library's own fd alias and handle, and never enter this table.
 - **Images.**
   - `eglCreateImage`/`eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` takes one plane, offset 0, a modifier that is absent or `DRM_FORMAT_MOD_LINEAR`, and a fourcc that `WPK_CHECK_BO_FORMAT` accepts for the BO.
-  - The driver imports the PRIME fd into its DRM fd as a GEM handle, so the caller may close its fd, and keeps the handle until `eglDestroyImage`.
+  - The driver imports the PRIME fd through `Handles::import`, so the caller may close its fd at once.
   - A CPU-tier BO is `EGL_BAD_MATCH` plus one diagnostic (G10). Any other target is `EGL_BAD_PARAMETER`.
 - **Format queries.** `eglQueryDmaBufFormatsEXT` returns the four G9 fourccs. `eglQueryDmaBufModifiersEXT` returns `LINEAR` with `external_only` false.
 - **Extensions.** `EGL_KHR_image_base`, `EGL_EXT_image_dma_buf_import` and `EGL_EXT_image_dma_buf_import_modifiers` join the display extensions. `GL_OES_EGL_image` joins `GL_EXTENSIONS`, with `glEGLImageTargetTexture2DOES` (target `TEXTURE_2D` only) and `glEGLImageTargetRenderbufferStorageOES`.
   - A sibling's level 0 has the BO's size and format: RGBA/`UNSIGNED_BYTE`, or RGB for `rgb_only`. It is complete per §3.7.10 with the texture's own parameters.
-- **Listing BOs.** Each context's command buffer lists, in every submission, the BOs of every sibling and BO surface that submission's commands use (`CommandBuffer::use_bo(fd, handle, access)`). A draw that writes to a sibling lists it WRITE; one that samples it lists it READ.
+- **Listing BOs.** Each context's command buffer lists, in every submission, the BOs of every sibling, window surface and present front that submission's commands use (`CommandBuffer::use_bo(fd, handle, access)`).
+  - A draw that writes to a sibling lists it WRITE, and one that samples it lists it READ.
+  - A window's back BO is listed READ, since its own storage is never written. A present's front is listed WRITE.
 
 - [ ] **Step 1: Write the failing tests.**
   - Stream: `bo_ops_round_trip`, `rejects_version_16_stream`.
@@ -567,11 +708,16 @@ fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> 
     - `stream_using_unlisted_bo_faults_eacces`
     - `sibling_sampler_params_per_context` (two contexts' siblings of one BO keep their own `MIN_FILTER`)
     - `respecify_orphans_sibling`
-    - `bo_blit_flip_y_rows`
-    - `surface_bo_shares_depth_by_bo_and_bits`
+    - `present_blit_flip_y_rows`
+    - `window_surface_shares_depth_by_bo_and_bits`
+    - `window_draw_writes_no_bo` (the back BO's storage is untouched after draws)
+    - `bo_write_preceded_by_check` (now live: a draw into a sibling and a `PresentBlit` each follow a `check`)
+    - `failed_check_clears_written_windows`
   - Driver:
     - `dma_buf_image_imports_prime_fd_once`
     - `caller_may_close_dmabuf_fd_after_create`
+    - `destroy_image_keeps_handle_while_sibling_lives`: `GEM_CLOSE` happens only after the texture is deleted.
+    - `prime_reimport_shares_one_handle`: two images of one dma-buf share a handle. Destroying one image and its sibling leaves the other working, and the last release closes.
     - `cpu_tier_dmabuf_bad_match`
     - `each_submission_lists_its_bos`
     - `dmabuf_queries_make_no_kgpu_call`
@@ -582,20 +728,19 @@ fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> 
   - Browser `kgpu-egl-image.spec.ts`: the same, on three engines.
 - [ ] **Step 2: Run and confirm they fail.**
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the native, Node and browser tests (PASS).
+- [ ] **Step 4: Run** the native, Node and browser tests (PASS). Then rerun Task 3's "draw into a listed BO" bench variant with real siblings on three engines, and add it to `docs/measurements/2026-11-30-kgpu-run-check.md`.
 - [ ] **Step 5: Commit** `GPU: Share kgpu buffers between processes through EGLImages`.
 
-### Task 8: KMS display in the ring, presenter and vblank (G1, G2, G13)
+### Task 8a: KMS display records in the ring, vblank latching and the down mode (G1, G6, G8)
 
 **Files:**
 - Modify:
   - `crates/shared/src/kgpu.rs` (the `DisplayOp` payload codec);
   - `crates/runtime-core/src/dri/{mod.rs,atomic.rs,ioctl_kms.rs,cursor.rs,kgpu/mod.rs}`;
-  - `crates/gpu-executor/src/{presenter.rs (new),scanout.rs (new),lib.rs,backend.rs,wasm.rs,tests.rs}`;
-  - `host/src/kgpu/{gpu-worker.ts,kgpu-host.ts,webgl2-backend.ts,null-backend.ts,protocol.ts}`;
-  - `host/src/kernel-worker.ts` (no `VblankClock` and no `host_kms_*` presenter on a display machine, except G6's down mode; stats slots);
-  - `host/src/browser-kernel-host.ts`.
-- Create: `host/src/kgpu/display-sink.ts`, `programs/kgpu-kms-dumb.c`, `apps/browser-demos/test/kgpu-kms.spec.ts`.
+  - `crates/gpu-executor/src/{lib.rs,tests.rs}`: decode display records and keep the device CRTC state. Presenting them is Task 8b, so until then a `Vblank` answer applies the state without drawing;
+  - `host/src/kgpu/{gpu-worker.ts,kgpu-host.ts,protocol.ts}`: the vblank clock and `ge_vblank` calls, with no frames yet;
+  - `host/src/kernel-worker.ts`: on a display machine, no `VblankClock` and no `host_kms_*` presenter, except the down mode below; stats slots 5, 6, 8 and 9.
+- Create: `programs/kgpu-kms-dumb.c`.
 - Test: `crates/runtime-core` (new `dri/kgpu/display_tests.rs`), executor tests, `host/test/kgpu-display.test.ts` (new).
 
 **Interfaces:**
@@ -614,34 +759,13 @@ fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> 
   - It completes a pending commit only when that commit's display seq is at most `applied_seq`. A commit still behind the GPU worker's backlog stays pending.
   - While the device is down, `kernel_vblank_elapsed` completes every pending commit, since no executor exists to apply them.
 - **Fences.** The plane rules ("IN_FENCE_FD", and implicit writers without one) treat `ring_ordered_for_kgpu` fences as satisfied for display records (G8).
-- **Executor, `presenter.rs`.** The device-level CRTC state (scanout, gamma, cursor, dark) follows display records in ring order.
-  - `Executor::vblank(time_us, out) -> usize` composes the frame when anything changed since the last present: the scanout source or its BO's rendering (a stream that lists it WRITE), cursor, gamma, or the display size. A CPU scanout counts as changed every vblank, as the old presenter presents the whole plane each vblank.
-  - Composition: `check()` (G4), then `Backend::present(&Present)`, then `check()` again.
-  - It answers one `Vblank` completion with the highest display seq applied.
-  - `scanout.rs` converts a CPU scanout to RGBA8 in executor memory, bit-exact with `host/src/dri/scanout-format.ts` for every ADDFB2 format. The gamma LUT is applied as `host/src/dri/kms-gamma.ts` `kmsCrtcOutput` does, and the cursor is composited as `cursor-plane.ts` does.
-- **Backend:**
-
-```rust
-pub enum PresentSource { Black, Kgpu(u32 /*bo*/), Cpu /*the last scanout_upload*/ }
-pub struct Present { pub source: PresentSource, pub src: [u32; 4], pub mode: [u32; 2],
-                     pub cursor: Option<[i32; 4] /*x, y, w, h after hotspot*/>, pub gamma: bool,
-                     pub display: [u32; 2] }
-fn scanout_upload(&mut self, rgba8: &[u8], width: u32, height: u32) -> Result<(), i32>;
-fn cursor_upload(&mut self, rgba8: &[u8], width: u32, height: u32) -> Result<(), i32>;
-fn gamma_upload(&mut self, lut: Option<&[u16; 768]>);
-fn present(&mut self, present: &Present) -> Result<(), i32>;
-```
-
-  The WebGL 2 backend draws into the default framebuffer, letterboxed to `display` with the mode's aspect, and puts the GL bindings it held back afterwards.
+- **The down mode (G6, moved here from Task 4, review M3).** `KgpuHost` gains `onDown()` and `onUp()` callbacks. While its state is `down` or `resetting` on a display machine, the kernel worker runs its `VblankClock` in timer-only mode, calling `kernel_vblank_elapsed` with no presentation. It stops on restart.
+- **Executor.** `Executor::vblank(time_us, out) -> usize` applies the display records received since the last vblank to the device CRTC state. It answers one `Vblank` completion with the highest display seq applied. Task 8b adds the drawing.
 - **Shell.**
-  - It runs `VblankClock` (`host/src/dri/vblank-clock.ts`, unchanged) with `requestAnimationFrame` where the worker has one. At each vblank it calls `ge_vblank`.
-  - After a present it posts `{type: "frame", sequence, bitmap}` on the session port, unless the previous frame is unacknowledged; then this one is skipped.
-  - `time_us` is on the kernel worker's `performance.now()` timeline: `GpuWorkerInit.kernelTimeOrigin` gives the offset.
-- **`KgpuHost`.**
-  - It relays frames to `gpuDisplay.port` and acknowledgements back, and drops a failed session's frames.
-  - It forwards `{type: "display-size", width, height}` from `setKmsDisplaySize` to the worker.
-  - It writes stats slots 0–4 and 7 (presenter 4 = kgpu) from vblank completions.
-- **Sink.** `attachKgpuDisplaySink(canvas: HTMLCanvasElement | OffscreenCanvas, port: MessagePort): () => void`. It checks sequences, shows each frame with `transferFromImageBitmap`, acknowledges it, and closes each bitmap.
+  - It runs `VblankClock` (`host/src/dri/vblank-clock.ts`, unchanged) and calls `ge_vblank` at each vblank, inside the `#pumping` guard (review M4).
+  - It copies the kernel worker's rule that does not use `requestAnimationFrame` on WebKit (`kernel-worker.ts`, the constructor's "WHY not on WebKit" block), sharing one helper, `vblankFrameScheduler(scope)`, moved into `vblank-clock.ts` (review M1).
+  - `time_us` is on the kernel worker's `performance.now()` timeline, with `GpuWorkerInit.kernelTimeOrigin` giving the offset.
+  - On Node and with the null backend, the same clock runs over its timer (G13).
 
 - [ ] **Step 1: Write the failing tests.**
   - Kernel:
@@ -654,24 +778,89 @@ fn present(&mut self, present: &Present) -> Result<(), i32>;
     - `gamma_record_carries_lut`
     - `scanout_holds_bo_until_replacement_applied` (Review focus 5)
     - `restart_replays_display_state` (Review focus 3)
-  - Executor:
-    - `presenter_redraws_only_on_change_for_kgpu_bo`
-    - `cpu_scanout_matches_scanout_format_vectors` (vectors generated from `scanout-format.ts` by a vitest fixture and checked in under `crates/gpu-executor/tests/data/`, regenerated and drift-checked by that fixture)
-    - `gamma_matches_kms_gamma_vectors`
-    - `cursor_composited_with_hotspot`
-    - `presenter_runs_after_check` (now live)
+    - `submit_parked_on_out_fence_completes_while_device_down` (review M6). A submission whose BO entry carries a KMS out-fence as writer parks. The device goes down, and the timer vblank completes the commit and its out-fence. The submission then commits, or answers `EIO` if the context was lost in the reset, and never hangs.
+  - Executor: `display_records_apply_in_ring_order`, `vblank_reports_highest_applied_seq`.
   - Node (`kgpu-display.test.ts`, display machine, null backend):
     - `programs/kgpu-kms-dumb.c` sets a mode on a dumb buffer, does 30 page flips with events and a `WAIT_VBLANK`, sets a gamma ramp and a cursor, and prints each event's sequence and time. Sequences increase by 1, and times are 16.7 ± 4 ms apart.
-    - `flip_completes_while_device_down`, from Task 4, now passes.
-    - `hidden_page_keeps_vblank_rate` (rAF stubbed absent).
-    - `sink_backpressure_skips_frames` (the sink never acknowledges: at most one frame is outstanding, and vblanks continue).
+    - `flip_completes_while_device_down` (Review focus 3). Kill the GPU worker mid-flip with the restart policy exhausted (four resets): the pending flip's event still arrives, from the timer vblank.
+    - `vblank_scheduler_skips_raf_on_webkit` (the shared helper, with a WebKit scope stub).
+- [ ] **Step 2: Run and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the native tests, `kgpu-display.test.ts` and the old stack's `host/test/dri-kms-*.test.ts`, which are unchanged because they run off G1.
+- [ ] **Step 5: Commit** `GPU: Queue KMS display effects in the kgpu ring`.
+
+### Task 8b: The executor's presenter and the display sink (G2, G13, review I7)
+
+**Files:**
+- Modify:
+  - `crates/gpu-executor/src/{presenter.rs (new),scanout.rs (new),lib.rs,backend.rs,wasm.rs,tests.rs}`;
+  - `host/src/kgpu/{gpu-worker.ts,kgpu-host.ts,webgl2-backend.ts,null-backend.ts,protocol.ts}`;
+  - `host/src/browser-kernel-host.ts` (`gpuDisplay`);
+  - `host/src/kernel-worker.ts` (stats slots 0–4 and 7).
+- Create: `host/src/kgpu/display-sink.ts`, `apps/browser-demos/test/kgpu-kms.spec.ts`.
+- Test: executor tests, `host/test/kgpu-display.test.ts`, `kgpu-kms.spec.ts`.
+
+**Interfaces:**
+- **Executor, `presenter.rs`.**
+  - `Executor::vblank` now composes a frame when anything changed since the last present: the scanout source or its BO's rendering (a stream that lists it WRITE), cursor, gamma, or the display size. A CPU scanout counts as changed every vblank, since the old presenter presents the whole plane each vblank.
+  - Composition is one device run (G4): `check()`, the uploads, `present`, then `check()`.
+- **CPU scanout conversion runs in the present shader, chosen by Rust (review I7).**
+  - The raw plane bytes are uploaded as they are, read once by the shell from the CPU BO's extents in the group backing into a WebGL texture. They never pass through executor memory, so the 16 MiB executor ceiling (`protocol.ts`) is not raised.
+  - `scanout.rs` maps each ADDFB2 fourcc to a `ScanoutDecode`: the upload format and type, and the shader variant that unpacks it.
+    - The 32-bit formats upload as `RGBA8UI`, and the variant reorders the bytes.
+    - `RGB565` uploads as `R16UI`, `R8` as `R8`, and `GR88` as `RG8`.
+    - The four 2101010 orders upload as `R32UI` and unpack in the shader.
+    - The two 16161616F formats upload as `RGBA16F` from `HALF_FLOAT`.
+  - Each variant matches `host/src/dri/scanout-format.ts` bit for bit, 10-bit and half-float reduced to 8 bits per channel as the architecture states.
+  - The gamma LUT is applied as `host/src/dri/kms-gamma.ts` `kmsCrtcOutput` does, from a 256x3 `R16UI` LUT texture. The cursor is composited as `cursor-plane.ts` does.
+- **Backend:**
+
+```rust
+pub enum ScanoutDecode { /* one variant per upload/shader pair above */ }
+pub enum PresentSource { Black, Kgpu(u32 /*bo*/), Cpu(ScanoutDecode) }
+pub struct Present { pub source: PresentSource, pub src: [u32; 4], pub mode: [u32; 2],
+                     pub cursor: Option<[i32; 4] /*x, y, w, h after hotspot*/>, pub gamma: bool,
+                     pub display: [u32; 2] }
+/// Upload a CPU plane straight from group-backing extents (the shell reads them).
+fn scanout_upload(&mut self, src: &[Extent], decode: ScanoutDecode, width: u32, height: u32, pitch: u32) -> Result<(), i32>;
+fn cursor_upload(&mut self, src: &[Extent], width: u32, height: u32) -> Result<(), i32>;
+fn gamma_upload(&mut self, lut: Option<&[u16; 768]>);
+/// Draw the frame; Ok(true) if a frame was drawn into the default framebuffer.
+fn present(&mut self, present: &Present) -> Result<bool, i32>;
+```
+
+  - The WebGL 2 backend draws into the default framebuffer, letterboxed to `display` with the mode's aspect, then clears `held`'s record of what it rebound.
+  - The null backend draws nothing but returns `Ok(true)`, so the frame path runs on Node (review M1).
+- **Shell.**
+  - After a present that returned true, the shell posts `{type: "frame", sequence, bitmap}` on the session port, unless the previous frame is unacknowledged; then this one is skipped.
+  - `bitmap` is `transferToImageBitmap()` of the worker's canvas, or `null` with the null backend.
+- **`KgpuHost`.**
+  - It relays frames to `gpuDisplay.port` and acknowledgements back, and drops a failed session's frames.
+  - It forwards `{type: "display-size", width, height}` from `setKmsDisplaySize` to the worker.
+  - It writes stats slots 0–4 and 7 (presenter 4 = kgpu) from vblank completions.
+- **Sink.** `attachKgpuDisplaySink(canvas: HTMLCanvasElement | OffscreenCanvas, port: MessagePort): () => void`. It checks sequences, shows each frame with `transferFromImageBitmap`, acknowledges it, and closes each bitmap.
+
+- [ ] **Step 1: Write the failing tests.**
+  - Executor:
+    - `presenter_redraws_only_on_change_for_kgpu_bo`
+    - `scanout_decode_for_every_addfb2_format`
+    - `cpu_scanout_never_copies_into_executor_memory` (the recording backend asserts that `scanout_upload` gets extents, and executor heap growth stays under 64 KiB at 3840x2160)
+    - `gamma_lut_upload_on_change_only`
+    - `cursor_composited_with_hotspot`
+    - `presenter_runs_after_check` (now live)
+    - `present_failure_faults_device` (I1)
+  - Node (`kgpu-display.test.ts`, display machine, null backend):
+    - `hidden_page_keeps_vblank_rate` (review M1). `requestAnimationFrame` is stubbed as present but never firing, so `VblankClock`'s absent-frame timer must take over. Vblanks stay 16.7 ± 4 ms apart.
+    - `sink_backpressure_skips_frames` (review M1). The null backend's frame token makes frames post. The sink never acknowledges: exactly one frame message is outstanding, later presents are skipped, and vblanks continue.
   - Browser `kgpu-kms.spec.ts`, three engines:
     - The page attaches the sink to a canvas and runs `kgpu-kms-dumb`.
     - The test reads the sink canvas (drawn into a 2D canvas) and checks the dumb buffer's colors exactly at four points, with gamma applied, and the cursor's pixel at its hotspot.
+    - A format matrix (a second run with `--formats`) puts one patch of each ADDFB2 format on screen, and each patch's pixels match `scanout-format.ts`'s conversion of its bytes exactly.
     - Flip events arrive at about 60 Hz, at least 25 in 0.5 s.
+    - Frame pacing and the relay's per-frame cost (capture to sink `transferFromImageBitmap`) are recorded per engine, for Open decision 3.
 - [ ] **Step 2: Run and confirm they fail.**
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the native tests, `kgpu-display.test.ts`, `kgpu-kms.spec.ts` on three engines, and the old stack's `host/test/dri-kms-*.test.ts` (unchanged: off G1).
+- [ ] **Step 4: Run** the native tests, `kgpu-display.test.ts` and `kgpu-kms.spec.ts` on three engines.
 - [ ] **Step 5: Commit** `GPU: Present KMS scanout from the GPU worker`.
 
 ### Task 9: EGL on GBM (G11, G12)
@@ -683,13 +872,15 @@ fn present(&mut self, present: &Present) -> Result<(), i32>;
 
 **Interfaces:**
 - **Consumes:**
-  - Task 7's `SurfaceBo`, `BoBlit` and `CommandBuffer::use_bo`.
-  - The `gbm_window.h` hooks:
-    - `_wpk_gbm_device_metadata(native, *fd, *identity)` and `_wpk_gbm_device_acquire_fd`;
-    - `_wpk_gbm_surface_metadata`;
-    - `_wpk_gbm_window_acquire`, `_wpk_gbm_window_prepare`, `_wpk_gbm_window_finish(lease, accepted)`, `_wpk_gbm_window_release`.
+  - Task 0's result: `extern_weak` works, or this task does not start.
+  - Task 7's `WindowSurface`, `PresentBlit` and `CommandBuffer::use_bo`.
+  - The GBM hooks:
+    - `_wpk_gbm_device_metadata(native, *fd, *identity)` (contract: its definition, `libc/glue/libgbm_stub.c:158`) and `_wpk_gbm_device_acquire_fd`;
+    - `_wpk_gbm_surface_metadata(window, *width, *height, *format, *flags)` (contract: `libgbm_stub.c:275`);
+    - `_wpk_gbm_window_acquire`, `_wpk_gbm_window_prepare`, `_wpk_gbm_window_finish(lease, accepted)`, `_wpk_gbm_window_release` and `_wpk_gbm_window_release_pending` (`gbm_window.h`).
 
     `native/gbm.rs` declares all of them `extern_weak`.
+- **Produces, in `native/gbm.rs`:** `#[repr(C)] struct GbmFrame { fd: i32, handle: u32, width: u32, height: u32, format: u32, pitch: u32, owner: *mut c_void, bo_owner: *mut c_void }`, mirroring `wpk_gbm_frame`, with `size_of` and `offset_of!` asserts for wasm32 (review M5). Also a `#[repr(C)] struct GbmRetirement { live: *mut c_void, retired: *mut c_void }`.
 - **Produces, in `native/mod.rs`:** `trait Native` (acquire, prepare, finish, release, metadata), so the EGL tests drive a fake, and `GbmNative` over the hooks.
 - **Displays.**
   - `eglGetPlatformDisplay(EGL_PLATFORM_GBM_KHR, gbm_device*, NULL)`, and `eglGetDisplay(native)` when `_wpk_gbm_device_metadata` accepts it, give one display per live GBM device (by identity).
@@ -703,16 +894,20 @@ fn present(&mut self, present: &Present) -> Result<(), i32>;
   - IDs 4–6 also make pbuffers, with RGB8 storage. `SurfaceCreate` gains a `format` word, 0 for RGBA8 and 1 for RGB8 (`kgpu_stream::SURFACE_RGB8`); any other value is `EINVAL`. This is stream version 18.
 - **Window surfaces.** `eglCreateWindowSurface` and `eglCreatePlatformWindowSurface(gbm_surface*)`:
   - The config's visual must equal the GBM surface's format (`EGL_BAD_MATCH`).
+  - **CPU fronts are refused (G12, review I8).** Flags that include `GBM_BO_USE_WRITE`, `GBM_BO_USE_LINEAR` or `GBM_BO_USE_CURSOR` give `EGL_BAD_MATCH` with G12's diagnostic, before any lease is taken.
   - `_wpk_gbm_window_acquire` gives the back frame. `EGL_BAD_NATIVE_WINDOW` comes for an unknown surface, `EGL_BAD_ALLOC` for `EBUSY`.
-  - The surface is BO-backed (G9), so it may be current with any context. The "first context" limit remains for pbuffers only.
+  - The surface's storage is a window surface keyed by the back BO (G9), so it may be current with any context. The "first context" limit remains for pbuffers only.
+  - Frames are listed through the driver's alias from `_wpk_gbm_device_acquire_fd`, with libgbm's handles, which the driver never closes (G9).
 - **`eglSwapBuffers` on a GBM window**, in order:
   1. The throttle wait for swap N−2's seqno (G11).
-  2. `_wpk_gbm_window_prepare`: `EBUSY` gives `EGL_BAD_ALLOC` (Review focus 2).
-  3. `BoBlit(back → front, flip_y)` and a submit listing both BOs.
+  2. `_wpk_gbm_window_prepare`: `EBUSY` gives `EGL_BAD_ALLOC` (Review focus 2). A front frame that is not a kgpu BO would be a libgbm contract break; it gives `EGL_BAD_ALLOC`, `_wpk_gbm_window_finish(lease, 0)` and a diagnostic.
+  3. `PresentBlit(window → front, flip_y)` and a submit listing the back READ and the front WRITE.
   4. `_wpk_gbm_window_finish(lease, 1)`, or 0 on any failure.
 
-  The back keeps its contents, so `EGL_BUFFER_PRESERVED` holds. `eglSwapInterval` stores [0, 1] with no effect on GBM.
-- **Fork.** A fork child's first EGL entry releases each inherited window lease with `_wpk_gbm_window_release_pending`, outside the atfork handler, before answering as uninitialized.
+  The window storage keeps its contents, so `EGL_BUFFER_PRESERVED` holds. `eglSwapInterval` stores [0, 1] with no effect on GBM.
+- **Fork.**
+  - A fork child's first EGL entry releases each inherited window lease with `_wpk_gbm_window_release_pending`, outside the atfork handler, before answering as uninitialized.
+  - Each capsule passed to it lives in a process-global static list until both its fields clear (`gbm_window.h`, review M5).
 - **Link.** `kgpu-gl-link.test.ts` gains `links_without_libgbm`: a surfaceless program links with no unresolved symbol, and its imports list is unchanged.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -720,6 +915,9 @@ fn present(&mut self, present: &Present) -> Result<(), i32>;
     - `gbm_platform_display_per_device`
     - `window_config_visual_mismatch_bad_match`
     - `swap_order_prepare_blit_finish`
+    - `cpu_front_surface_flags_bad_match` (I8: each of WRITE, LINEAR and CURSOR)
+    - `gbm_frame_layout_matches_c` (M5: compiled against `gbm_window.h` by a C size probe in the link test)
+    - `retirement_capsule_globally_reachable`
     - `swap_without_free_slot_bad_alloc` (Review focus 2)
     - `swap_throttles_to_two_in_flight`
     - `window_surface_current_with_second_context`
@@ -750,16 +948,17 @@ fn present(&mut self, present: &Present) -> Result<(), i32>;
   - The libwayland-client calls for frame callbacks: `wl_display_create_queue`, `wl_proxy_create_wrapper`, `wl_proxy_set_queue`, `wl_proxy_marshal_flags`, `wl_proxy_add_listener`, `wl_display_dispatch_queue`, `wl_proxy_destroy` and `wl_event_queue_destroy`.
 
   All are `extern_weak`.
+- **Produces, in `native/wayland.rs`:** `#[repr(C)] struct WlEglFrame { fd: i32, handle: u32, width: u32, height: u32, owner: *mut c_void, bo_owner: *mut c_void }`, mirroring `wpk_wlegl_frame`, which has no format or pitch, unlike `wpk_gbm_frame`. It has its own size and offset asserts (review M5).
 - **Produces:** the strong definitions of the weak hooks `libwayland-egl` calls.
   - `_wpk_egl_window_retarget(egl_window) -> int` marks the window surface's back for re-acquisition at its next use, returning 1.
   - `_wpk_egl_request_native_drain()` sets a flag. The driver's next EGL entry, outside its lock, then runs both drain hooks.
-- **Displays.** `eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, wl_display*)`, and `eglGetDisplay` of a display `_wpk_wl_display_metadata` accepts. The client extensions gain `EGL_KHR_platform_wayland` and `EGL_EXT_platform_wayland`. The driver's DRM fd is the render node (Task 7).
+- **Displays.** `eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, wl_display*)`, and `eglGetDisplay` of a display `_wpk_wl_display_metadata` accepts. The client extensions gain `EGL_KHR_platform_wayland` and `EGL_EXT_platform_wayland`. The driver's own imports use its render-node file (Task 7). Window frames are listed with libwayland-egl's `frame.fd` and handle, which the driver never imports or closes (G9).
 - **Window surfaces.** These take `wl_egl_window*`. The back comes from `_wpk_wlegl_acquire` and is re-acquired after a retarget, which is how a resize applies at the next frame. `EGL_WIDTH`/`EGL_HEIGHT` report the attached size.
 - **`eglSwapBuffers`**, in order:
   1. The throttle (G11).
   2. With interval 1, a wait on the private queue for the previous present's frame callback. Each present requests `wl_surface.frame` on a wrapper of the window's `wl_surface` (`wl_egl_window.surface`) before `_wpk_wlegl_finish`.
   3. `_wpk_wlegl_prepare_present`, which itself dispatches until a front is released (Review focus 2).
-  4. `BoBlit(back → front, flip_y)`, then a submit.
+  4. `PresentBlit(window → front, flip_y)`, then a submit.
   5. `_wpk_wlegl_finish(lease, 1)`. On failure, `EGL_BAD_SURFACE` and `_wpk_wlegl_finish(lease, 0)`.
 - **The test compositor**, `programs/kgpu-egl-wayland.c`, forks.
   - The parent runs a minimal `libwayland-server` compositor with `wl_compositor` and `zwp_linux_dmabuf_v1` (version 3; one plane; `create_immed`).
@@ -771,6 +970,7 @@ fn present(&mut self, present: &Present) -> Result<(), i32>;
 - [ ] **Step 1: Write the failing tests.**
   - Driver, with a fake Wayland native layer:
     - `wayland_platform_display`
+    - `wlegl_frame_layout_matches_c` (M5)
     - `swap_order_frame_wait_prepare_blit_finish`
     - `interval_zero_skips_frame_wait`
     - `retarget_reacquires_back_next_frame`
@@ -805,9 +1005,16 @@ fn present(&mut self, present: &Present) -> Result<(), i32>;
   functional.swap_buffers  functional.preserve_swap  functional.resize
   functional.color_clears  functional.render
   functional.fence_sync  functional.reusable_sync
-  functional.image  functional.robustness
+  functional.image
+  functional.robustness.create_context  functional.robustness.negative_context
   functional.negative_api  functional.multithread  functional.thread_cleanup
   ```
+
+  **Reset-provoking robustness cases run last and separately (review I9).**
+  - These cases provoke a real GPU reset, which risks hanging the host GPU and can make Chromium block 3D APIs for the rest of its run. Every `functional.robustness.reset_context.*` case (52 of the pinned inventory's 58 robustness cases) is therefore excluded from the main runs above.
+  - The review names infinite-loop shader cases; the pinned inventory has no `infinite_loop` group (checked: 0 of 58), so the reset-provoking set is `reset_context`.
+  - After each engine's other families finish, run `functional.robustness.reset_context` alone, in a fresh browser profile (a new Playwright context and browser launch).
+  - Record per engine whether the host GPU recovered, and what each case reported.
 
   Triage as slice 4b Task 6 did. A driver or executor defect is fixed at its layer with a test. A boundary (WebGL 2, or G10) is recorded with dEQP's case name. A NotSupported must carry dEQP's reason; `reusable_sync`, and `image` cases from GL textures or renderbuffers, are expected NotSupported. An engine defect follows the runtime-workaround rules. `sharing`, `buffer_age`, `partial_update`, `wide_color`, `hdr_metadata`, `get_frame_timestamps`, `mutable_render_buffer` and the native mapping families are not run; say why in the record.
 - [ ] **Step 3: Rerun dEQP-GLES2 `all`** (except `performance` beyond its five `#000` chunks, as in slice 4b Task 7) on Firefox, WebKit and Chromium, because G4 changed every call's error handling. Then the F13 set:
@@ -845,13 +1052,13 @@ these additions.
 - **2.** v1 stays only until slice 8. Slice 8 removes `kandelo.kgpu.v1`,
   its import and `<kandelo/kgpu.h>` from the sysroot in the same world
   rebuild as the switch, so the merged batch serves one kgpu extension.
-- **3.** Task 8 records frame pacing and the per-frame relay cost on all
+- **3.** Task 8b records frame pacing and the per-frame relay cost on all
   three engines; a measurable regression against the kernel worker's
   presenter reopens this decision before slice 7.
 
 1. **The per-machine kgpu display opt-in (G1)** sits close to the anti-goal "no compatibility layer, feature flag or fallback". *Default:* keep it as a construction-time device choice, documented as integration-branch scaffolding that slice 8 deletes, like `--stack kgpu`. The alternative is to route every machine's GPU BOs and KMS to kgpu now, which would change the live old stack before the switch.
 2. **Keeping `kandelo.kgpu.v1` served beside v2 until slice 8 (G7).** *Default:* keep it. Retiring it now changes the sysroot's `<kandelo/kgpu.h>`, re-keys every package and forces a world rebuild mid-slice. No shipped program imports v1.
-3. **ImageBitmap relay instead of transferring the page canvas into the GPU worker (G2).** *Default:* the relay, because the display must survive GPU-worker restart and a failed session's output must be droppable. It costs one `transferToImageBitmap` and two `postMessage` hops per presented frame. Task 8's spec records frame pacing; revisit only if pacing is measurably worse than the kernel worker's presenter.
+3. **ImageBitmap relay instead of transferring the page canvas into the GPU worker (G2).** *Default:* the relay, because the display must survive GPU-worker restart and a failed session's output must be droppable. It costs one `transferToImageBitmap` and two `postMessage` hops per presented frame. Task 8b's spec records frame pacing; revisit only if pacing is measurably worse than the kernel worker's presenter.
 4. **`GL_EXT_robustness` instead of `GL_KHR_robustness` (G6).** The design names KHR. *Default:* EXT, the ES 2.0 extension. KHR would add the `GL_CONTEXT_LOST` error on every call after a loss, and its ES 3 entry points, which ES 2.0 programs do not use. KHR can follow with ES 3.0 in iteration 2.
 5. **CPU-tier dma-buf EGLImages (G10).** *Default:* `EGL_BAD_MATCH` in slice 5, added in slice 7 only if bring-up shows a target program needs it. It would need a re-upload of the buffer in every submission that lists it.
 6. **Pins and driver staging held until GPU completion (G3).** The alternative is a two-stage completion (`Executed` to unpin, `Retired` to signal). *Default:* one stage. The swap throttle bounds what a frame-based program holds, and dEQP's `performance` chunks are the measured check. Revisit if Task 1 or Task 11 shows `GL_OUT_OF_MEMORY` from held staging.
