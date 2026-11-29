@@ -53,6 +53,10 @@
 //!   `_gsgl_DepthRangeParameters(...)` of a structure the emitter defines
 //!   when the text names it, which also stands for the type. WebGL's own
 //!   `gl_DepthRange`, which holds the ordered range, is never read.
+//! - **Point size.** A vertex shader that writes `gl_PointSize` clamps it,
+//!   after the user's `main`, to the range the driver reports
+//!   ([`POINT_SIZE_RANGE`], GLES 2.0.25 §3.3); the renderer would clamp
+//!   only to its own.
 //! - **Constants.** The initializers of `const` and global variables are
 //!   written as the values the front end folded, so GLSL ES 3.00's
 //!   narrower constant expressions (no sequence operator) never matter.
@@ -183,6 +187,13 @@ pub const DEPTH_UNIFORM: &str = "_gDepth";
 /// which WebGL refuses together (WebGL 1.0 §6.13); the driver then sends
 /// WebGL `ONE` for the source factor. Otherwise, and always for alpha, 1.
 pub const BLEND_UNIFORM: &str = "_gBlendSrc";
+
+/// The point size range the driver reports (`GL_ALIASED_POINT_SIZE_RANGE`,
+/// `kgpu_stream::limits::ALIASED_POINT_SIZE_RANGE`, which a kandelo-gl test
+/// ties to this): every vertex shader that writes `gl_PointSize` clamps it
+/// to this range after the user's `main` (GLES 2.0.25 §3.3). The renderer
+/// clamps only to its own range, which may be larger.
+pub const POINT_SIZE_RANGE: [f32; 2] = [1.0, 64.0];
 
 /// A linked program as GLSL ES 3.00 for WebGL 2, and how the driver's
 /// names and locations map onto it.

@@ -990,6 +990,31 @@ fn anonymous_structures_are_named_by_their_fields() {
 }
 
 #[test]
+fn point_size_is_clamped_to_the_reported_range() {
+    // GLES 2.0.25 §3.3: a point's size is clamped to the implementation's
+    // range, which the driver reports as [1, 64]
+    // (`kgpu_stream::limits::ALIASED_POINT_SIZE_RANGE`). The renderer
+    // clamps only to its own, larger, range, so the wrapper main clamps to
+    // the reported one after the user's main (slice 4b Task 7: dEQP
+    // rasterization.limits.points on WebKit drew a size-80 point).
+    let v = "attribute vec4 p;\nuniform float s;\nuniform bool b;\n\
+             void main() { gl_Position = p; gl_PointSize = s; if (b) return; gl_PointSize = 2.0 * s; }\n";
+    let e = emitted(v, FS);
+    assert!(
+        e.vertex.ends_with(
+            "void main() {\n  _kmain();\n  gl_Position.z *= _gDepth.w;\n  \
+             gl_PointSize = clamp(gl_PointSize, 1.0, 64.0);\n}\n"
+        ),
+        "{}",
+        e.vertex
+    );
+    assert_eq!(super::POINT_SIZE_RANGE, [1.0, 64.0]);
+    // A shader that writes no point size gets no clamp of an undefined one.
+    let e = emitted("attribute vec4 p;\nvoid main() { gl_Position = p; }\n", FS);
+    lacks(&e.vertex, "gl_PointSize");
+}
+
+#[test]
 fn vertex_main_negates_z_under_the_depth_uniform() {
     // Ruling F11: the driver sends WebGL a reversed depth range ordered
     // and sets _gDepth.w to -1, so window z is GLES's (§2.12.1). The user's

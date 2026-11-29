@@ -156,11 +156,14 @@ pub(super) fn emit(
         // range ordered and _gDepth.w = -1. Negating clip z maps z_c/w_c
         // to window z (f - n)/2 * z + (n + f)/2 with GLES's n and f
         // (§2.12.1); clipping (§2.12) is symmetric in z.
-        let _ = write!(
-            out,
-            "void main() {{\n  _kmain();\n  gl_Position.z *= {}.w;\n}}\n",
-            super::DEPTH_UNIFORM
-        );
+        let _ = write!(out, "void main() {{\n  _kmain();\n  gl_Position.z *= {}.w;\n", super::DEPTH_UNIFORM);
+        // GLES 2.0.25 §3.3: the point size is clamped to the range the
+        // driver reports, which the renderer's own may exceed.
+        if e.uses_builtin("gl_PointSize") {
+            let [lo, hi] = super::POINT_SIZE_RANGE;
+            let _ = write!(out, "  gl_PointSize = clamp(gl_PointSize, {lo:?}, {hi:?});\n");
+        }
+        out.push_str("}\n");
     }
     if e.depth_struct.get() {
         out.insert_str(
@@ -501,6 +504,11 @@ impl Emitter<'_> {
                 out.push_str(name);
             }
         }
+    }
+
+    /// Whether this shader statically uses the built-in `name`.
+    fn uses_builtin(&self, name: &str) -> bool {
+        self.c.variables.iter().any(|v| v.builtin && v.used && self.sym(v.name) == name)
     }
 
     /// Whether this shader uses `gl_DepthRange` (§7.5).

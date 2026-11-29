@@ -2110,4 +2110,7 @@ fn linker_limits_are_the_reported_limits() {
         let (mut g, _) = Gl::current_pbuffer(4, 4);
         assert_eq!(ints(&mut g, pname), [value], "{pname:#x}");
     }
+    // The emitter clamps gl_PointSize to the range glGetFloatv reports
+    // (GLES 2.0.25 §3.3).
+    assert_eq!(kandelo_glsl::POINT_SIZE_RANGE, limits::ALIASED_POINT_SIZE_RANGE.map(|v| v as f32));
 }
