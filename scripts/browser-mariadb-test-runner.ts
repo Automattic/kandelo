@@ -31,6 +31,7 @@ interface TestResult {
   time_ms: number;
   error?: string;
   stderr?: string;
+  resetFailed?: true;
 }
 
 let viteAlive = false;
@@ -43,6 +44,8 @@ async function startViteServer(): Promise<ChildProcess> {
         "vite",
         "--config",
         resolve(BROWSER_DIR, "vite.config.ts"),
+        "--host",
+        "127.0.0.1",
         "--port",
         String(VITE_PORT),
         "--strictPort",
@@ -55,6 +58,7 @@ async function startViteServer(): Promise<ChildProcess> {
     );
 
     let started = false;
+    let startupError = "";
     const startupOutput = new ViteStartupOutput();
     const timeout = setTimeout(() => {
       if (!started) {
@@ -73,20 +77,22 @@ async function startViteServer(): Promise<ChildProcess> {
       }
     });
 
-    proc.stderr!.on("data", () => {});
+    proc.stderr!.on("data", (chunk: Buffer) => {
+      if (!started) startupError = (startupError + chunk.toString().slice(-4000)).slice(-4000);
+    });
 
     proc.on("exit", (code) => {
       viteAlive = false;
       if (!started) {
         clearTimeout(timeout);
-        reject(new Error(`Vite exited with code ${code}`));
+        reject(new Error(`Vite exited with code ${code}: ${startupError.trim()}`));
       }
     });
   });
 }
 
 async function waitForMariadbReady(page: Page, timeout = BOOT_TIMEOUT): Promise<void> {
-  await page.goto(`http://localhost:${VITE_PORT}/pages/mariadb-test/`);
+  await page.goto(`http://127.0.0.1:${VITE_PORT}/pages/mariadb-test/`);
   await page.waitForFunction(
     () => (window as any).__mariadbTestReady === true,
     {},
@@ -106,6 +112,12 @@ async function runTest(page: Page, testName: string, testTimeout: number): Promi
     );
 
     const elapsed = Math.round(performance.now() - start);
+    if (result.resetFailed) {
+      return {
+        test: testName, status: "fail", time_ms: elapsed,
+        error: `MariaDB reset failed: ${result.stderr}`, resetFailed: true,
+      };
+    }
 
     let status: "pass" | "fail" | "skip";
     if (result.exitCode === 0) status = "pass";
@@ -218,7 +230,19 @@ async function main() {
       }
 
       const testName = testNames[i];
-      const result = await runTest(page, testName, testTimeout);
+      let result = await runTest(page, testName, testTimeout);
+      if (result.resetFailed) {
+        // The harness has not executed this case yet. A prior upstream case
+        // can leave a database directory that SQL DROP cannot remove.
+        console.error(`MariaDB reset blocked ${testName}; starting a fresh guest`);
+        try {
+          await waitForMariadbReady(page);
+          testsSinceBoot = 0;
+          result = await runTest(page, testName, testTimeout);
+        } catch (error) {
+          result.error += ` Restart failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
       results.push(result);
       testsSinceBoot++;
 
@@ -241,7 +265,7 @@ async function main() {
 
       // Detect timeout/hang — reload immediately
       const isTimeout = result.error === "TIMEOUT" || result.time_ms > testTimeout * 1.3;
-      let needsReload = isTimeout;
+      let needsReload = isTimeout || result.resetFailed === true;
 
       if (!needsReload) {
         try {
