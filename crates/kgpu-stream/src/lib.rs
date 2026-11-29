@@ -18,6 +18,17 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 14 adds what a draw needs beyond the vertex arrays and the
+//! program (`draw`): `DrawState`, the rasterization and per-fragment state
+//! a draw obeys that a clear does not (blending, the depth and stencil
+//! tests, culling, polygon offset, multisample coverage, line width and
+//! the depth range), as one block; and `TextureBind`, the texture each
+//! texture unit samples; and the draws, `Draw` (`count` vertices from
+//! `first`) and `DrawIndexed` (`count` indices of `type_` at `offset` of
+//! buffer `buffer`), of the context's program, vertex arrays, uniforms and
+//! textures into its bound target. Version 13 streams are refused, since
+//! their executor knew none of them.
+//!
 //! Version 13 gives each uniform of a program's interface table its GL
 //! type (`prog::Interface`), so the executor refuses an upload of another
 //! type before anything runs. Version 12 streams are refused: their
@@ -105,7 +116,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 13;
+pub const KGPU_STREAM_VERSION: u16 = 14;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -152,8 +163,13 @@ pub const ATTRIB_ENABLE_PAYLOAD_SIZE: u32 = 8;
 pub const ATTRIB_CURRENT_PAYLOAD_SIZE: u32 = 20;
 /// Five words, then `uni::MAX_INLINE` words of inline values.
 pub const UNIFORM_DATA_PAYLOAD_SIZE: u32 = 20 + 4 * uni::MAX_INLINE;
-/// The largest payload of any op (`UniformData`).
-pub const MAX_PAYLOAD_SIZE: u32 = UNIFORM_DATA_PAYLOAD_SIZE;
+pub const DRAW_STATE_PAYLOAD_SIZE: u32 = 4 * draw::STATE_WORDS as u32;
+pub const TEXTURE_BIND_PAYLOAD_SIZE: u32 = 12;
+pub const DRAW_PAYLOAD_SIZE: u32 = 12;
+pub const DRAW_INDEXED_PAYLOAD_SIZE: u32 = 20;
+/// The largest payload of any op (`DrawState`).
+pub const MAX_PAYLOAD_SIZE: u32 = DRAW_STATE_PAYLOAD_SIZE;
+const _: () = assert!(UNIFORM_DATA_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 const _: () = assert!(SET_STATE_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 const _: () = assert!(TEXTURE_COPY_SUB_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 
@@ -759,6 +775,133 @@ pub mod uni {
 /// WHY here: the guest driver writes each table and the executor parses
 /// and checks it before a backend sees a name, so both read one
 /// definition.
+/// What draws read beyond the vertex arrays and the program (version 14):
+/// the enumerants and bounds of `DrawState` and `TextureBind`, and the one
+/// definition of how the executor lowers GLES 2.0 blend factors WebGL 2
+/// refuses (slice 4b F5), which the guest driver also reads to decide the
+/// draws it must refuse instead.
+pub mod draw {
+    /// The words of `DrawState`.
+    pub const STATE_WORDS: usize = 31;
+
+    pub const FLAG_BLEND: u32 = 1 << 0;
+    pub const FLAG_DEPTH_TEST: u32 = 1 << 1;
+    pub const FLAG_STENCIL_TEST: u32 = 1 << 2;
+    pub const FLAG_CULL_FACE: u32 = 1 << 3;
+    pub const FLAG_POLYGON_OFFSET_FILL: u32 = 1 << 4;
+    pub const FLAG_SAMPLE_ALPHA_TO_COVERAGE: u32 = 1 << 5;
+    pub const FLAG_SAMPLE_COVERAGE: u32 = 1 << 6;
+    pub const FLAG_SAMPLE_COVERAGE_INVERT: u32 = 1 << 7;
+    pub const FLAGS_KNOWN: u32 = (1 << 8) - 1;
+
+    pub const ZERO: u32 = 0;
+    pub const ONE: u32 = 1;
+    pub const SRC_COLOR: u32 = 0x0300;
+    pub const ONE_MINUS_SRC_COLOR: u32 = 0x0301;
+    pub const SRC_ALPHA: u32 = 0x0302;
+    pub const ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+    pub const DST_ALPHA: u32 = 0x0304;
+    pub const ONE_MINUS_DST_ALPHA: u32 = 0x0305;
+    pub const DST_COLOR: u32 = 0x0306;
+    pub const ONE_MINUS_DST_COLOR: u32 = 0x0307;
+    pub const SRC_ALPHA_SATURATE: u32 = 0x0308;
+    pub const CONSTANT_COLOR: u32 = 0x8001;
+    pub const ONE_MINUS_CONSTANT_COLOR: u32 = 0x8002;
+    pub const CONSTANT_ALPHA: u32 = 0x8003;
+    pub const ONE_MINUS_CONSTANT_ALPHA: u32 = 0x8004;
+    /// GLES 2.0.25 Table 4.2; `SRC_ALPHA_SATURATE` is a source factor only.
+    pub const BLEND_FACTORS: [u32; 14] = [
+        ZERO, ONE, SRC_COLOR, ONE_MINUS_SRC_COLOR, DST_COLOR, ONE_MINUS_DST_COLOR, SRC_ALPHA,
+        ONE_MINUS_SRC_ALPHA, DST_ALPHA, ONE_MINUS_DST_ALPHA, CONSTANT_COLOR, ONE_MINUS_CONSTANT_COLOR,
+        CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA,
+    ];
+    pub const FUNC_ADD: u32 = 0x8006;
+    pub const FUNC_SUBTRACT: u32 = 0x800A;
+    pub const FUNC_REVERSE_SUBTRACT: u32 = 0x800B;
+    pub const BLEND_EQUATIONS: [u32; 3] = [FUNC_ADD, FUNC_SUBTRACT, FUNC_REVERSE_SUBTRACT];
+    pub const NEVER: u32 = 0x0200;
+    pub const LESS: u32 = 0x0201;
+    pub const ALWAYS: u32 = 0x0207;
+    /// §4.1.4, §4.1.5: NEVER through ALWAYS.
+    pub const COMPARE_FUNCS: core::ops::RangeInclusive<u32> = NEVER..=ALWAYS;
+    pub const KEEP: u32 = 0x1E00;
+    pub const STENCIL_OPS: [u32; 8] = [KEEP, ZERO, 0x1E01, 0x1E02, 0x1E03, 0x150A, 0x8507, 0x8508];
+    pub const FRONT: u32 = 0x0404;
+    pub const BACK: u32 = 0x0405;
+    pub const FRONT_AND_BACK: u32 = 0x0408;
+    pub const CW: u32 = 0x0900;
+    pub const CCW: u32 = 0x0901;
+
+    /// GLES 2.0.25 §2.6.1's primitive modes, POINTS (0) to TRIANGLE_FAN (6).
+    pub const MODES: core::ops::RangeInclusive<u32> = 0..=6;
+    pub const TRIANGLES: u32 = 4;
+    pub const UNSIGNED_BYTE: u32 = 0x1401;
+    pub const UNSIGNED_SHORT: u32 = 0x1403;
+    /// §2.8's index types (`UNSIGNED_INT` needs `GL_OES_element_index_uint`,
+    /// which the driver does not expose).
+    pub const INDEX_TYPES: [u32; 2] = [UNSIGNED_BYTE, UNSIGNED_SHORT];
+    /// The largest `first + count` of a draw, and `count` of an indexed
+    /// one: WebGL takes them as `GLint` and `GLsizei`.
+    pub const MAX_VERTICES: u32 = i32::MAX as u32;
+
+    /// The bytes of one index of `type_`.
+    pub const fn index_size(type_: u32) -> Option<u32> {
+        match type_ {
+            UNSIGNED_BYTE => Some(1),
+            UNSIGNED_SHORT => Some(2),
+            _ => None,
+        }
+    }
+
+    /// One past the largest texture unit (`GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS`).
+    pub const UNITS: u32 = super::limits::MAX_COMBINED_TEXTURE_IMAGE_UNITS as u32;
+
+    /// A color factor of the constant-alpha family's counterpart in the
+    /// constant-color family, else itself.
+    const fn color_family(f: u32) -> u32 {
+        match f {
+            CONSTANT_ALPHA => CONSTANT_COLOR,
+            ONE_MINUS_CONSTANT_ALPHA => ONE_MINUS_CONSTANT_COLOR,
+            f => f,
+        }
+    }
+
+    const fn is_color(f: u32) -> bool {
+        f == CONSTANT_COLOR || f == ONE_MINUS_CONSTANT_COLOR
+    }
+
+    const fn is_alpha(f: u32) -> bool {
+        f == CONSTANT_ALPHA || f == ONE_MINUS_CONSTANT_ALPHA
+    }
+
+    /// The blend factors to give WebGL 2 for `func` (source RGB,
+    /// destination RGB, source alpha, destination alpha) under the blend
+    /// `color`, or `None` if no WebGL 2 call blends as GLES 2.0 would.
+    ///
+    /// WebGL refuses a source and destination RGB factor where one is of
+    /// the constant-color family and the other of the constant-alpha
+    /// family (WebGL 1.0 §6.13, kept by WebGL 2). Where the blend color's
+    /// red, green and blue all equal its alpha the two families give the
+    /// same factor, so the alpha one is replaced with its color
+    /// counterpart (slice 4b F5); with blending off the factors are unused
+    /// and are replaced the same way. Otherwise the draw cannot be made:
+    /// `None`, which the guest driver answers with `GL_INVALID_OPERATION`
+    /// and a diagnostic, a documented boundary. The alpha factors may mix
+    /// freely: for alpha both families are the constant alpha.
+    pub fn webgl_blend_func(func: [u32; 4], color: [f32; 4], blending: bool) -> Option<[u32; 4]> {
+        let [src, dst, src_a, dst_a] = func;
+        let mixed = (is_color(src) && is_alpha(dst)) || (is_alpha(src) && is_color(dst));
+        if !mixed {
+            return Some(func);
+        }
+        let [r, g, b, a] = color;
+        if blending && !(r == a && g == a && b == a) {
+            return None;
+        }
+        Some([color_family(src), color_family(dst), src_a, dst_a])
+    }
+}
+
 pub mod prog {
     use super::{u32_at, uni, vtx};
 
@@ -1056,6 +1199,18 @@ pub enum Op {
     /// inline (`src` = `uni::INLINE`) when `uni::values` is at most
     /// `uni::MAX_INLINE`, else from entry `src`.
     UniformData = 35,
+    /// Set the context's draw-time state (`DrawState`).
+    DrawState = 36,
+    /// Make texture unit `unit` sample `texture` (of `target`) in later
+    /// draws; texture 0: the unit samples (0, 0, 0, 1), as an incomplete
+    /// texture does (GLES 2.0.25 §3.8.2).
+    TextureBind = 37,
+    /// Draw `count` vertices from `first` as primitives of `mode` (one of
+    /// `draw::MODES`).
+    Draw = 38,
+    /// Draw `count` vertices named by indices of `type_` (one of
+    /// `draw::INDEX_TYPES`) at `offset` of buffer `buffer`'s store.
+    DrawIndexed = 39,
 }
 
 impl Op {
@@ -1096,6 +1251,10 @@ impl Op {
             33 => Some(Op::ProgramDestroy),
             34 => Some(Op::ProgramUse),
             35 => Some(Op::UniformData),
+            36 => Some(Op::DrawState),
+            37 => Some(Op::TextureBind),
+            38 => Some(Op::Draw),
+            39 => Some(Op::DrawIndexed),
             _ => None,
         }
     }
@@ -1137,6 +1296,10 @@ impl Op {
             Op::ProgramDestroy => PROGRAM_DESTROY_PAYLOAD_SIZE,
             Op::ProgramUse => PROGRAM_USE_PAYLOAD_SIZE,
             Op::UniformData => UNIFORM_DATA_PAYLOAD_SIZE,
+            Op::DrawState => DRAW_STATE_PAYLOAD_SIZE,
+            Op::TextureBind => TEXTURE_BIND_PAYLOAD_SIZE,
+            Op::Draw => DRAW_PAYLOAD_SIZE,
+            Op::DrawIndexed => DRAW_INDEXED_PAYLOAD_SIZE,
         }
     }
 }
@@ -1184,6 +1347,104 @@ pub enum Command {
     ProgramDestroy { program: u32 },
     ProgramUse { program: u32 },
     UniformData(UniformData),
+    DrawState(DrawState),
+    /// Three words in this order.
+    TextureBind { unit: u32, target: u32, texture: u32 },
+    /// Three words in this order.
+    Draw { mode: u32, first: u32, count: u32 },
+    /// Five words in this order.
+    DrawIndexed { mode: u32, count: u32, type_: u32, buffer: u32, offset: u32 },
+}
+
+/// `DrawState`'s payload: `draw::STATE_WORDS` little-endian words in field
+/// order, arrays element by element, floats as their bits. `flags` holds
+/// the `draw::FLAG_*` capabilities and no other bit. The stencil reference
+/// and masks are one set for both faces, as WebGL requires (WebGL 1.0
+/// §6.10, kept by WebGL 2): the guest driver lowers GLES's two sets to one
+/// where they draw alike, and refuses the draw where they would not.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawState {
+    pub flags: u32,
+    /// RGB, alpha.
+    pub blend_equation: [u32; 2],
+    /// Source RGB, destination RGB, source alpha, destination alpha, as
+    /// GLES has them; the executor gives WebGL `draw::webgl_blend_func`.
+    pub blend_func: [u32; 4],
+    pub blend_color: [f32; 4],
+    pub depth_func: u32,
+    /// Near, far.
+    pub depth_range: [f32; 2],
+    pub stencil_ref: i32,
+    pub stencil_value_mask: u32,
+    pub stencil_writemask: u32,
+    /// Front and back faces: func, fail, depth fail, depth pass.
+    pub stencil_ops: [[u32; 4]; 2],
+    pub cull_face: u32,
+    pub front_face: u32,
+    /// Factor, units.
+    pub polygon_offset: [f32; 2],
+    pub sample_coverage_value: f32,
+    pub line_width: f32,
+}
+
+impl DrawState {
+    /// A new context's: GLES 2.0's initial values (tables 6.5-6.11).
+    pub const INITIAL: DrawState = DrawState {
+        flags: 0,
+        blend_equation: [draw::FUNC_ADD; 2],
+        blend_func: [draw::ONE, draw::ZERO, draw::ONE, draw::ZERO],
+        blend_color: [0.0; 4],
+        depth_func: draw::LESS,
+        depth_range: [0.0, 1.0],
+        stencil_ref: 0,
+        stencil_value_mask: u32::MAX,
+        stencil_writemask: u32::MAX,
+        stencil_ops: [[draw::ALWAYS, draw::KEEP, draw::KEEP, draw::KEEP]; 2],
+        cull_face: draw::BACK,
+        front_face: draw::CCW,
+        polygon_offset: [0.0; 2],
+        sample_coverage_value: 1.0,
+        line_width: 1.0,
+    };
+
+    /// The payload's words, in wire order.
+    pub fn to_words(&self) -> [u32; draw::STATE_WORDS] {
+        let f = f32::to_bits;
+        let [fr, bk] = self.stencil_ops;
+        [
+            self.flags,
+            self.blend_equation[0], self.blend_equation[1],
+            self.blend_func[0], self.blend_func[1], self.blend_func[2], self.blend_func[3],
+            f(self.blend_color[0]), f(self.blend_color[1]), f(self.blend_color[2]), f(self.blend_color[3]),
+            self.depth_func, f(self.depth_range[0]), f(self.depth_range[1]),
+            self.stencil_ref as u32, self.stencil_value_mask, self.stencil_writemask,
+            fr[0], fr[1], fr[2], fr[3], bk[0], bk[1], bk[2], bk[3],
+            self.cull_face, self.front_face, f(self.polygon_offset[0]), f(self.polygon_offset[1]),
+            f(self.sample_coverage_value), f(self.line_width),
+        ]
+    }
+
+    fn from_words(p: &[u8]) -> DrawState {
+        let w = |i: usize| u32_at(p, 4 * i);
+        let f = |i: usize| f32_at(p, 4 * i);
+        DrawState {
+            flags: w(0),
+            blend_equation: [w(1), w(2)],
+            blend_func: [w(3), w(4), w(5), w(6)],
+            blend_color: [f(7), f(8), f(9), f(10)],
+            depth_func: w(11),
+            depth_range: [f(12), f(13)],
+            stencil_ref: w(14) as i32,
+            stencil_value_mask: w(15),
+            stencil_writemask: w(16),
+            stencil_ops: [[w(17), w(18), w(19), w(20)], [w(21), w(22), w(23), w(24)]],
+            cull_face: w(25),
+            front_face: w(26),
+            polygon_offset: [f(27), f(28)],
+            sample_coverage_value: f(29),
+            line_width: f(30),
+        }
+    }
 }
 
 /// `UniformData`'s payload: five words in this order, then `data`. With
@@ -1539,6 +1800,12 @@ impl<'a> Encoder<'a> {
             ),
             Command::ProgramDestroy { program } => self.words(Op::ProgramDestroy, &[program]),
             Command::ProgramUse { program } => self.words(Op::ProgramUse, &[program]),
+            Command::DrawState(d) => self.words(Op::DrawState, &d.to_words()),
+            Command::TextureBind { unit, target, texture } => self.words(Op::TextureBind, &[unit, target, texture]),
+            Command::Draw { mode, first, count } => self.words(Op::Draw, &[mode, first, count]),
+            Command::DrawIndexed { mode, count, type_, buffer, offset } => {
+                self.words(Op::DrawIndexed, &[mode, count, type_, buffer, offset])
+            }
             Command::UniformData(u) => {
                 let mut w = [0u32; 5 + uni::MAX_INLINE as usize];
                 w[..5].copy_from_slice(&[u.program, u.location, u.count, u.type_, u.src]);
@@ -1826,6 +2093,24 @@ impl<'a> RecordIter<'a> {
                 src: u32_at(p, 16),
                 data: core::array::from_fn(|i| u32_at(p, 20 + 4 * i)),
             }),
+            Op::DrawState => {
+                let d = DrawState::from_words(p);
+                if d.flags & !draw::FLAGS_KNOWN != 0 {
+                    return Err(StreamError::BadField { op });
+                }
+                Command::DrawState(d)
+            }
+            Op::TextureBind => {
+                Command::TextureBind { unit: u32_at(p, 0), target: u32_at(p, 4), texture: u32_at(p, 8) }
+            }
+            Op::Draw => Command::Draw { mode: u32_at(p, 0), first: u32_at(p, 4), count: u32_at(p, 8) },
+            Op::DrawIndexed => Command::DrawIndexed {
+                mode: u32_at(p, 0),
+                count: u32_at(p, 4),
+                type_: u32_at(p, 8),
+                buffer: u32_at(p, 12),
+                offset: u32_at(p, 16),
+            },
         };
         self.rest = &b[total..];
         Ok(cmd)
@@ -2457,6 +2742,66 @@ mod tests {
         assert_eq!(uni::values(uni::FLOAT_VEC4, 8), Some(32));
         assert_eq!(uni::values(uni::FLOAT_VEC4, 0), None);
         assert_eq!(uni::values(uni::FLOAT_VEC4, prog::MAX_UNIFORM_LOCATIONS + 1), None);
+    }
+
+    #[test]
+    fn draw_state_and_texture_bind_round_trip() {
+        let mut state = DrawState::INITIAL;
+        state.flags = draw::FLAG_BLEND | draw::FLAG_SAMPLE_COVERAGE_INVERT;
+        state.blend_color = [0.25, 0.5, 0.75, 1.0];
+        state.stencil_ref = -3;
+        state.stencil_ops[1] = [draw::NEVER, 0x1E01, 0x8507, 0x150A];
+        state.polygon_offset = [-1.5, 2.0];
+        let commands = [
+            Command::DrawState(state),
+            Command::DrawState(DrawState::INITIAL),
+            Command::TextureBind { unit: 31, target: tex::TEXTURE_CUBE_MAP, texture: 0 },
+            Command::Draw { mode: draw::TRIANGLES, first: 3, count: 6 },
+            Command::DrawIndexed { mode: 6, count: 9, type_: draw::UNSIGNED_SHORT, buffer: 4, offset: 2 },
+        ];
+        let mut buf = [0u8; 512];
+        let mut e = Encoder::new(&mut buf, 9);
+        for c in &commands {
+            e.command(c).unwrap();
+        }
+        let n = e.finish().unwrap();
+        assert_eq!(n, STREAM_HEADER_SIZE + 5 * RECORD_HEADER_SIZE + 2 * 124 + 12 + 12 + 20);
+        let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(decoded, commands);
+        // A flag bit the block does not define is refused.
+        let at = STREAM_HEADER_SIZE + RECORD_HEADER_SIZE;
+        buf[at..at + 4].copy_from_slice(&(1u32 << 8).to_le_bytes());
+        assert_eq!(decode(&buf[..n]).unwrap().records.next(), Some(Err(StreamError::BadField { op: Op::DrawState as u16 })));
+    }
+
+    #[test]
+    fn blend_constant_mix_lowered_or_refused() {
+        // F5: WebGL 2 refuses a constant-color factor against a
+        // constant-alpha one in the RGB pair. With the blend color's RGB
+        // equal to its alpha the alpha family is the color family; with
+        // blending off the factors are unused; otherwise no WebGL call
+        // blends as GLES would.
+        use draw::*;
+        let mixed = [CONSTANT_COLOR, ONE_MINUS_CONSTANT_ALPHA, CONSTANT_ALPHA, ONE];
+        let grey = [0.5, 0.5, 0.5, 0.5];
+        assert_eq!(webgl_blend_func(mixed, grey, true), Some([CONSTANT_COLOR, ONE_MINUS_CONSTANT_COLOR, CONSTANT_ALPHA, ONE]));
+        assert_eq!(webgl_blend_func(mixed, [0.5, 0.5, 0.25, 0.5], true), None);
+        assert_eq!(webgl_blend_func(mixed, [0.5, 0.5, 0.25, 0.5], false), Some([CONSTANT_COLOR, ONE_MINUS_CONSTANT_COLOR, CONSTANT_ALPHA, ONE]));
+        let reversed = [ONE_MINUS_CONSTANT_ALPHA, CONSTANT_COLOR, ONE, ONE];
+        assert_eq!(webgl_blend_func(reversed, [1.0, 0.0, 0.0, 1.0], true), None);
+        // Mixes in the alpha pair, and unmixed RGB pairs, pass unchanged.
+        for func in [[ONE, ZERO, CONSTANT_COLOR, CONSTANT_ALPHA], [CONSTANT_ALPHA, ONE_MINUS_CONSTANT_ALPHA, ONE, ZERO]] {
+            assert_eq!(webgl_blend_func(func, [0.1, 0.2, 0.3, 0.4], true), Some(func));
+        }
+    }
+
+    #[test]
+    fn rejects_version_13_stream() {
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v13 = buf[..n].to_vec();
+        v13[4..6].copy_from_slice(&13u16.to_le_bytes());
+        assert_eq!(decode(&v13).err(), Some(StreamError::BadVersion));
     }
 
     #[test]

@@ -32,6 +32,7 @@ use wasm_posix_shared::kgpu::{
 use crate::Executor;
 use crate::backend::{Backend, ProgramSource, Twin};
 use alloc::vec::Vec;
+use kgpu_stream::DrawState;
 use kgpu_stream::{AttribPointer, FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 
 // The backend's `read_pixels` import reads the extent array in place, in the
@@ -231,6 +232,14 @@ unsafe extern "C" {
     fn import_attrib_enable(context: u32, index: u32, enabled: u32);
     #[link_name = "attrib_current"]
     fn import_attrib_current(context: u32, index: u32, x: f32, y: f32, z: f32, w: f32);
+    #[link_name = "draw_state"]
+    fn import_draw_state(context: u32, words_ptr: u32, words: u32);
+    #[link_name = "texture_bind"]
+    fn import_texture_bind(context: u32, unit: u32, target: u32, texture: u32);
+    #[link_name = "draw"]
+    fn import_draw(context: u32, mode: u32, first: u32, count: u32) -> i32;
+    #[link_name = "draw_indexed"]
+    fn import_draw_indexed(context: u32, mode: u32, count: u32, type_: u32, buffer: u32, offset: u32) -> i32;
     #[link_name = "create_renderbuffer"]
     fn import_create_renderbuffer(context: u32, renderbuffer: u32) -> i32;
     #[link_name = "destroy_renderbuffer"]
@@ -509,6 +518,21 @@ impl Backend for ImportBackend {
     }
     fn attrib_current(&mut self, context: u32, index: u32, [x, y, z, w]: [f32; 4]) {
         unsafe { import_attrib_current(context, index, x, y, z, w) }
+    }
+    fn draw_state(&mut self, context: u32, state: &DrawState) {
+        // The block's words in wire order, in executor memory for the
+        // shell to read during the call.
+        let words = state.to_words();
+        unsafe { import_draw_state(context, words.as_ptr() as u32, words.len() as u32) }
+    }
+    fn texture_bind(&mut self, context: u32, unit: u32, target: u32, texture: u32) {
+        unsafe { import_texture_bind(context, unit, target, texture) }
+    }
+    fn draw(&mut self, context: u32, mode: u32, first: u32, count: u32) -> Result<(), i32> {
+        status(unsafe { import_draw(context, mode, first, count) })
+    }
+    fn draw_indexed(&mut self, context: u32, mode: u32, count: u32, type_: u32, buffer: u32, offset: u32) -> Result<(), i32> {
+        status(unsafe { import_draw_indexed(context, mode, count, type_, buffer, offset) })
     }
     fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32> {
         status(unsafe { import_create_renderbuffer(context, renderbuffer) })

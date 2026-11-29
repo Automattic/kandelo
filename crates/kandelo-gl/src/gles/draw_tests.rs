@@ -471,3 +471,295 @@ fn staging_checks_the_executor_buffer_limit_first() {
     assert_eq!(sent_since(&mut g, from), []);
     prepare(&mut g, 0, 2).unwrap();
 }
+
+// --- Draws (slice 4b Task 5). ---------------------------------------------
+
+use super::draw::{draw_arrays, draw_elements};
+use kgpu_stream::{DrawState, draw as kdraw};
+
+/// The draw-time records in `commands`: everything but the vertex arrays'
+/// staging and state, which the tests above pin.
+fn draw_records(commands: &[Command]) -> Vec<Command> {
+    commands
+        .iter()
+        .filter(|c| {
+            matches!(c, Command::DrawState(_) | Command::TextureBind { .. } | Command::Draw { .. } | Command::DrawIndexed { .. })
+        })
+        .copied()
+        .collect()
+}
+
+fn element_buffer(g: &mut Gl, bytes: &[u8]) -> GLuint {
+    let mut name = 0;
+    unsafe { gen_buffers(g, 1, &mut name) };
+    state(g, |s| s.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, name)).unwrap();
+    unsafe { buffer_data(g, GL_ELEMENT_ARRAY_BUFFER, bytes.len() as GLsizeiptr, bytes.as_ptr().cast(), GL_STATIC_DRAW) };
+    flush(g);
+    name
+}
+
+/// A program at the triangle's three vertices, from a 48-byte FLOAT buffer.
+fn triangle(g: &mut Gl) -> GLuint {
+    program(g);
+    let buffer = array_buffer(g, &floats(&[0.0; 12]));
+    pointer(g, 0, 4, GL_FLOAT, 0, 0);
+    enable(g, 0, true);
+    buffer
+}
+
+#[test]
+fn draw_validation_errors() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    let from = g.dev.log().len();
+    // §2.8: an unknown mode, then a negative count or first.
+    draw_arrays(&mut g, 7, 0, 3);
+    assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, -1);
+    assert_eq!(get_error(&mut g), GL_INVALID_VALUE);
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, -1, 3);
+    assert_eq!(get_error(&mut g), GL_INVALID_VALUE);
+    unsafe { draw_elements(&mut g, 7, 3, GL_UNSIGNED_SHORT, core::ptr::null()) };
+    assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
+    // GL_UNSIGNED_INT needs GL_OES_element_index_uint, not exposed.
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, 0x1405, core::ptr::null()) };
+    assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, -1, GL_UNSIGNED_SHORT, core::ptr::null()) };
+    assert_eq!(get_error(&mut g), GL_INVALID_VALUE);
+    // §4.4.5: an incomplete framebuffer object.
+    let mut fbo = 0;
+    unsafe { gen_framebuffers(&mut g, 1, &mut fbo) };
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_INVALID_FRAMEBUFFER_OPERATION);
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 0)).unwrap();
+    // A zero count draws nothing, with no error.
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 0);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    // §2.10.3: with no program in use, the results are undefined and it is
+    // not an error: nothing is drawn.
+    use_program(&mut g, 0);
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert!(draw_records(&sent_since(&mut g, from)).is_empty());
+    assert!(diags().is_empty());
+}
+
+/// GL_TRIANGLES (§2.6.1).
+const GL_TRIANGLES_MODE: GLenum = 4;
+
+#[test]
+fn a_triangle_draw_sends_program_state_and_record() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let buffer = triangle(&mut g);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    let exec = with_context(&mut g, |c, _| c.gl.buffer(buffer).exec().unwrap()).unwrap();
+    // The program is in use, the array read in place, and the draw.
+    assert!(matches!(sent[0], Command::ProgramUse { .. }), "{sent:?}");
+    assert!(sent.contains(&attrib(0, exec, 4, vtx::FLOAT, 16, 0)), "{sent:?}");
+    assert_eq!(sent.last(), Some(&Command::Draw { mode: 4, first: 0, count: 3 }));
+}
+
+#[test]
+fn state_sent_only_when_changed() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    // The initial state is what a new executor context holds: no record.
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(draw_records(&sent_since(&mut g, from)), [Command::Draw { mode: 4, first: 0, count: 3 }]);
+    // A change is one DrawState with every field, once.
+    state(&mut g, |s| {
+        s.enable(GL_BLEND, true);
+        s.blend_func_separate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+        s.enable(GL_DEPTH_TEST, true);
+        s.depth_func(GL_LEQUAL);
+        s.line_width(5.0);
+    })
+    .unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let want = DrawState {
+        flags: kdraw::FLAG_BLEND | kdraw::FLAG_DEPTH_TEST,
+        blend_func: [GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO],
+        depth_func: GL_LEQUAL,
+        // §3.4: clamped to the aliased range, 1 to 1.
+        line_width: 1.0,
+        ..DrawState::INITIAL
+    };
+    let draw = Command::Draw { mode: 4, first: 0, count: 3 };
+    assert_eq!(draw_records(&sent_since(&mut g, from)), [Command::DrawState(want), draw, draw]);
+    // A state set back and forth between draws sends nothing.
+    state(&mut g, |s| s.depth_func(GL_ALWAYS)).unwrap();
+    state(&mut g, |s| s.depth_func(GL_LEQUAL)).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(draw_records(&sent_since(&mut g, from)), [draw]);
+}
+
+#[test]
+fn blend_constant_mix_lowered_or_refused() {
+    // F5: the GLES factors go to the executor, which lowers the mix where
+    // the blend color allows; where it does not, the draw is a boundary:
+    // GL_INVALID_OPERATION and one diagnostic per context.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    let mixed = [GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ONE, GL_ZERO];
+    state(&mut g, |s| {
+        s.enable(GL_BLEND, true);
+        s.blend_func_separate(mixed[0], mixed[1], mixed[2], mixed[3]);
+        s.blend_color(0.5, 0.5, 0.5, 0.5);
+    })
+    .unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let want = DrawState { flags: kdraw::FLAG_BLEND, blend_func: mixed, blend_color: [0.5; 4], ..DrawState::INITIAL };
+    let records = draw_records(&sent_since(&mut g, from));
+    assert_eq!(records[0], Command::DrawState(want));
+    state(&mut g, |s| s.blend_color(0.5, 0.25, 0.5, 0.5)).unwrap();
+    let from = g.dev.log().len();
+    for _ in 0..2 {
+        draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+        assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    }
+    assert!(draw_records(&sent_since(&mut g, from)).is_empty());
+    let d = diags();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].contains("glDrawArrays: WebGL 2 cannot draw a constant-color blend factor"), "{d:?}");
+    // With blending off the factors are unused: the draw is made.
+    state(&mut g, |s| s.enable(GL_BLEND, false)).unwrap();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+}
+
+#[test]
+fn out_of_range_indexed_draw_skipped_with_diag() {
+    // Review focus 1: an index past the end of an array's buffer must not
+    // reach the executor (WebGL refuses it); GLES leaves it undefined, so
+    // the draw is skipped with no GL error and one diagnostic.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    let indices: Vec<u8> = [0u16, 1, 3].iter().flat_map(|i| i.to_le_bytes()).collect();
+    element_buffer(&mut g, &indices);
+    let from = g.dev.log().len();
+    for _ in 0..2 {
+        unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, core::ptr::null()) };
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    }
+    assert!(draw_records(&sent_since(&mut g, from)).is_empty());
+    let d = diags();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0].contains("attribute 0 reads past the end of buffer"), "{d:?}");
+    // In range, from the buffer at an aligned offset: read in place.
+    let from = g.dev.log().len();
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 2, GL_UNSIGNED_SHORT, core::ptr::null()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let records = draw_records(&sent_since(&mut g, from));
+    assert!(matches!(records.last(), Some(Command::DrawIndexed { count: 2, type_: GL_UNSIGNED_SHORT, offset: 0, .. })));
+}
+
+#[test]
+fn huge_count_over_small_buffer() {
+    // Review focus 5: indices past the element buffer's store are
+    // GL_INVALID_OPERATION, as WebGL requires; a client count no staging
+    // buffer can hold is GL_OUT_OF_MEMORY. Neither reaches the executor.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    element_buffer(&mut g, &[0, 1, 2, 0]);
+    let from = g.dev.log().len();
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, i32::MAX, GL_UNSIGNED_SHORT, core::ptr::null()) };
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, 2 as *const _) };
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    state(&mut g, |s| s.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, 0)).unwrap();
+    let client = [0u8; 4];
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, i32::MAX, GL_UNSIGNED_SHORT, client.as_ptr().cast()) };
+    assert_eq!(get_error(&mut g), GL_OUT_OF_MEMORY);
+    assert!(draw_records(&sent_since(&mut g, from)).is_empty());
+    // Client indices, and an offset WebGL refuses (odd for 16-bit), are
+    // staged into the context's index staging buffer.
+    let client: Vec<u8> = [2u16, 1, 0].iter().flat_map(|i| i.to_le_bytes()).collect();
+    let from = g.dev.log().len();
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, client.as_ptr().cast()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    let Some(&Command::DrawIndexed { buffer, offset: 0, count: 3, .. }) = sent.last() else { panic!("{sent:?}") };
+    assert!(sent.contains(&Command::BufferData { buffer, size: 6, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ELEMENT_ARRAY_BUFFER }));
+    let unaligned: Vec<u8> = [0u8].into_iter().chain([0u16, 1, 2].iter().flat_map(|i| i.to_le_bytes())).collect();
+    element_buffer(&mut g, &unaligned);
+    let from = g.dev.log().len();
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, 1 as *const _) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    assert!(matches!(sent.last(), Some(&Command::DrawIndexed { buffer: b, offset: 0, .. }) if b == buffer), "{sent:?}");
+}
+
+#[test]
+fn incomplete_texture_samples_black() {
+    // §3.8.2: a sampler of an incomplete texture returns (0, 0, 0, 1): the
+    // executor binds its black texture for unit texture 0. A complete one
+    // is bound by its executor name; only changes are sent.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let vs = "attribute vec4 a_pos; void main() { gl_Position = a_pos; }";
+    let fs = "precision mediump float; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, vec2(0.5)); }";
+    let shader = |g: &mut Gl, kind, text: &str| {
+        let s = create_shader(g, kind);
+        let text = CString::new(text).unwrap();
+        let ptr: *const c_char = text.as_ptr();
+        unsafe { shader_source(g, s, 1, &ptr, core::ptr::null()) };
+        compile_shader(g, s);
+        s
+    };
+    let (v, f) = (shader(&mut g, GL_VERTEX_SHADER, vs), shader(&mut g, GL_FRAGMENT_SHADER, fs));
+    let p = create_program(&mut g);
+    attach_shader(&mut g, p, v);
+    attach_shader(&mut g, p, f);
+    link_program(&mut g, p);
+    use_program(&mut g, p);
+    let name = CString::new("s").unwrap();
+    let s = unsafe { get_uniform_location(&mut g, p, name.as_ptr()) };
+    uniform_i(&mut g, s, 1, [3, 0, 0, 0]);
+    array_buffer(&mut g, &floats(&[0.0; 12]));
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, 0);
+    enable(&mut g, 0, true);
+    // A 2x2 texture with level 0 only and the default mipmapping filter:
+    // incomplete (§3.7.10).
+    let mut tex = 0;
+    unsafe { gen_textures(&mut g, 1, &mut tex) };
+    state(&mut g, |s| {
+        s.active_texture(GL_TEXTURE0 + 3);
+        s.bind_texture(GL_TEXTURE_2D, tex);
+    })
+    .unwrap();
+    let pixels = [255u8; 16];
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.as_ptr()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let draw = Command::Draw { mode: 4, first: 0, count: 3 };
+    let black = Command::TextureBind { unit: 3, target: GL_TEXTURE_2D, texture: 0 };
+    assert_eq!(draw_records(&sent_since(&mut g, from)), [black, draw]);
+    // A NEAREST filter makes it complete: its executor texture is bound.
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST as GLint);
+    let exec = with_context(&mut g, |c, _| c.gl.bound_texture(GL_TEXTURE_2D).exec().unwrap()).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let bound = Command::TextureBind { unit: 3, target: GL_TEXTURE_2D, texture: exec };
+    assert_eq!(draw_records(&sent_since(&mut g, from)), [bound, draw, draw]);
+    // Deleted, the unit samples the default texture, which has no image:
+    // black, which the executor's unit already is once the texture it held
+    // is destroyed, so nothing more is sent.
+    unsafe { delete_textures(&mut g, 1, &tex) };
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let sent = sent_since(&mut g, from);
+    assert!(sent.contains(&Command::TextureDestroy { texture: exec }), "{sent:?}");
+    assert_eq!(draw_records(&sent), [draw]);
+}

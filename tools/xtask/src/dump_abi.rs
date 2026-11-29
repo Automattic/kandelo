@@ -6110,6 +6110,18 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_PROGRAM_DESTROY", Op::ProgramDestroy as u32),
         ("KGPU_OP_PROGRAM_USE", Op::ProgramUse as u32),
         ("KGPU_OP_UNIFORM_DATA", Op::UniformData as u32),
+        ("KGPU_OP_DRAW_STATE", Op::DrawState as u32),
+        ("KGPU_OP_TEXTURE_BIND", Op::TextureBind as u32),
+        ("KGPU_OP_DRAW", Op::Draw as u32),
+        ("KGPU_OP_DRAW_INDEXED", Op::DrawIndexed as u32),
+        ("KGPU_DRAW_FLAG_BLEND", kgpu_stream::draw::FLAG_BLEND),
+        ("KGPU_DRAW_FLAG_DEPTH_TEST", kgpu_stream::draw::FLAG_DEPTH_TEST),
+        ("KGPU_DRAW_FLAG_STENCIL_TEST", kgpu_stream::draw::FLAG_STENCIL_TEST),
+        ("KGPU_DRAW_FLAG_CULL_FACE", kgpu_stream::draw::FLAG_CULL_FACE),
+        ("KGPU_DRAW_FLAG_POLYGON_OFFSET_FILL", kgpu_stream::draw::FLAG_POLYGON_OFFSET_FILL),
+        ("KGPU_DRAW_FLAG_SAMPLE_ALPHA_TO_COVERAGE", kgpu_stream::draw::FLAG_SAMPLE_ALPHA_TO_COVERAGE),
+        ("KGPU_DRAW_FLAG_SAMPLE_COVERAGE", kgpu_stream::draw::FLAG_SAMPLE_COVERAGE),
+        ("KGPU_DRAW_FLAG_SAMPLE_COVERAGE_INVERT", kgpu_stream::draw::FLAG_SAMPLE_COVERAGE_INVERT),
         ("KGPU_MAX_PROGRAMS", kgpu_stream::prog::MAX_PROGRAMS as u32),
         ("KGPU_UNIFORM_INLINE", kgpu_stream::uni::INLINE),
         ("KGPU_UNIFORM_MAX_INLINE", kgpu_stream::uni::MAX_INLINE),
@@ -6257,6 +6269,14 @@ fn render_kgpu_stream_header() -> String {
          \x20* driver's `location`, values inline in `data` (`src` = KGPU_UNIFORM_INLINE) or\n\
          \x20* in entry `src`. */\n\
          struct __attribute__((packed)) kgpu_uniform_data { uint32_t program, location, count, type, src, data[16]; };\n\
+         /* Draws (stream version 14): the draw-time state as one block (KGPU_DRAW_FLAG_*\n\
+         \x20* capabilities; one stencil reference and pair of masks for both faces; stencil\n\
+         \x20* ops are func, fail, depth fail, depth pass per face), the texture each unit\n\
+         \x20* samples (0: black), and the draws. */\n\
+         struct __attribute__((packed)) kgpu_draw_state { uint32_t flags, blend_equation[2], blend_func[4]; float blend_color[4]; uint32_t depth_func; float depth_range[2]; int32_t stencil_ref; uint32_t stencil_value_mask, stencil_writemask, stencil_ops[2][4], cull_face, front_face; float polygon_offset[2], sample_coverage_value, line_width; };\n\
+         struct __attribute__((packed)) kgpu_texture_bind { uint32_t unit, target, texture; };\n\
+         struct __attribute__((packed)) kgpu_draw { uint32_t mode, first, count; };\n\
+         struct __attribute__((packed)) kgpu_draw_indexed { uint32_t mode, count, type, buffer, offset; };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -6298,6 +6318,10 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_program_destroy", PROGRAM_DESTROY_PAYLOAD_SIZE),
         ("kgpu_program_use", PROGRAM_USE_PAYLOAD_SIZE),
         ("kgpu_uniform_data", UNIFORM_DATA_PAYLOAD_SIZE),
+        ("kgpu_draw_state", kgpu_stream::DRAW_STATE_PAYLOAD_SIZE),
+        ("kgpu_texture_bind", kgpu_stream::TEXTURE_BIND_PAYLOAD_SIZE),
+        ("kgpu_draw", kgpu_stream::DRAW_PAYLOAD_SIZE),
+        ("kgpu_draw_indexed", kgpu_stream::DRAW_INDEXED_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"

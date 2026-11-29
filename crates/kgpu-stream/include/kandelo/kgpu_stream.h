@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0xdu)
+#define KGPU_STREAM_VERSION (0xeu)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -44,6 +44,18 @@
 #define KGPU_OP_PROGRAM_DESTROY (33u)
 #define KGPU_OP_PROGRAM_USE (34u)
 #define KGPU_OP_UNIFORM_DATA (35u)
+#define KGPU_OP_DRAW_STATE (36u)
+#define KGPU_OP_TEXTURE_BIND (37u)
+#define KGPU_OP_DRAW (38u)
+#define KGPU_OP_DRAW_INDEXED (39u)
+#define KGPU_DRAW_FLAG_BLEND (1u)
+#define KGPU_DRAW_FLAG_DEPTH_TEST (2u)
+#define KGPU_DRAW_FLAG_STENCIL_TEST (4u)
+#define KGPU_DRAW_FLAG_CULL_FACE (8u)
+#define KGPU_DRAW_FLAG_POLYGON_OFFSET_FILL (16u)
+#define KGPU_DRAW_FLAG_SAMPLE_ALPHA_TO_COVERAGE (32u)
+#define KGPU_DRAW_FLAG_SAMPLE_COVERAGE (64u)
+#define KGPU_DRAW_FLAG_SAMPLE_COVERAGE_INVERT (128u)
 #define KGPU_MAX_PROGRAMS (4096u)
 #define KGPU_UNIFORM_INLINE (4294967295u)
 #define KGPU_UNIFORM_MAX_INLINE (16u)
@@ -181,6 +193,14 @@ struct __attribute__((packed)) kgpu_program_use { uint32_t program; };
  * driver's `location`, values inline in `data` (`src` = KGPU_UNIFORM_INLINE) or
  * in entry `src`. */
 struct __attribute__((packed)) kgpu_uniform_data { uint32_t program, location, count, type, src, data[16]; };
+/* Draws (stream version 14): the draw-time state as one block (KGPU_DRAW_FLAG_*
+ * capabilities; one stencil reference and pair of masks for both faces; stencil
+ * ops are func, fail, depth fail, depth pass per face), the texture each unit
+ * samples (0: black), and the draws. */
+struct __attribute__((packed)) kgpu_draw_state { uint32_t flags, blend_equation[2], blend_func[4]; float blend_color[4]; uint32_t depth_func; float depth_range[2]; int32_t stencil_ref; uint32_t stencil_value_mask, stencil_writemask, stencil_ops[2][4], cull_face, front_face; float polygon_offset[2], sample_coverage_value, line_width; };
+struct __attribute__((packed)) kgpu_texture_bind { uint32_t unit, target, texture; };
+struct __attribute__((packed)) kgpu_draw { uint32_t mode, first, count; };
+struct __attribute__((packed)) kgpu_draw_indexed { uint32_t mode, count, type, buffer, offset; };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct kgpu_stream_header) == 16, "kgpu_stream_header ABI size");
@@ -220,6 +240,10 @@ _Static_assert(sizeof(struct kgpu_program_create) == 24, "kgpu_program_create AB
 _Static_assert(sizeof(struct kgpu_program_destroy) == 4, "kgpu_program_destroy ABI size");
 _Static_assert(sizeof(struct kgpu_program_use) == 4, "kgpu_program_use ABI size");
 _Static_assert(sizeof(struct kgpu_uniform_data) == 84, "kgpu_uniform_data ABI size");
+_Static_assert(sizeof(struct kgpu_draw_state) == 124, "kgpu_draw_state ABI size");
+_Static_assert(sizeof(struct kgpu_texture_bind) == 12, "kgpu_texture_bind ABI size");
+_Static_assert(sizeof(struct kgpu_draw) == 12, "kgpu_draw ABI size");
+_Static_assert(sizeof(struct kgpu_draw_indexed) == 20, "kgpu_draw_indexed ABI size");
 #endif
 
 #endif /* KANDELO_KGPU_STREAM_H */

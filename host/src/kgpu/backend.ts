@@ -128,6 +128,24 @@ export interface KgpuBackend {
   attribEnable(context: number, index: number, enabled: number): void;
   /** Set one generic attribute's current value for the context's draws. */
   attribCurrent(context: number, index: number, x: number, y: number, z: number, w: number): void;
+  /** Set the context's draw-time state for its later draws
+   * (kgpu_stream::DrawState, checked by the executor; the blend factors are
+   * already ones WebGL 2 takes). */
+  drawState(context: number, state: KgpuDrawState): void;
+  /** Make texture unit `unit` sample the context's texture `texture` of
+   * `target` (TEXTURE_2D or TEXTURE_CUBE_MAP) in its later draws; 0: a 1x1
+   * (0, 0, 0, 1) texture of that target, which an incomplete texture
+   * samples as (GLES 2.0.25 §3.8.2). */
+  textureBind(context: number, unit: number, target: number, texture: number): void;
+  /** Draw `count` vertices from `first` as `mode` primitives with the
+   * context's program, vertex arrays, current values, textures and state
+   * into its bound target, applying whatever of that another context's
+   * work changed in the GL context they share. A refusal answers a
+   * negative errno after writing what WebGL refused to the console. */
+  draw(context: number, mode: number, first: number, count: number): number;
+  /** As `draw`, of `count` indices of `type` at `offset` of buffer
+   * `buffer`'s element twin, which the executor made. */
+  drawIndexed(context: number, mode: number, count: number, type: number, buffer: number, offset: number): number;
   /** Create renderbuffer `renderbuffer` in the context with no storage. */
   createRenderbuffer(context: number, renderbuffer: number): number;
   /** Release one renderbuffer; the executor detached it from every
@@ -156,6 +174,53 @@ export interface KgpuBackend {
    * The executor compares these with the limits the guest driver reports. */
   getParameter(pname: number, index: number): number;
 }
+
+/** kgpu_stream::DrawState, field by field (stencil ops are [func, fail,
+ * depth fail, depth pass] per face, front first). */
+export interface KgpuDrawState {
+  flags: number;
+  blendEquation: [number, number];
+  blendFunc: [number, number, number, number];
+  blendColor: [number, number, number, number];
+  depthFunc: number;
+  depthRange: [number, number];
+  stencilRef: number;
+  stencilValueMask: number;
+  stencilWritemask: number;
+  stencilOps: [[number, number, number, number], [number, number, number, number]];
+  cullFace: number;
+  frontFace: number;
+  polygonOffset: [number, number];
+  sampleCoverageValue: number;
+  lineWidth: number;
+}
+
+/** kgpu_stream::draw's FLAG_* bits. */
+export const DRAW_FLAGS = {
+  BLEND: 1 << 0, DEPTH_TEST: 1 << 1, STENCIL_TEST: 1 << 2, CULL_FACE: 1 << 3, POLYGON_OFFSET_FILL: 1 << 4,
+  SAMPLE_ALPHA_TO_COVERAGE: 1 << 5, SAMPLE_COVERAGE: 1 << 6, SAMPLE_COVERAGE_INVERT: 1 << 7,
+} as const;
+
+/** A DrawState's 31 wire words (crates/kgpu-stream `DrawState::to_words`). */
+export function decodeDrawState(w: Uint32Array): KgpuDrawState {
+  const f = new Float32Array(w.buffer, w.byteOffset, w.length);
+  return {
+    flags: w[0]!, blendEquation: [w[1]!, w[2]!], blendFunc: [w[3]!, w[4]!, w[5]!, w[6]!],
+    blendColor: [f[7]!, f[8]!, f[9]!, f[10]!], depthFunc: w[11]!, depthRange: [f[12]!, f[13]!],
+    stencilRef: w[14]! | 0, stencilValueMask: w[15]!, stencilWritemask: w[16]!,
+    stencilOps: [[w[17]!, w[18]!, w[19]!, w[20]!], [w[21]!, w[22]!, w[23]!, w[24]!]],
+    cullFace: w[25]!, frontFace: w[26]!, polygonOffset: [f[27]!, f[28]!], sampleCoverageValue: f[29]!,
+    lineWidth: f[30]!,
+  };
+}
+
+/** GLES 2.0's initial draw-time state, as a new kgpu context has it. */
+export const INITIAL_DRAW_STATE: KgpuDrawState = {
+  flags: 0, blendEquation: [0x8006, 0x8006], blendFunc: [1, 0, 1, 0], blendColor: [0, 0, 0, 0],
+  depthFunc: 0x0201, depthRange: [0, 1], stencilRef: 0, stencilValueMask: 0xffffffff, stencilWritemask: 0xffffffff,
+  stencilOps: [[0x0207, 0x1e00, 0x1e00, 0x1e00], [0x0207, 0x1e00, 0x1e00, 0x1e00]], cullFace: 0x0405,
+  frontFace: 0x0901, polygonOffset: [0, 0], sampleCoverageValue: 1, lineWidth: 1,
+};
 
 // Errno values come from the generated ABI, as the executor's do.
 export const { ENODEV, EIO, EEXIST, ENOENT, EINVAL, EFAULT, ENOMEM, EPROTO } = ERRNO;

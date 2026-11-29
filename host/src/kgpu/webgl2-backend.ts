@@ -52,7 +52,10 @@
  * the device (every context lost, no renderer until a restart) instead of
  * leaving a device that claims a renderer it no longer has.
  */
-import { EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOTSUP, EPROTO, type KgpuBackend } from "./backend.ts";
+import {
+  DRAW_FLAGS, EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOTSUP, EPROTO, INITIAL_DRAW_STATE, type KgpuBackend,
+  type KgpuDrawState,
+} from "./backend.ts";
 
 // WebGL 2 enumerants (the WebGL 2 specification's values), named here so the
 // backend does not depend on the context object exposing them.
@@ -94,6 +97,16 @@ const GL = {
   COMPILE_STATUS: 0x8b81,
   LINK_STATUS: 0x8b82,
   TEXTURE0: 0x84c0,
+  BLEND: 0x0be2,
+  DEPTH_TEST: 0x0b71,
+  STENCIL_TEST: 0x0b90,
+  CULL_FACE: 0x0b44,
+  POLYGON_OFFSET_FILL: 0x8037,
+  SAMPLE_ALPHA_TO_COVERAGE: 0x809e,
+  SAMPLE_COVERAGE: 0x80a0,
+  FRONT_AND_BACK: 0x0408,
+  TEXTURE_MIN_FILTER: 0x2801,
+  TEXTURE_CUBE_MAP_POSITIVE_X: 0x8515,
 } as const;
 
 /** The subset of `WebGL2RenderingContext` the backend uses. */
@@ -180,6 +193,21 @@ export interface KgpuGl {
   uniformMatrix2fv(location: unknown, transpose: boolean, data: Float32Array): void;
   uniformMatrix3fv(location: unknown, transpose: boolean, data: Float32Array): void;
   uniformMatrix4fv(location: unknown, transpose: boolean, data: Float32Array): void;
+  blendEquationSeparate(rgb: number, alpha: number): void;
+  blendFuncSeparate(srcRgb: number, dstRgb: number, srcAlpha: number, dstAlpha: number): void;
+  blendColor(r: number, g: number, b: number, a: number): void;
+  depthFunc(func: number): void;
+  depthRange(near: number, far: number): void;
+  stencilFuncSeparate(face: number, func: number, ref: number, mask: number): void;
+  stencilOpSeparate(face: number, fail: number, zfail: number, zpass: number): void;
+  stencilMask(mask: number): void;
+  cullFace(mode: number): void;
+  frontFace(mode: number): void;
+  polygonOffset(factor: number, units: number): void;
+  sampleCoverage(value: number, invert: boolean): void;
+  lineWidth(width: number): void;
+  drawArrays(mode: number, first: number, count: number): void;
+  drawElements(mode: number, count: number, type: number, offset: number): void;
 }
 
 /** Each GLES 2.0 uniform type (kgpu_stream::uni::TYPES): the WebGL 2 call
@@ -259,6 +287,13 @@ interface Context {
   stencilMask: [number, number];
   clearDepth: number;
   clearStencil: number;
+  /** The draw-time state its draws apply. */
+  draw: KgpuDrawState;
+  /** What each texture unit its draws sample holds: a texture name of a
+   * target, 0 for the black texture of that target. */
+  units: Map<number, { target: number; texture: number }>;
+  /** The arrays its vertex array object has enabled, by bit. */
+  enabled: number;
 }
 
 function newContext(vertexArray: unknown): Context {
@@ -270,6 +305,7 @@ function newContext(vertexArray: unknown): Context {
     bound: null, boundFramebuffer: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
     scissor: [0, 0, 0, 0], scissorTest: false, dither: true, colorMask: [true, true, true, true],
     depthMask: true, stencilMask: [0xffffffff, 0xffffffff], clearDepth: 1, clearStencil: 0,
+    draw: INITIAL_DRAW_STATE, units: new Map(), enabled: 0,
   };
 }
 
@@ -340,7 +376,12 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     activeUnit: 0,
     /** Each unit's bindings, keyed `unit * 2 + (cube ? 1 : 0)`. */
     textures: new Map<number, unknown>(),
-    /** Each generic attribute's current value, as GL holds it. */
+    /** The fixed-function state the last draw applied, as a key; null
+     * once a clear or blit has changed part of it. */
+    fixed: null as string | null,
+    /** Each generic attribute's current value, as GL holds it (NaN where
+     * a draw read the attribute's array: it is then treated as unknown and
+     * set again before it is next read, whatever the platform keeps). */
     current: (() => {
       const current = new Float32Array(ATTRIBS * 4);
       for (let i = 3; i < current.length; i += 4) current[i] = 1;
@@ -397,7 +438,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   const vertexAttrib = (index: number, x: number, y: number, z: number, w: number) => {
     const at = index * 4, c = held.current;
     // Bitwise, so -0 and NaN are set again rather than taken as equal.
-    const same = (i: number, v: number) => Object.is(c[at + i], Math.fround(v));
+    const same = (i: number, v: number) => Object.is(c[at + i], Math.fround(v)) && !Number.isNaN(c[at + i]);
     if (same(0, x) && same(1, y) && same(2, z) && same(3, w)) return;
     gl.vertexAttrib4f(index, x, y, z, w);
     c.set([x, y, z, w], at);
@@ -477,6 +518,94 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     if (!bindUploadVertexArray()) return -ENOMEM;
     bindBuffer(GL.ELEMENT_ARRAY_BUFFER, buffer);
     return GL.ELEMENT_ARRAY_BUFFER;
+  };
+  /** The 1x1 (0, 0, 0, 1) textures a unit samples in place of an
+   * incomplete texture, one per target, shared by every context. */
+  const black = new Map<number, unknown>();
+  const blackTexture = (target: number): unknown => {
+    let texture = black.get(target);
+    if (texture) return texture;
+    texture = gl.createTexture();
+    if (!texture) return null;
+    bindTextureObject(target, texture);
+    gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+    const pixel = new Uint8Array([0, 0, 0, 255]);
+    const faces = target === GL.TEXTURE_CUBE_MAP ? [0, 1, 2, 3, 4, 5].map(i => GL.TEXTURE_CUBE_MAP_POSITIVE_X + i) : [target];
+    for (const face of faces) gl.texImage2D(face, 0, GL.RGBA, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, pixel);
+    gl.texParameteri(target, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+    black.set(target, texture);
+    return texture;
+  };
+  /** Apply everything a draw of `context` reads to the GL context, which
+   * other contexts' work shares (each binding through `held`): the target,
+   * the clear-time and draw-time state, the program, the vertex array
+   * object, the current values and the sampled units. Null without a
+   * target. */
+  const prepareDraw = (context: number): Context | null => {
+    const state = target(context);
+    if (!state) return null;
+    const d = state.draw;
+    const key = JSON.stringify([state.viewport, state.scissor, state.scissorTest, state.dither, state.colorMask,
+      state.depthMask, d]);
+    if (held.fixed !== key) {
+      gl.viewport(...state.viewport);
+      (state.scissorTest ? gl.enable : gl.disable).call(gl, GL.SCISSOR_TEST);
+      gl.scissor(...state.scissor);
+      (state.dither ? gl.enable : gl.disable).call(gl, GL.DITHER);
+      gl.colorMask(...state.colorMask);
+      gl.depthMask(state.depthMask);
+      const cap = (on: boolean, capability: number) => (on ? gl.enable : gl.disable).call(gl, capability);
+      cap((d.flags & DRAW_FLAGS.BLEND) !== 0, GL.BLEND);
+      cap((d.flags & DRAW_FLAGS.DEPTH_TEST) !== 0, GL.DEPTH_TEST);
+      cap((d.flags & DRAW_FLAGS.STENCIL_TEST) !== 0, GL.STENCIL_TEST);
+      cap((d.flags & DRAW_FLAGS.CULL_FACE) !== 0, GL.CULL_FACE);
+      cap((d.flags & DRAW_FLAGS.POLYGON_OFFSET_FILL) !== 0, GL.POLYGON_OFFSET_FILL);
+      cap((d.flags & DRAW_FLAGS.SAMPLE_ALPHA_TO_COVERAGE) !== 0, GL.SAMPLE_ALPHA_TO_COVERAGE);
+      cap((d.flags & DRAW_FLAGS.SAMPLE_COVERAGE) !== 0, GL.SAMPLE_COVERAGE);
+      gl.blendEquationSeparate(...d.blendEquation);
+      gl.blendFuncSeparate(...d.blendFunc);
+      gl.blendColor(...d.blendColor);
+      gl.depthFunc(d.depthFunc);
+      gl.depthRange(...d.depthRange);
+      for (const [face, ops] of [[GL.FRONT, d.stencilOps[0]], [GL.BACK, d.stencilOps[1]]] as const) {
+        gl.stencilFuncSeparate(face, ops[0], d.stencilRef, d.stencilValueMask);
+        gl.stencilOpSeparate(face, ops[1], ops[2], ops[3]);
+      }
+      // A draw writes stencil through its own writemask, one for both
+      // faces as WebGL requires; a clear applies the clear-time masks.
+      gl.stencilMask(d.stencilWritemask);
+      gl.cullFace(d.cullFace);
+      gl.frontFace(d.frontFace);
+      gl.polygonOffset(...d.polygonOffset);
+      gl.sampleCoverage(d.sampleCoverageValue, (d.flags & DRAW_FLAGS.SAMPLE_COVERAGE_INVERT) !== 0);
+      gl.lineWidth(d.lineWidth);
+      held.fixed = key;
+    }
+    useProgram(state.programs.get(state.program)?.program ?? null);
+    bindVertexArray(state.vertexArray);
+    for (let i = 0; i < ATTRIBS; i++) {
+      const c = state.current;
+      vertexAttrib(i, c[i * 4]!, c[i * 4 + 1]!, c[i * 4 + 2]!, c[i * 4 + 3]!);
+    }
+    for (const [unit, { target: unitTarget, texture }] of state.units) {
+      activeTexture(unit);
+      bindTextureObject(unitTarget, texture === 0 ? blackTexture(unitTarget) : state.textures.get(texture)?.texture ?? null);
+    }
+    return state;
+  };
+  /** After a draw: the current values of the arrays it read are treated
+   * as unknown, so they are set again before they are next read; and
+   * a refusal, a guest driver defect, is written where its developer
+   * finds it and answered with -EIO. */
+  const drawn = (context: number, state: Context, call: string): number => {
+    for (let i = 0; i < ATTRIBS; i++) if (state.enabled & (1 << i)) held.current[i * 4] = NaN;
+    const error = gl.getError();
+    if (error === GL.NO_ERROR && !isLost()) return 0;
+    if (error !== GL.NO_ERROR) {
+      console.error(`kgpu: WebGL refused context ${context}'s ${call} (GL error 0x${error.toString(16)}); `
+        + "the guest driver should have refused or lowered it");
+    }
+    return -EIO;
   };
   /** The executor validated the call, so a GL error means the renderer
    * refused it: the context faults (EIO). */
@@ -597,6 +726,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (!state) return -ENOENT;
       // Clears ignore the viewport but obey the scissor, the write masks
       // and dither, so every one of the context's values is applied.
+      held.fixed = null;
       (state.scissorTest ? gl.enable : gl.disable).call(gl, GL.SCISSOR_TEST);
       gl.scissor(...state.scissor);
       (state.dither ? gl.enable : gl.disable).call(gl, GL.DITHER);
@@ -637,6 +767,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (!state || !texture) return;
       state.textures.delete(name);
       deleteTexture(texture.texture);
+      for (const binding of state.units.values()) if (binding.texture === name) binding.texture = 0;
     },
     textureImage(context, name, face, level, internalformat, width, height, format, type, pixels) {
       const texture = bindTexture(context, name);
@@ -676,6 +807,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
         // Of the fragment operations only the scissor test affects a blit
         // (ES 3.0.6 §4.3.3), and a copy obeys none; clears apply each
         // context's own scissor again.
+        held.fixed = null;
         gl.disable(GL.SCISSOR_TEST);
         gl.blitFramebuffer(x, y, x + width, y + height, xoffset, yoffset, xoffset + width, yoffset + height,
           GL.COLOR_BUFFER_BIT, GL.NEAREST);
@@ -727,7 +859,16 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       // other-data twin, or the upload VAO, which holds an element twin's
       // binding. A VAO left holding a deleted twin would keep it alive.
       if (twin === OTHER) bindVertexArray(state.vertexArray);
-      else if (uploadVertexArray) bindVertexArray(uploadVertexArray);
+      else {
+        // An indexed draw binds the element twin into the context's own
+        // vertex array object, so it is detached there first; deleting it
+        // under the upload vertex array object detaches it from that one.
+        if (held.elements.get(state.vertexArray) === twins[twin]) {
+          bindVertexArray(state.vertexArray);
+          bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
+        }
+        if (uploadVertexArray) bindVertexArray(uploadVertexArray);
+      }
       deleteBuffer(twins[twin]);
       twins[twin] = null;
       if (!twins[OTHER] && !twins[ELEMENT]) state.buffers.delete(name);
@@ -886,6 +1027,7 @@ ${fragment}`);
       const state = contexts.get(context);
       if (!state) return;
       bindVertexArray(state.vertexArray);
+      state.enabled = enabled !== 0 ? state.enabled | (1 << index) : state.enabled & ~(1 << index);
       if (enabled !== 0) gl.enableVertexAttribArray(index);
       else gl.disableVertexAttribArray(index);
     },
@@ -894,6 +1036,29 @@ ${fragment}`);
       if (!state || index >= ATTRIBS) return;
       state.current.set([x, y, z, w], index * 4);
       vertexAttrib(index, x, y, z, w);
+    },
+    drawState(context, drawState) {
+      const state = contexts.get(context);
+      if (state) state.draw = drawState;
+    },
+    textureBind(context, unit, target, texture) {
+      contexts.get(context)?.units.set(unit, { target, texture });
+    },
+    draw(context, mode, first, count) {
+      const state = prepareDraw(context);
+      if (!state) return -ENOENT;
+      gl.drawArrays(mode, first, count);
+      return drawn(context, state, "drawArrays");
+    },
+    drawIndexed(context, mode, count, type, name, offset) {
+      const state = contexts.get(context);
+      const element = state?.buffers.get(name)?.[ELEMENT];
+      if (!element || !prepareDraw(context)) return -ENOENT;
+      // The element binding is vertex array object state: the context's
+      // own holds its indices (never the upload one).
+      bindBuffer(GL.ELEMENT_ARRAY_BUFFER, element);
+      gl.drawElements(mode, count, type, offset);
+      return drawn(context, state!, "drawElements");
     },
     createRenderbuffer(context, name) {
       const state = contexts.get(context);

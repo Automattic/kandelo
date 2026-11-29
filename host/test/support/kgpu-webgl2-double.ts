@@ -128,6 +128,8 @@ export interface DoubleProgram {
   /** Each uniform element's value as the uniform* calls set it, by
    * `name` or `name[i]`; unset ones are zero, as at a link. */
   values: Map<string, number[]>;
+  /** The last successful link's stage sources (`rasterize` reads them). */
+  executable?: { vertex: string; fragment: string };
   deleted: boolean;
 }
 /** A location: the program, the reflected uniform it names, and the
@@ -185,6 +187,17 @@ const UNIFORM_TYPES: Record<number, ['f' | 'i' | 'b' | 'm' | 's', number]> = {
   0x8b5a: ['m', 4], 0x8b5b: ['m', 9], 0x8b5c: ['m', 16], 0x8b5e: ['s', 1], 0x8b60: ['s', 1],
 };
 const MAX_COMBINED_TEXTURE_IMAGE_UNITS = 32;
+
+/** A draw the double accepted: its call, the program, and whether it
+ * rasterized (`rasterize` documents which draws do). */
+export interface DoubleDraw {
+  mode: number; first: number; count: number; type: number | null; offset: number;
+  program: DoubleProgram; rasterized: boolean;
+}
+const ALWAYS = 0x0207, BLEND = 0x0be2, CULL_FACE = 0x0b44, DEPTH_TEST = 0x0b71, STENCIL_TEST = 0x0b90;
+const DRAW_CAPS = [BLEND, CULL_FACE, DEPTH_TEST, STENCIL_TEST, 0x8037, 0x809e, 0x80a0];
+const CONSTANT_COLOR = [0x8001, 0x8002], CONSTANT_ALPHA = [0x8003, 0x8004];
+const INDEX_SIZES: Record<number, number> = { 0x1401: 1, 0x1403: 2, 0x1405: 4 };
 
 export interface DoubleVertexArray { element: DoubleBuffer | null; attribs: DoubleAttrib[]; deleted: boolean }
 const newVertexArray = (): DoubleVertexArray => ({
@@ -307,6 +320,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   const stencilMask = { [FRONT]: 0xffffffff, [BACK]: 0xffffffff } as Record<number, number>;
   let error = NO_ERROR;
   let lost = false;
+  let viewportBox: [number, number, number, number] = [0, 0, 0, 0];
+  /** The draw-time capabilities enabled (`DRAW_CAPS`). */
+  const caps = new Set<number>();
+  /** The draw-time state the draw rules read, front face first. */
+  const stencilFunc = { [FRONT]: [ALWAYS, 0, 0xffffffff], [BACK]: [ALWAYS, 0, 0xffffffff] } as Record<number, number[]>;
+  /** Every draw the double accepted, with what it read. */
+  const draws: DoubleDraw[] = [];
   let currentProgram: DoubleProgram | null = null;
   let unpackAlignment = 4;
   /** Each unit's bindings, keyed `unit * 0x10000 + target`. */
@@ -477,12 +497,16 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     },
     // The 1x1 default framebuffer is not modelled: the backend must render
     // into its own framebuffers. Clears ignore the viewport.
-    viewport(_x: number, _y: number, _w: number, _h: number) {},
+    viewport(x: number, y: number, w: number, h: number) {
+      if (w < 0 || h < 0) return fail(INVALID_VALUE);
+      viewportBox = [x, y, w, h];
+    },
     enable(capability: number) { gl.setCapability(capability, true); },
     disable(capability: number) { gl.setCapability(capability, false); },
     setCapability(capability: number, on: boolean) {
       if (capability === SCISSOR_TEST) scissorTest = on;
       else if (capability === DITHER) dither = on;
+      else if (DRAW_CAPS.includes(capability)) { if (on) caps.add(capability); else caps.delete(capability); }
       else fail(INVALID_ENUM);
     },
     scissor(x: number, y: number, w: number, h: number) {
@@ -869,6 +893,8 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       const [linked, out] = glslang(['-l', '-q'], [['p.vert', vertex.source], ['p.frag', fragment.source]]);
       [program.linked, program.log] = [linked, linked ? '' : out];
       if (!linked) return;
+      // The executable keeps its sources once the shaders are detached.
+      program.executable = { vertex: vertex.source, fragment: fragment.source };
       // "Uniform reflection:" lists each active uniform as
       // `name: offset -1, type 8b52, size N, ...` until a blank line.
       const section = out.split('Uniform reflection:')[1]?.split(/\n\s*\n/)[0] ?? '';
@@ -912,6 +938,160 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       currentProgram = program;
     },
     /** The program in use, for tests. */
+    // Draw-time state (WebGL 2 over ES 3.0 §4.1): what the draw rules
+    // below read is kept; the rest is accepted as WebGL accepts it.
+    blendEquationSeparate(rgb: number, alpha: number) {
+      if (![rgb, alpha].every(e => [0x8006, 0x800a, 0x800b, 0x8007, 0x8008].includes(e))) fail(INVALID_ENUM);
+    },
+    blendFuncSeparate(srcRgb: number, dstRgb: number, _srcAlpha: number, _dstAlpha: number) {
+      // WebGL 1.0 §6.13, kept by WebGL 2: no constant color against a
+      // constant alpha in the RGB pair.
+      const mix = (a: number, b: number) => CONSTANT_COLOR.includes(a) && CONSTANT_ALPHA.includes(b);
+      if (mix(srcRgb, dstRgb) || mix(dstRgb, srcRgb)) fail(INVALID_OPERATION);
+    },
+    blendColor(_r: number, _g: number, _b: number, _a: number) {},
+    depthFunc(_func: number) {},
+    depthRange(near: number, far: number) {
+      // WebGL 1.0 §6.12, kept by WebGL 2.
+      if (near > far) fail(INVALID_OPERATION);
+    },
+    stencilFuncSeparate(face: number, func: number, ref: number, mask: number) {
+      for (const f of face === 0x0408 ? [FRONT, BACK] : [face]) stencilFunc[f] = [func, ref, mask >>> 0];
+    },
+    stencilOpSeparate(_face: number, _fail: number, _zfail: number, _zpass: number) {},
+    stencilMask(mask: number) { stencilMask[FRONT] = stencilMask[BACK] = mask >>> 0; },
+    cullFace(_mode: number) {},
+    frontFace(_mode: number) {},
+    polygonOffset(_factor: number, _units: number) {},
+    sampleCoverage(_value: number, _invert: boolean) {},
+    lineWidth(width: number) { if (!(width > 0)) fail(INVALID_VALUE); },
+    drawArrays(mode: number, first: number, count: number) { gl.draw(mode, first, count, null, 0); },
+    drawElements(mode: number, count: number, type: number, offset: number) { gl.draw(mode, 0, count, type, offset); },
+    /** WebGL 2's draw-time refusals, then the draw (`rasterize`). Out-of-
+     * range reads are refused, as WebGL 1.0 §6.6 specifies and ANGLE does
+     * without robust access; the guest driver checks ranges first. */
+    draw(mode: number, first: number, count: number, type: number | null, offset: number) {
+      if (!(mode >= 0 && mode <= 6)) return fail(INVALID_ENUM);
+      if (first < 0 || count < 0) return fail(INVALID_VALUE);
+      const program = currentProgram;
+      if (!program) return fail(INVALID_OPERATION);
+      const fb = drawFramebuffer;
+      if (!fb || gl.checkFramebufferStatus(DRAW_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
+      // WebGL 1.0 §6.10: one stencil reference and masks for both faces.
+      if (fb.stencil) {
+        const ref = (f: number) => Math.min(255, Math.max(0, stencilFunc[f]![1]!));
+        if (ref(FRONT) !== ref(BACK) || (stencilFunc[FRONT]![2]! & 0xff) !== (stencilFunc[BACK]![2]! & 0xff)
+          || (stencilMask[FRONT]! & 0xff) !== (stencilMask[BACK]! & 0xff)) return fail(INVALID_OPERATION);
+      }
+      let vertices = first + count;
+      if (type !== null) {
+        const size = INDEX_SIZES[type];
+        if (size === undefined) return fail(INVALID_ENUM);
+        const element = vertexArray.element;
+        if (!element || offset % size !== 0 || offset + count * size > element.data.length) return fail(INVALID_OPERATION);
+        const view = new DataView(element.data.buffer, element.data.byteOffset);
+        vertices = 0;
+        for (let i = 0; i < count; i++) {
+          const at = offset + i * size;
+          const index = size === 1 ? view.getUint8(at) : size === 2 ? view.getUint16(at, true) : view.getUint32(at, true);
+          vertices = Math.max(vertices, index + 1);
+        }
+      }
+      // Every enabled array has a buffer covering the vertices read.
+      for (const a of vertexArray.attribs) {
+        if (!a.enabled) continue;
+        if (!a.buffer) return fail(INVALID_OPERATION);
+        const element = a.size * ATTRIB_TYPE_SIZES[a.type]!;
+        const stride = a.stride || element;
+        if (count > 0 && vertices > 0 && a.offset + (vertices - 1) * stride + element > a.buffer.data.length) {
+          return fail(INVALID_OPERATION);
+        }
+      }
+      // A texture an active sampler reads may not be the color image drawn
+      // to (WebGL 2.0 §5.?? feedback loops).
+      for (const [name, t] of program.types) {
+        if (t !== 0x8b5e && t !== 0x8b60) continue;
+        const unit = program.values.get(name)?.[0] ?? 0;
+        const texture = textureBindings.get(unit * 0x10000 + (t === 0x8b5e ? TEXTURE_2D : TEXTURE_CUBE_MAP));
+        if (texture && isImageRef(fb.color) && fb.color.texture === texture) return fail(INVALID_OPERATION);
+      }
+      const rasterized = gl.rasterize(program, mode, first, count, type, offset, fb);
+      draws.push({ mode, first, count, type, offset, program, rasterized });
+    },
+    /** Writes the pixels of a TRIANGLES draw whose program the double can
+     * evaluate, and answers whether it did: a vertex shader that sets
+     * gl_Position from one vec4 input, and a fragment shader that writes
+     * one vec4 uniform, or one vec4 varying the vertex shader copies from
+     * a vec4 input, interpolated. Only the scissor test and color mask
+     * apply; with blending, depth or stencil tests or culling enabled, or
+     * any other program, the draw is checked and recorded but writes no
+     * pixels. A pixel is written when its center is inside the triangle
+     * or on an edge. */
+    rasterize(program: DoubleProgram, mode: number, first: number, count: number, type: number | null, offset: number,
+      fb: Framebuffer): boolean {
+      if (mode !== 4 || [BLEND, DEPTH_TEST, STENCIL_TEST, CULL_FACE].some(c => caps.has(c))) return false;
+      const vs = program.executable?.vertex ?? '';
+      const fs = program.executable?.fragment ?? '';
+      const input = (name: string) => vs.match(new RegExp(`layout\\(location=(\\d+)\\) in highp vec4 ${name};`));
+      const position = vs.match(/\(gl_Position = (\w+)\);/);
+      const out = fs.match(/\(_gFragColor = (\w+)\);/);
+      if (!position || !out || !input(position[1]!)) return false;
+      const fetch = (location: number, vertex: number): number[] => {
+        const a = vertexArray.attribs[location]!;
+        if (!a.enabled) return current[location]!.slice();
+        const unit = ATTRIB_TYPE_SIZES[a.type]!, stride = a.stride || a.size * unit;
+        const view = new DataView(a.buffer!.data.buffer, a.buffer!.data.byteOffset);
+        const v = [0, 0, 0, 1];
+        for (let c = 0; c < a.size; c++) {
+          const at = a.offset + vertex * stride + c * unit;
+          if (a.type === 0x1406) v[c] = view.getFloat32(at, true);
+          else if (a.type === UNSIGNED_BYTE) v[c] = a.normalized ? view.getUint8(at) / 255 : view.getUint8(at);
+          else throw new Error('kgpu WebGL 2 double rasterizes only FLOAT and UNSIGNED_BYTE arrays');
+        }
+        return v;
+      };
+      const positionAt = Number(input(position[1]!)![1]);
+      let colorAt: number | null = null, uniform: number[] | null = null;
+      if (fs.match(new RegExp(`uniform (?:highp|mediump|lowp) vec4 ${out[1]};`))) {
+        uniform = program.values.get(out[1]!) ?? [0, 0, 0, 0];
+      } else {
+        const copy = vs.match(new RegExp(`\\(${out[1]} = (\\w+)\\);`));
+        if (!copy || !input(copy[1]!)) return false;
+        colorAt = Number(input(copy[1]!)![1]);
+      }
+      const element = vertexArray.element;
+      const index = (i: number) => {
+        if (type === null) return first + i;
+        const view = new DataView(element!.data.buffer, element!.data.byteOffset);
+        const at = offset + i * INDEX_SIZES[type]!;
+        return type === UNSIGNED_BYTE ? view.getUint8(at) : view.getUint16(at, true);
+      };
+      const color = gl.colorTarget(fb);
+      if (!color) return false;
+      const [vx, vy, vw, vh] = viewportBox;
+      for (let t = 0; t + 2 < count; t += 3) {
+        const verts = [0, 1, 2].map(k => {
+          const v = index(t + k), p = fetch(positionAt, v);
+          return { x: vx + (p[0]! / p[3]! + 1) * vw / 2, y: vy + (p[1]! / p[3]! + 1) * vh / 2,
+            c: uniform ?? fetch(colorAt!, v) };
+        });
+        const [a, b, c] = verts as [typeof verts[0], typeof verts[0], typeof verts[0]];
+        const area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (area === 0) continue;
+        for (let y = 0; y < color.height; y++) for (let x = 0; x < color.width; x++) {
+          if (scissorTest && !(x >= scissor[0] && x < scissor[0] + scissor[2] && y >= scissor[1] && y < scissor[1] + scissor[3])) continue;
+          const px = x + 0.5, py = y + 0.5;
+          const w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+          const w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+          const w2 = 1 - w0 - w1;
+          if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+          const rgba = [0, 1, 2, 3].map(k => unorm(w0 * a.c[k]! + w1 * b.c[k]! + w2 * c.c[k]!));
+          color.set(x, y, rgba, colorMask);
+        }
+      }
+      return true;
+    },
+    draws: (): DoubleDraw[] => draws,
     currentProgram: (): DoubleProgram | null => currentProgram,
     getError(): number { const e = error; error = NO_ERROR; return e; },
     isContextLost: (): boolean => lost,

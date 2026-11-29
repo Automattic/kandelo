@@ -19,7 +19,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use kgpu_stream::{AttribPointer, FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
+use kgpu_stream::{AttribPointer, DrawState, FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::Extent;
 
@@ -251,6 +251,23 @@ pub trait Backend {
     /// Set one generic attribute's current value, which the context's
     /// draws read while its array is disabled.
     fn attrib_current(&mut self, context: u32, index: u32, value: [f32; 4]);
+    /// Set the context's draw-time state for its later draws: `state` as
+    /// checked, with the blend factors WebGL 2 takes.
+    fn draw_state(&mut self, context: u32, state: &DrawState);
+    /// Make texture unit `unit` sample the context's texture `texture` of
+    /// `target` in its later draws; 0: a 1x1 (0, 0, 0, 1) texture of that
+    /// target, which an incomplete texture samples as (§3.8.2). Destroying
+    /// a texture leaves the units that held it sampling black.
+    fn texture_bind(&mut self, context: u32, unit: u32, target: u32, texture: u32);
+    /// Draw with the context's state into its bound target: its program,
+    /// vertex arrays, current values, textures and draw state, applied to
+    /// the platform as the draw needs them (other contexts share it). A
+    /// platform refusal is a negative errno.
+    fn draw(&mut self, context: u32, mode: u32, first: u32, count: u32) -> Result<(), i32>;
+    /// As `draw`, of `count` indices of `type_` at `offset` of buffer
+    /// `buffer`'s element twin, which the executor made.
+    fn draw_indexed(&mut self, context: u32, mode: u32, count: u32, type_: u32, buffer: u32, offset: u32)
+        -> Result<(), i32>;
     /// Create renderbuffer `renderbuffer` in the context with no storage.
     /// The executor has checked the name is nonzero and free. Failure is a
     /// negative errno.
@@ -394,6 +411,14 @@ impl Backend for NullBackend {
     }
     fn attrib_enable(&mut self, _: u32, _: u32, _: bool) {}
     fn attrib_current(&mut self, _: u32, _: u32, _: [f32; 4]) {}
+    fn draw_state(&mut self, _: u32, _: &DrawState) {}
+    fn texture_bind(&mut self, _: u32, _: u32, _: u32, _: u32) {}
+    fn draw(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Ok(())
+    }
+    fn draw_indexed(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Ok(())
+    }
     fn create_renderbuffer(&mut self, _: u32, _: u32) -> Result<(), i32> {
         Err(ENODEV)
     }
@@ -628,6 +653,30 @@ pub enum Call {
         index: u32,
         value: [f32; 4],
     },
+    DrawState {
+        context: u32,
+        state: DrawState,
+    },
+    TextureBind {
+        context: u32,
+        unit: u32,
+        target: u32,
+        texture: u32,
+    },
+    Draw {
+        context: u32,
+        mode: u32,
+        first: u32,
+        count: u32,
+    },
+    DrawIndexed {
+        context: u32,
+        mode: u32,
+        count: u32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+    },
     CreateRenderbuffer {
         context: u32,
         renderbuffer: u32,
@@ -682,6 +731,7 @@ pub struct RecordingBackend {
     pub buffer_data_result: Result<(), i32>,
     pub seed_result: Result<(), i32>,
     pub clear_result: Result<(), i32>,
+    pub draw_result: Result<(), i32>,
     pub blit_result: Result<(), i32>,
     pub read_pixel: fn(i32, i32) -> [u8; 4],
     pub create_program_result: Result<(), i32>,
@@ -706,6 +756,7 @@ impl RecordingBackend {
             buffer_data_result: Ok(()),
             seed_result: Ok(()),
             clear_result: Ok(()),
+            draw_result: Ok(()),
             blit_result: Ok(()),
             read_pixel: |x, y| [x as u8, y as u8, 0x40, 0xff],
             create_program_result: Ok(()),
@@ -939,6 +990,20 @@ impl Backend for RecordingBackend {
     }
     fn attrib_current(&mut self, context: u32, index: u32, value: [f32; 4]) {
         self.calls.push(Call::AttribCurrent { context, index, value });
+    }
+    fn draw_state(&mut self, context: u32, state: &DrawState) {
+        self.calls.push(Call::DrawState { context, state: *state });
+    }
+    fn texture_bind(&mut self, context: u32, unit: u32, target: u32, texture: u32) {
+        self.calls.push(Call::TextureBind { context, unit, target, texture });
+    }
+    fn draw(&mut self, context: u32, mode: u32, first: u32, count: u32) -> Result<(), i32> {
+        self.calls.push(Call::Draw { context, mode, first, count });
+        self.draw_result
+    }
+    fn draw_indexed(&mut self, context: u32, mode: u32, count: u32, type_: u32, buffer: u32, offset: u32) -> Result<(), i32> {
+        self.calls.push(Call::DrawIndexed { context, mode, count, type_, buffer, offset });
+        self.draw_result
     }
     fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32> {
         self.calls.push(Call::CreateRenderbuffer { context, renderbuffer });

@@ -7701,7 +7701,7 @@ described under
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 13`) |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 14`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, and one completion per record |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and writing read-back pixels at the extents a record names |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
@@ -7928,8 +7928,8 @@ Attribute Data Stride" and "Buffer Offset and Stride Requirements"). The
 guest driver lowers every GLES 2.0 array outside these rules first. The
 WebGL 2 backend gives each kgpu context one vertex array object, which
 holds its arrays and enables. Current values are GL context state that all
-kgpu contexts share, so the backend keeps each context's and sets them as
-they arrive; a draw must set the context's again before it runs (Task 5).
+kgpu contexts share, so the backend keeps each context's and each draw
+sets the ones that differ from what GL holds before it runs.
 
 Renderbuffers and framebuffer objects (stream version 6) are named the
 same way. `RenderbufferCreate` makes a renderbuffer with no storage,
@@ -8273,8 +8273,56 @@ reads is not staged and is disabled for the executor, since WebGL refuses
 a draw with an enabled array that has no buffer. A staging store past
 64 MiB, or a copy that cannot be allocated, is `GL_OUT_OF_MEMORY`.
 `index_range` and `max_index` give an indexed draw's vertex range from its
-indices. The draw calls themselves, and their range checks, are slice 4b
-Task 5's.
+indices.
+
+Draws (slice 4b Task 5, stream version 14). `glDrawArrays` and
+`glDrawElements` check, in this order: the mode (`GL_INVALID_ENUM`; for
+`glDrawElements` then the index type, `GL_UNSIGNED_BYTE` or
+`GL_UNSIGNED_SHORT`, since `GL_OES_element_index_uint` is not exposed), a
+negative count or first (`GL_INVALID_VALUE`), an incomplete framebuffer
+(`GL_INVALID_FRAMEBUFFER_OPERATION`). With no program in use the draw does
+nothing and is no error: ES 2.0.25 §2.10.3 says the results are undefined
+"However, this is not an error" (the plan's constraint list named
+`GL_INVALID_OPERATION`; the spec wins). Samplers of different types on one
+unit are `GL_INVALID_OPERATION` (§2.10.5). Three GLES 2.0 states have no
+WebGL 2 draw and are documented boundaries, each `GL_INVALID_OPERATION`
+with one diagnostic per context: a constant-color blend factor against a
+constant-alpha one in the RGB pair under a blend color whose RGB is not its
+alpha (F5; otherwise `kgpu_stream::draw::webgl_blend_func` lowers it in the
+executor), front and back stencil references or masks that differ in the
+stencil bits with the stencil test on (WebGL 1.0 §6.10), and a depth range
+with near past far with the depth test on (§6.12). Indices past the
+element buffer's store are `GL_INVALID_OPERATION`, as WebGL requires, and
+client indices no staging buffer can hold `GL_OUT_OF_MEMORY` (review focus
+5). An element buffer without a driver copy is read back once (Ruling
+F8b), so its indices are scanned for the vertex range (F7); an array the
+program reads from a buffer that does not hold that range skips the draw
+with no GL error and one diagnostic per context (review focus 1: GLES
+leaves it undefined, WebGL refuses it). Then, in order: `sync_program`,
+`flush_uniforms` (which may answer `GL_OUT_OF_MEMORY`), `prepare_arrays`
+over the range, the target, the viewport, the clear-time `SetState`, one
+`DrawState` holding every draw-time field when any differs from what the
+executor holds (blend, depth and stencil tests, culling, polygon offset,
+sample coverage, the line width clamped to the aliased range, the depth
+range), a `TextureBind` per sampled unit that differs, and `Draw` or
+`DrawIndexed {mode, count, type, buffer, offset}`. Client staging covers
+vertices `[0, last]` at their own numbers, since WebGL 2 has no base
+vertex. Client indices, and buffer indices at an offset that is not a
+multiple of the index size (WebGL refuses it), are staged into the
+context's index staging buffer, whose store is created with the element
+target hint. A sampled texture that is not complete for sampling (§3.8.2)
+binds texture 0, for which the executor binds a 1x1 (0, 0, 0, 1) texture of
+the target; a destroyed texture leaves its units black in both the model of
+what was sent and the backend. A sampled texture that is the color image
+drawn to (a feedback loop, undefined in GLES, refused by WebGL) skips the
+draw with a diagnostic. After a draw, the current values of the arrays it
+read are treated as unknown by the driver and the backend and sent again
+before they are next read. The WebGL 2 backend applies each draw's program,
+vertex array object (holding its element twin, which a destroy detaches
+there first), current values, units, target and fixed-function state
+through its record of what GL holds, reads `getError` after the draw, and
+reports a refusal as a guest driver defect (`EPROTO`) with a console
+message.
 
 Shaders and programs (`gles/program.rs`, slice 4a) are decided by the
 driver's own GLSL ES 1.00 front end, `crates/kandelo-glsl`: it gives
@@ -8301,8 +8349,7 @@ link until `glUniform1i` sets it. `glGetShaderPrecisionFormat`
 answers the GLSL ES 3.00 minimums, which every WebGL 2 engine provides:
 highp float 127/127/23, mediump 14/14/10, lowp 1/1/8, and ints 31/30,
 15/14 and 8/7, in both stages. There are no shader binary formats, so
-`glShaderBinary` is always `GL_INVALID_ENUM`. The draws remain stubs
-until slice 4b Task 5.
+`glShaderBinary` is always `GL_INVALID_ENUM`.
 
 The executor holds one program per executable (slice 4b, stream version
 11). A successful `glLinkProgram` queues `ProgramCreate {program, vertex,
@@ -8641,12 +8688,13 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   branch on the OR being zero
   ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
   There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
-- **No drawing yet.** Shaders and programs are modeled (slice 4a),
-  linked programs reach the GPU worker (slice 4b Task 2) and uniforms are
-  modeled and queried (Task 3), but the draws are Task 5: `glDrawArrays`
-  and `glDrawElements` write `kandelo-gl: <function> not implemented` and
-  abort, and dEQP records that case as a crash. Until then no uniform
-  upload is sent, since only a draw sends them.
+- **Draw-time boundaries.** WebGL 2 cannot draw three GLES 2.0 states: a
+  constant-color blend factor against a constant-alpha one whose blend
+  color's RGB is not its alpha (F5), differing front and back stencil
+  references or masks with the stencil test on, and a depth range with
+  near past far with the depth test on. Each draw of one is
+  `GL_INVALID_OPERATION` with one diagnostic per context
+  ([kgpu conformance](graphics/kgpu-conformance.md)).
 - **GLSL front-end limits.** Dynamic indexing of sampler arrays is a
   compile error until slice 4b lowers it. `GL_OES_standard_derivatives` is the one
   shader extension exposed (slice 4b F4, in `GL_EXTENSIONS`, with its

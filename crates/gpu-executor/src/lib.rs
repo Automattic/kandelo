@@ -122,6 +122,24 @@
 //!   the backend with the inline ones' form. A location WebGL found
 //!   inactive was resolved to nothing at creation, and the backend ignores
 //!   an upload to it: the guest driver still models its value.
+//! - Draw-time records (stream version 14): a `DrawState` holds GLES 2.0
+//!   enumerants WebGL 2 takes, values in [0, 1] where GL clamps them, a
+//!   depth range with near at most far and a positive line width, and
+//!   blend factors WebGL can be given (`draw::webgl_blend_func`, which the
+//!   executor applies: a constant-color factor against a constant-alpha
+//!   one is lowered when the blend color makes them equal, slice 4b F5);
+//!   a `TextureBind` names a unit below `draw::UNITS`, a 2D or cube target
+//!   and texture 0 (the unit samples (0, 0, 0, 1)) or a live texture of
+//!   that target (`ENOENT`, `EINVAL`). A `Draw` or `DrawIndexed` has a
+//!   mode of `draw::MODES`, at most `draw::MAX_VERTICES` vertices, a bound
+//!   target and a program in use; an indexed draw's type is one of
+//!   `draw::INDEX_TYPES`, its offset a multiple of the index size and its
+//!   indices inside its buffer's store, and the draw makes the buffer's
+//!   element twin. Each violation is `EINVAL`. Whether each enabled array
+//!   covers the vertices the draw reads the executor does not decide: the
+//!   guest driver checks it from its model, and a draw the platform
+//!   refuses is a guest driver defect (`EPROTO`, the backend writing what
+//!   failed to the console).
 //!
 //! Each kgpu buffer has up to two platform buffers (Ruling S15, `Twin`):
 //! WebGL 2 fixes a buffer's type at its first bind and never copies data
@@ -183,7 +201,7 @@ use backend::{Backend, Twin};
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
     RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
-    TextureSubImage, buf, fb, prog, tex, uni, vtx,
+    TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -303,7 +321,9 @@ impl Surfaces {
             Command::Clear { .. }
             | Command::ReadPixels { .. }
             | Command::TextureCopy(_)
-            | Command::TextureCopySub(_) => {
+            | Command::TextureCopySub(_)
+            | Command::Draw { .. }
+            | Command::DrawIndexed { .. } => {
                 if self.bound == 0 && !framebuffer_bound {
                     return Err(EINVAL);
                 }
@@ -335,7 +355,9 @@ impl Surfaces {
             | Command::ProgramCreate(_)
             | Command::ProgramDestroy { .. }
             | Command::ProgramUse { .. }
-            | Command::UniformData(_) => {}
+            | Command::UniformData(_)
+            | Command::DrawState(_)
+            | Command::TextureBind { .. } => {}
         }
         Ok(())
     }
@@ -430,6 +452,12 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
                 return Err(EINVAL);
             }
         }
+        // A unit samples a live texture of the target it names, or black.
+        Command::TextureBind { target, texture, .. } if texture != 0 => {
+            if texture_target(textures, texture)? != target {
+                return Err(EINVAL);
+            }
+        }
         Command::GenerateMipmap { texture } => {
             texture_target(textures, texture)?;
         }
@@ -479,6 +507,16 @@ fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command) -> Result<(),
         // the guest driver checks its range first.
         Command::AttribPointer(p) => {
             size_of(p.buffer)?;
+        }
+        // The indices lie inside the store: WebGL refuses a draw that
+        // reads past it, and the guest driver checks first (§2.8 as
+        // WebGL requires; slice 4b review focus 5).
+        Command::DrawIndexed { count, type_, buffer, offset, .. } => {
+            let store = size_of(buffer)?;
+            let size = draw::index_size(type_).ok_or(EINVAL)?;
+            if u64::from(offset) + u64::from(count) * u64::from(size) > u64::from(store) {
+                return Err(EINVAL);
+            }
         }
         _ => {}
     }
@@ -711,6 +749,13 @@ fn apply_program(
         Command::UniformData(u) => {
             if !programs.names.contains(&u.program) {
                 return Err(ENOENT);
+            }
+        }
+        // WebGL refuses a draw with no program in use; the guest driver
+        // draws nothing then (GLES 2.0.25 §2.10.3: undefined, no error).
+        Command::Draw { .. } | Command::DrawIndexed { .. } => {
+            if programs.current == 0 {
+                return Err(EINVAL);
             }
         }
         Command::ProgramUse { program } => {
@@ -1165,7 +1210,7 @@ impl<B: Backend> Executor<B> {
     }
 
     /// Makes buffer `buffer` of `context` have `twin`, as an indexed draw
-    /// will (Task 5 of slice 4b brings the draw).
+    /// does.
     #[cfg(test)]
     pub(crate) fn ensure_twin(&mut self, context: u32, buffer: u32, twin: Twin) -> Result<(), i32> {
         let Some(State::Live(live)) = self.contexts.get_mut(&context) else { return Err(ENOENT) };
@@ -1318,6 +1363,23 @@ impl<B: Backend> Executor<B> {
                 Command::ProgramDestroy { program } => self.backend.destroy_program(context, program),
                 Command::ProgramUse { program } => self.backend.use_program(context, program),
                 Command::UniformData(u) => self.upload_uniform(view, &u)?,
+                Command::DrawState(d) => {
+                    let blending = d.flags & draw::FLAG_BLEND != 0;
+                    // `check_draw_state` found a WebGL form.
+                    let func = draw::webgl_blend_func(d.blend_func, d.blend_color, blending).ok_or(EINVAL)?;
+                    self.backend.draw_state(context, &kgpu_stream::DrawState { blend_func: func, ..d });
+                }
+                Command::TextureBind { unit, target, texture } => self.backend.texture_bind(context, unit, target, texture),
+                Command::Draw { mode, first, count } => {
+                    let result = self.backend.draw(context, mode, first, count);
+                    self.refused(result)?;
+                }
+                Command::DrawIndexed { mode, count, type_, buffer, offset } => {
+                    // An indexed draw reads the element twin (Ruling S15).
+                    ensure_twin(&mut self.backend, stores, context, buffer, Twin::Element)?;
+                    let result = self.backend.draw_indexed(context, mode, count, type_, buffer, offset);
+                    self.refused(result)?;
+                }
                 Command::AttribPointer(p) => {
                     ensure_twin(&mut self.backend, stores, context, p.buffer, Twin::Other)?;
                     self.backend.attrib_pointer(context, &p).map_err(errno)?;
@@ -1602,6 +1664,10 @@ fn command_op(command: &Command) -> Op {
         Command::ProgramDestroy { .. } => Op::ProgramDestroy,
         Command::ProgramUse { .. } => Op::ProgramUse,
         Command::UniformData(_) => Op::UniformData,
+        Command::DrawState(_) => Op::DrawState,
+        Command::TextureBind { .. } => Op::TextureBind,
+        Command::Draw { .. } => Op::Draw,
+        Command::DrawIndexed { .. } => Op::DrawIndexed,
     }
 }
 
@@ -1761,6 +1827,24 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
             }
         }
         Command::ReadPixels { w, h, buffer, .. } => destination_holds(view, buffer, pixel_bytes(w, h)?)?,
+        Command::DrawState(d) => check_draw_state(&d)?,
+        Command::TextureBind { unit, target, .. } => {
+            if unit >= draw::UNITS || (target != tex::TEXTURE_2D && target != tex::TEXTURE_CUBE_MAP) {
+                return Err(EINVAL);
+            }
+        }
+        Command::Draw { mode, first, count } => {
+            if !draw::MODES.contains(&mode) || u64::from(first) + u64::from(count) > u64::from(draw::MAX_VERTICES) {
+                return Err(EINVAL);
+            }
+        }
+        Command::DrawIndexed { mode, count, type_, offset, .. } => {
+            // WebGL requires the offset to be a multiple of the index size.
+            let size = draw::index_size(type_).ok_or(EINVAL)?;
+            if !draw::MODES.contains(&mode) || count > draw::MAX_VERTICES || offset % size != 0 {
+                return Err(EINVAL);
+            }
+        }
         Command::BufferRead { size, dst, .. } => destination_holds(view, dst, u64::from(size))?,
         Command::UniformData(u) => {
             let values = uni::values(u.type_, u.count).ok_or(EINVAL)?;
@@ -1790,6 +1874,37 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         }
     }
     Ok(())
+}
+
+/// A `DrawState` WebGL 2 takes as the GLES 2.0 state it carries (module
+/// docs): GLES enumerants, clamped values in [0, 1], a depth range WebGL
+/// accepts (near at most far, WebGL 1.0 §6.12 as WebGL 2 keeps it), a
+/// positive line width, and blend factors `draw::webgl_blend_func` can
+/// give WebGL. Otherwise `EINVAL`.
+fn check_draw_state(d: &kgpu_stream::DrawState) -> Result<(), i32> {
+    let unit = |v: f32| (0.0..=1.0).contains(&v);
+    let [src, dst, src_a, dst_a] = d.blend_func;
+    let src_ok = |f: u32| draw::BLEND_FACTORS.contains(&f) || f == draw::SRC_ALPHA_SATURATE;
+    let blending = d.flags & draw::FLAG_BLEND != 0;
+    let ok = d.blend_equation.iter().all(|e| draw::BLEND_EQUATIONS.contains(e))
+        && src_ok(src)
+        && src_ok(src_a)
+        && draw::BLEND_FACTORS.contains(&dst)
+        && draw::BLEND_FACTORS.contains(&dst_a)
+        && d.blend_color.iter().all(|&c| unit(c))
+        && draw::webgl_blend_func(d.blend_func, d.blend_color, blending).is_some()
+        && draw::COMPARE_FUNCS.contains(&d.depth_func)
+        && d.depth_range.iter().all(|&r| unit(r))
+        && d.depth_range[0] <= d.depth_range[1]
+        && d.stencil_ops.iter().all(|[func, ops @ ..]| {
+            draw::COMPARE_FUNCS.contains(func) && ops.iter().all(|op| draw::STENCIL_OPS.contains(op))
+        })
+        && [draw::FRONT, draw::BACK, draw::FRONT_AND_BACK].contains(&d.cull_face)
+        && (d.front_face == draw::CW || d.front_face == draw::CCW)
+        && unit(d.sample_coverage_value)
+        && d.line_width > 0.0
+        && d.line_width.is_finite();
+    if ok { Ok(()) } else { Err(EINVAL) }
 }
 
 /// Entry `buffer` of the table may be written and holds `need` bytes.

@@ -2700,3 +2700,102 @@ fn persistent_tables_are_bounded_across_contexts() {
 fn encode_for(context: u32, commands: &[Command]) -> Vec<u8> {
     stream(context, |e| commands.iter().for_each(|c| e.command(c).unwrap()))
 }
+
+/// Context 7 with surface 1 (4x4) bound, buffer 2 holding 8 bytes, and
+/// program 5 (one uniform) in use, set up by stream 1.
+fn draw_ready() -> Executor<RecordingBackend> {
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &[(0, "_kpos")], &[(0, "_ks", uni::SAMPLER_2D)]);
+    let commands = [
+        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceBind { surface: 1 },
+        create_program(5, 1, 1),
+        Command::ProgramUse { program: 5 },
+        Command::BufferCreate { buffer: 2 },
+        Command::BufferData { buffer: 2, size: 8, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
+        Command::TextureCreate { texture: 3, target: tex::TEXTURE_2D },
+    ];
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    exec
+}
+
+#[test]
+fn draw_records_follow_webgl() {
+    use kgpu_stream::{DrawState, draw};
+    let mut exec = draw_ready();
+    let before = exec.backend().calls.len();
+    // A blend of constant color against constant alpha under a grey blend
+    // color reaches the backend with the alpha factor lowered (F5).
+    let mixed = DrawState {
+        flags: draw::FLAG_BLEND,
+        blend_func: [draw::CONSTANT_COLOR, draw::ONE_MINUS_CONSTANT_ALPHA, draw::ONE, draw::ZERO],
+        blend_color: [0.5; 4],
+        ..DrawState::INITIAL
+    };
+    let commands = [
+        Command::DrawState(mixed),
+        Command::TextureBind { unit: 31, target: tex::TEXTURE_2D, texture: 3 },
+        Command::TextureBind { unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 0 },
+        Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 },
+        Command::DrawIndexed { mode: draw::TRIANGLES, count: 3, type_: draw::UNSIGNED_SHORT, buffer: 2, offset: 2 },
+    ];
+    assert_eq!(run(&mut exec, 7, 2, &encode(&commands)), completion(CompletionKind::Retired, 7, 2, 0));
+    let lowered = DrawState { blend_func: [draw::CONSTANT_COLOR, draw::ONE_MINUS_CONSTANT_COLOR, draw::ONE, draw::ZERO], ..mixed };
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            Call::DrawState { context: 7, state: lowered },
+            Call::TextureBind { context: 7, unit: 31, target: tex::TEXTURE_2D, texture: 3 },
+            Call::TextureBind { context: 7, unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 0 },
+            Call::Draw { context: 7, mode: draw::TRIANGLES, first: 0, count: 3 },
+            // The element twin, seeded from the other-data one (Ruling S15).
+            Call::CreateBuffer { context: 7, buffer: 2, twin: Twin::Element },
+            Call::SeedBuffer { context: 7, buffer: 2, from: Twin::Other, size: 8, usage: buf::STATIC_DRAW },
+            Call::DrawIndexed { context: 7, mode: draw::TRIANGLES, count: 3, type_: draw::UNSIGNED_SHORT, buffer: 2, offset: 2 },
+        ]
+    );
+    // Each malformed record faults before anything runs.
+    let unmixable = DrawState { blend_color: [0.5, 0.5, 0.25, 0.5], ..mixed };
+    let reversed = DrawState { depth_range: [1.0, 0.0], ..DrawState::INITIAL };
+    let bad_enum = DrawState { depth_func: 0x0208, ..DrawState::INITIAL };
+    let no_width = DrawState { line_width: 0.0, ..DrawState::INITIAL };
+    let saturate_dst = DrawState { blend_func: [draw::ONE, draw::SRC_ALPHA_SATURATE, draw::ONE, draw::ZERO], ..DrawState::INITIAL };
+    let tri = |first, count| Command::Draw { mode: draw::TRIANGLES, first, count };
+    let indexed = |count, type_, buffer, offset| Command::DrawIndexed { mode: draw::TRIANGLES, count, type_, buffer, offset };
+    for (command, status) in [
+        (Command::DrawState(unmixable), EINVAL),
+        (Command::DrawState(reversed), EINVAL),
+        (Command::DrawState(bad_enum), EINVAL),
+        (Command::DrawState(no_width), EINVAL),
+        (Command::DrawState(saturate_dst), EINVAL),
+        (Command::TextureBind { unit: 32, target: tex::TEXTURE_2D, texture: 0 }, EINVAL),
+        (Command::TextureBind { unit: 0, target: 0x0de0, texture: 0 }, EINVAL),
+        (Command::TextureBind { unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 3 }, EINVAL),
+        (Command::TextureBind { unit: 0, target: tex::TEXTURE_2D, texture: 9 }, ENOENT),
+        (Command::Draw { mode: 7, first: 0, count: 3 }, EINVAL),
+        (tri(1, draw::MAX_VERTICES), EINVAL),
+        (indexed(1, 0x1405, 2, 0), EINVAL),
+        (indexed(1, draw::UNSIGNED_SHORT, 2, 1), EINVAL),
+        // Review focus 5: indices past the store.
+        (indexed(4, draw::UNSIGNED_SHORT, 2, 2), EINVAL),
+        (indexed(draw::MAX_VERTICES, draw::UNSIGNED_BYTE, 2, 0), EINVAL),
+        (indexed(1, draw::UNSIGNED_BYTE, 9, 0), ENOENT),
+    ] {
+        let mut exec = draw_ready();
+        let before = exec.backend().calls.len();
+        let s = encode(&[Command::BufferCreate { buffer: 8 }, command]);
+        assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, status), "{command:?}");
+        assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{command:?}");
+    }
+    // A draw needs a target and a program in use.
+    for setup in [Command::SurfaceBind { surface: 0 }, Command::ProgramUse { program: 0 }] {
+        let mut exec = draw_ready();
+        let s = encode(&[setup, tri(0, 3)]);
+        assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, EINVAL), "{setup:?}");
+    }
+    // A draw the platform refuses is a guest driver defect.
+    let mut exec = draw_ready();
+    exec.backend_mut().draw_result = Err(EIO);
+    assert_eq!(run(&mut exec, 7, 2, &encode(&[tri(0, 3)])), completion(CompletionKind::ContextLost, 7, 2, EPROTO));
+}

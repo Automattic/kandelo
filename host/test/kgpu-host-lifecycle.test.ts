@@ -812,6 +812,65 @@ describe("WebGL 2 backend", () => {
     expect(gl.getError()).toBe(0);
   });
 
+  it("draws with each context's own state in the GL context they share", () => {
+    // Every kgpu context shares the GL context: each draw installs its own
+    // program, vertex array object, current values, target and state, and
+    // an element twin lives in the context's own vertex array object.
+    const { context, programs, inner } = programDouble();
+    const gl = inner as unknown as { getError(): number; currentProgram(): unknown; draws(): { rasterized: boolean }[] };
+    const backend = createWebgl2Backend(context);
+    const PASS_VS = "#version 300 es\nlayout(location=0) in highp vec4 _ka_pos;\nvoid main() { (gl_Position = _ka_pos); }\n";
+    const UNIFORM_FS = "#version 300 es\nprecision mediump float;\nuniform mediump vec4 _ku_color;\n"
+      + "layout(location=0) out highp vec4 _gFragColor;\nvoid main() { (_gFragColor = _ku_color); }\n";
+    const FLOAT_VEC4 = 0x8b52, FLOAT = 0x1406, TRIANGLES = 4, USHORT = 0x1403, STATIC = 0x88e4;
+    const words = (v: number[]) => new Uint32Array(new Float32Array(v).buffer);
+    const bytes = (v: number[], type: "f" | "s") =>
+      new Uint8Array((type === "f" ? new Float32Array(v) : new Uint16Array(v)).buffer);
+    // A full-surface triangle pair in buffer 1, its indices in buffer 2.
+    const quad = bytes([-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1], "f");
+    for (const [c, color] of [[1, [1, 0, 0, 1]], [2, [0, 0, 1, 1]]] as const) {
+      expect(backend.createContext(c)).toBe(0);
+      expect(backend.createSurface(c, 1, 4, 4, 0, 0)).toBe(0);
+      backend.bindSurface(c, 1);
+      backend.viewport(c, 0, 0, 4, 4);
+      expect(backend.createProgram(c, 5, PASS_VS, UNIFORM_FS, [[0, "_ka_pos"]], [[0, "_ku_color"]])).toBe(0);
+      backend.useProgram(c, 5);
+      expect(backend.uniform(c, 5, 0, FLOAT_VEC4, 1, words([...color]))).toBe(0);
+      expect(backend.createBuffer(c, 1, 0)).toBe(0);
+      expect(backend.bufferData(c, 1, 0, quad.length, STATIC, quad)).toBe(0);
+      expect(backend.attribPointer(c, 0, 1, 4, FLOAT, 0, 0, 0)).toBe(0);
+      backend.attribEnable(c, 0, 1);
+    }
+    const pixel = (c: number) => {
+      const out = new Uint8Array(4 * 4 * 4);
+      expect(backend.readPixels(c, 0, 0, 4, 4, out)).toBe(0);
+      return Array.from(out.subarray(0, 4));
+    };
+    expect(backend.draw(1, TRIANGLES, 0, 3)).toBe(0);
+    expect(backend.draw(2, TRIANGLES, 0, 3)).toBe(0);
+    expect(pixel(1)).toEqual([255, 0, 0, 255]);
+    expect(pixel(2)).toEqual([0, 0, 255, 255]);
+    expect(gl.currentProgram()).toBe(programs[1]);
+    // Context 1 again, indexed: its program, its VAO, its element twin.
+    expect(backend.createBuffer(1, 2, 1)).toBe(0);
+    const indices = bytes([0, 1, 2], "s");
+    expect(backend.bufferData(1, 2, 1, indices.length, STATIC, indices)).toBe(0);
+    expect(backend.uniform(1, 5, 0, FLOAT_VEC4, 1, words([0, 1, 0, 1]))).toBe(0);
+    expect(backend.drawIndexed(1, TRIANGLES, 3, USHORT, 2, 0)).toBe(0);
+    expect(pixel(1)).toEqual([0, 255, 0, 255]);
+    expect(gl.currentProgram()).toBe(programs[0]);
+    expect(gl.draws().every(d => d.rasterized)).toBe(true);
+    expect(gl.getError()).toBe(0);
+    // Destroying the element twin detaches it from context 1's own VAO
+    // (ES 3.0 deletion detaches only from the bound one): with that VAO
+    // bound by a draw, GL has no element buffer left to draw from.
+    backend.destroyBuffer(1, 2, 1);
+    expect(backend.drawIndexed(1, TRIANGLES, 3, USHORT, 2, 0)).toBe(-ENOENT);
+    expect(backend.draw(1, TRIANGLES, 0, 3)).toBe(0);
+    (inner as unknown as { drawElements(m: number, c: number, t: number, o: number): void }).drawElements(TRIANGLES, 3, USHORT, 0);
+    expect(gl.getError()).toBe(0x0502);
+  });
+
   it("models WebGL 2's deletion of the program in use", () => {
     // WebGL 2 follows ES 3.0 §2.12.3: a deleted program in use stays
     // installed until useProgram changes it.

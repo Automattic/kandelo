@@ -43,7 +43,7 @@ import {
   KGPU_SUBMISSION_CONTEXT_DESTROY,
   KGPU_SUBMISSION_SUBMIT,
 } from "../generated/abi.ts";
-import { EFAULT, EINVAL, ENOMEM, type KgpuBackend } from "./backend.ts";
+import { EFAULT, EINVAL, ENOMEM, decodeDrawState, type KgpuBackend } from "./backend.ts";
 import { createNullBackend } from "./null-backend.ts";
 
 /** Program sources and names are UTF-8 (the executor checked the names). */
@@ -289,6 +289,18 @@ class GpuShell {
       attrib_enable: (context: number, index: number, enabled: number) => b.attribEnable(context >>> 0, index >>> 0, enabled >>> 0),
       attrib_current: (context: number, index: number, x: number, y: number, z: number, w: number) =>
         b.attribCurrent(context >>> 0, index >>> 0, x, y, z, w),
+      draw_state: (context: number, ptr: number, words: number) => {
+        // The executor's own memory: a failure is an executor defect.
+        const bytes = this.#executorBytes(ptr >>> 0, (words >>> 0) * 4);
+        if (typeof bytes === "number") throw new Error(`kgpu: draw state outside executor memory (${bytes})`);
+        b.drawState(context >>> 0, decodeDrawState(new Uint32Array(bytes.slice().buffer)));
+      },
+      texture_bind: (context: number, unit: number, target: number, texture: number) =>
+        b.textureBind(context >>> 0, unit >>> 0, target >>> 0, texture >>> 0),
+      draw: (context: number, mode: number, first: number, count: number) =>
+        b.draw(context >>> 0, mode >>> 0, first >>> 0, count >>> 0),
+      draw_indexed: (context: number, mode: number, count: number, type: number, buffer: number, offset: number) =>
+        b.drawIndexed(context >>> 0, mode >>> 0, count >>> 0, type >>> 0, buffer >>> 0, offset >>> 0),
       create_renderbuffer: (context: number, renderbuffer: number) => b.createRenderbuffer(context >>> 0, renderbuffer >>> 0),
       destroy_renderbuffer: (context: number, renderbuffer: number) => b.destroyRenderbuffer(context >>> 0, renderbuffer >>> 0),
       renderbuffer_storage: (context: number, renderbuffer: number, internalformat: number, width: number, height: number) =>

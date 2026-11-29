@@ -1021,3 +1021,17 @@ pub unsafe extern "C" fn glUniformMatrix3fv(location: GLint, count: GLsizei, tra
 pub unsafe extern "C" fn glUniformMatrix4fv(location: GLint, count: GLsizei, transpose: GLboolean, value: *const GLfloat) {
     unsafe { uniform_matrix_fv(&mut Global, location, 4, count, transpose, value) }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn glDrawArrays(mode: GLenum, first: GLint, count: GLsizei) {
+    super::draw::draw_arrays(&mut Global, mode, first, count)
+}
+
+/// # Safety
+/// With no element buffer bound, `indices` is readable for `count`
+/// indices of `type_` (`gles::draw::draw_elements`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glDrawElements(mode: GLenum, count: GLsizei, type_: GLenum, indices: *const c_void) {
+    // SAFETY: as the contract says.
+    unsafe { super::draw::draw_elements(&mut Global, mode, count, type_, indices) }
+}

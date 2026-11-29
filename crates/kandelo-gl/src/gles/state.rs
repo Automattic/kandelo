@@ -12,12 +12,14 @@
 //! which `sync_clear_state` encodes as one `SetState` record before a
 //! clear that follows a change. State that only affects draws (blending,
 //! depth and stencil tests, culling, polygon offset, sample coverage,
-//! line width, depth range, bindings) is modeled and queryable but not
-//! encoded: slice 4b's draws encode it. The vertex arrays are encoded at
+//! line width, depth range) is encoded by each draw as one `DrawState`
+//! when any of it differs (`draw_state`, `sync_draw_state`), and the
+//! texture units the program samples as `TextureBind`s (`sync_samplers`). The vertex arrays are encoded at
 //! draw time by `draw`, which also lowers the arrays WebGL 2 refuses
 //! (client memory, `GL_FIXED`, and strides and offsets outside WebGL's
-//! rules). Slice 4b must also lower blend factors that combine a constant
-//! color with a constant alpha, which WebGL 2 refuses (F5).
+//! rules). Blend factors that combine a constant color with a constant
+//! alpha, which WebGL 2 refuses, are lowered by the executor where the
+//! blend color allows and are otherwise a boundary (F5, `Boundary`).
 //!
 //! Object names are bound here. Binding an unused nonzero name creates
 //! the object (§2.9, §3.7.13, §4.4.1, §4.4.3). Textures have their whole
@@ -33,7 +35,7 @@ use super::framebuffer::{Attachment, Framebuffer, Image, Renderable, Renderbuffe
 use super::texture::Texture;
 use super::*;
 use alloc::collections::{BTreeMap, BTreeSet};
-use kgpu_stream::{FramebufferAttach, StateBlock, fb, limits};
+use kgpu_stream::{DrawState, FramebufferAttach, StateBlock, draw, fb, limits};
 
 /// Every pname `glGetBooleanv`, `glGetIntegerv` and `glGetFloatv` answer:
 /// the state tables' (§6.2, tables 6.2-6.24) with one of those Get
@@ -547,6 +549,42 @@ pub struct State {
     sent_viewport: [i32; 4],
     sent_clear_color: [f32; 4],
     sent_clear_state: ClearState,
+    /// The executor's draw-time state, as encoded so far.
+    sent_draw_state: DrawState,
+    /// What each texture unit the executor samples holds, as encoded:
+    /// (target, executor texture or 0 for black).
+    sent_units: [Option<(GLenum, u32)>; TEXTURE_UNITS],
+    /// The draw-time boundaries already reported in this context, by bit
+    /// (`Boundary`): each is written once.
+    reported: u32,
+}
+
+/// A GLES 2.0 draw state no WebGL 2 draw can express, a documented kgpu
+/// boundary (`docs/graphics/kgpu-conformance.md`): the draw is refused
+/// with `GL_INVALID_OPERATION` and one diagnostic per context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boundary {
+    /// A constant-color blend factor against a constant-alpha one in the
+    /// RGB pair under a blend color whose RGB is not its alpha (F5).
+    BlendConstants,
+    /// Front and back stencil references or masks that differ in the
+    /// stencil buffer's bits, with the stencil test on (WebGL 1.0 §6.10).
+    StencilFaces,
+    /// A depth range with near past far, with the depth test on (WebGL 1.0
+    /// §6.12).
+    DepthRange,
+}
+
+impl Boundary {
+    pub fn describe(self) -> &'static str {
+        match self {
+            Boundary::BlendConstants => {
+                "a constant-color blend factor against a constant-alpha one, with a blend color whose RGB differs from its alpha"
+            }
+            Boundary::StencilFaces => "front and back stencil references or masks that differ, with the stencil test on",
+            Boundary::DepthRange => "a depth range whose near value is past its far one, with the depth test on",
+        }
+    }
 }
 
 /// The current framebuffer as its queries see it (`State::snapshot`).
@@ -634,6 +672,9 @@ impl State {
             sent_viewport: EXECUTOR_VIEWPORT,
             sent_clear_color: EXECUTOR_CLEAR_COLOR,
             sent_clear_state: CLEAR_STATE_AT_CREATE,
+            sent_draw_state: DrawState::INITIAL,
+            sent_units: [None; TEXTURE_UNITS],
+            reported: 0,
         }
     }
 
@@ -729,6 +770,10 @@ impl State {
         if let Some(exec) = exec {
             self.exec_textures.release();
             self.forget_exec(fb::TEXTURE, exec);
+            // The executor's units holding it sample black once it is gone.
+            for unit in self.sent_units.iter_mut().flatten().filter(|(_, t)| *t == exec) {
+                unit.1 = 0;
+            }
         }
         exec
     }
@@ -1621,6 +1666,133 @@ impl State {
         let scissor_box = if block.scissor_box.is_some() { want.scissor_box } else { sent.scissor_box };
         *sent = ClearState { scissor_box, ..want };
         Some(kgpu_stream::Command::SetState(block))
+    }
+
+    /// The draw-time state as the executor takes it (`kgpu_stream::DrawState`),
+    /// lowered where WebGL 2 needs another form of the same draw, or the
+    /// boundary that makes the draw impossible (`Boundary`):
+    ///
+    /// - the stencil reference is clamped to the stencil bits (§4.1.4), and
+    ///   one reference and pair of masks serve both faces (WebGL 1.0
+    ///   §6.10): the front face's, where the back's agree in the stencil
+    ///   bits or the test is off (then neither is used: a disabled test
+    ///   passes and writes no stencil, §4.1.4);
+    /// - a depth range with near past far is sent ordered when the depth
+    ///   test is off, which leaves depth unused (§4.1.5);
+    /// - the line width is clamped to the aliased range (§3.4);
+    /// - the blend factors must have a WebGL form
+    ///   (`draw::webgl_blend_func`, F5); the executor lowers them.
+    pub fn draw_state(&self) -> Result<DrawState, Boundary> {
+        let bits = self.snapshot().stencil.clamp(0, 31) as u32;
+        let mask = if bits == 0 { 0 } else { (1u32 << bits) - 1 };
+        let [front, back] = &self.stencil;
+        let reference = |s: &Stencil| i64::from(s.reference).clamp(0, i64::from(mask)) as i32;
+        let faces_differ = reference(front) != reference(back)
+            || front.value_mask & mask != back.value_mask & mask
+            || front.writemask & mask != back.writemask & mask;
+        if self.stencil_test && faces_differ {
+            return Err(Boundary::StencilFaces);
+        }
+        let [near, far] = self.depth_range;
+        if self.depth_test && near > far {
+            return Err(Boundary::DepthRange);
+        }
+        let blend_func = [self.blend_src[0], self.blend_dst[0], self.blend_src[1], self.blend_dst[1]];
+        if draw::webgl_blend_func(blend_func, self.blend_color, self.blend).is_none() {
+            return Err(Boundary::BlendConstants);
+        }
+        let flag = |on: bool, bit: u32| if on { bit } else { 0 };
+        let [min, max] = limits::ALIASED_LINE_WIDTH_RANGE.map(|v| v as f32);
+        Ok(DrawState {
+            flags: flag(self.blend, draw::FLAG_BLEND)
+                | flag(self.depth_test, draw::FLAG_DEPTH_TEST)
+                | flag(self.stencil_test, draw::FLAG_STENCIL_TEST)
+                | flag(self.cull_face, draw::FLAG_CULL_FACE)
+                | flag(self.polygon_offset_fill, draw::FLAG_POLYGON_OFFSET_FILL)
+                | flag(self.sample_alpha_to_coverage, draw::FLAG_SAMPLE_ALPHA_TO_COVERAGE)
+                | flag(self.sample_coverage, draw::FLAG_SAMPLE_COVERAGE)
+                | flag(self.sample_coverage_invert, draw::FLAG_SAMPLE_COVERAGE_INVERT),
+            blend_equation: self.blend_equation,
+            blend_func,
+            blend_color: self.blend_color,
+            depth_func: self.depth_func,
+            depth_range: if near > far { [far, near] } else { [near, far] },
+            stencil_ref: reference(front),
+            stencil_value_mask: front.value_mask,
+            stencil_writemask: front.writemask,
+            stencil_ops: [front, back].map(|s| [s.func, s.fail, s.depth_fail, s.depth_pass]),
+            cull_face: self.cull_face_mode,
+            front_face: self.front_face,
+            polygon_offset: self.polygon_offset,
+            sample_coverage_value: self.sample_coverage_value,
+            line_width: self.line_width.clamp(min, max),
+        })
+    }
+
+    /// The `DrawState` that brings the executor's draw-time state to
+    /// `want`, if it differs (bitwise), recorded as sent.
+    pub fn sync_draw_state(&mut self, want: DrawState) -> Option<Command> {
+        if want.to_words() == self.sent_draw_state.to_words() {
+            return None;
+        }
+        self.sent_draw_state = want;
+        Some(Command::DrawState(want))
+    }
+
+    /// Records that `boundary` was hit; true the first time in this context.
+    pub fn first_report(&mut self, boundary: Boundary) -> bool {
+        let bit = 1 << boundary as u32;
+        let first = self.reported & bit == 0;
+        self.reported |= bit;
+        first
+    }
+
+    /// The texture unit `unit` gives a sampler of `target` (§3.8): its
+    /// binding, or the target's default texture for 0.
+    pub fn unit_texture(&self, unit: usize, target: GLenum) -> (GLuint, &Texture) {
+        let (name, default) = if target == GL_TEXTURE_CUBE_MAP {
+            (self.texture_cube_map[unit], 1)
+        } else {
+            (self.texture_2d[unit], 0)
+        };
+        (name, if name == 0 { &self.default_textures[default] } else { &self.textures[&name] })
+    }
+
+    /// The `TextureBind` records that make each unit the executable's
+    /// samplers read hold what the model binds there (§3.8.2): the
+    /// texture's executor texture if it is complete for sampling, else 0,
+    /// a black (0, 0, 0, 1) texture. Only what differs from what the
+    /// executor holds is encoded. `Err` with the unit's texture name if an
+    /// active sampler would read the color image the draw writes (a
+    /// feedback loop: undefined in GLES 2.0 §4.4.3, refused by WebGL 2).
+    pub fn sync_samplers(&mut self) -> Result<Vec<Command>, GLuint> {
+        let Some(uniforms) = self.programs.executable_uniforms() else { return Ok(Vec::new()) };
+        let mut want: Vec<(usize, GLenum, u32)> = Vec::new();
+        for (ty, unit) in uniforms.sampler_units() {
+            let target = if ty == GL_SAMPLER_CUBE { GL_TEXTURE_CUBE_MAP } else { GL_TEXTURE_2D };
+            let (name, texture) = self.unit_texture(unit as usize, target);
+            let complete = texture.sampling_complete();
+            let exec = texture.exec().filter(|_| complete).unwrap_or(0);
+            if complete && name != 0 {
+                let faces: &[GLenum] = if target == GL_TEXTURE_2D {
+                    &[GL_TEXTURE_2D]
+                } else {
+                    &[0x8515, 0x8516, 0x8517, 0x8518, 0x8519, 0x851A]
+                };
+                if faces.iter().any(|&f| self.color_attachment_is(name, f)) {
+                    return Err(name);
+                }
+            }
+            want.push((unit as usize, target, exec));
+        }
+        let mut out = Vec::new();
+        for (unit, target, exec) in want {
+            if self.sent_units[unit] != Some((target, exec)) {
+                out.push(Command::TextureBind { unit: unit as u32, target, texture: exec });
+                self.sent_units[unit] = Some((target, exec));
+            }
+        }
+        Ok(out)
     }
 
     // --- Queries (§6.1). ------------------------------------------------

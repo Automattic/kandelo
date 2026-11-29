@@ -16,8 +16,13 @@
 
 #![allow(clippy::too_many_arguments)]
 
+// Every GLES 2.0 function is implemented now (slice 4b Task 5): the list
+// below is empty, so the types a stub's signature names are unused until a
+// later header function joins it.
+#[allow(unused_imports)]
 use super::{GLenum, GLint, GLsizei, Global, Gpu};
 use crate::egl::Proc;
+#[allow(unused_imports)]
 use core::ffi::c_void;
 
 /// A GL call whose model is not implemented: it aborts if the calling
@@ -47,6 +52,7 @@ macro_rules! stubs {
 
         /// The address of the stub `name`, if it is one.
         pub(crate) fn lookup(name: &[u8]) -> Option<Proc> {
+            let _ = name;
             $(
                 if name == stringify!($name).as_bytes() {
                     // SAFETY: a function pointer, returned as the generic
@@ -69,7 +75,4 @@ macro_rules! stubs {
 
 // The functions of `gl2.h` (GL_ES_VERSION_2_0) not implemented in
 // `entry.rs`, in header order.
-stubs! {
-    fn glDrawArrays(mode: GLenum, first: GLint, count: GLsizei);
-    fn glDrawElements(mode: GLenum, count: GLsizei, type_: GLenum, indices: *const c_void);
-}
+stubs! {}

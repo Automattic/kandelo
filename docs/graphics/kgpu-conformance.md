@@ -398,9 +398,25 @@ These are open limits of the stack or of this record, not results.
   no shipped image opens the kgpu device yet. Slice 3 added GPU-worker
   objects with their own lifetimes, so it is due when slice 6 moves the
   demos.
-- **Drawing is slice 4b.** Shaders, programs (slice 4a) and uniforms
-  (slice 4b Task 3) are modeled, but the draw entry points abort (decision
-  D3), so dEQP's rendering families are not run.
+- **Draw-time boundaries (slice 4b Task 5).** `glDrawArrays` and
+  `glDrawElements` are implemented, but WebGL 2 has no draw for three GLES
+  2.0 states, each refused with `GL_INVALID_OPERATION` and one
+  `kandelo-gl:` diagnostic per context:
+  - a constant-color blend factor (`CONSTANT_COLOR`,
+    `ONE_MINUS_CONSTANT_COLOR`) against a constant-alpha one in the RGB
+    pair, when the blend color's RGB is not its alpha (F5; WebGL 1.0
+    §6.13). With the RGB equal to the alpha, or blending off, the executor
+    lowers the factors and the draw is made;
+  - front and back stencil references, value masks or writemasks that
+    differ in the stencil buffer's bits, with the stencil test on (WebGL
+    1.0 §6.10);
+  - a depth range with near past far, with the depth test on (WebGL 1.0
+    §6.12).
+- **Each draw reads `getError`.** The WebGL 2 backend checks every draw for
+  a refusal, a synchronous round trip to the renderer. Its cost is not
+  measured.
+- **dEQP's rendering families have not run** on the draws yet (slice 4b
+  Task 6).
 
 ## Defects found and fixed
 
