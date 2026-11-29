@@ -58,6 +58,8 @@ export const HOST_RAW_SYSCALLS: ReadonlySet<number> = new Set<number>([
   81,
   82,
   85,
+  87,
+  88,
   90,
   92,
   103,
