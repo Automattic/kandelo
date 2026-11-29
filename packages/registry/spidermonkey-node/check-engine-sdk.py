@@ -51,6 +51,9 @@ def prepare(args):
             raise ValueError('Engine header changed: ' + str(header))
     headers = []
     include = args.bridge / 'include/kandelo-node-engine'
+    engine_headers = args.sysroot / 'include/mozjs-153'
+    if engine_headers.exists() or engine_headers.is_symlink():
+        raise ValueError('Node-side sysroot includes SpiderMonkey headers')
     for row in bridge['sourceInterfaceHeaders']:
         header = include / relative_path(row['path'])
         if digest(header) != row['sha256']:

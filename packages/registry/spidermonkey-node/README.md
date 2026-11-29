@@ -35,6 +35,10 @@ including whitespace in a numeric string.
 
 ## Build and test
 
+The adapter builds against the shared SpiderMonkey package. Node's compiler
+sees the bridge interface and the portable SDK headers. The private Node
+sysroot carries the SpiderMonkey archives for linking.
+
 Run through `scripts/dev-shell.sh`. A focused package/image build is:
 
 ```sh
