@@ -7701,8 +7701,8 @@ described under
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 1`), and the command stream (`KGPU_STREAM_VERSION = 14`) |
-| Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, and one completion per record |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 16`) |
+| Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and writing read-back pixels at the extents a record names |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle and moving records between the kernel and the rings |
 | WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface and texture, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
@@ -7730,7 +7730,7 @@ Programs reach kgpu through the required import
 ioctls, so the frozen ABI-56 base program surface is unchanged. The four
 ops are create context, destroy context, submit and wait. The process
 worker serves the import with kernel-host request 602
-(`HOST_ADAPTER_VERSION` 42). It returns a non-negative result or a
+(`HOST_ADAPTER_VERSION` 43). It returns a non-negative result or a
 negative errno and never sets `errno`. A task outside a memory group gets
 `-95` (`EOPNOTSUPP`) from every op. A machine without a renderer answers
 context creation with `-19` (`ENODEV`). The op table, staging bounds,
@@ -7764,7 +7764,7 @@ The kernel queues encoded records in a 256 KiB outbox. When the outbox goes
 from empty to non-empty, the kernel calls `host_kgpu_kick`. `KgpuHost`
 answers from a later kernel entry: it calls `kernel_kgpu_drain` and forwards
 the bytes through a 64 KiB shared byte ring
-(`host/src/device-worker/ring.ts`). It feeds 24-byte completion records back
+(`host/src/device-worker/ring.ts`). It feeds 32-byte completion records back
 through a second ring to `kernel_kgpu_complete`. Payload-free
 `MessagePort` messages are the doorbells in both directions.
 
@@ -7780,8 +7780,11 @@ calling guest thread waits.
 It gives the worker the group's shared backing, the two rings, a doorbell
 port and the executor module. The worker reassembles whole records and
 copies each submit's stream bytes from the backing into executor memory,
-once, before the executor reads them. It then calls `ge_handle`, which must
-answer exactly one completion. The executor's memory is private, with a
+once, before the executor reads them. It then calls `ge_handle`. A control
+record, or a submit that faults, is answered at once. A submit that ran
+is answered later, when the GPU has completed it (see
+[retirement](#retirement-on-gpu-completion)). The executor's memory is
+private, with a
 16 MiB ceiling that `host/src/runtime-memory-profile.ts` budgets as
 `GPU_EXECUTOR_RESERVATION_BYTES`.
 
@@ -7793,6 +7796,36 @@ executor drives a `Backend`. It uses the WebGL 2 backend through
 [measured choice](measurements/2026-11-27-kgpu-crossing.md)). Native
 `cargo test` uses a recording backend, and a host without a renderer uses
 a null backend, which refuses context creation with `-19` (`ENODEV`).
+
+### Retirement on GPU completion
+
+A submission retires when the GPU has finished it, so a kernel wait, and
+`glFinish` with it, means completion (GLES 2.0.25 §5.1; slice 5 ruling
+F13). Retiring at issue let dEQP's performance calibration queue backlogs
+large enough that Chromium 153 lost its WebGL context.
+
+- **One fence per batch.** At the end of each pump the GPU worker calls
+  `ge_flush`. The submits run since the last flush form one batch, covered
+  by one WebGL `fenceSync`. The backend flushes after each fence, since
+  GL need never signal an unflushed fence and Firefox 155 does not.
+- **Polling.** `ge_poll` answers one `Retired` per context per signaled
+  batch, with the batch's highest seqno for that context, oldest batch
+  first. WebGL updates a sync's status only between tasks (WebGL 2.0
+  §5.15), so the worker polls after each pump and then on a
+  `setTimeout(…, 1)` chain while `ge_pending` is nonzero. Every poll runs
+  inside the same guard as a pump, so a renderer loss raised inside a fence
+  query is reported only once the executor has returned.
+- **Readbacks retire at once.** A batch whose last command was a
+  synchronous readback (`ReadPixels`, or a `BufferRead` that read) gets no
+  fence. The read has returned, so that batch and every earlier one are
+  complete, and they retire at the flush with no task hop.
+- **Faults and destroys.** A context that faults loses its unanswered
+  retirements: its `ContextLost` covers them. A destroyed context keeps
+  them, since the kernel unpins its work only on them. A fence the
+  renderer reports lost, or one it cannot make, faults every live context,
+  and every destroyed one with work pending, with `EIO`.
+- **Cost.** The fence latency each engine adds to `glFinish` is measured in
+  [kgpu fence latency](measurements/2026-11-30-kgpu-fence-latency.md).
 
 A new context has no surface. Its streams create surfaces by a nonzero
 name the driver chooses (`kandelo-gl` creates one for each EGL pbuffer,
@@ -8833,14 +8866,6 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   together without their two checks, so the checks are 89% to 98% of the
   pair. Changing them changes the isolation guard, so it needs a ruling.
   The other checks were not measured.
-- **`glFinish` waits for issue, not completion.** A submission retires
-  when the executor has issued its commands to WebGL, so `glFinish`, and a
-  fence's wait, return before the GPU has finished the work. ES 2.0.25 §5.1
-  requires completion. A GPU-bound program can queue far more work than it
-  waits for. dEQP's performance cases do, and Chromium 153 then lost its
-  WebGL context 150 s and 300 s into the backlog
-  ([kgpu conformance](graphics/kgpu-conformance.md)). Retiring on GPU
-  completion belongs to slice 5's fences.
 - **The per-flush poll is unmeasured.** A flush that holds eight submitted
   streams, or more than 16 MiB of upload staging, makes one zero-timeout
   `kgpu wait` to retire the oldest. No benchmark has measured it.

@@ -811,7 +811,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 42 as const;
+export const HOST_ADAPTER_VERSION = 43 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -2334,35 +2334,41 @@ export const KGPU_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze
   4: 24,
 });
 
-export const KGPU_PROTOCOL_VERSION = 1 as const;
+export const KGPU_PROTOCOL_VERSION = 2 as const;
 export const KGPU_OP_CONTEXT_CREATE = 1 as const;
 export const KGPU_OP_CONTEXT_DESTROY = 2 as const;
 export const KGPU_OP_SUBMIT = 3 as const;
 export const KGPU_OP_WAIT = 4 as const;
 export const KGPU_ACCESS_READ = 1 as const;
 export const KGPU_ACCESS_WRITE = 2 as const;
+export const KGPU_ACCESS_BO = 4 as const;
 export const KGPU_MAX_BUFFERS = 64 as const;
 export const KGPU_MAX_STREAM = 1048576 as const;
 export const KGPU_MAX_EXTENTS = 4096 as const;
+export const KGPU_MAX_PAYLOAD = 4096 as const;
 export const KGPU_OUTBOX_CAPACITY = 262144 as const;
-export const KGPU_SUBMISSION_HEADER_SIZE = 24 as const;
-export const KGPU_BUFFER_HEADER_SIZE = 8 as const;
+export const KGPU_SUBMISSION_HEADER_SIZE = 32 as const;
+export const KGPU_BUFFER_HEADER_SIZE = 16 as const;
 export const KGPU_EXTENT_SIZE = 16 as const;
-export const KGPU_COMPLETION_SIZE = 24 as const;
+export const KGPU_COMPLETION_SIZE = 32 as const;
 export const KGPU_SUBMISSION_SUBMIT = 1 as const;
 export const KGPU_SUBMISSION_CONTEXT_CREATE = 2 as const;
 export const KGPU_SUBMISSION_CONTEXT_DESTROY = 3 as const;
+export const KGPU_SUBMISSION_BO_CREATE = 4 as const;
+export const KGPU_SUBMISSION_BO_DESTROY = 5 as const;
+export const KGPU_SUBMISSION_DISPLAY = 6 as const;
 export const KGPU_COMPLETION_RETIRED = 1 as const;
 export const KGPU_COMPLETION_CONTEXT_LOST = 2 as const;
 export const KGPU_COMPLETION_CONTEXT_READY = 3 as const;
+export const KGPU_COMPLETION_VBLANK = 4 as const;
 
 /* Byte offsets of each field of the kgpu submission and completion
 * records (shared::kgpu wire structs). */
 export const KGPU_RECORD_FIELDS = {
-  submission: { kind: 0, context: 4, seqno: 8, streamExtentCount: 16, bufferCount: 20 },
-  buffer: { access: 0, extentCount: 4 },
+  submission: { kind: 0, context: 4, seqno: 8, streamExtentCount: 16, bufferCount: 20, payloadLen: 24, pad: 28 },
+  buffer: { access: 0, extentCount: 4, bo: 8, pad: 12 },
   extent: { offset: 0, len: 8, pad: 12 },
-  completion: { kind: 0, context: 4, seqno: 8, status: 16, pad: 20 },
+  completion: { kind: 0, context: 4, seqno: 8, status: 16, aux: 20, timeUs: 24 },
 } as const;
 
 export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {

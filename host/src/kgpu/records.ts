@@ -17,6 +17,7 @@ import {
   KGPU_EXTENT_SIZE,
   KGPU_MAX_BUFFERS,
   KGPU_MAX_EXTENTS,
+  KGPU_MAX_PAYLOAD,
   KGPU_OUTBOX_CAPACITY,
   KGPU_RECORD_FIELDS,
   KGPU_SUBMISSION_HEADER_SIZE,
@@ -39,9 +40,11 @@ export function submissionRecordLength(bytes: Uint8Array): number | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const extents = view.getUint32(F.submission.streamExtentCount, true);
   const buffers = view.getUint32(F.submission.bufferCount, true);
+  const payload = view.getUint32(F.submission.payloadLen, true);
   if (extents > KGPU_MAX_EXTENTS || buffers > KGPU_MAX_BUFFERS) {
     throw new KgpuRecordError(`kgpu record counts ${extents} extents, ${buffers} buffers`);
   }
+  if (payload > KGPU_MAX_PAYLOAD) throw new KgpuRecordError(`kgpu record payload of ${payload} bytes`);
   let at = KGPU_SUBMISSION_HEADER_SIZE + extents * KGPU_EXTENT_SIZE;
   for (let i = 0; i < buffers; i++) {
     if (bytes.byteLength < at + KGPU_BUFFER_HEADER_SIZE) return null;
@@ -49,6 +52,8 @@ export function submissionRecordLength(bytes: Uint8Array): number | null {
     if (count > KGPU_MAX_EXTENTS) throw new KgpuRecordError(`kgpu record buffer of ${count} extents`);
     at += KGPU_BUFFER_HEADER_SIZE + count * KGPU_EXTENT_SIZE;
   }
+  // Protocol 2: an inline payload follows the buffers, zero-padded to 4.
+  at += (payload + 3) & ~3;
   if (at > KGPU_OUTBOX_CAPACITY) throw new KgpuRecordError(`kgpu record of ${at} bytes exceeds the outbox`);
   return bytes.byteLength < at ? null : at;
 }

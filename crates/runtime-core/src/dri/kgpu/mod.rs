@@ -128,6 +128,12 @@ impl KgpuDevice {
     ///   dropped and unpinned, and any later completion for the context is
     ///   ignored. Work retired before the loss still answers success.
     /// - `ContextReady` acknowledges a create and changes nothing (R4).
+    /// - `Vblank` is malformed until display records exist (Task 8a).
+    ///
+    /// A `Retired` arrives when the GPU has completed the work (protocol 2:
+    /// the executor fences each batch), so a wait, and with it `glFinish`,
+    /// waits for completion rather than for issue. `aux` and `time_us` are
+    /// the host's and change nothing decided here.
     ///
     /// The seqno-0 `Retired` that answers a lost context's destroy names no
     /// submission, so it is accepted and changes nothing.
@@ -155,6 +161,8 @@ impl KgpuDevice {
                 CompletionKind::Retired => self.retire(groups, record),
                 CompletionKind::ContextLost => self.lose(groups, record.context, true),
                 CompletionKind::ContextReady => {}
+                // Refused by `parse_completions`.
+                CompletionKind::Vblank => {}
             }
         }
         Ok(())
@@ -202,6 +210,11 @@ impl KgpuDevice {
             .map_err(|_| Errno::ENOMEM)?;
         for bytes in records.chunks_exact(abi::COMPLETION_SIZE) {
             let record = abi::decode_completion(bytes).map_err(|_| Errno::EINVAL)?;
+            if record.kind == CompletionKind::Vblank {
+                // No display record is ever queued yet (slice 5 Task 8a
+                // adds them), so a vblank answers nothing the kernel sent.
+                return Err(Errno::EINVAL);
+            }
             if record.kind == CompletionKind::Retired
                 && (record.seqno >= self.next_seqno
                     || self
@@ -335,6 +348,7 @@ impl KgpuDevice {
                 context,
                 seqno: 0,
             },
+            &[],
             &[],
             &[],
         )
@@ -543,6 +557,7 @@ impl KgpuDevice {
         for (extents, access) in buffers.iter().zip(access) {
             specs.push(BufferSpec {
                 access: *access,
+                bo: 0,
                 extents,
             });
         }
@@ -554,7 +569,7 @@ impl KgpuDevice {
             context,
             seqno,
         };
-        abi::encode_submission(&mut bytes, &header, stream, &specs).map_err(
+        abi::encode_submission(&mut bytes, &header, stream, &specs, &[]).map_err(
             |error| match error {
                 abi::RecordError::TooMany => Errno::E2BIG,
                 _ => Errno::EINVAL,
@@ -1097,6 +1112,8 @@ mod tests {
                     context,
                     seqno,
                     status: 0,
+                    aux: 0,
+                    time_us: 0,
                 },
             )
             .unwrap();
@@ -1259,6 +1276,7 @@ mod tests {
         for (i, extent) in expected.iter().enumerate() {
             assert_eq!(data.extent(i as u32), Some(*extent));
         }
+        assert_eq!(data.bo, 0, "guest memory names no BO");
         let read = view.buffer(1).unwrap();
         assert_eq!(read.access, KGPU_ACCESS_READ);
         assert_eq!(read.extent(0), Some(f.extents(STREAM, 64)[0]));
@@ -1753,6 +1771,8 @@ mod tests {
                     context,
                     seqno,
                     status: 0,
+                    aux: 0,
+                    time_us: 0,
                 },
             )
             .unwrap();
@@ -1760,7 +1780,7 @@ mod tests {
         assert_eq!(f.table.kgpu_complete(&f.host, &batch), Err(Errno::EINVAL));
         assert_eq!(f.pinned(), 1, "no record of the batch applied");
         assert_eq!(
-            f.table.kgpu_complete(&f.host, &[0u8; 23]),
+            f.table.kgpu_complete(&f.host, &[0u8; abi::COMPLETION_SIZE - 1]),
             Err(Errno::EINVAL),
             "a partial record"
         );
@@ -1774,7 +1794,8 @@ mod tests {
         let (_, seqno) = f.submit(first, 0);
         f.drain();
         assert_eq!(
-            f.table.kgpu_complete(&f.host, &[0u8; 23]),
+            f.table
+                .kgpu_complete(&f.host, &[0u8; abi::COMPLETION_SIZE - 1]),
             Err(Errno::EINVAL)
         );
         f.table.kgpu_settle(&f.host);
@@ -1794,6 +1815,96 @@ mod tests {
         assert_eq!(f.pinned(), 1);
         f.complete(CompletionKind::Retired, first, seqno).unwrap();
         assert_eq!(f.pinned(), 0);
+    }
+
+    /// Protocol 2's 32-byte completion: `aux` and `time_us` travel with a
+    /// `Retired` and change nothing the kernel decides.
+    #[test]
+    fn completion_v2_round_trips() {
+        let mut f = grouped();
+        let context = f.create();
+        let (_, seqno) = f.submit(context, 0);
+        f.drain();
+        let completion = Completion {
+            kind: CompletionKind::Retired,
+            context,
+            seqno,
+            status: 0,
+            aux: 3,
+            time_us: 1 << 40,
+        };
+        let mut bytes = [0u8; abi::COMPLETION_SIZE];
+        assert_eq!(encode_completion(&mut bytes, &completion), Ok(32));
+        assert_eq!(abi::decode_completion(&bytes), Ok(completion));
+        assert_eq!(f.table.kgpu_complete(&f.host, &bytes), Ok(()));
+        f.table.kgpu_settle(&f.host);
+        assert_eq!(f.pinned(), 0);
+        let mut arg = wait_arg(context, seqno, 0);
+        assert_eq!(f.request(WAIT, &mut arg), Ok(ParkOutcome::Done(0)));
+        // A protocol 1 (24-byte) completion is not a whole record.
+        assert_eq!(
+            f.table.kgpu_complete(&f.host, &bytes[..24]),
+            Err(Errno::EINVAL)
+        );
+    }
+
+    /// A completion kind the protocol does not define means the adapter is
+    /// out of step: the batch faults the device, losing every context.
+    #[test]
+    fn unknown_completion_kind_faults_device() {
+        let mut f = grouped();
+        let first = f.create();
+        let second = f.create();
+        let (_, seqno) = f.submit(first, 0);
+        f.drain();
+        let mut bytes = [0u8; abi::COMPLETION_SIZE];
+        bytes[0] = 9;
+        assert_eq!(f.table.kgpu_complete(&f.host, &bytes), Err(Errno::EINVAL));
+        f.table.kgpu_settle(&f.host);
+        for context in [first, second] {
+            assert_eq!(f.submit(context, 0).0, Err(Errno::EIO), "context {context}");
+        }
+        let mut arg = wait_arg(first, seqno, -1);
+        assert_eq!(f.request(WAIT, &mut arg), Err(Errno::EIO));
+    }
+
+    /// `Vblank` is a protocol 2 kind, but no display record exists before
+    /// Task 8a, so a vblank answers nothing the kernel sent: until then it
+    /// is refused like an unknown kind.
+    #[test]
+    fn vblank_before_display_records_faults_device() {
+        let mut f = grouped();
+        let context = f.create();
+        f.drain();
+        assert_eq!(
+            f.complete(CompletionKind::Vblank, context, 0),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(f.submit(context, 0).0, Err(Errno::EIO));
+    }
+
+    /// The executor answers a destroy at once but retires the context's
+    /// last batch only when its fence signals (Task 1): that later
+    /// `Retired` must still release the destroyed context's pins.
+    #[test]
+    fn retire_after_destroy_unpins() {
+        let mut f = grouped();
+        let context = f.create();
+        let (_, seqno) = f.submit(context, 0);
+        f.drain();
+        assert_eq!(
+            f.request(DESTROY, &mut destroy_arg(context)),
+            Ok(ParkOutcome::Done(0))
+        );
+        assert_eq!(
+            records(&f.drain()),
+            vec![(SubmissionKind::ContextDestroy, context, 0)]
+        );
+        f.complete(CompletionKind::Retired, context, 0).unwrap();
+        assert_eq!(f.pinned(), 1, "the batch is still on the GPU");
+        f.complete(CompletionKind::Retired, context, seqno).unwrap();
+        assert_eq!(f.pinned(), 0);
+        assert_eq!(f.table.device_pinned_frames(), 0);
     }
 
     #[test]

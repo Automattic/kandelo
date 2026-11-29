@@ -8,8 +8,14 @@
  * the submission ring, reassembles whole records, copies each submit's
  * stream bytes out of the memory group's backing into executor memory --
  * once, before the executor reads them -- calls `ge_handle`, and pushes the
- * one completion record each call returns. It holds no guest memory except
- * the group backing, and touches that only at extents a record names.
+ * completion a call returns. A submit that ran answers nothing at once
+ * (kernel-executor protocol 2): at the end of each pump the shell calls
+ * `ge_flush`, which fences the pump's batch, and `ge_poll`, which answers
+ * `Retired` for every batch the GPU has completed. WebGL updates a fence's
+ * status only between tasks, so while `ge_pending` is nonzero the shell
+ * polls again from a `setTimeout(…, 1)` chain. It holds no guest memory
+ * except the group backing, and touches that only at extents a record
+ * names.
  *
  * WHY its own worker: the executor drives a renderer that needs an event
  * loop of its own, and a renderer fault or hang must be containable by
@@ -18,9 +24,12 @@
  * it sleeps in its event loop and wakes on payload-free doorbell messages.
  *
  * Executor rules this shell keeps: every pointer it passes is inside a live
- * `ge_alloc` allocation; `ge_handle` answers exactly 24 (one completion) or
- * the shell treats the worker as faulted; and nothing calls back into the
- * executor from inside a `kgpu_backend` import. A context the executor has
+ * `ge_alloc` allocation; `ge_handle` answers one completion or none (0),
+ * and `ge_poll` whole completions, or the shell treats the worker as
+ * faulted; and nothing calls back into the executor from inside a
+ * `kgpu_backend` import. Every executor call, the poll timer's included,
+ * runs inside one guard (`#enter`), so a renderer loss raised inside a
+ * call is reported only once the executor has returned. A context the executor has
  * reported lost gets no stream bytes copied for its later records, since
  * the kernel released that context's pins (Ruling R16). A lost renderer
  * (WebGL context loss) is the worker's own failure: it stops handling
@@ -66,6 +75,11 @@ const RENDERER_LOST = "WebGL context lost";
  * ENOMEM. A 4096x4096 RGBA8 image is exactly this, and so is the largest
  * buffer store (kgpu_stream::buf::MAX_SIZE). */
 const MAX_READBACK_BYTES = 64 * 1024 * 1024;
+/** Completions one `ge_poll` call may write. */
+const POLL_COMPLETIONS = 64;
+/** The poll chain's interval: WebGL updates sync status only between
+ * tasks (WebGL 2.0 §5.15), so each poll is its own task. */
+const POLL_INTERVAL_MS = 1;
 
 interface ExecutorExports {
   memory: WebAssembly.Memory;
@@ -73,6 +87,9 @@ interface ExecutorExports {
   ge_alloc(len: number): number;
   ge_free(ptr: number, len: number): void;
   ge_handle(recordPtr: number, recordLen: number, streamPtr: number, streamLen: number, outPtr: number): number;
+  ge_flush(): void;
+  ge_poll(outPtr: number, cap: number): number;
+  ge_pending(): number;
 }
 
 function validInit(message: unknown): message is GpuWorkerInit {
@@ -148,6 +165,8 @@ export class GpuShell {
   #scratch = new Uint8Array(0);
   #failed = false;
   #pumping = false;
+  /** The armed poll timer, if any. */
+  #pollTimer: ReturnType<typeof setTimeout> | null = null;
   /** The renderer is gone (a lost WebGL context). */
   #rendererLost = false;
 
@@ -172,10 +191,11 @@ export class GpuShell {
       throw new Error(`executor speaks kgpu protocol ${exports.ge_version()}, expected ${KGPU_PROTOCOL_VERSION}`);
     }
     // Reusable buffers for the worker's life: one outbox-sized record, one
-    // maximal stream and one completion (protocol.ts sizes the memory).
+    // maximal stream and one poll's completions, which `ge_handle`'s single
+    // completion also uses (protocol.ts sizes the memory).
     this.#record = exports.ge_alloc(KGPU_OUTBOX_CAPACITY);
     this.#stream = exports.ge_alloc(KGPU_MAX_STREAM);
-    this.#out = exports.ge_alloc(KGPU_COMPLETION_SIZE);
+    this.#out = exports.ge_alloc(POLL_COMPLETIONS * KGPU_COMPLETION_SIZE);
     if (!this.#record || !this.#stream || !this.#out) throw new Error("executor could not allocate its transport buffers");
     this.#exports = exports;
   }
@@ -316,6 +336,9 @@ export class GpuShell {
         b.framebufferAttach(context >>> 0, framebuffer >>> 0, attachment >>> 0, kind >>> 0, name >>> 0, target >>> 0, level),
       bind_framebuffer: (context: number, framebuffer: number) => b.bindFramebuffer(context >>> 0, framebuffer >>> 0),
       is_lost: () => (b.isLost() ? 1 : 0),
+      fence_insert: () => b.fenceInsert(),
+      fence_status: (fence: number) => b.fenceStatus(fence >>> 0),
+      fence_delete: (fence: number) => b.fenceDelete(fence >>> 0),
     };
   }
 
@@ -470,12 +493,22 @@ export class GpuShell {
     this.fail(new Error(RENDERER_LOST));
   }
 
-  /** Doorbell: move every record and completion that can move now. */
+  /** Doorbell, and the poll timer: move every record and completion that
+   * can move now. */
   pump(): void {
+    this.#enter(() => this.#run());
+  }
+
+  /** Run `work`, which calls into the executor, as the only executor
+   * activity: never re-entrantly, never after a failure, and with a
+   * renderer loss raised inside it reported only once it has returned.
+   * Then keep polling while the executor has fenced work. */
+  #enter(work: () => void): void {
     if (this.#failed || this.#pumping || !this.#exports) return;
     this.#pumping = true;
     try {
-      this.#run();
+      work();
+      if (!this.#rendererLost) this.#armPoll();
     } catch (error) {
       // The executor or a backend threw (a trap, or a renderer fault): its
       // state can no longer be trusted, so stop and let KgpuHost terminate
@@ -486,6 +519,15 @@ export class GpuShell {
       this.#pumping = false;
     }
     if (this.#rendererLost) this.#failRendererLost();
+  }
+
+  /** While the executor holds fenced batches, poll again in a later task. */
+  #armPoll(): void {
+    if (this.#pollTimer !== null || this.#exports!.ge_pending() === 0) return;
+    this.#pollTimer = setTimeout(() => {
+      this.#pollTimer = null;
+      this.pump();
+    }, POLL_INTERVAL_MS);
   }
 
   #run(): void {
@@ -506,6 +548,11 @@ export class GpuShell {
       }
       if (this.#submissions.idle()) break;
     }
+    if (!this.#rendererLost) {
+      // End the pump's batch, then answer every batch already complete.
+      this.#exports!.ge_flush();
+      this.#poll();
+    }
     if (this.#completions.wakeConsumer()) doorbell = true;
     if (this.#submissions.wakeProducer()) doorbell = true;
     if (doorbell) this.init.port.postMessage(null);
@@ -516,14 +563,40 @@ export class GpuShell {
   #handleStaged(): boolean {
     let handled = false;
     for (let record; this.#pending.length === 0 && !this.#rendererLost && (record = this.#assembler.next()) !== null;) {
-      const completion = this.#handle(record);
-      if (!this.#completions.push(completion)) this.#pending.push(completion);
+      this.#handle(record);
       handled = true;
     }
     return handled;
   }
 
-  #handle(record: Uint8Array): Uint8Array {
+  /** Push a completion behind any the full ring has not taken yet. */
+  #emit(completion: Uint8Array): void {
+    if (new DataView(completion.buffer).getUint32(F.completion.kind, true) === KGPU_COMPLETION_CONTEXT_LOST) {
+      this.#lost.add(new DataView(completion.buffer).getUint32(F.completion.context, true));
+    }
+    if (this.#pending.length > 0 || !this.#completions.push(completion)) this.#pending.push(completion);
+  }
+
+  /** Every completion the executor has decided (`ge_poll`), in order. */
+  #poll(): void {
+    const exports = this.#exports!;
+    const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
+    for (;;) {
+      const written = exports.ge_poll(this.#out, cap);
+      if (written < 0 || written > cap || written % KGPU_COMPLETION_SIZE !== 0) {
+        throw new Error(`ge_poll answered ${written}, expected whole completions`);
+      }
+      const out = new Uint8Array(this.memory.buffer, this.#out, written).slice();
+      for (let at = 0; at < written; at += KGPU_COMPLETION_SIZE) {
+        this.#emit(out.slice(at, at + KGPU_COMPLETION_SIZE));
+      }
+      if (written < cap) return;
+    }
+  }
+
+  /** Hand one record to the executor and emit its completion, unless it
+   * is a submit that ran (its `Retired` comes from `#poll`). */
+  #handle(record: Uint8Array): void {
     const exports = this.#exports!;
     const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
     const kind = view.getUint32(F.submission.kind, true);
@@ -532,13 +605,11 @@ export class GpuShell {
     new Uint8Array(this.memory.buffer, this.#record, record.byteLength).set(record);
     const streamLength = kind === KGPU_SUBMISSION_SUBMIT && !this.#lost.has(context) ? this.#copyStream(record) : 0;
     const written = exports.ge_handle(this.#record, record.byteLength, this.#stream, streamLength, this.#out);
-    if (written !== KGPU_COMPLETION_SIZE) throw new Error(`ge_handle answered ${written}, expected one completion`);
-    const completion = new Uint8Array(this.memory.buffer, this.#out, KGPU_COMPLETION_SIZE).slice();
-    if (new DataView(completion.buffer).getUint32(F.completion.kind, true) === KGPU_COMPLETION_CONTEXT_LOST) {
-      this.#lost.add(context);
+    if (written !== 0 || kind !== KGPU_SUBMISSION_SUBMIT) {
+      if (written !== KGPU_COMPLETION_SIZE) throw new Error(`ge_handle answered ${written}, expected one completion`);
+      this.#emit(new Uint8Array(this.memory.buffer, this.#out, KGPU_COMPLETION_SIZE).slice());
     }
     if (kind === KGPU_SUBMISSION_CONTEXT_DESTROY) this.#lost.delete(context);
-    return completion;
   }
 
   /** Copy a submit's stream bytes, extent by extent, from the group backing

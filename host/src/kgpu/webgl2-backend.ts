@@ -107,6 +107,9 @@ const GL = {
   FRONT_AND_BACK: 0x0408,
   TEXTURE_MIN_FILTER: 0x2801,
   TEXTURE_CUBE_MAP_POSITIVE_X: 0x8515,
+  SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+  SYNC_STATUS: 0x9114,
+  SIGNALED: 0x9119,
 } as const;
 
 /** The subset of `WebGL2RenderingContext` the backend uses. */
@@ -139,6 +142,10 @@ export interface KgpuGl {
   readPixels(x: number, y: number, w: number, h: number, format: number, type: number, out: Uint8Array): void;
   getError(): number;
   isContextLost(): boolean;
+  fenceSync(condition: number, flags: number): unknown;
+  flush(): void;
+  getSyncParameter(sync: unknown, pname: number): unknown;
+  deleteSync(sync: unknown): void;
   createTexture(): unknown;
   deleteTexture(texture: unknown): void;
   bindTexture(target: number, texture: unknown): void;
@@ -355,6 +362,9 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     onLost?.();
   });
   const isLost = () => lost || gl.isContextLost();
+  /** The executor's fences: id -> WebGLSync. */
+  const fences = new Map<number, unknown>();
+  let nextFence = 1;
   /** What the one GL context holds now, for the bindings and the program
    * GL keeps context-wide. Every kgpu context shares the GL context, so a
    * binding one context's call made is still in place when another's runs:
@@ -1157,6 +1167,34 @@ ${fragment}`);
       if (state) state.boundFramebuffer = name === 0 ? null : state.framebuffers.get(name) ?? null;
     },
     isLost,
+    // One WebGL sync per executor fence, by id. A lost context makes no
+    // sync (fenceSync answers null) and reports none signaled.
+    fenceInsert() {
+      if (isLost()) return -EIO;
+      const sync = gl.fenceSync(GL.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (sync === null || sync === undefined) return -EIO;
+      // ES 3.0.6 §5.2.2: a fence the GL has not flushed need never signal,
+      // and nothing else flushes a worker's OffscreenCanvas context (no
+      // frame is ever presented from it). Firefox 155 never signals one.
+      gl.flush();
+      const id = nextFence++;
+      if (nextFence > 0x7fff_ffff) nextFence = 1;
+      fences.set(id, sync);
+      return id;
+    },
+    fenceStatus(fence) {
+      const sync = fences.get(fence);
+      if (sync === undefined) return -EINVAL;
+      const status = gl.getSyncParameter(sync, GL.SYNC_STATUS);
+      if (isLost()) return -EIO;
+      return status === GL.SIGNALED ? 1 : 0;
+    },
+    fenceDelete(fence) {
+      const sync = fences.get(fence);
+      if (sync === undefined) return;
+      fences.delete(fence);
+      if (!isLost()) gl.deleteSync(sync);
+    },
     getParameter(pname, index) {
       const value = gl.getParameter(pname);
       if (typeof value === "number" || typeof value === "boolean") return index === 0 ? Number(value) : NaN;

@@ -19,7 +19,9 @@
 // Each repetition hands the executor the same record and stream, already in
 // executor memory, so only `ge_handle` is timed; a read of the surface after
 // each repetition (outside the timed window) drains queued GPU work and
-// proves the clears happened.
+// proves the clears happened. A submit's `Retired` comes from its batch's
+// fence (kernel-executor protocol 2), so each repetition then flushes and
+// polls, in later tasks, until it arrives, also outside the timed window.
 //
 // Run: npx playwright test test/kgpu-crossing-bench.spec.ts --project=<engine>
 import { test, expect } from '../playwright-test';
@@ -185,11 +187,16 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                     framebuffer_attach: () => -abi.ERRNO.EINVAL,
                     bind_framebuffer: () => {},
                     is_lost: () => (backend.isLost() ? 1 : 0),
+                    fence_insert: () => backend.fenceInsert(),
+                    fence_status: (fence: number) => backend.fenceStatus(fence >>> 0),
+                    fence_delete: (fence: number) => backend.fenceDelete(fence >>> 0),
                 },
             });
             const e = instance.exports as unknown as {
                 ge_alloc(len: number): number;
                 ge_handle(record: number, recordLen: number, stream: number, streamLen: number, out: number): number;
+                ge_flush(): void;
+                ge_poll(out: number, cap: number): number;
             };
             const place = (data: Uint8Array) => {
                 const ptr = e.ge_alloc(data.byteLength);
@@ -199,29 +206,43 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
             const createPtr = place(create), submitPtr = place(submit), streamPtr = place(stream);
             const setupSubmitPtr = place(setupSubmit), setupPtr = place(setup);
             const outPtr = e.ge_alloc(abi.KGPU_COMPLETION_SIZE);
-            const handle = (ptr: number, len: number, streamLen: number, expected: number, from = streamPtr) => {
-                if (e.ge_handle(ptr, len, from, streamLen, outPtr) !== abi.KGPU_COMPLETION_SIZE) throw new Error('ge_handle refused');
+            const check = (expected: number) => {
                 const done = new DataView(memory.buffer, outPtr, abi.KGPU_COMPLETION_SIZE);
                 const kind = done.getUint32(F.completion.kind, true), status = done.getInt32(F.completion.status, true);
                 if (kind !== expected || status !== 0) throw new Error(`completion kind ${kind} status ${status}`);
             };
+            // A control record answers at once; a submit that ran answers
+            // nothing until its fence signals.
+            const handle = (ptr: number, len: number, streamLen: number, expected: number, from = streamPtr) => {
+                const written = e.ge_handle(ptr, len, from, streamLen, outPtr);
+                if (expected === abi.KGPU_COMPLETION_RETIRED && written === 0) return;
+                if (written !== abi.KGPU_COMPLETION_SIZE) throw new Error(`ge_handle answered ${written}`);
+                check(expected);
+            };
+            const retired = async () => {
+                e.ge_flush();
+                while (e.ge_poll(outPtr, abi.KGPU_COMPLETION_SIZE) === 0) await new Promise(resolve => setTimeout(resolve, 1));
+                check(abi.KGPU_COMPLETION_RETIRED);
+            };
             handle(createPtr, create.byteLength, 0, abi.KGPU_COMPLETION_CONTEXT_READY);
             handle(setupSubmitPtr, setupSubmit.byteLength, setup.byteLength, abi.KGPU_COMPLETION_RETIRED, setupPtr);
+            await retired();
             const pixels = new Uint8Array(4 * 4 * 4);
-            return () => {
+            return async () => {
                 const start = performance.now();
                 handle(submitPtr, submit.byteLength, stream.byteLength, abi.KGPU_COMPLETION_RETIRED);
                 const elapsed = performance.now() - start;
                 pixels.fill(0);
                 if (backend.readPixels(CONTEXT, 0, 0, 4, 4, pixels) !== 0) throw new Error('readback failed');
                 if (pixels.join() !== expectedPixels) throw new Error(`surface not cleared: ${pixels.slice(0, 4).join()}`);
+                await retired();
                 return elapsed;
             };
         };
         const run = await instantiate('executor.wasm');
         const samples: number[] = [];
         for (let i = 0; i < WARMUP + REPEATS; i++) {
-            const elapsed = run();
+            const elapsed = await run();
             if (i >= WARMUP) samples.push(elapsed);
         }
         const ns = (ms: number) => Math.round(ms * 1e6 / calls);
@@ -406,6 +427,8 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             const e = instance.exports as unknown as {
                 ge_alloc(len: number): number;
                 ge_handle(record: number, recordLen: number, stream: number, streamLen: number, out: number): number;
+                ge_flush(): void;
+                ge_poll(out: number, cap: number): number;
             };
             const place = (data: Uint8Array) => {
                 const ptr = e.ge_alloc(data.byteLength);
@@ -413,24 +436,37 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
                 return [ptr, data.byteLength] as const;
             };
             const outPtr = e.ge_alloc(abi.KGPU_COMPLETION_SIZE);
-            const handle = ([rp, rl]: readonly [number, number], [sp, sl]: readonly [number, number], expected: number) => {
-                if (e.ge_handle(rp, rl, sp, sl, outPtr) !== abi.KGPU_COMPLETION_SIZE) throw new Error('ge_handle refused');
+            const check = (expected: number) => {
                 const done = new DataView(memory.buffer, outPtr, abi.KGPU_COMPLETION_SIZE);
                 const k = done.getUint32(F.completion.kind, true), status = done.getInt32(F.completion.status, true);
                 if (k !== expected || status !== 0) throw new Error(`${kind}: completion kind ${k} status ${status}`);
             };
+            // A submit that ran answers nothing until its fence signals.
+            const handle = ([rp, rl]: readonly [number, number], [sp, sl]: readonly [number, number], expected: number) => {
+                const written = e.ge_handle(rp, rl, sp, sl, outPtr);
+                if (expected === abi.KGPU_COMPLETION_RETIRED && written === 0) return;
+                if (written !== abi.KGPU_COMPLETION_SIZE) throw new Error(`${kind}: ge_handle answered ${written}`);
+                check(expected);
+            };
+            const retired = async () => {
+                e.ge_flush();
+                while (e.ge_poll(outPtr, abi.KGPU_COMPLETION_SIZE) === 0) await new Promise(resolve => setTimeout(resolve, 1));
+                check(abi.KGPU_COMPLETION_RETIRED);
+            };
             const none = [0, 0] as const;
             handle(place(create), none, abi.KGPU_COMPLETION_CONTEXT_READY);
             handle(place(submission(2n, setup.byteLength, entries, groupAt)), place(setup), abi.KGPU_COMPLETION_RETIRED);
+            await retired();
             if (kind === 'alone') {
                 handle(place(submission(3n, aloneSetup.byteLength, [], [])), place(aloneSetup), abi.KGPU_COMPLETION_RETIRED);
+                await retired();
             }
             const stream = streams[kind];
             const timedRecord = place(submission(4n, stream.byteLength, [], []));
             const timedStream = place(stream);
             const pixels = new Uint8Array(4 * 4 * 4);
             // [the submit alone, the submit and the readback that drains it]
-            return (): [number, number] => {
+            return async (): Promise<[number, number]> => {
                 pixels.fill(0);
                 const start = performance.now();
                 handle(timedRecord, timedStream, abi.KGPU_COMPLETION_RETIRED);
@@ -439,6 +475,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
                 const drained = performance.now();
                 if (read !== 0) throw new Error('readback failed');
                 if (pixels.join() !== expectedPixels) throw new Error(`${kind}: surface not drawn: ${pixels.slice(0, 4).join()}`);
+                await retired();
                 return [handled - start, drained - start];
             };
         };
@@ -452,7 +489,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
         for (const name of Object.keys(variants)) samples[name] = [], samples[`${name}Drained`] = [];
         for (let i = 0; i < WARMUP + REPEATS; i++) {
             for (const [name, run] of Object.entries(variants)) {
-                const [handled, drained] = run();
+                const [handled, drained] = await run();
                 if (i >= WARMUP) samples[name]!.push(handled), samples[`${name}Drained`]!.push(drained);
             }
         }
@@ -498,5 +535,204 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
     console.log(`kgpu-crossing-draws ${JSON.stringify({ engine: info.project.name, ...brief, fixedKeyNs: result.fixedKeyNs })}`);
     for (const v of Object.values(result.perDraw)) expect(v.samplesMs).toHaveLength(REPEATS);
     expect(result.fixedKeyChanged).toBe(1);
+    expect(pageErrors).toEqual([]);
+});
+
+// Fence-signal latency (slice 5 Task 1, review I2): how long a GPU worker
+// takes to see its batch's fence signal, the cost `glFinish` and every
+// retirement now carry. The real GPU worker (host/src/kgpu/gpu-worker.ts)
+// runs as a module Worker whose `requestAnimationFrame` is removed before
+// it loads, so no frame callback can be what advances WebGL's sync status;
+// it polls on its own `setTimeout(…, 1)` chain. The page plays KgpuHost:
+// it pushes records into the submission ring and rings doorbells. Each
+// case submits SAMPLES one-submit batches for one context, waiting for each
+// `Retired` before the next.
+//
+// The worker wraps its shell's executor exports to time, for each
+// submit, the `ge_flush` that ends its pump to the moment the shell pushes
+// its `Retired` (ByteRing.push). `clear` is a 4x4 clear, retired by its
+// fence; `clear+read` adds a ReadPixels, so its batch retires at the flush
+// with no fence and no task hop.
+const SAMPLES = 200;
+
+test('kgpu fence latency @slow', async ({ page }, info) => {
+    test.setTimeout(180000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    writeFileSync(join(out, 'fence-worker.js'), `
+// requestAnimationFrame lives on the worker global's prototype chain.
+for (let o = self; o; o = Object.getPrototypeOf(o)) {
+    delete o.requestAnimationFrame;
+    delete o.cancelAnimationFrame;
+}
+const { ByteRing } = await import('/@fs${root}/host/src/device-worker/ring.ts');
+const { GpuShell } = await import('/@fs${root}/host/src/kgpu/gpu-worker.ts');
+const RETIRED = 1, SIZE = 32;
+let armed = false, flushedAt = 0;
+const latencies = [];
+const push = ByteRing.prototype.push;
+ByteRing.prototype.push = function (record) {
+    const ok = push.call(this, record);
+    if (ok && record.byteLength === SIZE && new DataView(record.buffer, record.byteOffset).getUint32(0, true) === RETIRED && flushedAt) {
+        latencies.push(performance.now() - flushedAt);
+        flushedAt = 0;
+    }
+    return ok;
+};
+const attach = GpuShell.prototype.attach;
+GpuShell.prototype.attach = function (exports) {
+    const wrapped = { ...exports };
+    wrapped.ge_handle = (...args) => { armed = true; return exports.ge_handle(...args); };
+    wrapped.ge_flush = () => {
+        if (armed) { armed = false; flushedAt = performance.now(); }
+        exports.ge_flush();
+    };
+    return attach.call(this, wrapped);
+};
+self.addEventListener('message', event => {
+    if (event.data === 'latencies') self.postMessage({ latencies: latencies.splice(0), raf: typeof self.requestAnimationFrame });
+});
+self.postMessage('loaded');
+`);
+    await page.goto(`/@fs${out}/index.html`);
+    const result = await page.evaluate(async ({ root, out, SAMPLES }) => {
+        const abi = await import(`/@fs${root}/host/src/generated/abi.ts`);
+        const { ByteRing } = await import(`/@fs${root}/host/src/device-worker/ring.ts`);
+        const F = abi.KGPU_RECORD_FIELDS;
+        const CONTEXT = 1, STREAM_AT = 0x100, READ_AT = 0x200, DEST_AT = 0x400;
+        const groupMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+        // Streams in the crates/kgpu-stream wire format (version 16).
+        const writeStream = (at: number, records: [number, number[]][]) => {
+            const size = 16 + records.reduce((n, [, w]) => n + 8 + 4 * w.length, 0);
+            const v = new DataView(groupMemory.buffer, at, size);
+            let p = 16;
+            for (const [op, words] of records) {
+                v.setUint16(p, op, true); v.setUint32(p + 4, 4 * words.length, true);
+                words.forEach((w, i) => v.setUint32(p + 8 + 4 * i, w >>> 0, true));
+                p += 8 + 4 * words.length;
+            }
+            v.setUint32(0, 0x5547_4b4b, true); v.setUint16(4, 16, true);
+            v.setUint32(8, CONTEXT, true); v.setUint32(12, size - 16, true);
+            return size;
+        };
+        const bits = (x: number) => new Uint32Array(new Float32Array([x]).buffer)[0]!;
+        // SurfaceCreate(1, 4x4), SurfaceBind, Viewport, ClearColor.
+        const setupLen = writeStream(0, [[5, [1, 4, 4, 0]], [7, [1]], [1, [0, 0, 4, 4]],
+            [2, [bits(0.2), bits(0.4), bits(0.6), bits(1)]]]);
+        // A sentinel the clear cannot produce, so the readback is seen.
+        new Uint8Array(groupMemory.buffer, DEST_AT, 64).fill(0xee);
+        const clearLen = writeStream(STREAM_AT, [[3, [0x4000]]]);
+        const readLen = writeStream(READ_AT, [[3, [0x4000]], [4, [0, 0, 4, 4, 0]]]);
+        const record = (kind: number, seqno: number, stream?: [number, number], write?: [number, number]) => {
+            const size = abi.KGPU_SUBMISSION_HEADER_SIZE + (stream ? abi.KGPU_EXTENT_SIZE : 0)
+                + (write ? abi.KGPU_BUFFER_HEADER_SIZE + abi.KGPU_EXTENT_SIZE : 0);
+            const r = new Uint8Array(size), v = new DataView(r.buffer);
+            v.setUint32(F.submission.kind, kind, true);
+            v.setUint32(F.submission.context, CONTEXT, true);
+            v.setBigUint64(F.submission.seqno, BigInt(seqno), true);
+            let at = abi.KGPU_SUBMISSION_HEADER_SIZE;
+            if (stream) {
+                v.setUint32(F.submission.streamExtentCount, 1, true);
+                v.setBigUint64(at + F.extent.offset, BigInt(stream[0]), true); v.setUint32(at + F.extent.len, stream[1], true);
+                at += abi.KGPU_EXTENT_SIZE;
+            }
+            if (write) {
+                v.setUint32(F.submission.bufferCount, 1, true);
+                v.setUint32(at + F.buffer.access, abi.KGPU_ACCESS_WRITE, true);
+                v.setUint32(at + F.buffer.extentCount, 1, true);
+                at += abi.KGPU_BUFFER_HEADER_SIZE;
+                v.setBigUint64(at + F.extent.offset, BigInt(write[0]), true); v.setUint32(at + F.extent.len, write[1], true);
+            }
+            return r;
+        };
+
+        const submissions = ByteRing.create(), completions = ByteRing.create();
+        const channel = new MessageChannel();
+        const worker = new Worker(`/@fs${out}/fence-worker.js`, { type: 'module' });
+        const messages: unknown[] = [];
+        let notify: (() => void) | null = null;
+        worker.onmessage = event => { messages.push(event.data); notify?.(); };
+        const next = async () => {
+            while (messages.length === 0) await new Promise<void>(resolve => { notify = resolve; });
+            notify = null;
+            return messages.shift();
+        };
+        if (await next() !== 'loaded') throw new Error('fence worker did not load');
+        worker.postMessage({
+            type: 'kandelo.kgpu.worker-init.v1', executorUrl: `/@fs${out}/executor.wasm`, groupMemory,
+            submissions: submissions.buffer, completions: completions.buffer, port: channel.port2, renderer: 'webgl2',
+        }, [channel.port2]);
+        const report = await next() as { type: string; message?: string };
+        if (report.type !== 'kandelo.kgpu.worker-ready.v1') throw new Error(`GPU worker: ${report.message}`);
+
+        let doorbell: (() => void) | null = null;
+        channel.port1.onmessage = () => doorbell?.();
+        const out32 = new Uint8Array(abi.KGPU_COMPLETION_SIZE);
+        /** Push one record and wait for one completion: [kind, seqno, status]. */
+        const roundTrip = async (r: Uint8Array) => {
+            if (!submissions.push(r)) throw new Error('submission ring full');
+            if (submissions.wakeConsumer()) channel.port1.postMessage(null);
+            for (;;) {
+                if (completions.pop(out32) > 0) break;
+                if (!completions.idle()) continue;
+                await new Promise<void>(resolve => { doorbell = resolve; });
+                doorbell = null;
+            }
+            if (completions.wakeProducer()) channel.port1.postMessage(null);
+            const v = new DataView(out32.buffer);
+            return [v.getUint32(F.completion.kind, true), Number(v.getBigUint64(F.completion.seqno, true)),
+                v.getInt32(F.completion.status, true)];
+        };
+        const expectAnswer = (got: number[], kind: number, seqno: number) => {
+            if (got[0] !== kind || got[1] !== seqno || got[2] !== 0) throw new Error(`answer ${got.join()} for seqno ${seqno}`);
+        };
+        let seqno = 0;
+        expectAnswer(await roundTrip(record(abi.KGPU_SUBMISSION_CONTEXT_CREATE, 0)), abi.KGPU_COMPLETION_CONTEXT_READY, 0);
+        expectAnswer(await roundTrip(record(abi.KGPU_SUBMISSION_SUBMIT, ++seqno, [0, setupLen])), abi.KGPU_COMPLETION_RETIRED, seqno);
+        worker.postMessage('latencies');
+        await next();
+        const cases: Record<string, number[]> = {};
+        let raf = '';
+        for (const [name, stream, write] of [
+            ['clear', [STREAM_AT, clearLen], undefined],
+            ['clear+read', [READ_AT, readLen], [DEST_AT, 64]],
+        ] as [string, [number, number], [number, number] | undefined][]) {
+            const roundTrips: number[] = [];
+            for (let i = 0; i < SAMPLES; i++) {
+                const start = performance.now();
+                expectAnswer(await roundTrip(record(abi.KGPU_SUBMISSION_SUBMIT, ++seqno, stream, write)), abi.KGPU_COMPLETION_RETIRED, seqno);
+                roundTrips.push(performance.now() - start);
+            }
+            worker.postMessage('latencies');
+            const answer = await next() as { latencies: number[]; raf: string };
+            cases[name] = answer.latencies;
+            cases[`${name} round trip`] = roundTrips;
+            raf = answer.raf;
+        }
+        const pixels = [...new Uint8Array(groupMemory.buffer, DEST_AT, 4)];
+        worker.terminate();
+        const stats = (ms: number[]) => {
+            const sorted = [...ms].sort((a, b) => a - b);
+            const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)]!;
+            const round = (x: number) => Number(x.toFixed(3));
+            return { samples: ms.length, median: round((sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2),
+                p95: round(at(0.95)), min: round(sorted[0]!), max: round(sorted[sorted.length - 1]!) };
+        };
+        return {
+            userAgent: navigator.userAgent,
+            crossOriginIsolated,
+            workerRequestAnimationFrame: raf,
+            readbackPixel: pixels,
+            ms: Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, stats(v)])),
+        };
+    }, { root, out, SAMPLES });
+    const report = { engine: info.project.name, ...result };
+    writeFileSync(info.outputPath('fence-latency.json'), JSON.stringify(report, null, 2) + '\n');
+    console.log(`kgpu-fence-latency ${JSON.stringify(report)}`);
+    expect(result.workerRequestAnimationFrame).toBe('undefined');
+    expect(result.ms['clear']!.samples).toBe(SAMPLES);
+    expect(result.ms['clear+read']!.samples).toBe(SAMPLES);
+    // R2: the clear color (0.2, 0.4, 0.6, 1.0) reads back as 51 102 153 255.
+    expect(result.readbackPixel).toEqual([51, 102, 153, 255]);
     expect(pageErrors).toEqual([]);
 });

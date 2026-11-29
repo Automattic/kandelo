@@ -18,7 +18,7 @@ test "$#" = 0
 # 2 MiB initial, 256 MiB maximum: room for a maximal record and stream plus
 # per-context state, while bounding what one worker can reserve.
 export RUSTFLAGS="-C target-feature=+bulk-memory -Zunstable-options -C panic=immediate-abort -C opt-level=z -C link-arg=--no-entry -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 -C link-arg=--max-memory=268435456"
-for name in ge_version ge_alloc ge_free ge_handle; do
+for name in ge_version ge_alloc ge_free ge_handle ge_flush ge_poll ge_pending; do
     RUSTFLAGS="$RUSTFLAGS -C link-arg=--export=$name"
 done
 cargo build --release -p kandelo-gpu-executor --bin kandelo-gpu-executor-module \
@@ -48,7 +48,7 @@ const backend = {
   destroy_program: "function", use_program: "function", uniform: "function", attrib_pointer: "function", attrib_enable: "function", attrib_current: "function", draw_state: "function", texture_bind: "function", draw: "function", draw_indexed: "function",
   create_renderbuffer: "function", destroy_renderbuffer: "function", renderbuffer_storage: "function",
   create_framebuffer: "function", destroy_framebuffer: "function", framebuffer_attach: "function",
-  bind_framebuffer: "function",
+  bind_framebuffer: "function", fence_insert: "function", fence_status: "function", fence_delete: "function",
 };
 const imports = WebAssembly.Module.imports(module);
 const seen = new Set();
@@ -64,7 +64,7 @@ for (const name of ["env.memory", ...Object.keys(backend).map((n) => `kgpu_backe
 // wasm-ld always exports the two layout globals; nothing else may appear.
 const exportNames = WebAssembly.Module.exports(module).map((e) => e.name)
   .filter((n) => n !== "__data_end" && n !== "__heap_base").sort();
-const expected = ["ge_alloc", "ge_free", "ge_handle", "ge_version", "memory"];
+const expected = ["ge_alloc", "ge_flush", "ge_free", "ge_handle", "ge_pending", "ge_poll", "ge_version", "memory"];
 if (JSON.stringify(exportNames) !== JSON.stringify(expected)) {
   throw new Error(`Executor module exports ${exportNames.join(",")}, expected ${expected.join(",")}`);
 }
@@ -75,23 +75,27 @@ const stub = Object.fromEntries(Object.keys(backend).map((n) => [n, () => 0]));
 stub.create_context = () => -19;
 const instance = new WebAssembly.Instance(module, { env: { memory }, kgpu_backend: stub });
 const e = instance.exports;
-if (e.ge_version() !== 1) throw new Error("Unexpected executor protocol version");
+if (e.ge_version() !== 2) throw new Error("Unexpected executor protocol version");
 if (e.memory.buffer instanceof SharedArrayBuffer) throw new Error("Executor memory must be private");
-const record = e.ge_alloc(24);
-const out = e.ge_alloc(24);
+// Protocol 2: a 32-byte header and a 32-byte completion.
+const record = e.ge_alloc(32);
+const out = e.ge_alloc(32);
 if (record === 0 || out === 0) throw new Error("ge_alloc failed");
 const view = new DataView(e.memory.buffer);
-for (let i = 0; i < 24; i += 4) view.setUint32(record + i, 0, true);
+for (let i = 0; i < 32; i += 4) view.setUint32(record + i, 0, true);
 view.setUint32(record, 2, true); // ContextCreate
 view.setUint32(record + 4, 7, true);
-if (e.ge_handle(record, 24, 0, 0, out) !== 24) throw new Error("ge_handle refused a valid record");
-const done = new DataView(e.memory.buffer, out, 24);
+if (e.ge_handle(record, 32, 0, 0, out) !== 32) throw new Error("ge_handle refused a valid record");
+const done = new DataView(e.memory.buffer, out, 32);
 if (done.getUint32(0, true) !== 2 || done.getUint32(4, true) !== 7 || done.getInt32(16, true) !== -19) {
   throw new Error("A renderer-less context create did not answer ContextLost/-ENODEV");
 }
-if (e.ge_handle(record, 24, 0, 0, 16) !== -14) throw new Error("ge_handle accepted an unallocated output");
-e.ge_free(record, 24);
-e.ge_free(out, 24);
+if (e.ge_handle(record, 32, 0, 0, 16) !== -14) throw new Error("ge_handle accepted an unallocated output");
+e.ge_flush();
+if (e.ge_pending() !== 0 || e.ge_poll(out, 32) !== 0) throw new Error("A control record left a completion to poll");
+if (e.ge_poll(16, 32) !== -14) throw new Error("ge_poll accepted an unallocated output");
+e.ge_free(record, 32);
+e.ge_free(out, 32);
 JS
 mkdir -p local-binaries
 cp "$SOURCE.opt" "$ARTIFACT"

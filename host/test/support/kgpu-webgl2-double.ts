@@ -281,6 +281,13 @@ const params = new URL(import.meta.url).searchParams;
 // `?lose=first-clear` on this module's URL loses the context during its
 // first clear, the way a browser can lose one mid-frame.
 const loseOnFirstClear = params.get('lose') === 'first-clear';
+// `?fences=hold<ms>` keeps each sync unsignaled for <ms> after fenceSync;
+// otherwise a sync signals at the next task, the earliest WebGL 2 allows
+// (WebGL 2.0 §5.15: status changes only between tasks). Either way it
+// signals only once a flush has followed it: ES 3.0.6 §5.2.2 lets an
+// unflushed fence never signal, and Firefox 155 never signals one.
+const fenceHoldMs = Number(/^hold(\d+)$/.exec(params.get('fences') ?? '')?.[1] ?? 0);
+const SYNC_GPU_COMMANDS_COMPLETE = 0x9117, SYNC_STATUS = 0x9114, SIGNALED = 0x9119, UNSIGNALED = 0x9118;
 // The renderer's limits, at or above the guest driver's (Firefox 155 on an
 // Apple GPU reports these points); `?limits=low` gives WebGL 2's minimum
 // texture size instead, below what the driver reports.
@@ -304,6 +311,9 @@ const LIMITS: Record<number, number | number[]> = {
 export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   const canvas = new EventTarget();
   let clears = 0;
+  /** Live syncs; a sync is signaled once its timer has run and a flush
+   * has followed it. */
+  const syncs = new Set<{ signaled: boolean; flushed: boolean; due: boolean }>();
   // FRAMEBUFFER binds both; READ_FRAMEBUFFER and DRAW_FRAMEBUFFER one each.
   let readFramebuffer: Framebuffer | null = null;
   let drawFramebuffer: Framebuffer | null = null;
@@ -1095,6 +1105,27 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     currentProgram: (): DoubleProgram | null => currentProgram,
     getError(): number { const e = error; error = NO_ERROR; return e; },
     isContextLost: (): boolean => lost,
+    fenceSync(condition: number, flags: number) {
+      if (lost) return null;
+      if (condition !== SYNC_GPU_COMMANDS_COMPLETE) { fail(INVALID_ENUM); return null; }
+      if (flags !== 0) { fail(INVALID_VALUE); return null; }
+      const sync = { signaled: false, flushed: false, due: false };
+      syncs.add(sync);
+      setTimeout(() => { sync.due = true; sync.signaled = sync.flushed; }, fenceHoldMs);
+      return sync;
+    },
+    flush() {
+      for (const sync of syncs) { sync.flushed = true; sync.signaled = sync.due; }
+    },
+    getSyncParameter(sync: { signaled: boolean }, pname: number) {
+      if (lost) return null;
+      if (!syncs.has(sync)) { fail(INVALID_OPERATION); return null; }
+      if (pname !== SYNC_STATUS) { fail(INVALID_ENUM); return null; }
+      return sync.signaled ? SIGNALED : UNSIGNALED;
+    },
+    deleteSync(sync: { signaled: boolean; flushed: boolean; due: boolean }) {
+      if (!lost && sync !== null) syncs.delete(sync);
+    },
   };
   const strict = new Proxy(gl, {
     get(target, key) {

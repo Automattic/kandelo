@@ -6371,9 +6371,11 @@ fn render_ts_kgpu() -> String {
         ("KGPU_OP_WAIT", KGPU_OP_WAIT as u64),
         ("KGPU_ACCESS_READ", u64::from(KGPU_ACCESS_READ)),
         ("KGPU_ACCESS_WRITE", u64::from(KGPU_ACCESS_WRITE)),
+        ("KGPU_ACCESS_BO", u64::from(KGPU_ACCESS_BO)),
         ("KGPU_MAX_BUFFERS", u64::from(KGPU_MAX_BUFFERS)),
         ("KGPU_MAX_STREAM", u64::from(KGPU_MAX_STREAM)),
         ("KGPU_MAX_EXTENTS", u64::from(KGPU_MAX_EXTENTS)),
+        ("KGPU_MAX_PAYLOAD", u64::from(KGPU_MAX_PAYLOAD)),
         // The smallest drain buffer guaranteed to take a record.
         (
             "KGPU_OUTBOX_CAPACITY",
@@ -6392,6 +6394,9 @@ fn render_ts_kgpu() -> String {
             "KGPU_SUBMISSION_CONTEXT_DESTROY",
             SubmissionKind::ContextDestroy as u64,
         ),
+        ("KGPU_SUBMISSION_BO_CREATE", SubmissionKind::BoCreate as u64),
+        ("KGPU_SUBMISSION_BO_DESTROY", SubmissionKind::BoDestroy as u64),
+        ("KGPU_SUBMISSION_DISPLAY", SubmissionKind::Display as u64),
         ("KGPU_COMPLETION_RETIRED", CompletionKind::Retired as u64),
         (
             "KGPU_COMPLETION_CONTEXT_LOST",
@@ -6401,6 +6406,7 @@ fn render_ts_kgpu() -> String {
             "KGPU_COMPLETION_CONTEXT_READY",
             CompletionKind::ContextReady as u64,
         ),
+        ("KGPU_COMPLETION_VBLANK", CompletionKind::Vblank as u64),
     ] {
         out.push_str(&format!("export const {name} = {value} as const;\n"));
     }
@@ -6425,6 +6431,8 @@ fn render_ts_kgpu() -> String {
                     offset_of!(SubmissionHeaderWire, stream_extent_count),
                 ),
                 ("bufferCount", offset_of!(SubmissionHeaderWire, buffer_count)),
+                ("payloadLen", offset_of!(SubmissionHeaderWire, payload_len)),
+                ("pad", offset_of!(SubmissionHeaderWire, pad)),
             ],
         ),
         (
@@ -6432,6 +6440,8 @@ fn render_ts_kgpu() -> String {
             vec![
                 ("access", offset_of!(BufferHeaderWire, access)),
                 ("extentCount", offset_of!(BufferHeaderWire, extent_count)),
+                ("bo", offset_of!(BufferHeaderWire, bo)),
+                ("pad", offset_of!(BufferHeaderWire, pad)),
             ],
         ),
         (
@@ -6449,7 +6459,8 @@ fn render_ts_kgpu() -> String {
                 ("context", offset_of!(CompletionWire, context)),
                 ("seqno", offset_of!(CompletionWire, seqno)),
                 ("status", offset_of!(CompletionWire, status)),
-                ("pad", offset_of!(CompletionWire, pad)),
+                ("aux", offset_of!(CompletionWire, aux)),
+                ("timeUs", offset_of!(CompletionWire, time_us)),
             ],
         ),
     ] {

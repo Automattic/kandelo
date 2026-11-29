@@ -170,7 +170,7 @@ browsers, serves the import by issuing kernel-host request
 The kernel stages the argument through that request's descriptor in
 `host_abi::EXTENSION_REQUEST_DESCRIPTORS`, so no argument bytes pass
 through host code. The request number and descriptor are kernel-host
-surface, versioned by `HOST_ADAPTER_VERSION` (42), not by the program
+surface, versioned by `HOST_ADAPTER_VERSION` (43), not by the program
 digest.
 
 **Bounded staging.** The descriptor sizes its buffer from `size`. Before
@@ -198,7 +198,12 @@ moves records:
   buffer of at least `KGPU_OUTBOX_CAPACITY` bytes until it returns 0.
 - It delivers the executor's records through `kernel_kgpu_complete`. That
   export returns 0, or a negative errno for a malformed batch, which applies
-  no record and loses every context.
+  no record and loses every context. The records are kernel-executor
+  protocol 2 (`KGPU_PROTOCOL_VERSION`, `crates/shared/src/kgpu.rs`). A
+  `Retired` arrives once the GPU has completed the work, not when the
+  executor issued it, so a wait, and `glFinish` with it, means completion
+  (GLES 2.0.25 §5.1). The `Vblank` kind is refused as malformed until
+  display records exist.
 - After either call, the host drains the kernel's wake events, so freed room
   or a decided wait reaches the guest.
 - `kernel_kgpu_set_renderer` says whether a renderer exists. Without one,

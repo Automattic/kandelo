@@ -300,6 +300,14 @@ pub trait Backend {
     /// Component `index` of the renderer's value of `pname` (a WebGL 2
     /// `getParameter`), or NaN if it has none.
     fn parameter(&mut self, pname: u32, index: u32) -> f64;
+    /// A fence after every command issued so far (WebGL 2 `fenceSync`);
+    /// `Err` is a negative errno.
+    fn fence_insert(&mut self) -> Result<u32, i32>;
+    /// 1 signaled, 0 pending, negative errno if the renderer was lost.
+    /// WebGL 2 changes a sync's status only between tasks (WebGL 2.0
+    /// §5.15), so a fence never signals inside the call that made it.
+    fn fence_status(&mut self, fence: u32) -> i32;
+    fn fence_delete(&mut self, fence: u32);
 }
 
 /// The backend for a host with no renderer (Node without an
@@ -440,6 +448,14 @@ impl Backend for NullBackend {
     fn parameter(&mut self, _: u32, _: u32) -> f64 {
         f64::NAN
     }
+    // Nothing is ever issued, so every fence has signaled.
+    fn fence_insert(&mut self) -> Result<u32, i32> {
+        Ok(1)
+    }
+    fn fence_status(&mut self, _: u32) -> i32 {
+        1
+    }
+    fn fence_delete(&mut self, _: u32) {}
 }
 
 /// One backend call, as `RecordingBackend` saw it.
@@ -718,7 +734,10 @@ pub enum Call {
 /// refused upload, a refused seed, a refused clear and an image that cannot
 /// be a blit target.
 /// `read_rgba8` writes the pixel `read_pixel(x, y)` at each target
-/// position. Its renderer meets every required
+/// position. Fences are counted (`fences_inserted`, `fences_deleted`), not
+/// recorded as calls, so call sequences stay those of the commands; they
+/// signal at once unless `hold_fences(true)`, report `-EIO` once `lost`,
+/// and `fence_insert_result` makes insertion fail with that errno. Its renderer meets every required
 /// limit exactly unless `parameters` overrides a value; parameter queries
 /// are counted, not recorded as calls.
 #[derive(Debug)]
@@ -743,6 +762,10 @@ pub struct RecordingBackend {
     /// `((pname, index), value)` answers that replace the default.
     pub parameters: Vec<((u32, u32), f64)>,
     pub parameter_queries: usize,
+    pub fences_inserted: usize,
+    pub fences_deleted: usize,
+    pub fence_insert_result: Option<i32>,
+    hold_fences: bool,
 }
 
 impl RecordingBackend {
@@ -765,7 +788,16 @@ impl RecordingBackend {
             guest: Vec::new(),
             parameters: Vec::new(),
             parameter_queries: 0,
+            fences_inserted: 0,
+            fences_deleted: 0,
+            fence_insert_result: None,
+            hold_fences: false,
         }
+    }
+
+    /// While held, every fence reports pending; releasing signals them all.
+    pub fn hold_fences(&mut self, hold: bool) {
+        self.hold_fences = hold;
     }
 }
 
@@ -1033,6 +1065,25 @@ impl Backend for RecordingBackend {
     }
     fn is_lost(&self) -> bool {
         self.lost
+    }
+    fn fence_insert(&mut self) -> Result<u32, i32> {
+        if let Some(status) = self.fence_insert_result {
+            return Err(status);
+        }
+        self.fences_inserted += 1;
+        Ok(self.fences_inserted as u32)
+    }
+    fn fence_status(&mut self, _: u32) -> i32 {
+        if self.lost {
+            -(Errno::EIO as i32)
+        } else if self.hold_fences {
+            0
+        } else {
+            1
+        }
+    }
+    fn fence_delete(&mut self, _: u32) {
+        self.fences_deleted += 1;
     }
     fn parameter(&mut self, pname: u32, index: u32) -> f64 {
         self.parameter_queries += 1;

@@ -4,6 +4,12 @@
 //! kernel-host codec and streams encoded by `kgpu_stream::Encoder`, the same
 //! producers the kernel and the guest driver use, so a format drift breaks
 //! these tests rather than a browser run.
+//!
+//! Most cases ask for one record's answer (`Answer::answer`): a submit's
+//! `Retired` is deferred to its batch's fence (protocol 2, ruling G3), so
+//! the helper flushes the batch the record is alone in and polls it, which
+//! the recording and null backends' unheld fences signal at once. The
+//! fence cases at the end drive `flush` and `poll` themselves.
 
 use super::*;
 use crate::backend::{Call, NullBackend, RecordingBackend, Twin};
@@ -14,6 +20,7 @@ use wasm_posix_shared::kgpu::{
     BufferSpec, Extent, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, SubmissionHeader, SubmissionKind,
     encode_submission,
 };
+use std::vec;
 
 const EPROTO: i32 = -71;
 const EINVAL: i32 = -22;
@@ -44,6 +51,7 @@ fn control(kind: SubmissionKind, context: u32) -> Vec<u8> {
         },
         &[],
         &[],
+        &[],
     )
     .unwrap();
     out.truncate(n);
@@ -57,6 +65,7 @@ fn submit(context: u32, seqno: u64, stream_len: usize, buffers: &[(u32, &[Extent
         .iter()
         .map(|(access, extents)| BufferSpec {
             access: *access,
+            bo: 0,
             extents,
         })
         .collect();
@@ -70,6 +79,7 @@ fn submit(context: u32, seqno: u64, stream_len: usize, buffers: &[(u32, &[Extent
         },
         &[ext(0x1000, stream_len as u32)],
         &specs,
+        &[],
     )
     .unwrap();
     out.truncate(n);
@@ -156,6 +166,26 @@ fn completion(kind: CompletionKind, context: u32, seqno: u64, status: i32) -> Co
         context,
         seqno,
         status,
+        aux: 0,
+        time_us: 0,
+    }
+}
+
+/// One record's answer: its immediate completion, or for a submit the
+/// `Retired` its own batch's fence gives.
+trait Answer {
+    fn answer(&mut self, record: &[u8], stream: &[u8]) -> Completion;
+}
+
+impl<B: Backend> Answer for Executor<B> {
+    fn answer(&mut self, record: &[u8], stream: &[u8]) -> Completion {
+        if let Some(done) = self.handle_record(record, stream) {
+            return done;
+        }
+        self.flush();
+        let mut out = self.poll(usize::MAX);
+        assert_eq!(out.len(), 1, "one deferred answer: {out:?}");
+        out.pop().unwrap()
     }
 }
 
@@ -164,7 +194,7 @@ fn recording() -> Executor<RecordingBackend> {
 }
 
 fn create(exec: &mut Executor<impl Backend>, context: u32) -> Completion {
-    exec.handle_record(&control(SubmissionKind::ContextCreate, context), &[])
+    exec.answer(&control(SubmissionKind::ContextCreate, context), &[])
 }
 
 #[test]
@@ -180,7 +210,7 @@ fn clear_and_readback_records_calls() {
     let s = clear_and_read(7);
     let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::Retired, 7, 1, 0)
     );
 
@@ -200,7 +230,7 @@ fn stream_context_mismatch_faults_context() {
     let s = clear_and_read(8);
     let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 7, 1, EPROTO)
     );
 
@@ -218,13 +248,13 @@ fn stream_context_mismatch_faults_context() {
     let s7 = clear_and_read(7);
     let r7 = submit(7, 2, s7.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r7, &s7),
+        exec.answer(&r7, &s7),
         completion(CompletionKind::ContextLost, 7, 2, EIO)
     );
     let s8 = clear_and_read(8);
     let r8 = submit(8, 3, s8.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r8, &s8),
+        exec.answer(&r8, &s8),
         completion(CompletionKind::Retired, 8, 3, 0)
     );
     assert_eq!(exec.backend().calls.len(), 3 + 6);
@@ -240,7 +270,7 @@ fn readpixels_into_read_only_buffer_faults() {
     create(&mut exec, 7);
     let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_READ, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 7, 1, EINVAL)
     );
     // Validation precedes execution: not even the surface was created.
@@ -258,7 +288,7 @@ fn readpixels_into_read_only_buffer_faults() {
     let short = [ext(0x2000, 40), ext(0x9000, 23)];
     let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &short)]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 7, 1, EINVAL)
     );
 
@@ -267,7 +297,7 @@ fn readpixels_into_read_only_buffer_faults() {
     create(&mut exec, 7);
     let r = submit(7, 1, s.len(), &[]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 7, 1, EINVAL)
     );
 
@@ -281,7 +311,7 @@ fn readpixels_into_read_only_buffer_faults() {
     });
     let r = submit(7, 1, neg.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &neg),
+        exec.answer(&r, &neg),
         completion(CompletionKind::ContextLost, 7, 1, EINVAL)
     );
 }
@@ -296,7 +326,7 @@ fn nonzero_reserved_or_record_flags_fault() {
         s[at] = 1;
         let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
         assert_eq!(
-            exec.handle_record(&r, &s),
+            exec.answer(&r, &s),
             completion(CompletionKind::ContextLost, 7, 1, EPROTO),
             "byte {at}"
         );
@@ -311,7 +341,7 @@ fn nonzero_reserved_or_record_flags_fault() {
     s[last + 2] = 0x80;
     let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 7, 1, EPROTO)
     );
     assert_eq!(exec.backend().calls.len(), 2);
@@ -328,7 +358,7 @@ fn stream_length_must_match_record_and_header() {
     create(&mut exec, 7);
     let r = submit(7, 1, s.len() + 4, &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 7, 1, EPROTO)
     );
 
@@ -339,7 +369,7 @@ fn stream_length_must_match_record_and_header() {
     long.extend_from_slice(&[0; 8]);
     let r = submit(7, 1, long.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &long),
+        exec.answer(&r, &long),
         completion(CompletionKind::ContextLost, 7, 1, EPROTO)
     );
 }
@@ -350,7 +380,7 @@ fn unknown_context_and_destroy() {
     let s = clear_and_read(5);
     let r = submit(5, 1, s.len(), &[]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 5, 1, ENOENT)
     );
     assert!(exec.backend().calls.is_empty());
@@ -358,11 +388,11 @@ fn unknown_context_and_destroy() {
     create(&mut exec, 5);
     let d = control(SubmissionKind::ContextDestroy, 5);
     assert_eq!(
-        exec.handle_record(&d, &[]),
+        exec.answer(&d, &[]),
         completion(CompletionKind::Retired, 5, 0, 0)
     );
     assert_eq!(
-        exec.handle_record(&d, &[]),
+        exec.answer(&d, &[]),
         completion(CompletionKind::ContextLost, 5, 0, ENOENT)
     );
     assert_eq!(
@@ -383,7 +413,7 @@ fn lost_device_faults_the_submitting_context() {
     let s = clear_and_read(7);
     let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 7, 1, EIO)
     );
 }
@@ -421,7 +451,7 @@ fn failed_surface_allocation_faults_with_its_errno() {
     let s = clear_and_read(7);
     let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 7, 1, -12)
     );
     // The failed create was the last command attempted, and the fault
@@ -449,7 +479,7 @@ fn malformed_record_faults_named_context() {
     let mut r = control(SubmissionKind::ContextCreate, 7);
     r[0] = 99;
     assert_eq!(
-        exec.handle_record(&r, &[]),
+        exec.answer(&r, &[]),
         completion(CompletionKind::ContextLost, 7, 0, EPROTO)
     );
     assert_eq!(
@@ -458,7 +488,7 @@ fn malformed_record_faults_named_context() {
     );
     // Too short to name a context at all.
     assert_eq!(
-        exec.handle_record(&[1, 0], &[]),
+        exec.answer(&[1, 0], &[]),
         completion(CompletionKind::ContextLost, 0, 0, EPROTO)
     );
 }
@@ -474,12 +504,12 @@ fn null_backend_reports_enodev_on_create() {
     let s = clear_and_read(7);
     let r = submit(7, 1, s.len(), &[]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::ContextLost, 7, 1, EIO)
     );
     let d = control(SubmissionKind::ContextDestroy, 7);
     assert_eq!(
-        exec.handle_record(&d, &[]),
+        exec.answer(&d, &[]),
         completion(CompletionKind::Retired, 7, 0, 0)
     );
 }
@@ -541,7 +571,7 @@ fn garbage_streams_never_panic() {
                 )
             }
         };
-        let c = exec.handle_record(&record, &stream);
+        let c = exec.answer(&record, &stream);
         if i % 3 != 0 {
             assert_eq!(c.context, context, "iteration {i}");
             assert_eq!(c.seqno, seqno, "iteration {i}");
@@ -556,7 +586,7 @@ fn garbage_streams_never_panic() {
                 );
             }
         }
-        let d = exec.handle_record(&control(SubmissionKind::ContextDestroy, context), &[]);
+        let d = exec.answer(&control(SubmissionKind::ContextDestroy, context), &[]);
         assert_eq!(d.context, context, "iteration {i}");
     }
     assert!(
@@ -584,7 +614,7 @@ fn garbage_streams_never_panic() {
     let s = clear_and_read(9);
     let r = submit(9, 99_999, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
-        exec.handle_record(&r, &s),
+        exec.answer(&r, &s),
         completion(CompletionKind::Retired, 9, 99_999, 0)
     );
 }
@@ -594,7 +624,7 @@ fn garbage_streams_never_panic() {
 fn run(exec: &mut Executor<RecordingBackend>, context: u32, seqno: u64, s: &[u8]) -> Completion {
     let dst = [ext(0x2000, 64)];
     let r = submit(context, seqno, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
-    exec.handle_record(&r, s)
+    exec.answer(&r, s)
 }
 
 /// Assert that `s` faults a fresh context 7 with `status` before any of
@@ -899,7 +929,7 @@ fn destroy_context_releases_surfaces() {
     assert_eq!(run(&mut exec, 7, 1, &s).kind, CompletionKind::Retired);
     let d = control(SubmissionKind::ContextDestroy, 7);
     assert_eq!(
-        exec.handle_record(&d, &[]),
+        exec.answer(&d, &[]),
         completion(CompletionKind::Retired, 7, 0, 0)
     );
     // One destroy_context releases every surface; no per-surface destroys.
@@ -925,7 +955,7 @@ fn destroy_context_releases_surfaces() {
     let bad = stream(7, |e| e.surface_bind(99).unwrap());
     assert_eq!(run(&mut exec, 7, 2, &bad).kind, CompletionKind::ContextLost);
     assert_eq!(
-        exec.handle_record(&d, &[]),
+        exec.answer(&d, &[]),
         completion(CompletionKind::Retired, 7, 0, 0)
     );
     assert_eq!(
@@ -1245,7 +1275,7 @@ fn run_with(
     s: &[u8],
     buffers: &[(u32, &[Extent])],
 ) -> Completion {
-    exec.handle_record(&submit(7, seqno, s.len(), buffers), s)
+    exec.answer(&submit(7, seqno, s.len(), buffers), s)
 }
 
 #[test]
@@ -2392,7 +2422,7 @@ fn use_and_destroy_lifecycle() {
     create(&mut exec, 7);
     let memory = program_memory(&mut exec, &attributes, &uniforms);
     assert_eq!(run_program(&mut exec, 1, &[create_program(5, 2, 2)], &memory), completion(CompletionKind::Retired, 7, 1, 0));
-    exec.handle_record(&control(SubmissionKind::ContextDestroy, 7), &[]);
+    exec.answer(&control(SubmissionKind::ContextDestroy, 7), &[]);
     assert_eq!(calls_after(&exec, exec.backend().calls.len() - 1), [Call::DestroyContext { context: 7 }]);
 }
 
@@ -2836,4 +2866,259 @@ fn draw_records_follow_webgl() {
     let mut exec = draw_ready();
     exec.backend_mut().draw_result = Err(EIO);
     assert_eq!(run(&mut exec, 7, 2, &encode(&[tri(0, 3)])), completion(CompletionKind::ContextLost, 7, 2, EPROTO));
+}
+
+// Retirement on GPU completion (protocol 2, slice 5 Task 1, ruling G3).
+
+/// Create, bind and clear a 4x4 surface: GPU work with no readback.
+fn setup_clear(context: u32) -> Vec<u8> {
+    stream(context, |e| {
+        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_bind(SURFACE).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    })
+}
+
+/// Clear the bound surface.
+fn clear_only(context: u32) -> Vec<u8> {
+    stream(context, |e| e.clear(CLEAR_COLOR_BIT).unwrap())
+}
+
+/// Submit `s` and expect its answer to be deferred.
+fn deferred(exec: &mut Executor<RecordingBackend>, context: u32, seqno: u64, s: &[u8]) {
+    let dst = [ext(0x2000, 64)];
+    let r = submit(context, seqno, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
+    assert_eq!(exec.handle_record(&r, s), None, "context {context} seqno {seqno}");
+}
+
+fn retired(context: u32, seqno: u64) -> Completion {
+    completion(CompletionKind::Retired, context, seqno, 0)
+}
+
+#[test]
+fn submit_answers_no_completion_until_fence_signals() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().hold_fences(true);
+    deferred(&mut exec, 1, 3, &setup_clear(1));
+    exec.flush();
+    assert_eq!(exec.poll(usize::MAX), []);
+    assert_eq!(exec.pending(), 1);
+    exec.backend_mut().hold_fences(false);
+    assert_eq!(exec.poll(usize::MAX), [retired(1, 3)]);
+    assert_eq!(exec.pending(), 0);
+    let b = exec.backend();
+    assert_eq!((b.fences_inserted, b.fences_deleted), (1, 1));
+}
+
+#[test]
+fn one_fence_per_flush_batch() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    deferred(&mut exec, 1, 1, &setup_clear(1));
+    deferred(&mut exec, 1, 2, &clear_only(1));
+    deferred(&mut exec, 1, 3, &clear_only(1));
+    assert_eq!(exec.backend().fences_inserted, 0, "no fence before the flush");
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, 1);
+    // The batch's highest seqno for the context covers the rest.
+    assert_eq!(exec.poll(usize::MAX), [retired(1, 3)]);
+    // An empty batch makes no fence.
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, 1);
+}
+
+#[test]
+fn batches_retire_in_order_across_contexts() {
+    let mut exec = recording();
+    for context in [1, 2, 3] {
+        create(&mut exec, context);
+    }
+    exec.backend_mut().hold_fences(true);
+    // Batch A: context 2 runs first, then 1.
+    deferred(&mut exec, 2, 1, &setup_clear(2));
+    deferred(&mut exec, 1, 2, &setup_clear(1));
+    deferred(&mut exec, 2, 3, &clear_only(2));
+    exec.flush();
+    // Batch B.
+    deferred(&mut exec, 3, 4, &setup_clear(3));
+    deferred(&mut exec, 1, 5, &clear_only(1));
+    exec.flush();
+    assert_eq!(exec.poll(usize::MAX), []);
+    exec.backend_mut().hold_fences(false);
+    // Bounded polls hand out the same order a piece at a time.
+    let mut out = exec.poll(2);
+    assert_eq!(out, [retired(2, 3), retired(1, 2)]);
+    out = exec.poll(usize::MAX);
+    assert_eq!(out, [retired(3, 4), retired(1, 5)]);
+    assert_eq!(exec.backend().fences_deleted, 2);
+}
+
+#[test]
+fn fault_after_run_suppresses_retired() {
+    // In the same batch: the fault's ContextLost covers the earlier submit.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    deferred(&mut exec, 1, 1, &setup_clear(1));
+    deferred(&mut exec, 2, 2, &setup_clear(2));
+    let bad = clear_and_read(8);
+    let r = submit(1, 3, bad.len(), &[]);
+    assert_eq!(
+        exec.handle_record(&r, &bad),
+        Some(completion(CompletionKind::ContextLost, 1, 3, EPROTO))
+    );
+    exec.flush();
+    assert_eq!(exec.poll(usize::MAX), [retired(2, 2)], "only the bystander retires");
+    // In an earlier, still pending batch.
+    exec.backend_mut().hold_fences(true);
+    deferred(&mut exec, 2, 4, &clear_only(2));
+    exec.flush();
+    let r = submit(2, 5, bad.len(), &[]);
+    assert_eq!(
+        exec.handle_record(&r, &bad).map(|c| c.kind),
+        Some(CompletionKind::ContextLost)
+    );
+    exec.backend_mut().hold_fences(false);
+    assert_eq!(exec.poll(usize::MAX), []);
+    assert_eq!(exec.pending(), 0);
+}
+
+#[test]
+fn destroy_with_pending_batch_still_retires() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().hold_fences(true);
+    deferred(&mut exec, 1, 1, &setup_clear(1));
+    exec.flush();
+    assert_eq!(
+        exec.handle_record(&control(SubmissionKind::ContextDestroy, 1), &[]),
+        Some(retired(1, 0))
+    );
+    exec.backend_mut().hold_fences(false);
+    // The kernel unpins the destroyed context's work only on this.
+    assert_eq!(exec.poll(usize::MAX), [retired(1, 1)]);
+}
+
+#[test]
+fn lost_renderer_faults_live_contexts_eio() {
+    let mut exec = recording();
+    for context in [1, 2, 3] {
+        create(&mut exec, context);
+    }
+    exec.backend_mut().hold_fences(true);
+    deferred(&mut exec, 1, 1, &setup_clear(1));
+    deferred(&mut exec, 3, 2, &setup_clear(3));
+    exec.flush();
+    // Context 3 is destroyed with its work pending; its pins are released
+    // by the loss too.
+    exec.handle_record(&control(SubmissionKind::ContextDestroy, 3), &[]);
+    exec.backend_mut().lost = true;
+    let lost = |context| completion(CompletionKind::ContextLost, context, 0, EIO);
+    assert_eq!(exec.poll(usize::MAX), [lost(1), lost(2), lost(3)]);
+    assert_eq!(exec.pending(), 0);
+    let r = submit(1, 4, clear_only(1).len(), &[]);
+    assert_eq!(
+        exec.handle_record(&r, &clear_only(1)),
+        Some(completion(CompletionKind::ContextLost, 1, 4, EIO))
+    );
+    // A failed fence insertion means the same.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    deferred(&mut exec, 1, 1, &setup_clear(1));
+    exec.backend_mut().fence_insert_result = Some(EIO);
+    exec.flush();
+    assert_eq!(exec.poll(usize::MAX), [lost(1)]);
+}
+
+#[test]
+fn control_records_answer_immediately() {
+    let mut exec = recording();
+    exec.backend_mut().hold_fences(true);
+    assert_eq!(
+        exec.handle_record(&control(SubmissionKind::ContextCreate, 1), &[]),
+        Some(completion(CompletionKind::ContextReady, 1, 0, 0))
+    );
+    assert_eq!(
+        exec.handle_record(&control(SubmissionKind::ContextDestroy, 1), &[]),
+        Some(retired(1, 0))
+    );
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, 0);
+    assert_eq!(exec.pending(), 0);
+}
+
+#[test]
+fn readback_batch_retires_without_fence() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().hold_fences(true);
+    deferred(&mut exec, 1, 1, &clear_and_read(1));
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, 0);
+    // Held fences do not matter: the read has returned.
+    assert_eq!(exec.poll(usize::MAX), [retired(1, 1)]);
+    // A buffer read ending the batch counts the same.
+    let commands = [
+        Command::BufferCreate { buffer: 1 },
+        Command::BufferData { buffer: 1, size: 8, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
+        Command::BufferRead { buffer: 1, offset: 0, size: 8, dst: 0 },
+    ];
+    let fill = stream(1, |e| commands.iter().for_each(|c| e.command(c).unwrap()));
+    deferred(&mut exec, 1, 2, &fill);
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, 0);
+    assert_eq!(exec.poll(usize::MAX), [retired(1, 2)]);
+}
+
+#[test]
+fn readback_batch_retires_earlier_pending_batches_first() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    exec.backend_mut().hold_fences(true);
+    deferred(&mut exec, 1, 1, &setup_clear(1));
+    exec.flush();
+    // A synchronous read waits for every earlier command of the one
+    // renderer, so the older batch is complete too, and retires first.
+    deferred(&mut exec, 2, 2, &clear_and_read(2));
+    exec.flush();
+    assert_eq!(exec.poll(usize::MAX), [retired(1, 1), retired(2, 2)]);
+    assert_eq!(exec.backend().fences_deleted, 1);
+}
+
+#[test]
+fn draw_after_readback_still_fences() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    let s = stream(1, |e| {
+        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_bind(SURFACE).unwrap();
+        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    });
+    deferred(&mut exec, 1, 1, &s);
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, 1);
+    // A read in an earlier submit does not cover a later one's work.
+    deferred(&mut exec, 1, 2, &clear_again(1));
+    deferred(&mut exec, 1, 3, &clear_only(1));
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, 2);
+}
+
+#[test]
+fn unimplemented_v2_kinds_fault_eproto() {
+    for kind in [SubmissionKind::BoCreate, SubmissionKind::BoDestroy, SubmissionKind::Display] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let mut out = vec![0u8; 64];
+        let payload: &[u8] = if kind == SubmissionKind::BoDestroy { &[] } else { &[0; 16] };
+        let n = encode_submission(&mut out, &SubmissionHeader { kind, context: 7, seqno: 0 }, &[], &[], payload).unwrap();
+        assert_eq!(
+            exec.handle_record(&out[..n], &[]),
+            Some(completion(CompletionKind::ContextLost, 7, 0, EPROTO)),
+            "{kind:?}"
+        );
+    }
 }

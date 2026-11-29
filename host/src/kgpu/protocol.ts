@@ -22,9 +22,10 @@ export const GPU_WORKER_INIT = "kandelo.kgpu.worker-init.v1" as const;
  * the page's reservation pool at construction (runtime-memory-profile.ts),
  * so the ceiling is spent whether or not it is used. Slice 1's steady state
  * is the worker's three reusable buffers -- one outbox-sized record (256
- * KiB), one maximal stream (1 MiB) and one completion -- plus the executor's
- * per-call plan of a maximal stream (at most 87,381 of the smallest,
- * 12-byte, records, decoded to 24 bytes each: about 2 MiB) and per-context
+ * KiB), one maximal stream (1 MiB) and one poll's completions (2 KiB) --
+ * plus the executor's per-call plan of a maximal stream (at most 87,381 of
+ * the smallest, 12-byte, records, decoded to 24 bytes each: about 2 MiB)
+ * and per-context
  * state for at most 256 contexts. That is under 4 MiB at worst, so 16 MiB
  * leaves 4x headroom for allocator fragmentation while keeping one GPU
  * worker's charge small.
@@ -46,7 +47,8 @@ export interface GpuWorkerInit {
   groupMemory: WebAssembly.Memory;
   /** Ring of forwarded submission bytes (kernel worker -> GPU worker). */
   submissions: SharedArrayBuffer;
-  /** Ring of 24-byte completion records (GPU worker -> kernel worker). */
+  /** Ring of completion records (GPU worker -> kernel worker), each
+   * `KGPU_COMPLETION_SIZE` bytes. */
   completions: SharedArrayBuffer;
   /** Doorbells in both directions: payload-free messages. */
   port: MessagePort;

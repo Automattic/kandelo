@@ -24,6 +24,62 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 5 Task 1: the F13 chunks with retirement on GPU completion
+
+Run 2026-11-29 on Playwright headless Chromium 153.0.8010.12 and WebKit
+26.6, one engine at a time, `--stack kgpu`, with the runner's default
+100-case GLES2 chunks (Slice 4b Task 7 used 25, so `performance.texture#000`
+here is 100 cases, not 25). The build is Task 1's commit, which makes
+kernel-executor protocol 2, so a submission retires when its batch's
+WebGL fence signals. The runs predate the commit's last edit, which
+counts a record's payload in the GPU worker's record splitter
+(`host/src/kgpu/records.ts`) and changes nothing for these payload-free
+records.
+
+- **Chromium:** `KANDELO_CTS_CHUNKS='dEQP-GLES2.performance.blend#000,dEQP-GLES2.performance.texture#000'`
+  with selector `performance`.
+- **WebKit:** `KANDELO_CTS_CHUNKS='dEQP-GLES2.performance.texture#000,dEQP-GLES2.stress.draw#000'`
+  with selector `all`, both chunks in one browser.
+
+Artifacts: `deqp-gles2` `5769f0aa…` (16,967,655 B), `libkandelo_gl.a`
+`c44581d8…` (1,710,492 B), kernel `3042dfb0…` (3,475,631 B) and GPU
+executor `dc868bdd…` (94,735 B), all sha256 prefixes.
+
+| Engine | Chunk | Cases | P / F / NS / C | Chunk wall time | After the last case |
+|---|---|---:|---|---:|---:|
+| Chromium 153 | `performance.blend#000` | 13 | 13 / 0 / 0 / 0 | 166.6 s | 135.8 s |
+| Chromium 153 | `performance.texture#000` | 100 | 100 / 0 / 0 / 0 | 622.9 s | 2.2 s |
+| WebKit 26.6 | `performance.texture#000` | 100 | 100 / 0 / 0 / 0 | 277.8 s | 2.0 s |
+| WebKit 26.6 | `stress.draw#000` | 22 | 22 / 0 / 0 / 0 | 6.1 s | 0.4 s |
+
+What this shows:
+
+- **No WebGL context was lost.** Every chunk exited with code 0 in one
+  attempt, with no page or console errors. In Slice 4b Task 7, Chromium
+  lost its context 150 s and 300 s after these performance chunks, and
+  WebKit's `stress.draw` failed 21 of 22 after a loss that followed
+  `performance.texture#000`. Here WebKit's `stress.draw` passes 22 of 22
+  straight after a 100-case `performance.texture#000`.
+- **The backlog is still queued.** dEQP's performance measurer
+  (`glsShaderPerformanceMeasurer.cpp`) times the interval between the
+  starts of successive `render()` calls, and `render()` only issues
+  draws: nothing in it waits for the GPU. Between frames, a pbuffer's
+  `eglSwapBuffers` has no effect (EGL 1.5 §3.10). A real driver bounds
+  such a queue with backpressure; kgpu applies none to pbuffer rendering
+  (swap throttling, ruling G11, covers window surfaces). So
+  `performance.blend` still reports 40.2 to 45.0 TPix/s (median 42.2), as
+  before, not the below-1-TPix/s the plan expected.
+- **The backlog now completes.** Chromium's blend chunk spent 135.8 s
+  after entering its last case before the program exited. That was not
+  traced. The likely cause is the exit waiting for the queued work to
+  retire, since a process with work in flight is published as exited only
+  once it retires; Slice 4b's renderer lost its context in about that
+  window instead.
+- **`glFinish` itself now waits for completion.** That is pinned by
+  `host/test/kgpu-host.test.ts` `glfinish_waits_for_gpu_completion`, which
+  is not a dEQP result. dEQP's `functional.flush_finish` group was not
+  rerun.
+
 ### Slice 4b Task 7: the whole suite on three engines
 
 Run 2026-11-29 on Playwright headless Firefox 155.0, WebKit 26.6 and
@@ -888,12 +944,14 @@ These are open limits of the stack or of this record, not results.
   Draw-heavy dEQP cases are likely slow for this. The `performance` group
   takes about 22 s a case; that time was not profiled. A change to the checks needs a ruling,
   since they keep one context's refused call from reaching another's.
-- **`glFinish` returns before the GPU finishes.** A submission retires
-  when the GPU worker has issued it to WebGL, so `glFinish` returns before
-  the work completes (ES 2.0.25 §5.1 requires completion). The
-  `performance` group's numbers are therefore not real, and its
-  GPU-bound chunks can leave a backlog that loses the WebGL context
-  (Task 7, above). Slice 5's fences own the fix.
+- **The `performance` group's numbers are not real.** Since Slice 5
+  Task 1, `glFinish` and every wait return only when the GPU has
+  completed the work. But dEQP's performance measurer never waits: it
+  paces frames by `eglSwapBuffers` on a pbuffer, which has no effect, and
+  kgpu applies no backpressure to pbuffer rendering. The GPU-bound chunks
+  therefore still queue a large backlog (fill rates around 42 TPix/s), which
+  the program now waits for at exit rather than losing the WebGL context
+  (Slice 5 Task 1, above).
 - **A WebGL context loss ends kgpu for the run.** After a renderer loss
   every later case of the chunk fails at its first GL object, because the
   device is not restarted (architecture, Known gaps).

@@ -7,6 +7,23 @@
 //! they are valid for the context that submitted them, drives a `Backend`,
 //! and answers each record with exactly one completion record.
 //!
+//! When a submit is answered (kernel-executor protocol 2, slice 5 ruling
+//! G3): a control record, or a submit that faults, is answered at once by
+//! `handle_record`. A submit that ran is answered `Retired` only once the
+//! GPU has completed it, so the kernel's waits, and `glFinish` with them,
+//! mean completion (ES 2.0.25 §5.1). The shell calls `flush` at the end of
+//! each pump: the submits run since the last flush form one batch, covered
+//! by one backend fence, and `poll` answers one `Retired` per context per
+//! signaled batch, with the batch's highest seqno for it, oldest batch
+//! first. A batch whose last executed command was a synchronous readback
+//! (`ReadPixels`, or a `BufferRead` that read) gets no fence: the read has
+//! already returned, so it and every earlier batch are complete, and they
+//! retire at the flush. A context that faults loses its unanswered
+//! retirements to its `ContextLost`, which covers them; a destroyed context
+//! keeps them, since the kernel unpins its work only on them. A fence the
+//! renderer reports lost, or one it cannot make, faults every live context
+//! (and every destroyed one with work pending) with `EIO`.
+//!
 //! WHY a separate Rust module: the command stream is guest-written and the
 //! kernel validates only its header, so the code that interprets records is
 //! the code that must treat them as hostile. Doing that once, in Rust, keeps
@@ -196,7 +213,7 @@ pub mod backend;
 pub mod wasm;
 
 use alloc::borrow::Cow;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 
 use backend::{Backend, Twin};
@@ -933,9 +950,24 @@ enum State {
     Lost,
 }
 
+/// One flushed batch waiting for its fence: each context's highest seqno
+/// run in it, in the order the contexts first ran.
+struct Fenced {
+    fence: u32,
+    retire: Vec<(u32, u64)>,
+}
+
 pub struct Executor<B: Backend> {
     backend: B,
     contexts: BTreeMap<u32, State>,
+    /// The submits run since the last `flush`.
+    open: Vec<(u32, u64)>,
+    /// Flushed batches whose fences have not signaled, oldest first.
+    fenced: VecDeque<Fenced>,
+    /// Answers `poll` has decided and not handed out yet.
+    ready: VecDeque<Completion>,
+    /// The last command the executor issued was a synchronous readback.
+    ends_in_read: bool,
     /// The renderer has been found to meet `REQUIRED_LIMITS`.
     limits_met: bool,
     /// The bytes every live context's tables are accounted at (Ruling F9).
@@ -949,6 +981,10 @@ impl<B: Backend> Executor<B> {
         Executor {
             backend,
             contexts: BTreeMap::new(),
+            open: Vec::new(),
+            fenced: VecDeque::new(),
+            ready: VecDeque::new(),
+            ends_in_read: false,
             limits_met: false,
             persistent: 0,
             ceiling: PERSISTENT_CEILING,
@@ -977,8 +1013,10 @@ impl<B: Backend> Executor<B> {
     /// Handle one submission record. `record` is the kernel's submission
     /// record; `stream` holds the command bytes the shell copied, in order,
     /// from the record's stream extents into executor memory (empty for a
-    /// control record).
-    pub fn handle_record(&mut self, record: &[u8], stream: &[u8]) -> Completion {
+    /// control record). Returns the record's completion, or `None` for a
+    /// submit that ran: its `Retired` comes from `poll` once the GPU has
+    /// completed it (module docs).
+    pub fn handle_record(&mut self, record: &[u8], stream: &[u8]) -> Option<Completion> {
         let view = match decode_submission(record) {
             Ok(view) if view.encoded_len == record.len() => view,
             _ => {
@@ -987,17 +1025,127 @@ impl<B: Backend> Executor<B> {
                 // context the header names, if it names one.
                 let context = le_u32(record, 4).unwrap_or(0);
                 let seqno = le_u64(record, 8).unwrap_or(0);
-                return self.fault(context, seqno, EPROTO);
+                return Some(self.fault(context, seqno, EPROTO));
             }
         };
         let header = view.header;
         if header.kind != SubmissionKind::Submit && !stream.is_empty() {
-            return self.fault(header.context, header.seqno, EPROTO);
+            return Some(self.fault(header.context, header.seqno, EPROTO));
         }
         match header.kind {
-            SubmissionKind::ContextCreate => self.create(header),
-            SubmissionKind::ContextDestroy => self.destroy(header),
-            SubmissionKind::Submit => self.submit(&view, stream),
+            SubmissionKind::ContextCreate => Some(self.create(header)),
+            SubmissionKind::ContextDestroy => Some(self.destroy(header)),
+            SubmissionKind::Submit => {
+                let done = self.submit(&view, stream);
+                if done.kind != CompletionKind::Retired {
+                    return Some(done);
+                }
+                match self.open.iter_mut().find(|(context, _)| *context == done.context) {
+                    Some(entry) => entry.1 = entry.1.max(done.seqno),
+                    None => self.open.push((done.context, done.seqno)),
+                }
+                None
+            }
+            // Protocol 2 kinds whose executor side a later slice 5 task
+            // adds (BOs in Task 6, display records in Task 8a).
+            SubmissionKind::BoCreate | SubmissionKind::BoDestroy | SubmissionKind::Display => {
+                Some(self.fault(header.context, header.seqno, EPROTO))
+            }
+        }
+    }
+
+    /// End a pump's batch (module docs): fence the submits run since the
+    /// last flush, or retire them at once after a synchronous readback.
+    pub fn flush(&mut self) {
+        if self.open.is_empty() {
+            return;
+        }
+        let retire = core::mem::take(&mut self.open);
+        if self.ends_in_read {
+            // The renderer runs commands in order, so a read that has
+            // returned waited for every earlier batch too.
+            while let Some(batch) = self.fenced.pop_front() {
+                self.backend.fence_delete(batch.fence);
+                self.queue_retired(&batch.retire);
+            }
+            self.queue_retired(&retire);
+            return;
+        }
+        match self.backend.fence_insert() {
+            Ok(fence) => self.fenced.push_back(Fenced { fence, retire }),
+            Err(status) => {
+                let status = if self.backend.is_lost() { EIO } else { errno(status) };
+                self.lose_all(status, &retire);
+            }
+        }
+    }
+
+    /// Up to `max` decided completions: the `Retired` answers of every
+    /// batch whose fence has signaled, oldest batch first, and the
+    /// `ContextLost` answers of a lost renderer.
+    pub fn poll(&mut self, max: usize) -> Vec<Completion> {
+        while let Some(batch) = self.fenced.front() {
+            match self.backend.fence_status(batch.fence) {
+                0 => break,
+                status if status < 0 => {
+                    self.lose_all(EIO, &[]);
+                    break;
+                }
+                _ => {
+                    let batch = self.fenced.pop_front().expect("front exists");
+                    self.backend.fence_delete(batch.fence);
+                    self.queue_retired(&batch.retire);
+                }
+            }
+        }
+        let n = max.min(self.ready.len());
+        self.ready.drain(..n).collect()
+    }
+
+    /// Fenced batches and decided answers not yet polled: while nonzero,
+    /// the shell keeps polling.
+    pub fn pending(&self) -> u32 {
+        (self.fenced.len() + self.ready.len()) as u32
+    }
+
+    fn queue_retired(&mut self, retire: &[(u32, u64)]) {
+        self.ready.extend(
+            retire
+                .iter()
+                .map(|&(context, seqno)| Completion {
+                    kind: CompletionKind::Retired,
+                    context,
+                    seqno,
+                    status: 0,
+                    aux: 0,
+                    time_us: 0,
+                }),
+        );
+    }
+
+    /// The renderer can no longer say when work completes: fault every live
+    /// context, and answer every destroyed context with unanswered work
+    /// (`also` included) `ContextLost`, so the kernel releases its pins.
+    fn lose_all(&mut self, status: i32, also: &[(u32, u64)]) {
+        let mut lost: BTreeSet<u32> = self
+            .contexts
+            .iter()
+            .filter(|(_, state)| matches!(state, State::Live(_)))
+            .map(|(&context, _)| context)
+            .collect();
+        for batch in core::mem::take(&mut self.fenced) {
+            self.backend.fence_delete(batch.fence);
+            lost.extend(batch.retire.iter().map(|&(context, _)| context));
+        }
+        lost.extend(also.iter().chain(&self.open).map(|&(context, _)| context));
+        self.open.clear();
+        for context in lost {
+            if matches!(self.contexts.get(&context), Some(State::Lost)) {
+                // Already answered ContextLost when it faulted.
+                continue;
+            }
+            let done = self.fault(context, 0, status);
+            self.ready.push_back(done);
         }
     }
 
@@ -1076,7 +1224,8 @@ impl<B: Backend> Executor<B> {
     }
 
     /// The kernel queues a destroy after the context's work, so everything
-    /// before it has already been answered.
+    /// before it has run. Its `Retired` answers may still be waiting for a
+    /// fence; they stay, since the kernel releases the work's pins on them.
     fn destroy(&mut self, h: SubmissionHeader) -> Completion {
         match self.contexts.remove(&h.context) {
             Some(State::Live(live)) => {
@@ -1230,6 +1379,8 @@ impl<B: Backend> Executor<B> {
         let mut dst: Vec<Extent> = Vec::new();
         let mut interfaces = interfaces.iter();
         for command in commands {
+            // Only a read that returned leaves nothing queued behind it.
+            self.ends_in_read = false;
             match *command {
                 Command::Viewport { x, y, w, h } => self.backend.viewport(context, x, y, w, h),
                 Command::ClearColor { r, g, b, a } => {
@@ -1241,6 +1392,7 @@ impl<B: Backend> Executor<B> {
                     self.backend
                         .read_pixels(context, x, y, w, h, &dst)
                         .map_err(errno)?;
+                    self.ends_in_read = true;
                 }
                 Command::SurfaceCreate {
                     surface,
@@ -1356,6 +1508,7 @@ impl<B: Backend> Executor<B> {
                     if let Some(twin) = twins_of(stores, buffer)?.next() {
                         covering(view, entry, u64::from(size), &mut dst)?;
                         self.backend.read_buffer(context, buffer, twin, offset, &dst).map_err(errno)?;
+                        self.ends_in_read = true;
                     }
                 }
                 Command::ProgramCreate(p) => {
@@ -1566,7 +1719,9 @@ impl<B: Backend> Executor<B> {
         }
     }
 
-    /// Fault `context` (if it exists) and answer `ContextLost`.
+    /// Fault `context` (if it exists) and answer `ContextLost`, which also
+    /// covers its submits still waiting for a fence: their `Retired`
+    /// answers are dropped.
     fn fault(&mut self, context: u32, seqno: u64, status: i32) -> Completion {
         if let Some(state) = self.contexts.get_mut(&context) {
             if let State::Live(live) = state {
@@ -1575,11 +1730,19 @@ impl<B: Backend> Executor<B> {
             }
             *state = State::Lost;
         }
+        self.open.retain(|&(c, _)| c != context);
+        for batch in &mut self.fenced {
+            batch.retire.retain(|&(c, _)| c != context);
+        }
+        self.ready
+            .retain(|done| !(done.kind == CompletionKind::Retired && done.context == context));
         Completion {
             kind: CompletionKind::ContextLost,
             context,
             seqno,
             status,
+            aux: 0,
+            time_us: 0,
         }
     }
 }
@@ -1590,6 +1753,8 @@ fn completion(kind: CompletionKind, h: SubmissionHeader, status: i32) -> Complet
         context: h.context,
         seqno: h.seqno,
         status,
+        aux: 0,
+        time_us: 0,
     }
 }
 

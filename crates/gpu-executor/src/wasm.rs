@@ -256,6 +256,13 @@ unsafe extern "C" {
     fn import_bind_framebuffer(context: u32, framebuffer: u32);
     #[link_name = "is_lost"]
     fn import_is_lost() -> i32;
+    /// A fence id (nonzero), or a negative errno.
+    #[link_name = "fence_insert"]
+    fn import_fence_insert() -> i32;
+    #[link_name = "fence_status"]
+    fn import_fence_status(fence: u32) -> i32;
+    #[link_name = "fence_delete"]
+    fn import_fence_delete(fence: u32);
 }
 
 fn status(code: i32) -> Result<(), i32> {
@@ -564,6 +571,20 @@ impl Backend for ImportBackend {
     fn parameter(&mut self, pname: u32, index: u32) -> f64 {
         unsafe { import_get_parameter(pname, index) }
     }
+    fn fence_insert(&mut self) -> Result<u32, i32> {
+        match unsafe { import_fence_insert() } {
+            fence if fence > 0 => Ok(fence as u32),
+            // 0 names no fence: a shell defect, reported as a failure.
+            0 => Err(-(Errno::EIO as i32)),
+            status => Err(status),
+        }
+    }
+    fn fence_status(&mut self, fence: u32) -> i32 {
+        unsafe { import_fence_status(fence) }
+    }
+    fn fence_delete(&mut self, fence: u32) {
+        unsafe { import_fence_delete(fence) }
+    }
 }
 
 struct Global<T>(UnsafeCell<T>);
@@ -642,8 +663,9 @@ pub extern "C" fn ge_free(ptr: u32, len: u32) {
     }
 }
 
-/// Handle one submission record and write its 24-byte completion to
-/// `out_ptr`. Returns the bytes written, or `-EFAULT` (writing nothing) if
+/// Handle one submission record and write its completion, if it has one
+/// now, to `out_ptr`. Returns `COMPLETION_SIZE`, 0 for a submit that ran
+/// (its `Retired` comes from `ge_poll`), or `-EFAULT` (writing nothing) if
 /// any range is not inside a live allocation.
 #[unsafe(no_mangle)]
 pub extern "C" fn ge_handle(
@@ -663,11 +685,44 @@ pub extern "C" fn ge_handle(
         return EFAULT;
     };
     let executor = unsafe { &mut *EXECUTOR.0.get() };
-    let completion = executor.handle_record(record, stream);
+    let Some(completion) = executor.handle_record(record, stream) else {
+        return 0;
+    };
     let out =
         unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, COMPLETION_SIZE) };
     match encode_completion(out, &completion) {
         Ok(written) => written as i32,
         Err(_) => EFAULT,
     }
+}
+
+/// End the pump's batch (`Executor::flush`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_flush() {
+    unsafe { &mut *EXECUTOR.0.get() }.flush();
+}
+
+/// Write up to `cap / COMPLETION_SIZE` decided completions to `out_ptr`;
+/// returns the bytes written, or `-EFAULT` (polling nothing) if the range
+/// is not inside a live allocation.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_poll(out_ptr: u32, cap: u32) -> i32 {
+    if cap != 0 && !inside_allocation(out_ptr, cap) {
+        return EFAULT;
+    }
+    let executor = unsafe { &mut *EXECUTOR.0.get() };
+    let done = executor.poll(cap as usize / COMPLETION_SIZE);
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, done.len() * COMPLETION_SIZE) };
+    for (bytes, completion) in out.chunks_exact_mut(COMPLETION_SIZE).zip(&done) {
+        if encode_completion(bytes, completion).is_err() {
+            return EFAULT;
+        }
+    }
+    out.len() as i32
+}
+
+/// Whether the shell must poll again (`Executor::pending`).
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_pending() -> u32 {
+    unsafe { &*EXECUTOR.0.get() }.pending()
 }

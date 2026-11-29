@@ -23,14 +23,20 @@ import {
   KGPU_COMPLETION_SIZE,
   KGPU_EXTENT_SIZE,
   KGPU_RECORD_FIELDS,
+  KGPU_MAX_PAYLOAD,
+  KGPU_SUBMISSION_BO_CREATE,
   KGPU_SUBMISSION_CONTEXT_CREATE,
   KGPU_SUBMISSION_HEADER_SIZE,
   KGPU_SUBMISSION_SUBMIT,
 } from '../src/generated/abi';
 import { RecordAssembler } from '../src/kgpu/records';
 import { ByteRing, RING_DATA_BYTES } from '../src/device-worker/ring';
-import { startGpuWorker } from '../src/kgpu/gpu-worker';
-import { GPU_WORKER_INIT, GPU_WORKER_READY, type GpuWorkerReport } from '../src/kgpu/protocol';
+import { GpuShell, startGpuWorker } from '../src/kgpu/gpu-worker';
+import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
+import { createWebGL2Context } from './support/kgpu-webgl2-double';
+import {
+  GPU_EXECUTOR_INITIAL_PAGES, GPU_EXECUTOR_MAX_PAGES, GPU_WORKER_INIT, GPU_WORKER_READY, type GpuWorkerReport,
+} from '../src/kgpu/protocol';
 
 const root = resolve(import.meta.dirname, '../..');
 const ENODEV = 19, EIO = 5;
@@ -67,6 +73,7 @@ beforeAll(async () => {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }
     fs.writeFile('/bin/kgpu-egl-state', grouped(new URL('./fixtures/kgpu-egl-state.c', import.meta.url), [glArchive]), 0o755);
+    fs.writeFile('/bin/kgpu-egl-finish', grouped(new URL('./fixtures/kgpu-egl-finish.c', import.meta.url), [glArchive]), 0o755);
     writeFileSync(image, await fs.saveImage());
   } finally { fs.reset(); }
 }, 300_000);
@@ -131,7 +138,10 @@ describe('kgpu host', () => {
     // hold drained records until the GPU worker made room.
     expect(r.status.submittedBytes).toBeGreaterThan(3 * RING_DATA_BYTES);
     expect(r.status.ringFullStalls).toBeGreaterThan(0);
-    expect(r.status.completions).toBeGreaterThanOrEqual(201);
+    // Protocol 2 retires per batch: one Retired per context per pump's
+    // fence, so far fewer completions than the 201 records.
+    expect(r.status.completions).toBeGreaterThanOrEqual(2);
+    expect(r.status.completions).toBeLessThan(201);
     expect(r.pinnedAfter).toBe(0);
   }, 240_000);
 
@@ -295,6 +305,22 @@ describe('kandelo-gl on the kgpu host', () => {
     expect(r.status.workersStarted).toBe(0);
   }, 240_000);
 
+  it('glfinish_waits_for_gpu_completion', async () => {
+    // ES 2.0.25 §5.1 (ruling F13): a submit retires when its fence signals,
+    // so glFinish returns only once the GPU has completed the clear. The
+    // double holds every fence 200 ms. A batch ending in a synchronous
+    // readback retires with no fence, so glReadPixels does not wait it.
+    const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-finish', double: '?fences=hold200' });
+    expect(r.code, r.stdout).toBe(0);
+    const [[finish]] = lines(r.stdout, 'finish') as number[][];
+    const [[readback]] = lines(r.stdout, 'readback') as number[][];
+    expect(finish).toBeGreaterThanOrEqual(190);
+    expect(readback).toBeLessThan(190);
+    expect(r.stdout.endsWith('finish ok\n')).toBe(true);
+    expect(r.pinnedAfter).toBe(0);
+    expect(r.status.resets).toBe(0);
+  }, 240_000);
+
   it('egl_scissored_masked_clear_reads_back', async () => {
     const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-state' });
     expect(r.code, r.stdout).toBe(0);
@@ -379,6 +405,25 @@ describe('kgpu record assembly', () => {
     }
   });
 
+  it('counts a protocol 2 payload, padded to 4 bytes, in the record length', () => {
+    // A BoCreate record: header and a 6-byte payload padded to 8.
+    const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + 8), view = new DataView(record.buffer);
+    view.setUint32(KGPU_RECORD_FIELDS.submission.kind, KGPU_SUBMISSION_BO_CREATE, true);
+    view.setUint32(KGPU_RECORD_FIELDS.submission.payloadLen, 6, true);
+    const next = submit(1, 2, 1);
+    const assembler = new RecordAssembler();
+    assembler.append(record.subarray(0, KGPU_SUBMISSION_HEADER_SIZE + 4));
+    expect(assembler.next()).toBeNull();
+    assembler.append(record.subarray(KGPU_SUBMISSION_HEADER_SIZE + 4));
+    assembler.append(next);
+    expect(assembler.next()).toEqual(record);
+    expect(assembler.next()).toEqual(next);
+    view.setUint32(KGPU_RECORD_FIELDS.submission.payloadLen, KGPU_MAX_PAYLOAD + 1, true);
+    const bad = new RecordAssembler();
+    bad.append(record);
+    expect(() => bad.next()).toThrow(/payload/);
+  });
+
   it('refuses a record whose counts exceed the wire limits', () => {
     const bad = submit(1, 1, 0);
     new DataView(bad.buffer).setUint32(KGPU_RECORD_FIELDS.submission.bufferCount, 65, true);
@@ -435,9 +480,9 @@ describe('GPU worker uploads', () => {
       view.setUint32(f.submission.context, context, true);
       return handle(record);
     };
-    /** Submit `words` records (op, payload words) for `context`, with one
-     * buffer of `access` over `extents` ([offset, len] pairs). */
-    const submit = (context: number, records: [number, number[]][], access: number, extents: [number, number][]) => {
+    /** A submit of `words` records (op, payload words) for `context`, with
+     * one buffer of `access` over `extents` ([offset, len] pairs). */
+    const submitRecord = (context: number, records: [number, number[]][], access: number, extents: [number, number][]) => {
       const length = 16 + records.reduce((n, [, w]) => n + 8 + 4 * w.length, 0);
       const stream = new DataView(groupMemory.buffer, streamAt, length);
       stream.setUint32(0, 0x5547_4b4b, true); stream.setUint16(4, STREAM_VERSION, true);
@@ -465,8 +510,10 @@ describe('GPU worker uploads', () => {
         r += KGPU_EXTENT_SIZE;
       }
       streamAt += 1024;
-      return handle(record);
+      return record;
     };
+    const submit = (context: number, records: [number, number[]][], access: number, extents: [number, number][]) =>
+      handle(submitRecord(context, records, access, extents));
     /** A 2D texture 5 and its level 0 image from buffer 0. */
     const upload = (context: number, format: number, type: number, width: number, height: number, extents: [number, number][]) =>
       submit(context, [[OP_TEXTURE_CREATE, [5, TEXTURE_2D]],
@@ -526,5 +573,75 @@ describe('GPU worker uploads', () => {
     expect(await w.submit(5, [[OP_ATTRIB_POINTER, [2, 1, 2, FLOAT, 0, 6, 0]]], KGPU_ACCESS_READ, [[0x200, 8]]))
       .toEqual([KGPU_COMPLETION_CONTEXT_LOST, 5, -EINVAL]);
     w.close();
+  }, 120_000);
+
+  it('renderer_loss_in_poll_reported_after_return', async () => {
+    // Review M4. The shell runs here over the double, whose second sync
+    // status query (the poll timer's; the first follows the pump's run)
+    // loses the context: the loss event fires inside the executor's
+    // `fence_status` import. The shell must report itself failed only once
+    // the executor has returned, as a pump does.
+    const double = createWebGL2Context() as unknown as KgpuWebgl2Context;
+    let inside = false, queries = 0;
+    const gl = new Proxy(double.gl as object, {
+      get(target, key) {
+        const value = Reflect.get(target, key);
+        if (key !== 'getSyncParameter') return typeof value === 'function' ? value.bind(target) : value;
+        return (sync: unknown, pname: number) => {
+          if (++queries === 2) {
+            inside = true;
+            try { double.canvas.dispatchEvent(new Event('kgpu-test-lose')); } finally { inside = false; }
+          }
+          return (value as (s: unknown, p: number) => unknown).call(target, sync, pname);
+        };
+      },
+    });
+    const failures: { message: string; inside: boolean }[] = [];
+    const submissions = ByteRing.create();
+    const memory = new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES });
+    const channel = new MessageChannel();
+    let shell: GpuShell | null = null;
+    const backend = createWebgl2Backend({ gl: gl as KgpuWebgl2Context['gl'], canvas: double.canvas }, () => shell!.rendererLost());
+    shell = new GpuShell({
+      type: GPU_WORKER_INIT, groupMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
+      submissions: submissions.buffer, completions: ByteRing.create().buffer, port: channel.port2, renderer: 'webgl2',
+    }, backend, memory, error => failures.push({ message: String((error as Error).message), inside }));
+    const { instance } = await WebAssembly.instantiate(readFileSync(join(root, 'local-binaries/kandelo_gpu_executor32.wasm')),
+      { env: { memory }, kgpu_backend: shell.imports() });
+    shell.attach(instance.exports as never);
+    // A context, then a stream that clears a surface (no readback, so its
+    // batch is fenced). The stream sits at offset 0 of the group backing.
+    const create = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE);
+    new DataView(create.buffer).setUint32(f.submission.kind, KGPU_SUBMISSION_CONTEXT_CREATE, true);
+    new DataView(create.buffer).setUint32(f.submission.context, 1, true);
+    const words: [number, number[]][] = [[OP_SURFACE_CREATE, [1, 4, 4, 0]], [OP_SURFACE_BIND, [1]], [3, [0x4000]]];
+    const length = 16 + words.reduce((n, [, w]) => n + 8 + 4 * w.length, 0);
+    const stream = new DataView((shell.init.groupMemory as WebAssembly.Memory).buffer, 0, length);
+    stream.setUint32(0, 0x5547_4b4b, true); stream.setUint16(4, STREAM_VERSION, true);
+    stream.setUint32(8, 1, true); stream.setUint32(12, length - 16, true);
+    let at = 16;
+    for (const [op, payload] of words) {
+      stream.setUint16(at, op, true); stream.setUint32(at + 4, 4 * payload.length, true);
+      payload.forEach((w, i) => stream.setUint32(at + 8 + 4 * i, w, true));
+      at += 8 + 4 * payload.length;
+    }
+    const submit = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + KGPU_EXTENT_SIZE), view = new DataView(submit.buffer);
+    view.setUint32(f.submission.kind, KGPU_SUBMISSION_SUBMIT, true);
+    view.setUint32(f.submission.context, 1, true);
+    view.setBigUint64(f.submission.seqno, 1n, true);
+    view.setUint32(f.submission.streamExtentCount, 1, true);
+    view.setUint32(KGPU_SUBMISSION_HEADER_SIZE + f.extent.len, length, true);
+    expect(submissions.push(create)).toBe(true);
+    expect(submissions.push(submit)).toBe(true);
+    shell.pump();
+    expect(queries).toBe(1);
+    expect(failures).toEqual([]);
+    for (const deadline = Date.now() + 30_000; failures.length === 0;) {
+      if (Date.now() > deadline) throw Error(`no failure after ${queries} status queries`);
+      await new Promise(resolve => setTimeout(resolve, 2));
+    }
+    expect(queries).toBe(2);
+    expect(failures).toEqual([{ message: 'WebGL context lost', inside: false }]);
+    channel.port1.close(); channel.port2.close();
   }, 120_000);
 });

@@ -16,29 +16,49 @@
 //! and the host reads exactly those ranges; a guest address is never a
 //! backing offset.
 //!
-//! Wire layout (little-endian):
+//! Wire layout, protocol version 2 (little-endian):
 //!
 //! ```text
 //! submission  header { kind u32, context u32, seqno u64,
-//!                      stream_extent_count u32, buffer_count u32 }   24
+//!                      stream_extent_count u32, buffer_count u32,
+//!                      payload_len u32, pad u32 }                      32
 //!             stream_extent_count * Extent                           16 each
-//!             per buffer { access u32, extent_count u32 } + Extents
-//! completion  { kind u32, context u32, seqno u64, status i32, pad u32 } 24
+//!             per buffer { access u32, extent_count u32, bo u32,
+//!                          pad u32 } + Extents                         16 + 16 each
+//!             payload_len bytes, zero-padded to a multiple of 4
+//! completion  { kind u32, context u32, seqno u64, status i32,
+//!               aux u32, time_us u64 }                                 32
 //! ```
+//!
+//! Which parts a record carries depends on its kind: a `Submit` has a
+//! stream and buffers; `BoCreate` a payload; `Display` buffers and a
+//! payload; `ContextCreate`, `ContextDestroy` and `BoDestroy` nothing
+//! beyond the header. A buffer entry is guest memory (`bo` 0, READ/WRITE
+//! extents), a CPU-tier BO (READ/WRITE extents and its `bo`), or a kgpu BO
+//! (`KGPU_ACCESS_BO`, no extents, its `bo`).
+//!
+//! Protocol 2 defines every record of Rust GPU slice 5 at once
+//! (docs/plans/2026-11-29-rust-gpu-slice5-plan.md, ruling G7); a host or
+//! executor that does not yet implement a kind refuses it as malformed.
 //!
 //! Decoding treats input as hostile: every count is bounded, all arithmetic
 //! is checked, and malformed input yields a `RecordError`, never a panic.
 
-pub const KGPU_PROTOCOL_VERSION: u32 = 1;
+pub const KGPU_PROTOCOL_VERSION: u32 = 2;
 
 pub const KGPU_ACCESS_READ: u32 = 1;
 pub const KGPU_ACCESS_WRITE: u32 = 2;
+/// Marks a kgpu BO entry: device storage named by `bo`, with no extents.
+pub const KGPU_ACCESS_BO: u32 = 4;
 pub const KGPU_MAX_BUFFERS: u32 = 64;
 pub const KGPU_MAX_STREAM: u32 = 1 << 20;
 /// Upper bound on extents in one range. A maximal stream over 4 KiB pages
 /// needs 256; the headroom lets the kernel report fragmentation as an error
 /// of its own instead of the decoder rejecting a legitimate record.
 pub const KGPU_MAX_EXTENTS: u32 = 4096;
+/// Upper bound on a record's inline payload. The largest planned payload
+/// is a display gamma update (768 16-bit entries and a small header).
+pub const KGPU_MAX_PAYLOAD: u32 = 4096;
 
 pub const KGPU_OP_CONTEXT_CREATE: i32 = 1;
 pub const KGPU_OP_CONTEXT_DESTROY: i32 = 2;
@@ -115,10 +135,10 @@ pub struct Extent {
     pub pad: u32,
 }
 
-pub const SUBMISSION_HEADER_SIZE: usize = 24;
-pub const BUFFER_HEADER_SIZE: usize = 8;
+pub const SUBMISSION_HEADER_SIZE: usize = 32;
+pub const BUFFER_HEADER_SIZE: usize = 16;
 pub const EXTENT_SIZE: usize = 16;
-pub const COMPLETION_SIZE: usize = 24;
+pub const COMPLETION_SIZE: usize = 32;
 
 /// The submission record header's wire layout. The codec reads every field
 /// at its `offset_of!` here, and `cargo xtask dump-abi` generates the host's
@@ -131,6 +151,9 @@ pub struct SubmissionHeaderWire {
     pub seqno: u64,
     pub stream_extent_count: u32,
     pub buffer_count: u32,
+    /// Inline payload bytes after the buffers (padding excluded).
+    pub payload_len: u32,
+    pub pad: u32,
 }
 
 /// One buffer-table entry's header on the wire; its extents follow.
@@ -138,6 +161,9 @@ pub struct SubmissionHeaderWire {
 pub struct BufferHeaderWire {
     pub access: u32,
     pub extent_count: u32,
+    /// The kernel `BoId` of a BO entry; 0 for guest memory.
+    pub bo: u32,
+    pub pad: u32,
 }
 
 /// A completion record's wire layout (see `SubmissionHeaderWire`).
@@ -147,7 +173,10 @@ pub struct CompletionWire {
     pub context: u32,
     pub seqno: u64,
     pub status: i32,
-    pub pad: u32,
+    /// Kind-specific: a `Retired` carries the session's readback count.
+    pub aux: u32,
+    /// Kind-specific: a `Vblank` carries its time, in microseconds.
+    pub time_us: u64,
 }
 
 const _: () = {
@@ -163,6 +192,9 @@ pub enum SubmissionKind {
     Submit = 1,
     ContextCreate = 2,
     ContextDestroy = 3,
+    BoCreate = 4,
+    BoDestroy = 5,
+    Display = 6,
 }
 
 impl SubmissionKind {
@@ -171,8 +203,23 @@ impl SubmissionKind {
             1 => Some(Self::Submit),
             2 => Some(Self::ContextCreate),
             3 => Some(Self::ContextDestroy),
+            4 => Some(Self::BoCreate),
+            5 => Some(Self::BoDestroy),
+            6 => Some(Self::Display),
             _ => None,
         }
+    }
+
+    fn carries_stream(self) -> bool {
+        self == Self::Submit
+    }
+
+    fn carries_buffers(self) -> bool {
+        matches!(self, Self::Submit | Self::Display)
+    }
+
+    fn carries_payload(self) -> bool {
+        matches!(self, Self::BoCreate | Self::Display)
     }
 }
 
@@ -182,6 +229,7 @@ pub enum CompletionKind {
     Retired = 1,
     ContextLost = 2,
     ContextReady = 3,
+    Vblank = 4,
 }
 
 impl CompletionKind {
@@ -190,6 +238,7 @@ impl CompletionKind {
             1 => Some(Self::Retired),
             2 => Some(Self::ContextLost),
             3 => Some(Self::ContextReady),
+            4 => Some(Self::Vblank),
             _ => None,
         }
     }
@@ -199,9 +248,10 @@ impl CompletionKind {
 pub enum RecordError {
     Truncated,
     UnknownKind(u32),
-    /// A count exceeds `KGPU_MAX_BUFFERS` or `KGPU_MAX_EXTENTS`.
+    /// A count exceeds `KGPU_MAX_BUFFERS`, `KGPU_MAX_EXTENTS` or
+    /// `KGPU_MAX_PAYLOAD`.
     TooMany,
-    /// Non-submit records carry no extents or buffers.
+    /// The record carries a part its kind has none of, or a nonzero pad.
     UnexpectedPayload,
     BadAccess(u32),
     /// The caller's output buffer is too small.
@@ -219,6 +269,8 @@ pub struct SubmissionHeader {
 #[derive(Clone, Copy, Debug)]
 pub struct BufferSpec<'a> {
     pub access: u32,
+    /// The kernel `BoId` for a BO entry; 0 for guest memory.
+    pub bo: u32,
     pub extents: &'a [Extent],
 }
 
@@ -259,19 +311,29 @@ pub fn encode_submission(
     header: &SubmissionHeader,
     stream: &[Extent],
     buffers: &[BufferSpec<'_>],
+    payload: &[u8],
 ) -> Result<usize, RecordError> {
-    if stream.len() > KGPU_MAX_EXTENTS as usize || buffers.len() > KGPU_MAX_BUFFERS as usize {
+    if stream.len() > KGPU_MAX_EXTENTS as usize
+        || buffers.len() > KGPU_MAX_BUFFERS as usize
+        || payload.len() > KGPU_MAX_PAYLOAD as usize
+    {
         return Err(RecordError::TooMany);
     }
-    if header.kind != SubmissionKind::Submit && (!stream.is_empty() || !buffers.is_empty()) {
+    let kind = header.kind;
+    if (!kind.carries_stream() && !stream.is_empty())
+        || (!kind.carries_buffers() && !buffers.is_empty())
+        || (!kind.carries_payload() && !payload.is_empty())
+    {
         return Err(RecordError::UnexpectedPayload);
     }
     let mut w = Writer { out, pos: 0 };
-    w.u32(header.kind as u32)?;
+    w.u32(kind as u32)?;
     w.u32(header.context)?;
     w.u64(header.seqno)?;
     w.u32(stream.len() as u32)?;
     w.u32(buffers.len() as u32)?;
+    w.u32(payload.len() as u32)?;
+    w.u32(0)?;
     for e in stream {
         w.extent(e)?;
     }
@@ -279,20 +341,37 @@ pub fn encode_submission(
         if b.extents.len() > KGPU_MAX_EXTENTS as usize {
             return Err(RecordError::TooMany);
         }
-        if !valid_access(b.access) {
+        if !valid_entry(b.access, b.bo, b.extents.len() as u32) {
             return Err(RecordError::BadAccess(b.access));
         }
         w.u32(b.access)?;
         w.u32(b.extents.len() as u32)?;
+        w.u32(b.bo)?;
+        w.u32(0)?;
         for e in b.extents {
             w.extent(e)?;
         }
     }
+    w.put(payload)?;
+    w.put(&[0u8; 3][..padding(payload.len())])?;
     Ok(w.pos)
 }
 
-fn valid_access(a: u32) -> bool {
-    a != 0 && a & !(KGPU_ACCESS_READ | KGPU_ACCESS_WRITE) == 0
+/// The zero bytes that round a payload of `len` up to a multiple of 4.
+fn padding(len: usize) -> usize {
+    (4 - len % 4) % 4
+}
+
+/// A buffer entry is READ and/or WRITE guest memory or CPU-BO extents, or
+/// a kgpu BO entry (`KGPU_ACCESS_BO`, optionally with READ/WRITE) that
+/// names a BO and has no extents.
+fn valid_entry(access: u32, bo: u32, extent_count: u32) -> bool {
+    const RW: u32 = KGPU_ACCESS_READ | KGPU_ACCESS_WRITE;
+    if access & KGPU_ACCESS_BO != 0 {
+        access & !(RW | KGPU_ACCESS_BO) == 0 && bo != 0 && extent_count == 0
+    } else {
+        access != 0 && access & !RW == 0
+    }
 }
 
 fn rd_u32(b: &[u8], at: usize) -> Result<u32, RecordError> {
@@ -325,6 +404,8 @@ pub struct SubmissionView<'a> {
     bytes: &'a [u8],
     stream_extents: u32,
     buffer_count: u32,
+    payload_at: usize,
+    payload_len: usize,
     /// Total bytes the record occupies; trailing input is ignored.
     pub encoded_len: usize,
 }
@@ -332,6 +413,7 @@ pub struct SubmissionView<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct BufferView<'a> {
     pub access: u32,
+    pub bo: u32,
     bytes: &'a [u8],
     extents_at: usize,
     extent_count: u32,
@@ -343,6 +425,10 @@ impl SubmissionView<'_> {
     }
     pub fn buffer_count(&self) -> u32 {
         self.buffer_count
+    }
+    /// The inline payload, without its padding.
+    pub fn payload(&self) -> &[u8] {
+        &self.bytes[self.payload_at..self.payload_at + self.payload_len]
     }
     pub fn stream_extent(&self, i: u32) -> Option<Extent> {
         if i >= self.stream_extents {
@@ -357,18 +443,20 @@ impl SubmissionView<'_> {
     /// Buffers are variable-length, so lookup walks from the start; counts
     /// are bounded by `KGPU_MAX_BUFFERS`.
     pub fn buffer(&self, index: u32) -> Option<BufferView<'_>> {
+        use core::mem::offset_of;
         if index >= self.buffer_count {
             return None;
         }
         let mut at = SUBMISSION_HEADER_SIZE + self.stream_extents as usize * EXTENT_SIZE;
         let mut i = 0;
         loop {
-            let access = rd_u32(self.bytes, at).ok()?;
-            let n = rd_u32(self.bytes, at + 4).ok()?;
+            let access = rd_u32(self.bytes, at + offset_of!(BufferHeaderWire, access)).ok()?;
+            let n = rd_u32(self.bytes, at + offset_of!(BufferHeaderWire, extent_count)).ok()?;
             let extents_at = at + BUFFER_HEADER_SIZE;
             if i == index {
                 return Some(BufferView {
                     access,
+                    bo: rd_u32(self.bytes, at + offset_of!(BufferHeaderWire, bo)).ok()?,
                     bytes: self.bytes,
                     extents_at,
                     extent_count: n,
@@ -395,16 +483,26 @@ impl BufferView<'_> {
 pub fn decode_submission(bytes: &[u8]) -> Result<SubmissionView<'_>, RecordError> {
     use core::mem::offset_of;
     type H = SubmissionHeaderWire;
+    type B = BufferHeaderWire;
     let kind_raw = rd_u32(bytes, offset_of!(H, kind))?;
     let kind = SubmissionKind::from_u32(kind_raw).ok_or(RecordError::UnknownKind(kind_raw))?;
     let context = rd_u32(bytes, offset_of!(H, context))?;
     let seqno = rd_u64(bytes, offset_of!(H, seqno))?;
     let stream_extents = rd_u32(bytes, offset_of!(H, stream_extent_count))?;
     let buffer_count = rd_u32(bytes, offset_of!(H, buffer_count))?;
-    if stream_extents > KGPU_MAX_EXTENTS || buffer_count > KGPU_MAX_BUFFERS {
+    let payload_len = rd_u32(bytes, offset_of!(H, payload_len))?;
+    let pad = rd_u32(bytes, offset_of!(H, pad))?;
+    if stream_extents > KGPU_MAX_EXTENTS
+        || buffer_count > KGPU_MAX_BUFFERS
+        || payload_len > KGPU_MAX_PAYLOAD
+    {
         return Err(RecordError::TooMany);
     }
-    if kind != SubmissionKind::Submit && (stream_extents != 0 || buffer_count != 0) {
+    if pad != 0
+        || (!kind.carries_stream() && stream_extents != 0)
+        || (!kind.carries_buffers() && buffer_count != 0)
+        || (!kind.carries_payload() && payload_len != 0)
+    {
         return Err(RecordError::UnexpectedPayload);
     }
     let mut at = SUBMISSION_HEADER_SIZE
@@ -414,12 +512,16 @@ pub fn decode_submission(bytes: &[u8]) -> Result<SubmissionView<'_>, RecordError
         return Err(RecordError::Truncated);
     }
     for _ in 0..buffer_count {
-        let access = rd_u32(bytes, at + offset_of!(BufferHeaderWire, access))?;
-        let n = rd_u32(bytes, at + offset_of!(BufferHeaderWire, extent_count))?;
+        let access = rd_u32(bytes, at + offset_of!(B, access))?;
+        let n = rd_u32(bytes, at + offset_of!(B, extent_count))?;
+        let bo = rd_u32(bytes, at + offset_of!(B, bo))?;
         if n > KGPU_MAX_EXTENTS {
             return Err(RecordError::TooMany);
         }
-        if !valid_access(access) {
+        if rd_u32(bytes, at + offset_of!(B, pad))? != 0 {
+            return Err(RecordError::UnexpectedPayload);
+        }
+        if !valid_entry(access, bo, n) {
             return Err(RecordError::BadAccess(access));
         }
         at = at
@@ -428,6 +530,11 @@ pub fn decode_submission(bytes: &[u8]) -> Result<SubmissionView<'_>, RecordError
         if at > bytes.len() {
             return Err(RecordError::Truncated);
         }
+    }
+    let payload_at = at;
+    at += payload_len as usize + padding(payload_len as usize);
+    if at > bytes.len() {
+        return Err(RecordError::Truncated);
     }
     Ok(SubmissionView {
         header: SubmissionHeader {
@@ -438,6 +545,8 @@ pub fn decode_submission(bytes: &[u8]) -> Result<SubmissionView<'_>, RecordError
         bytes,
         stream_extents,
         buffer_count,
+        payload_at,
+        payload_len: payload_len as usize,
         encoded_len: at,
     })
 }
@@ -449,6 +558,10 @@ pub struct Completion {
     pub seqno: u64,
     /// 0 or a negative errno.
     pub status: i32,
+    /// `CompletionWire::aux`.
+    pub aux: u32,
+    /// `CompletionWire::time_us`.
+    pub time_us: u64,
 }
 
 pub fn encode_completion(out: &mut [u8], c: &Completion) -> Result<usize, RecordError> {
@@ -457,7 +570,8 @@ pub fn encode_completion(out: &mut [u8], c: &Completion) -> Result<usize, Record
     w.u32(c.context)?;
     w.u64(c.seqno)?;
     w.put(&c.status.to_le_bytes())?;
-    w.u32(0)?;
+    w.u32(c.aux)?;
+    w.u64(c.time_us)?;
     Ok(w.pos)
 }
 
@@ -467,12 +581,14 @@ pub fn decode_completion(bytes: &[u8]) -> Result<Completion, RecordError> {
     let kind_raw = rd_u32(bytes, offset_of!(C, kind))?;
     let kind = CompletionKind::from_u32(kind_raw).ok_or(RecordError::UnknownKind(kind_raw))?;
     let status = rd_u32(bytes, offset_of!(C, status))? as i32;
-    rd_u32(bytes, offset_of!(C, pad))?;
+    let time_us = rd_u64(bytes, offset_of!(C, time_us))?;
     Ok(Completion {
         kind,
         context: rd_u32(bytes, offset_of!(C, context))?,
         seqno: rd_u64(bytes, offset_of!(C, seqno))?,
         status,
+        aux: rd_u32(bytes, offset_of!(C, aux))?,
+        time_us,
     })
 }
 
@@ -501,8 +617,10 @@ mod tests {
             &[extent],
             &[BufferSpec {
                 access: KGPU_ACCESS_WRITE,
+                bo: 0x5151_5151,
                 extents: &[extent, extent],
             }],
+            &[],
         )
         .unwrap();
         assert_eq!(
@@ -517,6 +635,8 @@ mod tests {
         assert_eq!(u64_at(offset_of!(H, seqno)), 0x0a0b_0c0d_0e0f_1011);
         assert_eq!(u32_at(offset_of!(H, stream_extent_count)), 1);
         assert_eq!(u32_at(offset_of!(H, buffer_count)), 1);
+        assert_eq!(u32_at(offset_of!(H, payload_len)), 0);
+        assert_eq!(u32_at(offset_of!(H, pad)), 0);
         let at = SUBMISSION_HEADER_SIZE;
         assert_eq!(u64_at(at + offset_of!(Extent, offset)), extent.offset);
         assert_eq!(u32_at(at + offset_of!(Extent, len)), extent.len);
@@ -529,6 +649,11 @@ mod tests {
             u32_at(buffer + offset_of!(BufferHeaderWire, extent_count)),
             2
         );
+        assert_eq!(
+            u32_at(buffer + offset_of!(BufferHeaderWire, bo)),
+            0x5151_5151
+        );
+        assert_eq!(u32_at(buffer + offset_of!(BufferHeaderWire, pad)), 0);
 
         let mut done = [0xffu8; COMPLETION_SIZE];
         encode_completion(
@@ -538,6 +663,8 @@ mod tests {
                 context: 7,
                 seqno: 9,
                 status: -5,
+                aux: 0xa1b2_c3d4,
+                time_us: 0x0102_0304_0506_0708,
             },
         )
         .unwrap();
@@ -548,7 +675,12 @@ mod tests {
         assert_eq!(u64::from_le_bytes(done[8..16].try_into().unwrap()), 9);
         assert_eq!(offset_of!(C, seqno), 8);
         assert_eq!(c32(offset_of!(C, status)) as i32, -5);
-        assert_eq!(c32(offset_of!(C, pad)), 0);
+        assert_eq!(c32(offset_of!(C, aux)), 0xa1b2_c3d4);
+        let at = offset_of!(C, time_us);
+        assert_eq!(
+            u64::from_le_bytes(done[at..at + 8].try_into().unwrap()),
+            0x0102_0304_0506_0708
+        );
     }
 
     #[test]
@@ -559,7 +691,9 @@ mod tests {
         assert_eq!(size_of::<KgpuBuffer>(), 16);
         assert_eq!(size_of::<KgpuWait>(), 24);
         assert_eq!(size_of::<Extent>(), 16);
-        assert_eq!(COMPLETION_SIZE, 24);
+        assert_eq!(SUBMISSION_HEADER_SIZE, 32);
+        assert_eq!(BUFFER_HEADER_SIZE, 16);
+        assert_eq!(COMPLETION_SIZE, 32);
     }
 
     #[test]
@@ -620,11 +754,13 @@ mod tests {
             &stream,
             &[BufferSpec {
                 access: KGPU_ACCESS_WRITE,
+                bo: 0,
                 extents: &bufext,
             }],
+            &[],
         )
         .unwrap();
-        assert_eq!(n, 24 + 2 * 16 + 8 + 3 * 16);
+        assert_eq!(n, 32 + 2 * 16 + 16 + 3 * 16);
         let v = decode_submission(&buf[..n]).unwrap();
         assert_eq!(v.header, header);
         assert_eq!(v.encoded_len, n);
@@ -635,31 +771,156 @@ mod tests {
         assert_eq!(v.buffer_count(), 1);
         let b = v.buffer(0).unwrap();
         assert_eq!(b.access, KGPU_ACCESS_WRITE);
+        assert_eq!(b.bo, 0);
         assert_eq!(b.extent_count(), 3);
         for (i, e) in bufext.iter().enumerate() {
             assert_eq!(b.extent(i as u32), Some(*e));
         }
         assert!(v.buffer(1).is_none());
+        assert_eq!(v.payload(), &[] as &[u8]);
     }
 
     #[test]
-    fn completion_roundtrip() {
-        let c = Completion {
-            kind: CompletionKind::ContextLost,
-            context: 3,
-            seqno: 1 << 40,
-            status: -19,
-        };
-        let mut buf = [0u8; 24];
-        assert_eq!(encode_completion(&mut buf, &c), Ok(24));
-        assert_eq!(decode_completion(&buf), Ok(c));
+    fn completion_v2_round_trips() {
+        for kind in [
+            CompletionKind::Retired,
+            CompletionKind::ContextLost,
+            CompletionKind::ContextReady,
+            CompletionKind::Vblank,
+        ] {
+            let c = Completion {
+                kind,
+                context: 3,
+                seqno: 1 << 40,
+                status: -19,
+                aux: 7,
+                time_us: 1 << 50,
+            };
+            let mut buf = [0u8; 32];
+            assert_eq!(encode_completion(&mut buf, &c), Ok(32));
+            assert_eq!(decode_completion(&buf), Ok(c));
+            assert_eq!(
+                encode_completion(&mut buf[..31], &c),
+                Err(RecordError::Overflow)
+            );
+            assert_eq!(decode_completion(&buf[..31]), Err(RecordError::Truncated));
+            buf[0] = 9;
+            assert_eq!(decode_completion(&buf), Err(RecordError::UnknownKind(9)));
+        }
+        assert_eq!(CompletionKind::Vblank as u32, 4);
+    }
+
+    #[test]
+    fn v2_kinds_and_constants() {
+        assert_eq!(KGPU_PROTOCOL_VERSION, 2);
+        assert_eq!(KGPU_ACCESS_BO, 4);
+        for (kind, raw) in [
+            (SubmissionKind::Submit, 1),
+            (SubmissionKind::ContextCreate, 2),
+            (SubmissionKind::ContextDestroy, 3),
+            (SubmissionKind::BoCreate, 4),
+            (SubmissionKind::BoDestroy, 5),
+            (SubmissionKind::Display, 6),
+        ] {
+            assert_eq!(kind as u32, raw);
+            assert_eq!(SubmissionKind::from_u32(raw), Some(kind));
+        }
+        assert_eq!(SubmissionKind::from_u32(7), None);
+    }
+
+    fn header(kind: SubmissionKind) -> SubmissionHeader {
+        SubmissionHeader {
+            kind,
+            context: 2,
+            seqno: 5,
+        }
+    }
+
+    /// A payload follows the buffers, padded to 4 bytes, and only the
+    /// kinds that carry one may (BoCreate and Display).
+    #[test]
+    fn payload_round_trips_after_the_buffers() {
+        let mut buf = [0xaau8; 256];
+        let payload = [1u8, 2, 3, 4, 5, 6];
+        let n = encode_submission(
+            &mut buf,
+            &header(SubmissionKind::Display),
+            &[],
+            &[BufferSpec {
+                access: KGPU_ACCESS_BO | KGPU_ACCESS_READ,
+                bo: 9,
+                extents: &[],
+            }],
+            &payload,
+        )
+        .unwrap();
+        assert_eq!(n, SUBMISSION_HEADER_SIZE + BUFFER_HEADER_SIZE + 8);
+        assert_eq!(&buf[n - 2..n], &[0, 0], "padding is zero");
+        let v = decode_submission(&buf[..n]).unwrap();
+        assert_eq!(v.encoded_len, n);
+        assert_eq!(v.payload(), &payload);
+        let b = v.buffer(0).unwrap();
+        assert_eq!((b.access, b.bo, b.extent_count()), (KGPU_ACCESS_BO | KGPU_ACCESS_READ, 9, 0));
+        for cut in 0..n {
+            assert!(decode_submission(&buf[..cut]).is_err(), "cut {cut}");
+        }
+        let n = encode_submission(&mut buf, &header(SubmissionKind::BoCreate), &[], &[], &[0; 16])
+            .unwrap();
+        assert_eq!(decode_submission(&buf[..n]).unwrap().payload(), &[0; 16]);
+        // Kinds that carry no payload.
+        for kind in [
+            SubmissionKind::Submit,
+            SubmissionKind::ContextCreate,
+            SubmissionKind::ContextDestroy,
+            SubmissionKind::BoDestroy,
+        ] {
+            assert_eq!(
+                encode_submission(&mut buf, &header(kind), &[], &[], &[1, 2, 3, 4]),
+                Err(RecordError::UnexpectedPayload),
+                "{kind:?}"
+            );
+        }
         assert_eq!(
-            encode_completion(&mut buf[..23], &c),
-            Err(RecordError::Overflow)
+            encode_submission(
+                &mut buf,
+                &header(SubmissionKind::Display),
+                &[],
+                &[],
+                &[0; KGPU_MAX_PAYLOAD as usize + 4]
+            ),
+            Err(RecordError::TooMany)
         );
-        assert_eq!(decode_completion(&buf[..23]), Err(RecordError::Truncated));
-        buf[0] = 9;
-        assert_eq!(decode_completion(&buf), Err(RecordError::UnknownKind(9)));
+    }
+
+    /// A BO entry names a BO and no extents; a memory entry names no BO.
+    #[test]
+    fn bo_entries_are_checked() {
+        let mut buf = [0u8; 256];
+        let enc = |buf: &mut [u8], access, bo, extents: &[Extent]| {
+            encode_submission(
+                buf,
+                &header(SubmissionKind::Submit),
+                &[ext(0, 16)],
+                &[BufferSpec { access, bo, extents }],
+                &[],
+            )
+        };
+        assert!(enc(&mut buf, KGPU_ACCESS_BO, 3, &[]).is_ok());
+        assert!(enc(&mut buf, KGPU_ACCESS_BO | KGPU_ACCESS_WRITE, 3, &[]).is_ok());
+        // A CPU BO entry: extents and its BO.
+        assert!(enc(&mut buf, KGPU_ACCESS_READ, 3, &[ext(0, 4)]).is_ok());
+        assert_eq!(enc(&mut buf, KGPU_ACCESS_BO, 0, &[]), Err(RecordError::BadAccess(KGPU_ACCESS_BO)));
+        assert_eq!(enc(&mut buf, KGPU_ACCESS_BO, 3, &[ext(0, 4)]), Err(RecordError::BadAccess(KGPU_ACCESS_BO)));
+        assert_eq!(enc(&mut buf, 8, 0, &[]), Err(RecordError::BadAccess(8)));
+        // The decoder applies the same rules to hostile bytes.
+        let n = enc(&mut buf, KGPU_ACCESS_BO, 3, &[]).unwrap();
+        let at = SUBMISSION_HEADER_SIZE + EXTENT_SIZE + offset_of!(BufferHeaderWire, bo);
+        buf[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(decode_submission(&buf[..n]).unwrap_err(), RecordError::BadAccess(KGPU_ACCESS_BO));
+        let n = enc(&mut buf, KGPU_ACCESS_READ, 0, &[ext(0, 4)]).unwrap();
+        let at = SUBMISSION_HEADER_SIZE + EXTENT_SIZE + offset_of!(BufferHeaderWire, pad);
+        buf[at] = 1;
+        assert_eq!(decode_submission(&buf[..n]).unwrap_err(), RecordError::UnexpectedPayload);
     }
 
     #[test]
@@ -676,8 +937,10 @@ mod tests {
             &[ext(0, 8)],
             &[BufferSpec {
                 access: KGPU_ACCESS_READ,
+                bo: 0,
                 extents: &[ext(8, 8)],
             }],
+            &[],
         )
         .unwrap();
         for cut in 0..n {
@@ -705,7 +968,7 @@ mod tests {
         );
         // Oversized per-buffer extent count.
         let mut bad = buf;
-        let at = 24 + 16 + 4;
+        let at = 32 + 16 + 4;
         bad[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(
             decode_submission(&bad[..n]).unwrap_err(),
@@ -720,7 +983,7 @@ mod tests {
         );
         // Bad access and unknown kind.
         let mut bad = buf;
-        bad[24 + 16..24 + 20].copy_from_slice(&0u32.to_le_bytes());
+        bad[32 + 16..32 + 20].copy_from_slice(&0u32.to_le_bytes());
         assert_eq!(
             decode_submission(&bad[..n]).unwrap_err(),
             RecordError::BadAccess(0)
@@ -734,6 +997,19 @@ mod tests {
         // A context-create record must not carry extents.
         let mut bad = buf;
         bad[0] = 2;
+        assert_eq!(
+            decode_submission(&bad[..n]).unwrap_err(),
+            RecordError::UnexpectedPayload
+        );
+        // A nonzero header pad, or a payload length on a kind with none.
+        let mut bad = buf;
+        bad[28] = 1;
+        assert_eq!(
+            decode_submission(&bad[..n]).unwrap_err(),
+            RecordError::UnexpectedPayload
+        );
+        let mut bad = buf;
+        bad[24..28].copy_from_slice(&4u32.to_le_bytes());
         assert_eq!(
             decode_submission(&bad[..n]).unwrap_err(),
             RecordError::UnexpectedPayload
