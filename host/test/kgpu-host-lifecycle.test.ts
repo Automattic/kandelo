@@ -85,6 +85,8 @@ function submitRecord(context: number, seqno: bigint, entries: [number, [number,
 function fakeShell(worker: MockWorkerHandle) {
   const init = worker.sentMessages[0] as GpuWorkerInit;
   const completions = new ByteRing(init.completions);
+  /** Readbacks posted, as the shell counts them (`ordinal`). */
+  let posted = 0;
   return {
     complete(kind: number, context: number, seqno: bigint, aux: number) {
       const record = new Uint8Array(KGPU_COMPLETION_SIZE), view = new DataView(record.buffer);
@@ -95,9 +97,12 @@ function fakeShell(worker: MockWorkerHandle) {
       expect(completions.push(record)).toBe(true);
       init.port.postMessage(null);
     },
-    readback(context: number, seqno: bigint, buffer: number, offset: number, bytes: Uint8Array) {
-      init.port.postMessage({ type: KGPU_READBACK, context, seqno, buffer, offset, bytes }, [bytes.buffer]);
+    readback(context: number, seqno: bigint, buffer: number, offset: number, bytes: Uint8Array, ordinal = posted) {
+      posted = ordinal + 1;
+      init.port.postMessage({ type: KGPU_READBACK, context, seqno, buffer, offset, bytes, ordinal }, [bytes.buffer]);
     },
+    /** The session port the host listens on, as a zombie that kept it. */
+    port: init.port,
   };
 }
 
@@ -300,6 +305,111 @@ describe("KgpuHost readbacks", () => {
       workers[0]!.gone();
       await settle();
       expect(calls.filter(call => call === "reset")).toHaveLength(1);
+    }
+  });
+
+  /** A session with one forwarded submit (seqno 5, a 16-byte WRITE
+   * entry 1), started and attached to a fake shell. */
+  async function started() {
+    group.fill(0);
+    const h = harness(() => memory, { drained: [record.slice()] });
+    h.host.onKick();
+    await settle();
+    return { ...h, shell: fakeShell(h.workers[0]!) };
+  }
+
+  it("readback_ordinals_fault_duplicates_drops_and_reorders (review M1)", async () => {
+    // Duplicate: the same readback twice. Drop: ordinal 1 with 0 never
+    // posted. Reorder: 1 before 0. Each faults the session, and no
+    // completion reaches the kernel early.
+    for (const order of [[0, 0], [1], [1, 0]]) {
+      const { workers, diagnostics, completed, shell } = await started();
+      for (const ordinal of order) shell.readback(1, 5n, 1, 0, Uint8Array.of(0xaa), ordinal);
+      shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, order.length);
+      await settle();
+      expect(diagnostics.join("\n"), `${order}`).toMatch(/readback \d+ arrived when readback \d+ was due/);
+      expect(workers[0]!.terminations).toBe(1);
+      expect(completed).toHaveLength(0);
+      if (order[0] !== 0) expect(group.every(b => b === 0)).toBe(true);
+    }
+  });
+
+  it("context_lost_is_held_on_aux (review M5)", async () => {
+    const { host, completed, shell } = await started();
+    shell.complete(KGPU_COMPLETION_CONTEXT_LOST, 1, 5n, 1);
+    await settle();
+    expect(completed).toHaveLength(0);
+    expect(host.status().completions).toBe(0);
+    shell.readback(1, 5n, 1, 0, pixels());
+    await settle();
+    expect(completed).toHaveLength(1);
+    expect([...completed[0]!.group.subarray(0x100, 0x108)]).toEqual([...pixels().subarray(0, 8)]);
+  });
+
+  it("late_readback_after_its_completion_faults_and_writes_nothing (review M5)", async () => {
+    const { workers, diagnostics, completed, shell } = await started();
+    // The completion claims no readback came before it, so it is
+    // delivered, and the write map drops the submit it covers.
+    shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 0);
+    await settle();
+    expect(completed).toHaveLength(1);
+    shell.readback(1, 5n, 1, 0, pixels());
+    await settle();
+    expect(diagnostics.join("\n")).toMatch(/no forwarded submit 5 of context 1/);
+    expect(workers[0]!.terminations).toBe(1);
+    expect(group.every(b => b === 0)).toBe(true);
+  });
+
+  it("zombie_guard_port_closed_before_terminate (review M5)", async () => {
+    // The first guard alone: the host closes its end of the session port
+    // before it terminates the worker, so nothing a zombie posts is ever
+    // delivered.
+    const close = vi.spyOn(MessagePort.prototype, "close");
+    try {
+      group.fill(0);
+      const { host, workers } = harness(() => memory, { drained: [record], zombie: true });
+      host.onKick();
+      await settle();
+      const worker = workers[0]! as unknown as ZombieWorker;
+      const terminate = worker.terminate.bind(worker);
+      let closedFirst = false;
+      worker.terminate = () => { closedFirst = close.mock.contexts.length > 0; return terminate(); };
+      worker.simulateError(new Error("renderer crashed"));
+      await settle();
+      expect(worker.terminations).toBe(1);
+      expect(closedFirst).toBe(true);
+    } finally {
+      close.mockRestore();
+    }
+  });
+
+  it("zombie_guard_failed_session_is_ignored (review M5)", async () => {
+    // The second guard alone: a readback the host's own listener receives
+    // after its session failed (one already in flight) writes nothing, and
+    // completions pushed afterwards reach no kernel.
+    const Channel = globalThis.MessageChannel;
+    const made: MessageChannel[] = [];
+    globalThis.MessageChannel = class extends Channel { constructor() { super(); made.push(this); } };
+    try {
+      group.fill(0);
+      const { host, calls, workers, completed } = harness(() => memory, { drained: [record], zombie: true });
+      host.onKick();
+      await settle();
+      const shell = fakeShell(workers[0]!);
+      workers[0]!.simulateError(new Error("renderer crashed"));
+      await settle();
+      expect(calls).toContain("reset");
+      const listener = made[0]!.port1.onmessage!;
+      listener.call(made[0]!.port1, new MessageEvent("message", {
+        data: { type: KGPU_READBACK, context: 1, seqno: 5n, buffer: 1, offset: 0, bytes: pixels(), ordinal: 0 },
+      }));
+      shell.complete(KGPU_COMPLETION_RETIRED, 1, 5n, 1);
+      host.onKick();
+      await settle();
+      expect(group.every(b => b === 0)).toBe(true);
+      expect(completed).toHaveLength(0);
+    } finally {
+      globalThis.MessageChannel = Channel;
     }
   });
 
@@ -1267,5 +1377,21 @@ describe("WebGL 2 backend error checks (ruling G4)", () => {
     expect(backend.textureParam(1, 5, MIN_FILTER, NEAREST)).toBe(0);
     expect(gl.callLog().slice(before + 5)).toEqual(["bindTexture", "texParameteri"]);
     expect(backend.getError()).toBe(0);
+  });
+});
+
+describe("GPU worker handshake (Task 2 review M4)", () => {
+  it("stale_executor_fails_naming_its_interface", async () => {
+    const { GpuShell } = await import("../src/kgpu/gpu-worker");
+    const { createNullBackend } = await import("../src/kgpu/null-backend");
+    const shell = new GpuShell({
+      type: "kandelo.kgpu.worker-init.v1", groupMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
+      submissions: ByteRing.create().buffer, completions: ByteRing.create().buffer, port: new MessageChannel().port1,
+      renderer: "null",
+    } as GpuWorkerInit, createNullBackend(), new WebAssembly.Memory({ initial: 1 }), () => {});
+    // The same kgpu protocol, but an executor from before the shell
+    // interface had a version (slice 5 Task 2), and one of another version.
+    expect(() => shell.attach({ ge_version: () => 2 } as never)).toThrow(/shell interface none, expected 3: a stale/);
+    expect(() => shell.attach({ ge_version: () => 2, ge_interface: () => 2 } as never)).toThrow(/shell interface 2, expected 3/);
   });
 });

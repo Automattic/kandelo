@@ -100,4 +100,9 @@ export interface KgpuReadback {
   buffer: number;
   offset: number;
   bytes: Uint8Array;
+  /** How many readbacks the worker posted before this one (mod 2^32):
+   * `KgpuHost` accepts only the one it expects next, so a duplicate, a
+   * dropped or a reordered readback faults the session instead of letting
+   * a completion's `aux` count the wrong bytes (Task 2 review M1). */
+  ordinal: number;
 }

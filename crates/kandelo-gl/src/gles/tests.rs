@@ -649,6 +649,36 @@ fn submitting_past_the_limit_waits_once_on_the_oldest() {
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
 
+// Task 2 review M2: a call that is about to wait for its own, later
+// submission drops the throttle its flush armed, since that wait retires
+// the throttled submission too. glFinish and glReadPixels past the limit
+// each make one wait, not two.
+#[test]
+fn waiting_calls_past_the_limit_wait_once() {
+    for reads in [false, true] {
+        let (mut g, _) = Gl::current_pbuffer(4, 4);
+        for _ in 0..cmdbuf::RECLAIM_AT {
+            clear(&mut g, GL_COLOR_BUFFER_BIT);
+            flush(&mut g);
+        }
+        assert_eq!(held(&mut g), cmdbuf::RECLAIM_AT);
+        let before = g.dev.calls();
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        if reads {
+            let mut pixels = vec![0u8; 4];
+            read(&mut g, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &mut pixels);
+        } else {
+            finish(&mut g);
+        }
+        let last = with_context(&mut g, |c, _| c.cmds.last_seqno()).unwrap().expect("submitted");
+        assert_eq!(seqnos_since(&g, before), 1);
+        assert_eq!(context_waits_since(&g, before), [(last, -1)], "reads {reads}: one wait, on the call's own submission");
+        assert_eq!(g.waits, 1, "reads {reads}");
+        assert_eq!(held(&mut g), 0, "reads {reads}: the wait retired everything");
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    }
+}
+
 // Every surface kind is throttled: a pbuffer's `eglSwapBuffers` has no
 // effect beyond its implicit flush (§3.10.1), so a program that only swaps
 // would otherwise queue without bound.
@@ -668,7 +698,6 @@ fn pbuffer_swaps_past_the_limit_wait_on_the_oldest() {
     assert_eq!(g.waits, 3);
 }
 
-/// The streams the calling thread's current context holds, lost or not.
 /// The streams the calling thread's current context holds, lost or not.
 fn held_even_if_lost(g: &mut Gl) -> usize {
     let (_, r) = egl::current().expect("current");

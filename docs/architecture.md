@@ -8019,17 +8019,20 @@ entry, and the executor hands the backend a target (`ReadTarget`: the
 submission's seqno, the entry, the byte offset in it and the length), never
 the entry's extents. The shell reads into a fresh `ArrayBuffer` and posts
 it on the session port as `{type: "readback", context, seqno, buffer,
-offset, bytes}`, with the buffer transferred. Each completion the shell
-pushes carries in `aux` how many readbacks it had posted before it (mod
-2^32). `KgpuHost` parses the WRITE extents of every submit it forwards,
-writes each readback across them (refusing one that names no forwarded
-submit or entry, or reaches past its entry, as a protocol fault of the
-session), and hands the kernel a completion only once it has written the
-readbacks its `aux` counts. So a wait never returns before its bytes have
-landed, and the pins that keep those frames are released only after. The
-shell stages a record's readbacks and posts them once the executor call
-has returned, so a later error check can hold or drop them. Node uses the
-same transport.
+offset, bytes, ordinal}`, with the buffer transferred; `ordinal` is how
+many readbacks it posted before this one. Each completion the shell
+pushes carries in `aux` the same count (mod 2^32). `KgpuHost` parses the
+WRITE extents of every submit it forwards, writes each readback across
+them (refusing, as a protocol fault of the session, one whose ordinal is
+not the next it expects, which catches duplicates, drops and reorders, or
+one that names no forwarded submit or entry, or reaches past its entry),
+and hands the kernel a completion only once it has written the readbacks
+its `aux` counts. So a wait never returns before its bytes have landed,
+and the pins that keep those frames are released only after. The shell
+stages a context run's readbacks and posts them only once the run's
+error check has passed, dropping them if it failed
+([Error checks once per context run](#error-checks-once-per-context-run)).
+Node uses the same transport.
 
 When the worker exits, throws, reports a fault or breaks the protocol, the
 host closes its session port and then terminates it. This includes the

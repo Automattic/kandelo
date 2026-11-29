@@ -18,7 +18,7 @@ test "$#" = 0
 # 2 MiB initial, 256 MiB maximum: room for a maximal record and stream plus
 # per-context state, while bounding what one worker can reserve.
 export RUSTFLAGS="-C target-feature=+bulk-memory -Zunstable-options -C panic=immediate-abort -C opt-level=z -C link-arg=--no-entry -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 -C link-arg=--max-memory=268435456"
-for name in ge_version ge_alloc ge_free ge_handle ge_flush ge_poll ge_pending; do
+for name in ge_version ge_interface ge_alloc ge_free ge_handle ge_flush ge_poll ge_pending; do
     RUSTFLAGS="$RUSTFLAGS -C link-arg=--export=$name"
 done
 cargo build --release -p kandelo-gpu-executor --bin kandelo-gpu-executor-module \
@@ -65,7 +65,7 @@ for (const name of ["env.memory", ...Object.keys(backend).map((n) => `kgpu_backe
 // wasm-ld always exports the two layout globals; nothing else may appear.
 const exportNames = WebAssembly.Module.exports(module).map((e) => e.name)
   .filter((n) => n !== "__data_end" && n !== "__heap_base").sort();
-const expected = ["ge_alloc", "ge_flush", "ge_free", "ge_handle", "ge_pending", "ge_poll", "ge_version", "memory"];
+const expected = ["ge_alloc", "ge_flush", "ge_free", "ge_handle", "ge_interface", "ge_pending", "ge_poll", "ge_version", "memory"];
 if (JSON.stringify(exportNames) !== JSON.stringify(expected)) {
   throw new Error(`Executor module exports ${exportNames.join(",")}, expected ${expected.join(",")}`);
 }
@@ -77,6 +77,11 @@ stub.create_context = () => -19;
 const instance = new WebAssembly.Instance(module, { env: { memory }, kgpu_backend: stub });
 const e = instance.exports;
 if (e.ge_version() !== 2) throw new Error("Unexpected executor protocol version");
+// The shell's interface version must be the one built here.
+const shell = readFileSync("host/src/kgpu/gpu-worker.ts", "utf8").match(/^const GE_INTERFACE_VERSION = (\d+);$/m);
+if (!shell || Number(shell[1]) !== e.ge_interface()) {
+  throw new Error(`Executor interface ${e.ge_interface()} but host/src/kgpu/gpu-worker.ts expects ${shell?.[1]}`);
+}
 if (e.memory.buffer instanceof SharedArrayBuffer) throw new Error("Executor memory must be private");
 // Protocol 2: a 32-byte header and a 32-byte completion.
 const record = e.ge_alloc(32);

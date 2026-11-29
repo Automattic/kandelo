@@ -117,8 +117,11 @@ pub fn with_driver<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
 }
 
 /// Runs `f` on the process's driver state, under the driver lock, with the
-/// real device, and nothing else: `gles::Global::locked`.
-pub fn with_driver_locked<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
+/// real device, and nothing else: `gles::Global::locked`. Crate-private
+/// (Task 2 review M3): a flush inside `f` arms a throttle that only
+/// `gles::call` waits on, so every outside caller goes through
+/// `with_driver`.
+pub(crate) fn with_driver_locked<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
     let mut driver = DRIVER.lock();
     f(&mut driver, &mut KgpuDevice)
 }

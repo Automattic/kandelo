@@ -96,9 +96,14 @@ const POLL_INTERVAL_MS = 1;
 const GE_DEVICE_FAULT = 0xffff_ffff;
 const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
+/** The executor interface this shell speaks (crates/gpu-executor
+ * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
+const GE_INTERFACE_VERSION = 3;
+
 interface ExecutorExports {
   memory: WebAssembly.Memory;
   ge_version(): number;
+  ge_interface?(): number;
   ge_alloc(len: number): number;
   ge_free(ptr: number, len: number): void;
   ge_handle(recordPtr: number, recordLen: number, streamPtr: number, streamLen: number, outPtr: number,
@@ -215,6 +220,13 @@ export class GpuShell {
   attach(exports: ExecutorExports): void {
     if (exports.ge_version() !== KGPU_PROTOCOL_VERSION) {
       throw new Error(`executor speaks kgpu protocol ${exports.ge_version()}, expected ${KGPU_PROTOCOL_VERSION}`);
+    }
+    // The protocol can stay while the shell interface changes, so a stale
+    // executor is named as such here, not left to misread an argument.
+    const interfaceVersion = typeof exports.ge_interface === "function" ? exports.ge_interface() : "none";
+    if (interfaceVersion !== GE_INTERFACE_VERSION) {
+      throw new Error(`executor has shell interface ${interfaceVersion}, expected ${GE_INTERFACE_VERSION}: `
+        + "a stale kandelo_gpu_executor32.wasm; rebuild it (crates/gpu-executor/build-wasm.sh) and re-project it");
     }
     // Reusable buffers for the worker's life: one outbox-sized record, one
     // maximal stream and one poll's completions, which `ge_handle`'s single
@@ -480,7 +492,7 @@ export class GpuShell {
    * (`#runChecked`). An empty one
    * has nothing to write and is not posted. */
   #stage(context: number, seqno: bigint, buffer: number, offset: number, bytes: Uint8Array): void {
-    if (bytes.byteLength > 0) this.#staged.push({ type: KGPU_READBACK, context, seqno, buffer, offset, bytes });
+    if (bytes.byteLength > 0) this.#staged.push({ type: KGPU_READBACK, context, seqno, buffer, offset, bytes, ordinal: 0 });
   }
 
   /** The executor ended a context run with its error check (ruling G4):
@@ -495,6 +507,9 @@ export class GpuShell {
     const staged = this.#staged.splice(0);
     if (!ok) return;
     for (const readback of staged) {
+      // Its ordinal is the count posted before it, fixed only now: a
+      // dropped run's readbacks take none.
+      readback.ordinal = this.#readbacks;
       this.init.port.postMessage(readback, [readback.bytes.buffer]);
       this.#readbacks = (this.#readbacks + 1) >>> 0;
     }

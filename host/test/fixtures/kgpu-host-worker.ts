@@ -24,14 +24,18 @@ const { scenario, renderer } = workerData as { scenario: string; renderer: 'webg
  * another kgpu program (host/test/kgpu-gl-link.test.ts, the EGL cases of
  * host/test/kgpu-host.test.ts) with no arguments. */
 const program: string = workerData.program ?? '/bin/kgpu-host';
-const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash'].includes(scenario);
+const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie'].includes(scenario);
+/** The `zombie` scenario's first GPU worker outlives `terminate()`, as a
+ * browser worker can (R21/R22): terminating it only resolves, and `crash`
+ * raises an error event the GPU host sees as the worker failing. */
+const zombie = scenario === 'zombie';
 /** The `lose` scenario's first GPU worker loads the double in its
  * lose-on-first-clear mode, so the renderer is lost mid-submission. */
 const loseFirst = scenario === 'lose';
 
 /** The first GPU worker of a holding scenario: its init message is held
  * until `release`, and `kill` terminates it without the GPU host asking. */
-let held: { release(): void; kill(): Promise<number> } | undefined;
+let held: { release(): void; kill(): Promise<number>; crash(): void } | undefined;
 function createGpuWorker(): WorkerHandle {
   const real = createNodeGpuWorker();
   if (!hold || held) return real;
@@ -41,15 +45,21 @@ function createGpuWorker(): WorkerHandle {
     if (loseFirst && typeof init?.webgl2Factory === 'string') init.webgl2Factory += '?lose=first-clear';
     return message;
   };
+  const errors: ((error: Error) => void)[] = [];
   held = {
     release() { const q = queue!; queue = null; for (const [m, t] of q) real.postMessage(m, t); },
     kill: () => real.terminate(),
+    crash() { for (const handler of errors) handler(new Error('zombie test crash')); },
   };
   return {
     postMessage(message: unknown, transfer?: Transferable[]) { message = rewrite(message); if (queue) queue.push([message, transfer]); else real.postMessage(message, transfer); },
-    on: ((event: string, handler: (...args: any[]) => void) => real.on(event as 'exit', handler)) as WorkerHandle['on'],
+    on: ((event: string, handler: (...args: any[]) => void) => {
+      if (event === 'error') errors.push(handler);
+      real.on(event as 'exit', handler);
+    }) as WorkerHandle['on'],
     off: ((event: string, handler: (...args: any[]) => void) => real.off(event as 'exit', handler)) as WorkerHandle['off'],
-    terminate: () => real.terminate(),
+    // A zombie's termination resolves while the worker keeps running.
+    terminate: () => (zombie ? Promise.resolve(1) : real.terminate()),
   };
 }
 
@@ -179,6 +189,23 @@ async function execute() {
       result.pixelsAfterRestart = lines(again.pid, 'pixel');
     }
     result.stdout = p.out();
+  } else if (scenario === 'zombie') {
+    // R21/R22 with a real kernel: the program's readback submit is drained
+    // and pinned; the worker fails and the device resets while the worker
+    // lives on. Only then does it start, run the drained records and post
+    // their readback and completions into the failed session.
+    const p = await launch('exit');
+    await waitFor(p.pid, 'submit');
+    await sleep(300);
+    result.pinnedWhileHeld = await pinned();
+    held!.crash();
+    result.code = await within(p.exited, 30_000, 'exit after the reset');
+    const completions = status().completions;
+    held!.release();
+    await sleep(1_000);
+    result.completionsAfterZombie = status().completions - completions;
+    result.stdout = p.out();
+    await held!.kill();
   } else if (scenario === 'crash-wait') {
     const p = await launch('wait');
     await waitFor(p.pid, 'submit');

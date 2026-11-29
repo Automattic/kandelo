@@ -991,6 +991,21 @@ struct Run {
     last_command: usize,
 }
 
+/// The version of the executor's interface to its shell: the `ge_*`
+/// exports' signatures and meanings and the `kgpu_backend` imports'. The
+/// kernel-executor protocol (`KGPU_PROTOCOL_VERSION`, `ge_version`) can
+/// stay the same while this changes, so the shell checks both at its
+/// handshake and a stale executor fails naming the mismatch rather than
+/// misreading an argument (Task 2 review M4). The shell's own value is
+/// `GE_INTERFACE_VERSION` in `host/src/kgpu/gpu-worker.ts`, which
+/// `build-wasm.sh` checks against the built module.
+///
+/// 1: protocol 2's fences (slice 5 Task 1). 2: readbacks named by
+/// `ReadTarget` (Task 2). 3: one error check per run: `get_error`,
+/// `release_bindings`, `run_checked` and `diag`, and `ge_handle`'s output
+/// capacity (Task 3).
+pub const GE_INTERFACE_VERSION: u32 = 3;
+
 /// What `ge_handle`, `ge_flush` and `ge_poll` answer once a device run has
 /// failed (`Executor::device_faulted`): the shell then reports the worker
 /// failed, and the kernel resets the device.

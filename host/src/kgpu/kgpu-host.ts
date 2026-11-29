@@ -401,8 +401,9 @@ export class KgpuHost {
 
   /** A readback from the session's GPU worker: write it at the WRITE
    * extents of the entry it names, every byte checked before any is
-   * written. A readback that names no forwarded submit or entry, or
-   * reaches past its entry, is a protocol fault of the session. */
+   * written. A readback out of order, or that names no forwarded submit
+   * or entry, or reaches past its entry, is a protocol fault of the
+   * session. */
   #readback(s: Session, message: unknown): void {
     if (this.#session !== s || s.failing) return;
     const m = message as Partial<KgpuReadback>;
@@ -411,6 +412,11 @@ export class KgpuHost {
     const bytes = m.bytes;
     const fault = (detail: string) => this.#fail(s, `kgpu readback protocol fault: ${detail}`);
     if (m.type !== KGPU_READBACK || !(bytes instanceof Uint8Array)) return fault("a malformed session message");
+    // Exactly once, in order (Task 2 review M1): `received` must count
+    // exactly the readbacks a completion's `aux` counts.
+    if (m.ordinal !== s.received) {
+      return fault(`readback ${String(m.ordinal)} arrived when readback ${s.received} was due`);
+    }
     if (!writes || writes.context !== m.context) {
       return fault(`no forwarded submit ${String(m.seqno)} of context ${String(m.context)} has WRITE entries`);
     }

@@ -40,7 +40,8 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 pub use context::Context;
-pub use entry::{Proc, eglGetError, get_proc_address, with_driver, with_driver_locked};
+pub use entry::{Proc, eglGetError, get_proc_address, with_driver};
+pub(crate) use entry::with_driver_locked;
 #[cfg(test)]
 pub(crate) use entry::exported_names;
 #[cfg(test)]

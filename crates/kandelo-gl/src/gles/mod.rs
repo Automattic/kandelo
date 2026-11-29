@@ -580,6 +580,10 @@ pub fn flush(g: &mut impl Gpu) {
 pub fn finish(g: &mut impl Gpu) {
     let target = with_context(g, |c, dev| {
         c.flush(dev, "glFinish").ok()?;
+        // The wait below is on this context's last submission, which
+        // retires the one the throttle would wait for too: one wait, not
+        // two (Task 2 review M2).
+        let _ = c.cmds.take_throttle();
         Some((c.kgpu_context(), c.cmds.last_seqno()?))
     })
     .flatten();
@@ -755,6 +759,9 @@ pub unsafe fn read_pixels(
             return None;
         }
         let seqno = c.flush(dev, "glReadPixels").ok()??;
+        // The read waits for `seqno`, which retires the throttled
+        // submission too (as `finish`).
+        let _ = c.cmds.take_throttle();
         Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging, stride: stride as usize, format, type_, bpp })
     })
     .flatten();

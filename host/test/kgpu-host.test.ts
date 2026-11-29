@@ -190,6 +190,20 @@ describe('kgpu host', () => {
     expect(r.status.resets).toBe(0);
   }, 240_000);
 
+  it('zombie_worker_cannot_write_after_reset_real_kernel', async () => {
+    // Task 2 review M5: a GPU worker that outlives terminate() runs the
+    // drained readback submit after the device reset. Its readback and
+    // completions reach no listener: nothing is delivered, and the
+    // kernel holds no pinned frame.
+    const r = await scenario('zombie');
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.pinnedWhileHeld).toBeGreaterThan(0);
+    expect(r.status.resets).toBe(1);
+    expect(r.completionsAfterZombie).toBe(0);
+    expect(r.pinnedAfter).toBe(0);
+    expect(r.imagesAfter).toBe(0);
+  }, 240_000);
+
   it('worker_crash_loses_contexts', async () => {
     const r = await scenario('crash-wait');
     expect(r.code, r.stdout).toBe(0);
@@ -590,7 +604,7 @@ describe('GPU worker uploads', () => {
     expect([...w.group.subarray(0x400, 0x410)]).toEqual(new Array(16).fill(0xee));
     const [region] = await w.postedCount(1);
     expect({ ...region, bytes: [...region.bytes] }).toEqual({
-      type: 'readback', context: 5, seqno: BigInt(w.seqno()), buffer: 0, offset: 0, bytes: store.slice(1, 6),
+      type: 'readback', context: 5, seqno: BigInt(w.seqno()), buffer: 0, offset: 0, bytes: store.slice(1, 6), ordinal: 0,
     });
     expect(w.aux()).toBe(1);
     expect(await w.submit(6, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0, ARRAY_BUFFER]]], KGPU_ACCESS_READ,

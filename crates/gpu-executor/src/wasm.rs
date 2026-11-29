@@ -657,6 +657,12 @@ pub extern "C" fn ge_version() -> u32 {
     KGPU_PROTOCOL_VERSION
 }
 
+/// `crate::GE_INTERFACE_VERSION`, which the shell checks with `ge_version`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_interface() -> u32 {
+    crate::GE_INTERFACE_VERSION
+}
+
 /// Allocate `len` bytes for the shell to fill, or 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn ge_alloc(len: u32) -> u32 {
