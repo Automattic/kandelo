@@ -7880,9 +7880,10 @@ driver does, and a region the renderer refuses faults the context with
 once, into a buffer of its own, before handing them to the backend. The
 WebGL 2 backend gives each texture a WebGL texture of its target, uploads
 with `UNPACK_ALIGNMENT` 1, hands packed 16-bit types on as `Uint16Array`,
-copies from the context's bound surface, and checks `getError` after each
-image, copy, parameter and mipmap call. Destroying a context deletes its
-textures.
+copies from the context's bound surface, and leaves any refusal of an
+image, copy, parameter or mipmap call to the run's check
+([Error checks once per context run](#error-checks-once-per-context-run)).
+Destroying a context deletes its textures.
 
 A `TextureCopySub` (stream version 8) also names the destination image's
 format and type and the bound color buffer's, as the driver models them
@@ -7945,8 +7946,8 @@ execution. Every data op updates each twin the buffer has. The WebGL 2
 backend binds an other-data twin to `COPY_WRITE_BUFFER` for stores and to
 `ARRAY_BUFFER` for arrays, and an element twin to `ELEMENT_ARRAY_BUFFER`
 with an upload vertex array object of its own bound, since that binding is
-vertex array state, so no context's arrays change. It checks `getError`
-after each fill and seed. Destroying a buffer deletes its twins, each
+vertex array state, so no context's arrays change. A refused fill or
+seed is left to the run's check. Destroying a buffer deletes its twins, each
 with the vertex array object that may hold it bound (the context's for
 the other-data twin, the upload one for the element twin), since a delete
 detaches a buffer from the bound vertex array object only; destroying a
@@ -7991,8 +7992,8 @@ a renderbuffer or texture first detaches it from every framebuffer that
 holds it (the executor adds those detaches to the stream it runs), since
 its objects die at once; destroying the bound framebuffer makes the
 surface the target. The executor does not decide completeness: the driver
-models it, and a clear the renderer refuses (`getError` after a clear into
-a framebuffer object) faults the context with `EIO`. The WebGL 2 backend
+models it, and a clear the renderer refuses (a framebuffer object WebGL
+finds incomplete) faults the context with `EPROTO` at the run's check. The WebGL 2 backend
 gives each renderbuffer and framebuffer object a WebGL one, attaches with
 `framebufferRenderbuffer` and `framebufferTexture2D`, and binds the
 context's framebuffer object, or its surface's, before each clear, read
@@ -8049,6 +8050,64 @@ on its own framebuffer. `apps/browser-demos/test/kgpu-clear.spec.ts` runs
 `programs/kgpu-clear.c` this way in Playwright's Firefox, WebKit and
 Chromium builds, and `apps/browser-demos/test/kgpu-egl-clear.spec.ts`
 runs the driver's `programs/kgpu-egl-clear.c` the same way.
+
+### Error checks once per context run
+
+Every kgpu context shares the worker's one WebGL 2 context, so a GL error
+flag one context's refused call leaves must never be read in another
+context's work. The executor checks once per *run*: the work of one owner
+since the last check (slice 5 ruling G4, F14). The owner is a context, or
+the device itself (fence insertion, polls and deletion now; BO storage and
+the presenter in later tasks).
+
+- **When.** The executor calls `Backend::check` when the next record
+  belongs to another owner, before `ge_flush` returns, before and after
+  each device run, and after each call whose result it branches on: reads
+  (`ReadPixels`, `BufferRead`, the reads of a converting sub-copy), the
+  blit probe that falls back to a copy through memory, and program
+  creation. No other call asks WebGL anything: a refusal stays pending as a
+  GL error flag until the run's check.
+- **What a check means.** `drain_errors` (`crates/gpu-executor/src/backend.rs`)
+  reads `getError` until `NO_ERROR`, at most 16 times, so no flag survives
+  into another owner's run; a 17th is itself a fault. Any
+  `OUT_OF_MEMORY` is `ENOMEM`, any other flag `EPROTO`, and a lost renderer
+  `EIO`. The policy is Rust's; the shell's `get_error` import only reads one
+  flag.
+- **Who is charged.** A failed context run faults its context with that
+  errno, and the GPU worker's console gets one line:
+  `kgpu: context <c> refused a call in seqno <a>..<b>, commands <i>..<j>: <errno>`.
+  Submits of that context in the run answer `ContextLost`, not `Retired`.
+  A context whose run the next record's owner change faulted is answered
+  before that record (`ge_handle` writes up to two completions). A failed
+  device run faults the device: `ge_handle`, `ge_flush` and `ge_poll`
+  answer `GE_DEVICE_FAULT` (`u32::MAX`), the shell reports the worker
+  failed, and the kernel resets the device. Device work is never charged
+  to a context (review I1).
+- **Nothing a refused call taints escapes before its check (review C1).**
+  The backend caches the bindings GL holds (`held`), and a refused bind
+  would leave that cache naming a binding GL never made. So at the end of
+  every context run the executor has the backend bind nothing at every
+  cached point (`release_bindings`: program, vertex array object, array,
+  element and copy buffers, the texture units in use, framebuffers and the
+  renderbuffer). A refused bind in the next run then leaves only that
+  run's own object, or nothing, bound, never another context's, and the
+  next call binds afresh. A run's readbacks are staged in the shell and
+  posted only when the executor reports its check passed (`run_checked`);
+  a failed run's are dropped, and `aux` counts only posted readbacks. The
+  check before a write into a BO a submission lists arrives with BOs
+  (slice 5 Tasks 6 and 7), and with it the zeroing of every BO a faulted
+  run wrote (`Executor::fault_run` is the hook).
+- **Debugging.** `GpuWorkerInit.checkEachCall` makes the backend read
+  `getError` after every call and keep each flag for the executor's next
+  drain; a call that left one answers `-EPROTO`, so the executor checks
+  there and the diagnostic's command range ends at that call. It changes
+  only how precisely a refusal is located, never which context faults or
+  its errno.
+
+The cost: a uniform upload and a draw went from 12 to 65 µs a pair to
+0.6 to 1.4 µs, within spread of no checks at all, and the null-bind costs
+nothing measurable
+([kgpu run check](measurements/2026-11-30-kgpu-run-check.md)).
 
 ### The Node boundary
 
@@ -8474,9 +8533,8 @@ read are treated as unknown by the driver and the backend and sent again
 before they are next read. The WebGL 2 backend applies each draw's program,
 vertex array object (holding its element twin, which a destroy detaches
 there first), current values, units, target and fixed-function state
-through its record of what GL holds, reads `getError` after the draw, and
-reports a refusal as a guest driver defect (`EPROTO`) with a console
-message.
+through its record of what GL holds. A refusal is a guest driver defect,
+reported at the run's check (`EPROTO`) with the run's diagnostic line.
 
 Shaders and programs (`gles/program.rs`, slice 4a) are decided by the
 driver's own GLSL ES 1.00 front end, `crates/kandelo-glsl`: it gives
@@ -8883,21 +8941,17 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   works only while the machine has a single memory-group backing.
 - **Exit waits for the GPU.** A process's exit is not published until its
   in-flight work retires or the device resets. Linux decouples the two.
-- **Error attribution and its cost.** The WebGL 2 backend reads
-  `getError()` after each call whose refusal it must report: surface
-  creation, reads, texture images, copies and blits, parameters, mipmaps,
-  buffer fills, renderbuffer storage, attachments and clears into
-  framebuffer objects. Clears of a surface are not checked, so an error
-  one leaves would fault the next checked call, which may be another
-  context's. Each check is a synchronous round trip to the renderer in
-  the GPU worker (not a guest wait). Uniform uploads and draws are checked
-  too, and for them the cost was measured
-  ([kgpu draw crossing](measurements/2026-11-29-kgpu-draw-crossing.md)).
-  One check takes about 31 µs on Chromium 153, 28 µs on Firefox 155 and
-  7 µs on WebKit 26.6. A uniform upload and a draw cost 1.2 to 1.6 µs
-  together without their two checks, so the checks are 89% to 98% of the
-  pair. Changing them changes the isolation guard, so it needs a ruling.
-  The other checks were not measured.
+- **A refusal is located only to its run.** The executor checks GL's
+  error flags once per context run
+  ([Error checks once per context run](#error-checks-once-per-context-run)),
+  so a refusal's diagnostic names the run's seqno and command range, not
+  the call. `GpuWorkerInit.checkEachCall` narrows it to the call, at the
+  old cost of one synchronous `getError` per call. Until BOs land (slice 5
+  Tasks 6 and 7) nothing checks before a write into a listed BO, and the
+  1x1 canvas's default framebuffer, which every context's refused
+  framebuffer bind falls back to, is not cleared; no output of a faulted
+  run reaches a guest through it (its readbacks are dropped), but the
+  presenter will draw there (Task 8b).
 - **The submission throttle's cost is unmeasured.** A flush that finds
   eight submitted streams, or more than 16 MiB of upload staging, held
   makes one blocking `kgpu wait` for the oldest to retire (ruling F15).

@@ -3236,3 +3236,265 @@ fn reads_name_their_entry_and_length_not_its_extents() {
         ]
     );
 }
+
+// One error drain per context run (slice 5 ruling G4, F14; review C1, I1).
+// The recording backend scripts GL refusals as pending error flags
+// (`raise_on`), which only `check` drains, as WebGL's `getError` does.
+
+const GL_INVALID_OPERATION: u32 = 0x0502;
+const ENOMEM: i32 = -12;
+
+/// A first stream that creates and binds a surface and clears it, with
+/// no read (a read is checked at once): commands 0..3.
+fn first_clear(context: u32) -> Vec<u8> {
+    stream(context, |e| {
+        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_bind(SURFACE).unwrap();
+        e.viewport(0, 0, 4, 4).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    })
+}
+
+fn refuse_clears_of_1(call: &Call) -> Option<u32> {
+    matches!(call, Call::Clear { context: 1, .. }).then_some(GL_INVALID_OPERATION)
+}
+
+/// Hand one record over as `ge_handle` does: the answers its owner change
+/// decided, then its own.
+fn handle(exec: &mut Executor<RecordingBackend>, record: &[u8], s: &[u8]) -> Vec<Completion> {
+    let own = exec.handle_record(record, s);
+    let mut out = exec.take_immediate();
+    out.extend(own);
+    out
+}
+
+fn with_write(context: u32, seqno: u64, s: &[u8]) -> Vec<u8> {
+    submit(context, seqno, s.len(), &[(KGPU_ACCESS_WRITE, &[ext(0x2000, 64)])])
+}
+
+/// Every answer the flush and poll that end a pump give.
+fn end_pump(exec: &mut Executor<RecordingBackend>) -> Vec<Completion> {
+    exec.flush();
+    exec.poll(usize::MAX)
+}
+
+#[test]
+fn drain_errors_maps_and_bounds_the_flags() {
+    use crate::backend::{GL_OUT_OF_MEMORY, MAX_ERROR_FLAGS, drain_errors};
+    let drain = |flags: &[u32], lost: bool| {
+        let mut reads = 0;
+        let status = drain_errors(|| { reads += 1; flags.get(reads - 1).copied().unwrap_or(0) }, || lost);
+        (status, reads)
+    };
+    assert_eq!(drain(&[], false), (0, 1));
+    assert_eq!(drain(&[GL_INVALID_OPERATION, GL_OUT_OF_MEMORY], false), (ENOMEM, 3));
+    assert_eq!(drain(&[GL_INVALID_OPERATION; 2], false), (EPROTO, 3));
+    assert_eq!(drain(&[GL_OUT_OF_MEMORY; MAX_ERROR_FLAGS], false), (ENOMEM, MAX_ERROR_FLAGS + 1));
+    // A 17th flag is a fault in itself, whatever the first 16 were.
+    assert_eq!(drain(&[GL_OUT_OF_MEMORY; MAX_ERROR_FLAGS + 4], false), (EPROTO, MAX_ERROR_FLAGS + 1));
+    assert_eq!(drain(&[], true), (EIO, 1));
+}
+
+#[test]
+fn refusal_reported_to_its_context_only() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+    let a = first_clear(1);
+    // Context 1's clear is refused, but nothing asks yet: its run is open.
+    assert_eq!(handle(&mut exec, &submit(1, 10, a.len(), &[]), &a), vec![]);
+    let releases = exec.backend().releases.len();
+    // Context 2's record ends context 1's run with its check, which
+    // faults context 1 alone, before context 2's work runs.
+    let b = clear_and_read(2);
+    assert_eq!(handle(&mut exec, &with_write(2, 11, &b), &b),
+        vec![completion(CompletionKind::ContextLost, 1, 10, EPROTO)]);
+    assert_eq!(exec.backend().diags,
+        vec!["kgpu: context 1 refused a call in seqno 10..10, commands 0..3: EPROTO".to_string()]);
+    // The switch released every cached binding (review C1).
+    assert!(exec.backend().releases.len() > releases);
+    assert_eq!(end_pump(&mut exec), vec![completion(CompletionKind::Retired, 2, 11, 0)]);
+    let c = clear_again(2);
+    assert_eq!(handle(&mut exec, &with_write(2, 12, &c), &c), vec![]);
+    assert_eq!(end_pump(&mut exec), vec![completion(CompletionKind::Retired, 2, 12, 0)]);
+    // Context 1's run was dropped, context 2's posted.
+    let checked: Vec<bool> = exec.backend().checked.iter().map(|&(_, ok)| ok).collect();
+    assert_eq!(&checked[checked.len() - 3..], &[false, true, true]);
+    assert_eq!(exec.backend().diags.len(), 1);
+}
+
+#[test]
+fn multiple_error_flags_drained() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    exec.backend_mut().raise_on = Some(|call| match call {
+        Call::Clear { context: 1, .. } | Call::Viewport { context: 1, .. } => Some(GL_INVALID_OPERATION),
+        _ => None,
+    });
+    let a = first_clear(1);
+    handle(&mut exec, &submit(1, 10, a.len(), &[]), &a);
+    assert_eq!(exec.backend().flags.len(), 2);
+    let b = clear_and_read(2);
+    assert_eq!(handle(&mut exec, &with_write(2, 11, &b), &b),
+        vec![completion(CompletionKind::ContextLost, 1, 10, EPROTO)]);
+    // The run's one check drained both flags: none is left for context 2,
+    // whose run retires.
+    assert!(exec.backend().flags.is_empty());
+    assert_eq!(end_pump(&mut exec), vec![completion(CompletionKind::Retired, 2, 11, 0)]);
+}
+
+#[test]
+fn out_of_memory_maps_to_enomem() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::Clear { .. }).then_some(0x0505));
+    let a = first_clear(1);
+    assert_eq!(handle(&mut exec, &submit(1, 10, a.len(), &[]), &a), vec![]);
+    assert_eq!(end_pump(&mut exec), vec![completion(CompletionKind::ContextLost, 1, 10, ENOMEM)]);
+    assert!(!exec.device_faulted());
+}
+
+#[test]
+fn same_context_runs_share_one_check() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    let (checks, checked, releases) =
+        (exec.backend().checks.len(), exec.backend().checked.len(), exec.backend().releases.len());
+    let first = first_clear(1);
+    assert_eq!(handle(&mut exec, &submit(1, 10, first.len(), &[]), &first), vec![]);
+    for seqno in 11..15 {
+        let s = stream(1, |e| e.clear(CLEAR_COLOR_BIT).unwrap());
+        assert_eq!(handle(&mut exec, &submit(1, seqno, s.len(), &[]), &s), vec![]);
+    }
+    assert_eq!(exec.backend().checks.len(), checks, "no check inside the run");
+    assert_eq!(end_pump(&mut exec), vec![completion(CompletionKind::Retired, 1, 14, 0)]);
+    // Three checks in all: one for the five submits' run, and one for
+    // each device run, the flush's fence and the poll that found it
+    // signaled. Only the context run posts readbacks and releases.
+    assert_eq!(exec.backend().checked.len() - checked, 1);
+    assert_eq!(exec.backend().releases.len() - releases, 1);
+    assert_eq!(exec.backend().checks.len() - checks, 3);
+}
+
+#[test]
+fn presenter_runs_after_check() {
+    // The presenter (slice 5 Task 8b) runs as device work; `device_work`
+    // stands in for it until then.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    let a = first_clear(1);
+    handle(&mut exec, &submit(1, 10, a.len(), &[]), &a);
+    let at = exec.backend().calls.len();
+    let marker = Call::Viewport { context: 0, x: 0, y: 0, w: 1, h: 1 };
+    exec.device_work(|b| b.calls.push(marker.clone()));
+    let b = exec.backend();
+    assert_eq!(b.calls[at], marker);
+    // Context 1's run was checked, released and posted before the
+    // presenter's first call, and the device run was checked after it.
+    assert!(b.checks.contains(&at));
+    assert!(b.releases.contains(&at));
+    assert_eq!(b.checked.last(), Some(&(at, true)));
+    assert_eq!(b.checks.last(), Some(&(at + 1)));
+    assert_eq!(end_pump(&mut exec), vec![completion(CompletionKind::Retired, 1, 10, 0)]);
+}
+
+#[test]
+fn check_each_call_same_outcome() {
+    let scenario = |each: bool| {
+        let mut exec = recording();
+        create(&mut exec, 1);
+        create(&mut exec, 2);
+        exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+        exec.backend_mut().check_each_call = each;
+        let a = stream(1, |e| {
+            e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+            e.surface_bind(SURFACE).unwrap();
+            e.viewport(0, 0, 4, 4).unwrap();
+            e.clear(CLEAR_COLOR_BIT).unwrap();
+            e.viewport(0, 0, 2, 2).unwrap();
+            e.clear_color(1.0, 0.0, 0.0, 1.0).unwrap();
+        });
+        let mut done = handle(&mut exec, &submit(1, 10, a.len(), &[]), &a);
+        let b = clear_and_read(2);
+        done.extend(handle(&mut exec, &with_write(2, 11, &b), &b));
+        done.extend(end_pump(&mut exec));
+        (done, exec.backend().diags.clone())
+    };
+    let (deferred, deferred_diag) = scenario(false);
+    let (each, each_diag) = scenario(true);
+    let expected = vec![completion(CompletionKind::ContextLost, 1, 10, EPROTO), completion(CompletionKind::Retired, 2, 11, 0)];
+    assert_eq!(deferred, expected);
+    assert_eq!(each, expected);
+    // Only the range narrows: to the refused clear, command 3.
+    assert_eq!(deferred_diag, vec!["kgpu: context 1 refused a call in seqno 10..10, commands 0..5: EPROTO".to_string()]);
+    assert_eq!(each_diag, vec!["kgpu: context 1 refused a call in seqno 10..10, commands 0..3: EPROTO".to_string()]);
+}
+
+#[test]
+fn device_run_failure_faults_device() {
+    // An error left by fence insertion is the device's, never a context's.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    let a = first_clear(1);
+    handle(&mut exec, &submit(1, 10, a.len(), &[]), &a);
+    exec.backend_mut().fence_flag = Some(GL_INVALID_OPERATION);
+    exec.flush();
+    assert!(exec.device_faulted());
+    assert_eq!(exec.poll(usize::MAX), vec![]);
+    assert_eq!(exec.backend().diags, vec!["kgpu: device work refused a call: EPROTO".to_string()]);
+    // Context 1's own run passed its check before the fence was made.
+    assert_eq!(exec.backend().checked.last().map(|&(_, ok)| ok), Some(true));
+
+    // And one left by a fence's status query, in a poll.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    handle(&mut exec, &submit(1, 10, a.len(), &[]), &a);
+    exec.backend_mut().hold_fences(true);
+    exec.flush();
+    assert!(!exec.device_faulted());
+    exec.backend_mut().fence_flag = Some(GL_INVALID_OPERATION);
+    assert_eq!(exec.poll(usize::MAX), vec![]);
+    assert!(exec.device_faulted());
+    // Every entry point stops: no record is handled after the fault.
+    let calls = exec.backend().calls.len();
+    let s = stream(1, |e| e.clear(CLEAR_COLOR_BIT).unwrap());
+    assert_eq!(handle(&mut exec, &submit(1, 11, s.len(), &[]), &s), vec![]);
+    assert_eq!(exec.backend().calls.len(), calls);
+}
+
+#[test]
+fn readbacks_dropped_on_failed_check() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+    let checked = exec.backend().checked.len();
+    let a = stream(1, |e| {
+        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_bind(SURFACE).unwrap();
+        e.viewport(0, 0, 4, 4).unwrap();
+        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    });
+    assert_eq!(handle(&mut exec, &with_write(1, 10, &a), &a), vec![]);
+    assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::ReadPixels { context: 1, .. })));
+    // The read's own check passed, but the readback waits for the run's:
+    // nothing is posted until the run ends, and then it is dropped.
+    assert_eq!(exec.backend().checked.len(), checked);
+    assert_eq!(end_pump(&mut exec), vec![completion(CompletionKind::ContextLost, 1, 10, EPROTO)]);
+    assert_eq!(exec.backend().checked[checked..].iter().map(|&(_, ok)| ok).collect::<Vec<_>>(), vec![false]);
+}
+
+#[test]
+fn a_refused_read_faults_before_it_is_used() {
+    // A read is checked at once (ruling G4: the executor branches on it).
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::ReadPixels { .. }).then_some(GL_INVALID_OPERATION));
+    let a = clear_and_read(1);
+    assert_eq!(handle(&mut exec, &with_write(1, 10, &a), &a),
+        vec![completion(CompletionKind::ContextLost, 1, 10, EPROTO)]);
+    assert_eq!(exec.backend().diags, vec!["kgpu: context 1 refused a call in seqno 0..10, commands 0..5: EPROTO".to_string()]);
+    assert_eq!(exec.backend().checked.last().map(|&(_, ok)| ok), Some(false));
+}

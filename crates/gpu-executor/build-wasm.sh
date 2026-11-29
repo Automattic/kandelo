@@ -49,6 +49,7 @@ const backend = {
   create_renderbuffer: "function", destroy_renderbuffer: "function", renderbuffer_storage: "function",
   create_framebuffer: "function", destroy_framebuffer: "function", framebuffer_attach: "function",
   bind_framebuffer: "function", fence_insert: "function", fence_status: "function", fence_delete: "function",
+  get_error: "function", release_bindings: "function", run_checked: "function", diag: "function",
 };
 const imports = WebAssembly.Module.imports(module);
 const seen = new Set();
@@ -79,23 +80,25 @@ if (e.ge_version() !== 2) throw new Error("Unexpected executor protocol version"
 if (e.memory.buffer instanceof SharedArrayBuffer) throw new Error("Executor memory must be private");
 // Protocol 2: a 32-byte header and a 32-byte completion.
 const record = e.ge_alloc(32);
-const out = e.ge_alloc(32);
+// ge_handle writes up to two completions (a faulted run, then its own).
+const out = e.ge_alloc(64);
 if (record === 0 || out === 0) throw new Error("ge_alloc failed");
 const view = new DataView(e.memory.buffer);
 for (let i = 0; i < 32; i += 4) view.setUint32(record + i, 0, true);
 view.setUint32(record, 2, true); // ContextCreate
 view.setUint32(record + 4, 7, true);
-if (e.ge_handle(record, 32, 0, 0, out) !== 32) throw new Error("ge_handle refused a valid record");
+if (e.ge_handle(record, 32, 0, 0, out, 64) !== 32) throw new Error("ge_handle refused a valid record");
 const done = new DataView(e.memory.buffer, out, 32);
 if (done.getUint32(0, true) !== 2 || done.getUint32(4, true) !== 7 || done.getInt32(16, true) !== -19) {
   throw new Error("A renderer-less context create did not answer ContextLost/-ENODEV");
 }
-if (e.ge_handle(record, 32, 0, 0, 16) !== -14) throw new Error("ge_handle accepted an unallocated output");
-e.ge_flush();
+if (e.ge_handle(record, 32, 0, 0, 16, 64) !== -14) throw new Error("ge_handle accepted an unallocated output");
+if (e.ge_handle(record, 32, 0, 0, out, 32) !== -14) throw new Error("ge_handle accepted room for one completion");
+if (e.ge_flush() !== 0) throw new Error("ge_flush reported a device fault");
 if (e.ge_pending() !== 0 || e.ge_poll(out, 32) !== 0) throw new Error("A control record left a completion to poll");
 if (e.ge_poll(16, 32) !== -14) throw new Error("ge_poll accepted an unallocated output");
 e.ge_free(record, 32);
-e.ge_free(out, 32);
+e.ge_free(out, 64);
 JS
 mkdir -p local-binaries
 cp "$SOURCE.opt" "$ARTIFACT"

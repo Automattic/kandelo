@@ -8,6 +8,10 @@
  * never sees a guest address, an extent or executor memory.
  *
  * Status-returning calls answer 0 or a negative errno, as the imports do.
+ * They report only what fails without asking the GPU (a missing object, an
+ * allocation that returned null): WebGL's own refusals stay pending as GL
+ * error flags, which the executor drains once per context run through
+ * `getError` (ruling G4), so no call pays a synchronous round trip to ask.
  */
 import { ERRNO } from "../generated/abi.ts";
 
@@ -183,6 +187,17 @@ export interface KgpuBackend {
    * sync's status only between tasks (WebGL 2.0 §5.15). */
   fenceStatus(fence: number): number;
   fenceDelete(fence: number): void;
+  /** One pending GL error flag (`getError`), 0 for none. The executor
+   * (crates/gpu-executor `drain_errors`) reads flags until 0, at most 16,
+   * once per context run and after each call it branches on, and decides
+   * what they mean. */
+  getError(): number;
+  /** Bind nothing (null) at every binding point the backend caches, and
+   * make the cache say so (review C1). The executor calls it at the end of
+   * every context run, so a bind WebGL refuses in the next run leaves that
+   * run's own object or nothing bound, never another context's, and after
+   * a failed check the next call binds everything again. */
+  releaseBindings(): void;
 }
 
 /** kgpu_stream::DrawState, field by field (stencil ops are [func, fail,

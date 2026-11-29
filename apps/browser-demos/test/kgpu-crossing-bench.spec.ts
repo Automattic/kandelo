@@ -190,12 +190,17 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                     fence_insert: () => backend.fenceInsert(),
                     fence_status: (fence: number) => backend.fenceStatus(fence >>> 0),
                     fence_delete: (fence: number) => backend.fenceDelete(fence >>> 0),
+                    get_error: () => backend.getError(),
+                    release_bindings: () => backend.releaseBindings(),
+                    run_checked: () => {},
+                    diag: () => {},
                 },
             });
             const e = instance.exports as unknown as {
                 ge_alloc(len: number): number;
-                ge_handle(record: number, recordLen: number, stream: number, streamLen: number, out: number): number;
-                ge_flush(): void;
+                ge_handle(record: number, recordLen: number, stream: number, streamLen: number, out: number,
+                    cap: number): number;
+                ge_flush(): number;
                 ge_poll(out: number, cap: number): number;
             };
             const place = (data: Uint8Array) => {
@@ -205,7 +210,8 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
             };
             const createPtr = place(create), submitPtr = place(submit), streamPtr = place(stream);
             const setupSubmitPtr = place(setupSubmit), setupPtr = place(setup);
-            const outPtr = e.ge_alloc(abi.KGPU_COMPLETION_SIZE);
+            // ge_handle writes up to two completions.
+            const outPtr = e.ge_alloc(2 * abi.KGPU_COMPLETION_SIZE);
             const check = (expected: number) => {
                 const done = new DataView(memory.buffer, outPtr, abi.KGPU_COMPLETION_SIZE);
                 const kind = done.getUint32(F.completion.kind, true), status = done.getInt32(F.completion.status, true);
@@ -214,7 +220,7 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
             // A control record answers at once; a submit that ran answers
             // nothing until its fence signals.
             const handle = (ptr: number, len: number, streamLen: number, expected: number, from = streamPtr) => {
-                const written = e.ge_handle(ptr, len, from, streamLen, outPtr);
+                const written = e.ge_handle(ptr, len, from, streamLen, outPtr, 2 * abi.KGPU_COMPLETION_SIZE);
                 if (expected === abi.KGPU_COMPLETION_RETIRED && written === 0) return;
                 if (written !== abi.KGPU_COMPLETION_SIZE) throw new Error(`ge_handle answered ${written}`);
                 check(expected);
@@ -274,32 +280,38 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
 // and draw-state imports make, over a group memory that holds the vertex
 // data, the GLSL ES 3.00 sources and the interface table.
 //
-// Four variants run in one page, each with its own executor instance and
+// Six variants run in one page, each with its own executor instance and
 // WebGL context, interleaved repetition by repetition so drift affects all
 // alike: uniform+draw pairs and draws alone, each with the renderer's
 // `getError` as WebGL answers it and replaced by one that answers NO_ERROR
-// without asking the GPU. The difference is what the per-call isolation
-// checks cost (one `getError` per uniform and one per draw); the stubbed
-// variants exist only to measure that, since the checks are what keep one
-// context's refused call from reaching another's. The fixed-function key
+// without asking the GPU, and the pairs split into SWITCH_RUNS submits
+// alternating between two contexts (`switching`), with and without the
+// release of every binding at each run's end (review C1). Since slice 5
+// Task 3 the executor drains `getError` once per context run (ruling G4),
+// so the stubbed variants show what the remaining checks cost, and the
+// switching ones what a context switch costs
+// (docs/measurements/2026-11-30-kgpu-run-check.md). The fixed-function key
 // each draw builds and compares (`fixedWords`, `fixedChanged` in
 // webgl2-backend.ts) is timed alone: the same 14 words, the 31-word
 // `encodeDrawState` and a 45-word comparison, a million times.
 //
-// Each variant reports the submit alone and the submit plus the 4x4
-// readback that follows it (`…Drained`). A renderer that runs WebGL in
-// another process (Chromium's GPU process) does the draws' work there: a
-// synchronous `getError` waits for it inside the submit, while without one
-// it is left queued until the readback. Only the drained figure compares
-// the two fairly.
+// Each variant reports the submits and the `ge_flush` that ends their
+// runs with the check, and that plus the 4x4 readback that follows
+// (`…Drained`). A renderer that runs WebGL in another process (Chromium's
+// GPU process) does the draws' work there: a synchronous `getError` waits
+// for it, while without one it is left queued until the readback. Only the
+// drained figure compares the two fairly.
 const DRAWS = 5_000;
+/** The switching variant's submits per repetition (DRAWS / SWITCH_RUNS
+ * pairs each). */
+const SWITCH_RUNS = 50;
 
 test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, info) => {
     test.setTimeout(300000);
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(`/@fs${out}/index.html`);
-    const result = await page.evaluate(async ({ root, out, DRAWS, WARMUP, REPEATS }) => {
+    const result = await page.evaluate(async ({ root, out, DRAWS, WARMUP, REPEATS, SWITCH_RUNS }) => {
         const abi = await import(`/@fs${root}/host/src/generated/abi.ts`);
         const { createOffscreenWebgl2, createWebgl2Backend } = await import(`/@fs${root}/host/src/kgpu/webgl2-backend.ts`);
         const { GpuShell } = await import(`/@fs${root}/host/src/kgpu/gpu-worker.ts`);
@@ -313,7 +325,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
 
         // Stream records in the crates/kgpu-stream wire format, every
         // payload a list of words. The executor validates every byte.
-        const streamOf = (records: [number, number[]][]) => {
+        const streamOf = (records: [number, number[]][], context = CONTEXT) => {
             const size = 16 + records.reduce((n, [, w]) => n + 8 + 4 * w.length, 0);
             const bytes = new Uint8Array(size);
             const v = new DataView(bytes.buffer);
@@ -326,7 +338,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             // Stream version 16 (crates/kgpu-stream KGPU_STREAM_VERSION).
             v.setUint32(0, 0x5547_4b4b, true);
             v.setUint16(4, 16, true);
-            v.setUint32(8, CONTEXT, true);
+            v.setUint32(8, context, true);
             v.setUint32(12, size - 16, true);
             return bytes;
         };
@@ -351,7 +363,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
         const entries = [new Uint8Array(vertices.buffer), new TextEncoder().encode(vertex),
             new TextEncoder().encode(fragment), iface];
 
-        const setup = streamOf([
+        const setupRecords: [number, number[]][] = [
             [5, [1, 4, 4, 0]], // SurfaceCreate(1, 4x4, no depth or stencil)
             [7, [1]], // SurfaceBind
             [1, [0, 0, 4, 4]], // Viewport
@@ -361,7 +373,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             [28, [0, 1, 2, FLOAT, 0, 0, 0]], // AttribPointer(0 <- buffer 1, vec2 float)
             [29, [0, 1]], // AttribEnable
             [34, [1]], // ProgramUse
-        ]);
+        ];
         const A = [1, 0, 0, 1], B = [0.2, 0.4, 0.6, 1];
         const pairs: [number, number[]][] = [];
         const alone: [number, number[]][] = [];
@@ -372,15 +384,20 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
         // Draws alone keep the last color the setup gives them.
         const aloneSetup = streamOf([[35, color(B)]]);
         const streams = { pairs: streamOf(pairs), alone: streamOf(alone) };
+        // The switching variant: the same pairs as SWITCH_RUNS submits,
+        // alternating between two contexts, so every submit is a context
+        // run that ends with a check and a release of every binding.
+        const perRun = (DRAWS / SWITCH_RUNS) * 2;
+        const switching = [1, 2].map(c => streamOf(pairs.slice(0, perRun), c));
         const expectedPixels = Array.from({ length: 16 }, () => '51,102,153,255').join();
 
-        const submission = (seqno: bigint, streamLen: number, buffers: Uint8Array[], groupAt: number[]) => {
+        const submission = (seqno: bigint, streamLen: number, buffers: Uint8Array[], groupAt: number[], context = CONTEXT) => {
             const size = abi.KGPU_SUBMISSION_HEADER_SIZE + abi.KGPU_EXTENT_SIZE
                 + buffers.length * (abi.KGPU_BUFFER_HEADER_SIZE + abi.KGPU_EXTENT_SIZE);
             const r = new Uint8Array(size);
             const v = new DataView(r.buffer);
             v.setUint32(F.submission.kind, abi.KGPU_SUBMISSION_SUBMIT, true);
-            v.setUint32(F.submission.context, CONTEXT, true);
+            v.setUint32(F.submission.context, context, true);
             v.setBigUint64(F.submission.seqno, seqno, true);
             v.setUint32(F.submission.streamExtentCount, 1, true);
             v.setUint32(F.submission.bufferCount, buffers.length, true);
@@ -396,16 +413,21 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             });
             return r;
         };
-        const create = new Uint8Array(abi.KGPU_SUBMISSION_HEADER_SIZE);
-        const cv = new DataView(create.buffer);
-        cv.setUint32(F.submission.kind, abi.KGPU_SUBMISSION_CONTEXT_CREATE, true);
-        cv.setUint32(F.submission.context, CONTEXT, true);
-        cv.setBigUint64(F.submission.seqno, 1n, true);
+        const createOf = (context: number) => {
+            const create = new Uint8Array(abi.KGPU_SUBMISSION_HEADER_SIZE);
+            const cv = new DataView(create.buffer);
+            cv.setUint32(F.submission.kind, abi.KGPU_SUBMISSION_CONTEXT_CREATE, true);
+            cv.setUint32(F.submission.context, context, true);
+            cv.setBigUint64(F.submission.seqno, 1n, true);
+            return create;
+        };
 
         const bytes = await fetch(`/@fs${out}/executor.wasm`).then(response => response.arrayBuffer());
-        // One executor, renderer and context per variant. `stubGetError`
-        // replaces the renderer's getError for this variant only.
-        const instantiate = async (kind: 'pairs' | 'alone', stubGetError: boolean) => {
+        // One executor and renderer per variant, with one context (two for
+        // `switching`). `stubGetError` replaces the renderer's getError for
+        // this variant only; `noRelease` makes its executor's release of
+        // every binding at a run's end do nothing (review C1's null-bind).
+        const instantiate = async (kind: 'pairs' | 'alone' | 'switching', stubGetError: boolean, noRelease = false) => {
             const rendered = createOffscreenWebgl2();
             if (!rendered) throw new Error('no WebGL 2 on OffscreenCanvas');
             const backend = createWebgl2Backend(rendered);
@@ -422,12 +444,15 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
                 port: new MessageChannel().port1,
             };
             const shell = new GpuShell(init as never, backend, memory, (error: unknown) => { throw error; });
-            const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() });
+            const imports = shell.imports();
+            if (noRelease) imports.release_bindings = () => {};
+            const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: imports });
             shell.attach(instance.exports as never);
             const e = instance.exports as unknown as {
                 ge_alloc(len: number): number;
-                ge_handle(record: number, recordLen: number, stream: number, streamLen: number, out: number): number;
-                ge_flush(): void;
+                ge_handle(record: number, recordLen: number, stream: number, streamLen: number, out: number,
+                    cap: number): number;
+                ge_flush(): number;
                 ge_poll(out: number, cap: number): number;
             };
             const place = (data: Uint8Array) => {
@@ -435,7 +460,8 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
                 new Uint8Array(memory.buffer, ptr, data.byteLength).set(data);
                 return [ptr, data.byteLength] as const;
             };
-            const outPtr = e.ge_alloc(abi.KGPU_COMPLETION_SIZE);
+            // ge_handle writes up to two completions.
+            const outPtr = e.ge_alloc(2 * abi.KGPU_COMPLETION_SIZE);
             const check = (expected: number) => {
                 const done = new DataView(memory.buffer, outPtr, abi.KGPU_COMPLETION_SIZE);
                 const k = done.getUint32(F.completion.kind, true), status = done.getInt32(F.completion.status, true);
@@ -443,7 +469,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             };
             // A submit that ran answers nothing until its fence signals.
             const handle = ([rp, rl]: readonly [number, number], [sp, sl]: readonly [number, number], expected: number) => {
-                const written = e.ge_handle(rp, rl, sp, sl, outPtr);
+                const written = e.ge_handle(rp, rl, sp, sl, outPtr, 2 * abi.KGPU_COMPLETION_SIZE);
                 if (expected === abi.KGPU_COMPLETION_RETIRED && written === 0) return;
                 if (written !== abi.KGPU_COMPLETION_SIZE) throw new Error(`${kind}: ge_handle answered ${written}`);
                 check(expected);
@@ -454,22 +480,32 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
                 check(abi.KGPU_COMPLETION_RETIRED);
             };
             const none = [0, 0] as const;
-            handle(place(create), none, abi.KGPU_COMPLETION_CONTEXT_READY);
-            handle(place(submission(2n, setup.byteLength, entries, groupAt)), place(setup), abi.KGPU_COMPLETION_RETIRED);
-            await retired();
+            const contexts = kind === 'switching' ? [1, 2] : [CONTEXT];
+            for (const context of contexts) {
+                handle(place(createOf(context)), none, abi.KGPU_COMPLETION_CONTEXT_READY);
+                const own = streamOf(setupRecords, context);
+                handle(place(submission(2n, own.byteLength, entries, groupAt, context)), place(own), abi.KGPU_COMPLETION_RETIRED);
+                await retired();
+            }
             if (kind === 'alone') {
                 handle(place(submission(3n, aloneSetup.byteLength, [], [])), place(aloneSetup), abi.KGPU_COMPLETION_RETIRED);
                 await retired();
             }
-            const stream = streams[kind];
-            const timedRecord = place(submission(4n, stream.byteLength, [], []));
-            const timedStream = place(stream);
+            // Each timed submit: [record, stream].
+            const timed = kind === 'switching'
+                ? Array.from({ length: SWITCH_RUNS }, (_, k) => {
+                    const c = k % 2;
+                    return [place(submission(4n, switching[c]!.byteLength, [], [], c + 1)), place(switching[c]!)] as const;
+                })
+                : [[place(submission(4n, streams[kind].byteLength, [], [])), place(streams[kind])] as const];
             const pixels = new Uint8Array(4 * 4 * 4);
-            // [the submit alone, the submit and the readback that drains it]
+            // [the submits and the flush that ends their runs with the
+            // error check, then that and the readback that drains them]
             return async (): Promise<[number, number]> => {
                 pixels.fill(0);
                 const start = performance.now();
-                handle(timedRecord, timedStream, abi.KGPU_COMPLETION_RETIRED);
+                for (const [record, stream] of timed) handle(record, stream, abi.KGPU_COMPLETION_RETIRED);
+                if (e.ge_flush() !== 0) throw new Error(`${kind}: device fault`);
                 const handled = performance.now();
                 const read = backend.readPixels(CONTEXT, 0, 0, 4, 4, pixels);
                 const drained = performance.now();
@@ -484,6 +520,8 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             pairsNoGetError: await instantiate('pairs', true),
             alone: await instantiate('alone', false),
             aloneNoGetError: await instantiate('alone', true),
+            switching: await instantiate('switching', false),
+            switchingNoRelease: await instantiate('switching', false, true),
         };
         const samples: Record<string, number[]> = {};
         for (const name of Object.keys(variants)) samples[name] = [], samples[`${name}Drained`] = [];
@@ -528,7 +566,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             fixedKeyNs: Number(keyNs.toFixed(1)),
             fixedKeyChanged: changed,
         };
-    }, { root, out, DRAWS, WARMUP, REPEATS });
+    }, { root, out, DRAWS, WARMUP, REPEATS, SWITCH_RUNS });
     const report = { engine: info.project.name, ...result };
     writeFileSync(info.outputPath('draws.json'), JSON.stringify(report, null, 2) + '\n');
     const brief = Object.fromEntries(Object.entries(result.perDraw).map(([k, v]) => [k, `${v.median} (${v.min}-${v.max})`]));
@@ -585,7 +623,7 @@ GpuShell.prototype.attach = function (exports) {
     wrapped.ge_handle = (...args) => { armed = true; return exports.ge_handle(...args); };
     wrapped.ge_flush = () => {
         if (armed) { armed = false; flushedAt = performance.now(); }
-        exports.ge_flush();
+        return exports.ge_flush();
     };
     return attach.call(this, wrapped);
 };

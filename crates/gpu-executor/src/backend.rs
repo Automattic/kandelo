@@ -80,6 +80,41 @@ pub struct ProgramSource<'a> {
     pub uniforms: &'a [(u32, &'a str)],
 }
 
+/// GL's `NO_ERROR` and `OUT_OF_MEMORY` (ES 3.0.6 §2.5), as `get_error`
+/// answers them.
+pub const GL_NO_ERROR: u32 = 0;
+pub const GL_OUT_OF_MEMORY: u32 = 0x0505;
+/// The most error flags one `check` drains (ruling G4). GL keeps at most
+/// one flag per error kind, and ES 3.0 has six, so a renderer still
+/// answering errors after 16 reads is itself broken: the 17th is a fault.
+pub const MAX_ERROR_FLAGS: usize = 16;
+
+/// Drain GL's error flags by reading `next` (`getError`) until it answers
+/// `GL_NO_ERROR`, at most `MAX_ERROR_FLAGS` times, and map what it found
+/// (ruling G4): 0 for none, `-ENOMEM` if any flag was `OUT_OF_MEMORY`,
+/// `-EPROTO` for any other flag or a 17th one, `-EIO` if the renderer is
+/// lost (`lost`, asked after the drain). Every backend's `check` is this
+/// rule over its own flags, so the mapping is decided once, here.
+pub fn drain_errors(mut next: impl FnMut() -> u32, lost: impl Fn() -> bool) -> i32 {
+    let mut status = 0;
+    for read in 0..=MAX_ERROR_FLAGS {
+        let flag = next();
+        if flag == GL_NO_ERROR {
+            break;
+        }
+        if read == MAX_ERROR_FLAGS {
+            status = -(Errno::EPROTO as i32);
+            break;
+        }
+        if flag == GL_OUT_OF_MEMORY {
+            status = -(Errno::ENOMEM as i32);
+        } else if status == 0 {
+            status = -(Errno::EPROTO as i32);
+        }
+    }
+    if lost() { -(Errno::EIO as i32) } else { status }
+}
+
 pub trait Backend {
     /// Accept a new context, which holds no surface yet. A backend that
     /// cannot render refuses here (`NullBackend` answers `ENODEV`), so a
@@ -185,7 +220,7 @@ pub trait Backend {
     /// guest memory.
     fn texture_sub_image_bytes(&mut self, context: u32, image: &TextureSubImage, src: &[u8]) -> Result<(), i32>;
     /// Set one of `tex::PARAMS` to a value `tex::param_valid` accepts.
-    /// Failure (the platform refused it) is a negative errno.
+    /// A failure is a negative errno; a platform refusal waits for `check`.
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32>;
     /// Derive levels 1.. from level 0.
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32>;
@@ -201,7 +236,7 @@ pub trait Backend {
     /// `kgpu_stream::buf::USAGES`): from exactly the `size` bytes `src`
     /// covers, or zero-filled for `None`. The executor has checked `size`
     /// against `buf::MAX_SIZE`, and makes the same call for every twin the
-    /// buffer has. Failure (the platform refused it) is a negative errno.
+    /// buffer has. A failure is a negative errno; a platform refusal waits for `check`.
     fn buffer_data(&mut self, context: u32, buffer: u32, twin: Twin, size: u32, usage: u32, src: Option<&[Extent]>)
         -> Result<(), i32>;
     /// Replace the bytes at `offset` of a twin's store with exactly the
@@ -249,9 +284,8 @@ pub trait Backend {
     /// the run with that type. A location the platform resolved to nothing
     /// (inactive) is ignored. The upload is to that program whether or not
     /// the context uses it; the program the context uses stays as it was.
-    /// A platform refusal (an error the call left) is a negative errno,
-    /// which faults the context (`EPROTO`): left pending, it would surface
-    /// in another context's call, since all share one GL context.
+    /// A platform refusal stays pending as an error flag until the run's
+    /// `check`, which comes before any other context's work (ruling G4).
     fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32])
         -> Result<(), i32>;
     /// Make generic attribute `index`'s array read the other-data twin of
@@ -304,7 +338,7 @@ pub trait Backend {
     /// object, or detach it (`fb::NONE`). The executor has checked the
     /// framebuffer, the attachment point, and that a renderbuffer or texture
     /// it names is live, with a face of the texture's target and level 0.
-    /// Failure (the platform refused it) is a negative errno.
+    /// A failure is a negative errno; a platform refusal waits for `check`.
     fn framebuffer_attach(&mut self, context: u32, attach: &FramebufferAttach) -> Result<(), i32>;
     /// Make a framebuffer object the target of later clears, reads and
     /// copies; 0 makes the bound surface the target again.
@@ -324,6 +358,25 @@ pub trait Backend {
     /// §5.15), so a fence never signals inside the call that made it.
     fn fence_status(&mut self, fence: u32) -> i32;
     fn fence_delete(&mut self, fence: u32);
+    /// Drain the platform's error flags and answer what they mean
+    /// (`drain_errors`): 0, `-ENOMEM`, `-EPROTO` or `-EIO` (ruling G4). The
+    /// executor calls it once per run, at the run's end, and after each
+    /// call whose result it branches on; other calls answer only the
+    /// failures the platform reports without being asked (a missing
+    /// object, a shell copy that failed), so a refusal surfaces here.
+    fn check(&mut self) -> i32;
+    /// Bind nothing at every binding point the backend caches, and forget
+    /// what it cached (review C1). The executor calls it at the end of
+    /// every context run, so a bind the platform refuses in the next run
+    /// leaves that run's own object or nothing bound, never another
+    /// context's, and a failed check leaves no cache naming a binding the
+    /// platform never made.
+    fn release_bindings(&mut self);
+    /// The check that ended a context run passed (`true`) or failed: the
+    /// platform posts the run's readbacks, or drops them (ruling G4, G5).
+    fn run_checked(&mut self, ok: bool);
+    /// One diagnostic line for a developer (the GPU worker's console).
+    fn diag(&mut self, line: &str);
 }
 
 /// The backend for a host with no renderer (Node without an
@@ -472,6 +525,12 @@ impl Backend for NullBackend {
         1
     }
     fn fence_delete(&mut self, _: u32) {}
+    fn check(&mut self) -> i32 {
+        0
+    }
+    fn release_bindings(&mut self) {}
+    fn run_checked(&mut self, _: bool) {}
+    fn diag(&mut self, _: &str) {}
 }
 
 /// One backend call, as `RecordingBackend` saw it.
@@ -782,6 +841,26 @@ pub struct RecordingBackend {
     pub fences_deleted: usize,
     pub fence_insert_result: Option<i32>,
     hold_fences: bool,
+    /// Scripted GL refusals (ruling G4): for each recorded call it is
+    /// given, the error flag that call leaves pending, if any. A call that
+    /// raises one still succeeds, as a WebGL call does, unless
+    /// `check_each_call` is set; `check` drains the flags.
+    pub raise_on: Option<fn(&Call) -> Option<u32>>,
+    /// The flag `fence_insert` and `fence_status` leave pending, if any
+    /// (device work, review I1).
+    pub fence_flag: Option<u32>,
+    /// `GpuWorkerInit.checkEachCall`: a call that raises a flag fails with
+    /// `-EPROTO`, and its flag stays for the next `check`.
+    pub check_each_call: bool,
+    /// The flags no `check` has drained yet, oldest first.
+    pub flags: Vec<u32>,
+    /// `calls.len()` at each `check`, `release_bindings` and device-work
+    /// marker, so tests can order them against the calls.
+    pub checks: Vec<usize>,
+    pub releases: Vec<usize>,
+    /// Each `run_checked` answer, with `calls.len()` when it came.
+    pub checked: Vec<(usize, bool)>,
+    pub diags: Vec<alloc::string::String>,
 }
 
 impl RecordingBackend {
@@ -808,6 +887,28 @@ impl RecordingBackend {
             fences_deleted: 0,
             fence_insert_result: None,
             hold_fences: false,
+            raise_on: None,
+            fence_flag: None,
+            check_each_call: false,
+            flags: Vec::new(),
+            checks: Vec::new(),
+            releases: Vec::new(),
+            checked: Vec::new(),
+            diags: Vec::new(),
+        }
+    }
+
+    /// Record one call, and raise the flag `raise_on` scripts for it:
+    /// `-EPROTO` when `check_each_call` reports it at once.
+    fn record(&mut self, call: Call) -> Result<(), i32> {
+        let flag = self.raise_on.and_then(|raise| raise(&call));
+        self.calls.push(call);
+        match flag {
+            Some(flag) => {
+                self.flags.push(flag);
+                if self.check_each_call { Err(-(Errno::EPROTO as i32)) } else { Ok(()) }
+            }
+            None => Ok(()),
         }
     }
 
@@ -825,11 +926,11 @@ impl Default for RecordingBackend {
 
 impl Backend for RecordingBackend {
     fn create_context(&mut self, context: u32) -> Result<(), i32> {
-        self.calls.push(Call::CreateContext { context });
+        self.record(Call::CreateContext { context })?;
         self.create_context_result
     }
     fn destroy_context(&mut self, context: u32) {
-        self.calls.push(Call::DestroyContext { context });
+        let _ = self.record(Call::DestroyContext { context });
     }
     fn create_surface(
         &mut self,
@@ -840,24 +941,24 @@ impl Backend for RecordingBackend {
         depth_bits: u8,
         stencil_bits: u8,
     ) -> Result<(), i32> {
-        self.calls.push(Call::CreateSurface {
+        self.record(Call::CreateSurface {
             context,
             surface,
             width,
             height,
             depth_bits,
             stencil_bits,
-        });
+        })?;
         self.create_surface_result
     }
     fn destroy_surface(&mut self, context: u32, surface: u32) {
-        self.calls.push(Call::DestroySurface { context, surface });
+        let _ = self.record(Call::DestroySurface { context, surface });
     }
     fn bind_surface(&mut self, context: u32, surface: u32) {
-        self.calls.push(Call::BindSurface { context, surface });
+        let _ = self.record(Call::BindSurface { context, surface });
     }
     fn viewport(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32) {
-        self.calls.push(Call::Viewport {
+        let _ = self.record(Call::Viewport {
             context,
             x,
             y,
@@ -866,10 +967,10 @@ impl Backend for RecordingBackend {
         });
     }
     fn clear_color(&mut self, context: u32, rgba: [f32; 4]) {
-        self.calls.push(Call::ClearColor { context, rgba });
+        let _ = self.record(Call::ClearColor { context, rgba });
     }
     fn scissor(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32) {
-        self.calls.push(Call::Scissor {
+        let _ = self.record(Call::Scissor {
             context,
             x,
             y,
@@ -878,29 +979,29 @@ impl Backend for RecordingBackend {
         });
     }
     fn set_enabled(&mut self, context: u32, cap: u32, on: bool) {
-        self.calls.push(Call::SetEnabled { context, cap, on });
+        let _ = self.record(Call::SetEnabled { context, cap, on });
     }
     fn color_mask(&mut self, context: u32, rgba: [bool; 4]) {
-        self.calls.push(Call::ColorMask { context, rgba });
+        let _ = self.record(Call::ColorMask { context, rgba });
     }
     fn depth_mask(&mut self, context: u32, on: bool) {
-        self.calls.push(Call::DepthMask { context, on });
+        let _ = self.record(Call::DepthMask { context, on });
     }
     fn stencil_mask(&mut self, context: u32, front: u32, back: u32) {
-        self.calls.push(Call::StencilMask {
+        let _ = self.record(Call::StencilMask {
             context,
             front,
             back,
         });
     }
     fn clear_depth(&mut self, context: u32, depth: f32) {
-        self.calls.push(Call::ClearDepth { context, depth });
+        let _ = self.record(Call::ClearDepth { context, depth });
     }
     fn clear_stencil(&mut self, context: u32, stencil: i32) {
-        self.calls.push(Call::ClearStencil { context, stencil });
+        let _ = self.record(Call::ClearStencil { context, stencil });
     }
     fn clear(&mut self, context: u32, mask: u32) -> Result<(), i32> {
-        self.calls.push(Call::Clear { context, mask });
+        self.record(Call::Clear { context, mask })?;
         self.clear_result
     }
     fn read_pixels(
@@ -912,45 +1013,45 @@ impl Backend for RecordingBackend {
         h: i32,
         dst: ReadTarget,
     ) -> Result<(), i32> {
-        self.calls.push(Call::ReadPixels {
+        self.record(Call::ReadPixels {
             context,
             x,
             y,
             w,
             h,
             dst,
-        });
+        })?;
         Ok(())
     }
     fn create_texture(&mut self, context: u32, texture: u32, target: u32) -> Result<(), i32> {
-        self.calls.push(Call::CreateTexture { context, texture, target });
+        self.record(Call::CreateTexture { context, texture, target })?;
         Ok(())
     }
     fn destroy_texture(&mut self, context: u32, texture: u32) {
-        self.calls.push(Call::DestroyTexture { context, texture });
+        let _ = self.record(Call::DestroyTexture { context, texture });
     }
     fn texture_image(&mut self, context: u32, image: &TextureImage, src: Option<&[Extent]>) -> Result<(), i32> {
-        self.calls.push(Call::TextureImage { context, image: *image, src: src.map(<[Extent]>::to_vec) });
+        self.record(Call::TextureImage { context, image: *image, src: src.map(<[Extent]>::to_vec) })?;
         Ok(())
     }
     fn texture_sub_image(&mut self, context: u32, image: &TextureSubImage, src: &[Extent]) -> Result<(), i32> {
-        self.calls.push(Call::TextureSubImage { context, image: *image, src: src.to_vec() });
+        self.record(Call::TextureSubImage { context, image: *image, src: src.to_vec() })?;
         Ok(())
     }
     fn texture_copy(&mut self, context: u32, copy: &TextureCopy) -> Result<(), i32> {
-        self.calls.push(Call::TextureCopy { context, copy: *copy });
+        self.record(Call::TextureCopy { context, copy: *copy })?;
         Ok(())
     }
     fn texture_copy_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32> {
-        self.calls.push(Call::TextureCopySub { context, copy: *copy });
+        self.record(Call::TextureCopySub { context, copy: *copy })?;
         Ok(())
     }
     fn texture_blit_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32> {
-        self.calls.push(Call::TextureBlitSub { context, copy: *copy });
+        self.record(Call::TextureBlitSub { context, copy: *copy })?;
         self.blit_result
     }
     fn read_rgba8(&mut self, context: u32, x: i32, y: i32, w: i32, h: i32, out: &mut [u8]) -> Result<(), i32> {
-        self.calls.push(Call::ReadRgba8 { context, x, y, w, h });
+        self.record(Call::ReadRgba8 { context, x, y, w, h })?;
         assert_eq!(out.len(), w as usize * h as usize * 4, "the executor hands exactly the read's bytes");
         for (i, px) in out.chunks_exact_mut(4).enumerate() {
             let (col, row) = ((i % w as usize) as i32, (i / w as usize) as i32);
@@ -959,39 +1060,39 @@ impl Backend for RecordingBackend {
         Ok(())
     }
     fn texture_sub_image_bytes(&mut self, context: u32, image: &TextureSubImage, src: &[u8]) -> Result<(), i32> {
-        self.calls.push(Call::TextureSubImageBytes { context, image: *image, src: src.to_vec() });
+        self.record(Call::TextureSubImageBytes { context, image: *image, src: src.to_vec() })?;
         Ok(())
     }
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32> {
-        self.calls.push(Call::TextureParam { context, texture, pname, value });
+        self.record(Call::TextureParam { context, texture, pname, value })?;
         self.texture_param_result
     }
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
-        self.calls.push(Call::GenerateMipmap { context, texture });
+        self.record(Call::GenerateMipmap { context, texture })?;
         Ok(())
     }
     fn create_buffer(&mut self, context: u32, buffer: u32, twin: Twin) -> Result<(), i32> {
-        self.calls.push(Call::CreateBuffer { context, buffer, twin });
+        self.record(Call::CreateBuffer { context, buffer, twin })?;
         Ok(())
     }
     fn destroy_buffer(&mut self, context: u32, buffer: u32, twin: Twin) {
-        self.calls.push(Call::DestroyBuffer { context, buffer, twin });
+        let _ = self.record(Call::DestroyBuffer { context, buffer, twin });
     }
     fn buffer_data(&mut self, context: u32, buffer: u32, twin: Twin, size: u32, usage: u32, src: Option<&[Extent]>)
         -> Result<(), i32> {
-        self.calls.push(Call::BufferData { context, buffer, twin, size, usage, src: src.map(<[Extent]>::to_vec) });
+        self.record(Call::BufferData { context, buffer, twin, size, usage, src: src.map(<[Extent]>::to_vec) })?;
         self.buffer_data_result
     }
     fn buffer_sub_data(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, src: &[Extent]) -> Result<(), i32> {
-        self.calls.push(Call::BufferSubData { context, buffer, twin, offset, src: src.to_vec() });
+        self.record(Call::BufferSubData { context, buffer, twin, offset, src: src.to_vec() })?;
         Ok(())
     }
     fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32> {
-        self.calls.push(Call::SeedBuffer { context, buffer, from, size, usage });
+        self.record(Call::SeedBuffer { context, buffer, from, size, usage })?;
         self.seed_result
     }
     fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: ReadTarget) -> Result<(), i32> {
-        self.calls.push(Call::ReadBuffer { context, buffer, twin, offset, dst });
+        self.record(Call::ReadBuffer { context, buffer, twin, offset, dst })?;
         Ok(())
     }
     fn read_guest(&mut self, src: &[Extent], out: &mut [u8]) -> Result<(), i32> {
@@ -1006,78 +1107,78 @@ impl Backend for RecordingBackend {
     }
     fn create_program(&mut self, context: u32, program: u32, p: &ProgramSource<'_>) -> Result<(), i32> {
         let owned = |pairs: &[(u32, &str)]| pairs.iter().map(|&(l, n)| (l, alloc::string::String::from(n))).collect();
-        self.calls.push(Call::CreateProgram {
+        self.record(Call::CreateProgram {
             context,
             program,
             vertex: p.vertex.to_vec(),
             fragment: p.fragment.to_vec(),
             attributes: owned(p.attributes),
             uniforms: owned(p.uniforms),
-        });
+        })?;
         if self.lose_on_create_program {
             self.lost = true;
         }
         self.create_program_result
     }
     fn destroy_program(&mut self, context: u32, program: u32) {
-        self.calls.push(Call::DestroyProgram { context, program });
+        let _ = self.record(Call::DestroyProgram { context, program });
     }
     fn use_program(&mut self, context: u32, program: u32) {
-        self.calls.push(Call::UseProgram { context, program });
+        let _ = self.record(Call::UseProgram { context, program });
     }
     fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]) -> Result<(), i32> {
-        self.calls.push(Call::Uniform { context, program, location, count, type_, values: values.to_vec() });
+        self.record(Call::Uniform { context, program, location, count, type_, values: values.to_vec() })?;
         self.uniform_result
     }
     fn attrib_pointer(&mut self, context: u32, pointer: &AttribPointer) -> Result<(), i32> {
-        self.calls.push(Call::AttribPointer { context, pointer: *pointer });
+        self.record(Call::AttribPointer { context, pointer: *pointer })?;
         Ok(())
     }
     fn attrib_enable(&mut self, context: u32, index: u32, enabled: bool) {
-        self.calls.push(Call::AttribEnable { context, index, enabled });
+        let _ = self.record(Call::AttribEnable { context, index, enabled });
     }
     fn attrib_current(&mut self, context: u32, index: u32, value: [f32; 4]) {
-        self.calls.push(Call::AttribCurrent { context, index, value });
+        let _ = self.record(Call::AttribCurrent { context, index, value });
     }
     fn draw_state(&mut self, context: u32, state: &DrawState) {
-        self.calls.push(Call::DrawState { context, state: *state });
+        let _ = self.record(Call::DrawState { context, state: *state });
     }
     fn texture_bind(&mut self, context: u32, unit: u32, target: u32, texture: u32) {
-        self.calls.push(Call::TextureBind { context, unit, target, texture });
+        let _ = self.record(Call::TextureBind { context, unit, target, texture });
     }
     fn draw(&mut self, context: u32, mode: u32, first: u32, count: u32) -> Result<(), i32> {
-        self.calls.push(Call::Draw { context, mode, first, count });
+        self.record(Call::Draw { context, mode, first, count })?;
         self.draw_result
     }
     fn draw_indexed(&mut self, context: u32, mode: u32, count: u32, type_: u32, buffer: u32, offset: u32) -> Result<(), i32> {
-        self.calls.push(Call::DrawIndexed { context, mode, count, type_, buffer, offset });
+        self.record(Call::DrawIndexed { context, mode, count, type_, buffer, offset })?;
         self.draw_result
     }
     fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32> {
-        self.calls.push(Call::CreateRenderbuffer { context, renderbuffer });
+        self.record(Call::CreateRenderbuffer { context, renderbuffer })?;
         Ok(())
     }
     fn destroy_renderbuffer(&mut self, context: u32, renderbuffer: u32) {
-        self.calls.push(Call::DestroyRenderbuffer { context, renderbuffer });
+        let _ = self.record(Call::DestroyRenderbuffer { context, renderbuffer });
     }
     fn renderbuffer_storage(&mut self, context: u32, renderbuffer: u32, internalformat: u32, width: i32, height: i32)
         -> Result<(), i32> {
-        self.calls.push(Call::RenderbufferStorage { context, renderbuffer, internalformat, width, height });
+        self.record(Call::RenderbufferStorage { context, renderbuffer, internalformat, width, height })?;
         Ok(())
     }
     fn create_framebuffer(&mut self, context: u32, framebuffer: u32) -> Result<(), i32> {
-        self.calls.push(Call::CreateFramebuffer { context, framebuffer });
+        self.record(Call::CreateFramebuffer { context, framebuffer })?;
         Ok(())
     }
     fn destroy_framebuffer(&mut self, context: u32, framebuffer: u32) {
-        self.calls.push(Call::DestroyFramebuffer { context, framebuffer });
+        let _ = self.record(Call::DestroyFramebuffer { context, framebuffer });
     }
     fn framebuffer_attach(&mut self, context: u32, attach: &FramebufferAttach) -> Result<(), i32> {
-        self.calls.push(Call::FramebufferAttach { context, attach: *attach });
+        self.record(Call::FramebufferAttach { context, attach: *attach })?;
         Ok(())
     }
     fn bind_framebuffer(&mut self, context: u32, framebuffer: u32) {
-        self.calls.push(Call::BindFramebuffer { context, framebuffer });
+        let _ = self.record(Call::BindFramebuffer { context, framebuffer });
     }
     fn is_lost(&self) -> bool {
         self.lost
@@ -1086,10 +1187,12 @@ impl Backend for RecordingBackend {
         if let Some(status) = self.fence_insert_result {
             return Err(status);
         }
+        self.flags.extend(self.fence_flag);
         self.fences_inserted += 1;
         Ok(self.fences_inserted as u32)
     }
     fn fence_status(&mut self, _: u32) -> i32 {
+        self.flags.extend(self.fence_flag);
         if self.lost {
             -(Errno::EIO as i32)
         } else if self.hold_fences {
@@ -1100,6 +1203,22 @@ impl Backend for RecordingBackend {
     }
     fn fence_delete(&mut self, _: u32) {
         self.fences_deleted += 1;
+    }
+    fn check(&mut self) -> i32 {
+        self.checks.push(self.calls.len());
+        let mut flags = core::mem::take(&mut self.flags).into_iter();
+        let status = drain_errors(|| flags.next().unwrap_or(GL_NO_ERROR), || self.lost);
+        self.flags = flags.collect();
+        status
+    }
+    fn release_bindings(&mut self) {
+        self.releases.push(self.calls.len());
+    }
+    fn run_checked(&mut self, ok: bool) {
+        self.checked.push((self.calls.len(), ok));
+    }
+    fn diag(&mut self, line: &str) {
+        self.diags.push(line.into());
     }
     fn parameter(&mut self, pname: u32, index: u32) -> f64 {
         self.parameter_queries += 1;

@@ -193,6 +193,9 @@ const MAX_COMBINED_TEXTURE_IMAGE_UNITS = 32;
 export interface DoubleDraw {
   mode: number; first: number; count: number; type: number | null; offset: number;
   program: DoubleProgram; rasterized: boolean;
+  /** The texture each of the program's samplers read, by sampler name
+   * (null: none bound to its unit and target). */
+  textures: Map<string, DoubleTexture | null>;
 }
 const ALWAYS = 0x0207, BLEND = 0x0be2, CULL_FACE = 0x0b44, DEPTH_TEST = 0x0b71, STENCIL_TEST = 0x0b90;
 const DRAW_CAPS = [BLEND, CULL_FACE, DEPTH_TEST, STENCIL_TEST, 0x8037, 0x809e, 0x80a0];
@@ -1032,32 +1035,37 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       }
       // A texture an active sampler reads may not be the color image drawn
       // to (WebGL 2.0 §5.?? feedback loops).
+      const textures = new Map<string, DoubleTexture | null>();
       for (const [name, t] of program.types) {
         if (t !== 0x8b5e && t !== 0x8b60) continue;
         const unit = program.values.get(name)?.[0] ?? 0;
-        const texture = textureBindings.get(unit * 0x10000 + (t === 0x8b5e ? TEXTURE_2D : TEXTURE_CUBE_MAP));
+        const texture = textureBindings.get(unit * 0x10000 + (t === 0x8b5e ? TEXTURE_2D : TEXTURE_CUBE_MAP)) ?? null;
         if (texture && isImageRef(fb.color) && fb.color.texture === texture) return fail(INVALID_OPERATION);
+        textures.set(name, texture);
       }
-      const rasterized = gl.rasterize(program, mode, first, count, type, offset, fb);
-      draws.push({ mode, first, count, type, offset, program, rasterized });
+      const rasterized = gl.rasterize(program, mode, first, count, type, offset, fb, textures);
+      draws.push({ mode, first, count, type, offset, program, rasterized, textures });
     },
     /** Writes the pixels of a TRIANGLES draw whose program the double can
      * evaluate, and answers whether it did: a vertex shader that sets
      * gl_Position from one vec4 input, and a fragment shader that writes
-     * one vec4 uniform, or one vec4 varying the vertex shader copies from
-     * a vec4 input, interpolated. Only the scissor test and color mask
+     * one vec4 uniform, one vec4 varying the vertex shader copies from
+     * a vec4 input, interpolated, or `texture(<sampler2D>, vec2(...))`,
+     * which reads texel (0, 0) of level 0 of an RGBA/UNSIGNED_BYTE image
+     * ((0, 0, 0, 1) for no texture or another format). Only the scissor test and color mask
      * apply; with blending, depth or stencil tests or culling enabled, or
      * any other program, the draw is checked and recorded but writes no
      * pixels. A pixel is written when its center is inside the triangle
      * or on an edge. */
     rasterize(program: DoubleProgram, mode: number, first: number, count: number, type: number | null, offset: number,
-      fb: Framebuffer): boolean {
+      fb: Framebuffer, textures: Map<string, DoubleTexture | null> = new Map()): boolean {
       if (mode !== 4 || [BLEND, DEPTH_TEST, STENCIL_TEST, CULL_FACE].some(c => caps.has(c))) return false;
       const vs = program.executable?.vertex ?? '';
       const fs = program.executable?.fragment ?? '';
       const input = (name: string) => vs.match(new RegExp(`layout\\(location=(\\d+)\\) in highp vec4 ${name};`));
       const position = vs.match(/\(gl_Position = (\w+)\);/);
-      const out = fs.match(/\(_gFragColor = (\w+)\);/);
+      const sampler = fs.match(/\(_gFragColor = texture\((\w+), vec2\([^)]*\)\)\);/);
+      const out = sampler ? ['', ''] : fs.match(/\(_gFragColor = (\w+)\);/);
       if (!position || !out || !input(position[1]!)) return false;
       const fetch = (location: number, vertex: number): number[] => {
         const a = vertexArray.attribs[location]!;
@@ -1075,7 +1083,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       };
       const positionAt = Number(input(position[1]!)![1]);
       let colorAt: number | null = null, uniform: number[] | null = null;
-      if (fs.match(new RegExp(`uniform (?:highp|mediump|lowp) vec4 ${out[1]};`))) {
+      if (sampler) {
+        const image = textures.get(sampler[1]!)?.images.get(`${TEXTURE_2D}:0`);
+        uniform = image && image.format === RGBA && image.type === UNSIGNED_BYTE
+          ? [...image.data.subarray(0, 4)].map(b => b / 255) : [0, 0, 0, 1];
+      } else if (fs.match(new RegExp(`uniform (?:highp|mediump|lowp) vec4 ${out[1]};`))) {
         uniform = program.values.get(out[1]!) ?? [0, 0, 0, 0];
       } else {
         const copy = vs.match(new RegExp(`\\(${out[1]} = (\\w+)\\);`));
@@ -1140,10 +1152,26 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (!lost && sync !== null) syncs.delete(sync);
     },
   };
+  /** Calls `refuseNext` named: the next call of each fails with
+   * INVALID_OPERATION and has no effect, as WebGL refuses a call. */
+  const refusing = new Set<string>();
+  /** Every call made through the context, by name (`callLog`). */
+  const log: string[] = [];
+  const control = {
+    refuseNext(name: string) { refusing.add(name); },
+    callLog: (): string[] => log,
+  };
   const strict = new Proxy(gl, {
     get(target, key) {
+      if (typeof key === 'string' && key in control) return control[key as keyof typeof control];
       if (typeof key === 'string' && !(key in target)) throw new Error(`kgpu WebGL 2 double does not model ${key}`);
-      return Reflect.get(target, key);
+      const value = Reflect.get(target, key);
+      if (typeof key !== 'string' || typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        log.push(key);
+        if (refusing.delete(key)) return fail(INVALID_OPERATION);
+        return (value as (...a: unknown[]) => unknown).apply(target, args);
+      };
     },
   });
   // A test can lose the context the way a browser does.

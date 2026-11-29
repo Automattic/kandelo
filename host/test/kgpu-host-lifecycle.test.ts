@@ -130,6 +130,16 @@ function harness(memory: () => WebAssembly.Memory | null = (() => { const m = ba
   return { host, calls, workers: workers as HeldWorker[], diagnostics, completed };
 }
 
+
+/** A WebGL refusal the backend no longer asks about (ruling G4): the call
+ * answers 0, and exactly one GL error flag is left for the executor's run
+ * check, which reads it through `getError`. */
+function expectPendingRefusal(backend: { getError(): number }, result: number): void {
+  expect(result).toBe(0);
+  expect(backend.getError()).not.toBe(0);
+  expect(backend.getError()).toBe(0);
+}
+
 describe("KgpuHost lifecycle", () => {
   it("starts no worker before the first kick, then exactly one", async () => {
     const { host, workers } = harness();
@@ -523,12 +533,12 @@ describe("WebGL 2 backend", () => {
     expect(backend.textureSubImage(1, 5, TEXTURE_2D, 1, 0, 0, 1, 1, RGB, US_565, Uint8Array.of(0x1f, 0xf8))).toBe(0);
     expect(Array.from(textures[0]!.images.get(`${TEXTURE_2D}:1`)!.data)).toEqual([0x1f, 0xf8]);
     // What the renderer refuses faults the call: a region outside the image.
-    expect(backend.textureSubImage(1, 5, TEXTURE_2D, 1, 1, 0, 1, 1, RGB, US_565, Uint8Array.of(0, 0))).toBe(-EIO);
+    expectPendingRefusal(backend, backend.textureSubImage(1, 5, TEXTURE_2D, 1, 1, 0, 1, 1, RGB, US_565, Uint8Array.of(0, 0)));
     // Parameters, mipmaps and deletion.
     expect(backend.textureParam(1, 5, 0x2802, 0x812f)).toBe(0);
     expect(textures[0]!.params.get(0x2802)).toBe(0x812f);
     // A value the renderer refuses faults that command, not a later one.
-    expect(backend.textureParam(1, 5, 0x2802, 0x2600)).toBe(-EIO);
+    expectPendingRefusal(backend, backend.textureParam(1, 5, 0x2802, 0x2600));
     expect(textures[0]!.params.get(0x2802)).toBe(0x812f);
     expect(backend.textureParam(1, 9, 0x2802, 0x812f)).toBe(-ENOENT);
     expect(backend.textureImage(1, 5, TEXTURE_2D, 0, RGBA, 4, 2, RGBA, UNSIGNED_BYTE, null)).toBe(0);
@@ -572,7 +582,7 @@ describe("WebGL 2 backend", () => {
     // The RGBA8 surface into a 4444 image: ES 3.0.6 §3.8.5 refuses one copy.
     expect(backend.createTexture(1, 3, TEXTURE_2D)).toBe(0);
     expect(backend.textureImage(1, 3, TEXTURE_2D, 0, RGBA, 2, 2, RGBA, US_4444, null)).toBe(0);
-    expect(backend.textureCopySub(1, 3, TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2)).toBe(-EIO);
+    expectPendingRefusal(backend, backend.textureCopySub(1, 3, TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2));
     // A blit converts it: (3, 6, 9, 15) of 15 is 0x369f, little-endian. The
     // context's scissor (here a 0x0 box, on) does not apply.
     backend.scissor(1, 0, 0, 0, 0);
@@ -606,7 +616,7 @@ describe("WebGL 2 backend", () => {
     backend.bindFramebuffer(1, 1);
     // Level 1 is another image of the texture; level 0 is the one read.
     expect(backend.textureCopySub(1, 1, TEXTURE_2D, 1, 0, 0, 0, 0, 1, 1)).toBe(0);
-    expect(backend.textureCopySub(1, 1, TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1)).toBe(-EIO);
+    expectPendingRefusal(backend, backend.textureCopySub(1, 1, TEXTURE_2D, 0, 0, 0, 0, 0, 1, 1));
     // Likewise another face of a cube map.
     expect(backend.createTexture(1, 2, TEXTURE_CUBE_MAP)).toBe(0);
     for (const face of [CUBE_POSITIVE_X, CUBE_NEGATIVE_X]) {
@@ -614,7 +624,7 @@ describe("WebGL 2 backend", () => {
     }
     expect(backend.framebufferAttach(1, 1, COLOR0, TEXTURE, 2, CUBE_POSITIVE_X, 0)).toBe(0);
     expect(backend.textureCopySub(1, 2, CUBE_NEGATIVE_X, 0, 0, 0, 0, 0, 2, 2)).toBe(0);
-    expect(backend.textureCopySub(1, 2, CUBE_POSITIVE_X, 0, 0, 0, 0, 0, 2, 2)).toBe(-EIO);
+    expectPendingRefusal(backend, backend.textureCopySub(1, 2, CUBE_POSITIVE_X, 0, 0, 0, 0, 0, 2, 2));
     backend.destroyContext(1);
   });
 
@@ -659,7 +669,7 @@ describe("WebGL 2 backend", () => {
     expect(backend.createRenderbuffer(1, 7)).toBe(0);
     expect(backend.renderbufferStorage(1, 7, STENCIL8, 2, 2)).toBe(0);
     expect(backend.framebufferAttach(1, 2, STENCIL, RENDERBUFFER, 7, RENDERBUFFER, 0)).toBe(0);
-    expect(backend.clear(1, 0x4000)).toBe(-EIO);
+    expectPendingRefusal(backend, backend.clear(1, 0x4000));
     expect(backend.framebufferAttach(1, 2, STENCIL, 0, 0, 0, 0)).toBe(0);
     expect(backend.clear(1, 0x4000)).toBe(0);
     // Back on 0 there is no surface; destroying a bound one unbinds it.
@@ -722,7 +732,7 @@ describe("WebGL 2 backend", () => {
     expect(buffers[0]!.type).toBe("other");
     // What the renderer refuses faults that command: a region outside,
     // and a twin the buffer does not have.
-    expect(backend.bufferSubData(1, 3, OTHER, 3, Uint8Array.of(0, 0))).toBe(-EIO);
+    expectPendingRefusal(backend, backend.bufferSubData(1, 3, OTHER, 3, Uint8Array.of(0, 0)));
     expect(backend.bufferData(1, 3, ELEMENT, 1, DYNAMIC_DRAW, null)).toBe(-ENOENT);
     expect(backend.bufferData(1, 3, OTHER, 1, DYNAMIC_DRAW, null)).toBe(0);
     backend.destroyBuffer(1, 3, OTHER);
@@ -761,7 +771,7 @@ describe("WebGL 2 backend", () => {
     // more than the source holds is refused (EIO).
     expect(backend.seedBuffer(1, 3, ELEMENT, 2, DYNAMIC_DRAW)).toBe(0);
     expect(Array.from(other!.data)).toEqual([5, 6]);
-    expect(backend.seedBuffer(1, 3, ELEMENT, 3, DYNAMIC_DRAW)).toBe(-EIO);
+    expectPendingRefusal(backend, backend.seedBuffer(1, 3, ELEMENT, 3, DYNAMIC_DRAW));
     backend.destroyBuffer(1, 3, ELEMENT);
     expect([element!.deleted, other!.deleted]).toEqual([true, false]);
     expect(backend.seedBuffer(1, 3, ELEMENT, 2, DYNAMIC_DRAW)).toBe(-ENOENT);
@@ -789,7 +799,7 @@ describe("WebGL 2 backend", () => {
     expect(vao1!.element).toBe(null);
     expect(element!.type).toBe("element");
     expect(backend.attribPointer(1, 1, 9, 3, FLOAT, 0, 12, 0)).toBe(-ENOENT);
-    expect(backend.attribPointer(1, 1, 3, 3, FLOAT, 0, 6, 0)).toBe(-EIO);
+    expectPendingRefusal(backend, backend.attribPointer(1, 1, 3, 3, FLOAT, 0, 6, 0));
   });
 
   it("deletes each twin under the VAO that holds it, and reads stores back (Ruling F8b)", () => {
@@ -818,7 +828,7 @@ describe("WebGL 2 backend", () => {
     const out = new Uint8Array(3);
     expect(backend.readBuffer(1, 4, ELEMENT, 1, out)).toBe(0);
     expect(Array.from(out)).toEqual([8, 7, 6]);
-    expect(backend.readBuffer(1, 4, ELEMENT, 3, out)).toBe(-EIO);
+    expectPendingRefusal(backend, backend.readBuffer(1, 4, ELEMENT, 3, out));
     expect(backend.readBuffer(1, 4, OTHER, 0, out)).toBe(-ENOENT);
   });
 
@@ -904,16 +914,15 @@ describe("WebGL 2 backend", () => {
       // Nothing of a refused program is kept.
       expect(programs.every(p => p.deleted)).toBe(true);
       expect(backend.createProgram(1, 5, VS, FS, [], [])).toBe(0);
-      // A WebGL object that cannot be made, and a GL error while the
-      // uniforms resolve, are refusals too, logged the same way.
+      // A WebGL object that cannot be made is a refusal too, logged the
+      // same way. A GL error while the uniforms resolve stays pending for
+      // the check the executor makes after every program creation.
       const { context: second, programs: made, inner } = programDouble();
       const other = createWebgl2Backend(second);
       expect(other.createContext(1)).toBe(0);
       const createShader = vi.spyOn(inner, "createShader").mockReturnValueOnce(null);
-      const getError = vi.spyOn(inner, "getError");
-      for (const what of ["create", "uniform locations"]) {
+      for (const what of ["create"]) {
         logged.mockClear();
-        if (what === "uniform locations") getError.mockReturnValueOnce(0x0502);
         expect(other.createProgram(1, 6, VS, FS, [], [[0, "_ku"]])).toBe(-EPROTO);
         expect(logged).toHaveBeenCalledTimes(1);
         const line = String(logged.mock.calls[0]![0]);
@@ -921,7 +930,6 @@ describe("WebGL 2 backend", () => {
         expect(line).toContain(VS);
       }
       createShader.mockRestore();
-      getError.mockRestore();
       expect(made.every(p => p.deleted)).toBe(true);
     } finally {
       logged.mockRestore();
@@ -977,9 +985,10 @@ describe("WebGL 2 backend", () => {
     expect(programs[1]!.values.size).toBe(0);
     // The context's program is installed by its draws, not by useProgram.
     expect(gl.currentProgram()).toBeNull();
-    // The double holds WebGL's type rules: an int call on a vec4 fails, and
-    // the backend reports it rather than leave it pending.
-    expect(backend.uniform(1, 4, 0, INT_VEC4, 1, new Uint32Array(4))).toBe(-EIO);
+    // The double holds WebGL's type rules: an int call on a vec4 fails,
+    // and the refusal stays pending for the executor's run check (ruling
+    // G4), which drains it.
+    expectPendingRefusal(backend, backend.uniform(1, 4, 0, INT_VEC4, 1, new Uint32Array(4)));
     expect(gl.getError()).toBe(0);
   });
 
@@ -1220,5 +1229,43 @@ describe("WebGL 2 backend", () => {
     // The id may be accepted again, with no surfaces.
     expect(backend.createContext(1)).toBe(0);
     expect(backend.createSurface(1, 1, 1, 1, 0, 0)).toBe(0);
+  });
+});
+
+describe("WebGL 2 backend error checks (ruling G4)", () => {
+  const TEXTURE_2D = 0x0de1, MIN_FILTER = 0x2801, NEAREST = 0x2600, WRAP_S = 0x2802, INVALID_ENUM = 0x0500;
+
+  it("check_each_call_reports_at_the_call: the flag is kept for the next drain", () => {
+    const backend = createWebgl2Backend(createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0], undefined,
+      { checkEachCall: true });
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    expect(backend.textureParam(1, 5, MIN_FILTER, NEAREST)).toBe(0);
+    // A refused call answers -EPROTO at once, and its flag waits for the
+    // executor's drain, which then finds the GL context clear.
+    expect(backend.textureParam(1, 5, WRAP_S, NEAREST)).toBe(-EPROTO);
+    expect(backend.getError()).toBe(INVALID_ENUM);
+    expect(backend.getError()).toBe(0);
+  });
+
+  it("release_bindings_unbinds_what_the_cache_names", () => {
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const gl = context.gl as unknown as { callLog(): string[] };
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createSurface(1, 1, 4, 4, 0, 0)).toBe(0);
+    expect(backend.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    expect(backend.textureParam(1, 5, MIN_FILTER, NEAREST)).toBe(0);
+    const before = gl.callLog().length;
+    backend.releaseBindings();
+    expect(gl.callLog().slice(before)).toEqual(
+      ["activeTexture", "bindTexture", "activeTexture", "bindFramebuffer", "bindRenderbuffer"]);
+    // Nothing is bound now, so a second release makes no call, and the
+    // next use binds again.
+    backend.releaseBindings();
+    expect(gl.callLog().length).toBe(before + 5);
+    expect(backend.textureParam(1, 5, MIN_FILTER, NEAREST)).toBe(0);
+    expect(gl.callLog().slice(before + 5)).toEqual(["bindTexture", "texParameteri"]);
+    expect(backend.getError()).toBe(0);
   });
 });

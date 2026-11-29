@@ -17,9 +17,12 @@
  * except the group backing, reads that only at extents a record names, and
  * never writes it (ruling G5): every readback is read into a fresh buffer
  * and posted on the session port (`KgpuReadback`), and `KgpuHost` writes
- * it into guest memory. Each completion the shell pushes carries in `aux`
- * how many readbacks it posted before it, so the kernel worker can hold
- * the completion until they have landed.
+ * it into guest memory. A readback is posted only once the executor
+ * reports that its context run passed its error check (`run_checked`,
+ * ruling G4), and dropped if the run failed, so nothing a refused call
+ * tainted reaches the guest. Each completion the shell pushes carries in
+ * `aux` how many readbacks it posted before it, so the kernel worker can
+ * hold the completion until they have landed.
  *
  * WHY its own worker: the executor drives a renderer that needs an event
  * loop of its own, and a renderer fault or hang must be containable by
@@ -87,14 +90,20 @@ const POLL_COMPLETIONS = 64;
 /** The poll chain's interval: WebGL updates sync status only between
  * tasks (WebGL 2.0 §5.15), so each poll is its own task. */
 const POLL_INTERVAL_MS = 1;
+/** What `ge_handle`, `ge_flush` and `ge_poll` answer once a device run
+ * failed its error check (crates/gpu-executor `GE_DEVICE_FAULT`, review
+ * I1): the device must be reset, so the worker fails. */
+const GE_DEVICE_FAULT = 0xffff_ffff;
+const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 interface ExecutorExports {
   memory: WebAssembly.Memory;
   ge_version(): number;
   ge_alloc(len: number): number;
   ge_free(ptr: number, len: number): void;
-  ge_handle(recordPtr: number, recordLen: number, streamPtr: number, streamLen: number, outPtr: number): number;
-  ge_flush(): void;
+  ge_handle(recordPtr: number, recordLen: number, streamPtr: number, streamLen: number, outPtr: number,
+    outCap: number): number;
+  ge_flush(): number;
   ge_poll(outPtr: number, cap: number): number;
   ge_pending(): number;
 }
@@ -120,7 +129,7 @@ async function openRenderer(init: GpuWorkerInit, onLost: () => void): Promise<Kg
     context = createOffscreenWebgl2();
   }
   if (!context) throw new Error("this realm cannot create a WebGL 2 context");
-  return createWebgl2Backend(context, onLost);
+  return createWebgl2Backend(context, onLost, { checkEachCall: init.checkEachCall === true });
 }
 
 /** Start the worker from its init message; `report` reaches the kernel
@@ -174,7 +183,8 @@ export class GpuShell {
   #record = 0;
   #stream = 0;
   #out = 0;
-  /** Readbacks read since the last release, in order, not yet posted. */
+  /** Readbacks of the current context run, in order: posted when the
+   * executor reports the run's check passed, dropped when it failed. */
   readonly #staged: KgpuReadback[] = [];
   /** Readbacks posted on the session port, mod 2^32: the `aux` of every
    * completion pushed after them. */
@@ -358,6 +368,15 @@ export class GpuShell {
       fence_insert: () => b.fenceInsert(),
       fence_status: (fence: number) => b.fenceStatus(fence >>> 0),
       fence_delete: (fence: number) => b.fenceDelete(fence >>> 0),
+      get_error: () => b.getError() >>> 0,
+      release_bindings: () => b.releaseBindings(),
+      run_checked: (ok: number) => this.#runChecked(ok !== 0),
+      diag: (ptr: number, len: number) => {
+        // The executor's own memory: a failure is an executor defect.
+        const bytes = this.#executorBytes(ptr >>> 0, len >>> 0);
+        if (typeof bytes === "number") throw new Error(`kgpu: diagnostic outside executor memory (${bytes})`);
+        console.error(DECODER.decode(bytes.slice()));
+      },
     };
   }
 
@@ -457,23 +476,25 @@ export class GpuShell {
     return status;
   }
 
-  /** Keep one readback until `#releaseReadbacks` posts it. An empty one
+  /** Keep one readback until its run's check posts or drops it
+   * (`#runChecked`). An empty one
    * has nothing to write and is not posted. */
   #stage(context: number, seqno: bigint, buffer: number, offset: number, bytes: Uint8Array): void {
     if (bytes.byteLength > 0) this.#staged.push({ type: KGPU_READBACK, context, seqno, buffer, offset, bytes });
   }
 
-  /** Post every staged readback on the session port, each buffer
-   * transferred, and count it. The shell calls this once a record's
-   * executor call has returned, before it emits any completion, so a
-   * completion's `aux` counts every readback of the work it covers.
-   *
-   * WHY staged rather than posted from the import: G4 (slice 5 Task 3)
-   * holds a context run's readbacks until that run's error check passes,
-   * and drops them if it fails, so posting is one decision point the check
-   * can gate. */
-  #releaseReadbacks(): void {
-    for (const readback of this.#staged.splice(0)) {
+  /** The executor ended a context run with its error check (ruling G4):
+   * post the run's staged readbacks on the session port, each buffer
+   * transferred, and count them; or drop them, since a refused call in the
+   * run may have read another context's object. The executor reports a
+   * run before it hands back any completion that covers the run's work,
+   * so a completion's `aux` counts every readback of the work it covers.
+   * Every readback staged belongs to the current run: a run ends before
+   * another owner's work. */
+  #runChecked(ok: boolean): void {
+    const staged = this.#staged.splice(0);
+    if (!ok) return;
+    for (const readback of staged) {
       this.init.port.postMessage(readback, [readback.bytes.buffer]);
       this.#readbacks = (this.#readbacks + 1) >>> 0;
     }
@@ -571,7 +592,7 @@ export class GpuShell {
     }
     if (!this.#rendererLost) {
       // End the pump's batch, then answer every batch already complete.
-      this.#exports!.ge_flush();
+      if (this.#exports!.ge_flush() === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
       this.#poll();
     }
     if (this.#completions.wakeConsumer()) doorbell = true;
@@ -608,6 +629,7 @@ export class GpuShell {
     const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
     for (;;) {
       const written = exports.ge_poll(this.#out, cap);
+      if (written >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
       if (written < 0 || written > cap || written % KGPU_COMPLETION_SIZE !== 0) {
         throw new Error(`ge_poll answered ${written}, expected whole completions`);
       }
@@ -619,8 +641,10 @@ export class GpuShell {
     }
   }
 
-  /** Hand one record to the executor and emit its completion, unless it
-   * is a submit that ran (its `Retired` comes from `#poll`). */
+  /** Hand one record to the executor and emit what it decided now: a
+   * context the record's owner change faulted (ruling G4), then the
+   * record's own completion, unless it is a submit that ran (its
+   * `Retired` comes from `#poll`). */
   #handle(record: Uint8Array): void {
     const exports = this.#exports!;
     const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
@@ -630,12 +654,17 @@ export class GpuShell {
     new Uint8Array(this.memory.buffer, this.#record, record.byteLength).set(record);
     if (kind === KGPU_SUBMISSION_CONTEXT_CREATE) this.#live.add(context);
     const streamLength = kind === KGPU_SUBMISSION_SUBMIT && !this.#lost.has(context) ? this.#copyStream(record) : 0;
-    const written = exports.ge_handle(this.#record, record.byteLength, this.#stream, streamLength, this.#out);
-    this.#releaseReadbacks();
-    if (written !== 0 || kind !== KGPU_SUBMISSION_SUBMIT) {
-      if (written !== KGPU_COMPLETION_SIZE) throw new Error(`ge_handle answered ${written}, expected one completion`);
-      this.#emit(new Uint8Array(this.memory.buffer, this.#out, KGPU_COMPLETION_SIZE).slice());
+    const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
+    const written = exports.ge_handle(this.#record, record.byteLength, this.#stream, streamLength, this.#out, cap);
+    if (written >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
+    // One or two completions, the record's own last; a submit that ran
+    // may answer none.
+    const own = kind === KGPU_SUBMISSION_SUBMIT ? 0 : KGPU_COMPLETION_SIZE;
+    if (written < own || written > 2 * KGPU_COMPLETION_SIZE || written % KGPU_COMPLETION_SIZE !== 0) {
+      throw new Error(`ge_handle answered ${written}, expected whole completions`);
     }
+    const out = new Uint8Array(this.memory.buffer, this.#out, written).slice();
+    for (let at = 0; at < written; at += KGPU_COMPLETION_SIZE) this.#emit(out.slice(at, at + KGPU_COMPLETION_SIZE));
     if (kind === KGPU_SUBMISSION_CONTEXT_DESTROY) {
       this.#live.delete(context);
       this.#lost.delete(context);

@@ -678,3 +678,186 @@ describe('GPU worker uploads', () => {
     channel.port1.close(); channel.port2.close();
   }, 120_000);
 });
+
+// One error drain per context run (slice 5 ruling G4) over the real
+// executor and the WebGL 2 backend on the double, with no kernel: records
+// go into the shell's submission ring as KgpuHost would put them. The
+// double keeps GL's real bindings apart from the backend's `held` cache,
+// so a refused bind shows what GL really sampled (review C1).
+describe('kgpu run checks', () => {
+  const STREAM_VERSION = 16;
+  const f = KGPU_RECORD_FIELDS;
+  const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, FLOAT = 0x1406, SAMPLER_2D = 0x8b5e;
+  const ARRAY_BUFFER = 0x8892, STATIC_DRAW = 0x88e4, TRIANGLES = 4, EPROTO = 71;
+  const enc = (text: string) => new TextEncoder().encode(text);
+  // Programs the double rasterizes: a position, and one texel of unit 0.
+  const vertex = enc('#version 300 es\nlayout(location=0) in highp vec4 a_pos;\nvoid main() { (gl_Position = a_pos); }\n');
+  const fragment = enc('#version 300 es\nprecision mediump float;\nuniform mediump sampler2D u_tex;\n'
+    + 'out mediump vec4 _gFragColor;\nvoid main() { (_gFragColor = texture(u_tex, vec2(0.5))); }\n');
+  // Interface: attribute 0 "a_pos"; uniform location 0 "u_tex", a sampler.
+  const iface = new Uint8Array(8 + 12 + 6 + 6);
+  new DataView(iface.buffer).setUint32(4, 20, true);
+  new DataView(iface.buffer).setUint32(12, 26, true);
+  new DataView(iface.buffer).setUint32(16, SAMPLER_2D, true);
+  iface.set(enc('a_pos\0u_tex\0'), 20);
+  const vertices = new Uint8Array(new Float32Array([-1, -1, 3, -1, -1, 3]).buffer);
+
+  /** A shell over its own double, and record helpers. Group memory holds
+   * the shared entries from 0x1000, each context's texel at 0x3000 +
+   * 16 * context and its readback at 0x4000 + 64 * context, and streams
+   * from 0x10000. */
+  async function shellOverDouble() {
+    const double = createWebGL2Context() as unknown as KgpuWebgl2Context & {
+      gl: { refuseNext(name: string): void; callLog(): string[]; draws(): any[] };
+    };
+    const groupMemory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+    const group = new Uint8Array(groupMemory.buffer);
+    const submissions = ByteRing.create(), completions = ByteRing.create();
+    const memory = new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES });
+    const channel = new MessageChannel();
+    const posted: any[] = [];
+    channel.port1.onmessage = event => { if (event.data !== null) posted.push(event.data); };
+    const failures: unknown[] = [];
+    const backend = createWebgl2Backend(double, () => {});
+    const shell = new GpuShell({
+      type: GPU_WORKER_INIT, groupMemory, submissions: submissions.buffer, completions: completions.buffer,
+      port: channel.port2, renderer: 'webgl2',
+    }, backend, memory, error => failures.push(error));
+    const { instance } = await WebAssembly.instantiate(readFileSync(join(root, 'local-binaries/kandelo_gpu_executor32.wasm')),
+      { env: { memory }, kgpu_backend: shell.imports() });
+    shell.attach(instance.exports as never);
+    const entries = [vertices, vertex, fragment, iface];
+    const at: number[] = [];
+    let free = 0x1000;
+    for (const e of entries) { at.push(free); group.set(e, free); free += (e.byteLength + 15) & ~15; }
+    let streamAt = 0x10000, seqno = 0;
+    /** A submit of `records` for `context` with the shared entries, its
+     * texel (entry 4, READ) and its readback (entry 5, WRITE). */
+    const submit = (context: number, records: [number, number[]][]) => {
+      const length = 16 + records.reduce((n, [, w]) => n + 8 + 4 * w.length, 0);
+      const stream = new DataView(groupMemory.buffer, streamAt, length);
+      stream.setUint32(0, 0x5547_4b4b, true); stream.setUint16(4, STREAM_VERSION, true);
+      stream.setUint32(8, context, true); stream.setUint32(12, length - 16, true);
+      let w = 16;
+      for (const [op, words] of records) {
+        stream.setUint16(w, op, true); stream.setUint32(w + 4, 4 * words.length, true);
+        words.forEach((x, i) => stream.setUint32(w + 8 + 4 * i, x >>> 0, true));
+        w += 8 + 4 * words.length;
+      }
+      const buffers: [number, number, number][] = [...entries.map((e, i) => [KGPU_ACCESS_READ, at[i]!, e.byteLength] as [number, number, number]),
+        [KGPU_ACCESS_READ, 0x3000 + 16 * context, 4], [KGPU_ACCESS_WRITE, 0x4000 + 64 * context, 64]];
+      const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + KGPU_EXTENT_SIZE + buffers.length * (KGPU_BUFFER_HEADER_SIZE + KGPU_EXTENT_SIZE));
+      const view = new DataView(record.buffer);
+      view.setUint32(f.submission.kind, KGPU_SUBMISSION_SUBMIT, true);
+      view.setUint32(f.submission.context, context, true);
+      view.setBigUint64(f.submission.seqno, BigInt(++seqno), true);
+      view.setUint32(f.submission.streamExtentCount, 1, true);
+      view.setUint32(f.submission.bufferCount, buffers.length, true);
+      let r = KGPU_SUBMISSION_HEADER_SIZE;
+      view.setBigUint64(r + f.extent.offset, BigInt(streamAt), true); view.setUint32(r + f.extent.len, length, true);
+      r += KGPU_EXTENT_SIZE;
+      for (const [access, offset, len] of buffers) {
+        view.setUint32(r + f.buffer.access, access, true); view.setUint32(r + f.buffer.extentCount, 1, true);
+        r += KGPU_BUFFER_HEADER_SIZE;
+        view.setBigUint64(r + f.extent.offset, BigInt(offset), true); view.setUint32(r + f.extent.len, len, true);
+        r += KGPU_EXTENT_SIZE;
+      }
+      streamAt += (length + 15) & ~15;
+      expect(submissions.push(record)).toBe(true);
+      return seqno;
+    };
+    const create = (context: number) => {
+      const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE), view = new DataView(record.buffer);
+      view.setUint32(f.submission.kind, KGPU_SUBMISSION_CONTEXT_CREATE, true);
+      view.setUint32(f.submission.context, context, true);
+      expect(submissions.push(record)).toBe(true);
+    };
+    /** Pump until no fence is pending; every completion, [kind, context,
+     * seqno, status, aux]. */
+    const pump = async () => {
+      const out = new Uint8Array(KGPU_COMPLETION_SIZE), done: number[][] = [];
+      shell.pump();
+      for (const deadline = Date.now() + 30_000; (instance.exports as any).ge_pending() > 0;) {
+        if (Date.now() > deadline) throw Error('fences never signaled');
+        await new Promise(resolve => setTimeout(resolve, 2));
+      }
+      while (completions.pop(out) > 0) {
+        const v = new DataView(out.buffer);
+        done.push([v.getUint32(f.completion.kind, true), v.getUint32(f.completion.context, true),
+          Number(v.getBigUint64(f.completion.seqno, true)), v.getInt32(f.completion.status, true),
+          v.getUint32(f.completion.aux, true)]);
+      }
+      // Posted messages arrive a task later.
+      await new Promise(resolve => setTimeout(resolve, 10));
+      expect(failures).toEqual([]);
+      return done;
+    };
+    /** A context's surface, vertex array, sampling program and a 1x1
+     * texture of `texel` (all four bytes) bound to unit 0. */
+    const setup = (context: number, texel: number): [number, number[]][] => {
+      group.fill(texel, 0x3000 + 16 * context, 0x3000 + 16 * context + 4);
+      return [
+        [5, [1, 4, 4, 0]], [7, [1]], [1, [0, 0, 4, 4]],
+        [17, [1]], [19, [1, vertices.byteLength, STATIC_DRAW, 0, ARRAY_BUFFER]],
+        [32, [1, 1, 2, 3, 1, 1]], [28, [0, 1, 2, FLOAT, 0, 0, 0]], [29, [0, 1]], [34, [1]],
+        [9, [5, TEXTURE_2D]], [11, [5, TEXTURE_2D, 0, RGBA, 1, 1, RGBA, UNSIGNED_BYTE, 4]],
+        [15, [5, 0x2801, 0x2600]], [37, [0, TEXTURE_2D, 5]],
+      ];
+    };
+    const drawAndRead: [number, number[]][] = [[38, [TRIANGLES, 0, 3]], [4, [0, 0, 4, 4, 5]]];
+    return { double, group, posted, create, submit, pump, setup, drawAndRead, close: () => { channel.port1.close(); channel.port2.close(); } };
+  }
+
+  it('refused_bind_leaks_nothing', async () => {
+    const w = await shellOverDouble();
+    const A = 1, B = 2;
+    w.create(A); w.create(B);
+    w.submit(A, w.setup(A, 0x11));
+    w.submit(B, w.setup(B, 0xa5));
+    expect((await w.pump()).filter(c => c[0] !== KGPU_COMPLETION_RETIRED)).toEqual([
+      [KGPU_COMPLETION_CONTEXT_READY, A, 0, 0, 0], [KGPU_COMPLETION_CONTEXT_READY, B, 0, 0, 0]]);
+    const bTexture = () => w.double.gl.draws().filter(d => [...d.textures.values()].some(t => t?.images.get(`${TEXTURE_2D}:0`)?.data[0] === 0xa5));
+    // B draws with its 0xa5 texture and reads it back. Then A's draw-time
+    // bind of its own texture is refused: without the release at the end
+    // of B's run, GL would still hold B's texture on unit 0.
+    const bSeq = w.submit(B, w.drawAndRead);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_RETIRED, B, bSeq, 0, 1]]);
+    expect(w.posted.map(p => p.context)).toEqual([B]);
+    expect([...w.posted[0].bytes]).toEqual(new Array(64).fill(0xa5));
+    w.double.gl.refuseNext('bindTexture');
+    const aSeq = w.submit(A, w.drawAndRead);
+    // A is lost with EPROTO, and its readback is dropped: aux still
+    // counts B's one.
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_CONTEXT_LOST, A, aSeq, -EPROTO, 1]]);
+    expect(w.posted).toHaveLength(1);
+    const before = 1;
+    // A's refused bind left nothing bound, never B's texture: only B's
+    // draw sampled it.
+    const aDraws = w.double.gl.draws().filter(d => !bTexture().includes(d));
+    expect(bTexture()).toHaveLength(1);
+    expect(aDraws.at(-1)!.textures.get('u_tex')).toBeNull();
+    // After the fault the backend binds everything again for B (its cache
+    // was released), and B's next draw and read are correct.
+    const calls = w.double.gl.callLog().length;
+    const again = w.submit(B, w.drawAndRead);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_RETIRED, B, again, 0, before + 1]]);
+    const rebinds = w.double.gl.callLog().slice(calls);
+    for (const call of ['bindFramebuffer', 'useProgram', 'bindVertexArray', 'bindTexture']) expect(rebinds).toContain(call);
+    expect([...w.posted.at(-1).bytes]).toEqual(new Array(64).fill(0xa5));
+    w.close();
+  }, 120_000);
+
+  it('readbacks_dropped_on_failed_check', async () => {
+    const w = await shellOverDouble();
+    w.create(1);
+    w.submit(1, w.setup(1, 0x22));
+    await w.pump();
+    // A read, then a refused call in the same run: the read's bytes are
+    // never posted, and aux does not advance.
+    w.double.gl.refuseNext('drawArrays');
+    const seq = w.submit(1, [[4, [0, 0, 4, 4, 5]], [38, [TRIANGLES, 0, 3]]]);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_CONTEXT_LOST, 1, seq, -EPROTO, 0]]);
+    expect(w.posted).toEqual([]);
+    w.close();
+  }, 120_000);
+});

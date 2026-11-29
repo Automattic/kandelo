@@ -60,6 +60,11 @@ export interface GpuWorkerInit {
    * `{ gl, canvas }`, supplied by the embedder. Browsers use an
    * OffscreenCanvas. */
   webgl2Factory?: string;
+  /** Debugging only (default false): the WebGL 2 backend reads `getError`
+   * after every call instead of once per context run (ruling G4), so a
+   * refusal's diagnostic names the call. Which context faults, and with
+   * which errno, does not change. */
+  checkEachCall?: boolean;
 }
 
 export type GpuWorkerReport =

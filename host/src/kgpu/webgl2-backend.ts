@@ -46,6 +46,17 @@
  * clear or read, and it compares `getParameter` with the limits the guest
  * driver reports.
  *
+ * Error checks (slice 5 ruling G4): no call here asks WebGL whether it
+ * refused. Each kgpu context's refusals stay pending as GL error flags,
+ * which the executor drains once per context run (`getError`), before any
+ * other context's work, and after the calls it branches on. A refused bind
+ * would leave `held` naming a binding GL never made, so the executor also
+ * releases every binding at the end of each run (`releaseBindings`):
+ * a refusal can then leave only the run's own object, or nothing, bound.
+ * `checkEachCall` (debugging) reads `getError` after every call instead
+ * and keeps each flag for the executor's next drain, so only the
+ * diagnostic's precision changes.
+ *
  * A `webglcontextlost` event makes `isLost()` true for good and calls
  * `onLost` once. The GPU worker treats that as the death of its renderer:
  * it reports itself failed, so the kernel worker terminates it and resets
@@ -342,7 +353,13 @@ export function createOffscreenWebgl2(): KgpuWebgl2Context | null {
   return gl ? { gl, canvas } : null;
 }
 
-export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: () => void): KgpuBackend {
+export interface Webgl2BackendOptions {
+  /** `GpuWorkerInit.checkEachCall`. */
+  checkEachCall?: boolean;
+}
+
+export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: () => void,
+  options: Webgl2BackendOptions = {}): KgpuBackend {
   const contexts = new Map<number, Context>();
   let lost = false;
   /** The framebuffer a blit draws into: one per GL context, holding the
@@ -628,23 +645,46 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     return state;
   };
   /** After a draw: the current values of the arrays it read are treated
-   * as unknown, so they are set again before they are next read; and
-   * a refusal, a guest driver defect, is written where its developer
-   * finds it and answered with -EIO. */
-  const drawn = (context: number, state: Context, call: string): number => {
+   * as unknown, so they are set again before they are next read. A
+   * refusal stays pending for the executor's run check. */
+  const drawn = (state: Context): number => {
     for (let i = 0; i < ATTRIBS; i++) if (state.enabled & (1 << i)) held.current[i * 4] = NaN;
-    const error = gl.getError();
-    if (error === GL.NO_ERROR && !isLost()) return 0;
-    if (error !== GL.NO_ERROR) {
-      console.error(`kgpu: WebGL refused context ${context}'s ${call} (GL error 0x${error.toString(16)}); `
-        + "the guest driver should have refused or lowered it");
-    }
-    return -EIO;
+    return 0;
   };
-  /** The executor validated the call, so a GL error means the renderer
-   * refused it: the context faults (EIO). */
-  const status = () => (gl.getError() === GL.NO_ERROR && !isLost() ? 0 : -EIO);
-  return {
+  /** GL error flags `checkEachCall` read after a call, oldest first, which
+   * `getError` answers before asking GL again. */
+  const flags: number[] = [];
+  const backend: KgpuBackend = {
+    getError() {
+      return flags.length > 0 ? flags.shift()! : gl.getError();
+    },
+    releaseBindings() {
+      // Each point is unbound only where `held` names an object: binding
+      // null is never refused, so `held` is null only where GL holds
+      // nothing, and an object it names may be one a refused bind never
+      // made (review C1).
+      if (held.program !== null) gl.useProgram(null);
+      if (held.vertexArray !== null) gl.bindVertexArray(null);
+      // An element binding is vertex array object state: the default
+      // object's is unbound with it bound.
+      if ((held.elements.get(null) ?? null) !== null) gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
+      for (const [bufferTarget, buffer] of held.buffers) if (buffer !== null) gl.bindBuffer(bufferTarget, null);
+      let units = false;
+      for (const [key, texture] of held.textures) {
+        if (texture === null) continue;
+        gl.activeTexture(GL.TEXTURE0 + (key >> 1));
+        gl.bindTexture(key & 1 ? GL.TEXTURE_CUBE_MAP : GL.TEXTURE_2D, null);
+        units = true;
+      }
+      if (units || held.activeUnit !== 0) gl.activeTexture(GL.TEXTURE0);
+      if (held.drawFramebuffer !== null || held.readFramebuffer !== null) gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+      if (held.renderbuffer !== null) gl.bindRenderbuffer(GL.RENDERBUFFER, null);
+      held.program = held.vertexArray = held.drawFramebuffer = held.readFramebuffer = held.renderbuffer = null;
+      held.elements.delete(null);
+      held.buffers.clear();
+      held.textures.clear();
+      held.activeUnit = 0;
+    },
     createContext(context) {
       if (contexts.has(context)) return -EEXIST;
       if (isLost()) return -EIO;
@@ -697,8 +737,10 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
         gl.renderbufferStorage(GL.RENDERBUFFER, depth[0], width, height);
         gl.framebufferRenderbuffer(GL.FRAMEBUFFER, depth[1], GL.RENDERBUFFER, depthStencil);
       }
+      // Incomplete is a status WebGL answers, not an error flag: the
+      // surface is refused here (EIO). Errors stay for the run check.
       const complete = gl.checkFramebufferStatus(GL.FRAMEBUFFER) === GL.FRAMEBUFFER_COMPLETE;
-      if (!complete || gl.getError() !== GL.NO_ERROR) {
+      if (!complete) {
         release(surface);
         return -EIO;
       }
@@ -775,14 +817,15 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       gl.clear(mask);
       // A surface was checked complete when it was made; a framebuffer
       // object is complete because the guest driver said so, and a WebGL 2
-      // that disagrees refuses the clear, which faults the context.
-      return state.boundFramebuffer ? status() : 0;
+      // that disagrees refuses the clear, which the run check reports.
+      return 0;
     },
     readPixels(context, x, y, w, h, out) {
       if (!target(context)) return -ENOENT;
       gl.pixelStorei(GL.PACK_ALIGNMENT, 4);
       gl.readPixels(x, y, w, h, GL.RGBA, GL.UNSIGNED_BYTE, out);
-      return gl.getError() === GL.NO_ERROR && !isLost() ? 0 : -EIO;
+      // The executor checks the run before it uses the read.
+      return 0;
     },
     createTexture(context, name, target) {
       const state = contexts.get(context);
@@ -808,26 +851,26 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (!texture) return -ENOENT;
       gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
       gl.texImage2D(face, level, internalformat, width, height, 0, format, type, pixels && typed(pixels, type));
-      return status();
+      return 0;
     },
     textureSubImage(context, name, face, level, x, y, width, height, format, type, pixels) {
       const texture = bindTexture(context, name);
       if (!texture) return -ENOENT;
       gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
       gl.texSubImage2D(face, level, x, y, width, height, format, type, typed(pixels, type));
-      return status();
+      return 0;
     },
     textureCopy(context, name, face, level, internalformat, x, y, width, height) {
       const texture = bindTexture(context, name);
       if (!texture || !target(context)) return -ENOENT;
       gl.copyTexImage2D(face, level, internalformat, x, y, width, height, 0);
-      return status();
+      return 0;
     },
     textureCopySub(context, name, face, level, xoffset, yoffset, x, y, width, height) {
       const texture = bindTexture(context, name);
       if (!texture || !target(context)) return -ENOENT;
       gl.copyTexSubImage2D(face, level, xoffset, yoffset, x, y, width, height);
-      return status();
+      return 0;
     },
     textureBlitSub(context, name, face, level, xoffset, yoffset, x, y, width, height) {
       const texture = contexts.get(context)?.textures.get(name);
@@ -845,11 +888,12 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
         gl.disable(GL.SCISSOR_TEST);
         gl.blitFramebuffer(x, y, x + width, y + height, xoffset, yoffset, xoffset + width, yoffset + height,
           GL.COLOR_BUFFER_BIT, GL.NEAREST);
-        result = status();
+        result = 0;
       } else {
         // An image WebGL 2 cannot attach here (a level past its texture's
-        // mipmap range, say) is copied by the executor another way.
-        result = gl.getError() === GL.NO_ERROR && !isLost() ? -ENOTSUP : -EIO;
+        // mipmap range, say) is copied by the executor another way. The
+        // executor checks the run before it decides.
+        result = -ENOTSUP;
       }
       gl.framebufferTexture2D(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, null, 0);
       bindFramebuffer(GL.FRAMEBUFFER, null);
@@ -859,13 +903,13 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       const texture = bindTexture(context, name);
       if (!texture) return -ENOENT;
       gl.texParameteri(texture.target, pname, value);
-      return status();
+      return 0;
     },
     generateMipmap(context, name) {
       const texture = bindTexture(context, name);
       if (!texture) return -ENOENT;
       gl.generateMipmap(texture.target);
-      return status();
+      return 0;
     },
     createBuffer(context, name, twin) {
       const state = contexts.get(context);
@@ -881,7 +925,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       // The first bind fixes the WebGL buffer type.
       const bound = bindTwin(context, name, twin);
       if (bound < 0) return bound;
-      return status();
+      return 0;
     },
     destroyBuffer(context, name, twin) {
       const state = contexts.get(context);
@@ -912,13 +956,13 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (target < 0) return target;
       // Without data WebGL 2 zero-fills the store.
       gl.bufferData(target, data ?? size, usage);
-      return status();
+      return 0;
     },
     bufferSubData(context, name, twin, offset, data) {
       const target = bindTwin(context, name, twin);
       if (target < 0) return target;
       gl.bufferSubData(target, offset, data);
-      return status();
+      return 0;
     },
     seedBuffer(context, name, from, size, usage) {
       const twins = contexts.get(context)?.buffers.get(name);
@@ -929,11 +973,10 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       bindBuffer(GL.COPY_READ_BUFFER, twins[from]);
       const bytes = new Uint8Array(size);
       gl.getBufferSubData(GL.COPY_READ_BUFFER, 0, bytes);
-      if (gl.getError() !== GL.NO_ERROR) return -EIO;
       const target = bindTwin(context, name, 1 - from);
       if (target < 0) return target;
       gl.bufferData(target, bytes, usage);
-      return status();
+      return 0;
     },
     readBuffer(context, name, twin, offset, out) {
       const buffer = contexts.get(context)?.buffers.get(name)?.[twin];
@@ -943,7 +986,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       // for the submission.
       bindBuffer(GL.COPY_READ_BUFFER, buffer);
       gl.getBufferSubData(GL.COPY_READ_BUFFER, offset, out);
-      return status();
+      return 0;
     },
     createProgram(context, name, vertex, fragment, attributes, uniforms) {
       const state = contexts.get(context);
@@ -979,7 +1022,7 @@ ${fragment}`);
         return -EPROTO;
       };
       if (!program || made.some(shader => !shader)) {
-        return refuse("create", `createProgram or createShader returned null (GL error ${gl.getError()})`);
+        return refuse("create", "createProgram or createShader returned null");
       }
       for (let i = 0; i < 2; i++) {
         gl.shaderSource(made[i], shaders[i]![1]);
@@ -1000,11 +1043,9 @@ ${fragment}`);
         made[i] = null;
       }
       const resolved = new Map<number, unknown>();
+      // A refusal here stays for the executor's check, which follows
+      // program creation at once (ruling G4).
       for (const [location, uniform] of uniforms) resolved.set(location, gl.getUniformLocation(program, uniform));
-      const error = gl.getError();
-      if (error !== GL.NO_ERROR || isLost()) {
-        return refuse("uniform locations", `GL error ${error} after resolving the uniform locations`);
-      }
       state.programs.set(name, { program, uniforms: resolved });
       return 0;
     },
@@ -1052,8 +1093,9 @@ ${fragment}`);
         [gl.uniform1iv, gl.uniform2iv, gl.uniform3iv, gl.uniform4iv][n - 1]!.call(gl, where, ints);
       }
       useProgram(installed);
-      // A refusal is reported, not left pending for another context's call.
-      return status();
+      // A refusal stays pending for the run check, which comes before any
+      // other context's call (ruling G4).
+      return 0;
     },
     attribPointer(context, index, name, size, type, normalized, stride, offset) {
       const state = contexts.get(context);
@@ -1062,7 +1104,7 @@ ${fragment}`);
       bindVertexArray(state.vertexArray);
       bindBuffer(GL.ARRAY_BUFFER, buffer);
       gl.vertexAttribPointer(index, size, type, normalized !== 0, stride, offset);
-      return status();
+      return 0;
     },
     attribEnable(context, index, enabled) {
       const state = contexts.get(context);
@@ -1089,7 +1131,7 @@ ${fragment}`);
       const state = prepareDraw(context);
       if (!state) return -ENOENT;
       gl.drawArrays(mode, first, count);
-      return drawn(context, state, "drawArrays");
+      return drawn(state);
     },
     drawIndexed(context, mode, count, type, name, offset) {
       const state = contexts.get(context);
@@ -1099,7 +1141,7 @@ ${fragment}`);
       // own holds its indices (never the upload one).
       bindBuffer(GL.ELEMENT_ARRAY_BUFFER, element);
       gl.drawElements(mode, count, type, offset);
-      return drawn(context, state!, "drawElements");
+      return drawn(state!);
     },
     createRenderbuffer(context, name) {
       const state = contexts.get(context);
@@ -1123,7 +1165,7 @@ ${fragment}`);
       if (!renderbuffer) return -ENOENT;
       bindRenderbuffer(renderbuffer);
       gl.renderbufferStorage(GL.RENDERBUFFER, internalformat, width, height);
-      return status();
+      return 0;
     },
     createFramebuffer(context, name) {
       const state = contexts.get(context);
@@ -1160,7 +1202,7 @@ ${fragment}`);
         // Detaching with a null renderbuffer detaches whatever is attached.
         gl.framebufferRenderbuffer(GL.FRAMEBUFFER, attachment, GL.RENDERBUFFER, null);
       }
-      return status();
+      return 0;
     },
     bindFramebuffer(context, name) {
       const state = contexts.get(context);
@@ -1209,4 +1251,23 @@ ${fragment}`);
       return NaN;
     },
   };
+  if (options.checkEachCall) {
+    // Every call that can leave a GL error flag reads it at once. A flag is
+    // kept for the executor's next drain, and a status-returning call
+    // answers -EPROTO, so the executor checks the run there and its
+    // diagnostic names this call (crates/gpu-executor `fail`).
+    const exempt = new Set(["getError", "releaseBindings", "isLost", "getParameter", "fenceStatus", "fenceDelete"]);
+    const calls = backend as unknown as Record<string, (...args: unknown[]) => unknown>;
+    for (const name of Object.keys(calls)) {
+      if (exempt.has(name)) continue;
+      const call = calls[name]!;
+      calls[name] = (...args: unknown[]) => {
+        const result = call(...args);
+        let raised = false;
+        for (let flag; flags.length <= 16 && (flag = gl.getError()) !== GL.NO_ERROR; raised = true) flags.push(flag);
+        return raised && result === 0 ? -EPROTO : result;
+      };
+    }
+  }
+  return backend;
 }

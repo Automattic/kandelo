@@ -918,12 +918,9 @@ These are open limits of the stack or of this record, not results.
   destroyed with unretired work is not leaked: it waits on the driver's
   retiring list until its work retires, then is freed and destroyed
   (ruling S13, [architecture](../architecture.md), command buffers).
-- **Two costs are unmeasured.** Past eight held streams each flush makes
-  one blocking `kgpu wait` for the oldest. The GPU worker reads WebGL's `getError`
-  after each texture image, copy, blit, parameter, buffer fill, storage,
-  attachment and framebuffer-object clear, and each is a synchronous round
-  trip to the renderer. Neither has been benchmarked, so no performance
-  claim is made.
+- **The throttle's cost is unmeasured.** Past eight held streams each
+  flush makes one blocking `kgpu wait` for the oldest. It has not been
+  benchmarked, so no performance claim is made.
 - **`./run.sh test browser-memory` is waived** for slice 3 (Ruling R20):
   no shipped image opens the kgpu device yet. Slice 3 added GPU-worker
   objects with their own lifetimes, so it is due when slice 6 moves the
@@ -972,14 +969,15 @@ These are open limits of the stack or of this record, not results.
   unaligned offsets are still widened, staged and uploaded on every such
   draw. Widened indices past an executor buffer's 64 MiB are
   `GL_OUT_OF_MEMORY`. The cost is not measured.
-- **Each draw and uniform upload reads `getError`.** The WebGL 2 backend
-  checks each for a refusal, a synchronous round trip to the renderer:
-  about 31 µs on Chromium, 28 µs on Firefox and 7 µs on WebKit, 89% to 98%
-  of a uniform upload and draw
-  ([measurement](../measurements/2026-11-29-kgpu-draw-crossing.md)).
-  Draw-heavy dEQP cases are likely slow for this. The `performance` group
-  takes about 22 s a case; that time was not profiled. A change to the checks needs a ruling,
-  since they keep one context's refused call from reaching another's.
+- **A refusal is located only to its context run.** Since Slice 5 Task 3
+  the executor drains WebGL's error flags once per context run, not after
+  each draw and uniform upload, which took a uniform-and-draw pair from 12
+  to 65 µs down to 0.6 to 1.4 µs
+  ([measurement](../measurements/2026-11-30-kgpu-run-check.md)). A refusal
+  still faults only its own context, but the GPU worker's diagnostic names
+  the run's seqno and command range rather than the call;
+  `GpuWorkerInit.checkEachCall` restores per-call attribution for
+  debugging ([architecture](../architecture.md), error checks).
 - **The `performance` group's numbers are bounded by the throttle.**
   dEQP's performance measurer never waits for the GPU: it times the
   starts of successive `render()` calls, and a pbuffer's `postIterate` is

@@ -29,6 +29,20 @@
 //! renderer reports lost, or one it cannot make, faults every live context
 //! (and every destroyed one with work pending) with `EIO`.
 //!
+//! Error checks (slice 5 ruling G4): every context shares one platform GL
+//! context, so a refusal's error flag must be read before any other
+//! owner's work. The executor tracks the current run (the work of one
+//! context, or of the device itself, since the last check) and calls
+//! `Backend::check` when the next record has another owner, before
+//! `flush` returns, around device work (fences), and after each call whose
+//! result it branches on (reads, the blit probe, program creation). A
+//! failed context run faults that context with the drained errno
+//! (`backend::drain_errors`) and one diagnostic naming its seqno and
+//! command range; its readbacks are dropped (`run_checked`). Every context
+//! run ends with `release_bindings` (review C1), so a refused bind leaves
+//! nothing of another context bound. A failed device run sets
+//! `device_faulted`, and the shell resets the device (review I1).
+//!
 //! WHY a separate Rust module: the command stream is guest-written and the
 //! kernel validates only its header, so the code that interprets records is
 //! the code that must treat them as hostile. Doing that once, in Rust, keeps
@@ -75,7 +89,7 @@
 //!   (RGB or RGBA) as `tex::PIXEL_FORMATS` pairs. Each violation is
 //!   `EINVAL`. Whether a region fits an image the
 //!   executor does not track: the guest driver models image sizes, and a
-//!   platform refusal faults the context (`EIO`).
+//!   platform refusal faults the context at its run's check (`EPROTO`).
 //! - Buffer commands keep the context's buffer table (name -> store size)
 //!   consistent the same way: `BufferCreate` names a free nonzero name
 //!   (`EEXIST`, `EINVAL` for 0) with room (`MAX_BUFFERS_PER_CONTEXT`, else
@@ -112,7 +126,7 @@
 //!   framebuffer object bound, clears, reads and copies target it and need
 //!   no surface. Whether a framebuffer is complete the executor does not
 //!   decide: the guest driver models completeness, and a platform refusal
-//!   faults the context (`EIO`).
+//!   faults the context at its run's check (`EPROTO`).
 //!
 //! - Program commands keep the context's program table (names, and the
 //!   program in use) consistent the same way: `ProgramCreate` names a free
@@ -955,6 +969,33 @@ enum State {
     Lost,
 }
 
+/// What a run's work belongs to (ruling G4): one context, or the device
+/// itself (review I1: fences now, BO storage and the presenter in later
+/// tasks), which no context may be charged for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunOwner {
+    Context(u32),
+    Device,
+}
+
+/// The work issued since the last check, all of one owner: what a failed
+/// check is attributed to. Commands are indices into each submit's planned
+/// command list (the stream's records, with the detaches the executor adds
+/// before a destroy).
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    owner: RunOwner,
+    first_seqno: u64,
+    last_seqno: u64,
+    first_command: usize,
+    last_command: usize,
+}
+
+/// What `ge_handle`, `ge_flush` and `ge_poll` answer once a device run has
+/// failed (`Executor::device_faulted`): the shell then reports the worker
+/// failed, and the kernel resets the device.
+pub const GE_DEVICE_FAULT: u32 = u32::MAX;
+
 /// One flushed batch waiting for its fence: each context's highest seqno
 /// run in it, in the order the contexts first ran.
 struct Fenced {
@@ -979,6 +1020,15 @@ pub struct Executor<B: Backend> {
     /// presenter) must call `issued` too, or work after a read would
     /// retire unfenced.
     ends_in_read: bool,
+    /// The run since the last check (ruling G4).
+    run: Option<Run>,
+    /// Answers decided while ending a run inside `handle_record` (a
+    /// context whose run failed its check), handed out before that
+    /// record's own answer (`take_immediate`).
+    immediate: Vec<Completion>,
+    /// A device run failed its check (review I1): every entry point now
+    /// answers `GE_DEVICE_FAULT` in the shell.
+    device_fault: bool,
     /// The renderer has been found to meet `REQUIRED_LIMITS`.
     limits_met: bool,
     /// The bytes every live context's tables are accounted at (Ruling F9).
@@ -996,6 +1046,9 @@ impl<B: Backend> Executor<B> {
             fenced: VecDeque::new(),
             ready: VecDeque::new(),
             ends_in_read: false,
+            run: None,
+            immediate: Vec::new(),
+            device_fault: false,
             limits_met: false,
             persistent: 0,
             ceiling: PERSISTENT_CEILING,
@@ -1021,6 +1074,148 @@ impl<B: Backend> Executor<B> {
         &mut self.backend
     }
 
+    /// A device run failed its check: the device must be reset.
+    pub fn device_faulted(&self) -> bool {
+        self.device_fault
+    }
+
+    /// The answers decided before the last record's own: a context whose
+    /// run failed the check that the record's owner change made.
+    pub fn take_immediate(&mut self) -> Vec<Completion> {
+        core::mem::take(&mut self.immediate)
+    }
+
+    /// Make `owner` the owner of the current run (ruling G4): a run of
+    /// another owner first ends with its check. `seqno` is the record the
+    /// work comes from (0 for device work).
+    fn begin(&mut self, owner: RunOwner, seqno: u64) {
+        match &mut self.run {
+            Some(run) if run.owner == owner => {
+                run.last_seqno = seqno;
+                run.last_command = 0;
+                return;
+            }
+            Some(_) => self.end_run(),
+            None => {}
+        }
+        self.run = Some(Run { owner, first_seqno: seqno, last_seqno: seqno, first_command: 0, last_command: 0 });
+    }
+
+    /// The run has reached command `index` of its current submit.
+    fn at_command(&mut self, index: usize) {
+        if let Some(run) = &mut self.run {
+            run.last_command = index;
+        }
+    }
+
+    /// End the current run with its one check (ruling G4). A context run
+    /// then releases every binding the backend caches (review C1) and has
+    /// its readbacks posted, or dropped and its context faulted; a device
+    /// run that fails faults the device (review I1).
+    fn end_run(&mut self) {
+        let Some(run) = self.run else { return };
+        let status = self.backend.check();
+        if status != 0 {
+            self.refusal_diag(status);
+        }
+        self.run = None;
+        match run.owner {
+            RunOwner::Context(context) => {
+                self.backend.release_bindings();
+                self.backend.run_checked(status == 0);
+                if status != 0 && matches!(self.contexts.get(&context), Some(State::Live(_))) {
+                    let done = self.fault_run(context, run, run.last_seqno, status);
+                    self.immediate.push(done);
+                }
+            }
+            RunOwner::Device => self.device_checked(status),
+        }
+    }
+
+    /// A device run's check answered `status`: anything but 0 faults the
+    /// device, unless the renderer is lost (every context then faults
+    /// with `EIO` on its own path).
+    fn device_checked(&mut self, status: i32) {
+        if status != 0 && !self.backend.is_lost() {
+            self.backend.diag(&alloc::format!("kgpu: device work refused a call: {}", errno_name(status)));
+            self.device_fault = true;
+        }
+    }
+
+    /// Run `work` as a device run (review I1): the context run before it
+    /// ends with its check, and the device run ends with its own.
+    fn device_run<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        self.begin(RunOwner::Device, 0);
+        let out = work(self);
+        self.end_run();
+        out
+    }
+
+    /// A device run issued by a test, standing in for the presenter (slice
+    /// 5 Task 8b) until it exists.
+    #[cfg(test)]
+    pub(crate) fn device_work<T>(&mut self, work: impl FnOnce(&mut B) -> T) -> T {
+        self.device_run(|exec| work(&mut exec.backend))
+    }
+
+    /// A check the executor branches on (ruling G4: the blit probe,
+    /// program creation, reads), inside the current context run. A failure
+    /// is the run's refusal, reported with the run's range.
+    fn branch_check(&mut self) -> Result<(), i32> {
+        match self.backend.check() {
+            0 => Ok(()),
+            status => {
+                self.refusal_diag(status);
+                Err(status)
+            }
+        }
+    }
+
+    /// The diagnostic for a context run whose check failed.
+    fn refusal_diag(&mut self, status: i32) {
+        let Some(Run { owner: RunOwner::Context(context), first_seqno, last_seqno, first_command, last_command }) =
+            self.run
+        else {
+            return;
+        };
+        self.backend.diag(&alloc::format!(
+            "kgpu: context {context} refused a call in seqno {first_seqno}..{last_seqno}, \
+             commands {first_command}..{last_command}: {}",
+            errno_name(status)
+        ));
+    }
+
+    /// The current record of `context` failed with `status`: drain what
+    /// its run left pending (a refusal found there is the earlier failure,
+    /// and its status wins), drop the run's readbacks, release the
+    /// bindings, and fault the context.
+    fn fail(&mut self, context: u32, seqno: u64, status: i32) -> Completion {
+        let Some(run) = self.run.filter(|run| run.owner == RunOwner::Context(context)) else {
+            self.end_run();
+            return self.fault(context, seqno, status);
+        };
+        let check = self.backend.check();
+        if check != 0 {
+            self.refusal_diag(check);
+        }
+        self.run = None;
+        self.backend.release_bindings();
+        self.backend.run_checked(false);
+        self.fault_run(context, run, seqno, if check != 0 { check } else { status })
+    }
+
+    /// Fault `context` for its run, which failed with `status`.
+    ///
+    /// Hook (slice 5 Tasks 6-7): this is where the BOs the run wrote are
+    /// zeroed, before the fault is reported, so no faulted run's output
+    /// reaches another reader. Every context fault that follows backend
+    /// work comes through here: a failed end-of-run check (`end_run`) and
+    /// a failure inside a record (`fail`).
+    fn fault_run(&mut self, context: u32, run: Run, seqno: u64, status: i32) -> Completion {
+        let _written_by = run;
+        self.fault(context, seqno, status)
+    }
+
     /// Handle one submission record. `record` is the kernel's submission
     /// record; `stream` holds the command bytes the shell copied, in order,
     /// from the record's stream extents into executor memory (empty for a
@@ -1036,16 +1231,25 @@ impl<B: Backend> Executor<B> {
                 // context the header names, if it names one.
                 let context = le_u32(record, 4).unwrap_or(0);
                 let seqno = le_u64(record, 8).unwrap_or(0);
+                self.end_run();
                 return Some(self.fault(context, seqno, EPROTO));
             }
         };
         let header = view.header;
+        if self.device_fault {
+            // The shell stops at the device fault; nothing more runs.
+            return None;
+        }
+        if header.kind == SubmissionKind::ContextDestroy {
+            return Some(self.destroy(header));
+        }
+        self.begin(RunOwner::Context(header.context), header.seqno);
         if header.kind != SubmissionKind::Submit && !stream.is_empty() {
-            return Some(self.fault(header.context, header.seqno, EPROTO));
+            return Some(self.fail(header.context, header.seqno, EPROTO));
         }
         match header.kind {
             SubmissionKind::ContextCreate => Some(self.create(header)),
-            SubmissionKind::ContextDestroy => Some(self.destroy(header)),
+            SubmissionKind::ContextDestroy => unreachable!("handled above"),
             SubmissionKind::Submit => {
                 let done = self.submit(&view, stream);
                 if done.kind != CompletionKind::Retired {
@@ -1060,7 +1264,7 @@ impl<B: Backend> Executor<B> {
             // Protocol 2 kinds whose executor side a later slice 5 task
             // adds (BOs in Task 6, display records in Task 8a).
             SubmissionKind::BoCreate | SubmissionKind::BoDestroy | SubmissionKind::Display => {
-                Some(self.fault(header.context, header.seqno, EPROTO))
+                Some(self.fail(header.context, header.seqno, EPROTO))
             }
         }
     }
@@ -1068,6 +1272,13 @@ impl<B: Backend> Executor<B> {
     /// End a pump's batch (module docs): fence the submits run since the
     /// last flush, or retire them at once after a synchronous readback.
     pub fn flush(&mut self) {
+        if self.device_fault {
+            return;
+        }
+        // The pump's last run ends with its check before anything of the
+        // batch is answered (ruling G4).
+        self.end_run();
+        self.ready.extend(core::mem::take(&mut self.immediate));
         if self.open.is_empty() {
             return;
         }
@@ -1077,14 +1288,17 @@ impl<B: Backend> Executor<B> {
             // on the GPU, but nothing their retirement releases is still
             // read, and every consumer of their results is ordered behind
             // them on the one renderer context (module docs).
-            while let Some(batch) = self.fenced.pop_front() {
-                self.backend.fence_delete(batch.fence);
-                self.queue_retired(&batch.retire);
-            }
+            self.device_run(|exec| {
+                while let Some(batch) = exec.fenced.pop_front() {
+                    exec.backend.fence_delete(batch.fence);
+                    exec.queue_retired(&batch.retire);
+                }
+            });
             self.queue_retired(&retire);
             return;
         }
-        match self.backend.fence_insert() {
+        let inserted = self.device_run(|exec| exec.backend.fence_insert());
+        match inserted {
             Ok(fence) => self.fenced.push_back(Fenced { fence, retire }),
             Err(status) => {
                 let status = if self.backend.is_lost() { EIO } else { errno(status) };
@@ -1097,19 +1311,30 @@ impl<B: Backend> Executor<B> {
     /// batch whose fence has signaled, oldest batch first, and the
     /// `ContextLost` answers of a lost renderer.
     pub fn poll(&mut self, max: usize) -> Vec<Completion> {
-        while let Some(batch) = self.fenced.front() {
-            match self.backend.fence_status(batch.fence) {
-                0 => break,
-                status if status < 0 => {
-                    self.lose_all(EIO, &[]);
-                    break;
-                }
-                _ => {
-                    let batch = self.fenced.pop_front().expect("front exists");
-                    self.backend.fence_delete(batch.fence);
-                    self.queue_retired(&batch.retire);
-                }
+        if !self.device_fault {
+            // A context run left open (no flush since) ends first.
+            self.end_run();
+            if !self.fenced.is_empty() {
+                self.device_run(|exec| {
+                    while let Some(batch) = exec.fenced.front() {
+                        match exec.backend.fence_status(batch.fence) {
+                            0 => break,
+                            status if status < 0 => {
+                                exec.lose_all(EIO, &[]);
+                                break;
+                            }
+                            _ => {
+                                let batch = exec.fenced.pop_front().expect("front exists");
+                                exec.backend.fence_delete(batch.fence);
+                                exec.queue_retired(&batch.retire);
+                            }
+                        }
+                    }
+                });
             }
+        }
+        for done in core::mem::take(&mut self.immediate).into_iter().rev() {
+            self.ready.push_front(done);
         }
         let n = max.min(self.ready.len());
         self.ready.drain(..n).collect()
@@ -1170,7 +1395,7 @@ impl<B: Backend> Executor<B> {
         if self.contexts.contains_key(&h.context) {
             // The kernel never reuses an id, so a second create means the
             // two sides disagree about this context; it can't be trusted.
-            return self.fault(h.context, h.seqno, EEXIST);
+            return self.fail(h.context, h.seqno, EEXIST);
         }
         // A new context's entry is accounted like its tables (Ruling F9),
         // before the backend makes anything: with no room for it, it is
@@ -1246,12 +1471,20 @@ impl<B: Backend> Executor<B> {
     /// The kernel queues a destroy after the context's work, so everything
     /// before it has run. Its `Retired` answers may still be waiting for a
     /// fence; they stay, since the kernel releases the work's pins on them.
+    ///
+    /// The run before it ends with its check first, so a refusal in the
+    /// context's last run faults it truthfully before it goes. Its objects'
+    /// deletion belongs to no context afterwards, so a refusal there is
+    /// the device's (`device_checked`).
     fn destroy(&mut self, h: SubmissionHeader) -> Completion {
+        self.end_run();
         match self.contexts.remove(&h.context) {
             Some(State::Live(live)) => {
                 self.persistent -= live.footprint;
                 self.issued();
                 self.backend.destroy_context(h.context);
+                let status = self.backend.check();
+                self.device_checked(status);
                 completion(CompletionKind::Retired, h, 0)
             }
             Some(State::Lost) => completion(CompletionKind::Retired, h, 0),
@@ -1269,11 +1502,11 @@ impl<B: Backend> Executor<B> {
         };
         let Planned { commands, surfaces, textures, buffers, renderbuffers, framebuffers, programs } = match planned {
             Ok(planned) => planned,
-            Err(status) => return self.fault(h.context, h.seqno, status),
+            Err(status) => return self.fail(h.context, h.seqno, status),
         };
         let interfaces = match self.read_interfaces(view, &commands) {
             Ok(interfaces) => interfaces,
-            Err(status) => return self.fault(h.context, h.seqno, status),
+            Err(status) => return self.fail(h.context, h.seqno, status),
         };
         let checked = match self.contexts.get(&h.context) {
             Some(State::Live(live)) => check_uniforms(&commands, &interfaces, &live.locations),
@@ -1281,7 +1514,7 @@ impl<B: Backend> Executor<B> {
         };
         let location_changes = match checked {
             Ok(changes) => changes,
-            Err(status) => return self.fault(h.context, h.seqno, status),
+            Err(status) => return self.fail(h.context, h.seqno, status),
         };
         // Ruling F9: the tables the stream leaves, accounted before it runs.
         let (old, new) = match self.contexts.get(&h.context) {
@@ -1290,7 +1523,7 @@ impl<B: Backend> Executor<B> {
                 // leaves replaces what the context held.
                 let mut last: Vec<(u32, usize)> = Vec::new();
                 if last.try_reserve_exact(location_changes.len()).is_err() {
-                    return self.fault(h.context, h.seqno, ENOMEM);
+                    return self.fail(h.context, h.seqno, ENOMEM);
                 }
                 last.extend(location_changes.iter().enumerate().map(|(i, (p, _))| (*p, i)));
                 last.sort_unstable();
@@ -1316,17 +1549,17 @@ impl<B: Backend> Executor<B> {
             _ => (0, 0),
         };
         if self.persistent - old + new > self.ceiling {
-            return self.fault(h.context, h.seqno, ENOMEM);
+            return self.fail(h.context, h.seqno, ENOMEM);
         }
         let mut stores = match self.contexts.get_mut(&h.context) {
             Some(State::Live(live)) => core::mem::take(&mut live.stores),
             _ => Stores::new(),
         };
         if let Err(status) = self.execute(view, &commands, &mut stores, &interfaces) {
-            return self.fault(h.context, h.seqno, status);
+            return self.fail(h.context, h.seqno, status);
         }
         if self.backend.is_lost() {
-            return self.fault(h.context, h.seqno, EIO);
+            return self.fail(h.context, h.seqno, EIO);
         }
         self.persistent = self.persistent - old + new;
         if let Some(State::Live(live)) = self.contexts.get_mut(&h.context) {
@@ -1399,7 +1632,8 @@ impl<B: Backend> Executor<B> {
         let context = view.header.context;
         let mut dst: Vec<Extent> = Vec::new();
         let mut interfaces = interfaces.iter();
-        for command in commands {
+        for (index, command) in commands.iter().enumerate() {
+            self.at_command(index);
             // Only a read that returned leaves nothing queued behind it.
             self.issued();
             match *command {
@@ -1410,9 +1644,9 @@ impl<B: Backend> Executor<B> {
                 Command::Clear { mask } => self.backend.clear(context, mask).map_err(errno)?,
                 Command::ReadPixels { x, y, w, h, buffer } => {
                     let dst = read_target(view, buffer, pixel_bytes(w, h)?)?;
-                    self.backend
-                        .read_pixels(context, x, y, w, h, dst)
-                        .map_err(errno)?;
+                    let result = self.backend.read_pixels(context, x, y, w, h, dst);
+                    self.branch_check()?;
+                    result.map_err(errno)?;
                     self.ends_in_read = true;
                 }
                 Command::SurfaceCreate {
@@ -1528,7 +1762,9 @@ impl<B: Backend> Executor<B> {
                     // and the region is empty.
                     if let Some(twin) = twins_of(stores, buffer)?.next() {
                         let dst = read_target(view, entry, u64::from(size))?;
-                        self.backend.read_buffer(context, buffer, twin, offset, dst).map_err(errno)?;
+                        let result = self.backend.read_buffer(context, buffer, twin, offset, dst);
+                        self.branch_check()?;
+                        result.map_err(errno)?;
                         self.ends_in_read = true;
                     }
                 }
@@ -1642,7 +1878,9 @@ impl<B: Backend> Executor<B> {
         attributes.extend(table.attributes());
         uniforms.extend(table.uniforms().map(|(location, name, _)| (location, name)));
         let program = backend::ProgramSource { vertex: &vertex, fragment: &fragment, attributes: &attributes, uniforms: &uniforms };
-        match self.backend.create_program(view.header.context, p.program, &program) {
+        let result = self.backend.create_program(view.header.context, p.program, &program);
+        self.branch_check()?;
+        match result {
             Ok(()) => Ok(()),
             Err(_) if self.backend.is_lost() => Err(EIO),
             Err(_) => Err(EPROTO),
@@ -1656,7 +1894,11 @@ impl<B: Backend> Executor<B> {
             return self.backend.texture_copy_sub(context, t).map_err(errno);
         }
         if matches!(t.format, tex::RGB | tex::RGBA) {
-            match self.backend.texture_blit_sub(context, t) {
+            let result = self.backend.texture_blit_sub(context, t);
+            // The fallback is decided on the probe's result, so the run
+            // is checked first (ruling G4).
+            self.branch_check()?;
+            match result {
                 Ok(()) => return Ok(()),
                 // The image cannot be a blit target; nothing was written.
                 Err(ENOTSUP) => {}
@@ -1688,7 +1930,10 @@ impl<B: Backend> Executor<B> {
             // `row` is below `height`, an i32, so these fit.
             let (y, yoffset, n) = (t.y + row as i32, t.yoffset + row as i32, rows as i32);
             let src = &mut rgba[..rows * width * 4];
-            self.backend.read_rgba8(context, t.x, y, t.width, n, src).map_err(errno)?;
+            let result = self.backend.read_rgba8(context, t.x, y, t.width, n, src);
+            // The rows are converted and uploaded: checked first.
+            self.branch_check()?;
+            result.map_err(errno)?;
             let dst = &mut out[..rows * width * bpp];
             for (px, o) in src.chunks_exact(4).zip(dst.chunks_exact_mut(bpp)) {
                 tex::pack_rgba8(&[px[0], px[1], px[2], px[3]], t.format, t.type_, o);
@@ -1745,12 +1990,19 @@ impl<B: Backend> Executor<B> {
     /// answers are dropped.
     fn fault(&mut self, context: u32, seqno: u64, status: i32) -> Completion {
         if let Some(state) = self.contexts.get_mut(&context) {
+            let live = matches!(state, State::Live(_));
             if let State::Live(live) = state {
                 self.persistent -= live.footprint;
                 self.ends_in_read = false;
                 self.backend.destroy_context(context);
             }
             *state = State::Lost;
+            if live {
+                // The deletion is the context's last work, after its run's
+                // check: a refusal in it belongs to no context.
+                let status = self.backend.check();
+                self.device_checked(status);
+            }
         }
         self.open.retain(|&(c, _)| c != context);
         for batch in &mut self.fenced {
@@ -1766,6 +2018,16 @@ impl<B: Backend> Executor<B> {
             aux: 0,
             time_us: 0,
         }
+    }
+}
+
+/// The errno's name, for diagnostics.
+fn errno_name(status: i32) -> &'static str {
+    match status {
+        ENOMEM => "ENOMEM",
+        EPROTO => "EPROTO",
+        EIO => "EIO",
+        _ => "error",
     }
 }
 

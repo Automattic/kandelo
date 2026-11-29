@@ -11,6 +11,8 @@ import { ENODEV, type KgpuBackend } from "./backend.ts";
 
 export function createNullBackend(): KgpuBackend {
   return {
+    getError: () => 0,
+    releaseBindings: () => {},
     createContext: () => -ENODEV,
     destroyContext: () => {},
     // Unreachable: no context can exist.

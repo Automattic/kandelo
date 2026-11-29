@@ -268,6 +268,17 @@ unsafe extern "C" {
     fn import_fence_status(fence: u32) -> i32;
     #[link_name = "fence_delete"]
     fn import_fence_delete(fence: u32);
+    /// One GL error flag (`getError`), or 0 (`Backend::check` drains them).
+    #[link_name = "get_error"]
+    fn import_get_error() -> u32;
+    #[link_name = "release_bindings"]
+    fn import_release_bindings();
+    /// 1: post the run's staged readbacks; 0: drop them.
+    #[link_name = "run_checked"]
+    fn import_run_checked(ok: u32);
+    /// A UTF-8 diagnostic line in executor memory, for the console.
+    #[link_name = "diag"]
+    fn import_diag(ptr: u32, len: u32);
 }
 
 fn status(code: i32) -> Result<(), i32> {
@@ -588,6 +599,18 @@ impl Backend for ImportBackend {
     fn fence_delete(&mut self, fence: u32) {
         unsafe { import_fence_delete(fence) }
     }
+    fn check(&mut self) -> i32 {
+        crate::backend::drain_errors(|| unsafe { import_get_error() }, || unsafe { import_is_lost() != 0 })
+    }
+    fn release_bindings(&mut self) {
+        unsafe { import_release_bindings() }
+    }
+    fn run_checked(&mut self, ok: bool) {
+        unsafe { import_run_checked(u32::from(ok)) }
+    }
+    fn diag(&mut self, line: &str) {
+        unsafe { import_diag(line.as_ptr() as u32, line.len() as u32) }
+    }
 }
 
 struct Global<T>(UnsafeCell<T>);
@@ -666,10 +689,19 @@ pub extern "C" fn ge_free(ptr: u32, len: u32) {
     }
 }
 
-/// Handle one submission record and write its completion, if it has one
-/// now, to `out_ptr`. Returns `COMPLETION_SIZE`, 0 for a submit that ran
-/// (its `Retired` comes from `ge_poll`), or `-EFAULT` (writing nothing) if
-/// any range is not inside a live allocation.
+/// The most completions one `ge_handle` writes: a context whose run the
+/// record's owner change ended with a failed check, then the record's own.
+pub const HANDLE_COMPLETIONS: u32 = 2;
+
+/// `GE_DEVICE_FAULT` as the signed answer of `ge_handle` and `ge_poll`.
+const DEVICE_FAULT: i32 = crate::GE_DEVICE_FAULT as i32;
+
+/// Handle one submission record and write the completions it decided now
+/// to `out_ptr` (`out_cap` bytes, at least `HANDLE_COMPLETIONS` of them):
+/// first any context the record's owner change faulted (ruling G4), then
+/// the record's own, unless it is a submit that ran (its `Retired` comes
+/// from `ge_poll`). Returns the bytes written, `-EFAULT` (writing nothing)
+/// if any range is not inside a live allocation, or `GE_DEVICE_FAULT`.
 #[unsafe(no_mangle)]
 pub extern "C" fn ge_handle(
     record_ptr: u32,
@@ -677,8 +709,10 @@ pub extern "C" fn ge_handle(
     stream_ptr: u32,
     stream_len: u32,
     out_ptr: u32,
+    out_cap: u32,
 ) -> i32 {
-    if !inside_allocation(out_ptr, COMPLETION_SIZE as u32) {
+    let need = HANDLE_COMPLETIONS * COMPLETION_SIZE as u32;
+    if out_cap < need || !inside_allocation(out_ptr, need) {
         return EFAULT;
     }
     let (Some(record), Some(stream)) = (
@@ -688,21 +722,28 @@ pub extern "C" fn ge_handle(
         return EFAULT;
     };
     let executor = unsafe { &mut *EXECUTOR.0.get() };
-    let Some(completion) = executor.handle_record(record, stream) else {
-        return 0;
-    };
-    let out =
-        unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, COMPLETION_SIZE) };
-    match encode_completion(out, &completion) {
-        Ok(written) => written as i32,
-        Err(_) => EFAULT,
+    let own = executor.handle_record(record, stream);
+    if executor.device_faulted() {
+        return DEVICE_FAULT;
     }
+    let mut done = executor.take_immediate();
+    done.extend(own);
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, need as usize) };
+    for (bytes, completion) in out.chunks_exact_mut(COMPLETION_SIZE).zip(&done) {
+        if encode_completion(bytes, completion).is_err() {
+            return EFAULT;
+        }
+    }
+    // `handle_record` decides at most HANDLE_COMPLETIONS.
+    (done.len().min(HANDLE_COMPLETIONS as usize) * COMPLETION_SIZE) as i32
 }
 
-/// End the pump's batch (`Executor::flush`).
+/// End the pump's batch (`Executor::flush`): 0, or `GE_DEVICE_FAULT`.
 #[unsafe(no_mangle)]
-pub extern "C" fn ge_flush() {
-    unsafe { &mut *EXECUTOR.0.get() }.flush();
+pub extern "C" fn ge_flush() -> u32 {
+    let executor = unsafe { &mut *EXECUTOR.0.get() };
+    executor.flush();
+    if executor.device_faulted() { crate::GE_DEVICE_FAULT } else { 0 }
 }
 
 /// Write up to `cap / COMPLETION_SIZE` decided completions to `out_ptr`;
@@ -720,6 +761,9 @@ pub extern "C" fn ge_poll(out_ptr: u32, cap: u32) -> i32 {
     }
     let executor = unsafe { &mut *EXECUTOR.0.get() };
     let done = executor.poll(cap as usize / COMPLETION_SIZE);
+    if executor.device_faulted() {
+        return DEVICE_FAULT;
+    }
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, done.len() * COMPLETION_SIZE) };
     for (bytes, completion) in out.chunks_exact_mut(COMPLETION_SIZE).zip(&done) {
         if encode_completion(bytes, completion).is_err() {
