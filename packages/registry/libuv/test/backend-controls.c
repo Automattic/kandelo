@@ -421,6 +421,7 @@ int main(int argc, char** argv) {
   CHECK(uv_getrusage(NULL) == UV_EINVAL);
   CHECK(uv_getrusage(&usage) == UV_ENOSYS);
   CHECK(memcmp(&usage, original_usage, sizeof(usage)) == 0);
+  CHECK(uv_getrusage_thread(NULL) == UV_EINVAL);
   CHECK(uv_getrusage_thread(&usage) == UV_ENOSYS);
   CHECK(memcmp(&usage, original_usage, sizeof(usage)) == 0);
   passed("physical-memory-explicitly-unknown-and-rss-unsupported");

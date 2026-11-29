@@ -32,17 +32,18 @@ php="$REPO_ROOT/packages/registry/php/build-php.sh"
 awk '/if \[ -n "\$\{WASM_POSIX_DEP_OUT_DIR:-\}" \]; then/,/else/' \
     "$php" | grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto' \
     >/dev/null || fail "PHP sealed install lacks explicit fork policy"
-php_fork_abi="$REPO_ROOT/packages/registry/php/fork-side-module-abi.c"
-[ -f "$php_fork_abi" ] ||
-    fail "PHP lacks the ABI identity source for its fork-instrumented side module"
-grep -F 'export_name("__abi_version")' "$php_fork_abi" >/dev/null ||
-    fail "PHP side-module ABI identity does not export __abi_version"
-grep -F 'return WASM_POSIX_ABI_VERSION;' "$php_fork_abi" >/dev/null ||
-    fail "PHP side-module ABI identity is not generated from the current ABI header"
-grep -F '"$SCRIPT_DIR/fork-side-module-abi.c"' "$php" >/dev/null ||
-    fail "PHP build does not compile its reviewed side-module ABI identity source"
-grep -F '"$FORK_SIDE_MODULE_ABI_OBJECT"' "$php" >/dev/null ||
-    fail "PHP opcache link omits its fork side-module ABI identity object"
+# PHP 8.5 builds OPcache into CLI and FPM. The prepared PHP runtime test
+# checks extension_loaded("Zend OPcache") with php -n.
+python3 - "$REPO_ROOT/packages/registry/php/package.toml" <<'PYTHON'
+from pathlib import Path
+import sys
+import tomllib
+
+package = tomllib.loads(Path(sys.argv[1]).read_text())
+outputs = {output["wasm"] for output in package["outputs"]}
+assert {"php.wasm", "php-fpm.wasm"} <= outputs, "PHP must publish its CLI and FPM executables"
+assert "opcache.so" not in outputs, "PHP must not publish OPcache separately"
+PYTHON
 
 spidermonkey="$REPO_ROOT/packages/registry/spidermonkey/build-spidermonkey.sh"
 grep -F 'if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then' \
@@ -70,11 +71,14 @@ if grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled' \
 fi
 
 spidermonkey_node="$REPO_ROOT/packages/registry/spidermonkey-node/build-spidermonkey-node.sh"
-grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto' \
-    "$spidermonkey_node" >/dev/null ||
+spidermonkey_node_profile="$REPO_ROOT/packages/registry/spidermonkey-node/build-node-profile.sh"
+grep -Fx 'bash "$SCRIPT_DIR/build-node-profile.sh"' "$spidermonkey_node" >/dev/null ||
+    fail "SpiderMonkey Node does not delegate to the standard Node profile"
+grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto install_local_binary' \
+    "$spidermonkey_node_profile" >/dev/null ||
     fail "SpiderMonkey Node install lacks explicit fork policy auto"
 if grep -F 'WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled' \
-    "$spidermonkey_node" >/dev/null; then
+    "$spidermonkey_node" "$spidermonkey_node_profile" >/dev/null; then
     fail "SpiderMonkey Node build still disables fork instrumentation"
 fi
 for manifest in \
@@ -177,19 +181,22 @@ cat >"$fake_bin/patch" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 dest=""
+dry_run=0
 while [ "$#" -gt 0 ]; do
-    if [ "$1" = -d ]; then
-        shift
-        dest="${1:-}"
-    fi
-    shift || true
+    case "$1" in
+        -d) shift; dest="${1:-}" ;;
+        --dry-run) dry_run=1 ;;
+    esac
+    shift
 done
 [ "$dest" = "${KANDELO_EXPECTED_STAGED_SOURCE:?}" ] || exit 95
 [ "$(cat "${KANDELO_EXPECTED_SEALED_SOURCE:?}/source-marker")" = sealed-source ] || exit 96
-printf 'staged-copy\n' >"$dest/source-marker"
-: >"${KANDELO_VALID_PATCH_MARKER:?}"
-# A failed dry run skips applying the real upstream patch in this tiny fixture.
-exit 1
+# The tiny source tree has no upstream files. Model a clean patch without
+# changing the marker on the dry run.
+if [ "$dry_run" -eq 0 ]; then
+    printf 'staged-copy\n' >"$dest/source-marker"
+    : >"${KANDELO_VALID_PATCH_MARKER:?}"
+fi
 SH
 chmod 0755 "$fake_bin/patch"
 env \
@@ -1117,7 +1124,7 @@ mkdir -p "$kandelo_sdk_seed/include/bits" "$kandelo_sdk_seed/include/drm" \
     "$kandelo_sdk_seed/include/libdrm" "$kandelo_sdk_seed/lib/pkgconfig"
 for kandelo_sdk_file in include/stdio.h include/bits/alltypes.h \
     include/bits/kandelo_thread_syscalls.h lib/libc.a lib/crt1.o lib/crti.o \
-    lib/crtn.o lib/libkandelo-ucontext-unsupported.a; do
+    lib/crtn.o lib/libkandelo-ucontext-unsupported.a lib/libkandelo-mprotect.a; do
     printf 'musl %s\n' "$kandelo_sdk_file" >"$kandelo_sdk_seed/$kandelo_sdk_file"
 done
 node "$REPO_ROOT/scripts/musl-output-state.mjs" write "$kandelo_sdk_seed" \
