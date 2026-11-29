@@ -8177,7 +8177,16 @@ storage the executor holds, not a texture of the kernel worker's
 - **Formats and tier.** `DRM_IOCTL_WPK_CREATE_GPU_BO` there makes a
   `BoTier::Kgpu` BO of `ARGB8888` or `ABGR8888` (RGBA8 storage) or
   `XRGB8888` or `XBGR8888` (RGB8, so sampling reads alpha 1); any other
-  format, or a zero size, is `EINVAL`. Its stride is the LINEAR
+  format, a zero size, or a width or height past `KGPU_BO_MAX_DIM`
+  (4096, the executor's `MAX_SURFACE_DIM`, which `REQUIRED_LIMITS`
+  guarantees of the renderer), is `EINVAL`. Live kgpu storage is bounded
+  machine-wide by `KGPU_BO_BUDGET_BYTES` (256 MiB, at 4 bytes a pixel
+  rounded up to 4 KiB pages: four BOs of the largest size, or a 4K
+  display's three scanout buffers and a compositor's clients); past it
+  allocation is `ENOMEM`, as a Linux driver answers when its memory is
+  exhausted. Both are synchronous refusals, so no guest allocation
+  reaches the renderer as one it refuses, which would fault the device
+  for every process (Task 6 review C1). Its stride is the LINEAR
   equivalent. Storage is top row first, as a DRM buffer's is.
   `WPK_CHECK_BO_FORMAT` accepts a format of the same storage. The host
   holds nothing of it: no `host_gbm_*` call is made for it, and its
@@ -8235,8 +8244,13 @@ storage the executor holds, not a texture of the kernel worker's
 - **Executor storage.** The executor keeps a device table
   (`Executor::bos`) and gives each BO storage at its `BoCreate`, in a
   device run (review I1): a refusal there, a second create of one id, a
-  destroy of an unknown one or a malformed payload faults the device,
-  never a context. The WebGL 2 backend makes an RGBA8 or RGB8 texture,
+  destroy of an unknown one, a size past the kernel's bound or a
+  malformed payload faults the device, never a context. A storage
+  refusal for memory (`OUT_OF_MEMORY`, or the device table at the
+  persistent ceiling, which counts each entry) does not: the BO is kept
+  with no storage, and a submission listing it faults its own context
+  with `ENOMEM`. Faulting the device there would not recover, since the
+  restart's replay sends the same `BoCreate` (Task 6 review C1). The WebGL 2 backend makes an RGBA8 or RGB8 texture,
   zeroed (`texImage2D` with no source), in no context's table, and leaves
   it unbound; the null backend keeps nothing.
 - **Memory.** BO storage is WebGL texture memory, owned by the browser's
@@ -8244,9 +8258,11 @@ storage the executor holds, not a texture of the kernel worker's
   a `SharedArrayBuffer`. So no `host/src/runtime-memory-profile.ts`
   reservation applies, and WebKit's reservation budget is unchanged. What
   the executor's own memory keeps per BO is one table entry (a few dozen
-  bytes); the number of BOs is bounded by the kernel's BO registry budget
-  (`IO_MEMORY`). A texture the platform cannot allocate is an
-  `OUT_OF_MEMORY` at the device run's check, which faults the device.
+  bytes, counted against `PERSISTENT_CEILING`); the kernel's budget
+  bounds how many exist (65,536 at most, by the 4 KiB rounding). The
+  texture bytes are bounded by `KGPU_BO_BUDGET_BYTES`. A texture the
+  platform still cannot allocate is an `OUT_OF_MEMORY` at the device
+  run's check, which leaves the BO without storage (above).
 - **Evidence.** Kernel: `dri::kgpu::tests::bo_tests` and
   `syscalls::tests::kgpu_tiers`, with mutation checks of the hold, the
   ring-order filter, the replay, the fence update and each converted tier

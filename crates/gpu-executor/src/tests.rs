@@ -3592,8 +3592,8 @@ fn bo_create_destroy_device_table() {
     // A control record answers at once, naming no submission (ruling G3).
     assert_eq!(exec.handle_record(&bo_create(3, 64, 32, ARGB8888), &[]), Some(retired(0, 0)));
     assert_eq!(exec.handle_record(&bo_create(5, 8, 8, XBGR8888), &[]), Some(retired(0, 0)));
-    assert_eq!(exec.bos().get(&3), Some(&Bo { width: 64, height: 32, rgb_only: false }));
-    assert_eq!(exec.bos().get(&5), Some(&Bo { width: 8, height: 8, rgb_only: true }));
+    assert_eq!(exec.bos().get(&3), Some(&Bo { width: 64, height: 32, rgb_only: false, stored: true }));
+    assert_eq!(exec.bos().get(&5), Some(&Bo { width: 8, height: 8, rgb_only: true, stored: true }));
     assert_eq!(exec.handle_record(&bo_destroy(3), &[]), Some(retired(0, 0)));
     assert!(!exec.bos().contains_key(&3));
     assert_eq!(exec.backend().calls, vec![
@@ -3630,12 +3630,17 @@ fn duplicate_bo_create_faults_device() {
 }
 
 #[test]
-fn bo_create_oom_faults_device_not_context() {
-    // Review I1: storage belongs to no context. A refusal reported as a
-    // GL error and one reported by the call both fault the device.
+fn bo_create_oom_fails_only_its_users() {
+    // Review I1: storage belongs to no context, so no context is charged
+    // for it. Task 6 review C1: an allocation the renderer refuses for
+    // memory must not fault the device either, or a restart's replay of
+    // the same BO would fault it again until the restart policy gave up
+    // for every process. The BO is kept with no storage; a submission
+    // that lists it faults its own context with ENOMEM.
     for flag in [true, false] {
         let mut exec = recording();
         create(&mut exec, 1);
+        create(&mut exec, 2);
         let s = first_clear(1);
         assert_eq!(handle(&mut exec, &submit(1, 10, s.len(), &[]), &s), vec![]);
         if flag {
@@ -3644,14 +3649,66 @@ fn bo_create_oom_faults_device_not_context() {
         } else {
             exec.backend_mut().bo_create_result = Err(-12);
         }
-        assert_eq!(handle(&mut exec, &bo_create(3, 4096, 4096, ARGB8888), &[]), vec![],
-            "context 1's run passed its check before the device run");
-        assert!(exec.device_faulted(), "flag {flag}");
-        assert!(!exec.bos().contains_key(&3));
+        assert_eq!(exec.handle_record(&bo_create(3, 4096, 4096, ARGB8888), &[]), Some(retired(0, 0)));
+        assert!(!exec.device_faulted(), "flag {flag}");
+        assert_eq!(exec.bos().get(&3).map(|bo| bo.stored), Some(false));
         // Context 1 is not charged: its run was checked and posted.
         assert_eq!(exec.backend().checked.last().map(|&(_, ok)| ok), Some(true));
         assert!(exec.backend().diags.iter().all(|d| !d.contains("context 1")), "{:?}", exec.backend().diags);
+        exec.backend_mut().raise_on = None;
+        exec.backend_mut().bo_create_result = Ok(());
+        let s = first_clear(2);
+        assert_eq!(exec.handle_record(&submit_listing(2, 11, &s, &[(KGPU_ACCESS_WRITE, 3)]), &s),
+            Some(completion(CompletionKind::ContextLost, 2, 11, ENOMEM)));
+        assert!(!exec.device_faulted());
+        let s = clear_only(1);
+        assert_eq!(handle(&mut exec, &submit(1, 12, s.len(), &[]), &s), vec![], "context 1 still runs");
+        // Its destroy is an ordinary one.
+        assert_eq!(exec.handle_record(&bo_destroy(3), &[]), Some(retired(0, 0)));
+        assert!(!exec.bos().contains_key(&3));
     }
+}
+
+#[test]
+fn bo_create_other_refusal_faults_device() {
+    // A refusal other than memory, once the kernel bounds every BO, is an
+    // executor or renderer defect: the device faults, no context.
+    let mut exec = recording();
+    exec.backend_mut().raise_on =
+        Some(|call| matches!(call, Call::BoCreate { .. }).then_some(0x0501));
+    assert_eq!(exec.handle_record(&bo_create(3, 4, 4, ARGB8888), &[]), None);
+    assert!(exec.device_faulted());
+}
+
+#[test]
+fn bo_create_out_of_range_is_a_protocol_violation() {
+    // Task 6 review C1: the kernel refuses a BO past MAX_SURFACE_DIM, so a
+    // BoCreate naming one disagrees with the kernel; it never reaches
+    // WebGL.
+    for (w, h) in [(0, 4), (4, 0), (MAX_SURFACE_DIM + 1, 4), (4, MAX_SURFACE_DIM + 1), (16384, 16384)] {
+        let mut exec = recording();
+        assert_eq!(exec.handle_record(&bo_create(3, w, h, ARGB8888), &[]), None, "{w}x{h}");
+        assert!(exec.device_faulted());
+        assert!(exec.backend().calls.iter().all(|c| !matches!(c, Call::BoCreate { .. })), "{w}x{h}");
+    }
+}
+
+#[test]
+fn device_table_counts_against_the_persistent_ceiling() {
+    // Task 6 review M3: each device BO entry is accounted (Ruling F9). One
+    // past the ceiling gets no storage, as a refused allocation does.
+    let mut exec = recording();
+    let before = exec.persistent_bytes();
+    assert_eq!(exec.handle_record(&bo_create(3, 4, 4, ARGB8888), &[]), Some(retired(0, 0)));
+    let entry = exec.persistent_bytes() - before;
+    assert!(entry > 0);
+    exec.set_ceiling(exec.persistent_bytes());
+    assert_eq!(exec.handle_record(&bo_create(4, 4, 4, ARGB8888), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.bos().get(&4).map(|bo| bo.stored), Some(false));
+    assert_eq!(exec.backend().calls.iter().filter(|c| matches!(c, Call::BoCreate { .. })).count(), 1);
+    assert_eq!(exec.handle_record(&bo_destroy(3), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.handle_record(&bo_destroy(4), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.persistent_bytes(), before);
 }
 
 #[test]

@@ -462,3 +462,72 @@ fn a_failed_clock_read_keeps_the_last_time() {
     assert_eq!(device.completion_time(Ok(400)), 500, "never earlier than a time already used");
     assert_eq!(device.completion_time(Ok(900)), 900);
 }
+
+/// A `width`x`height` kgpu BO request on DRM file `fd`.
+fn sized_bo<H: HostIO>(f: &mut Fixture<H>, fd: i32, width: u32, height: u32) -> Result<(), Errno> {
+    let mut buf = [0u8; 16];
+    for (i, v) in [width, height, DRM_FORMAT_ARGB8888, 5].into_iter().enumerate() {
+        buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    ioctl(f, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf)
+}
+
+#[test]
+fn oversize_kgpu_bo_is_einval() {
+    // Task 6 review C1: a BO larger than the executor accepts
+    // (`MAX_SURFACE_DIM`, which `REQUIRED_LIMITS` guarantees of WebGL) is
+    // a synchronous EINVAL, as on Linux, and never reaches the executor.
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let max = crate::dri::bo::KGPU_BO_MAX_DIM;
+    assert_eq!(max, kgpu_stream::MAX_SURFACE_DIM);
+    assert_eq!(sized_bo(&mut f, fd, max + 1, 4), Err(Errno::EINVAL));
+    assert_eq!(sized_bo(&mut f, fd, 4, max + 1), Err(Errno::EINVAL));
+    assert_eq!(sized_bo(&mut f, fd, 16384, 16384), Err(Errno::EINVAL));
+    f.table.kgpu_settle(&f.host);
+    assert!(f.drain().is_empty());
+    assert_eq!(sized_bo(&mut f, fd, max, 1), Ok(()));
+}
+
+#[test]
+fn kgpu_bo_budget_is_enomem_until_storage_is_released() {
+    // Task 6 review C1: live kgpu BO storage is bounded machine-wide
+    // (`KGPU_BO_BUDGET_BYTES`); past it allocation is ENOMEM, and a
+    // final release gives the bytes back.
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let max = crate::dri::bo::KGPU_BO_MAX_DIM;
+    let one = u64::from(max) * u64::from(max) * 4;
+    let fit = crate::dri::bo::KGPU_BO_BUDGET_BYTES / one;
+    assert!(fit >= 1);
+    let mut handles = Vec::new();
+    for _ in 0..fit {
+        let mut buf = [0u8; 16];
+        for (i, v) in [max, max, DRM_FORMAT_ARGB8888, 5].into_iter().enumerate() {
+            buf[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        ioctl(&mut f, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap();
+        handles.push(u32_at(&buf, 8));
+    }
+    assert_eq!(sized_bo(&mut f, fd, max, max), Err(Errno::ENOMEM));
+    assert_eq!(crate::dri::with_registry(|r| r.kgpu_bytes()), fit * one);
+    gem_close(&mut f, fd, handles[0]);
+    assert_eq!(sized_bo(&mut f, fd, max, max), Ok(()));
+}
+
+#[test]
+fn kgpu_release_records_are_reserved_per_live_bo() {
+    // Task 6 review M1: each live kgpu BO has room for its release record,
+    // so many final releases before any is taken never allocate.
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    for _ in 0..8 {
+        gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    }
+    let (capacity, live) = crate::dri::with_registry(|r| r.kgpu_release_room());
+    assert_eq!(live, 8);
+    assert!(capacity >= live, "{capacity} < {live}");
+}

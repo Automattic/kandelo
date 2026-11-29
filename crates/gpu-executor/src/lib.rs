@@ -1044,7 +1044,18 @@ pub struct Bo {
     pub height: u32,
     /// RGB8 storage (`XRGB8888`, `XBGR8888`): sampling reads alpha 1.
     pub rgb_only: bool,
+    /// The backend holds its storage. False when the renderer refused the
+    /// allocation for memory, or the device table had reached the
+    /// persistent ceiling: a submission listing it then faults its own
+    /// context with `ENOMEM` (`bo_record`).
+    pub stored: bool,
 }
+
+/// The accounted bytes of one device BO entry (Ruling F9, Task 6 review
+/// M3). The kernel's BO budget bounds how many exist
+/// (`runtime_core::dri::bo::kgpu_accounted_bytes`: at most 65,536, so
+/// about 3 MiB of the ceiling).
+const BO_ENTRY_BYTES: usize = TABLE_ENTRY_BYTES;
 
 pub struct Executor<B: Backend> {
     backend: B,
@@ -1319,18 +1330,21 @@ impl<B: Backend> Executor<B> {
         let well_formed = h.context == 0 && h.seqno == 0 && stream.is_empty() && view.buffer_count() == 0;
         let outcome = match h.kind {
             SubmissionKind::BoCreate => match BoCreatePayload::decode(view.payload()) {
+                // The kernel refuses a BO past MAX_SURFACE_DIM (Task 6
+                // review C1), so one here disagrees with it; it never
+                // reaches the renderer.
+                Some(p) if well_formed
+                    && !((1..=MAX_SURFACE_DIM).contains(&p.width) && (1..=MAX_SURFACE_DIM).contains(&p.height)) =>
+                {
+                    Err(alloc::format!("kgpu: BoCreate of BO {} at {}x{}, past the kernel's bound", p.bo, p.width, p.height))
+                }
                 Some(p) if well_formed && !self.bos.contains_key(&p.bo) => {
                     let rgb_only = kgpu_bo_rgb_only(p.fourcc).unwrap_or(false);
-                    let made = self.device_run(|exec| {
-                        exec.issued();
-                        exec.backend.bo_create(p.bo, p.width, p.height, rgb_only)
-                    });
-                    match made {
-                        // A refusal its check found has faulted the device
-                        // already (`device_checked`); the BO has no storage.
-                        Ok(()) if self.device_fault => Ok(()),
-                        Ok(()) => {
-                            self.bos.insert(p.bo, Bo { width: p.width, height: p.height, rgb_only });
+                    let stored = self.bo_storage(p.bo, p.width, p.height, rgb_only);
+                    match stored {
+                        Ok(stored) => {
+                            self.persistent += BO_ENTRY_BYTES;
+                            self.bos.insert(p.bo, Bo { width: p.width, height: p.height, rgb_only, stored });
                             Ok(())
                         }
                         Err(status) => Err(alloc::format!(
@@ -1346,11 +1360,15 @@ impl<B: Backend> Executor<B> {
                 _ => Err(alloc::format!("kgpu: malformed BoCreate record")),
             },
             _ => match BoDestroyPayload::decode(view.payload()) {
-                Some(p) if well_formed && self.bos.remove(&p.bo).is_some() => {
-                    self.device_run(|exec| {
-                        exec.issued();
-                        exec.backend.bo_destroy(p.bo)
-                    });
+                Some(p) if well_formed && self.bos.contains_key(&p.bo) => {
+                    let bo = self.bos.remove(&p.bo).expect("checked above");
+                    self.persistent -= BO_ENTRY_BYTES;
+                    if bo.stored {
+                        self.device_run(|exec| {
+                            exec.issued();
+                            exec.backend.bo_destroy(p.bo)
+                        });
+                    }
                     Ok(())
                 }
                 Some(p) if well_formed => Err(alloc::format!("kgpu: BoDestroy of unknown BO {}", p.bo)),
@@ -1367,10 +1385,47 @@ impl<B: Backend> Executor<B> {
         Some(completion(CompletionKind::Retired, h, 0))
     }
 
+    /// Give BO `bo` device storage, in a device run (review I1): `Ok(true)`
+    /// when it has storage, `Ok(false)` when the renderer refused it for
+    /// memory or the device table is at the persistent ceiling (no context
+    /// is charged, and the device is not faulted: a restart's replay of
+    /// the same BO would only fault it again, Task 6 review C1), `Err`
+    /// for any other refusal, which faults the device.
+    fn bo_storage(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool) -> Result<bool, i32> {
+        if self.persistent + BO_ENTRY_BYTES > self.ceiling {
+            self.backend.diag(&alloc::format!("kgpu: BO {bo} has no storage: the device table is full"));
+            return Ok(false);
+        }
+        self.begin(RunOwner::Device, 0);
+        self.issued();
+        let made = self.backend.bo_create(bo, width, height, rgb_only);
+        let checked = self.check();
+        self.run = None;
+        if checked == ENOMEM || (checked == 0 && made == Err(ENOMEM)) {
+            // Whatever the renderer made of it is released; nothing of it
+            // stays for the replay to repeat.
+            self.backend.bo_destroy(bo);
+            let after = self.check();
+            self.device_checked(if after == ENOMEM { 0 } else { after });
+            self.backend.diag(&alloc::format!(
+                "kgpu: the renderer refused storage for BO {bo} ({width}x{height}): ENOMEM"
+            ));
+            return Ok(false);
+        }
+        self.device_checked(checked);
+        if self.device_fault {
+            return Ok(true);
+        }
+        made.map(|()| true)
+    }
+
     /// The BOs a submission lists (ruling G9), each with its access. Every
     /// one must be in the device table: the kernel lists only live kgpu
     /// BOs, created before the submission was queued, so an unknown one
     /// means the two sides disagree about the device.
+    ///
+    /// A listed BO with no storage (`Bo::stored`) is `Ok` here; `submit`
+    /// then faults the submitting context with `ENOMEM`.
     fn listed_bos(&self, view: &SubmissionView<'_>) -> Result<Vec<(u32, u32)>, u32> {
         let mut listed = Vec::new();
         for index in 0..view.buffer_count() {
@@ -1673,6 +1728,9 @@ impl<B: Backend> Executor<B> {
         // run's record before any of its commands runs, so a fault anywhere
         // in the run covers them (zero on fault, Task 7).
         match self.listed_bos(view) {
+            Ok(listed) if listed.iter().any(|(bo, _)| !self.bos[bo].stored) => {
+                return self.fail(h.context, h.seqno, ENOMEM);
+            }
             Ok(listed) => {
                 for (bo, access) in listed {
                     if access & KGPU_ACCESS_WRITE != 0 && !self.run_write_bos.contains(&bo) {

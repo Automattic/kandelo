@@ -104,6 +104,42 @@ pub struct BoRegistry {
     /// directly from `decref` (`kgpu::note_bo_released`). Bounded by the
     /// release effects in transit.
     kgpu_unapplied: alloc::vec::Vec<BoId>,
+    /// Live kgpu bos, and the device storage bytes they are accounted at
+    /// (`KGPU_BO_BUDGET_BYTES`).
+    kgpu_live: usize,
+    kgpu_bytes: u64,
+}
+
+/// The largest width or height of a kgpu bo: the executor's largest
+/// surface (`kgpu_stream::MAX_SURFACE_DIM`), which `REQUIRED_LIMITS`
+/// guarantees the renderer's texture and renderbuffer sizes meet. A larger
+/// request is `EINVAL` at allocation, as a Linux driver refuses a BO past
+/// its limits, instead of a WebGL refusal that would fault the device for
+/// every process (Task 6 review C1).
+pub const KGPU_BO_MAX_DIM: u32 = kgpu_stream::MAX_SURFACE_DIM;
+
+/// The device storage every live kgpu bo may take together, machine-wide,
+/// at 4 bytes a pixel: 256 MiB. A request past it is `ENOMEM`, as a
+/// Linux driver answers when VRAM and GTT are exhausted.
+///
+/// WHY this value: it is four bos of the largest size the executor
+/// accepts (`KGPU_BO_MAX_DIM` squared, 64 MiB each), which covers a 4K
+/// display's three scanout buffers (about 32 MiB each) with room for a
+/// compositor's client windows, while staying well inside the WebGL
+/// texture memory a browser grants one context. Device storage is WebGL
+/// texture memory, not executor or Wasm memory (architecture.md, kgpu
+/// "Memory"), so the executor's own memory ceilings do not bound it: the
+/// kernel must, so that one process cannot make the renderer refuse an
+/// allocation, which would fault the device for every process.
+pub const KGPU_BO_BUDGET_BYTES: u64 = 256 << 20;
+
+/// What a kgpu bo counts against `KGPU_BO_BUDGET_BYTES`: 4 bytes a pixel,
+/// rounded up to a 4 KiB page as a Linux BO is. The rounding also bounds
+/// how many bos can live (65,536), and so the executor's device table
+/// (`PERSISTENT_CEILING` accounts each entry; Task 6 review M3).
+pub const fn kgpu_accounted_bytes(width: u32, height: u32) -> u64 {
+    let bytes = width as u64 * height as u64 * 4;
+    (bytes + 4095) & !4095
 }
 
 impl BoRegistry {
@@ -113,6 +149,8 @@ impl BoRegistry {
             next_cookie: 1,
             map: crate::PreparedMap::new(),
             kgpu_unapplied: alloc::vec::Vec::new(),
+            kgpu_live: 0,
+            kgpu_bytes: 0,
         }
     }
 
@@ -133,14 +171,37 @@ impl BoRegistry {
     /// other). Its stride and size are the LINEAR equivalent, as for a
     /// GPU-tier bo, so `gbm_bo_get_stride` answers sensibly.
     pub fn try_alloc_kgpu(&mut self, width: u32, height: u32, fourcc: u32) -> Result<&mut GbmBo, Errno> {
-        if width == 0 || height == 0 || wasm_posix_shared::kgpu::kgpu_bo_rgb_only(fourcc).is_none() {
+        let dim = 1..=KGPU_BO_MAX_DIM;
+        if !dim.contains(&width) || !dim.contains(&height) || wasm_posix_shared::kgpu::kgpu_bo_rgb_only(fourcc).is_none() {
             return Err(Errno::EINVAL);
         }
-        // Room for the release record, so a final release never fails.
-        self.kgpu_unapplied.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
-        let bo = self.try_alloc_tier(width, height, 32, BoTier::Kgpu)?;
+        let bytes = kgpu_accounted_bytes(width, height);
+        if self.kgpu_bytes + bytes > KGPU_BO_BUDGET_BYTES {
+            return Err(Errno::ENOMEM);
+        }
+        // Room for a release record of every live kgpu bo and this one
+        // (Task 6 review M1): a process may exit holding many, and every
+        // final release is noted before any is taken.
+        let room = (self.kgpu_live + 1).saturating_sub(self.kgpu_unapplied.len());
+        self.kgpu_unapplied.try_reserve(room).map_err(|_| Errno::ENOMEM)?;
+        crate::dri::kgpu::reserve_bo_events(self.kgpu_live + 1)?;
+        let id = self.try_alloc_tier(width, height, 32, BoTier::Kgpu)?.id;
+        self.kgpu_live += 1;
+        self.kgpu_bytes += bytes;
+        let bo = self.map.get_mut(&id).expect("just allocated");
         bo.format = fourcc;
         Ok(bo)
+    }
+
+    /// The device storage bytes live kgpu bos are accounted at.
+    pub fn kgpu_bytes(&self) -> u64 {
+        self.kgpu_bytes
+    }
+
+    /// The release records reserved, and the live kgpu bos, for tests.
+    #[cfg(test)]
+    pub fn kgpu_release_room(&self) -> (usize, usize) {
+        (self.kgpu_unapplied.capacity() - self.kgpu_unapplied.len(), self.kgpu_live)
     }
 
     /// Whether `id` is a kgpu bo whose final release is awaiting its
@@ -295,11 +356,14 @@ impl BoRegistry {
         let rc = bo.refcount;
         if rc == 0 {
             let kgpu = bo.tier == BoTier::Kgpu;
+            let accounted = kgpu_accounted_bytes(bo.width, bo.height);
             // Tombstone: drop the entry but do not reuse the id.
             self.map.remove(&id);
             if kgpu {
-                // Reserved at allocation, so this cannot fail.
-                let _ = self.kgpu_unapplied.try_reserve(1);
+                self.kgpu_live -= 1;
+                self.kgpu_bytes -= accounted;
+                // Reserved at allocation for every live kgpu bo, so this
+                // never allocates.
                 self.kgpu_unapplied.push(id);
                 crate::dri::kgpu::note_bo_released(id);
             }
@@ -362,6 +426,8 @@ pub fn reset_registry() {
         r.next_id = 1;
         r.next_cookie = 1;
         r.kgpu_unapplied.clear();
+        r.kgpu_live = 0;
+        r.kgpu_bytes = 0;
     });
 }
 

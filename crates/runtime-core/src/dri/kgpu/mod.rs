@@ -344,7 +344,11 @@ impl KgpuDevice {
     /// ones. A `BoDestroy` is queued only after every record that names
     /// the BO, since in-flight work and (Task 8a) scanouts hold it.
     fn apply_bo_events(&mut self) {
-        for event in take_bo_events() {
+        // Read in place and then cleared, so the events' reserved room
+        // (`reserve_bo_events`) survives: a release never allocates.
+        let count = with_shared(|shared| shared.bo_events.len());
+        for at in 0..count {
+            let event = with_shared(|shared| shared.bo_events[at]);
             match event {
                 BoEvent::Created { bo, bo_info } => {
                     self.bos.insert(bo, bo_info);
@@ -362,6 +366,7 @@ impl KgpuDevice {
                 }
             }
         }
+        with_shared(|shared| shared.bo_events.drain(..count).for_each(drop));
     }
 
     fn queue_bo_create(&mut self, bo: BoId, info: DeviceBo) -> Result<(), Errno> {
@@ -1415,12 +1420,18 @@ pub(crate) fn note_bo_created(bo: BoId, width: u32, height: u32, fourcc: u32) ->
 
 /// A kgpu BO's last kernel reference is gone (`BoRegistry::decref`).
 pub(crate) fn note_bo_released(bo: BoId) {
+    // Reserved at allocation (`reserve_bo_events`), so this never
+    // allocates (Task 6 review M1).
     with_shared(|shared| shared.bo_events.push(BoEvent::Released(bo)));
 }
 
-fn take_bo_events() -> Vec<BoEvent> {
-    with_shared(|shared| core::mem::take(&mut shared.bo_events))
+/// Room for `live` releases beside the events already noted, plus one
+/// creation (`BoRegistry::try_alloc_kgpu`, with `live` counting the BO
+/// being made): a release is then never refused room.
+pub(crate) fn reserve_bo_events(live: usize) -> Result<(), Errno> {
+    with_shared(|shared| shared.bo_events.try_reserve(live + 1).map_err(|_| Errno::ENOMEM))
 }
+
 
 /// The answer to an old-stack GL context creation on a kgpu display
 /// machine (ruling G1): `ENODEV`, before the host is asked, with one named
