@@ -144,6 +144,14 @@ pub const RESTART_DELAY_MS: i32 = 100;
 /// and the device's last retirement, for the same reason.
 pub const GPU_HANG_TIMEOUT_NS: u64 = 10_000_000_000;
 
+/// How late past the time the watchdog asked to be called again a call
+/// may come and still judge the GPU (Task 6 review I1). Later than that,
+/// the host itself was stalled (system sleep, a frozen tab, a debugger, a
+/// long kernel entry): the GPU worker may have completed work whose
+/// completions the kernel has not been handed yet, so the time says
+/// nothing about the GPU, and the timeout restarts instead.
+pub const WATCHDOG_STALL_SLACK_NS: u64 = 2_000_000_000;
+
 /// A submission the executor has not retired: its frames stay pinned,
 /// and the BOs it lists stay alive (review focus 5).
 struct InFlight {
@@ -223,6 +231,10 @@ pub struct KgpuDevice {
     /// The watchdog has reported a hang; it reports nothing more until
     /// the device is reset.
     hung: bool,
+    /// When the watchdog last asked the host to call it again
+    /// (`watchdog`), while it watches: a call well past it is a host
+    /// stall, not a hang.
+    watch_due_ns: Option<u64>,
     /// The last host monotonic time read for a completion: the stamp of
     /// fences a completion signals when the clock cannot be read, so a
     /// failed read never stamps 0 (Task 5 review M8).
@@ -249,6 +261,7 @@ impl KgpuDevice {
             bos: BTreeMap::new(),
             last_progress_ns: 0,
             hung: false,
+            watch_due_ns: None,
             last_clock_ns: 0,
         }
     }
@@ -270,19 +283,33 @@ impl KgpuDevice {
     /// `GPU_HANG_TIMEOUT_NS` (reported once; the host then resets the
     /// device through the ordinary path, failing its GPU worker and calling
     /// `kernel_kgpu_reset`), else the ns until it would.
+    ///
+    /// A hang is declared only by a call that comes when the watchdog
+    /// asked for it, within `WATCHDOG_STALL_SLACK_NS`. A later call (or a
+    /// first one already past the timeout) means the host was stalled, so
+    /// the timeout restarts from `now_ns` (Task 6 review I1). So a hang is
+    /// found late, never early: the host pumps completions before it asks.
     pub fn watchdog(&mut self, now_ns: u64) -> i64 {
         if self.hung {
             return -1;
         }
         let Some(forwarded) = self.in_flight.values().find_map(|work| work.forwarded_ns) else {
+            self.watch_due_ns = None;
             return -1;
         };
         let start = forwarded.max(self.last_progress_ns);
-        let due = start.saturating_add(GPU_HANG_TIMEOUT_NS);
+        let mut due = start.saturating_add(GPU_HANG_TIMEOUT_NS);
         if now_ns >= due {
-            self.hung = true;
-            return 0;
+            let asked = self.watch_due_ns.is_some_and(|asked| now_ns <= asked.saturating_add(WATCHDOG_STALL_SLACK_NS));
+            if asked {
+                self.hung = true;
+                self.watch_due_ns = None;
+                return 0;
+            }
+            self.last_progress_ns = now_ns;
+            due = now_ns.saturating_add(GPU_HANG_TIMEOUT_NS);
         }
+        self.watch_due_ns = Some(due);
         i64::try_from(due - now_ns).unwrap_or(i64::MAX)
     }
 
@@ -432,6 +459,14 @@ impl KgpuDevice {
     ///
     /// Each drained submission is stamped with `now_ns` (host monotonic
     /// time), when the hang watchdog starts watching it.
+    /// `drain_outbox` at the clock `reading`: a failed read stamps the
+    /// forwarding with the last time read, never 0, which would trip the
+    /// watchdog at once (Task 6 review M2).
+    pub fn drain_outbox_at(&mut self, out: &mut [u8], reading: Result<i64, Errno>) -> usize {
+        let now = u64::try_from(self.completion_time(reading)).unwrap_or(0);
+        self.drain_outbox(out, now)
+    }
+
     pub fn drain_outbox(&mut self, out: &mut [u8], now_ns: u64) -> usize {
         let in_flight = &mut self.in_flight;
         let written = self.queue.drain(out, |seqno| {
@@ -525,6 +560,7 @@ impl KgpuDevice {
         self.renderer_available = false;
         self.replay_pending = true;
         self.hung = false;
+        self.watch_due_ns = None;
         for id in self.contexts.ids() {
             if let Some(context) = self.contexts.get_mut(id) {
                 context.lost = true;
@@ -1623,8 +1659,8 @@ impl ProcessTable {
     /// Copy whole queued records into `out` for the host GPU adapter;
     /// returns the bytes written, 0 once the outbox is empty. The host calls
     /// this until it returns 0, so a drain never kicks.
-    pub fn kgpu_drain(&mut self, out: &mut [u8], now_ns: u64) -> usize {
-        self.kgpu_parts().0.drain_outbox(out, now_ns)
+    pub fn kgpu_drain(&mut self, out: &mut [u8], reading: Result<i64, Errno>) -> usize {
+        self.kgpu_parts().0.drain_outbox_at(out, reading)
     }
 
     /// The GPU hang watchdog at host monotonic time `now_ns`

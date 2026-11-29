@@ -16691,10 +16691,10 @@ pub extern "C" fn kernel_kgpu_drain(out_ptr: *mut u8, out_len: u32) -> u32 {
     // The hang watchdog starts watching each drained submission now; a
     // host without a monotonic clock has no watchdog (see
     // `kernel_kgpu_watchdog`).
-    let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok());
+    let now = crate::wait_park::now_ns(&mut WasmHostIO);
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    table.kgpu_drain(out, now.unwrap_or(0)) as u32
+    table.kgpu_drain(out, now) as u32
 }
 
 /// The GPU hang watchdog (Rust GPU slice 5 ruling F17), decided in the

@@ -200,7 +200,32 @@ describe("KgpuHost lifecycle", () => {
     expect(calls.filter(call => call === "watchdog")).toHaveLength(2);
     expect(calls.filter(call => call === "reset")).toHaveLength(1);
     expect(workers[0]!.terminations).toBe(1);
-    expect(diagnostics).toContain("kgpu: GPU hang: the oldest forwarded submission made no progress for 10 s");
+    expect(diagnostics).toContain("kgpu: GPU hang: the oldest forwarded submission made no progress (see the kernel log)");
+  });
+
+  it("pumps completions before asking the watchdog (Task 6 review I1)", async () => {
+    // A retirement the GPU worker wrote while this thread was stalled sits
+    // in the ring with no doorbell. The kernel must have it before it
+    // judges a hang, or a host stall would look like one.
+    const { host, calls, workers } = harness(undefined, {
+      drained: [submitRecord(1, 5n, [[KGPU_ACCESS_WRITE, [[0x100, 8]]]])], watchdogAnswers: [5, 5],
+    });
+    host.onKick();
+    await settle();
+    for (let i = 0; i < 20 && !calls.includes("watchdog"); i++) await new Promise(r => setTimeout(r, 2));
+    expect(calls).toContain("watchdog");
+    const init = workers[0]!.sentMessages[0] as GpuWorkerInit;
+    const record = new Uint8Array(KGPU_COMPLETION_SIZE), view = new DataView(record.buffer);
+    view.setUint32(F.completion.kind, KGPU_COMPLETION_RETIRED, true);
+    view.setUint32(F.completion.context, 1, true);
+    view.setBigUint64(F.completion.seqno, 5n, true);
+    expect(new ByteRing(init.completions).push(record)).toBe(true);
+    const asked = calls.length;
+    for (let i = 0; i < 20 && calls.filter(c => c === "watchdog").length < 2; i++) await new Promise(r => setTimeout(r, 2));
+    const after = calls.slice(asked);
+    expect(after).toContain("watchdog");
+    expect(after.indexOf("complete")).toBeGreaterThanOrEqual(0);
+    expect(after.indexOf("complete")).toBeLessThan(after.indexOf("watchdog"));
   });
 
   it("resets once for a worker that errors and then exits", async () => {

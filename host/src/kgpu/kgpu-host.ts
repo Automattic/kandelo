@@ -148,6 +148,9 @@ export class KgpuHost {
   #pumpScheduled = false;
   #pumping = false;
   #pumpAgain = false;
+  /** The pump loop running now, which `#pump` hands to a caller that must
+   * wait for its completions to reach the kernel. */
+  #pumpRun: Promise<void> = Promise.resolve();
   /** The restart the kernel's delay scheduled, until it runs. */
   #restartTimer: ReturnType<typeof setTimeout> | null = null;
   /** The next time the kernel's hang watchdog is asked, while forwarded
@@ -335,8 +338,18 @@ export class KgpuHost {
     }, 0);
   }
 
-  async #pump(): Promise<void> {
-    if (this.#pumping) { this.#pumpAgain = true; return; }
+  /** Run the pump, or, while one runs, make it go round again: the
+   * promise settles once a pass that started after this call has ended. */
+  #pump(): Promise<void> {
+    if (this.#pumping) {
+      this.#pumpAgain = true;
+      return this.#pumpRun;
+    }
+    this.#pumpRun = this.#pumpLoop();
+    return this.#pumpRun;
+  }
+
+  async #pumpLoop(): Promise<void> {
     this.#pumping = true;
     try {
       do {
@@ -429,9 +442,15 @@ export class KgpuHost {
     this.#watchdogTimer = setTimeout(() => {
       this.#watchdogTimer = null;
       if (this.#session !== s || s.failing) return;
-      retryKernelEntryResult(() => this.#options.kernel.watchdog()).then(answer => {
+      // Completions the GPU worker has written reach the kernel first
+      // (Task 6 review I1): after a stall of this thread, the ring may
+      // hold the retirements that show the GPU is not hung. Transport
+      // only; the kernel decides, and treats a call well past the time it
+      // asked for as a host stall.
+      this.#pump().then(() => retryKernelEntryResult(() => this.#options.kernel.watchdog())).then(answer => {
         if (this.#session !== s || s.failing || this.#watchdogTimer !== null) return;
-        if (answer === 0) this.#fail(s, "kgpu: GPU hang: the oldest forwarded submission made no progress for 10 s");
+        // The kernel log names the submission and the timeout.
+        if (answer === 0) this.#fail(s, "kgpu: GPU hang: the oldest forwarded submission made no progress (see the kernel log)");
         else if (answer > 0) this.#armWatchdog(s, answer);
       }, error => this.#fail(s, `kgpu watchdog failed: ${String(error)}`));
     }, delay);

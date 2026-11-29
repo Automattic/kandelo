@@ -8131,7 +8131,11 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   and each completion restarts the timer. `KgpuHost` asks
   `kernel_kgpu_watchdog` once forwarded work is pending and again when
   the kernel says (it answers -1 idle, 0 hung, or the ms until it would
-  be). A hang is written to the kernel log once, naming the context and
+  be), first pumping the completion ring so the kernel holds every
+  retirement the worker wrote; a call more than 2 s past the time the
+  kernel asked for is a host stall and restarts the timeout (Known
+  gaps). A drain without a clock reading stamps forwarding with the last
+  time read, never 0. A hang is written to the kernel log once, naming the context and
   seqno, and the host resets the device through the ordinary path: it
   fails the worker, then calls `kernel_kgpu_reset`, so contexts are
   UNKNOWN, fences fail with `-EIO` and the restart policy applies. The
@@ -9316,7 +9320,15 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   with no submission in flight (only display work, Task 8a) is not yet
   detected; display records join the watchdog when they exist. The
   watchdog's host timer is a `setTimeout`, which a hidden browser tab
-  may slow, so a hang there can be detected late, never early.
+  may slow. Two rules keep a slow or stalled host from looking like a
+  hung GPU (Task 6 review I1): the host pumps the completion ring into
+  the kernel before it asks (`KgpuHost`, transport only), and the kernel
+  declares a hang only at a call that comes within
+  `WATCHDOG_STALL_SLACK_NS` (2 s) of the time it asked for. A later call,
+  after system sleep, a frozen tab, a debugger or a long kernel entry,
+  restarts the timeout instead. So a hang is detected late, never early;
+  a host whose timers are always more than 2 s late (intensive background
+  throttling) detects none.
 - **A display machine presents nothing yet.** Until slice 5 Tasks 8a and
   8b a kgpu display machine refuses the kernel worker's presenters but has
   no presenter of its own, and the GPU worker starts only with a
