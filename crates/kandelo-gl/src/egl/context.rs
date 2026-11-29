@@ -279,9 +279,16 @@ fn parse_context_attribs(list: &[EGLint]) -> Result<Robustness> {
                 }
             }
             // EGL 1.5 §3.7.1.5 and EGL_EXT_create_context_robustness:
-            // WebGL 2 guarantees robust buffer access (WebGL 2.0 §5.15,
-            // out-of-range reads give zero or in-range values), so it is
-            // always granted.
+            // robust access is always granted. WebGL 2 never reads out of
+            // range, but it may refuse an out-of-range draw, which would
+            // fault the context; so the driver keeps every such read from
+            // reaching it. A draw past an array's buffer is skipped,
+            // indices past the element buffer are GL_INVALID_OPERATION,
+            // and glReadnPixelsEXT and glGetnUniform*vEXT bound their
+            // writes by the caller's size (pinned by
+            // `robust_access_out_of_range_draws_never_reach_webgl`,
+            // `readn_pixels_bounds_buf_size` and
+            // `getn_uniform_bounds_buf_size`).
             EGL_CONTEXT_OPENGL_ROBUST_ACCESS | EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT => {
                 if value != EGL_TRUE && value != EGL_FALSE {
                     return Err(EGL_BAD_ATTRIBUTE);

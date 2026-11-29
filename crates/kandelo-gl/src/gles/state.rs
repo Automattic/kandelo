@@ -1981,8 +1981,6 @@ impl State {
 
     // --- Queries (§6.1). ------------------------------------------------
 
-    /// `glGet*` of `pname`, or `None` if it is not one (`GL_INVALID_ENUM`
-    /// for the caller to record).
     /// The context was lost with kgpu reset class `reset`
     /// (`KGPU_RESET_*`): remember what `glGetGraphicsResetStatusEXT` will
     /// report. Without `GL_LOSE_CONTEXT_ON_RESET_EXT` it reports nothing
@@ -2005,6 +2003,8 @@ impl State {
         core::mem::replace(&mut self.pending_reset, GL_NO_ERROR)
     }
 
+    /// `glGet*` of `pname`, or `None` if it is not one (`GL_INVALID_ENUM`
+    /// for the caller to record).
     pub fn query(&self, pname: GLenum) -> Option<Value> {
         let fbs = self.snapshot();
         let color = fbs.color;

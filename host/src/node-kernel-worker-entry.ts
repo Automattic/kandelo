@@ -4572,6 +4572,9 @@ port.on("message", (msg: MainToKernelMessage) => {
         result: kernelWorker.wasmModules.stats(),
       });
       break;
+    case "get_gpu_status":
+      post({ type: "response", requestId: msg.requestId, result: kernelWorker.kgpuStatus() });
+      break;
     case "restart_gpu":
       void kernelWorker.restartKgpu().then(
         () => post({ type: "response", requestId: msg.requestId, result: undefined }),

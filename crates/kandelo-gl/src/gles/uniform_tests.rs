@@ -5,6 +5,7 @@
 
 use super::tests::{Gl, diags};
 use super::*;
+use crate::gles::uniform::{getn_uniform_fv, getn_uniform_iv};
 use crate::kgpu::Call;
 use core::ffi::c_char;
 use kgpu_stream::{UniformData, uni};
@@ -500,4 +501,42 @@ impl TapSort for Vec<UniformData> {
         self.sort_by_key(|u| u.location);
         self
     }
+}
+
+#[test]
+fn getn_uniform_bounds_buf_size() {
+    // EXT_robustness: glGetnUniform{f,i}vEXT write the values
+    // glGetUniform{f,i}v would, when they fit `bufSize` bytes; a short or
+    // negative size is GL_INVALID_OPERATION and writes nothing.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let g = &mut g;
+    let (p, _) = program(g);
+    use_program(g, p);
+    let [color, ivl] = ["color", "iv"].map(|n| loc(g, p, n));
+    uniform_f(g, color, 3, [2.5, -2.5, 0.49, 0.0]);
+    uniform_i(g, ivl, 2, [-4, 7, 0, 0]);
+    let getn_f = |g: &mut Gl, location: GLint, size: GLsizei| {
+        let mut out = [-7.0f32; 16];
+        unsafe { getn_uniform_fv(g, p, location, size, out.as_mut_ptr()) };
+        (out.to_vec(), get_error(g))
+    };
+    let getn_i = |g: &mut Gl, location: GLint, size: GLsizei| {
+        let mut out = [-7i32; 16];
+        unsafe { getn_uniform_iv(g, p, location, size, out.as_mut_ptr()) };
+        (out.to_vec(), get_error(g))
+    };
+    // Exactly enough, and more: the unbounded query's values and
+    // conversions.
+    for size in [12, 64] {
+        assert_eq!(getn_f(g, color, size), (get_f(g, p, color), GL_NO_ERROR));
+        assert_eq!(getn_i(g, color, size), (wrote(&[3, -3, 0]), GL_NO_ERROR));
+    }
+    assert_eq!(getn_i(g, ivl, 8), (get_i(g, p, ivl), GL_NO_ERROR));
+    assert_eq!(getn_f(g, ivl, 8), (wrote(&[-4.0, 7.0]), GL_NO_ERROR));
+    // Short by one component, zero, and negative.
+    for size in [8, 0, -1, -12] {
+        assert_eq!(getn_f(g, color, size), (wrote::<f32>(&[]), GL_INVALID_OPERATION), "{size}");
+        assert_eq!(getn_i(g, color, size), (wrote::<i32>(&[]), GL_INVALID_OPERATION), "{size}");
+    }
+    assert_eq!(getn_i(g, ivl, 7), (wrote::<i32>(&[]), GL_INVALID_OPERATION));
 }

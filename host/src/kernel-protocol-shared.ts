@@ -74,6 +74,14 @@ export interface RestartGpuRequestMessage {
   requestId: number;
 }
 
+/** Read the kernel worker's kgpu GPU host counters (`getGpuStatus`): its
+ * state, workers started and device resets; `null` without a GPU host.
+ * Inspection only. */
+export interface GetGpuStatusRequestMessage {
+  type: "get_gpu_status";
+  requestId: number;
+}
+
 /** Snapshot the kernel's process table. The kernel-worker forwards to
  * `CentralizedKernelWorker.enumProcs()`; the response carries `ProcessSnapshot[]`.
  * Used by Kandelo's Inspector → Procs tab. */

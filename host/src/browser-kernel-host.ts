@@ -27,6 +27,7 @@ import { createOwnedJobLifetime } from "./owned-job-lifetime";
 
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
+import type { KgpuHostStatus } from "./kgpu/kgpu-host";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
@@ -1195,6 +1196,17 @@ export class BrowserKernel {
   async restartGpu(): Promise<void> {
     const requestId = this.nextRequestId++;
     await this.request(requestId, { type: "restart_gpu", requestId });
+  }
+
+  /**
+   * The kernel worker's kgpu GPU host counters: its state, how many GPU
+   * workers it started and how many device resets it made; `null` on a
+   * machine without one. Inspection only. Mirrors
+   * `NodeKernelHost.getGpuStatus`.
+   */
+  async getGpuStatus(): Promise<KgpuHostStatus | null> {
+    const requestId = this.nextRequestId++;
+    return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
   }
 
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {

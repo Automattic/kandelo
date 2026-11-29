@@ -5090,6 +5090,9 @@ sw.onmessage = (e: MessageEvent) => {
     case "get_wasm_module_cache_stats":
       respond(msg.requestId, kernelWorker.wasmModules.stats());
       break;
+    case "get_gpu_status":
+      respond(msg.requestId, kernelWorker.kgpuStatus());
+      break;
     case "restart_gpu":
       void kernelWorker.restartKgpu().then(
         () => respond(msg.requestId, undefined),

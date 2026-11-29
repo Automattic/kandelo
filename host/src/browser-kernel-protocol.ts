@@ -22,6 +22,7 @@ export type {
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
+  GetGpuStatusRequestMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -69,6 +70,7 @@ import type {
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
+  GetGpuStatusRequestMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -519,6 +521,7 @@ export type MainToKernelMessage =
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
   | RestartGpuRequestMessage
+  | GetGpuStatusRequestMessage
   | MouseInjectMessage
   | InputEventInjectMessage
   | InputEventBatchInjectMessage

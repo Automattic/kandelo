@@ -187,7 +187,13 @@ export class KgpuHost {
     const session = this.#start();
     if (!session) return;
     await session.ready;
-    await retryKernelEntryResult(() => this.#options.kernel.setRenderer(true));
+    // A retried entry can run after this worker has already failed and
+    // the device reset: setting the renderer then would claim a worker
+    // that is gone, and consume the kernel's replay. So each attempt
+    // checks that this session is still the live one (Task 4 review M2).
+    await retryKernelEntryResult(() => {
+      if (this.#session === session && !session.failing) this.#options.kernel.setRenderer(true);
+    });
   }
 
   /** Kernel teardown: stop the worker. No reset follows; the kernel itself

@@ -8079,7 +8079,12 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   contexts, which need nothing, since every context of the dead executor
   is lost and detached; Task 6 adds the BOs (re-created zeroed) and Task 8a
   the display state. A device the kernel keeps down stays so until
-  `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`.
+  `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
+  `setRenderer` the kernel's entry gate retries is made only while the
+  worker it was for is still the live one, so a worker that fails first
+  never leaves the flag claiming it. `getGpuStatus()` on both embedders
+  reports the GPU host's state, workers started and resets, for
+  inspection.
 - **The guest.** The driver learns of a loss at a kgpu call it already
   makes. On `-EIO` it asks the context's status once and names the
   executor's errno in its one diagnostic; with
@@ -8149,7 +8154,9 @@ the presenter in later tasks).
   run wrote (`Executor::fault_run` is the hook).
 - **Debugging.** `GpuWorkerInit.checkEachCall` makes the backend read
   `getError` after every call and keep each flag for the executor's next
-  drain; a call that left one answers `-EPROTO`, so the executor checks
+  drain, at most once, as GL itself holds a flag (so many refusals of one
+  run still fault its context, not the device); a call that left one
+  answers `-EPROTO`, so the executor checks
   there and the diagnostic's command range ends at that call. It changes
   only how precisely a refusal is located, never which context faults or
   its errno.

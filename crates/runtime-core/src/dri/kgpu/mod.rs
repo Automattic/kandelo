@@ -2213,6 +2213,32 @@ mod tests {
         assert_eq!(f.table.kgpu_reset(120 * SECOND), 100);
         assert_eq!(RESTART_LIMIT, 3);
         assert_eq!(RESTART_WINDOW_NS, 60 * SECOND);
+
+        // The window is the trailing 60 s, exclusive: a reset exactly 60 s
+        // after the oldest of three no longer counts it.
+        let mut f = grouped();
+        for at in [0, 1, 2] {
+            assert_eq!(f.table.kgpu_reset(at * SECOND), 100);
+        }
+        assert_eq!(f.table.kgpu_reset(60 * SECOND), 100);
+        let mut f = grouped();
+        for at in [0, 1, 2] {
+            assert_eq!(f.table.kgpu_reset(at * SECOND), 100);
+        }
+        assert_eq!(f.table.kgpu_reset(60 * SECOND - 1), -1);
+
+        // Refused resets count too (review M7): three allowed resets, then
+        // three refused ones 10 s apart. Counting only the allowed ones, a
+        // reset at 75 s would find one in the window and restart; the
+        // refused ones keep the crash loop down.
+        let mut f = grouped();
+        for at in [0, 10, 20] {
+            assert_eq!(f.table.kgpu_reset(at * SECOND), 100);
+        }
+        for at in [30, 40, 50] {
+            assert_eq!(f.table.kgpu_reset(at * SECOND), -1);
+        }
+        assert_eq!(f.table.kgpu_reset(75 * SECOND), -1);
     }
 
     #[test]

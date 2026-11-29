@@ -6,6 +6,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { KgpuHost, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
+import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { ByteRing } from "../src/device-worker/ring";
 import {
   KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED,
@@ -134,7 +135,7 @@ function harness(memory: () => WebAssembly.Memory | null = (() => { const m = ba
     kernel,
     onDiagnostic: message => diagnostics.push(message),
   });
-  return { host, calls, workers: workers as HeldWorker[], diagnostics, completed };
+  return { host, calls, workers: workers as HeldWorker[], diagnostics, completed, kernel };
 }
 
 
@@ -231,6 +232,39 @@ describe("KgpuHost lifecycle", () => {
     workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
     await restarted;
     expect(calls.at(-1)).toBe("renderer true");
+  });
+
+  it("a_retried_set_renderer_skips_a_failed_session (Task 4 review M2)", async () => {
+    // The kernel is busy when the restarted worker is ready, so
+    // setRenderer is retried on a later turn; by then that worker has
+    // failed too. Setting the renderer would claim a worker that is gone.
+    const { host, calls, workers, kernel } = harness();
+    host.onKick();
+    await settle();
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await settle();
+    const setRenderer = kernel.setRenderer;
+    let busy = true;
+    kernel.setRenderer = available => {
+      if (busy) {
+        busy = false;
+        // The new worker dies while the entry waits for its retry.
+        workers[1]!.simulateExit(1);
+        throw new KernelReentrantEntryError("kgpu set renderer");
+      }
+      setRenderer(available);
+    };
+    const restarted = host.restart();
+    await settle();
+    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
+    await restarted;
+    await settle();
+    expect(busy).toBe(false);
+    expect(calls).not.toContain("renderer true");
+    workers[1]!.gone();
+    await settle();
+    expect(host.status()).toMatchObject({ state: "down", resets: 2, workersStarted: 2 });
   });
 
   it("terminate_cancels_a_scheduled_restart (G6)", async () => {
@@ -1480,6 +1514,29 @@ describe("Task 3 review fixes", () => {
     let drained = 0;
     for (; drained < 17 && backend.getError() !== 0; drained++);
     expect(drained).toBe(17);
+  });
+
+  it("check_each_call_keeps_one_flag_per_error (Task 4 review M3)", () => {
+    // Seventeen refused calls of one run, each raising INVALID_OPERATION:
+    // GL holds that flag once, so normal mode's drain reads one flag and
+    // faults the context. checkEachCall must queue the same, not 17 that
+    // would fault the device instead.
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const inner = context.gl as unknown as Record<string, unknown>;
+    let pending = false;
+    const gl = new Proxy(inner, {
+      get: (target, key) => key === "getError"
+        ? () => { if (pending) { pending = false; return 0x0502; } return 0; }
+        : Reflect.get(target, key),
+    });
+    const backend = createWebgl2Backend({ ...context, gl } as never, undefined, { checkEachCall: true });
+    expect(backend.createContext(1)).toBe(0);
+    for (let i = 0; i < 17; i++) {
+      pending = true;
+      expect(backend.createTexture(1, 10 + i, 0x0de1)).toBe(-EPROTO);
+    }
+    expect(backend.getError()).toBe(0x0502);
+    expect(backend.getError()).toBe(0);
   });
 
   it("fresh_check_refuses_a_resolved_copy_that_differs (M8)", async () => {

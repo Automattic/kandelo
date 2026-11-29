@@ -141,12 +141,26 @@ describe('kandelo-gl link', () => {
     // Review I5: the driver names the kgpu.v2 import's module itself, so
     // wasm-ld takes it with the SDK's link allowance unchanged; adding v2
     // there would re-key every package (libc/glue is a build input of all).
-    const allowance = 'libc/glue/kandelo-link-imports.txt';
-    const head = execFileSync('git', ['show', `HEAD:${allowance}`], { cwd: root });
-    expect(readFileSync(join(root, allowance)).equals(head)).toBe(true);
-    expect(head.toString()).not.toMatch(/__kandelo_kgpu_v2/);
-    // The link succeeded (beforeAll) with no undefined symbol, and the one
-    // GPU import is the module-qualified v2 entry point.
+    // The record says v2 has no allowance, and the allowance the SDK
+    // links with holds v1 but not v2.
+    const spec = JSON.parse(readFileSync(join(root, 'abi/program-extensions.json'), 'utf8')) as
+      { extensions: { module: string; linkAllowance?: boolean }[] };
+    expect(spec.extensions.find(e => e.module === 'kandelo.kgpu.v2')?.linkAllowance).toBe(false);
+    const allowance = readFileSync(join(root, 'libc/glue/kandelo-link-imports.txt'), 'utf8').split('\n');
+    expect(allowance).toContain('__kandelo_kgpu_v1');
+    expect(allowance).not.toContain('__kandelo_kgpu_v2');
+    // Control (Task 4 review M7): the same entry point without its import
+    // module is undefined at the link, so the allowance really does not
+    // cover it.
+    let refusal = '';
+    try {
+      compileSdkFixture(new URL('./fixtures/kgpu-v2-unqualified.c', import.meta.url)).cleanup();
+    } catch (error) {
+      refusal = String((error as { stderr?: Buffer }).stderr ?? error);
+    }
+    expect(refusal).toMatch(/undefined symbol: __kandelo_kgpu_v2/);
+    // The driver's link succeeded (beforeAll) with no undefined symbol, and
+    // the one GPU import is the module-qualified v2 entry point.
     expect(importNames(linked).filter(name => /kgpu/.test(name))).toEqual([KGPU_IMPORT]);
   });
 

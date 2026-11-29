@@ -103,6 +103,7 @@ const GL = {
   ELEMENT_ARRAY_BUFFER: 0x8893,
   TEXTURE: 0x1702,
   NO_ERROR: 0,
+  INVALID_OPERATION: 0x0502,
   VERTEX_SHADER: 0x8b31,
   FRAGMENT_SHADER: 0x8b30,
   COMPILE_STATUS: 0x8b81,
@@ -1286,10 +1287,21 @@ ${fragment}`);
         // `drain_errors`): until NO_ERROR, and past its 16 flags only far
         // enough for its 17th read to find one, which faults the device
         // (Task 3 review M4). No flag is left in GL for the next owner.
-        let raised = false;
-        for (let flag, reads = 0; reads <= MAX_CHECK_FLAGS && (flag = gl.getError()) !== GL.NO_ERROR; reads++) {
-          flags.push(flag);
+        //
+        // GL keeps each error flag at most once until it is read, so a flag
+        // already queued is not queued again: seventeen refused calls of
+        // one run leave one INVALID_OPERATION, as in normal mode, and fault
+        // their context rather than the device (Task 4 review M3). Only a
+        // renderer still answering errors after 17 reads in one drain is
+        // the broken device normal mode would find: the queue is then
+        // filled to 17 so the executor's drain sees the same.
+        let raised = false, reads = 0;
+        for (let flag; reads <= MAX_CHECK_FLAGS && (flag = gl.getError()) !== GL.NO_ERROR; reads++) {
+          if (!flags.includes(flag)) flags.push(flag);
           raised = true;
+        }
+        if (reads > MAX_CHECK_FLAGS) {
+          while (flags.length <= MAX_CHECK_FLAGS) flags.push(GL.INVALID_OPERATION);
         }
         return raised && result === 0 ? -EPROTO : result;
       };

@@ -29,6 +29,7 @@ import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
 import type { ImageBuildDeterminism } from "./types";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
+import type { KgpuHostStatus } from "./kgpu/kgpu-host";
 import { readFileSync } from "node:fs";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1025,6 +1026,17 @@ export class NodeKernelHost {
   async restartGpu(): Promise<void> {
     const requestId = this._nextRequestId++;
     await this.request(requestId, { type: "restart_gpu", requestId });
+  }
+
+  /**
+   * The kernel worker's kgpu GPU host counters: its state, how many GPU
+   * workers it started and how many device resets it made; `null` on a
+   * machine without one. Inspection only. Mirrors
+   * `BrowserKernel.getGpuStatus`.
+   */
+  async getGpuStatus(): Promise<KgpuHostStatus | null> {
+    const requestId = this._nextRequestId++;
+    return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
   }
 
   /**

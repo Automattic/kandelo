@@ -110,13 +110,13 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
             }
             // The manual restart answers at once while the device is up.
             await host.restartGpu();
-            return { lost, attempts, diagnostics };
+            return { lost, attempts, diagnostics, gpu: await host.getGpuStatus() };
         } finally {
             await host.destroy();
         }
     }, { root, out, loseAfter: LOSE_AFTER });
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
-    const { lost, attempts, diagnostics } = result;
+    const { lost, attempts, diagnostics, gpu } = result;
     expect(lost.code, lost.stdout).toBe(0);
     expect(lost.stdout).toContain('extensions 1 1\n');
     expect(lost.stdout).toContain('strategy 0x8252 robust 0\n');
@@ -131,6 +131,9 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
     expect(recovered.stderr).toBe('');
     expect(recovered.pinned).toBe(0);
     expect(JSON.stringify(diagnostics)).toMatch(/WebGL context lost/);
+    // One loss, one reset, and the worker the kernel's restart started
+    // (Task 4 review M7); the manual restart while up starts none.
+    expect(gpu).toMatchObject({ state: 'running', resets: 1, workersStarted: 2 });
     expect(pageErrors).toEqual([]);
     expect(await memoryBoundaryFailures(page)).toEqual([]);
 });

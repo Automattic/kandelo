@@ -430,13 +430,6 @@ pub unsafe fn uniform_matrix_fv(
 /// `glGetUniform{f,i}v` (§6.1.8): the words of the element at `location`
 /// of `program`'s last successful link, each written by `out(i, class,
 /// word)`.
-fn get_uniform(g: &mut impl Gpu, program: GLuint, location: GLint, null: bool, out: impl FnMut(usize, Class, u32)) {
-    get_uniform_bounded(g, program, location, None, null, out)
-}
-
-/// As `get_uniform`, writing at most `buf_size` bytes (EXT_robustness's
-/// `glGetnUniform*vEXT`): a uniform larger than that is
-/// `GL_INVALID_OPERATION`, and nothing is written.
 fn get_uniform_bounded(
     g: &mut impl Gpu,
     program: GLuint,
@@ -449,8 +442,10 @@ fn get_uniform_bounded(
         let result = (|| {
             let uniforms = c.gl.programs().program_uniforms(program)?;
             let (ty, words) = uniforms.get(location).ok_or(GL_INVALID_OPERATION)?;
+            // EXT_robustness's bound: a uniform larger than `buf_size`
+            // bytes (every component is 4, float or int) is
+            // `GL_INVALID_OPERATION`, and nothing is written.
             if let Some(size) = buf_size {
-                // Every component is 4 bytes, float or int.
                 if size < 0 || (size as usize) < 4 * words.len() {
                     return Err(GL_INVALID_OPERATION);
                 }
@@ -469,21 +464,46 @@ fn get_uniform_bounded(
     });
 }
 
+/// `glGetUniformfv` (§6.1.8) and, with `buf_size`, `glGetnUniformfvEXT`.
+///
+/// # Safety
+/// `params` is NULL or writable for as many floats as the uniform's type
+/// has, or with `buf_size` for that many bytes.
+unsafe fn get_uniform_fv_bounded(g: &mut impl Gpu, program: GLuint, location: GLint, buf_size: Option<GLsizei>, params: *mut GLfloat) {
+    get_uniform_bounded(g, program, location, buf_size, params.is_null(), |i, class, w| {
+        let v = match class {
+            Class::Float | Class::Matrix => f32::from_bits(w),
+            Class::Int | Class::Sampler => w as i32 as f32,
+            Class::Bool => w as f32,
+        };
+        // SAFETY: as the contract says; a bound was checked above.
+        unsafe { params.add(i).write_unaligned(v) }
+    })
+}
+
+/// `glGetUniformiv` (§6.1.8; a float rounds to the nearest integer,
+/// §6.1.2) and, with `buf_size`, `glGetnUniformivEXT`.
+///
+/// # Safety
+/// As `get_uniform_fv_bounded`, for integers.
+unsafe fn get_uniform_iv_bounded(g: &mut impl Gpu, program: GLuint, location: GLint, buf_size: Option<GLsizei>, params: *mut GLint) {
+    get_uniform_bounded(g, program, location, buf_size, params.is_null(), |i, class, w| {
+        let v = match class {
+            Class::Float | Class::Matrix => state::round_to_int(f32::from_bits(w)),
+            Class::Int | Class::Sampler | Class::Bool => w as i32,
+        };
+        // SAFETY: as the contract says; a bound was checked above.
+        unsafe { params.add(i).write_unaligned(v) }
+    })
+}
+
 /// `glGetUniformfv` (§6.1.8).
 ///
 /// # Safety
 /// `params` is NULL or writable for as many floats as the uniform's type
 /// has.
 pub unsafe fn get_uniform_fv(g: &mut impl Gpu, program: GLuint, location: GLint, params: *mut GLfloat) {
-    get_uniform(g, program, location, params.is_null(), |i, class, w| {
-        let v = match class {
-            Class::Float | Class::Matrix => f32::from_bits(w),
-            Class::Int | Class::Sampler => w as i32 as f32,
-            Class::Bool => w as f32,
-        };
-        // SAFETY: as the contract says.
-        unsafe { params.add(i).write_unaligned(v) }
-    })
+    unsafe { get_uniform_fv_bounded(g, program, location, None, params) }
 }
 
 /// `glGetUniformiv` (§6.1.8): a float rounds to the nearest integer
@@ -493,14 +513,7 @@ pub unsafe fn get_uniform_fv(g: &mut impl Gpu, program: GLuint, location: GLint,
 /// `params` is NULL or writable for as many integers as the uniform's type
 /// has.
 pub unsafe fn get_uniform_iv(g: &mut impl Gpu, program: GLuint, location: GLint, params: *mut GLint) {
-    get_uniform(g, program, location, params.is_null(), |i, class, w| {
-        let v = match class {
-            Class::Float | Class::Matrix => state::round_to_int(f32::from_bits(w)),
-            Class::Int | Class::Sampler | Class::Bool => w as i32,
-        };
-        // SAFETY: as the contract says.
-        unsafe { params.add(i).write_unaligned(v) }
-    })
+    unsafe { get_uniform_iv_bounded(g, program, location, None, params) }
 }
 
 /// `glGetnUniformfvEXT` (EXT_robustness).
@@ -508,15 +521,7 @@ pub unsafe fn get_uniform_iv(g: &mut impl Gpu, program: GLuint, location: GLint,
 /// # Safety
 /// `params` is NULL or writable for `buf_size` bytes.
 pub unsafe fn getn_uniform_fv(g: &mut impl Gpu, program: GLuint, location: GLint, buf_size: GLsizei, params: *mut GLfloat) {
-    get_uniform_bounded(g, program, location, Some(buf_size), params.is_null(), |i, class, w| {
-        let v = match class {
-            Class::Float | Class::Matrix => f32::from_bits(w),
-            Class::Int | Class::Sampler => w as i32 as f32,
-            Class::Bool => w as f32,
-        };
-        // SAFETY: the uniform's components fit `buf_size`, checked above.
-        unsafe { params.add(i).write_unaligned(v) }
-    })
+    unsafe { get_uniform_fv_bounded(g, program, location, Some(buf_size), params) }
 }
 
 /// `glGetnUniformivEXT` (EXT_robustness).
@@ -524,14 +529,7 @@ pub unsafe fn getn_uniform_fv(g: &mut impl Gpu, program: GLuint, location: GLint
 /// # Safety
 /// `params` is NULL or writable for `buf_size` bytes.
 pub unsafe fn getn_uniform_iv(g: &mut impl Gpu, program: GLuint, location: GLint, buf_size: GLsizei, params: *mut GLint) {
-    get_uniform_bounded(g, program, location, Some(buf_size), params.is_null(), |i, class, w| {
-        let v = match class {
-            Class::Float | Class::Matrix => state::round_to_int(f32::from_bits(w)),
-            Class::Int | Class::Sampler | Class::Bool => w as i32,
-        };
-        // SAFETY: the uniform's components fit `buf_size`, checked above.
-        unsafe { params.add(i).write_unaligned(v) }
-    })
+    unsafe { get_uniform_iv_bounded(g, program, location, Some(buf_size), params) }
 }
 
 impl Context {

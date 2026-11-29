@@ -783,6 +783,44 @@ fn blend_uniform_follows_the_executable_in_use() {
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
 
+/// `GL_CONTEXT_ROBUST_ACCESS_EXT` is TRUE only because no out-of-range
+/// read a program can ask for reaches WebGL, which would refuse it and so
+/// fault the context (Task 4 review). Draws are checked here, a non-indexed
+/// and an indexed one past the arrays and indices past the element
+/// buffer's store; `readn_pixels_bounds_buf_size` and
+/// `getn_uniform_bounds_buf_size` cover the bounded reads.
+#[test]
+fn robust_access_out_of_range_draws_never_reach_webgl() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    let from = g.dev.log().len();
+    // Vertices 1..=3 of a three-vertex buffer: skipped, no GL error.
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 1, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    // An array whose offset puts its last vertex past the store.
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, 4);
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, 0);
+    // An index past the arrays: skipped.
+    let indices: Vec<u8> = [0u16, 1, 3].iter().flat_map(|i| i.to_le_bytes()).collect();
+    element_buffer(&mut g, &indices);
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, core::ptr::null()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    // Indices past the element buffer's store, by count and by offset:
+    // GL_INVALID_OPERATION from the driver, as WebGL would answer it.
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 4, GL_UNSIGNED_SHORT, core::ptr::null()) };
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, 2usize as *const core::ffi::c_void) };
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    assert!(draw_records(&sent_since(&mut g, from)).iter().all(|c| !matches!(c, Command::Draw { .. } | Command::DrawIndexed { .. })));
+    // The context is not lost: an in-range draw still reaches the GPU.
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert!(matches!(draw_records(&sent_since(&mut g, from)).last(), Some(Command::Draw { first: 0, count: 3, .. })));
+    diags();
+}
+
 #[test]
 fn out_of_range_indexed_draw_skipped_with_diag() {
     // Review focus 1: an index past the end of an array's buffer must not
