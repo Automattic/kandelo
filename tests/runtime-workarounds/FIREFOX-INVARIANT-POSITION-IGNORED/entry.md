@@ -87,7 +87,7 @@ produce zero variant pixels from the same page.
 
 ## Draft upstream report
 
-Not filed.
+Not filed. The maintainer is holding this draft for now (2026-11-29).
 
 - **Title:** WebGL 2: `invariant gl_Position` not honored when another
   output shares subexpressions (macOS, Apple GPU)

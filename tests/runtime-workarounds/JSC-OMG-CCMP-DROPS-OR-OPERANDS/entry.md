@@ -78,8 +78,9 @@ sites; the two documents that disclose it are listed in
 `sites_without_tags`. WebKit stays at 12 Pass, 7 Fail on
 `functional.color_clear`.
 
-These are the platform-level mitigations, for the maintainer to decide on.
-None is implemented.
+The maintainer chose option 1 below on 2026-11-29: no workaround, wait for
+a WebKit fix, and revisit if the defect reaches a Safari release. The
+other options are kept for that review. None is implemented.
 
 1. **Wait for a WebKit fix.** No cost in code. The released JavaScriptCore
    does not have the defect, so it appears to be a regression on WebKit's
@@ -225,7 +226,7 @@ emitted branch.
 
 ## Draft upstream report
 
-Not filed.
+Not filed. The maintainer is holding this draft for now (2026-11-29).
 
 - **Title:** [JSC][ARM64] Wasm OMG drops OR operands when lowering a branch
   on eqz(or-tree) to a ccmp chain
