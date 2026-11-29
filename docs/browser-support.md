@@ -1817,9 +1817,15 @@ select the fbDOOM demo, and click the framebuffer to satisfy the browser's
 audio-activation requirement. The title-screen music checks the software OPL
 path; starting a game and firing the pistol checks mixed sound effects. Quit
 through DOOM's menu to exercise the normal `/dev/dsp` drain-and-close path.
-This demo is a direct OSS consumer, not an SDL test; the `sdl-dsp-test` package
-and host audio integration suite exercise the unmodified SDL2 and SDL3 `dsp`
-backends. That suite also runs SDL_mixer 2.8.2's unmodified `playwave` example
+Replacing a managed DOOM activity sends `SIGTERM`. DOOM returns through its
+normal cleanup callbacks and resets its own OSS stream so a suspended sink
+cannot retain the device while the replacement program opens it.
+
+The SDL2 OSS backend checks for shutdown while waiting for device capacity.
+It gives queued samples time to play before resetting a stalled stream at
+close. The `sdl-dsp-test` package and host audio integration suite exercise
+the SDL2 and SDL3 `dsp` backends. The suite also runs SDL_mixer 2.8.2's
+unmodified `playwave` example
 against deterministic WAVs and compares the Node sink's consumed PCM exactly.
 Browser output remains a manual audible check because the production
 AudioWorklet intentionally exposes transport cursors, not rendered samples.
