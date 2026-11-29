@@ -1,4 +1,5 @@
-import { expect, test, type Browser, type Page } from "../playwright-test";
+import { expect, type Browser, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { gotoMachine, machineUrl } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
@@ -16,10 +17,10 @@ import type { SessionOffer } from "../../../web-libs/kandelo-session/src/package
 // that interface without the grant. Every context needs it, including the
 // default page and computers opened from invite links. No media is captured.
 const localIceContextOptions = { permissions: ["microphone"] };
-test.beforeEach(async ({ context, browserName }) => {
+test.beforeEach(async ({ page, browserName }) => {
   // Playwright's Firefox context does not accept the microphone permission.
   // Only Chromium's local-ICE fixture needs it; these pages never capture media.
-  if (browserName === "chromium") await context.grantPermissions(["microphone"]);
+  if (browserName === "chromium") await page.context().grantPermissions(["microphone"]);
 });
 
 const running = (page: Page) =>
