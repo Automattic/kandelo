@@ -302,7 +302,7 @@ function writeProgramProjection(
 test("synthetic projections reuse an explicitly prepared checker and fail closed", () => {
   const savedXtask = process.env.WASM_POSIX_XTASK_BIN;
   const testRoot = mkdtempSync(join(tmpdir(), "kandelo-vite-projection-"));
-  const checker = join(testRoot, "prepared-xtask");
+  const checker = join(testRoot, "prepared-xtask.cjs");
   const marker = join(testRoot, "checker-args.json");
   const registryRoot = join(testRoot, "registry");
   const packageName = "prepared-checker-fixture";
@@ -369,6 +369,7 @@ test("Vite dependency scanning does not require the package checker", async () =
   const testRoot = mkdtempSync(join(tmpdir(), "kandelo-vite-no-packages-"));
   const checker = join(testRoot, "unexpected-xtask");
   const marker = join(testRoot, "checker-was-invoked");
+  let scannedDependencies = false;
   let server: ViteDevServer | null = null;
 
   try {
@@ -388,12 +389,23 @@ test("Vite dependency scanning does not require the package checker", async () =
     server = await createServer({
       configFile: join(appRoot, "vite.config.ts"),
       root: appRoot,
+      cacheDir: join(testRoot, "vite-cache"),
       logLevel: "silent",
+      optimizeDeps: { noDiscovery: false },
+      plugins: [{
+        name: "observe-dependency-scan",
+        enforce: "pre",
+        resolveId(_source, _importer, { scan }) {
+          if (scan) scannedDependencies = true;
+        },
+      }],
       server: { host: "127.0.0.1", port: 0, hmr: false },
     });
+    expect(server.config.optimizeDeps.noDiscovery).toBe(false);
     await server.listen();
     await server.environments.client.depsOptimizer?.scanProcessing;
 
+    expect(scannedDependencies).toBe(true);
     expect(existsSync(marker)).toBe(false);
   } finally {
     await server?.close();
@@ -687,8 +699,10 @@ test("Vite serves an approved bottle member without exposing its cache", async (
   const registryRoot = join(testRoot, "registry");
   // WHY: Prepared CI workspaces relocate the program cache inside the checkout.
   // A control file beside that cache would then be Vite-servable through the
-  // allowed repository root, so keep it under the external test root.
-  const privateSource = join(testRoot, "private-source", "private.dat");
+  // allowed repository root. Playwright's TMPDIR is also inside the checkout,
+  // so this control needs a separate directory under the system temp root.
+  const privateRoot = mkdtempSync(join(realpathSync("/tmp"), "kandelo-vite-private-"));
+  const privateSource = join(privateRoot, "private.dat");
   const cacheEscapeName = `${namespace}-escape.dat`;
   const cacheEscape = join(programCacheRoot, cacheEscapeName);
   const mirror = join(
@@ -724,7 +738,6 @@ test("Vite serves an approved bottle member without exposing its cache", async (
     const artifact = join(generation, "artifact.dat");
     const sidecar = join(generation, "sidecar.dat");
     mkdirSync(dirname(artifact), { recursive: true });
-    mkdirSync(dirname(privateSource), { recursive: true });
     mkdirSync(dirname(mirror), { recursive: true });
     mkdirSync(entryDirectory, { recursive: true });
     writeFileSync(artifact, artifactBytes);
@@ -890,7 +903,7 @@ test("Vite serves an approved bottle member without exposing its cache", async (
       rmSync(generation, { recursive: true, force: true });
     }
     rmSync(cacheEscape, { force: true });
-    rmSync(dirname(privateSource), { recursive: true, force: true });
+    rmSync(privateRoot, { recursive: true, force: true });
     rmSync(testRoot, { recursive: true, force: true });
     if (savedRegistry === undefined) {
       delete process.env.WASM_POSIX_DEPS_REGISTRY;

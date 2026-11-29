@@ -1,5 +1,6 @@
 import { dropWorkerEntryExports } from "./vite/worker-entry-exports";
 import { fileURLToPath } from "url";
+import { createRequire } from "node:module";
 import path from "path";
 import fs from "fs";
 import { execSync } from "child_process";
@@ -372,10 +373,14 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
   return {
     name: "resolve-kernel-artifacts-alias",
     enforce: "pre",
-    resolveId(source) {
+    resolveId(source, _importer, options) {
       const queryIdx = source.indexOf("?");
       const pathPart = queryIdx === -1 ? source : source.slice(0, queryIdx);
       const query = queryIdx === -1 ? "" : source.slice(queryIdx);
+
+      if (options.scan && [KERNEL, ROOTFS, IMAGE_MODULE32, POSITIONED_IMAGE_MODULE32].includes(pathPart)) {
+        return { id: source, external: true };
+      }
 
       if (pathPart === KERNEL) {
         if (sourceOnlyViteAssets !== null) {
@@ -999,6 +1004,26 @@ function selectedDemoInputs(): typeof demoInputs | Record<string, string> {
 
 const disableBrowserTestHmr = process.env.KANDELO_BROWSER_TEST_NO_HMR === "1";
 
+function disableBrowserTestDevSocket(): Plugin {
+  const vitePackage = createRequire(import.meta.url).resolve("vite/package.json");
+  const client = normalizePath(path.join(path.dirname(vitePackage), "dist/client/client.mjs"));
+  const connect = "transport.connect(createHMRHandler(handleMessage));";
+  return {
+    name: "kandelo-browser-test-dev-socket",
+    apply: "serve",
+    enforce: "pre",
+    transform(code, id) {
+      if (id !== client) return;
+      // Vite still injects its dev client with server.ws disabled. Keep its
+      // CSS helpers and skip the socket that can reload a running test page.
+      if (code.indexOf(connect) === -1 || code.indexOf(connect) !== code.lastIndexOf(connect)) {
+        this.error("Update the browser-test dev socket hook for this Vite client");
+      }
+      return code.replace(connect, "");
+    },
+  };
+}
+
 export default defineConfig(() => {
   const base = normalizeDeploymentBase(process.env.VITE_BASE ?? "/");
 
@@ -1009,6 +1034,7 @@ export default defineConfig(() => {
       alias: browserRepositoryAliases(repoRoot),
     },
     plugins: [
+      disableBrowserTestHmr && disableBrowserTestDevSocket(),
       vfsProductsPlugin(base),
       devPartialImage({ partialDir: path.resolve(repoRoot, "local-binaries/partial") }),
       react(),
@@ -1064,6 +1090,7 @@ export default defineConfig(() => {
       port: preferredLocalPort,
       headers: crossOriginIsolationHeaders,
       hmr: disableBrowserTestHmr ? false : undefined,
+      ws: disableBrowserTestHmr ? false : undefined,
       watch: disableBrowserTestHmr
         ? {
             ignored: ["**/test-runs/**", "**/host/dist/**"],
@@ -1077,6 +1104,12 @@ export default defineConfig(() => {
         allow: [repoRoot, browserExternalArtifactRoot],
       },
     },
+    // Discovery can replace optimized modules while a test page is loading.
+    // Prebundle the CommonJS React entry points before serving test pages.
+    optimizeDeps: disableBrowserTestHmr ? {
+      noDiscovery: true,
+      include: ["react", "react/jsx-runtime", "react/jsx-dev-runtime", "react-dom", "react-dom/client"],
+    } : undefined,
     preview: {
       host: "127.0.0.1",
       port: preferredLocalPort,

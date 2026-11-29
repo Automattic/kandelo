@@ -883,9 +883,11 @@ speaker and microphone settings are never changed by the test policy.
   128-frame worklet render quantum adds about 2.7 ms at 48 kHz; the browser's
   `AudioContext.baseLatency` and `outputLatency` are device-specific and must
   be measured separately. Machine teardown first waits for the shared PCM ring
-  to drain. Driver close refuses new resume/suspend requests, bounds already
-  admitted transitions, and obtains worklet detach acknowledgement before
-  suspending the context. If the context is running, it then suspends it so Web
+  to drain. Driver close refuses new resume/suspend requests and allows up to
+  three seconds for a native transition already in progress. Starting an
+  idle output can take nearly two seconds even after trusted input. The
+  worklet keeps its separate detach acknowledgement deadline before the
+  driver suspends the context. If the context is running, it then suspends it so Web
   Audio hands already-rendered blocks to the output device and waits a bounded
   interval covering the reported base/output latency and final render quantum
   before disconnecting this machine's worklet. The processor clears both mirror
