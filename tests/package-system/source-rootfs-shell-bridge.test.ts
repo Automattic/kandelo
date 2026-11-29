@@ -141,7 +141,7 @@ async function writeRootfs(
   fs.setImageCapacity(maxByteLength);
   fs.registerLazyFile(
     "/bin/bash",
-    "binaries/programs/wasm32/bash.wasm",
+    "binaries/programs/wasm32/bash/bash.wasm",
     3_348_482,
     0o755,
   );
