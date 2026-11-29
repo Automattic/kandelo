@@ -4889,6 +4889,19 @@ The image-view path avoids copying a base image that the next command
 replaces. Stable Chrome and other backends have not been established as
 affected; the default Playwright headless shell did not reproduce it.
 
+### Chromium KMS presentation after a GPU restart
+
+On Playwright Chromium 153.0.8010.12 on macOS, the worker's bitmap renderer
+can accept a valid frame while continuing to display transparent pixels
+after a GPU process restart. Kandelo uses a software 2D context in the
+same display worker on that platform. Independently, a restored WebGL
+canvas can produce transparent snapshots even when its framebuffer is
+valid. After restoration, Kandelo reads the framebuffer into a reusable
+device image and flips the WebGL row order during bitmap capture. The same
+bounded handoff and display retirement apply to those bitmaps. See the
+[worker display reproduction](../tests/runtime-workarounds/CHROMIUM-OFFSCREEN-BITMAP-RECOVERY/entry.md)
+and the [WebGL snapshot reproduction](../tests/runtime-workarounds/CHROMIUM-WEBGL-SNAPSHOT-RECOVERY/entry.md).
+
 ### Chromium and WebKit WebGL finish() returns early
 
 WebGL defines `finish()` by OpenGL ES 2.0 section 5.1, which does not let

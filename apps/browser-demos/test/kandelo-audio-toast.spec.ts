@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "../playwright-test";
+import { expect, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { machineUrl, VfsProductImageMissing } from "./support/kandelo-machine";
 
 // These tests assert what the app shows BEFORE the user has interacted with

@@ -1,0 +1,29 @@
+id = "CHROMIUM-WEBGL-SNAPSHOT-RECOVERY"
+kind = "bug"
+status = "confirmed"
+runtimes = ["chromium"]
+summary = "Restored WebGL canvas snapshots can be transparent after a second GPU process restart"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["chromium"]
+self_judging = true
+attempts = 2
+min_reproduced = 1
+timeout_seconds = 42
+chromium_gpu_restart = true
+
+[[observed]]
+runtime = "chromium"
+version = "153.0.8010.12"
+os = "macos"
+reproduced = true
+date = 2026-11-27
+source = "suite"
+released = false
+
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "User-facing description of graphics recovery"
