@@ -13,6 +13,7 @@ import { Worker } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { resolveBinary } from '../src/binary-resolver';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
+import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import {
   KGPU_ACCESS_READ,
   KGPU_ACCESS_WRITE,
@@ -59,6 +60,7 @@ function grouped(source: URL, linkArgs: string[] = []): Uint8Array {
 }
 
 beforeAll(async () => {
+  assertFreshGpuExecutor(root);
   if (!existsSync(glArchive)) {
     throw Error(`${glArchive} is missing; build it with scripts/dev-shell.sh bash crates/kandelo-gl/build-archive.sh`);
   }
