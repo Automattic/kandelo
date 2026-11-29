@@ -298,6 +298,7 @@ export async function gotoInPreview(
   frame: FrameLocator,
   appPrefix: string,
   path: string,
+  options?: { initiator: "document" },
 ): Promise<void> {
   const ownerLocator = frame.owner();
   const owner = await ownerLocator.elementHandle();
@@ -306,7 +307,16 @@ export async function gotoInPreview(
     const destination = new URL(`${appPrefix}${path}`, ownerLocator.page().url());
     const content = await owner.contentFrame();
     if (content === null) throw new Error("web preview content frame is unavailable");
-    await content.goto(destination.href, { waitUntil: "commit" });
+    if (options?.initiator === "document") {
+      await Promise.all([
+        ownerLocator.page().waitForEvent("framenavigated", {
+          predicate: navigated => navigated === content && navigated.url() === destination.href,
+        }),
+        content.evaluate(url => location.assign(url), destination.href),
+      ]);
+    } else {
+      await content.goto(destination.href, { waitUntil: "commit" });
+    }
   } finally {
     await owner.dispose();
   }
