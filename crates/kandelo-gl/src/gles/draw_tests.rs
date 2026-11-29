@@ -1144,8 +1144,10 @@ fn restart_valued_indices_are_widened() {
         };
         assert_eq!(sent_type, wide_type);
         let size = wide.len() as u32;
-        assert!(sent.contains(&Command::BufferSubData { buffer, offset: 0, size, src: 0 })
-            || sent.iter().any(|c| matches!(c, Command::BufferSubData { buffer: b, offset: 0, size: s, .. } if *b == buffer && *s == size)), "{sent:?}");
+        assert!(
+            sent.iter().any(|c| matches!(c, Command::BufferSubData { buffer: b, offset: 0, size: s, .. } if *b == buffer && *s == size)),
+            "{sent:?}"
+        );
         assert!(g.dev.reads()[reads..].contains(&wide));
     }
     // Below the largest value, indices are sent as they are.
@@ -1154,6 +1156,58 @@ fn restart_valued_indices_are_widened() {
     unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_BYTE, small.as_ptr().cast()) };
     let sent = sent_since(&mut g, from);
     assert!(matches!(sent.last(), Some(Command::DrawIndexed { type_: GL_UNSIGNED_BYTE, .. })), "{sent:?}");
+}
+
+#[test]
+fn restart_valued_element_buffer_indices_are_widened() {
+    // The aligned element-buffer path, which WebGL would otherwise read in
+    // place: indices reaching the type's largest value are staged wide
+    // from the driver's copy of the buffer, from the draw's offset.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    program(&mut g);
+    let client = vec![0f32; 65536 * 4];
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, client.as_ptr() as usize);
+    enable(&mut g, 0, true);
+    let shorts: Vec<u8> = [9u16, 3, 65535, 4].iter().flat_map(|i| i.to_le_bytes()).collect();
+    let elements = element_buffer(&mut g, &shorts);
+    let from = g.dev.log().len();
+    let reads = g.dev.reads().len();
+    // Three indices from byte 2: 3, 65535, 4.
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, 2 as *const core::ffi::c_void) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    let in_place = with_context(&mut g, |c, _| c.gl.buffer(elements).exec().unwrap()).unwrap();
+    let Some(&Command::DrawIndexed { buffer, type_, offset: 0, count: 3, .. }) = sent.last() else { panic!("{sent:?}") };
+    assert_ne!(buffer, in_place, "widened indices are staged, not read in place");
+    assert_eq!(type_, kgpu_stream::draw::UNSIGNED_INT);
+    let wide: Vec<u8> = [3u32, 65535, 4].iter().flat_map(|i| i.to_le_bytes()).collect();
+    assert!(g.dev.reads()[reads..].contains(&wide));
+}
+
+#[test]
+fn widened_indices_past_the_buffer_limit_are_out_of_memory() {
+    // Review focus 5: widening doubles the bytes. Client indices that fit
+    // buf::MAX_SIZE as given but not widened are GL_OUT_OF_MEMORY before
+    // anything of the draw is sent; the executor would refuse the store
+    // and lose the context.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    program(&mut g);
+    let client = vec![0f32; 256 * 4];
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, client.as_ptr() as usize);
+    enable(&mut g, 0, true);
+    let count = buf::MAX_SIZE as usize / 2 + 1;
+    let mut indices = vec![0u8; count];
+    indices[1] = 255;
+    let from = g.dev.log().len();
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, count as GLsizei, GL_UNSIGNED_BYTE, indices.as_ptr().cast()) };
+    assert_eq!(get_error(&mut g), GL_OUT_OF_MEMORY);
+    let sent = sent_since(&mut g, from);
+    assert!(draw_records(&sent).is_empty(), "{sent:?}");
+    assert!(!sent.iter().any(|c| matches!(c, Command::BufferData { .. } | Command::ProgramUse { .. })), "{sent:?}");
+    // The same count below the type's largest value is drawn unwidened.
+    indices[1] = 254;
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, count as GLsizei, GL_UNSIGNED_BYTE, indices.as_ptr().cast()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
 
 #[test]

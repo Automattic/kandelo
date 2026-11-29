@@ -568,6 +568,15 @@ These are open limits of the stack or of this record, not results.
   `two_stencil_passes_reorder_front_against_back_primitives`), or
   blending. Shadow volumes' `GL_INCR_WRAP` against `GL_DECR_WRAP`
   commute and are exact.
+- **Widened indices are restaged on every draw.** WebGL 2 always restarts
+  a primitive at the index type's largest value (WebGL 2.0 §5.18), so a
+  draw whose indices reach 255 (`GL_UNSIGNED_BYTE`) or 65535
+  (`GL_UNSIGNED_SHORT`) has them widened to the next type, staged and
+  uploaded again on every such draw, even from a static element buffer.
+  Widened indices past an executor buffer's 64 MiB are
+  `GL_OUT_OF_MEMORY`. The follow-up is a widened shadow twin per element
+  buffer, invalidated when its data changes. The cost is not measured
+  (slice 4b Task 7 measures it).
 - **Each draw reads `getError`.** The WebGL 2 backend checks every draw for
   a refusal, a synchronous round trip to the renderer. Its cost is not
   measured.

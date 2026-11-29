@@ -752,7 +752,8 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
 ///   ES 3.0.6 §2.9.1 `PRIMITIVE_RESTART_FIXED_INDEX`), where GLES 2.0
 ///   draws it as a vertex. The wider type's largest value never occurs.
 ///
-/// Also checks that the index staging buffer exists or can be named, so
+/// Widened indices past `buf::MAX_SIZE` are `GL_OUT_OF_MEMORY`. Also
+/// checks that the index staging buffer exists or can be named, so
 /// `upload_indices` cannot fail once the draw's other records are queued.
 fn stage_indices(
     c: &mut Context,
@@ -771,6 +772,12 @@ fn stage_indices(
     };
     let bytes = count as usize * size;
     if let Some(wide) = staged {
+        // Widening doubles the bytes: past what an executor buffer holds,
+        // the draw is GL_OUT_OF_MEMORY here (review focus 5), never a
+        // store the executor refuses.
+        if count as u64 * wide as u64 > u64::from(buf::MAX_SIZE) {
+            return Err(GL_OUT_OF_MEMORY);
+        }
         let mut out = c.stage(dev, || format::staging(count as usize * wide))?;
         let data: &[u8] = match source {
             Indices::Buffer { buffer, offset } => {
