@@ -62716,6 +62716,40 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
+    fn old_gl_surface_export_refuses_kgpu_target() {
+        // Task 6 review I4: copy-only publication into a BO means "backed by
+        // the old host GL", which has no view of a kgpu BO (ruling G9). The
+        // same request with a linear view succeeds for a GPU-tier target,
+        // so only the tier is refused.
+        use wasm_posix_shared::{dri::*,gl};
+        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::dri::bo::reset_registry();
+        let mut proc = Process::new(1); let mut host = MockHostIO::new();
+        let (fd,_old) = glio_surface_bo_setup(&mut proc,&mut host,true);
+        let mut create = [0u8;16];
+        for (bytes,value) in create.chunks_exact_mut(4).zip([64u32,32,DRM_FORMAT_ARGB8888,5]) {
+            bytes.copy_from_slice(&value.to_le_bytes());
+        }
+        sys_ioctl(&mut proc,&mut host,fd,DRM_IOCTL_WPK_CREATE_GPU_BO,&mut create).unwrap();
+        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        let target = *dri_state(&proc,ofd).unwrap().gem.borrow().handles.get(&2).unwrap();
+        let stride = crate::dri::with_registry(|r| r.get(target).unwrap().stride);
+        let mut attrs = [0u8;32];
+        for (bytes,value) in attrs.chunks_exact_mut(4).zip([1u32,64,32,1,0,2,DRM_FORMAT_ARGB8888,stride]) {
+            bytes.copy_from_slice(&value.to_le_bytes());
+        }
+        assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_UPDATE_SURFACE,&mut attrs),Ok(()));
+        let calls = host.gl_update_surface_calls.len();
+        crate::dri::with_registry(|r| r.get_mut(target).unwrap().tier = crate::dri::BoTier::Kgpu);
+        assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_UPDATE_SURFACE,&mut attrs),Err(Errno::EINVAL));
+        assert_eq!(host.gl_update_surface_calls.len(),calls,"the host is never asked");
+        crate::dri::with_registry(|r| r.get_mut(target).unwrap().tier = crate::dri::BoTier::GpuTexture);
+        glio_surface_bo_close_handle(&mut proc,&mut host,fd,2);
+        glio_surface_bo_close_handle(&mut proc,&mut host,fd,1);
+        sys_close(&mut proc,&mut host,fd).unwrap();
+    }
+
+    #[test]
     fn glio_surface_front_copy_keeps_render_back_and_releases_temporary_owners() {
         use wasm_posix_shared::{dri::*,gl};
         let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
