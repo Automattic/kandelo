@@ -1,19 +1,20 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
+import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
-// This is the same compiled guest probe used by the dedicated Node worker.
+// The dedicated Node worker exercises the same guest probe.
 // Exercise the browser's real exec path, not a mocked resource transition.
 test.use({ serviceWorkers: "block" });
 
 test("cursor buffers retain their pixels across browser guest exec", async ({ page, baseURL }) => {
+  const cursor = buildProgramsFixture("test-fixtures/wasm32/kms-cursor.wasm");
+  requireBuiltFixtures([cursor]);
   const image = KandeloImageFs.create();
   image.mkdir("/bin", 0o755);
-  image.writeFile("/bin/kms-cursor", readFileSync(fileURLToPath(new URL(
-    "../../../host/test/fixtures/kms-cursor.wasm", import.meta.url,
-  ))), 0o755);
+  image.writeFile("/bin/kms-cursor", readFileSync(cursor), 0o755);
   const imageBytes = await image.saveImage();
   const kernelUrl = new URL("/__cursor_exec_kernel.wasm", baseURL).href;
   const imageUrl = new URL("/__cursor_exec_image.vfs", baseURL).href;
