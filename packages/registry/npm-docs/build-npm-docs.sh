@@ -15,6 +15,7 @@ REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
+kandelo_package_load_source_metadata "$HERE"
 kandelo_package_prepare_build_roots "$HERE" wasm32
 SRC="${WASM_POSIX_DEP_SOURCE_DIR:?}/deps/npm"
 actual_version="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$SRC/package.json")"

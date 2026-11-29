@@ -80,8 +80,13 @@ describe("upstream man-page packages", () => {
     expect(indexed).toEqual(shellDocs);
   });
 
-  it.each(upstreamDocsPackages)("%s is a shell lazy archive", (docs) => {
+  const retiredDesktopDocs = new Set(["dbus-docs", "labwc-docs"]);
+  it.each(upstreamDocsPackages)("%s has the expected shell archive policy", (docs) => {
     const spec = SHELL_LAZY_ARCHIVE_SPECS.find((s) => s.id === docs);
+    if (retiredDesktopDocs.has(docs)) {
+      expect(spec).toBeUndefined();
+      return;
+    }
     expect(spec).toMatchObject({
       dependency: docs,
       resolverPath: `programs/wasm32/${docs}.zip`,
