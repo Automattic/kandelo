@@ -89,7 +89,7 @@ Name: Kandelo SpiderMonkey source bridge for Node
 Description: Actual incomplete engine integration inputs; no SDK/runtime certification
 Version: 153.7.0
 Libs: -L${{libdir}} -lkandelo-node-bridge -lmozjs-153 -ljsrust -lv8-tracing -luv -lc++ -lc++abi -lpthread -lm -lkandelo-mprotect
-Cflags: -I${{includedir}}/kandelo-node-engine -I${{includedir}}/mozjs-153 -I${{includedir}}
+Cflags: -I${{includedir}}/kandelo-node-engine -I${{includedir}}
 ''')
     # The declared libuv package installs the static pkg-config name; Node's
     # original configure requests the unsuffixed name even for static linkage.
