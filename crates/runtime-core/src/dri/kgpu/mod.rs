@@ -854,9 +854,13 @@ impl KgpuDevice {
     /// for the pending fences of its BOs that ring order does not already
     /// satisfy (writers for a READ entry, every fence for a WRITE one).
     /// The calling thread parks (`EAGAIN`, re-executed when a fence
-    /// signals); only it waits, and it waits uninterruptibly
-    /// (`implicit_sync::waits_uninterruptibly`), as Linux's execbuffer never
-    /// fails a job with `EINTR` once its dependencies are known. Once it
+    /// signals); only it waits, and it waits interruptibly (Task 6 review
+    /// I2, ruled 2026-11-30), as a Linux driver's CPU wait on a
+    /// reservation does (`dma_resv_wait_timeout(intr=true)`, which ends
+    /// the ioctl with `-ERESTARTSYS`). Nothing commits before the park,
+    /// so an interrupted call has no effect: the host's blocking retry
+    /// answers `EINTR` once a caught handler is delivered, and the driver
+    /// re-issues the request, as libdrm's `drmIoctl` does. Once it
     /// commits, each WRITE entry gets the submission's kgpu fence as its
     /// exclusive writer, and each READ entry as a reader.
     #[allow(clippy::too_many_arguments)]
@@ -866,7 +870,6 @@ impl KgpuDevice {
         host: &mut dyn HostIO,
         caller: ReceiptRecord,
         pid: u32,
-        tid: u32,
         proc: Option<&Process>,
         interface: KgpuInterface,
         arg: &mut [u8],
@@ -952,7 +955,7 @@ impl KgpuDevice {
         }
 
         // Implicit fences, before anything is committed (ruling G8).
-        if self.wait_for_foreign_fences(pid, tid, &entries) {
+        if self.wait_for_foreign_fences(&entries) {
             return Err(Errno::EAGAIN);
         }
 
@@ -1029,11 +1032,10 @@ impl KgpuDevice {
 
     /// Whether task `(pid, tid)` must wait before committing a submission
     /// of `entries`: some BO it lists has a pending fence that ring order
-    /// does not satisfy (ruling G8). If so the task is recorded as parked
-    /// uninterruptibly and each such fence has signaling enabled, so its
-    /// completion wakes the host's retry; otherwise any earlier record of
-    /// a park ends.
-    fn wait_for_foreign_fences(&self, pid: u32, tid: u32, entries: &[Entry]) -> bool {
+    /// does not satisfy (ruling G8). If so each such fence has signaling
+    /// enabled, so its completion wakes the host's retry. The task's
+    /// signals are not held (Task 6 review I2).
+    fn wait_for_foreign_fences(&self, entries: &[Entry]) -> bool {
         let mut pending: Vec<Fence> = Vec::new();
         if crate::dri::fence::implicit_fences_exist() {
             crate::dri::with_registry(|registry| {
@@ -1056,13 +1058,11 @@ impl KgpuDevice {
             });
         }
         if pending.is_empty() {
-            crate::dri::implicit_sync::forget_task(pid, tid);
             return false;
         }
         for fence in &pending {
             fence.enable_signaling();
         }
-        crate::dri::implicit_sync::park_task(pid, tid);
         true
     }
 
@@ -1617,15 +1617,7 @@ impl ProcessTable {
         match op {
             abi::KGPU_OP_CONTEXT_CREATE => device.create(pid, arg),
             abi::KGPU_OP_CONTEXT_DESTROY => device.destroy(pid, arg),
-            abi::KGPU_OP_SUBMIT => {
-                let result = device.submit(groups, host, caller, pid, tid, proc, interface, arg);
-                // Any answer but a park on implicit fences ends the task's
-                // park record, so its signals are no longer held.
-                if result != Err(Errno::EAGAIN) {
-                    crate::dri::implicit_sync::forget_task(pid, tid);
-                }
-                result
-            }
+            abi::KGPU_OP_SUBMIT => device.submit(groups, host, caller, pid, proc, interface, arg),
             abi::KGPU_OP_WAIT => device.wait(host, pid, tid, arg),
             abi::KGPU2_OP_CONTEXT_STATUS => device.status(pid, arg),
             abi::KGPU2_OP_FENCE_EXPORT => {

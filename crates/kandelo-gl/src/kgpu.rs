@@ -95,8 +95,30 @@ const EINVAL: i32 = 22;
 
 #[cfg(target_arch = "wasm32")]
 fn call<T>(op: i32, arg: &mut T) -> Result<i32, i32> {
-    let r = unsafe { __kandelo_kgpu_v2(arg as *mut T as *mut u8, size_of::<T>() as i32, op) };
-    if r < 0 { Err(r) } else { Ok(r) }
+    retry_interrupted(|| {
+        let r = unsafe { __kandelo_kgpu_v2(arg as *mut T as *mut u8, size_of::<T>() as i32, op) };
+        if r < 0 { Err(r) } else { Ok(r) }
+    })
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+/// `-EINTR`: a caught signal ended a kgpu call that was waiting (a
+/// submission parked on another source's fence, ruling G8, or a wait).
+const EINTR: i32 = -4;
+
+/// Run `call` until it answers anything but `-EINTR`, as libdrm's
+/// `drmIoctl` re-issues an interrupted DRM ioctl: an interrupted kgpu
+/// call committed nothing (Task 6 review I2), and GL and EGL entry points
+/// have no `EINTR` to report. A wait re-issued this way waits its whole
+/// timeout again, as `drmIoctl`'s re-issue does.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn retry_interrupted<T>(mut call: impl FnMut() -> Result<T, i32>) -> Result<T, i32> {
+    loop {
+        match call() {
+            Err(EINTR) => continue,
+            other => return other,
+        }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -696,6 +718,18 @@ mod tests {
         assert_eq!(device.wait(context, 1, 0), Ok(()));
         // A failed call is still a trip.
         assert_eq!(device.calls(), 3);
+    }
+
+    #[test]
+    fn an_interrupted_call_is_reissued() {
+        // Task 6 review I2: a submission parked on a foreign fence answers
+        // -EINTR when a caught handler runs; the driver re-issues it.
+        let mut answers = vec![Err(-4), Err(-4), Ok(7u64)];
+        let mut calls = 0;
+        assert_eq!(super::retry_interrupted(|| { calls += 1; answers.remove(0) }), Ok(7));
+        assert_eq!(calls, 3);
+        // Any other error is the call's answer.
+        assert_eq!(super::retry_interrupted(|| Err::<u64, i32>(-5)), Err(-5));
     }
 
     #[test]

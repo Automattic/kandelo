@@ -277,9 +277,10 @@ fn foreign_writer_fence_parks_submit() {
     crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&writer, Usage::Write));
     let next = f.table.kgpu_parts().0.next_seqno;
     // A read waits for the foreign writer: nothing commits, the task is
-    // parked uninterruptibly, and the fence is armed to wake it.
+    // parked interruptibly (Task 6 review I2), and the fence is armed to
+    // wake it.
     assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EAGAIN));
-    assert!(crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
+    assert!(!crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid), "a caught signal is delivered");
     assert!(writer.signaling_enabled());
     assert!(f.drain().is_empty());
     assert_eq!((f.pinned(), f.table.kgpu_parts().0.next_seqno), (0, next));
@@ -417,8 +418,8 @@ fn slow_progressing_device_does_not_trip() {
 
 #[test]
 fn parked_submitter_released_by_hang_reset() {
-    // The reviewer's case: a submission parked (uninterruptibly) on a
-    // foreign fence while the GPU worker hangs undetected. The watchdog
+    // The reviewer's case: a submission parked on a foreign fence while
+    // the GPU worker hangs undetected. The watchdog
     // resets the device, and the parked request, re-executed, answers EIO
     // instead of waiting forever.
     let _g = display();
@@ -432,7 +433,6 @@ fn parked_submitter_released_by_hang_reset() {
     let writer = timeline.create_fence(1, 0);
     crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&writer, Usage::Write));
     assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EAGAIN));
-    assert!(crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
     assert_eq!(watchdog(&mut f, 0), T as i64);
     assert_eq!(watchdog(&mut f, T), 0, "submission {busy} hung");
     f.table.kgpu_reset(T);
@@ -575,4 +575,36 @@ fn drain_without_a_clock_keeps_the_last_time() {
     let mut out = vec![0u8; 1 << 16];
     assert!(device.drain_outbox_at(&mut out, Err(Errno::EINVAL)) > 0);
     assert_eq!(device.in_flight.get(&seqno).and_then(|w| w.forwarded_ns), Some(5 * T));
+}
+
+#[test]
+fn interrupted_submit_park_commits_nothing_and_reexecutes_once() {
+    // Task 6 review I2: the park is interruptible. A caught signal ends
+    // the host's retry with EINTR (or SA_RESTART resubmits it); either
+    // way nothing committed, so the re-executed request, once the fence
+    // signals, commits exactly one submission.
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (handle, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let context = f.create();
+    f.drain();
+    let mut timeline = SwTimeline::new("sw_sync", Timeline::Static("foreign"));
+    let writer = timeline.create_fence(1, 0);
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&writer, Usage::Write));
+    let next = f.table.kgpu_parts().0.next_seqno;
+    let entry = [bo_entry(abi::KGPU_ACCESS_READ, fd, handle)];
+    for _ in 0..3 {
+        // Each attempt (the first, and each re-issue after EINTR) parks
+        // with no effect and holds no signal.
+        assert_eq!(submit_v2(&mut f, context, &entry).0, Err(Errno::EAGAIN));
+        assert!(!crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
+        assert_eq!((f.pinned(), f.table.kgpu_parts().0.next_seqno), (0, next));
+    }
+    assert!(f.drain().is_empty());
+    timeline.inc(1, 0);
+    let (result, seqno) = submit_v2(&mut f, context, &entry);
+    assert_eq!(result, Ok(ParkOutcome::Done(0)));
+    assert_eq!(seqno, next);
+    assert_eq!(kinds(&decoded(&f.drain())), vec![SubmissionKind::Submit]);
 }

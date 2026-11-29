@@ -8120,8 +8120,9 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   reports the GPU host's state, workers started and resets, for
   inspection.
 - **The GPU hang watchdog (ruling F17).** A GPU worker that hangs without
-  failing would otherwise hold every waiter forever, including a
-  submission parked uninterruptibly on another source's fence. The kernel
+  failing would otherwise hold every waiter on its submissions forever.
+  (A submission parked on another source's fence is not its waiter: that
+  fence bounds it, "Implicit fences" above.) The kernel
   decides a hang: when the oldest forwarded submission has made no
   progress for `GPU_HANG_TIMEOUT_NS` (10 s), measured from the later of
   its forwarding (the host's drain) and the device's last retirement, so
@@ -8142,12 +8143,9 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   longest dEQP-GLES2 performance case measured after the F15 throttle
   took 8.6 s in all (Chromium, `blend.dst_in`), so not even a whole case
   approaches 10 s without a retirement; single submissions were not
-  timed. The submit-time park on foreign fences stays uninterruptible,
-  as Linux's execbuffer never fails a job with `EINTR` once its
-  dependencies are known: the request is the host's re-execution of a
-  program-extension call after `EAGAIN`, which has no restart path for a
-  signal handler to resume, and the driver's GL and EGL calls have no
-  `EINTR` to report. The watchdog is what bounds it.
+  timed. The watchdog bounds kgpu work, the waits on submissions; the
+  submit-time park on foreign fences is bounded by those fences (vblanks,
+  review M6) and is interruptible ("Implicit fences" above).
 - **The guest.** The driver learns of a loss at a kgpu call it already
   makes. On `-EIO` it asks the context's status once and names the
   executor's errno in its one diagnostic; with
@@ -8239,10 +8237,18 @@ storage the executor holds, not a texture of the kernel worker's
   writers for a READ entry, every fence for a WRITE one, skipping fences
   whose pending leaves are all kgpu (`Fence::ring_ordered_for_kgpu`). It
   commits nothing and answers `EAGAIN`, so the host re-executes the request
-  when a fence signals; the calling thread is recorded as waiting
-  uninterruptibly (`implicit_sync::park_task`), so a caught signal stays
-  pending, and only that thread waits: the device, its outbox and every
-  other submission go on. Any other answer ends the record. After it
+  when a fence signals, and only the calling thread waits: the device, its
+  outbox and every other submission go on. The wait is interruptible
+  (Task 6 review I2, ruled 2026-11-30), as a Linux driver's CPU wait on a
+  reservation is (`dma_resv_wait_timeout(intr=true)`, ending the ioctl
+  with `-ERESTARTSYS`): a caught handler ends the host's retry with
+  `EINTR`, and since nothing committed, the driver re-issues the request
+  as libdrm's `drmIoctl` does (`kgpu::retry_interrupted`). `SIGKILL` and
+  other default actions apply as at any wait. What bounds the wait is
+  the fence: on a kgpu display machine the only foreign fences that can be
+  pending are KMS out-fences, which a vblank completes, from the GPU
+  worker or from the timer while the device is down (review M6); kgpu
+  fences never park a kgpu submission (ring order). Any other answer ends the record. After it
   commits, the submission's kgpu fence becomes each WRITE entry's
   exclusive writer and each READ entry's reader.
 - **Executor storage.** The executor keeps a device table
