@@ -24,6 +24,39 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 4b Task 6c: fragment operations with constant blend folding (Firefox only)
+
+Run 2026-11-29 at commit `68693f166d`, after conflicting constant blend
+factors were folded into the fragment shader (ruling F12, stream version
+16), on Playwright headless Firefox 155.0, 25-case chunks,
+`KANDELO_CTS_MAX_ATTEMPTS=60`. Artifacts: `deqp-gles2` `6c2e256d…`
+(16,962,810 B), kernel `bb8c9227…`, GPU executor `64ea4d24…`,
+`libkandelo_gl.a` `4345082b…` (1,705,788 B, 154 B more than Task 6b's).
+`implementation_limits` and `state_query` ran again because the driver
+now reports one fragment uniform vector fewer (223).
+
+| Family | Cases | Firefox P / F / NS / C | Task 6b | Wall time (s) |
+|---|---:|---|---|---:|
+| `functional.fragment_ops` | 1,923 | 1,923 / 0 / 0 / 0 | 1,830 / 93 | 527 |
+| `functional.implementation_limits` | 16 | 16 / 0 / 0 / 0 | 16 / 0 | 35 |
+| `functional.state_query` | 396 | 396 / 0 / 0 / 0 | not run | 56 |
+
+By `fragment_ops` subgroup: `blend` 1,060 / 1,060, `random` 100 / 100,
+`interaction` 100 / 100, `depth_stencil.stencil_ops` 512 / 512,
+`depth_stencil.stencil_depth_funcs` 81 / 81, `depth_stencil.random` 25 /
+25, `depth_stencil.write_mask` 3 / 3, `stencil` 17 / 17, `depth` 8 / 8
+and `scissor` 17 / 17. Every case passed on its first attempt.
+
+- **The 93 F5 cases pass**: the 24
+  `blend.equation_src_func_dst_func.*` cases that mix the constant
+  families, and the 69 `random` and `interaction` cases that drew such a
+  blend. No other failure was behind them.
+- **Not rerun:** the other rendering families, and any engine but
+  Firefox. Every emitted fragment shader that writes a color now has a
+  wrapper `main` that clamps and scales its output; Firefox's translator
+  and glslang (the emitter oracle) are the only compilers that have seen
+  it.
+
 ### Slice 4b Task 6b: fragment operations after stencil and depth emulation (Firefox only)
 
 Run 2026-11-29 at commit `aab6af73a2`, after two-sided stencil was drawn
