@@ -139,7 +139,7 @@ void MakeGlobalWeak(Isolate* isolate,const std::shared_ptr<GlobalRoot>& root) {
 }
 void UpdateEngineWeakEdges(JSTracer* tracer,void* raw) {
   auto* state=static_cast<State*>(raw);
-  if(state->cppHeap)state->cppHeap->UpdateWeakEdges(tracer);
+  if (state->cppHeap) state->cppHeap->UpdateWeakEdges(RootTraceContext{tracer});
   UpdateNativeHeapWeakEdges(*state,tracer);
   for(auto it=state->weakGlobals.begin();it!=state->weakGlobals.end();){
     auto& root=*it;

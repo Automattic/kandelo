@@ -12,6 +12,9 @@
 #include "js/Modules.h"
 
 namespace v8 {
+struct RootTraceContext {
+  JSTracer* tracer;
+};
 namespace internal {class CpuProfiler;class HeapProfiler;}
 void RetireNativeCpuProfilers(State&);
 void RetireNativeHeapProfiler(State&);

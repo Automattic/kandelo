@@ -473,9 +473,15 @@ TracedRootOwner NewTracedRoot(Isolate*,Local<Data>,std::shared_ptr<cppgc::intern
 TracedRootOwner NewTracedRoot(Isolate*,Local<Context>,std::shared_ptr<cppgc::internal::NativeAllocation>);
 Local<Data> ReadTracedRoot(Isolate*,const TracedRoot&);
 Local<Context> ReadTracedContextRoot(Isolate*,const TracedRoot&);
-void TraceTracedRoot(JSTracer*,const TracedRoot&);
+void TraceTracedRoot(const RootTraceContext&, const TracedRoot&);
 template<class T> class TracedReference:private cppgc::internal::AllocationMember {
   TracedRootOwner root_;
+  friend class cppgc::Visitor;
+
+  void Trace(const RootTraceContext& context) const {
+    if (root_) TraceTracedRoot(context, *root_);
+  }
+
  public:
   TracedReference()=default;
   TracedReference(Isolate* isolate,Local<T> value){Reset(isolate,value);}
@@ -496,7 +502,6 @@ template<class T> class TracedReference:private cppgc::internal::AllocationMembe
     if constexpr(std::is_same_v<T,Context>)return ReadTracedContextRoot(isolate,*root_);
     else return ReadTracedRoot(isolate,*root_).template As<T>();
   }
-  void Trace(JSTracer* tracer)const{if(root_)TraceTracedRoot(tracer,*root_);}
 };
 class Object : public Value {
  public:
@@ -887,7 +892,7 @@ class CppHeap {
   cppgc::HeapStatistics CollectStatistics(cppgc::HeapStatistics::DetailLevel);
   // Engine integration, separate from original Node's Realm cleanup policy.
   bool AttachToIsolate(Isolate*);
-  void UpdateWeakEdges(JSTracer*);
+  void UpdateWeakEdges(const RootTraceContext&);
   void DrainRetired();
   void Terminate();
   size_t NativeObjectBytes()const;
