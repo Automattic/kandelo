@@ -1,6 +1,19 @@
 # shellcheck shell=bash
 # Shared setup checks for the Node, browser and CI conformance entry points.
 
+# Sortix compiles its dynamic-loading fixtures from the same source twice.
+# The shared variant needs the loader's fork boundary instrumentation too.
+conformance_build_shared_fixture() {
+    local source="$1" output="$2"
+    rm -f "$output" "$output.uninstrumented" || return 1
+    if ! "$WASM32_CC" -fPIC -O2 -DSHARED "$source" -shared -o "$output.uninstrumented" ||
+        ! "$FORK_INSTRUMENT" --entry env.fork "$output.uninstrumented" -o "$output"; then
+        rm -f "$output" "$output.uninstrumented"
+        return 1
+    fi
+    rm -f "$output.uninstrumented"
+}
+
 conformance_setup_error() {
     printf 'SETUP ERROR: %s\n' "$*" >&2
     return 1
@@ -86,7 +99,7 @@ conformance_preflight() {
     else
         local request
         for request in kandelo_image_module32.wasm kandelo_image_module_positioned32.wasm \
-            programs/bash.wasm programs/coreutils.wasm programs/grep.wasm programs/sed.wasm \
+            programs/bash/bash.wasm programs/coreutils/coreutils.wasm programs/grep/grep.wasm programs/sed/sed.wasm \
             programs/posix-utils-lite/gencat.wasm; do
             conformance_require_candidate './run.sh setup --all' "$request" || return 1
         done
@@ -100,7 +113,7 @@ conformance_check_browser_artifacts() {
         { conformance_setup_error 'unavailable rootfs.vfs.zst. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'; return 1; }
     artifacts=$("$REPO_ROOT/scripts/resolve-binary.sh" \
         kandelo_image_module32.wasm kandelo_image_module_positioned32.wasm \
-        programs/bash.wasm programs/coreutils.wasm programs/grep.wasm programs/sed.wasm \
+        programs/bash/bash.wasm programs/coreutils/coreutils.wasm programs/grep/grep.wasm programs/sed/sed.wasm \
         programs/posix-utils-lite/gencat.wasm) ||
         { conformance_setup_error 'browser test runner artifacts could not be resolved. Run ./run.sh setup --all.'; return 1; }
     export KANDELO_BROWSER_CONFORMANCE_ARTIFACTS
