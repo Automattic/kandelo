@@ -449,6 +449,9 @@ enum Indices {
     Buffer { buffer: GLuint, offset: usize },
     /// Copied from client memory at the call (F7).
     Client(Vec<u8>),
+    /// At `offset` of an element buffer's widened copy, executor buffer
+    /// `exec` (`buffer::Widened`); only `stage_indices` makes it.
+    Widened { exec: u32, offset: usize },
 }
 
 /// The checks every draw makes first, in this order (GLES 2.0.25 §2.8,
@@ -621,6 +624,7 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
                     Indices::Buffer { buffer, offset } => {
                         &c.gl.buffer(*buffer).contents().expect("read back above")[*offset..]
                     }
+                    Indices::Widened { .. } => unreachable!("stage_indices, below, makes it"),
                 };
                 index_range(*type_, data, *count as usize).expect("the range check covered the indices")
             }
@@ -669,6 +673,7 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
                         Ok(exec) => (exec, 0),
                         Err(error) => return c.gl.set_error(error),
                     },
+                    Indices::Widened { exec, offset } => (exec, offset as u32),
                 };
                 Command::DrawIndexed { mode: plan.mode, count, type_, buffer, offset }
             }
@@ -733,6 +738,13 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
 ///   ES 3.0.6 §2.9.1 `PRIMITIVE_RESTART_FIXED_INDEX`), where GLES 2.0
 ///   draws it as a vertex. The wider type's largest value never occurs.
 ///
+/// Indices at an aligned offset of an element buffer are widened once for
+/// the whole store, into the buffer's widened copy (`buffer::Widened`),
+/// which later draws reuse until the store changes; the draw reads them at
+/// twice its offset. Where the whole store widened would pass
+/// `buf::MAX_SIZE`, or no executor buffer name is left for the copy, the
+/// draw's own indices are staged widened instead, as client indices are.
+///
 /// Widened indices past `buf::MAX_SIZE` are `GL_OUT_OF_MEMORY`. Also
 /// checks that the index staging buffer exists or can be named, so
 /// `upload_indices` cannot fail once the draw's other records are queued.
@@ -752,6 +764,14 @@ fn stage_indices(
         _ => Some(2 * size),
     };
     let bytes = count as usize * size;
+    if let (true, Indices::Buffer { buffer, offset }) = (widen, &*source)
+        && offset % size == 0
+        && let Some(exec) = widened_copy(c, dev, *buffer, size)?
+    {
+        *type_ = if size == 1 { GL_UNSIGNED_SHORT } else { kgpu_stream::draw::UNSIGNED_INT };
+        *source = Indices::Widened { exec, offset: offset * 2 };
+        return Ok(());
+    }
     if let Some(wide) = staged {
         // Widening doubles the bytes: past what an executor buffer holds,
         // the draw is GL_OUT_OF_MEMORY here (review focus 5), never a
@@ -765,14 +785,9 @@ fn stage_indices(
                 &c.gl.buffer(*buffer).contents().expect("read back above")[*offset..*offset + bytes]
             }
             Indices::Client(copy) => copy,
+            Indices::Widened { .. } => unreachable!("made below"),
         };
-        for index in data.chunks_exact(size) {
-            if size == 1 {
-                out.extend_from_slice(&u16::from(index[0]).to_le_bytes());
-            } else {
-                out.extend_from_slice(&u32::from(u16::from_le_bytes([index[0], index[1]])).to_le_bytes());
-            }
-        }
+        widen_into(data, size, &mut out);
         *type_ = if size == 1 { GL_UNSIGNED_SHORT } else { kgpu_stream::draw::UNSIGNED_INT };
         *source = Indices::Client(out);
     } else if let Indices::Buffer { buffer, offset } = *source {
@@ -788,6 +803,59 @@ fn stage_indices(
         return Err(GL_OUT_OF_MEMORY);
     }
     Ok(())
+}
+
+/// Appends `data`'s indices of `size` bytes (1 or 2) to `out` at twice
+/// that size.
+fn widen_into(data: &[u8], size: usize, out: &mut Vec<u8>) {
+    for index in data.chunks_exact(size) {
+        if size == 1 {
+            out.extend_from_slice(&u16::from(index[0]).to_le_bytes());
+        } else {
+            out.extend_from_slice(&u32::from(u16::from_le_bytes([index[0], index[1]])).to_le_bytes());
+        }
+    }
+}
+
+/// Element buffer `buffer`'s widened copy of its indices of `size` bytes
+/// (`buffer::Widened`): its executor name, made or uploaded again first
+/// if it has none or the store changed since. `None` where the draw must
+/// stage its own indices instead (`stage_indices`): the store widened
+/// would pass `buf::MAX_SIZE`, or no executor buffer name is left.
+fn widened_copy(c: &mut Context, dev: &mut impl Device, buffer: GLuint, size: usize) -> Result<Option<u32>, GLenum> {
+    let held = c.gl.buffer(buffer).widened();
+    if let Some(w) = held
+        && w.fresh
+        && w.from == size
+    {
+        return Ok(Some(w.exec));
+    }
+    let len = c.gl.buffer(buffer).size as usize / size * size;
+    let wide = len * 2;
+    if wide as u64 > u64::from(buf::MAX_SIZE) || (held.is_none() && c.gl.exec_buffers_mut().full()) {
+        return Ok(None);
+    }
+    let mut out = c.stage(dev, || format::staging(wide))?;
+    widen_into(&c.gl.buffer(buffer).contents().expect("read back above")[..len], size, &mut out);
+    const CALL: &str = "glDrawElements";
+    let exec = match held {
+        Some(w) => w.exec,
+        None => {
+            let exec = c.gl.exec_buffers_mut().take();
+            c.push(dev, CALL, Command::BufferCreate { buffer: exec });
+            exec
+        }
+    };
+    let store = |src| Command::BufferData {
+        buffer: exec,
+        size: wide as u32,
+        usage: buf::STATIC_DRAW,
+        src,
+        target: buf::ELEMENT_ARRAY_BUFFER,
+    };
+    c.push_upload(dev, CALL, store, out);
+    c.gl.buffer_and_names(buffer).0.set_widened(buffer::Widened { exec, from: size, fresh: true });
+    Ok(Some(exec))
 }
 
 impl Context {

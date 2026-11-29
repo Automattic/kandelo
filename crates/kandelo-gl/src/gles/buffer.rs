@@ -71,6 +71,24 @@ pub struct Buffer {
     /// `size` bytes, zeros where no data was given (the executor
     /// zero-fills too).
     shadow: Option<Vec<u8>>,
+    /// The store's indices widened past the restart value, for indexed
+    /// draws that reach it (`draw::stage_indices`), once made.
+    widened: Option<Widened>,
+}
+
+/// An element buffer's widened copy: an executor buffer of its own holding
+/// the whole store's indices of one type at the next type's size, because
+/// WebGL 2 always restarts a primitive at the type's largest value (WebGL
+/// 2.0 §5.18) and GLES 2.0 draws it as a vertex. It is made at the first
+/// draw that needs it and uploaded again only after the store changes, so
+/// a static buffer is not restaged per draw.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Widened {
+    pub exec: u32,
+    /// The index size it was widened from: 1 or 2.
+    pub from: usize,
+    /// False once the store changed after the upload.
+    pub fresh: bool,
 }
 
 impl Default for Buffer {
@@ -82,7 +100,7 @@ impl Default for Buffer {
 impl Buffer {
     /// A new buffer: a zero-size store, `GL_STATIC_DRAW` (Table 6.3).
     pub fn new() -> Self {
-        Self { size: 0, usage: GL_STATIC_DRAW, exec: None, shadow: None }
+        Self { size: 0, usage: GL_STATIC_DRAW, exec: None, shadow: None, widened: None }
     }
 
     /// The store's contents, if the driver holds them: its shadow, or
@@ -95,6 +113,22 @@ impl Buffer {
     /// Its executor buffer's name, if it has one.
     pub fn exec(&self) -> Option<u32> {
         self.exec
+    }
+
+    /// Its widened copy, if one was made (`Widened`).
+    pub(crate) fn widened(&self) -> Option<Widened> {
+        self.widened
+    }
+
+    pub(crate) fn set_widened(&mut self, widened: Widened) {
+        self.widened = Some(widened);
+    }
+
+    /// The store changed: a widened copy no longer holds its indices.
+    fn invalidate_widened(&mut self) {
+        if let Some(w) = &mut self.widened {
+            w.fresh = false;
+        }
     }
 
     /// The executor buffer's name, encoding its `BufferCreate` into `out`
@@ -187,6 +221,7 @@ pub unsafe fn buffer_data(g: &mut impl Gpu, target: GLenum, size: GLsizeiptr, da
         buffer.size = size;
         buffer.usage = usage;
         buffer.shadow = shadow;
+        buffer.invalidate_widened();
         // Nothing to give the executor: it holds no buffer for this one,
         // and an empty store holds nothing it could read.
         if buffer.exec.is_none() && size == 0 {
@@ -240,6 +275,7 @@ pub unsafe fn buffer_sub_data(g: &mut impl Gpu, target: GLenum, offset: GLintptr
         if let Some(shadow) = &mut buffer.shadow {
             shadow[offset as usize..(offset + size) as usize].copy_from_slice(&bytes);
         }
+        buffer.invalidate_widened();
         let exec = buffer.exec.expect("a store with a size has an executor buffer");
         c.push_upload(dev, CALL, |src| Command::BufferSubData { buffer: exec, offset, size, src }, bytes);
         Ok(())
@@ -301,7 +337,7 @@ pub unsafe fn delete_buffers(g: &mut impl Gpu, n: GLsizei, buffers: *const GLuin
         for i in 0..n as usize {
             // SAFETY: the caller's array holds n names.
             let name = unsafe { buffers.add(i).read_unaligned() };
-            if let Some(exec) = c.gl.delete_buffer(name) {
+            for exec in c.gl.delete_buffer(name) {
                 c.push(dev, CALL, Command::BufferDestroy { buffer: exec });
             }
         }

@@ -1498,11 +1498,11 @@ impl State {
 
     /// `glDeleteBuffers` of one name (§2.9): every binding to it in this
     /// context reverts to 0 (both targets and each vertex attribute
-    /// array's), the name is freed, and its executor buffer, if any, is
-    /// returned.
-    pub fn delete_buffer(&mut self, name: GLuint) -> Option<u32> {
+    /// array's), the name is freed, and its executor buffers, its own and
+    /// its widened copy's (`buffer::Widened`), are returned.
+    pub fn delete_buffer(&mut self, name: GLuint) -> alloc::vec::Vec<u32> {
         self.reserved_buffers.remove(&name);
-        let buffer = self.buffers.remove(&name)?;
+        let Some(buffer) = self.buffers.remove(&name) else { return alloc::vec::Vec::new() };
         for slot in [&mut self.array_buffer, &mut self.element_array_buffer] {
             if *slot == name {
                 *slot = 0;
@@ -1511,11 +1511,11 @@ impl State {
         for a in self.attribs.iter_mut().filter(|a| a.buffer == name) {
             a.buffer = 0;
         }
-        let exec = buffer.exec();
-        if exec.is_some() {
+        let execs: alloc::vec::Vec<u32> = buffer.exec().into_iter().chain(buffer.widened().map(|w| w.exec)).collect();
+        for _ in &execs {
             self.exec_buffers.release();
         }
-        exec
+        execs
     }
 
     /// The executor's buffer names: the draw-time staging buffers take

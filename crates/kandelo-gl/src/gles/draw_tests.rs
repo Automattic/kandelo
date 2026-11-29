@@ -1385,8 +1385,9 @@ fn restart_valued_indices_are_widened() {
 #[test]
 fn restart_valued_element_buffer_indices_are_widened() {
     // The aligned element-buffer path, which WebGL would otherwise read in
-    // place: indices reaching the type's largest value are staged wide
-    // from the driver's copy of the buffer, from the draw's offset.
+    // place: indices reaching the type's largest value are read from the
+    // buffer's widened copy, the whole store at the next type's size, at
+    // twice the draw's offset.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     program(&mut g);
     let client = vec![0f32; 65536 * 4];
@@ -1401,11 +1402,78 @@ fn restart_valued_element_buffer_indices_are_widened() {
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     let sent = sent_since(&mut g, from);
     let in_place = with_context(&mut g, |c, _| c.gl.buffer(elements).exec().unwrap()).unwrap();
-    let Some(&Command::DrawIndexed { buffer, type_, offset: 0, count: 3, .. }) = sent.last() else { panic!("{sent:?}") };
-    assert_ne!(buffer, in_place, "widened indices are staged, not read in place");
+    let Some(&Command::DrawIndexed { buffer, type_, offset: 4, count: 3, .. }) = sent.last() else { panic!("{sent:?}") };
+    assert_ne!(buffer, in_place, "widened indices are not read in place");
     assert_eq!(type_, kgpu_stream::draw::UNSIGNED_INT);
-    let wide: Vec<u8> = [3u32, 65535, 4].iter().flat_map(|i| i.to_le_bytes()).collect();
+    assert!(sent.contains(&Command::BufferCreate { buffer }), "{sent:?}");
+    let wide: Vec<u8> = [9u32, 3, 65535, 4].iter().flat_map(|i| i.to_le_bytes()).collect();
     assert!(g.dev.reads()[reads..].contains(&wide));
+}
+
+#[test]
+fn widened_copy_is_reused_until_the_store_changes() {
+    // Slice 4b Task 7: dEQP's shader performance cases draw a 256x256
+    // grid, whose u16 indices reach 65535, many times between waits.
+    // Restaging the widened indices at every draw held a copy per draw
+    // until it retired and ran the heap out (GL_OUT_OF_MEMORY). The copy
+    // is made once and uploaded again only after the store changes.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    program(&mut g);
+    let client = vec![0f32; 65536 * 4];
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, client.as_ptr() as usize);
+    enable(&mut g, 0, true);
+    let shorts: Vec<u8> = [0u16, 1, 65535, 2].iter().flat_map(|i| i.to_le_bytes()).collect();
+    let elements = element_buffer(&mut g, &shorts);
+    let uploads = |sent: &[Command], exec: u32| {
+        sent.iter().filter(|c| matches!(c, Command::BufferData { buffer, .. } if *buffer == exec)).count()
+    };
+    let draw = |g: &mut Gl, offset: usize| {
+        unsafe { draw_elements(g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, offset as *const core::ffi::c_void) };
+        assert_eq!(get_error(g), GL_NO_ERROR);
+    };
+    let from = g.dev.log().len();
+    draw(&mut g, 0);
+    let first = sent_since(&mut g, from);
+    let Some(&Command::DrawIndexed { buffer: wide, offset: 0, .. }) = first.last() else { panic!("{first:?}") };
+    assert_eq!(uploads(&first, wide), 1);
+    // Later draws, at any aligned offset, read the same copy.
+    let from = g.dev.log().len();
+    draw(&mut g, 0);
+    draw(&mut g, 2);
+    let later = sent_since(&mut g, from);
+    assert_eq!(uploads(&later, wide), 0, "{later:?}");
+    assert!(!later.iter().any(|c| matches!(c, Command::BufferCreate { .. })), "{later:?}");
+    let offsets: Vec<u32> = later
+        .iter()
+        .filter_map(|c| match c {
+            Command::DrawIndexed { buffer, offset, .. } if *buffer == wide => Some(*offset),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offsets, [0, 4]);
+    // glBufferSubData changes the store: the next draw uploads the copy
+    // again, under the same executor name, with the new indices.
+    let three = 3u16.to_le_bytes();
+    unsafe { buffer_sub_data(&mut g, GL_ELEMENT_ARRAY_BUFFER, 0, 2, three.as_ptr().cast()) };
+    let reads = g.dev.reads().len();
+    let from = g.dev.log().len();
+    draw(&mut g, 0);
+    let changed = sent_since(&mut g, from);
+    assert_eq!(uploads(&changed, wide), 1, "{changed:?}");
+    let expected: Vec<u8> = [3u32, 1, 65535, 2].iter().flat_map(|i| i.to_le_bytes()).collect();
+    assert!(g.dev.reads()[reads..].contains(&expected));
+    // So does glBufferData.
+    unsafe { buffer_data(&mut g, GL_ELEMENT_ARRAY_BUFFER, shorts.len() as GLsizeiptr, shorts.as_ptr().cast(), GL_STATIC_DRAW) };
+    let from = g.dev.log().len();
+    draw(&mut g, 0);
+    assert_eq!(uploads(&sent_since(&mut g, from), wide), 1);
+    // Deleting the buffer destroys both executor buffers.
+    let own = with_context(&mut g, |c, _| c.gl.buffer(elements).exec().unwrap()).unwrap();
+    let from = g.dev.log().len();
+    unsafe { delete_buffers(&mut g, 1, &elements) };
+    let sent = sent_since(&mut g, from);
+    assert!(sent.contains(&Command::BufferDestroy { buffer: own }), "{sent:?}");
+    assert!(sent.contains(&Command::BufferDestroy { buffer: wide }), "{sent:?}");
 }
 
 #[test]
