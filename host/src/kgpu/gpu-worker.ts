@@ -98,7 +98,10 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 3;
+const GE_INTERFACE_VERSION = 4;
+/** The same, for code that instantiates an executor without a shell (the
+ * crossing bench), so it refuses a stale one too (Task 3 review M8). */
+export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
 
 interface ExecutorExports {
   memory: WebAssembly.Memory;
@@ -505,7 +508,10 @@ export class GpuShell {
    * another owner's work. */
   #runChecked(ok: boolean): void {
     const staged = this.#staged.splice(0);
-    if (!ok) return;
+    if (!ok) {
+      this.backend.forgetState();
+      return;
+    }
     for (const readback of staged) {
       // Its ordinal is the count posted before it, fixed only now: a
       // dropped run's readbacks take none.
@@ -607,7 +613,8 @@ export class GpuShell {
     }
     if (!this.#rendererLost) {
       // End the pump's batch, then answer every batch already complete.
-      if (this.#exports!.ge_flush() === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
+      // Wasm answers i32, so the executor's u32::MAX arrives as -1.
+      if (this.#exports!.ge_flush() >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
       this.#poll();
     }
     if (this.#completions.wakeConsumer()) doorbell = true;
@@ -672,10 +679,10 @@ export class GpuShell {
     const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
     const written = exports.ge_handle(this.#record, record.byteLength, this.#stream, streamLength, this.#out, cap);
     if (written >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
-    // One or two completions, the record's own last; a submit that ran
-    // may answer none.
+    // Every completion the record decided, the record's own last; a
+    // submit that ran may answer none (interface 4: never dropped).
     const own = kind === KGPU_SUBMISSION_SUBMIT ? 0 : KGPU_COMPLETION_SIZE;
-    if (written < own || written > 2 * KGPU_COMPLETION_SIZE || written % KGPU_COMPLETION_SIZE !== 0) {
+    if (written < own || written > cap || written % KGPU_COMPLETION_SIZE !== 0) {
       throw new Error(`ge_handle answered ${written}, expected whole completions`);
     }
     const out = new Uint8Array(this.memory.buffer, this.#out, written).slice();

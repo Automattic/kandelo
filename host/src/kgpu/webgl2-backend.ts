@@ -245,6 +245,9 @@ type Twins = [unknown, unknown];
 const OTHER = 0, ELEMENT = 1;
 /** GL_MAX_VERTEX_ATTRIBS as the guest driver reports it. */
 const ATTRIBS = 16;
+/** The error flags one executor check drains (crates/gpu-executor
+ * `MAX_ERROR_FLAGS`); a 17th faults the device. */
+const MAX_CHECK_FLAGS = 16;
 
 interface Texture {
   texture: unknown;
@@ -664,9 +667,17 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       // nothing, and an object it names may be one a refused bind never
       // made (review C1).
       if (held.program !== null) gl.useProgram(null);
-      if (held.vertexArray !== null) gl.bindVertexArray(null);
-      // An element binding is vertex array object state: the default
-      // object's is unbound with it bound.
+      // An element binding is vertex array object state. The shared upload
+      // object's is unbound with it bound (Task 3 review I1): left bound,
+      // a later context's refused element bind would let its store land
+      // in this context's buffer. The default object's is unbound with it.
+      if (uploadVertexArray && (held.elements.get(uploadVertexArray) ?? null) !== null) {
+        gl.bindVertexArray(uploadVertexArray);
+        gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
+        gl.bindVertexArray(null);
+      } else if (held.vertexArray !== null) {
+        gl.bindVertexArray(null);
+      }
       if ((held.elements.get(null) ?? null) !== null) gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
       for (const [bufferTarget, buffer] of held.buffers) if (buffer !== null) gl.bindBuffer(bufferTarget, null);
       let units = false;
@@ -681,9 +692,17 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (held.renderbuffer !== null) gl.bindRenderbuffer(GL.RENDERBUFFER, null);
       held.program = held.vertexArray = held.drawFramebuffer = held.readFramebuffer = held.renderbuffer = null;
       held.elements.delete(null);
+      if (uploadVertexArray) held.elements.delete(uploadVertexArray);
       held.buffers.clear();
       held.textures.clear();
       held.activeUnit = 0;
+    },
+    forgetState() {
+      // After a failed check (Task 3 review M5): a refused fixed-function
+      // call or current-value set leaves the cache naming state GL never
+      // took, so the next draw applies all of it again.
+      held.fixed = null;
+      held.current.fill(NaN);
     },
     createContext(context) {
       if (contexts.has(context)) return -EEXIST;
@@ -1256,15 +1275,22 @@ ${fragment}`);
     // kept for the executor's next drain, and a status-returning call
     // answers -EPROTO, so the executor checks the run there and its
     // diagnostic names this call (crates/gpu-executor `fail`).
-    const exempt = new Set(["getError", "releaseBindings", "isLost", "getParameter", "fenceStatus", "fenceDelete"]);
+    const exempt = new Set(["getError", "releaseBindings", "forgetState", "isLost", "getParameter", "fenceStatus", "fenceDelete"]);
     const calls = backend as unknown as Record<string, (...args: unknown[]) => unknown>;
     for (const name of Object.keys(calls)) {
       if (exempt.has(name)) continue;
       const call = calls[name]!;
       calls[name] = (...args: unknown[]) => {
         const result = call(...args);
+        // Drained as the executor drains (crates/gpu-executor
+        // `drain_errors`): until NO_ERROR, and past its 16 flags only far
+        // enough for its 17th read to find one, which faults the device
+        // (Task 3 review M4). No flag is left in GL for the next owner.
         let raised = false;
-        for (let flag; flags.length <= 16 && (flag = gl.getError()) !== GL.NO_ERROR; raised = true) flags.push(flag);
+        for (let flag, reads = 0; reads <= MAX_CHECK_FLAGS && (flag = gl.getError()) !== GL.NO_ERROR; reads++) {
+          flags.push(flag);
+          raised = true;
+        }
         return raised && result === 0 ? -EPROTO : result;
       };
     }

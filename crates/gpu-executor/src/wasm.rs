@@ -695,8 +695,9 @@ pub extern "C" fn ge_free(ptr: u32, len: u32) {
     }
 }
 
-/// The most completions one `ge_handle` writes: a context whose run the
-/// record's owner change ended with a failed check, then the record's own.
+/// The least room `ge_handle` takes: a context whose run the record's
+/// owner change ended with a failed check, then the record's own. It
+/// writes every completion it decided, up to `out_cap` (interface 4).
 pub const HANDLE_COMPLETIONS: u32 = 2;
 
 /// `GE_DEVICE_FAULT` as the signed answer of `ge_handle` and `ge_poll`.
@@ -707,7 +708,8 @@ const DEVICE_FAULT: i32 = crate::GE_DEVICE_FAULT as i32;
 /// first any context the record's owner change faulted (ruling G4), then
 /// the record's own, unless it is a submit that ran (its `Retired` comes
 /// from `ge_poll`). Returns the bytes written, `-EFAULT` (writing nothing)
-/// if any range is not inside a live allocation, or `GE_DEVICE_FAULT`.
+/// if any range is not inside a live allocation or the completions do not
+/// fit `out_cap`, or `GE_DEVICE_FAULT`.
 #[unsafe(no_mangle)]
 pub extern "C" fn ge_handle(
     record_ptr: u32,
@@ -718,7 +720,7 @@ pub extern "C" fn ge_handle(
     out_cap: u32,
 ) -> i32 {
     let need = HANDLE_COMPLETIONS * COMPLETION_SIZE as u32;
-    if out_cap < need || !inside_allocation(out_ptr, need) {
+    if out_cap < need || !inside_allocation(out_ptr, out_cap) {
         return EFAULT;
     }
     let (Some(record), Some(stream)) = (
@@ -734,14 +736,13 @@ pub extern "C" fn ge_handle(
     }
     let mut done = executor.take_immediate();
     done.extend(own);
-    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, need as usize) };
-    for (bytes, completion) in out.chunks_exact_mut(COMPLETION_SIZE).zip(&done) {
-        if encode_completion(bytes, completion).is_err() {
-            return EFAULT;
-        }
+    // SAFETY: `inside_allocation` proved `out_cap` bytes at `out_ptr`.
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, out_cap as usize) };
+    match crate::encode_completions(out, &done) {
+        Some(len) => len as i32,
+        // More than the shell gave room for: fail loudly, never drop one.
+        None => EFAULT,
     }
-    // `handle_record` decides at most HANDLE_COMPLETIONS.
-    (done.len().min(HANDLE_COMPLETIONS as usize) * COMPLETION_SIZE) as i32
 }
 
 /// End the pump's batch (`Executor::flush`): 0, or `GE_DEVICE_FAULT`.

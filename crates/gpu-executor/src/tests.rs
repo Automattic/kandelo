@@ -17,7 +17,7 @@ use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Encoder, MAX_SURFACE_DIM, StateBlock,
 };
 use wasm_posix_shared::kgpu::{
-    BufferSpec, Extent, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, SubmissionHeader, SubmissionKind,
+    BufferSpec, COMPLETION_SIZE, Extent, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, SubmissionHeader, SubmissionKind,
     encode_submission,
 };
 use std::vec;
@@ -3290,8 +3290,10 @@ fn drain_errors_maps_and_bounds_the_flags() {
     assert_eq!(drain(&[GL_INVALID_OPERATION, GL_OUT_OF_MEMORY], false), (ENOMEM, 3));
     assert_eq!(drain(&[GL_INVALID_OPERATION; 2], false), (EPROTO, 3));
     assert_eq!(drain(&[GL_OUT_OF_MEMORY; MAX_ERROR_FLAGS], false), (ENOMEM, MAX_ERROR_FLAGS + 1));
-    // A 17th flag is a fault in itself, whatever the first 16 were.
-    assert_eq!(drain(&[GL_OUT_OF_MEMORY; MAX_ERROR_FLAGS + 4], false), (EPROTO, MAX_ERROR_FLAGS + 1));
+    // A 17th flag is a fault in itself, whatever the first 16 were: of
+    // the renderer, not of a context (Task 3 review M4).
+    assert_eq!(drain(&[GL_OUT_OF_MEMORY; MAX_ERROR_FLAGS + 4], false),
+        (crate::backend::CHECK_TOO_MANY_FLAGS, MAX_ERROR_FLAGS + 1));
     assert_eq!(drain(&[], true), (EIO, 1));
 }
 
@@ -3495,6 +3497,52 @@ fn a_refused_read_faults_before_it_is_used() {
     let a = clear_and_read(1);
     assert_eq!(handle(&mut exec, &with_write(1, 10, &a), &a),
         vec![completion(CompletionKind::ContextLost, 1, 10, EPROTO)]);
-    assert_eq!(exec.backend().diags, vec!["kgpu: context 1 refused a call in seqno 0..10, commands 0..5: EPROTO".to_string()]);
+    assert_eq!(exec.backend().diags, vec!["kgpu: context 1 refused a call in seqno 10..10, commands 0..5: EPROTO".to_string()]);
     assert_eq!(exec.backend().checked.last().map(|&(_, ok)| ok), Some(false));
+}
+
+#[test]
+fn a_seventeenth_flag_faults_the_device_not_the_context() {
+    // Task 3 review M4: a renderer still answering errors after 16 reads
+    // is broken. The run's context is not charged (its loss reaches the
+    // guest as the device reset's), and nothing of the run is posted.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    let a = clear_and_read(1);
+    assert_eq!(handle(&mut exec, &with_write(1, 10, &a), &a), vec![]);
+    exec.backend_mut().flags.extend([GL_INVALID_OPERATION; crate::backend::MAX_ERROR_FLAGS + 1]);
+    end_pump(&mut exec);
+    assert!(exec.device_faulted());
+    assert_eq!(exec.backend().checked.last().map(|&(_, ok)| ok), Some(false));
+}
+
+#[test]
+fn destroy_and_fault_release_the_bindings_their_deletions_made() {
+    // Task 3 review I1: deleting a context's objects binds shared ones
+    // (the upload vertex array object); a release follows both deletions.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    let releases = exec.backend().releases.len();
+    handle(&mut exec, &control(SubmissionKind::ContextDestroy, 1), &[]);
+    let after_destroy = exec.backend().releases.len();
+    assert!(after_destroy > releases, "a destroy releases after its deletions");
+    let destroyed_at = exec.backend().calls.iter().rposition(|c| matches!(c, Call::DestroyContext { context: 1 })).unwrap();
+    assert!(*exec.backend().releases.last().unwrap() > destroyed_at);
+    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::ReadPixels { .. }).then_some(GL_INVALID_OPERATION));
+    let b = clear_and_read(2);
+    handle(&mut exec, &with_write(2, 11, &b), &b);
+    let faulted_at = exec.backend().calls.iter().rposition(|c| matches!(c, Call::DestroyContext { context: 2 })).unwrap();
+    assert!(*exec.backend().releases.last().unwrap() > faulted_at, "a fault's deletions are released too");
+}
+
+#[test]
+fn encode_completions_never_drops_one() {
+    // Task 3 review M7: completions that do not fit answer None, so
+    // ge_handle fails loudly instead of losing a waiter's answer.
+    let done = vec![completion(CompletionKind::ContextLost, 1, 2, EPROTO); 3];
+    let mut out = vec![0u8; 3 * COMPLETION_SIZE];
+    assert_eq!(crate::encode_completions(&mut out, &done), Some(3 * COMPLETION_SIZE));
+    assert_eq!(crate::encode_completions(&mut out[..2 * COMPLETION_SIZE], &done), None);
+    assert_eq!(crate::encode_completions(&mut out, &[]), Some(0));
 }

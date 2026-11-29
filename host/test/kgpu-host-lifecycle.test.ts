@@ -1380,6 +1380,76 @@ describe("WebGL 2 backend error checks (ruling G4)", () => {
   });
 });
 
+describe("Task 3 review fixes", () => {
+  const nullShell = async (exports: Record<string, unknown>) => {
+    const { GpuShell } = await import("../src/kgpu/gpu-worker");
+    const { createNullBackend } = await import("../src/kgpu/null-backend");
+    const failures: unknown[] = [];
+    const shell = new GpuShell({
+      type: "kandelo.kgpu.worker-init.v1", groupMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
+      submissions: ByteRing.create().buffer, completions: ByteRing.create().buffer, port: new MessageChannel().port1,
+      renderer: "null",
+    } as GpuWorkerInit, createNullBackend(), new WebAssembly.Memory({ initial: 1 }), error => failures.push(error));
+    let next = 16;
+    shell.attach({
+      ge_version: () => 2, ge_interface: () => 4, ge_alloc: (n: number) => { const at = next; next += n; return at; },
+      ge_handle: () => 0, ge_poll: () => 0, ge_pending: () => 0, ...exports,
+    } as never);
+    return { shell, failures };
+  };
+
+  it("ge_flush_device_fault_fails_the_worker (M3)", async () => {
+    // Wasm answers i32, so GE_DEVICE_FAULT (u32::MAX) arrives as -1.
+    const { shell, failures } = await nullShell({ ge_flush: () => -1 });
+    shell.pump();
+    expect(failures.map(String)).toEqual(["Error: kgpu device work refused a WebGL call"]);
+  });
+
+  it("check_each_call_drains_to_a_device_fault (M4)", () => {
+    // A renderer that keeps answering errors: the wrapper reads one flag
+    // past the executor's 16, so its drain faults the device, and leaves
+    // none in GL for the next owner.
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const inner = context.gl as unknown as Record<string, unknown>;
+    let flooding = false, reads = 0;
+    const gl = new Proxy(inner, {
+      get: (target, key) => key === "getError"
+        ? () => { if (flooding && reads < 40) { reads++; return 0x0502; } return 0; }
+        : Reflect.get(target, key),
+    });
+    const backend = createWebgl2Backend({ ...context, gl } as never, undefined, { checkEachCall: true });
+    expect(backend.createContext(1)).toBe(0);
+    flooding = true;
+    expect(backend.createTexture(1, 5, 0x0de1)).toBe(-EPROTO);
+    expect(reads).toBe(17);
+    let drained = 0;
+    for (; drained < 17 && backend.getError() !== 0; drained++);
+    expect(drained).toBe(17);
+  });
+
+  it("fresh_check_refuses_a_resolved_copy_that_differs (M8)", async () => {
+    const { assertFreshGpuExecutor } = await import("./support/kgpu-executor-fresh");
+    const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const root = mkdtempSync(join(tmpdir(), "kgpu-fresh-"));
+    try {
+      mkdirSync(join(root, "local-binaries"));
+      writeFileSync(join(root, "local-binaries/kandelo_gpu_executor32.wasm"), "fresh");
+      const resolved = join(root, "projected.wasm");
+      writeFileSync(resolved, "stale");
+      expect(() => assertFreshGpuExecutor(root, { verify: () => {}, resolved: () => resolved }))
+        .toThrow(/projected\.wasm, the executor Node loads, differs from the freshly built/);
+      expect(() => assertFreshGpuExecutor(root, { verify: () => { throw Error("stale"); }, resolved: () => resolved }))
+        .toThrow(/is missing or stale for this source tree/);
+      writeFileSync(resolved, "fresh");
+      expect(() => assertFreshGpuExecutor(root, { verify: () => {}, resolved: () => resolved })).not.toThrow();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("GPU worker handshake (Task 2 review M4)", () => {
   it("stale_executor_fails_naming_its_interface", async () => {
     const { GpuShell } = await import("../src/kgpu/gpu-worker");
@@ -1391,7 +1461,7 @@ describe("GPU worker handshake (Task 2 review M4)", () => {
     } as GpuWorkerInit, createNullBackend(), new WebAssembly.Memory({ initial: 1 }), () => {});
     // The same kgpu protocol, but an executor from before the shell
     // interface had a version (slice 5 Task 2), and one of another version.
-    expect(() => shell.attach({ ge_version: () => 2 } as never)).toThrow(/shell interface none, expected 3: a stale/);
-    expect(() => shell.attach({ ge_version: () => 2, ge_interface: () => 2 } as never)).toThrow(/shell interface 2, expected 3/);
+    expect(() => shell.attach({ ge_version: () => 2 } as never)).toThrow(/shell interface none, expected 4: a stale/);
+    expect(() => shell.attach({ ge_version: () => 2, ge_interface: () => 2 } as never)).toThrow(/shell interface 2, expected 4/);
   });
 });

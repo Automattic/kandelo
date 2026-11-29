@@ -198,6 +198,10 @@ export interface KgpuBackend {
    * run's own object or nothing bound, never another context's, and after
    * a failed check the next call binds everything again. */
   releaseBindings(): void;
+  /** A context run failed its check (`run_checked(0)`): forget any
+   * cached state a refused call may have left naming what GL never took,
+   * so it is all applied again (Task 3 review M5). */
+  forgetState(): void;
 }
 
 /** kgpu_stream::DrawState, field by field (stencil ops are [func, fail,

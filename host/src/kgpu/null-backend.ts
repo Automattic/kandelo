@@ -13,6 +13,7 @@ export function createNullBackend(): KgpuBackend {
   return {
     getError: () => 0,
     releaseBindings: () => {},
+    forgetState: () => {},
     createContext: () => -ENODEV,
     destroyContext: () => {},
     // Unreachable: no context can exist.

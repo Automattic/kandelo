@@ -1003,8 +1003,22 @@ struct Run {
 /// 1: protocol 2's fences (slice 5 Task 1). 2: readbacks named by
 /// `ReadTarget` (Task 2). 3: one error check per run: `get_error`,
 /// `release_bindings`, `run_checked` and `diag`, and `ge_handle`'s output
-/// capacity (Task 3).
-pub const GE_INTERFACE_VERSION: u32 = 3;
+/// capacity (Task 3). 4: `ge_handle` writes every completion a record
+/// decided, up to its capacity, and answers `-EFAULT` rather than drop
+/// one (Task 3 review M7).
+pub const GE_INTERFACE_VERSION: u32 = 4;
+
+/// Encode `done` into `out`, whole completions from the start; the bytes
+/// written, or `None` (writing nothing) if they do not all fit: a dropped
+/// completion would hang its waiter (Task 3 review M7).
+pub fn encode_completions(out: &mut [u8], done: &[Completion]) -> Option<usize> {
+    let len = done.len().checked_mul(wasm_posix_shared::kgpu::COMPLETION_SIZE)?;
+    let out = out.get_mut(..len)?;
+    for (bytes, completion) in out.chunks_exact_mut(wasm_posix_shared::kgpu::COMPLETION_SIZE).zip(done) {
+        wasm_posix_shared::kgpu::encode_completion(bytes, completion).ok()?;
+    }
+    Some(len)
+}
 
 /// What `ge_handle`, `ge_flush` and `ge_poll` answer once a device run has
 /// failed (`Executor::device_faulted`): the shell then reports the worker
@@ -1106,6 +1120,11 @@ impl<B: Backend> Executor<B> {
     fn begin(&mut self, owner: RunOwner, seqno: u64) {
         match &mut self.run {
             Some(run) if run.owner == owner => {
+                // A run that began at a control record (seqno 0) starts
+                // at its first submit (Task 3 review M6).
+                if run.first_seqno == 0 {
+                    run.first_seqno = seqno;
+                }
                 run.last_seqno = seqno;
                 run.last_command = 0;
                 return;
@@ -1129,7 +1148,7 @@ impl<B: Backend> Executor<B> {
     /// run that fails faults the device (review I1).
     fn end_run(&mut self) {
         let Some(run) = self.run else { return };
-        let status = self.backend.check();
+        let status = self.check();
         if status != 0 {
             self.refusal_diag(status);
         }
@@ -1144,6 +1163,21 @@ impl<B: Backend> Executor<B> {
                 }
             }
             RunOwner::Device => self.device_checked(status),
+        }
+    }
+
+    /// The backend's check (`drain_errors`). A renderer that leaves more
+    /// than `MAX_ERROR_FLAGS` flags is broken (Task 3 review M4): that
+    /// faults the device, never the run's context, and the run answers
+    /// `EIO` so nothing it produced is posted before the device resets.
+    fn check(&mut self) -> i32 {
+        match self.backend.check() {
+            backend::CHECK_TOO_MANY_FLAGS => {
+                self.backend.diag("kgpu: the renderer left more error flags than one check drains");
+                self.device_fault = true;
+                EIO
+            }
+            status => status,
         }
     }
 
@@ -1177,7 +1211,7 @@ impl<B: Backend> Executor<B> {
     /// program creation, reads), inside the current context run. A failure
     /// is the run's refusal, reported with the run's range.
     fn branch_check(&mut self) -> Result<(), i32> {
-        match self.backend.check() {
+        match self.check() {
             0 => Ok(()),
             status => {
                 self.refusal_diag(status);
@@ -1209,7 +1243,7 @@ impl<B: Backend> Executor<B> {
             self.end_run();
             return self.fault(context, seqno, status);
         };
-        let check = self.backend.check();
+        let check = self.check();
         if check != 0 {
             self.refusal_diag(check);
         }
@@ -1498,8 +1532,12 @@ impl<B: Backend> Executor<B> {
                 self.persistent -= live.footprint;
                 self.issued();
                 self.backend.destroy_context(h.context);
-                let status = self.backend.check();
+                let status = self.check();
                 self.device_checked(status);
+                // The deletions bound shared objects (the upload vertex
+                // array object among them): release them too (Task 3
+                // review I1), so nothing of this run's binds survives.
+                self.backend.release_bindings();
                 completion(CompletionKind::Retired, h, 0)
             }
             Some(State::Lost) => completion(CompletionKind::Retired, h, 0),
@@ -2015,8 +2053,9 @@ impl<B: Backend> Executor<B> {
             if live {
                 // The deletion is the context's last work, after its run's
                 // check: a refusal in it belongs to no context.
-                let status = self.backend.check();
+                let status = self.check();
                 self.device_checked(status);
+                self.backend.release_bindings();
             }
         }
         self.open.retain(|&(c, _)| c != context);

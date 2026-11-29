@@ -28,6 +28,7 @@ import { test, expect } from '../playwright-test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { resolveBinary } from '../../../host/src/binary-resolver';
+import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 
 const root = resolve(import.meta.dirname, '../../..');
 const PAIRS = 10_000;
@@ -36,6 +37,9 @@ const REPEATS = 20;
 let out: string;
 
 test.beforeAll(() => {
+    // The executor this spec serves must be the one this tree builds
+    // (Task 3 review M8), not a stale copy of the same interface.
+    assertFreshGpuExecutor(root);
     mkdirSync(join(root, '.scratch'), { recursive: true });
     out = mkdtempSync(join(root, '.scratch/kgpu-crossing-'));
     writeFileSync(join(out, 'executor.wasm'), readFileSync(resolveBinary('kandelo_gpu_executor32.wasm')));
@@ -52,6 +56,7 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
         const abi = await import(`/@fs${root}/host/src/generated/abi.ts`);
         const { createOffscreenWebgl2, createWebgl2Backend } = await import(`/@fs${root}/host/src/kgpu/webgl2-backend.ts`);
         const { GPU_EXECUTOR_INITIAL_PAGES, GPU_EXECUTOR_MAX_PAGES } = await import(`/@fs${root}/host/src/kgpu/protocol.ts`);
+        const { SHELL_INTERFACE_VERSION } = await import(`/@fs${root}/host/src/kgpu/gpu-worker.ts`);
         const F = abi.KGPU_RECORD_FIELDS;
         const CONTEXT = 1;
 
@@ -197,12 +202,19 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                 },
             });
             const e = instance.exports as unknown as {
+                ge_interface?(): number;
                 ge_alloc(len: number): number;
                 ge_handle(record: number, recordLen: number, stream: number, streamLen: number, out: number,
                     cap: number): number;
                 ge_flush(): number;
                 ge_poll(out: number, cap: number): number;
             };
+            // No shell attaches this executor, so it checks the interface
+            // itself: a stale build of the same protocol fails here.
+            const shellInterface = e.ge_interface?.() ?? 'none';
+            if (shellInterface !== SHELL_INTERFACE_VERSION) {
+                throw new Error(`executor has shell interface ${shellInterface}, expected ${SHELL_INTERFACE_VERSION}: a stale executor`);
+            }
             const place = (data: Uint8Array) => {
                 const ptr = e.ge_alloc(data.byteLength);
                 new Uint8Array(memory.buffer, ptr, data.byteLength).set(data);

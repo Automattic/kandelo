@@ -724,7 +724,7 @@ describe('kgpu run checks', () => {
    * from 0x10000. */
   async function shellOverDouble() {
     const double = createWebGL2Context() as unknown as KgpuWebgl2Context & {
-      gl: { refuseNext(name: string): void; callLog(): string[]; draws(): any[] };
+      gl: { refuseNext(name: string): void; callLog(): string[]; draws(): any[]; bindings(): any; buffers(): any[] };
     };
     const groupMemory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
     const group = new Uint8Array(groupMemory.buffer);
@@ -858,8 +858,67 @@ describe('kgpu run checks', () => {
     const again = w.submit(B, w.drawAndRead);
     expect(await w.pump()).toEqual([[KGPU_COMPLETION_RETIRED, B, again, 0, before + 1]]);
     const rebinds = w.double.gl.callLog().slice(calls);
-    for (const call of ['bindFramebuffer', 'useProgram', 'bindVertexArray', 'bindTexture']) expect(rebinds).toContain(call);
+    // A's draw applied the same fixed-function words B's had: only the
+    // forgotten cache (Task 3 review M5) makes B apply them, and its
+    // current values, again.
+    for (const call of ['bindFramebuffer', 'useProgram', 'bindVertexArray', 'bindTexture', 'viewport', 'vertexAttrib4f']) {
+      expect(rebinds).toContain(call);
+    }
     expect([...w.posted.at(-1).bytes]).toEqual(new Array(64).fill(0xa5));
+    w.close();
+  }, 120_000);
+
+  const ELEMENT_ARRAY_BUFFER = 0x8893, UNSIGNED_SHORT = 0x1403, RGBA4 = 0x8056, NO_SOURCE = 0xffff_ffff;
+
+  it('refused_element_bind_leaks_nothing', async () => {
+    // Task 3 review I1: element twins are stored through one upload vertex
+    // array object every context shares. A's element upload left its
+    // buffer bound there; B's refused element bind must not let B's bytes
+    // land in A's buffer.
+    const w = await shellOverDouble();
+    const A = 1, B = 2;
+    w.create(A); w.create(B);
+    w.submit(A, [[17, [2]], [19, [2, 6, STATIC_DRAW, NO_SOURCE, ELEMENT_ARRAY_BUFFER]]]);
+    await w.pump();
+    const aElements = w.double.gl.buffers().filter(b => b.type === 'element');
+    expect(aElements).toHaveLength(1);
+    w.group.fill(0xa5, 0x3000 + 16 * B, 0x3000 + 16 * B + 4);
+    w.double.gl.refuseNext('bindBuffer');
+    const bSeq = w.submit(B, [[17, [2]], [19, [2, 4, STATIC_DRAW, 4, ELEMENT_ARRAY_BUFFER]]]);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_CONTEXT_LOST, B, bSeq, -EPROTO, 0]]);
+    expect([...aElements[0].data]).toEqual([0, 0, 0, 0, 0, 0]);
+    w.close();
+  }, 120_000);
+
+  it('context_switch_binds_null', async () => {
+    // Task 3 review I2: once A's run has ended, GL holds nothing A bound
+    // at any point the backend caches, so B's first call finds only null.
+    // A's own vertex array object keeps its element binding: that is the
+    // object's state, and only A binds it.
+    const w = await shellOverDouble();
+    const A = 1;
+    w.create(A);
+    w.submit(A, [...w.setup(A, 0x11),
+      [17, [2]], [19, [2, 6, STATIC_DRAW, NO_SOURCE, ELEMENT_ARRAY_BUFFER]],
+      [37, [1, TEXTURE_2D, 5]], [39, [TRIANGLES, 3, UNSIGNED_SHORT, 2, 0]],
+      [21, [3]], [23, [3, RGBA4, 4, 4]], [31, [1, 0, 4, 5]]]);
+    const done = await w.pump();
+    expect(done.filter(c => c[0] === KGPU_COMPLETION_CONTEXT_LOST)).toEqual([]);
+    // Every point was in use by the run, so each release is exercised.
+    const log = w.double.gl.callLog();
+    for (const call of ['useProgram', 'bindVertexArray', 'bindBuffer', 'bindTexture', 'bindFramebuffer', 'bindRenderbuffer', 'getBufferSubData', 'drawElements']) {
+      expect(log).toContain(call);
+    }
+    const bound = w.double.gl.bindings();
+    expect(bound.program).toBeNull();
+    expect(bound.vertexArray).toBeNull();
+    expect(bound.buffers).toEqual([]);
+    expect(bound.defaultElement).toBeNull();
+    // Creation order: A's own vertex array object, then the upload one.
+    expect(bound.elements).toHaveLength(2);
+    expect(bound.elements[1]).toBeNull();
+    expect(bound.textures).toEqual([]);
+    expect([bound.drawFramebuffer, bound.readFramebuffer, bound.renderbuffer, bound.activeUnit]).toEqual([null, null, null, 0]);
     w.close();
   }, 120_000);
 

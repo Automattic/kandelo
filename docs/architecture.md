@@ -8090,11 +8090,21 @@ the presenter in later tasks).
   The backend caches the bindings GL holds (`held`), and a refused bind
   would leave that cache naming a binding GL never made. So at the end of
   every context run the executor has the backend bind nothing at every
-  cached point (`release_bindings`: program, vertex array object, array,
-  element and copy buffers, the texture units in use, framebuffers and the
-  renderbuffer). A refused bind in the next run then leaves only that
-  run's own object, or nothing, bound, never another context's, and the
-  next call binds afresh. A run's readbacks are staged in the shell and
+  cached point (`release_bindings`: program, vertex array object, array
+  and copy buffers, the element bindings of the default vertex array
+  object and of the upload one every context stores element buffers
+  through, the texture units in use, framebuffers and the renderbuffer).
+  A context's own vertex array object keeps its element binding, which is
+  that object's state and which only it binds. A destroy's and a fault's
+  deletions bind shared objects too, so a release follows them. A refused
+  bind in the next run then leaves only that run's own object, or
+  nothing, bound, never another context's, and the next call binds
+  afresh. After a failed check the backend also forgets its cached
+  fixed-function state and current attribute values, so a refused call
+  there cannot leave the next draw skipping state GL never took. A
+  renderer that still answers errors after the 16 flags one check drains
+  is broken: the 17th faults the device, not the run's context, and
+  `checkEachCall` drains the same way. A run's readbacks are staged in the shell and
   posted only when the executor reports its check passed (`run_checked`);
   a failed run's are dropped, and `aux` counts only posted readbacks. The
   check before a write into a BO a submission lists arrives with BOs

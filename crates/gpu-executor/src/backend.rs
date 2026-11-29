@@ -89,12 +89,18 @@ pub const GL_OUT_OF_MEMORY: u32 = 0x0505;
 /// answering errors after 16 reads is itself broken: the 17th is a fault.
 pub const MAX_ERROR_FLAGS: usize = 16;
 
+/// What `drain_errors` answers for a 17th flag: not an errno, since it is
+/// no context's refusal but a broken renderer, which the executor answers
+/// by faulting the device (Task 3 review M4).
+pub const CHECK_TOO_MANY_FLAGS: i32 = i32::MIN;
+
 /// Drain GL's error flags by reading `next` (`getError`) until it answers
 /// `GL_NO_ERROR`, at most `MAX_ERROR_FLAGS` times, and map what it found
 /// (ruling G4): 0 for none, `-ENOMEM` if any flag was `OUT_OF_MEMORY`,
-/// `-EPROTO` for any other flag or a 17th one, `-EIO` if the renderer is
-/// lost (`lost`, asked after the drain). Every backend's `check` is this
-/// rule over its own flags, so the mapping is decided once, here.
+/// `-EPROTO` for any other flag, `CHECK_TOO_MANY_FLAGS` for a 17th one,
+/// and `-EIO` if the renderer is lost (`lost`, asked after the drain).
+/// Every backend's `check` is this rule over its own flags, so the
+/// mapping is decided once, here.
 pub fn drain_errors(mut next: impl FnMut() -> u32, lost: impl Fn() -> bool) -> i32 {
     let mut status = 0;
     for read in 0..=MAX_ERROR_FLAGS {
@@ -103,7 +109,7 @@ pub fn drain_errors(mut next: impl FnMut() -> u32, lost: impl Fn() -> bool) -> i
             break;
         }
         if read == MAX_ERROR_FLAGS {
-            status = -(Errno::EPROTO as i32);
+            status = CHECK_TOO_MANY_FLAGS;
             break;
         }
         if flag == GL_OUT_OF_MEMORY {

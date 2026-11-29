@@ -362,6 +362,10 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   const bufferBindings = new Map<number, DoubleBuffer | null>();
   const defaultVertexArray = newVertexArray();
   let vertexArray = defaultVertexArray;
+  /** Every buffer created, in creation order. */
+  const createdBuffers: DoubleBuffer[] = [];
+  /** Every vertex array object created, in creation order. */
+  const vertexArrays: DoubleVertexArray[] = [];
   const current = Array.from({ length: MAX_VERTEX_ATTRIBS }, () => [0, 0, 0, 1]);
   /** The buffer bound to `target`: ELEMENT_ARRAY_BUFFER's is the bound
    * vertex array object's. */
@@ -549,7 +553,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       if (name === UNPACK_ALIGNMENT) unpackAlignment = value;
       else if (name !== PACK_ALIGNMENT) fail(INVALID_ENUM);
     },
-    createBuffer: (): DoubleBuffer => ({ data: new Uint8Array(0), usage: 0x88e4, type: null, deleted: false }),
+    createBuffer: (): DoubleBuffer => {
+      const buffer: DoubleBuffer = { data: new Uint8Array(0), usage: 0x88e4, type: null, deleted: false };
+      createdBuffers.push(buffer);
+      return buffer;
+    },
     deleteBuffer(buffer: DoubleBuffer | null) {
       if (!buffer) return;
       buffer.deleted = true;
@@ -605,7 +613,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       new Uint8Array(dst.buffer, dst.byteOffset, dst.byteLength)
         .set(buffer.data.subarray(srcByteOffset, srcByteOffset + dst.byteLength));
     },
-    createVertexArray: (): DoubleVertexArray => newVertexArray(),
+    createVertexArray: (): DoubleVertexArray => {
+      const vao = newVertexArray();
+      vertexArrays.push(vao);
+      return vao;
+    },
     deleteVertexArray(vao: DoubleVertexArray | null) {
       if (!vao) return;
       vao.deleted = true;
@@ -1160,6 +1172,22 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   const control = {
     refuseNext(name: string) { refusing.add(name); },
     callLog: (): string[] => log,
+    /** Every buffer created, in creation order, as GL holds it. */
+    buffers: (): DoubleBuffer[] => createdBuffers,
+    /** What GL holds bound now, at every binding point the backend uses:
+     * the program, the vertex array object (null for the default one),
+     * each buffer target, the default object's and every created object's
+     * element binding (in creation order), each unit's textures, the
+     * framebuffers, the renderbuffer and the active unit. */
+    bindings: () => ({
+      program: currentProgram,
+      vertexArray: vertexArray === defaultVertexArray ? null : vertexArray,
+      buffers: [...bufferBindings].filter(([, b]) => b !== null),
+      defaultElement: defaultVertexArray.element,
+      elements: vertexArrays.map(v => (v.deleted ? null : v.element)),
+      textures: [...textureBindings].filter(([, t]) => t !== null),
+      drawFramebuffer, readFramebuffer, renderbuffer, activeUnit,
+    }),
   };
   const strict = new Proxy(gl, {
     get(target, key) {

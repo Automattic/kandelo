@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join, resolve } from 'node:path';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
 import { resolveBinary } from '../../../host/src/binary-resolver';
+import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 import { buildProgramsFixture, requireBuiltFixtures } from './support/program-fixtures';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from './support/browser-memory-boundary';
 
@@ -26,6 +27,9 @@ let out: string;
 
 test.beforeAll(async () => {
     test.setTimeout(180000);
+    // The executor this spec serves must be the one this tree builds
+    // (Task 3 review M8), not a stale copy of the same interface.
+    assertFreshGpuExecutor(root);
     requireBuiltFixtures([program]);
     // .scratch/ is gitignored, so a fresh checkout may not have it yet.
     mkdirSync(join(root, '.scratch'), { recursive: true });
