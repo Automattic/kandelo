@@ -755,6 +755,32 @@ describe("WebGL 2 backend", () => {
     }
   });
 
+  it("program_compile_after_context_loss_is_eio_not_a_refusal: nothing is logged as WebGL's refusal", () => {
+    // Slice 4b Task 7: on Chromium the WebGL context was lost during a long
+    // dEQP performance case; the next compile then failed with an empty
+    // info log and was logged as "WebGL refused ... (vertex compile)",
+    // though the emitted shader was valid. A failure once the context is
+    // lost is the loss (EIO), which the GPU worker reports itself.
+    const { context, programs, inner } = programDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    let lostNow = false;
+    const lost = vi.spyOn(inner, "isContextLost").mockImplementation(() => lostNow);
+    const compile = vi.spyOn(inner, "compileShader").mockImplementationOnce(() => { lostNow = true; });
+    const status = vi.spyOn(inner, "getShaderParameter").mockReturnValueOnce(null);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(backend.createProgram(1, 7, VS, FS, [], [])).toBe(-EIO);
+      expect(logged).not.toHaveBeenCalled();
+      expect(programs.every(p => p.deleted)).toBe(true);
+    } finally {
+      logged.mockRestore();
+      status.mockRestore();
+      compile.mockRestore();
+      lost.mockRestore();
+    }
+  });
+
   it("uniform_uploads_set_the_named_program: by type, null locations ignored, the program GL held kept", () => {
     const { context, programs, inner } = programDouble();
     const gl = inner as unknown as { currentProgram(): unknown; getError(): number };

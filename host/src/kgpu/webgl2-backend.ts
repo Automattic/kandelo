@@ -952,6 +952,13 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       // developer of the guest driver finds it. Every refusal comes here,
       // with the stage it happened at.
       const refuse = (what: string, log: string | null) => {
+        // Once the renderer is lost every compile and link fails, with an
+        // empty log: that is the loss, which the GPU worker reports, not
+        // WebGL refusing what the driver emitted.
+        if (isLost()) {
+          release();
+          return -EIO;
+        }
         console.error(`kgpu: WebGL refused context ${context}'s program ${name} (${what}): ${log ?? ""}
 `
           + `--- vertex ---
@@ -959,7 +966,7 @@ ${vertex}
 --- fragment ---
 ${fragment}`);
         release();
-        return isLost() ? -EIO : -EPROTO;
+        return -EPROTO;
       };
       if (!program || made.some(shader => !shader)) {
         return refuse("create", `createProgram or createShader returned null (GL error ${gl.getError()})`);
