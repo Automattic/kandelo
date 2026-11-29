@@ -668,6 +668,12 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_kgpu_set_renderer is (i32)->() and takes one boolean scalar inside an immediate entry. No kernel pointer, borrowed range or scratch authority crosses it.",
   },
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.watchdogKgpu::kernel-export-direct-use::watchdog()",
+    disposition: "kernel-control",
+    count: 1,
+    why: "kernel_kgpu_watchdog is ()->(i32) inside an immediate entry: it reads the kernel's clock and answers a scalar. No kernel pointer, borrowed range or scratch authority crosses it.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.setKgpuDisplay::kernel-export-direct-use::set(1)",
     disposition: "kernel-control",
     count: 1,

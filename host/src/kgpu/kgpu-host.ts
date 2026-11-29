@@ -67,6 +67,10 @@ export interface KgpuKernelPort {
   complete(records: Uint8Array): number;
   /** The restart delay in ms the kernel decided, or -1 to stay down. */
   reset(): number;
+  /** The kernel's GPU hang watchdog (ruling F17): -1 when nothing
+   * forwarded is pending, 0 when the device is hung and must be reset,
+   * else the ms until it should be asked again. */
+  watchdog(): number;
   setRenderer(available: boolean): void;
 }
 
@@ -146,6 +150,9 @@ export class KgpuHost {
   #pumpAgain = false;
   /** The restart the kernel's delay scheduled, until it runs. */
   #restartTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The next time the kernel's hang watchdog is asked, while forwarded
+   * work is pending (ruling F17). The kernel decides; this only asks. */
+  #watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #completionBuffer = new Uint8Array(KGPU_COMPLETION_SIZE);
   readonly #stats = { workersStarted: 0, resets: 0, submittedBytes: 0, ringFullStalls: 0, completions: 0 };
 
@@ -205,6 +212,7 @@ export class KgpuHost {
     this.#state = "closed";
     if (this.#restartTimer !== null) clearTimeout(this.#restartTimer);
     this.#restartTimer = null;
+    this.#disarmWatchdog();
     const session = this.#session;
     this.#session = null;
     if (!session) return;
@@ -285,6 +293,7 @@ export class KgpuHost {
     session.failing = true;
     session.port.close();
     if (this.#session !== session) return;
+    this.#disarmWatchdog();
     this.#diagnostic(reason);
     this.#state = "resetting";
     this.#resetting = (async () => {
@@ -398,6 +407,8 @@ export class KgpuHost {
       const drained = await retryKernelEntryResult(() => kernel.drain());
       if (!live()) return;
       if (drained.byteLength === 0) break;
+      // Forwarded work is what the kernel's hang watchdog watches.
+      if (this.#watchdogTimer === null) this.#armWatchdog(s, 0);
       this.#noteWrites(s, drained);
       for (let at = 0; at < drained.byteLength; at += CHUNK_BYTES) {
         s.backlog.push(drained.subarray(at, Math.min(at + CHUNK_BYTES, drained.byteLength)));
@@ -408,6 +419,27 @@ export class KgpuHost {
     //    waits for its readbacks: their arrival schedules the next pump.
     if (s.held === null && !s.completions.idle()) this.#pumpAgain = true;
     if (doorbell) s.port.postMessage(null);
+  }
+
+  /** Ask the kernel's hang watchdog after `delay` ms, and obey it: a hung
+   * device fails this session, so the ordinary reset path (terminate the
+   * worker, then `kernel_kgpu_reset`, whose restart policy applies)
+   * recovers it; otherwise ask again when the kernel says. */
+  #armWatchdog(s: Session, delay: number): void {
+    this.#watchdogTimer = setTimeout(() => {
+      this.#watchdogTimer = null;
+      if (this.#session !== s || s.failing) return;
+      retryKernelEntryResult(() => this.#options.kernel.watchdog()).then(answer => {
+        if (this.#session !== s || s.failing || this.#watchdogTimer !== null) return;
+        if (answer === 0) this.#fail(s, "kgpu: GPU hang: the oldest forwarded submission made no progress for 10 s");
+        else if (answer > 0) this.#armWatchdog(s, answer);
+      }, error => this.#fail(s, `kgpu watchdog failed: ${String(error)}`));
+    }, delay);
+  }
+
+  #disarmWatchdog(): void {
+    if (this.#watchdogTimer !== null) clearTimeout(this.#watchdogTimer);
+    this.#watchdogTimer = null;
   }
 
   /** Remember where each drained submit's readbacks may land. The kernel

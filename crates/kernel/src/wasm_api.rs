@@ -16688,9 +16688,33 @@ pub extern "C" fn kernel_kgpu_drain(out_ptr: *mut u8, out_len: u32) -> u32 {
     if out_ptr.is_null() {
         return 0;
     }
+    // The hang watchdog starts watching each drained submission now; a
+    // host without a monotonic clock has no watchdog (see
+    // `kernel_kgpu_watchdog`).
+    let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok());
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    table.kgpu_drain(out) as u32
+    table.kgpu_drain(out, now.unwrap_or(0)) as u32
+}
+
+/// The GPU hang watchdog (Rust GPU slice 5 ruling F17), decided in the
+/// kernel at host monotonic time: -1 when no forwarded submission is
+/// pending (no check is needed until the host forwards one), 0 when the
+/// oldest has made no progress for `GPU_HANG_TIMEOUT_NS` (10 s), so the
+/// host must reset the device through its ordinary path (fail the GPU
+/// worker, then `kernel_kgpu_reset`), or the ms until the host should ask
+/// again. A hang is reported once per reset. Without a monotonic clock
+/// there is no watchdog (-1).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_watchdog() -> i32 {
+    let Some(now) = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()) else {
+        return -1;
+    };
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.kgpu_watchdog(&mut WasmHostIO, now) {
+        answer if answer <= 0 => answer as i32,
+        ns => i32::try_from((ns as u64).div_ceil(1_000_000)).unwrap_or(i32::MAX).max(1),
+    }
 }
 
 /// Apply `len` bytes of executor completion records (`wasm_posix_shared::kgpu`

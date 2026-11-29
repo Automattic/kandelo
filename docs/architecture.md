@@ -8115,6 +8115,31 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   never leaves the flag claiming it. `getGpuStatus()` on both embedders
   reports the GPU host's state, workers started and resets, for
   inspection.
+- **The GPU hang watchdog (ruling F17).** A GPU worker that hangs without
+  failing would otherwise hold every waiter forever, including a
+  submission parked uninterruptibly on another source's fence. The kernel
+  decides a hang: when the oldest forwarded submission has made no
+  progress for `GPU_HANG_TIMEOUT_NS` (10 s), measured from the later of
+  its forwarding (the host's drain) and the device's last retirement, so
+  a slow but progressing device never trips it. That is the Linux DRM
+  scheduler's rule: a job that does not complete within its timeout
+  resets the GPU (amdgpu's `lockup_timeout` is 10 s for graphics rings),
+  and each completion restarts the timer. `KgpuHost` asks
+  `kernel_kgpu_watchdog` once forwarded work is pending and again when
+  the kernel says (it answers -1 idle, 0 hung, or the ms until it would
+  be). A hang is written to the kernel log once, naming the context and
+  seqno, and the host resets the device through the ordinary path: it
+  fails the worker, then calls `kernel_kgpu_reset`, so contexts are
+  UNKNOWN, fences fail with `-EIO` and the restart policy applies. The
+  longest dEQP-GLES2 performance case measured after the F15 throttle
+  took 8.6 s in all (Chromium, `blend.dst_in`), so not even a whole case
+  approaches 10 s without a retirement; single submissions were not
+  timed. The submit-time park on foreign fences stays uninterruptible,
+  as Linux's execbuffer never fails a job with `EINTR` once its
+  dependencies are known: the request is the host's re-execution of a
+  program-extension call after `EAGAIN`, which has no restart path for a
+  signal handler to resume, and the driver's GL and EGL calls have no
+  `EINTR` to report. The watchdog is what bounds it.
 - **The guest.** The driver learns of a loss at a kgpu call it already
   makes. On `-EIO` it asks the context's status once and names the
   executor's errno in its one diagnostic; with
@@ -9267,6 +9292,11 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   natively with a software timeline's fence; its display-machine half,
   a KMS out-fence completing while the device is down, comes with
   Task 8a.
+- **The watchdog watches submissions only.** A GPU worker that hangs
+  with no submission in flight (only display work, Task 8a) is not yet
+  detected; display records join the watchdog when they exist. The
+  watchdog's host timer is a `setTimeout`, which a hidden browser tab
+  may slow, so a hang there can be detected late, never early.
 - **A display machine presents nothing yet.** Until slice 5 Tasks 8a and
   8b a kgpu display machine refuses the kernel worker's presenters but has
   no presenter of its own, and the GPU worker starts only with a

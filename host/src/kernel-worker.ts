@@ -3917,6 +3917,7 @@ export class CentralizedKernelWorker {
         drain: () => this.drainKgpu(),
         complete: records => this.completeKgpu(records),
         reset: () => this.resetKgpu(),
+        watchdog: () => this.watchdogKgpu(),
         setRenderer: available => this.setKgpuRenderer(available),
       },
       onDiagnostic: message => this.callbacks.onHostDiagnostic?.({ pid: 0, source: "kgpu", message }),
@@ -9690,6 +9691,19 @@ export class CentralizedKernelWorker {
    * still touch group memory. Parked waits are decided by the wake drain.
    * Returns the kernel's restart delay in ms, or -1 to stay down.
    */
+  /** The kernel's GPU hang watchdog (ruling F17): -1 nothing to watch, 0
+   * hung (reset the device), else the ms until it should be asked again. */
+  watchdogKgpu(): number {
+    let answer = -1;
+    this.#runImmediateKernelEntry("kgpu watchdog", entry => {
+      const watchdog = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_watchdog as (() => number) | undefined;
+      if (typeof watchdog !== "function") throw new Error("kernel has no kernel_kgpu_watchdog export");
+      answer = watchdog() | 0;
+      return undefined;
+    });
+    return answer;
+  }
+
   resetKgpu(): number {
     let delay = -1;
     this.#runImmediateKernelEntry("reset kgpu device", entry => {

@@ -2427,7 +2427,8 @@ pub mod abi {
     ///    each completion's `aux` counts the readbacks the kernel worker
     ///    writes first; the kgpu.v2 extension request (603) and its
     ///    descriptor; and `kernel_kgpu_reset` answers the restart delay in
-    ///    ms, or -1 to stay down; the `kernel_kgpu_set_display` export
+    ///    ms, or -1 to stay down; the `kernel_kgpu_watchdog` export (the
+    ///    GPU hang watchdog, ruling F17); the `kernel_kgpu_set_display` export
     ///    (kgpu display machines, kgpu BOs), and BO records whose payloads
     ///    are `kgpu::BoCreatePayload` and `kgpu::BoDestroyPayload` (Rust
     ///    GPU slice 5, one bump for parts 5a-5c).
@@ -2638,6 +2639,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_reset"),
         HostAdapterKernelExport::required("kernel_kgpu_set_display"),
         HostAdapterKernelExport::required("kernel_kgpu_set_renderer"),
+        HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_configure", 50, 51),
         HostAdapterKernelExport::optional_until("kernel_kms_cursor_read", 50, 51),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),

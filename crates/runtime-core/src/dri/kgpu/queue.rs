@@ -88,8 +88,9 @@ impl Outbox {
     }
 
     /// Copy whole records from the front of the outbox into `out`, then
-    /// admit backlog records into the freed room. Returns the bytes written.
-    pub fn drain(&mut self, out: &mut [u8]) -> usize {
+    /// admit backlog records into the freed room. Returns the bytes written;
+    /// `forwarded` is called with each drained submit's sequence number.
+    pub fn drain(&mut self, out: &mut [u8], mut forwarded: impl FnMut(u64)) -> usize {
         let mut written = 0;
         while let Some(front) = self.ready.front() {
             let len = front.bytes.len();
@@ -99,6 +100,9 @@ impl Outbox {
             out[written..written + len].copy_from_slice(&front.bytes);
             written += len;
             self.ready_bytes -= len;
+            if let Some(seqno) = front.submit {
+                forwarded(seqno);
+            }
             self.ready.pop_front();
         }
         self.refill();
@@ -161,10 +165,10 @@ mod tests {
             "order is kept behind the backlog"
         );
         let mut small = vec![0u8; 64];
-        assert_eq!(outbox.drain(&mut small), 0, "the first record does not fit");
+        assert_eq!(outbox.drain(&mut small, |_| {}), 0, "the first record does not fit");
         let mut out = vec![0u8; OUTBOX_CAPACITY];
-        assert_eq!(outbox.drain(&mut out), OUTBOX_CAPACITY - 8);
-        assert_eq!(outbox.drain(&mut out), 20);
+        assert_eq!(outbox.drain(&mut out, |_| {}), OUTBOX_CAPACITY - 8);
+        assert_eq!(outbox.drain(&mut out, |_| {}), 20);
         assert_eq!(&out[..16], &[2u8; 16]);
         assert_eq!(&out[16..20], &[3u8; 4]);
         assert!(outbox.fits(OUTBOX_CAPACITY));

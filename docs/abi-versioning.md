@@ -401,7 +401,8 @@ the program digest are unchanged. The kernel-host side changed and extends
 `HOST_ADAPTER_VERSION` 43: the `kernel_kgpu_set_display` export, and BO
 records whose payloads are `BoCreatePayload` (16 bytes) and
 `BoDestroyPayload` (8 bytes; the codec now lets `BoDestroy` carry a
-payload). The executor's `bo_create` and `bo_destroy` backend imports
+payload). Ruling F17's GPU hang watchdog adds the `kernel_kgpu_watchdog`
+export, extending 43 too. The executor's `bo_create` and `bo_destroy` backend imports
 raise the GPU shell interface to 5. The kgpu protocol stays 2, which
 defined both record kinds, and the command stream is unchanged.
 

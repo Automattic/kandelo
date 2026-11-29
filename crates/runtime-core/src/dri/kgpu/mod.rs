@@ -134,6 +134,16 @@ pub const RESTART_WINDOW_NS: u64 = 60_000_000_000;
 /// How long after a reset the host starts the new GPU worker.
 pub const RESTART_DELAY_MS: i32 = 100;
 
+/// The GPU hang watchdog's timeout (ruling F17): the device is hung when
+/// its oldest forwarded submission has made no progress for this long, and
+/// it is reset through the ordinary path. Linux's DRM scheduler does the
+/// same: a job that does not complete within its timeout triggers a GPU
+/// reset (amdgpu's `lockup_timeout` is 10 s for graphics rings), and the
+/// timer restarts whenever a job completes, so a slow but progressing ring
+/// never trips it. Measured from the later of the submission's forwarding
+/// and the device's last retirement, for the same reason.
+pub const GPU_HANG_TIMEOUT_NS: u64 = 10_000_000_000;
+
 /// A submission the executor has not retired: its frames stay pinned,
 /// and the BOs it lists stay alive (review focus 5).
 struct InFlight {
@@ -145,6 +155,9 @@ struct InFlight {
     /// `GEM_CLOSE` or exit while it runs cannot end the BO: its
     /// `BoDestroy` follows the retirement.
     bos: Vec<BoId>,
+    /// When the host drained the submission (host monotonic ns), or `None`
+    /// while it is still queued: the hang watchdog's start.
+    forwarded_ns: Option<u64>,
     /// The storage of each CPU BO the submission lists by extents. Holding
     /// it keeps those frames from being swept back into the pool; it is
     /// held, never read.
@@ -204,6 +217,12 @@ pub struct KgpuDevice {
     /// Every live kgpu BO (ruling G9), whose executor storage the device
     /// has asked for, or will at the restart replay.
     bos: BTreeMap<BoId, DeviceBo>,
+    /// When a submission last retired (host monotonic ns): progress, which
+    /// restarts the hang watchdog's timeout (ruling F17).
+    last_progress_ns: u64,
+    /// The watchdog has reported a hang; it reports nothing more until
+    /// the device is reset.
+    hung: bool,
 }
 
 impl Default for KgpuDevice {
@@ -224,7 +243,40 @@ impl KgpuDevice {
             replay_pending: false,
             fences: BTreeMap::new(),
             bos: BTreeMap::new(),
+            last_progress_ns: 0,
+            hung: false,
         }
+    }
+
+    /// The GPU hang watchdog (ruling F17), at host monotonic time
+    /// `now_ns`: -1 when no forwarded submission is pending (nothing to
+    /// watch), 0 when the oldest one has made no progress for
+    /// `GPU_HANG_TIMEOUT_NS` (reported once; the host then resets the
+    /// device through the ordinary path, failing its GPU worker and calling
+    /// `kernel_kgpu_reset`), else the ns until it would.
+    pub fn watchdog(&mut self, now_ns: u64) -> i64 {
+        if self.hung {
+            return -1;
+        }
+        let Some(forwarded) = self.in_flight.values().find_map(|work| work.forwarded_ns) else {
+            return -1;
+        };
+        let start = forwarded.max(self.last_progress_ns);
+        let due = start.saturating_add(GPU_HANG_TIMEOUT_NS);
+        if now_ns >= due {
+            self.hung = true;
+            return 0;
+        }
+        i64::try_from(due - now_ns).unwrap_or(i64::MAX)
+    }
+
+    /// The oldest forwarded submission the watchdog is watching, as
+    /// (context, seqno), for its diagnostic.
+    fn oldest_forwarded(&self) -> Option<(u32, u64)> {
+        self.in_flight
+            .iter()
+            .find(|(_, work)| work.forwarded_ns.is_some())
+            .map(|(seqno, work)| (work.context, *seqno))
     }
 
     /// Whether the host can render. Without a renderer, context creation
@@ -356,8 +408,16 @@ impl KgpuDevice {
     /// buffer of `OUTBOX_CAPACITY` bytes always takes at least one record.
     /// Freed room is announced with the hosts' broad retry, so a request the
     /// host is retrying after `EAGAIN` re-executes.
-    pub fn drain_outbox(&mut self, out: &mut [u8]) -> usize {
-        let written = self.queue.drain(out);
+    ///
+    /// Each drained submission is stamped with `now_ns` (host monotonic
+    /// time), when the hang watchdog starts watching it.
+    pub fn drain_outbox(&mut self, out: &mut [u8], now_ns: u64) -> usize {
+        let in_flight = &mut self.in_flight;
+        let written = self.queue.drain(out, |seqno| {
+            if let Some(work) = in_flight.get_mut(&seqno) {
+                work.forwarded_ns = Some(now_ns);
+            }
+        });
         if written != 0 {
             crate::wakeup::push_kgpu_outbox_changed();
         }
@@ -443,6 +503,7 @@ impl KgpuDevice {
         self.queue = Outbox::new();
         self.renderer_available = false;
         self.replay_pending = true;
+        self.hung = false;
         for id in self.contexts.ids() {
             if let Some(context) = self.contexts.get_mut(id) {
                 context.lost = true;
@@ -530,10 +591,14 @@ impl KgpuDevice {
             .filter(|(_, work)| work.context == record.context)
             .map(|(seqno, _)| *seqno)
             .collect();
+        let progressed = !retired.is_empty();
         for seqno in retired {
             if let Some(work) = self.in_flight.remove(&seqno) {
                 work.release(groups);
             }
+        }
+        if progressed {
+            self.last_progress_ns = self.last_progress_ns.max(u64::try_from(now_ns).unwrap_or(0));
         }
         // The context may be gone (destroyed, or its process exited); its
         // pins still had to be released above.
@@ -884,6 +949,7 @@ impl KgpuDevice {
             context: id,
             group: caller.group,
             pin,
+            forwarded_ns: None,
             bos: holds,
             cpu: entries
                 .iter()
@@ -1529,8 +1595,29 @@ impl ProcessTable {
     /// Copy whole queued records into `out` for the host GPU adapter;
     /// returns the bytes written, 0 once the outbox is empty. The host calls
     /// this until it returns 0, so a drain never kicks.
-    pub fn kgpu_drain(&mut self, out: &mut [u8]) -> usize {
-        self.kgpu_parts().0.drain_outbox(out)
+    pub fn kgpu_drain(&mut self, out: &mut [u8], now_ns: u64) -> usize {
+        self.kgpu_parts().0.drain_outbox(out, now_ns)
+    }
+
+    /// The GPU hang watchdog at host monotonic time `now_ns`
+    /// (`KgpuDevice::watchdog`): -1 idle, 0 hung, else ns until it would
+    /// be. A hang is written to the kernel log once, naming the submission.
+    pub fn kgpu_watchdog(&mut self, host: &mut dyn HostIO, now_ns: u64) -> i64 {
+        let device = self.kgpu_parts().0;
+        let oldest = device.oldest_forwarded();
+        let answer = device.watchdog(now_ns);
+        if answer == 0 {
+            let (context, seqno) = oldest.unwrap_or((0, 0));
+            crate::kmsg::klog(
+                host,
+                crate::kmsg::KlogSite::HostCapabilityUnavailable,
+                format_args!(
+                    "kgpu: GPU hang: context {context} seqno {seqno} made no progress for {} s; resetting the device",
+                    GPU_HANG_TIMEOUT_NS / 1_000_000_000
+                ),
+            );
+        }
+        answer
     }
 
     /// The host's GPU worker is proven gone: lose and release everything
@@ -1921,8 +2008,13 @@ mod tests {
         }
 
         fn drain(&mut self) -> Vec<u8> {
+            self.drain_at(0)
+        }
+
+        /// Drain as the host does at host monotonic time `now_ns`.
+        fn drain_at(&mut self, now_ns: u64) -> Vec<u8> {
             let mut out = vec![0u8; OUTBOX_CAPACITY];
-            let n = self.table.kgpu_parts().0.drain_outbox(&mut out);
+            let n = self.table.kgpu_parts().0.drain_outbox(&mut out, now_ns);
             out.truncate(n);
             out
         }

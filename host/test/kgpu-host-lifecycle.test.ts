@@ -108,7 +108,7 @@ function fakeShell(worker: MockWorkerHandle) {
 }
 
 function harness(memory: () => WebAssembly.Memory | null = (() => { const m = backing(); return () => m; })(),
-  { drained = [] as Uint8Array[], zombie = false, resetDelay = -1 } = {}) {
+  { drained = [] as Uint8Array[], zombie = false, resetDelay = -1, watchdogAnswers = [] as number[] } = {}) {
   const calls: string[] = [];
   const workers: MockWorkerHandle[] = [];
   const diagnostics: string[] = [];
@@ -126,6 +126,8 @@ function harness(memory: () => WebAssembly.Memory | null = (() => { const m = ba
     // so these cases see one session each unless they ask for a restart.
     reset: () => { calls.push("reset"); return resetDelay; },
     setRenderer: available => { calls.push(`renderer ${available}`); },
+    // Idle unless a case scripts the kernel's hang watchdog.
+    watchdog: () => { calls.push("watchdog"); return watchdogAnswers.shift() ?? -1; },
   };
   const host = new KgpuHost({
     renderer: "webgl2",
@@ -181,6 +183,24 @@ describe("KgpuHost lifecycle", () => {
     host.onKick();
     await settle();
     expect(workers).toHaveLength(1);
+  });
+
+  it("a_hung_device_is_reset_through_the_ordinary_path (F17)", async () => {
+    // The kernel's watchdog answers "ask again in 5 ms", then "hung": the
+    // host fails the session, terminates the worker and resets the
+    // device, as for any failed worker.
+    const { host, calls, workers, diagnostics } = harness(undefined, {
+      drained: [submitRecord(1, 5n, [[KGPU_ACCESS_WRITE, [[0x100, 8]]]])], watchdogAnswers: [5, 0],
+    });
+    host.onKick();
+    await settle();
+    for (let i = 0; i < 20 && calls.filter(c => c === "watchdog").length < 2; i++) await new Promise(r => setTimeout(r, 5));
+    workers[0]!.gone();
+    await settle();
+    expect(calls.filter(call => call === "watchdog")).toHaveLength(2);
+    expect(calls.filter(call => call === "reset")).toHaveLength(1);
+    expect(workers[0]!.terminations).toBe(1);
+    expect(diagnostics).toContain("kgpu: GPU hang: the oldest forwarded submission made no progress for 10 s");
   });
 
   it("resets once for a worker that errors and then exits", async () => {

@@ -352,3 +352,88 @@ fn restart_recreates_live_bos() {
     ]);
     assert_eq!(crate::dri::with_registry(|r| r.get(a).map(|bo| bo.refcount)), Some(1));
 }
+
+// --- The GPU hang watchdog (ruling F17) ---
+
+const T: u64 = GPU_HANG_TIMEOUT_NS;
+
+/// Retire `seqno` of `context` as the executor reports it at host
+/// monotonic time `now_ns`.
+fn retire_at<H: HostIO>(f: &mut Fixture<H>, context: u32, seqno: u64, now_ns: u64) {
+    let mut bytes = [0u8; abi::COMPLETION_SIZE];
+    encode_completion(&mut bytes, &Completion {
+        kind: CompletionKind::Retired, context, seqno, status: 0, aux: 0, time_us: 0,
+    }).unwrap();
+    let (device, groups) = f.table.kgpu_parts();
+    device.complete(groups, &bytes, now_ns as i64).unwrap();
+}
+
+fn watchdog<H: HostIO>(f: &mut Fixture<H>, now_ns: u64) -> i64 {
+    f.table.kgpu_watchdog(&mut f.host, now_ns)
+}
+
+#[test]
+fn gpu_hang_resets_after_the_timeout() {
+    let mut f = grouped();
+    let context = f.create();
+    let (_, seqno) = f.submit(context, 0);
+    let fence = f.export(context, seqno).unwrap();
+    assert_eq!(watchdog(&mut f, 5 * T), -1, "work still queued is not the GPU's yet");
+    f.drain_at(1_000);
+    assert_eq!(watchdog(&mut f, 1_000), T as i64);
+    assert_eq!(watchdog(&mut f, 1_000 + T - 1), 1);
+    // No progress for the whole timeout: a hang, reported once.
+    assert_eq!(watchdog(&mut f, 1_000 + T), 0);
+    assert_eq!(watchdog(&mut f, 1_000 + 2 * T), -1);
+    // The host resets the device through the ordinary path.
+    assert_eq!(f.table.kgpu_reset(1_000 + T), RESTART_DELAY_MS);
+    assert_eq!(f.status(context), Ok((-(Errno::EIO as i32), wasm_posix_shared::kgpu::KGPU_RESET_UNKNOWN)));
+    assert_eq!(f.fence_of(fence).status().get_status(), -(Errno::EIO as i32));
+    assert_eq!(f.pinned(), 0);
+    // The restarted device is watched afresh.
+    f.table.kgpu_set_renderer(true);
+    let again = f.create();
+    let (_, _) = f.submit(again, 0);
+    f.drain_at(2 * T);
+    assert_eq!(watchdog(&mut f, 2 * T), T as i64);
+}
+
+#[test]
+fn slow_progressing_device_does_not_trip() {
+    // Each retirement restarts the timeout, as each job completion restarts
+    // the DRM scheduler's: a long backlog that keeps retiring is not hung.
+    let mut f = grouped();
+    let context = f.create();
+    let seqnos: Vec<u64> = (0..3).map(|_| f.submit(context, 0).1).collect();
+    f.drain_at(0);
+    retire_at(&mut f, context, seqnos[0], 8_000_000_000);
+    assert_eq!(watchdog(&mut f, 12_000_000_000), 6_000_000_000, "8 s + 10 s");
+    retire_at(&mut f, context, seqnos[1], 16_000_000_000);
+    assert!(watchdog(&mut f, 25_000_000_000) > 0, "26 s total, but progress at 16 s");
+    // The last one then makes no progress for the whole timeout.
+    assert_eq!(watchdog(&mut f, 26_000_000_000), 0);
+}
+
+#[test]
+fn parked_submitter_released_by_hang_reset() {
+    // The reviewer's case: a submission parked (uninterruptibly) on a
+    // foreign fence while the GPU worker hangs undetected. The watchdog
+    // resets the device, and the parked request, re-executed, answers EIO
+    // instead of waiting forever.
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (handle, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let context = f.create();
+    let (_, busy) = f.submit(context, 0);
+    f.drain_at(0);
+    let mut timeline = SwTimeline::new("sw_sync", Timeline::Static("never"));
+    let writer = timeline.create_fence(1, 0);
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&writer, Usage::Write));
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EAGAIN));
+    assert!(crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
+    assert_eq!(watchdog(&mut f, T), 0, "submission {busy} hung");
+    f.table.kgpu_reset(T);
+    assert_eq!(submit_v2(&mut f, context, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0, Err(Errno::EIO));
+    assert!(!crate::dri::implicit_sync::waits_uninterruptibly(f.pid, f.pid));
+}
