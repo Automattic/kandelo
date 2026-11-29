@@ -24,6 +24,35 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 4b Task 3: uniforms (Firefox only)
+
+Run 2026-11-28 at commit `f337b01167` (slice 4b Task 3: `glUniform*`,
+`glUniformMatrix*` and `glGetUniform*` modeled per executable), on
+Playwright headless Firefox, 25-case chunks, `KANDELO_CTS_MAX_ATTEMPTS=60`.
+Artifacts: `deqp-gles2` `7798a662…` (16,898,149 B), kernel `4acf95a6…`,
+GPU executor `9b0ffccd…`, `libkandelo_gl.a` `e2dfa841…` (1,639,852 B).
+The rendering families still need draws (Task 5), so only the uniform
+query groups of `functional.uniform_api.value` were selected
+(`initial.get_uniform`, `assigned.by_pointer.get_uniform`,
+`assigned.by_value.get_uniform`), with the families whose crashes were
+uniform stubs in slice 4a.
+
+| Family | Cases | Firefox P / F / NS / C |
+|---|---:|---|
+| `functional.negative_api.shader` | 36 | 36 / 0 / 0 / 0 |
+| `functional.uniform_api.value.*.get_uniform` | 516 | 516 / 0 / 0 / 0 |
+| `functional.state_query.shader` | 39 | 39 / 0 / 0 / 0 |
+| `functional.negative_api.state` | 31 | 31 / 0 / 0 / 0 |
+| `functional.uniform_api.info_query` | 159 | 159 / 0 / 0 / 0 |
+| **Total** | 781 | 781 / 0 / 0 / 0 |
+
+No case timed out or went missing. Every slice 4a crash in these families
+(the 19 `negative_api.shader.uniform*`, the 6
+`state_query.shader.uniform_value_*` and the two
+`negative_api.state.get_uniform{f,i}v`) now passes. WebKit and Chromium
+were not run for this task, nor the `render` groups of
+`uniform_api.value`, `basic_array_assign_*` or `unused_uniforms`.
+
 ### Slice 4a acceptance
 
 Slice 4a's acceptance run, 2026-11-28 at commit `7f8c56a00b` (slice 4a:
@@ -369,9 +398,9 @@ These are open limits of the stack or of this record, not results.
   no shipped image opens the kgpu device yet. Slice 3 added GPU-worker
   objects with their own lifetimes, so it is due when slice 6 moves the
   demos.
-- **Drawing is slice 4b.** Shaders and programs are modeled (slice 4a),
-  but every uniform and draw entry point aborts (decision D3), so dEQP's
-  rendering families are not run.
+- **Drawing is slice 4b.** Shaders, programs (slice 4a) and uniforms
+  (slice 4b Task 3) are modeled, but the draw entry points abort (decision
+  D3), so dEQP's rendering families are not run.
 
 ## Defects found and fixed
 
