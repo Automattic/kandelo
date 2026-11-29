@@ -66,6 +66,8 @@ fi
 
 required_items=(
     local-binaries/kernel.wasm
+    local-binaries/test-fixtures/wasm32/kms-cursor.wasm
+    local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm
     host/wasm/rootfs.vfs.zst
     examples/gencat.wasm
     examples/pthread_channel_reuse_test.wasm
