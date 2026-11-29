@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from "../playwright-test";
+import { expect, type Locator, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -171,6 +172,8 @@ function fixtureSha256(name: string): string {
 test("ffmpeg encodes and decodes bit-exactly in a browser machine", async ({ page }) => {
   test.setTimeout(600_000);
   await open(page, "shell");
+  await expect(page.locator(".kshell-host:visible .xterm-rows").first())
+    .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 120_000 });
   // The terminal shows rows, not bytes, so compare digests computed in the
   // machine: the framecrc text must equal the committed fixture exactly.
   const enc = await runTerminalCommand(page,
