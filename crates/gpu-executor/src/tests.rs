@@ -2794,7 +2794,11 @@ fn draw_records_follow_webgl() {
         (Command::TextureBind { unit: 0, target: tex::TEXTURE_2D, texture: 9 }, ENOENT),
         (Command::Draw { mode: 7, first: 0, count: 3 }, EINVAL),
         (tri(1, draw::MAX_VERTICES), EINVAL),
-        (indexed(1, 0x1405, 2, 0), EINVAL),
+        // GL_INT is no index type; UNSIGNED_INT (widened by the driver) is,
+        // with its own alignment and size.
+        (indexed(1, 0x1404, 2, 0), EINVAL),
+        (indexed(1, draw::UNSIGNED_INT, 2, 2), EINVAL),
+        (indexed(3, draw::UNSIGNED_INT, 2, 0), EINVAL),
         (indexed(1, draw::UNSIGNED_SHORT, 2, 1), EINVAL),
         // Review focus 5: indices past the store.
         (indexed(4, draw::UNSIGNED_SHORT, 2, 2), EINVAL),
@@ -2807,6 +2811,10 @@ fn draw_records_follow_webgl() {
         assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, status), "{command:?}");
         assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{command:?}");
     }
+    // Widened indices: two UNSIGNED_INT indices fill buffer 2's 8 bytes.
+    let mut exec = draw_ready();
+    let wide = Command::DrawIndexed { mode: draw::TRIANGLES, count: 2, type_: draw::UNSIGNED_INT, buffer: 2, offset: 0 };
+    assert_eq!(run(&mut exec, 7, 2, &encode(&[wide])), completion(CompletionKind::Retired, 7, 2, 0));
     // A draw needs a target and a program in use.
     for setup in [Command::SurfaceBind { surface: 0 }, Command::ProgramUse { program: 0 }] {
         let mut exec = draw_ready();

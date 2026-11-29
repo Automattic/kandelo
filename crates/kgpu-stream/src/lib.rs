@@ -116,7 +116,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 14;
+pub const KGPU_STREAM_VERSION: u16 = 15;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -837,18 +837,24 @@ pub mod draw {
     pub const TRIANGLES: u32 = 4;
     pub const UNSIGNED_BYTE: u32 = 0x1401;
     pub const UNSIGNED_SHORT: u32 = 0x1403;
-    /// §2.8's index types (`UNSIGNED_INT` needs `GL_OES_element_index_uint`,
-    /// which the driver does not expose).
+    pub const UNSIGNED_INT: u32 = 0x1405;
+    /// §2.8's index types an application may draw with (`UNSIGNED_INT`
+    /// needs `GL_OES_element_index_uint`, which the driver does not
+    /// expose).
     pub const INDEX_TYPES: [u32; 2] = [UNSIGNED_BYTE, UNSIGNED_SHORT];
     /// The largest `first + count` of a draw, and `count` of an indexed
     /// one: WebGL takes them as `GLint` and `GLsizei`.
     pub const MAX_VERTICES: u32 = i32::MAX as u32;
 
-    /// The bytes of one index of `type_`.
+    /// The bytes of one index of `type_`, a type a `DrawIndexed` may
+    /// carry: `INDEX_TYPES`, and `UNSIGNED_INT`, which the driver sends
+    /// only for indices it widened (WebGL 2 always restarts primitives at
+    /// the type's largest index, which GLES 2.0 draws as a vertex).
     pub const fn index_size(type_: u32) -> Option<u32> {
         match type_ {
             UNSIGNED_BYTE => Some(1),
             UNSIGNED_SHORT => Some(2),
+            UNSIGNED_INT => Some(4),
             _ => None,
         }
     }
@@ -2802,6 +2808,19 @@ mod tests {
         let mut v13 = buf[..n].to_vec();
         v13[4..6].copy_from_slice(&13u16.to_le_bytes());
         assert_eq!(decode(&v13).err(), Some(StreamError::BadVersion));
+    }
+
+    #[test]
+    fn rejects_version_14_stream() {
+        // v15: a DrawIndexed may carry UNSIGNED_INT indices the driver
+        // widened, which a v14 executor refuses.
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v14 = buf[..n].to_vec();
+        v14[4..6].copy_from_slice(&14u16.to_le_bytes());
+        assert_eq!(decode(&v14).err(), Some(StreamError::BadVersion));
+        assert_eq!(draw::index_size(draw::UNSIGNED_INT), Some(4));
+        assert!(!draw::INDEX_TYPES.contains(&draw::UNSIGNED_INT));
     }
 
     #[test]

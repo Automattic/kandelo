@@ -8317,7 +8317,13 @@ vertices `[0, last]` at their own numbers, since WebGL 2 has no base
 vertex. Client indices, and buffer indices at an offset that is not a
 multiple of the index size (WebGL refuses it), are staged into the
 context's index staging buffer, whose store is created with the element
-target hint. A sampled texture that is not complete for sampling (§3.8.2)
+target hint. WebGL 2 always restarts a primitive at the index type's
+largest value (WebGL 2.0 §5.18), which GLES 2.0 draws as a vertex, so a
+draw whose largest index is 255 (`GL_UNSIGNED_BYTE`) or 65535
+(`GL_UNSIGNED_SHORT`) stages its indices widened to the next type; the
+executor accepts `GL_UNSIGNED_INT` in `DrawIndexed` for these alone
+(stream version 15), and the application still cannot draw with it.
+A sampled texture that is not complete for sampling (§3.8.2)
 binds texture 0, for which the executor binds a 1x1 (0, 0, 0, 1) texture of
 the target; a destroyed texture leaves its units black in both the model of
 what was sent and the backend. A sampled texture that is the color image

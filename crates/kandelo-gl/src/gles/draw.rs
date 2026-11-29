@@ -652,7 +652,7 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
         // program, uniforms and arrays are queued, so a GL_OUT_OF_MEMORY
         // leaves nothing of the draw behind.
         if let Some((type_, count, source)) = &mut plan.indexed {
-            if let Err(error) = stage_indices(c, dev, *type_, *count, source) {
+            if let Err(error) = stage_indices(c, dev, type_, *count, source, hi) {
                 c.gl.set_error(error);
                 return None;
             }
@@ -732,18 +732,54 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
 }
 
 /// Makes `source` a staged copy (`Indices::Client`) when WebGL cannot read
-/// it in place: an element-buffer offset that is not a multiple of the
-/// index size is copied from the driver's copy of the buffer, only the
-/// draw's `count` indices, through fallible staging. Also checks that the
-/// index staging buffer exists or can be named, so `upload_indices`
-/// cannot fail once the draw's other records are queued.
-fn stage_indices(c: &mut Context, dev: &mut impl Device, type_: GLenum, count: u32, source: &mut Indices) -> Result<(), GLenum> {
-    let size = draw::index_size(type_).expect("checked") as usize;
-    if let Indices::Buffer { buffer, offset } = *source {
-        if offset % size == 0 {
-            return Ok(());
+/// it in place:
+///
+/// - an element-buffer offset that is not a multiple of the index size is
+///   copied from the driver's copy of the buffer, only the draw's `count`
+///   indices, through fallible staging;
+/// - indices whose largest, `hi`, is the type's largest value are widened
+///   to the next type (`GL_UNSIGNED_BYTE` to `GL_UNSIGNED_SHORT`,
+///   `GL_UNSIGNED_SHORT` to `GL_UNSIGNED_INT`), and `type_` with them:
+///   WebGL 2 always restarts the primitive at that index (WebGL 2.0 §5.18,
+///   ES 3.0.6 §2.9.1 `PRIMITIVE_RESTART_FIXED_INDEX`), where GLES 2.0
+///   draws it as a vertex. The wider type's largest value never occurs.
+///
+/// Also checks that the index staging buffer exists or can be named, so
+/// `upload_indices` cannot fail once the draw's other records are queued.
+fn stage_indices(
+    c: &mut Context,
+    dev: &mut impl Device,
+    type_: &mut GLenum,
+    count: u32,
+    source: &mut Indices,
+    hi: u32,
+) -> Result<(), GLenum> {
+    let size = draw::index_size(*type_).expect("checked") as usize;
+    let widen = (*type_ == GL_UNSIGNED_BYTE && hi == 0xff) || (*type_ == GL_UNSIGNED_SHORT && hi == 0xffff);
+    let staged = match *source {
+        Indices::Buffer { offset, .. } if offset % size == 0 && !widen => return Ok(()),
+        Indices::Buffer { .. } | Indices::Client(_) if !widen => None,
+        _ => Some(2 * size),
+    };
+    let bytes = count as usize * size;
+    if let Some(wide) = staged {
+        let mut out = c.stage(dev, || format::staging(count as usize * wide))?;
+        let data: &[u8] = match source {
+            Indices::Buffer { buffer, offset } => {
+                &c.gl.buffer(*buffer).contents().expect("read back above")[*offset..*offset + bytes]
+            }
+            Indices::Client(copy) => copy,
+        };
+        for index in data.chunks_exact(size) {
+            if size == 1 {
+                out.extend_from_slice(&u16::from(index[0]).to_le_bytes());
+            } else {
+                out.extend_from_slice(&u32::from(u16::from_le_bytes([index[0], index[1]])).to_le_bytes());
+            }
         }
-        let bytes = count as usize * size;
+        *type_ = if size == 1 { GL_UNSIGNED_SHORT } else { kgpu_stream::draw::UNSIGNED_INT };
+        *source = Indices::Client(out);
+    } else if let Indices::Buffer { buffer, offset } = *source {
         let copy = {
             let mut out = c.stage(dev, || format::staging(bytes))?;
             let contents = c.gl.buffer(buffer).contents().expect("read back above");

@@ -132,8 +132,9 @@
 //!   and texture 0 (the unit samples (0, 0, 0, 1)) or a live texture of
 //!   that target (`ENOENT`, `EINVAL`). A `Draw` or `DrawIndexed` has a
 //!   mode of `draw::MODES`, at most `draw::MAX_VERTICES` vertices, a bound
-//!   target and a program in use; an indexed draw's type is one of
-//!   `draw::INDEX_TYPES`, its offset a multiple of the index size and its
+//!   target and a program in use; an indexed draw's type is one
+//!   `draw::index_size` knows (`draw::INDEX_TYPES`, or `UNSIGNED_INT` for
+//!   indices the driver widened), its offset a multiple of the index size and its
 //!   indices inside its buffer's store, and the draw makes the buffer's
 //!   element twin. Each violation is `EINVAL`. Whether each enabled array
 //!   covers the vertices the draw reads the executor does not decide: the

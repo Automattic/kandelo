@@ -994,3 +994,45 @@ fn non_finite_polygon_offsets_are_sent_finite() {
     let want = DrawState { polygon_offset: [0.0, f32::MIN], ..DrawState::INITIAL };
     assert_eq!(draw_records(&sent_since(&mut g, from))[0], Command::DrawState(want));
 }
+
+#[test]
+fn restart_valued_indices_are_widened() {
+    // WebGL 2 always restarts a primitive at the index type's largest
+    // value (WebGL 2.0 §5.18); GLES 2.0 draws that index as a vertex. A
+    // draw that uses it gets its indices widened to the next type, whose
+    // largest value never occurs; other draws keep theirs.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    program(&mut g);
+    let client = vec![0f32; 65536 * 4];
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, client.as_ptr() as usize);
+    enable(&mut g, 0, true);
+    for (type_, indices, wide_type, wide) in [
+        (GL_UNSIGNED_BYTE, vec![0u8, 255, 7], GL_UNSIGNED_SHORT, [0u16, 255, 7].iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>()),
+        (
+            GL_UNSIGNED_SHORT,
+            [1u16, 65535, 2].iter().flat_map(|i| i.to_le_bytes()).collect(),
+            kgpu_stream::draw::UNSIGNED_INT,
+            [1u32, 65535, 2].iter().flat_map(|i| i.to_le_bytes()).collect(),
+        ),
+    ] {
+        let from = g.dev.log().len();
+        let reads = g.dev.reads().len();
+        unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, type_, indices.as_ptr().cast()) };
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+        let sent = sent_since(&mut g, from);
+        let Some(&Command::DrawIndexed { buffer, type_: sent_type, offset: 0, count: 3, .. }) = sent.last() else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(sent_type, wide_type);
+        let size = wide.len() as u32;
+        assert!(sent.contains(&Command::BufferSubData { buffer, offset: 0, size, src: 0 })
+            || sent.iter().any(|c| matches!(c, Command::BufferSubData { buffer: b, offset: 0, size: s, .. } if *b == buffer && *s == size)), "{sent:?}");
+        assert!(g.dev.reads()[reads..].contains(&wide));
+    }
+    // Below the largest value, indices are sent as they are.
+    let from = g.dev.log().len();
+    let small = [0u8, 254, 7];
+    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_BYTE, small.as_ptr().cast()) };
+    let sent = sent_since(&mut g, from);
+    assert!(matches!(sent.last(), Some(Command::DrawIndexed { type_: GL_UNSIGNED_BYTE, .. })), "{sent:?}");
+}
