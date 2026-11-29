@@ -158,7 +158,8 @@ The machine was shared with other sessions' jobs throughout.
   - Every case passed, then the WebGL context was lost 150 s and 300 s
     after the last case started. This reproduced on a rerun of both
     chunks.
-  - The cause is the stack's retirement rule. A submission retires when
+  - The likely cause, not shown by a reproduction, is the stack's
+    retirement rule. A submission retires when
     the executor has issued it to WebGL, not when the GPU has finished it,
     so `glFinish` returns before the work is complete (ES 2.0.25 §5.1
     requires completion). dEQP's performance calibration therefore queues
@@ -882,8 +883,8 @@ These are open limits of the stack or of this record, not results.
   about 31 µs on Chromium, 28 µs on Firefox and 7 µs on WebKit, 89% to 98%
   of a uniform upload and draw
   ([measurement](../measurements/2026-11-29-kgpu-draw-crossing.md)).
-  Draw-heavy dEQP cases are slow for this, and the whole `performance`
-  group takes about 22 s a case. A change to the checks needs a ruling,
+  Draw-heavy dEQP cases are likely slow for this. The `performance` group
+  takes about 22 s a case; that time was not profiled. A change to the checks needs a ruling,
   since they keep one context's refused call from reaching another's.
 - **`glFinish` returns before the GPU finishes.** A submission retires
   when the GPU worker has issued it to WebGL, so `glFinish` returns before

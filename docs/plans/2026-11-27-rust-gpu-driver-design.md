@@ -391,8 +391,9 @@ reviewed series.
    ([plan](2026-11-28-rust-gpu-slice4b-plan.md), scope rulings F1-F7 in
    its header, F8b-F12 in its ledger) added the GLSL ES 3.00 emitter,
    executor programs, uniforms, vertex arrays with S15's buffer twins,
-   draws and the full draw state. The whole dEQP-GLES2 suite ran on
-   Firefox, WebKit and Chromium
+   draws and the full draw state. dEQP-GLES2 ran on Firefox, WebKit and
+   Chromium, every group whole but `performance`, of which 113 of 1,783
+   cases were sampled
    ([results](../graphics/kgpu-conformance.md)). How each obligation
    above was met, and where the build departed from the plan:
    - **Uniform state belongs to the executable,** as planned. Each link's

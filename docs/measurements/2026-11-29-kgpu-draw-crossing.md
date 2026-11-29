@@ -132,7 +132,9 @@ Summary, as the median of the run medians (spread):
   check. The pairs give the same within the spread: (pair − pair without
   the check) / 2 is 29.1, 6.4 and 31.5 µs.
 - **Firefox's spread** comes from runs 1 and 2, which ran at a load of 10
-  to 14. Runs 3 to 5 are within 5,000 ns of each other.
+  to 14. Runs 3 to 5 are within 5,000 ns of each other, and the median of
+  all five is run 3's, so the Firefox figures are those of the quieter
+  runs; the loaded runs only widen the spread.
 - **The uniform upload without its check** costs the pair minus the draw,
   both without `getError`: 648 ns on Firefox, 354 ns on WebKit and 280 ns
   on Chromium.

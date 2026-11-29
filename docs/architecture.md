@@ -8388,14 +8388,20 @@ executor accepts `GL_UNSIGNED_INT` in `DrawIndexed` for these alone
 Client indices, and indices at an unaligned offset, are staged widened
 per draw. Indices at an aligned offset of an element buffer are read from
 the buffer's widened copy (`buffer::Widened`), an executor buffer of its
-own holding the whole store widened. It is made at the first such draw,
-uploaded again only after `glBufferData` or `glBufferSubData` changes the
-store, and destroyed with the buffer. Before Task 7 these were restaged at
+own holding the whole store widened. It is made at the first such draw.
+`glBufferSubData` widens only the indices it changes into the copy, so
+streamed index updates cost their own size; `glBufferData` destroys the
+copy, so a re-specified store holds no executor memory for indices it may
+not widen again; deleting the buffer destroys it too. Draws that alternate
+the index type on one store re-widen the whole store at each change of
+type. Before Task 7 these were restaged at
 every draw too, each copy held until its draw retired; dEQP's shader
 performance cases, which draw a 256x256 grid many times between waits, ran
 the heap out (`GL_OUT_OF_MEMORY`). A store too large to widen within
-64 MiB, or no executor buffer name left for the copy, falls back to
-staging the draw's own indices.
+64 MiB, no executor buffer name left for the copy, or a driver heap that
+cannot stage the whole store widened even after reclaiming retired
+submissions, falls back to staging the draw's own indices, so the copy
+never fails a draw whose own indices fit.
 A sampled texture that is not complete for sampling (§3.8.2)
 binds texture 0, for which the executor binds a 1x1 (0, 0, 0, 1) texture of
 the target; a destroyed texture leaves its units black in both the model of
@@ -8667,8 +8673,10 @@ active by static use but WebGL finds inactive (used only by a function
 to null. In both cases the driver keeps the value in its model and the
 backend ignores the upload. glslang validates and links every emitted
 program of dEQP's shader corpus, 1,795 in all, and checks the
-reflection both ways (`tests/emit_oracle.rs`). In the whole dEQP-GLES2
-runs on Firefox, WebKit and Chromium, no engine refused an emitted program
+reflection both ways (`tests/emit_oracle.rs`). In the dEQP-GLES2 runs on
+Firefox, WebKit and Chromium (every group but `performance`, of whose
+1,783 cases 113 were sampled, so most of its `compiler` and `shader`
+subgroups did not run), no engine refused an emitted program
 for a reason in the program. The only refusals were two compiles on
 Chromium that failed with empty logs just before its WebGL context was
 lost ([kgpu conformance](graphics/kgpu-conformance.md)).
@@ -8872,8 +8880,10 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
 - **Widened client indices are restaged on every draw.** A draw whose
   largest index is the type's restart value (255 or 65535) has its
   indices widened (WebGL 2.0 §5.18). From an element buffer at an aligned
-  offset they come from the buffer's widened copy, made once. Client
-  indices, and an unaligned offset, are widened, staged and uploaded at
+  offset they come from the buffer's widened copy, made once and patched
+  by `glBufferSubData`; its executor memory, up to twice the store, is
+  not counted against any budget. Client indices, an unaligned offset,
+  and a store whose copy the heap cannot stage, are widened, staged and uploaded at
   each such draw, and each staging copy is held until its draw retires.
   Retention is still bounded by polling, not by waiting: many such draws
   between waits can still run the heap out (`GL_OUT_OF_MEMORY`). The cost
