@@ -39,10 +39,11 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
   - Slice 5 replaces it with one drain per context run, before another context's work, with the deferred error attributed to the run's position in the streams (Task 3).
   - It is measured before and after on Firefox, WebKit and Chromium with `apps/browser-demos/test/kgpu-crossing-bench.spec.ts`.
   - One context's refused call must never be reported to another.
-  - A refused call must not leak another context's data before its check runs (G4). Three guards close the gaps that per-call checks used to cover:
+  - A refused call must not leak another context's data before its check runs (G4). Four guards close the gaps that per-call checks used to cover:
     - the backend's binding cache is cleared after a failed check;
+    - the backend binds null for every binding point at each context switch;
     - a run's readbacks are held until its check passes;
-    - a check runs before any command that writes a listed BO.
+    - a faulted run's writes to listed BOs are zeroed before anything else runs.
 - **R21/R22 (the browser terminate race) close in slice 5, in Task 2.** In browsers the device reset runs as soon as `Worker.terminate()` returns, while the worker may still be writing a readback into frames the reset releases.
   - Slice 5 closes it rather than slice 6 because Task 4 adds automatic restart, which makes resets routine instead of terminal.
   - The fix removes the race at the root: the GPU worker never writes guest memory (ruling G5), and a failed session's ports are closed, so a worker that outlives `terminate()` has nowhere to write.
@@ -101,9 +102,12 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
   - Immediate checks stay only where the executor branches on the result: the blit-attach probe that falls back with `ENOTSUP`, program creation, and reads.
   - **Nothing a refused call taints may escape before the check (review C1).** The WebGL 2 backend caches the bindings GL holds (`held`). A refused bind leaves that cache naming a binding GL never made, so later calls in the run could use another context's object. So:
     - **The cache is cleared.** After a failed check the backend clears `held`, so the next call rebinds everything.
+    - **Null bindings at a context switch** (Task 3). When the backend begins a different context's work, it binds null at every binding point the previous context used: program, vertex array, framebuffers, renderbuffer, buffers, and each unit's textures. A refused bind therefore leaves nothing of another context bound, only null.
     - **Readbacks wait for the check.** The shell holds a run's readback payloads and posts them (G5) only once the run's check passes. A fault drops them.
-    - **BO writes wait for a check.** The executor runs `check()` before every command that writes a BO listed by the submission: a draw or clear into an EGLImage sibling, or `PresentBlit` into a front. A failure faults the context before the write.
-    - **Window storage is cleared.** Window surfaces are device storage (G9), so a failed check also clears to zero every window surface the faulted run drew into.
+    - **Zero on fault (Task 7).** The executor records each WRITE-listed BO that a command of the run wrote: a draw or clear into a window surface or an EGLImage sibling target, and an upload or copy into a sibling. When a check fails, it zeroes each of them, in a device run, before any other context's work, the presenter or a readback post, then faults the context.
+      - Contents after a fault are undefined, as after a Linux GPU reset. Zero is the value chosen.
+      - Nothing a run writes is visible to anyone else before its check: the check comes before another context's commands and before the presenter draws, and readbacks wait for it. So zeroing at the check is enough, and no command needs a check before it.
+      - This follows Linux, where isolation comes from per-process GPU memory and fence errors, not from checks on each draw.
   - **Device work has its own run (review I1).** `BoCreate` storage, display uploads and presents, and fence insertion, polling and deletion belong to no context. Each runs as a "device run", with `check()` before (closing the previous context's run) and after. A failure in a device run faults the device: the GPU worker reports itself failed, and the device is reset (G6). It is never charged to a context.
   - `GpuWorkerInit.checkEachCall` (default false) restores a check after every call, for attribution when debugging. It changes only how precisely a refusal is located, never which context faults.
 - **G5. The GPU worker never writes guest memory (R21/R22).**
@@ -128,7 +132,7 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
     - One bump is correct because parts 5a–5c merge together in the batch PR (G0), so no build between them ships.
     - If the parts were ever merged separately, each would need its own bump.
   - **The kernel–executor protocol.** `KGPU_PROTOCOL_VERSION` goes from 1 to 2 once, in Task 1, which defines every v2 record. Record kinds a later task implements are refused as `EPROTO` faults until then.
-  - **The command stream.** `KGPU_STREAM_VERSION` is bumped per task that adds ops, as before (17 in Task 7).
+  - **The command stream.** `KGPU_STREAM_VERSION` is bumped per task that adds ops, as before: 17 in Task 7 (BO surfaces and siblings), 18 in Task 9 (the RGB8 `SurfaceCreate` format and `COPY_FLIP_Y`).
   - **Unchanged.** `ABI_VERSION` (56) and the program digest do not change.
 - **G8. kgpu fences.**
   - A kgpu fence is pending until its submission retires. The created-signaled rule of D-17 does not apply.
@@ -149,17 +153,53 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
   - **Layout.** Storage is top-row-first, as DRM buffers are: texel row 0 is the image's top row for every consumer.
   - **Submissions list their BOs.** A submission names the BOs it uses in its buffer table, as a Linux execbuffer does. A stream may touch a BO-backed object only in a submission that lists that BO, else `EACCES` faults the context.
   - **Siblings.** An EGLImage sibling texture gets a WebGL sampler object of its own, so each GL texture keeps its own parameters while the siblings share one WebGL texture.
-  - **Window surfaces.** A window surface's storage is executor-private device storage, keyed by the back BO that libgbm or libwayland-egl hands the driver. So any context may bind it, but its draws write no BO, and G4's per-BO-write check does not tax ordinary window rendering.
-    - Binding it requires the back BO in the submission's buffer table, which is the authority to use it.
-    - The back BO's own storage is never written. Neither library exposes a back buffer to the program or a compositor.
-    - Its depth and stencil buffers are device storage keyed by (back BO, depth bits, stencil bits).
-    - `eglSwapBuffers` copies the window storage into the front BO, y-flipped (`PresentBlit`), so the front is top-row-first. That is the one BO write per frame.
+  - **Window surfaces render directly into the frame's BO, as Mesa does** (maintainer decision 2026-11-30). There is no private window storage and no copy at swap.
+    - **How the driver gets the buffer.** Traced through the G12 hooks, both platforms hand out each frame's buffer through the "prepare" hook, which reserves a free GPU-tier slot of the window's GBM ring.
+      - **GBM.** `_wpk_gbm_window_acquire` takes the window lease and gives the "back" frame. `_wpk_gbm_window_prepare` reserves a slot other than that back, the current front and every locked slot, and gives its frame. `_wpk_gbm_window_finish(lease, 1)` makes it the front that `gbm_surface_lock_front_buffer` returns (`libgbm_stub.c` `_wpk_gbm_window_acquire`/`_prepare`/`_finish`).
+      - **Wayland.** `_wpk_wlegl_acquire` gives the allocation's back frame. `_wpk_wlegl_prepare_present` reserves a front through `_wpk_gbm_window_prepare` on the window's GBM ring, dispatching the private queue while every front awaits `wl_buffer.release`. `_wpk_wlegl_finish(lease, 1)` locks it, wraps it as a `zwp_linux_dmabuf_v1` buffer, then attaches and commits it (`libwayland-egl.c`).
+    - **When the driver reserves it.** The first command of a frame that needs the window's color buffer reserves that frame's buffer: a draw, clear, read or copy with the default framebuffer bound, or `eglSwapBuffers` itself. The driver then renders straight into it. `eglSwapBuffers` submits, then calls the finish hook, which hands the buffer over. Nothing is copied.
+    - **The idle back.** The acquire hook's back frame is never rendered to. It is the window's stable identity:
+      - binding the window requires that BO in the submission's buffer table, as the authority to use it;
+      - it keys the window's depth and stencil (below).
+
+      Each window therefore keeps one idle GPU BO, which is the cost of using the hooks unchanged.
+    - **No free slot.** If the prepare hook finds no free slot (`EBUSY` on GBM), commands that need the color buffer are skipped. The driver retries at each such command, and `eglSwapBuffers` fails with `EGL_BAD_ALLOC` (Review focus 2). On Wayland the prepare hook itself dispatches until a release frees a front.
+    - **A Wayland resize mid-frame is dropped.** libwayland-egl refuses `wl_egl_window_resize` while a frame is reserved (`w->active`; `wl_egl_window_resize` returns without effect), so a resize between a frame's first draw and its swap is lost. Mesa applies it to the next frame. This is a recorded boundary of the unchanged hook (Open decision 7).
+    - **Depth and stencil are per surface.** They are device storage keyed by (the window's idle back BO, depth bits, stencil bits): one depth and stencil buffer per window, sized to its allocation, attached beside whichever frame BO is current.
+      - Why not per frame BO: the color BO rotates through up to three slots, so keying by it would triple the memory. EGL leaves ancillary buffers undefined after a swap anyway.
+      - A Wayland resize makes a new allocation, with a new idle back, and so new depth storage of the new size.
+      - Keying by a kernel BO id keeps the storage device-global with no new naming, and the key needs the same listing authority.
+  - **Y-flipped rendering into window surfaces.** DRM buffers are stored top row first, which is upside down for GL's window coordinates. The driver renders flipped whenever the draw framebuffer is a window surface (the default framebuffer with a window surface current), so the frame reaches KMS and compositors the right way up, with no copy. Every obligation is the driver's lowering, and Task 9 owns them with a native test each:
+    - **Clip space.** The emitted vertex wrapper, which already exists for F11, multiplies `gl_Position.y` by `_gFlip.x`.
+      - `_gFlip` is a driver uniform (a highp vec4: `(1, 0, 0, 0)` unflipped, `(-1, H, 0, 0)` flipped, with H the surface height) chosen per draw by Rust.
+      - A uniform rather than a second shader variant, because it is cheaper: it needs no second compile, link or executor program per GL program, and costs one 16-byte upload when the draw target's orientation or height changes.
+      - It takes one uniform vector in each stage that declares it, so the driver reports `GL_MAX_VERTEX_UNIFORM_VECTORS` 254 and `GL_MAX_FRAGMENT_UNIFORM_VECTORS` 222, still above ES 2.0's minimums (128 and 16).
+    - **Viewport and scissor.** y becomes `H - (y + h)`.
+    - **Culling and `gl_FrontFacing`.** The driver sends WebGL the opposite `frontFace` (CW for CCW). Negating y reverses every primitive's winding, so inverting the front-face mode keeps both culling and `gl_FrontFacing` as GL defines them (§3.5.1). The shader needs no change.
+    - **`gl_FragCoord.y`** is emitted as `_gFlip.y + _gFlip.x * gl_FragCoord.y`, which is `H - y` when flipped. A pixel center k + 0.5 maps to (H - k - 1) + 0.5, so centers stay at half-integers.
+    - **`dFdy`.** `GL_OES_standard_derivatives` is exposed (F4), so `dFdy(e)` is emitted as `_gFlip.x * dFdy(e)`. `fwidth` sums absolute values and needs no change.
+    - **`gl_PointCoord`.** ES 2.0.25 §3.3 puts t's origin at the point's upper left in window space, so flipping window y reverses t. It is emitted as `vec2(gl_PointCoord.x, 0.5 + _gFlip.x * (gl_PointCoord.y - 0.5))`.
+    - **Polygon offset** is unaffected: §3.5.5's offset uses the slope magnitudes |∂z/∂x| and |∂z/∂y|, and a y flip changes only the sign of ∂z/∂y.
+    - **Readbacks and copies.** `glReadPixels`, `glCopyTexImage2D` and `glCopyTexSubImage2D` from a window surface read the rectangle at `H - (y + h)`.
+      - Reads always stage, and the driver reverses rows as it packs them.
+      - Copies carry `COPY_FLIP_Y`, and the executor copies with reversed rows: a `blitFramebuffer` with reversed destination y for RGB and RGBA images, or reversed rows in its read-convert path for the others.
+    - **Rasterization ties.** WebGL's tie rule for pixel centers on an edge is mirrored in y. ES 2.0 leaves that rule to the implementation, only asking that shared edges produce no gaps or double hits, which still holds.
+  - **EGLImage siblings are not flipped, on render or on sample** (a deliberate deviation from the 2026-11-30 instruction's "or another BO-backed target"; Open decision 8).
+    - A sibling samples top row first, as on Linux: a dma-buf imported as a texture has storage row 0 at t = 0.
+    - Rendering into a framebuffer object with a sibling attached is also unflipped, as in Mesa, which flips only window framebuffers. ES 2.0.25 §4.4.3 makes rendering to an attached image and sampling it an identity: window (x, y) of the framebuffer object is texel (x, y). Flipping sibling targets while sampling them unflipped would break that within one context.
+    - It would also turn wlroots' output upside down. wlroots already flips its own projection when it renders into a dma-buf, for exactly this storage order.
+    - Uploads into a sibling (`glTexSubImage2D`) write GL row 0 to storage row 0, unflipped.
   - **GEM handles (review I4).** The driver keeps its own DRM open file: `open("/dev/dri/renderD128")` on every platform. All its imports live there, in a refcounted handle table (`drm::Handles`). The EGLImage and each of its siblings hold a reference, and `GEM_CLOSE` happens only when the last reference drops. A PRIME reimport that returns an existing handle adds a reference.
     - The handles of window frames from libgbm (or libwayland-egl's GBM device) belong to that library's open file.
     - The driver lists them through its alias from `_wpk_gbm_device_acquire_fd`, which shares that file's handle namespace. It never imports or closes a handle there.
 - **G10. CPU-tier dma-buf EGLImages are `EGL_BAD_MATCH`.** The driver writes one diagnostic naming the boundary. No target program's GL path needs them: Wayland GL clients hand GPU-tier fronts, and `foot` uses `wl_shm`. Slice 7 adds them if bring-up needs them (Open decision 5).
 - **G11. Swap.**
   - **Throttling.** Every window `eglSwapBuffers` first waits for the seqno of the swap two before it (a real GPU wait), so at most two frames are in flight.
+  - **No copy.** `eglSwapBuffers` submits the frame's commands and hands the frame's BO over through the finish hook (G9). It copies nothing.
+  - **Buffer contents after a swap are destroyed.** `EGL_SWAP_BEHAVIOR` is `EGL_BUFFER_DESTROYED`, as on Mesa: each frame renders into a different BO. `EGL_BUFFER_PRESERVED` is not supported.
+    - Window-capable configs on GBM and Wayland displays lack `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`.
+    - `eglSurfaceAttrib(EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED)` on any surface of those configs is `EGL_BAD_MATCH` (EGL 1.5 §3.5.6).
+    - The surfaceless display's three configs keep the bit, since a pbuffer swap changes nothing.
   - **GBM** ignores the swap interval, as Mesa does: the program throttles with page flips. A swap with no free GBM slot fails with `EGL_BAD_ALLOC`.
   - **Wayland** with interval 1 (the default) requests `wl_surface.frame` at each present and waits on a private queue for the previous frame's callback. Interval 0 does not wait.
   - `EGL_MIN_SWAP_INTERVAL` is 0 and `EGL_MAX_SWAP_INTERVAL` is 1.
@@ -171,7 +211,7 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
   - **Native layouts (review M5).** `wpk_gbm_frame` (fd, handle, width, height, format, pitch, two owner pointers) and `wpk_wlegl_frame` (fd, handle, width, height, two owner pointers) differ. Each gets its own `#[repr(C)]` mirror with size and offset asserts.
     - The contracts of `_wpk_gbm_device_metadata` and `_wpk_gbm_surface_metadata` are their definitions in `libc/glue/libgbm_stub.c` (lines 158 and 275), not declarations in `gbm_window.h`.
     - A `wpk_gbm_window_retirement` capsule passed to `_wpk_gbm_window_release_pending` must stay globally reachable until both of its fields clear, as `gbm_window.h` requires. The driver keeps these in a process-global static list.
-  - **CPU-front GBM surfaces are refused (review I8).** `_wpk_gbm_window_prepare` allocates a CPU-tier front when the surface's flags include `GBM_BO_USE_WRITE`, `GBM_BO_USE_LINEAR` or `GBM_BO_USE_CURSOR` (`libgbm_stub.c:1426–1427`), and `PresentBlit` needs a kgpu front. So `eglCreateWindowSurface` reads the flags (`_wpk_gbm_surface_metadata`) and refuses such a surface with `EGL_BAD_MATCH` and one diagnostic: `kandelo-gl: GBM surface flags 0x<f> need a CPU front, which kgpu windows do not support`.
+  - **CPU-front GBM surfaces are refused (review I8).** `_wpk_gbm_window_prepare` allocates a CPU-tier front when the surface's flags include `GBM_BO_USE_WRITE`, `GBM_BO_USE_LINEAR` or `GBM_BO_USE_CURSOR` (`libgbm_stub.c:1426–1427`), and the driver renders into the front directly, which needs a kgpu BO. So `eglCreateWindowSurface` reads the flags (`_wpk_gbm_surface_metadata`) and refuses such a surface with `EGL_BAD_MATCH` and one diagnostic: `kandelo-gl: GBM surface flags 0x<f> need a CPU front, which kgpu windows do not support`.
 - **G13. Node.**
   - With `kgpuDisplay`, the GPU worker starts for display even without a renderer, and the executor's presenter runs over the null backend, which draws nothing.
   - `VblankClock` falls back to its timer.
@@ -192,12 +232,16 @@ For KMS, fences and BOs, the authority is the Linux DRM uAPI as `docs/architectu
 
 1. **Another context's call, or another context's data, between a refused call and its check (F14).**
    - The run check must come before each of these: the presenter's own draws at a vblank, device work, the executor's internal work for a context (seeds, blits, converted copies), and the next record's context.
-   - A refused bind must not let the same run read or write another context's object into a readback or a BO.
+   - A refused bind must not let the same run read another context's object: context switches bind null.
+   - A faulted run's readbacks must never be posted.
+   - Whatever it wrote into a listed BO (a window frame or a sibling) must be zero before another context, the presenter or a readback can see it.
    - A refusal must fault only the context whose run made it, never the presenter, the device or the next context.
-   - Pinned in Task 3: `presenter_runs_after_check`, `refusal_reported_to_its_context_only`, `refused_bind_leaks_nothing` (WebGL double) and `device_run_failure_faults_device`.
-   - Also pinned in Task 8b.
+   - Pinned in Task 3: `presenter_runs_after_check`, `refusal_reported_to_its_context_only`, `refused_bind_leaks_nothing` (WebGL double), `readbacks_dropped_on_failed_check` and `device_run_failure_faults_device`.
+   - Pinned in Task 7 (`faulted_run_bo_writes_zeroed`) and Task 8b.
 2. **A program that never releases buffers.**
-   - A GBM program that never calls `gbm_surface_release_buffer`, and a Wayland compositor that never sends `wl_buffer.release`, must block or fail only that program's swap: `EGL_BAD_ALLOC` on GBM, a blocking dispatch of the private queue on Wayland.
+   - A GBM program that never calls `gbm_surface_release_buffer`, and a Wayland compositor that never sends `wl_buffer.release`, must block or fail only that program's frame.
+     - On GBM, commands that need the window's color buffer are skipped and the swap is `EGL_BAD_ALLOC`.
+     - On Wayland, the frame's first color-buffer command blocks in a dispatch of the private queue.
    - The GPU worker, the kernel and other processes must never stall.
    - Pinned in Task 9 (`swap_without_free_slot_bad_alloc`) and Task 10 (`unreleased_fronts_block_only_client`).
 3. **A reset while a flip is pending or a BO is scanned out.**
@@ -380,22 +424,18 @@ pub struct ReadTarget { pub seqno: u64, pub buffer: u32, pub offset: u32, pub le
 
 **Interfaces:**
 - **Produces:** `fn check(&mut self) -> i32;` in `Backend`. It returns 0, `-ENOMEM` for `OUT_OF_MEMORY`, `-EPROTO` for any other error, or `-EIO` if the renderer is lost. It drains at most 16 flags; a 17th is `-EPROTO`.
-- **Executor.** It tracks `run: Option<Run>`, where `enum RunOwner { Context(u32), Device }` and `struct Run { owner: RunOwner, first_seqno, last_seqno, first_command, last_command, wrote_windows: Vec<u32> }`.
-  - **When it checks.** It calls `check()` before handling a record of another owner, before `flush()` returns, before and after every device run, before every command that writes a listed BO (G4), and after the branch-on-result calls of G4.
+- **Executor.** It tracks `run: Option<Run>`, where `enum RunOwner { Context(u32), Device }` and `struct Run { owner: RunOwner, first_seqno, last_seqno, first_command, last_command }`.
+  - Task 7 adds `wrote_bos: Vec<u32>` to `Run`, for G4's zero-on-fault. BOs do not exist in this task, so there is nothing to zero yet; this task neither checks before BO writes nor clears anything.
+  - **When it checks.** It calls `check()` before handling a record of another owner, before `flush()` returns, before and after every device run, and after the branch-on-result calls of G4.
   - **A device run** brackets `bo_create`, the presenter's uploads and `present` (Task 8b), and `fence_insert`, `fence_status` and `fence_delete`. Its failure makes `ge_handle`, `ge_flush` or `ge_poll` return `GE_DEVICE_FAULT` (`u32::MAX`), and the shell then reports the worker failed (device reset, G6).
   - **A context fault** faults `run.owner`'s context with the mapped errno. Its `diag` line is `kgpu: context <c> refused a call in seqno <a>..<b>, commands <i>..<j>: <errno>`, written through the backend's console import.
-  - A failed context check also calls `Backend::clear_window(surface)` for each entry of `wrote_windows`.
-- **Backend.** `check()` returns the result above. After any nonzero result it has also cleared `held`, its record of GL's bindings (`webgl2-backend.ts`), so the next call rebinds from scratch. A new trait method:
-
-```rust
-/// Zero a window surface's device storage (G4: a faulted run drew into it).
-fn clear_window(&mut self, surface_bo: u32);
-```
-
+- **Backend.**
+  - `check()` returns the result above. After any nonzero result it has also cleared `held`, its record of GL's bindings (`webgl2-backend.ts`), so the next call rebinds from scratch.
+  - **Null bindings at a context switch (G4, C1).** When the backend starts a different kgpu context's work, it binds null at each binding point the previous context had set (through `held`), so nothing of the previous context stays bound.
   - Every method that today returns `status()` returns 0 without `getError`, except those G4 keeps.
   - `checkEachCall: boolean` in `GpuWorkerInit` makes the backend call `check()` itself after each call and remember the first failure for the executor's next `check()`.
 - **Shell.** Readback payloads (Task 2) are staged in `#staged: ReadbackMessage[]`. They are posted when the executor reports the run's check passed: the new import `run_checked(ok: u32)`, called by the executor after each context check. A failed check drops them, and `aux` counts posted messages only.
-- **Bench.** `kgpu-crossing-bench.spec.ts` gains two variants: "per-run check", with one `check()` per submit, and "draw into a listed BO", with one check per draw (Task 7's sibling target). Recording the second shows what G4's BO-write rule costs a compositor that renders into BOs.
+- **Bench.** `kgpu-crossing-bench.spec.ts` gains the variant "per-run check", with one `check()` per submit. It also gains a context-switch variant that alternates two contexts' draws, which measures the null bindings.
 
 - [ ] **Step 1: Write the failing tests** (executor with the recording backend scripting errors; double for Node):
   - `refusal_reported_to_its_context_only`: context A's draw is refused, then context B's draw runs in the same pump. A is lost with `EPROTO`, B retires, and B's later reads are correct.
@@ -405,12 +445,13 @@ fn clear_window(&mut self, surface_bo: u32);
   - `presenter_runs_after_check`: a scripted presenter call is preceded by `check` (stubbed until Task 8b, then live).
   - `check_each_call_same_outcome`: the same scripted refusal faults the same context in both modes, and only the diagnostic's command range narrows.
   - `device_run_failure_faults_device`: a scripted error inside `fence_insert`, and one inside `bo_create`, each make the call return `GE_DEVICE_FAULT`, and no context is charged.
-  - `bo_write_preceded_by_check` (written now against a stub BO-write command, live in Task 7).
+  - `context_switch_binds_null`: after context A's draw, context B's first call finds every binding point A used set to null in the double.
   - `readbacks_dropped_on_failed_check`: a run with a `ReadPixels` and then a scripted refusal posts no readback message, and `aux` does not advance.
   - `refused_bind_leaks_nothing` (C1). Node, over the WebGL 2 double, which gains `refuseNext(callName)` and keeps GL's real bindings apart from the backend's `held` cache.
     - Context A uploads a texture of 0xA5 bytes and draws with it.
-    - Context B's `bindTexture` is refused. Then, in the same run, B draws sampling unit 0 into its pbuffer, reads it back into guest memory, and draws into a listed sibling BO (stubbed until Task 7, then the real op).
-    - No 0xA5 byte reaches B's guest buffer: the readback is dropped. The sibling BO's contents stay zero: the check before the BO write faults B first.
+    - Context B's `bindTexture` is refused. Then, in the same run, B draws sampling unit 0 into its pbuffer and reads it back into guest memory.
+    - Unit 0 holds null, not A's texture (null bindings at the switch), and no 0xA5 byte reaches B's guest buffer: the readback is dropped.
+    - Task 7 extends this test with a draw into a listed sibling BO, which must read zero after the fault (`faulted_run_bo_writes_zeroed`).
     - B is lost with `EPROTO`, and A's next draw and read are correct.
     - After the fault, the double shows that the backend rebinds everything (`held` was cleared).
 - [ ] **Step 2: Run and confirm they fail.**
@@ -418,7 +459,7 @@ fn clear_window(&mut self, surface_bo: u32);
 - [ ] **Step 4: Run** the executor and Node tests (PASS). Then `kgpu-egl-triangle.spec.ts` on three engines.
 - [ ] **Step 5: Measure.**
   - Run `kgpu-crossing-bench.spec.ts` before (the Task 2 commit) and after, on Firefox, WebKit and Chromium, one engine at a time, through agent-job. Use the same method as the 2026-11-29 note: 20 repetitions after 3 warm-ups, with the machine load recorded.
-  - Write `docs/measurements/2026-11-30-kgpu-run-check.md` with per-draw medians and spread for both variants. A claim needs a win beyond run-to-run spread; if any engine does not show one, say so. Task 7 reruns the "draw into a listed BO" variant once siblings exist, and adds it to the note.
+  - Write `docs/measurements/2026-11-30-kgpu-run-check.md` with per-draw medians and spread for both variants. A claim needs a win beyond run-to-run spread; if any engine does not show one, say so.
 - [ ] **Step 6: Commit** `GPU: Check WebGL errors once per context run`.
 
 ### Task 4: Loss, status, restart and `kandelo.kgpu.v2` (G6, G7)
@@ -640,7 +681,7 @@ fn bo_destroy(&mut self, bo: u32);
 - [ ] **Step 4: Run** the kernel and executor tests, the Node kgpu tests and `check-abi-version.sh` (PASS). Also run the old stack's `host/test/gbm-*.test.ts`; a machine off G1 is unchanged.
 - [ ] **Step 5: Commit** `GPU: Back GPU buffer objects with the kgpu executor`.
 
-### Task 7: Window storage, present blits and EGLImages (G9, G10)
+### Task 7: BO surfaces, EGLImages and zero on fault (G4, G9, G10)
 
 **Files:**
 - Modify:
@@ -654,26 +695,33 @@ fn bo_destroy(&mut self, bo: u32);
 
 **Interfaces:**
 - **New stream ops.** Each `buffer` is an index of a BO entry in the submission's buffer table.
-  - `WindowSurface = 40 { surface, buffer, depth_bits, stencil_bits }`: a per-context surface name for the window storage keyed by the listed back BO (G9). The storage is created at its first use as device storage sized to the BO; the BO's own storage is not touched. Its depth and stencil are the device's for (back BO, bits). Draws and clears into it write no BO.
-  - `PresentBlit = 41 { surface, dst_buffer, flip_y }`: copy a window surface's color into the listed front BO, y-flipped. The sizes must be equal (`EINVAL`). It changes no context state.
+  - `SurfaceBo = 40 { surface, anchor_buffer, depth_bits, stencil_bits }`: a per-context surface name for a window (G9). The anchor is the window's idle back BO, listed READ, which keys the device depth and stencil storage for (anchor, bits). The surface has no color until `SurfaceColor`.
+  - `SurfaceColor = 41 { surface, buffer }`: the surface's color becomes the listed frame BO, listed WRITE, from now until the next `SurfaceColor`. It must be the anchor's size (`EINVAL`). Draws, clears and reads with the surface bound go straight to that BO.
+  - The flip of window rendering (G9) is the driver's lowering, so the executor holds no orientation state.
   - `TextureFromBo = 42 { texture, buffer }` and `RenderbufferFromBo = 43 { renderbuffer, buffer }`: the object becomes a sibling of the BO.
   - Destroying a sibling, or re-specifying it (`TextureImage`, `RenderbufferStorage`), ends the sibling relation. A re-specified sibling is a fresh object, which is the orphaning of OES_EGL_image.
 - **Executor rules.**
-  - Any command that touches a BO-backed object needs that BO in the stream's buffer table: binding, sampling, attaching or clearing a sibling, binding a window surface, or a `PresentBlit`'s front. Otherwise `EACCES` faults the context.
-  - **Check before BO writes (G4, C1).** `PresentBlit`, and every draw or clear whose target has a sibling attached, are preceded by `check()`.
-  - **Window writes are recorded.** Every draw or clear into a window surface adds it to the run's `wrote_windows`.
+  - Any command that touches a BO-backed object needs that BO in the stream's buffer table: binding, sampling, attaching or clearing a sibling, or binding a window surface (its anchor and its current color BO). Otherwise `EACCES` faults the context.
+  - **Zero on fault (G4, C1).** Every command that writes a listed WRITE BO adds that BO to the run's `wrote_bos`: a draw or clear into a window surface's color or into a framebuffer with a sibling attached, and an upload or copy into a sibling.
+    - When a check fails, the executor calls `Backend::zero_bo` for each entry in a device run, before anything else runs: another context's record, the presenter, or the shell's posting of readbacks. It then faults the context.
+    - A failure of that device run faults the device.
+    - Task 3's runs had no BOs. This lands here, with the first BO writes.
   - **Siblings keep their own parameters.** A `TextureBind` of a sibling binds a per-(context, texture) WebGL sampler holding the texture's parameters.
 - **Backend:**
 
 ```rust
-fn window_surface(&mut self, context: u32, surface: u32, back_bo: u32, width: u32, height: u32,
-                  rgb_only: bool, depth_bits: u8, stencil_bits: u8) -> Result<(), i32>;
-fn present_blit(&mut self, context: u32, surface: u32, front_bo: u32, flip_y: bool) -> Result<(), i32>;
+fn surface_bo(&mut self, context: u32, surface: u32, anchor_bo: u32, width: u32, height: u32,
+              rgb_only: bool, depth_bits: u8, stencil_bits: u8) -> Result<(), i32>;
+fn surface_color(&mut self, context: u32, surface: u32, bo: u32) -> Result<(), i32>;
+/// Zero a BO a faulted run wrote (G4).
+fn zero_bo(&mut self, bo: u32) -> Result<(), i32>;
 fn texture_from_bo(&mut self, context: u32, texture: u32, bo: u32) -> Result<(), i32>;
 fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32>;
 ```
 
-  The WebGL 2 backend gives a renderbuffer sibling the BO's texture and attaches it with `framebufferTexture2D`. Task 3's `clear_window(back_bo)` zeroes the window storage.
+  - The WebGL 2 backend gives a renderbuffer sibling the BO's texture and attaches it with `framebufferTexture2D`.
+  - A BO surface is a framebuffer with the color BO's texture attached at `COLOR_ATTACHMENT0`, and the anchor's depth and stencil renderbuffers.
+  - `zero_bo` clears the BO's texture through a scratch framebuffer, with every write mask on and the scissor test off, then puts back what `held` records.
 - **The driver's DRM file and handles (G9, review I4):**
 
 ```rust
@@ -698,9 +746,9 @@ impl Handles {
 - **Format queries.** `eglQueryDmaBufFormatsEXT` returns the four G9 fourccs. `eglQueryDmaBufModifiersEXT` returns `LINEAR` with `external_only` false.
 - **Extensions.** `EGL_KHR_image_base`, `EGL_EXT_image_dma_buf_import` and `EGL_EXT_image_dma_buf_import_modifiers` join the display extensions. `GL_OES_EGL_image` joins `GL_EXTENSIONS`, with `glEGLImageTargetTexture2DOES` (target `TEXTURE_2D` only) and `glEGLImageTargetRenderbufferStorageOES`.
   - A sibling's level 0 has the BO's size and format: RGBA/`UNSIGNED_BYTE`, or RGB for `rgb_only`. It is complete per §3.7.10 with the texture's own parameters.
-- **Listing BOs.** Each context's command buffer lists, in every submission, the BOs of every sibling, window surface and present front that submission's commands use (`CommandBuffer::use_bo(fd, handle, access)`).
-  - A draw that writes to a sibling lists it WRITE, and one that samples it lists it READ.
-  - A window's back BO is listed READ, since its own storage is never written. A present's front is listed WRITE.
+- **Listing BOs.** Each context's command buffer lists, in every submission, the BOs of every sibling and window surface that submission's commands use (`CommandBuffer::use_bo(fd, handle, access)`).
+  - A draw that writes to a sibling, or into a window's current frame, lists it WRITE. One that samples a sibling lists it READ.
+  - A window's anchor BO is listed READ: it is never written.
 
 - [ ] **Step 1: Write the failing tests.**
   - Stream: `bo_ops_round_trip`, `rejects_version_16_stream`.
@@ -708,11 +756,13 @@ impl Handles {
     - `stream_using_unlisted_bo_faults_eacces`
     - `sibling_sampler_params_per_context` (two contexts' siblings of one BO keep their own `MIN_FILTER`)
     - `respecify_orphans_sibling`
-    - `present_blit_flip_y_rows`
-    - `window_surface_shares_depth_by_bo_and_bits`
-    - `window_draw_writes_no_bo` (the back BO's storage is untouched after draws)
-    - `bo_write_preceded_by_check` (now live: a draw into a sibling and a `PresentBlit` each follow a `check`)
-    - `failed_check_clears_written_windows`
+    - `surface_color_renders_into_listed_bo` (after a clear, the BO, not a copy, holds the color)
+    - `surface_color_size_mismatch_einval`
+    - `depth_shared_across_frame_bos_by_anchor` (three `SurfaceColor`s, one depth storage)
+    - `anchor_never_written`
+    - `faulted_run_bo_writes_zeroed`: a run draws into a window frame and into a sibling, then a scripted refusal fails its check. Each BO reads all zeros to another context's sampling, to the presenter (a scanout of the frame BO), and to the run's own readback, which is dropped. The other context's data never appears, and the zeroing happened before the next record ran.
+    - `zero_failure_faults_device`
+  - Node: Task 3's `refused_bind_leaks_nothing`, extended with a draw into a listed sibling BO after the refused bind. The sibling reads zero after the fault.
   - Driver:
     - `dma_buf_image_imports_prime_fd_once`
     - `caller_may_close_dmabuf_fd_after_create`
@@ -728,7 +778,7 @@ impl Handles {
   - Browser `kgpu-egl-image.spec.ts`: the same, on three engines.
 - [ ] **Step 2: Run and confirm they fail.**
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** the native, Node and browser tests (PASS). Then rerun Task 3's "draw into a listed BO" bench variant with real siblings on three engines, and add it to `docs/measurements/2026-11-30-kgpu-run-check.md`.
+- [ ] **Step 4: Run** the native, Node and browser tests (PASS).
 - [ ] **Step 5: Commit** `GPU: Share kgpu buffers between processes through EGLImages`.
 
 ### Task 8a: KMS display records in the ring, vblank latching and the down mode (G1, G6, G8)
@@ -863,17 +913,24 @@ fn present(&mut self, present: &Present) -> Result<bool, i32>;
 - [ ] **Step 4: Run** the native tests, `kgpu-display.test.ts` and `kgpu-kms.spec.ts` on three engines.
 - [ ] **Step 5: Commit** `GPU: Present KMS scanout from the GPU worker`.
 
-### Task 9: EGL on GBM (G11, G12)
+### Task 9: EGL on GBM, with direct, y-flipped window rendering (G9, G11, G12)
 
 **Files:**
-- Modify: `crates/kandelo-gl/src/egl/{display.rs,config.rs,surface.rs,window.rs (new),native/gbm.rs (new),native/mod.rs (new),entry.rs,tests.rs}`, `crates/kandelo-gl/src/lib.rs` (`#![feature(linkage)]`), `crates/kandelo-gl/build-archive.sh` if flags change, and `scripts/build-programs.sh` (link `libgbm.a` and `libdrm.a` for `kgpu-egl-gbm*.c`).
+- Modify:
+  - `crates/kandelo-gl/src/egl/{display.rs,config.rs,surface.rs,window.rs (new),native/gbm.rs (new),native/mod.rs (new),entry.rs,tests.rs}`;
+  - `crates/kandelo-gl/src/gles/{state.rs,draw.rs,framebuffer.rs,texture.rs,entry.rs,uniform.rs}` (the flip lowering);
+  - `crates/kandelo-glsl/src/emit/*` (`_gFlip`; `kandelo_glsl::FLIP_UNIFORM`);
+  - `crates/kgpu-stream/src/lib.rs` (`KGPU_STREAM_VERSION` 18: the RGB8 `SurfaceCreate` format and `COPY_FLIP_Y`; the reported uniform-vector limits become 254 and 222);
+  - `crates/gpu-executor/src/{lib.rs,tests.rs}` and `host/src/kgpu/webgl2-backend.ts` (flipped copies);
+  - `crates/kandelo-gl/src/lib.rs` (`#![feature(linkage)]`), and `crates/kandelo-gl/build-archive.sh` if flags change;
+  - `scripts/build-programs.sh` (link `libgbm.a` and `libdrm.a` for `kgpu-egl-gbm*.c`).
 - Create: `programs/kgpu-egl-gbm.c`, `apps/browser-demos/test/kgpu-egl-gbm.spec.ts`.
 - Test: `crates/kandelo-gl/src/egl/tests.rs` (a fake native layer), `host/test/kgpu-display.test.ts`, `host/test/kgpu-gl-link.test.ts`.
 
 **Interfaces:**
 - **Consumes:**
   - Task 0's result: `extern_weak` works, or this task does not start.
-  - Task 7's `WindowSurface`, `PresentBlit` and `CommandBuffer::use_bo`.
+  - Task 7's `SurfaceBo`, `SurfaceColor` and `CommandBuffer::use_bo`.
   - The GBM hooks:
     - `_wpk_gbm_device_metadata(native, *fd, *identity)` (contract: its definition, `libc/glue/libgbm_stub.c:158`) and `_wpk_gbm_device_acquire_fd`;
     - `_wpk_gbm_surface_metadata(window, *width, *height, *format, *flags)` (contract: `libgbm_stub.c:275`);
@@ -889,22 +946,33 @@ fn present(&mut self, present: &Present) -> Result<bool, i32>;
 - **Configs.** On GBM and Wayland displays there are six:
   - IDs 1–3 are today's RGBA8 configs with `EGL_NATIVE_VISUAL_ID = DRM_FORMAT_ARGB8888`.
   - IDs 4–6 are RGB8, alpha 0, with `DRM_FORMAT_XRGB8888`, depth and stencil 0/0, 24/0 and 24/8.
-  - All six have `EGL_SURFACE_TYPE = EGL_PBUFFER_BIT | EGL_WINDOW_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT`.
-  - The surfaceless display keeps its three.
+  - All six have `EGL_SURFACE_TYPE = EGL_PBUFFER_BIT | EGL_WINDOW_BIT`, without `EGL_SWAP_BEHAVIOR_PRESERVED_BIT` (G11).
+  - The surfaceless display keeps its three, with the bit.
   - IDs 4–6 also make pbuffers, with RGB8 storage. `SurfaceCreate` gains a `format` word, 0 for RGBA8 and 1 for RGB8 (`kgpu_stream::SURFACE_RGB8`); any other value is `EINVAL`. This is stream version 18.
 - **Window surfaces.** `eglCreateWindowSurface` and `eglCreatePlatformWindowSurface(gbm_surface*)`:
   - The config's visual must equal the GBM surface's format (`EGL_BAD_MATCH`).
   - **CPU fronts are refused (G12, review I8).** Flags that include `GBM_BO_USE_WRITE`, `GBM_BO_USE_LINEAR` or `GBM_BO_USE_CURSOR` give `EGL_BAD_MATCH` with G12's diagnostic, before any lease is taken.
-  - `_wpk_gbm_window_acquire` gives the back frame. `EGL_BAD_NATIVE_WINDOW` comes for an unknown surface, `EGL_BAD_ALLOC` for `EBUSY`.
-  - The surface's storage is a window surface keyed by the back BO (G9), so it may be current with any context. The "first context" limit remains for pbuffers only.
+  - `_wpk_gbm_window_acquire` takes the lease and gives the idle back frame, the window's anchor (G9). The driver encodes `SurfaceBo` with it at first make-current. `EGL_BAD_NATIVE_WINDOW` comes for an unknown surface, and `EGL_BAD_ALLOC` for `EBUSY`.
+  - The surface may be current with any context. The "first context" limit remains for pbuffers only.
   - Frames are listed through the driver's alias from `_wpk_gbm_device_acquire_fd`, with libgbm's handles, which the driver never closes (G9).
+- **A frame's buffer (G9).** The first command of a frame that needs the color buffer calls `_wpk_gbm_window_prepare`, then encodes `SurfaceColor` with the frame's BO. The commands that need it are a draw, clear, read or copy with the window bound, or the swap.
+  - `EBUSY` makes those commands do nothing (they are skipped, with no GL error) and is retried at the next one.
+  - A frame whose BO is not a kgpu BO would be a libgbm contract break. The driver gives `EGL_BAD_ALLOC` at the swap, calls `_wpk_gbm_window_finish(lease, 0)` and writes a diagnostic.
 - **`eglSwapBuffers` on a GBM window**, in order:
   1. The throttle wait for swap N−2's seqno (G11).
-  2. `_wpk_gbm_window_prepare`: `EBUSY` gives `EGL_BAD_ALLOC` (Review focus 2). A front frame that is not a kgpu BO would be a libgbm contract break; it gives `EGL_BAD_ALLOC`, `_wpk_gbm_window_finish(lease, 0)` and a diagnostic.
-  3. `PresentBlit(window → front, flip_y)` and a submit listing the back READ and the front WRITE.
-  4. `_wpk_gbm_window_finish(lease, 1)`, or 0 on any failure.
+  2. Reserve the frame's buffer if none is reserved yet. Still `EBUSY` gives `EGL_BAD_ALLOC` (Review focus 2).
+  3. Submit the frame's commands, which list the frame BO WRITE.
+  4. `_wpk_gbm_window_finish(lease, 1)`, or 0 on any failure. Nothing is copied.
 
-  The window storage keeps its contents, so `EGL_BUFFER_PRESERVED` holds. `eglSwapInterval` stores [0, 1] with no effect on GBM.
+  `EGL_SWAP_BEHAVIOR` is `EGL_BUFFER_DESTROYED`. `eglSwapInterval` stores [0, 1] with no effect on GBM.
+- **Y-flipped rendering (G9).** Each obligation is lowered by the driver whenever the draw framebuffer is a window surface.
+  - The flipped values are sent only when the target's orientation or height changes:
+    - the `_gFlip` uniform;
+    - viewport and scissor y;
+    - the inverted `frontFace`.
+  - The emitter writes `_gFlip` into the vertex wrapper next to F11's `_gDepth`, and rewrites `gl_FragCoord.y`, `dFdy` and `gl_PointCoord`, as G9 gives them.
+  - Reads stage and reverse rows. `TextureCopy` and `TextureCopySub` from a window carry `COPY_FLIP_Y` (stream version 18), and the executor honors it as G9 says.
+  - Framebuffer objects, pbuffers and siblings are never flipped.
 - **Fork.**
   - A fork child's first EGL entry releases each inherited window lease with `_wpk_gbm_window_release_pending`, outside the atfork handler, before answering as uninitialized.
   - Each capsule passed to it lives in a process-global static list until both its fields clear (`gbm_window.h`, review M5).
@@ -914,11 +982,27 @@ fn present(&mut self, present: &Present) -> Result<bool, i32>;
   - Driver, with the fake native layer:
     - `gbm_platform_display_per_device`
     - `window_config_visual_mismatch_bad_match`
-    - `swap_order_prepare_blit_finish`
+    - `frame_buffer_reserved_at_first_color_use` (prepare is called at the first draw, not at make-current or the swap)
+    - `swap_order_submit_finish_no_copy` (the decoded stream holds no copy op)
+    - `swap_behavior_destroyed`: `EGL_SWAP_BEHAVIOR` queries `EGL_BUFFER_DESTROYED`, and `eglSurfaceAttrib(EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED)` is `EGL_BAD_MATCH`
+    - `window_configs_lack_preserved_bit`
+    - Flip obligations, one native test each:
+      - `flip_negates_clip_y` (emitter: the vertex wrapper multiplies by `_gFlip.x`; glslang validates it)
+      - `flip_viewport_and_scissor_y` (stream: `y' = H - (y + h)`)
+      - `flip_inverts_front_face` (stream: CCW sends CW, culling `BACK` unchanged)
+      - `flip_frag_coord_y` (emitter)
+      - `flip_dfdy_sign` (emitter; `fwidth` unchanged)
+      - `flip_point_coord_t` (emitter)
+      - `flip_read_pixels_rows` (driver: a 4x2 window read returns GL's bottom row first)
+      - `flip_copy_tex_image_rows` and `flip_copy_tex_sub_image_rows` (driver sends `COPY_FLIP_Y`; executor over the recording backend reverses rows)
+      - `flip_polygon_offset_unchanged` (stream: same factor and units)
+      - `fbo_and_pbuffer_never_flipped`
+      - `flip_uniform_sent_only_on_change`
+      - `reported_uniform_vectors_254_222`
     - `cpu_front_surface_flags_bad_match` (I8: each of WRITE, LINEAR and CURSOR)
     - `gbm_frame_layout_matches_c` (M5: compiled against `gbm_window.h` by a C size probe in the link test)
     - `retirement_capsule_globally_reachable`
-    - `swap_without_free_slot_bad_alloc` (Review focus 2)
+    - `swap_without_free_slot_bad_alloc` (Review focus 2: draws before the swap are skipped, and the swap is `EGL_BAD_ALLOC`)
     - `swap_throttles_to_two_in_flight`
     - `window_surface_current_with_second_context`
     - `fork_child_releases_inherited_window_lease`
@@ -929,7 +1013,11 @@ fn present(&mut self, present: &Present) -> Result<bool, i32>;
     - opens `card0`, makes a GBM device and an XRGB8888 GBM surface at the mode size, then a GBM EGL display, a window surface and an ES2 context;
     - renders 60 frames whose clear color encodes the frame number;
     - for each frame: `eglSwapBuffers`, `gbm_surface_lock_front_buffer`, `drmModeAddFB2`, then `SETCRTC` for the first frame and `PAGE_FLIP` with an event after, waits for the event, and releases the previous front.
-  - Browser `kgpu-egl-gbm.spec.ts`, three engines: the sink shows the last frame's color, top row and bottom row in the right places (orientation), and the 60 flips take 0.9–1.5 s.
+    - Frame 61 draws a red quad in GL's lower-left quadrant, culled and unculled triangles of each winding, and a `gl_FragCoord.y` gradient, then reads back 1x1 at GL (0, 0) and prints the pixel.
+  - Browser `kgpu-egl-gbm.spec.ts`, three engines:
+    - The sink shows the last frame's color, the red quad in the screen's lower left, the gradient dark at the bottom, and the expected triangles culled. That checks every flip obligation through KMS.
+    - The read-back pixel is red.
+    - The 60 flips take 0.9–1.5 s.
 - [ ] **Step 2: Run and confirm they fail.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the driver tests, both vitest files and the spec on three engines (PASS).
@@ -953,25 +1041,36 @@ fn present(&mut self, present: &Present) -> Result<bool, i32>;
   - `_wpk_egl_window_retarget(egl_window) -> int` marks the window surface's back for re-acquisition at its next use, returning 1.
   - `_wpk_egl_request_native_drain()` sets a flag. The driver's next EGL entry, outside its lock, then runs both drain hooks.
 - **Displays.** `eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, wl_display*)`, and `eglGetDisplay` of a display `_wpk_wl_display_metadata` accepts. The client extensions gain `EGL_KHR_platform_wayland` and `EGL_EXT_platform_wayland`. The driver's own imports use its render-node file (Task 7). Window frames are listed with libwayland-egl's `frame.fd` and handle, which the driver never imports or closes (G9).
-- **Window surfaces.** These take `wl_egl_window*`. The back comes from `_wpk_wlegl_acquire` and is re-acquired after a retarget, which is how a resize applies at the next frame. `EGL_WIDTH`/`EGL_HEIGHT` report the attached size.
+- **Window surfaces.** These take `wl_egl_window*`.
+  - The idle back from `_wpk_wlegl_acquire` is the anchor (G9). It is re-acquired after a retarget (a resize applied between frames), which gives a new anchor and new depth storage.
+  - `EGL_WIDTH`/`EGL_HEIGHT` report the attached size.
+  - Rendering is direct and y-flipped as on GBM (Task 9's lowering).
+- **A frame's buffer.** The first command of a frame that needs the color buffer calls `_wpk_wlegl_prepare_present`, then encodes `SurfaceColor` with the front frame it returns. The hook itself dispatches the private queue until a front is released (Review focus 2).
+  - From then until the swap, libwayland-egl holds the window active and refuses `wl_egl_window_resize` (G9's recorded boundary).
 - **`eglSwapBuffers`**, in order:
   1. The throttle (G11).
-  2. With interval 1, a wait on the private queue for the previous present's frame callback. Each present requests `wl_surface.frame` on a wrapper of the window's `wl_surface` (`wl_egl_window.surface`) before `_wpk_wlegl_finish`.
-  3. `_wpk_wlegl_prepare_present`, which itself dispatches until a front is released (Review focus 2).
-  4. `PresentBlit(window → front, flip_y)`, then a submit.
-  5. `_wpk_wlegl_finish(lease, 1)`. On failure, `EGL_BAD_SURFACE` and `_wpk_wlegl_finish(lease, 0)`.
+  2. With interval 1, a wait on the private queue for the previous present's frame callback.
+  3. Reserve the frame's buffer if no command did.
+  4. Submit the frame's commands, which list the front WRITE.
+  5. Request `wl_surface.frame` on a wrapper of the window's `wl_surface` (`wl_egl_window.surface`).
+  6. `_wpk_wlegl_finish(lease, 1)`, which attaches and commits. On failure, `EGL_BAD_SURFACE` and `_wpk_wlegl_finish(lease, 0)`.
+
+  Nothing is copied. `EGL_SWAP_BEHAVIOR` is `EGL_BUFFER_DESTROYED` (G11).
 - **The test compositor**, `programs/kgpu-egl-wayland.c`, forks.
   - The parent runs a minimal `libwayland-server` compositor with `wl_compositor` and `zwp_linux_dmabuf_v1` (version 3; one plane; `create_immed`).
     - It imports each committed buffer as an EGLImage texture on a GBM EGL display.
     - It draws it full-screen into its GBM window, page-flips with events, and sends the frame callbacks and `wl_buffer.release` after each flip.
-  - The child connects over the socketpair (`WAYLAND_SOCKET`). It makes a 256x256 `wl_egl_window` and an ES2 context, and draws 30 frames of a vertical gradient with interval 1. It then resizes to 128x128 and draws 10 more.
+  - The child connects over the socketpair (`WAYLAND_SOCKET`). It makes a 256x256 `wl_egl_window` and an ES2 context, and draws 30 frames of a vertical gradient with interval 1. It then resizes to 128x128 (after a swap, before the next frame's first draw) and draws 10 more.
   - Each side prints `ok`.
 
 - [ ] **Step 1: Write the failing tests.**
   - Driver, with a fake Wayland native layer:
     - `wayland_platform_display`
     - `wlegl_frame_layout_matches_c` (M5)
-    - `swap_order_frame_wait_prepare_blit_finish`
+    - `frame_reserved_at_first_color_use`
+    - `swap_order_frame_wait_submit_frame_request_finish` (no copy op in the stream)
+    - `swap_behavior_destroyed`
+    - `resize_mid_frame_dropped_as_recorded` (the fake hook refuses a resize while active; the driver keeps the old size and writes no error)
     - `interval_zero_skips_frame_wait`
     - `retarget_reacquires_back_next_frame`
     - `native_drain_runs_outside_lock`
@@ -1016,6 +1115,11 @@ fn present(&mut self, present: &Present) -> Result<bool, i32>;
   - After each engine's other families finish, run `functional.robustness.reset_context` alone, in a fresh browser profile (a new Playwright context and browser launch).
   - Record per engine whether the host GPU recovered, and what each case reported.
 
+  **These families cross-check G9's direct, y-flipped window rendering.**
+  - The window-surface cases of `color_clears`, `render`, `create_surface`, `query_surface`, `swap_buffers` and `resize` read windows back through `glReadPixels` (flip obligations, every frame a new BO).
+  - `image`'s dma-buf and renderbuffer cases cover unflipped siblings.
+  - `preserve_swap`'s window cases are expected NotSupported, since no window config has `EGL_SWAP_BEHAVIOR_PRESERVED_BIT` (G11); its pbuffer cases run.
+
   Triage as slice 4b Task 6 did. A driver or executor defect is fixed at its layer with a test. A boundary (WebGL 2, or G10) is recorded with dEQP's case name. A NotSupported must carry dEQP's reason; `reusable_sync`, and `image` cases from GL textures or renderbuffers, are expected NotSupported. An engine defect follows the runtime-workaround rules. `sharing`, `buffer_age`, `partial_update`, `wide_color`, `hdr_metadata`, `get_frame_timestamps`, `mutable_render_buffer` and the native mapping families are not run; say why in the record.
 - [ ] **Step 3: Rerun dEQP-GLES2 `all`** (except `performance` beyond its five `#000` chunks, as in slice 4b Task 7) on Firefox, WebKit and Chromium, because G4 changed every call's error handling. Then the F13 set:
   - `performance.blend#000` and `performance.texture#000` on Chromium, with no context loss in the run's diagnostics;
@@ -1034,7 +1138,7 @@ fn present(&mut self, present: &Present) -> Result<bool, i32>;
   - **Architecture**, kgpu section:
     - completion (G3), error checks (G4), readbacks (G5), loss and restart (G6);
     - fences (G8), BOs (G9), presentation (G1, G2), and the GBM and Wayland platforms (G11, G12).
-    - Known gaps: remove "Termination in browsers", "Restart is not public", "Lost-context status", "`glFinish` waits for issue", and "Surfaceless and pbuffer only". Add G1's per-machine scope, G10, the pbuffer first-context limit, and `glFinish`'s pins held to completion. Keep the rest.
+    - Known gaps: remove "Termination in browsers", "Restart is not public", "Lost-context status", "`glFinish` waits for issue", and "Surfaceless and pbuffer only". Add G1's per-machine scope, G10, the pbuffer first-context limit, `glFinish`'s pins held to completion, `EGL_BUFFER_PRESERVED` unsupported on windows, the idle back BO each window keeps, and the dropped mid-frame Wayland resize (G9). Keep the rest.
   - **Browser support:** the kgpu display relay, and the engines it ran on.
   - **Conformance doc:** EGL per family and engine, and the GLES2 reruns.
   - **Design doc:** slice 5 as built, with G0–G13 and any deviations.
@@ -1062,3 +1166,10 @@ these additions.
 4. **`GL_EXT_robustness` instead of `GL_KHR_robustness` (G6).** The design names KHR. *Default:* EXT, the ES 2.0 extension. KHR would add the `GL_CONTEXT_LOST` error on every call after a loss, and its ES 3 entry points, which ES 2.0 programs do not use. KHR can follow with ES 3.0 in iteration 2.
 5. **CPU-tier dma-buf EGLImages (G10).** *Default:* `EGL_BAD_MATCH` in slice 5, added in slice 7 only if bring-up shows a target program needs it. It would need a re-upload of the buffer in every submission that lists it.
 6. **Pins and driver staging held until GPU completion (G3).** The alternative is a two-stage completion (`Executed` to unpin, `Retired` to signal). *Default:* one stage. The swap throttle bounds what a frame-based program holds, and dEQP's `performance` chunks are the measured check. Revisit if Task 1 or Task 11 shows `GL_OUT_OF_MEMORY` from held staging.
+7. **A Wayland resize between a frame's first draw and its swap is dropped (G9).** With direct rendering the frame's front is reserved from its first draw, and unchanged libwayland-egl refuses `wl_egl_window_resize` while a frame is reserved. Mesa applies such a resize to the next frame. *Default:* record it as a boundary in slice 5, with the test that pins the current behavior. Change libwayland-egl to defer a resize that arrives during a frame to `_wpk_wlegl_finish` in slice 7 if bring-up shows a client resizing mid-frame, or else in slice 8 with the switch. Changing it now would change the live old stack's library.
+8. **EGLImage-sibling targets are not y-flipped (G9).** This deviates from the 2026-11-30 instruction, which said to render flipped for "another BO-backed (EGLImage-sibling) target". *Default:* flip only window surfaces, as Mesa does, for three reasons:
+    - ES 2.0.25 §4.4.3 makes render-to-texture then sampling an identity, which flipped rendering with unflipped sampling would break within one context.
+    - wlroots already flips its own projection when it renders into dma-bufs, so flipping again would turn its output upside down.
+    - It keeps sampling consistent with Linux, where row 0 of a dma-buf is at t = 0.
+
+    If the maintainer still wants sibling targets flipped, sampling must flip too, and wlroots needs the Linux-observable behavior reconsidered.
