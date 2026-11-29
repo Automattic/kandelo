@@ -24,6 +24,145 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 4b Task 6: rendering families (Firefox only)
+
+Run 2026-11-28 at commit `905af6254f` (slice 4b's draws, with the fixes
+below), on Playwright headless Firefox 155.0, 25-case chunks,
+`KANDELO_CTS_MAX_ATTEMPTS=60`, one family at a time in the order below.
+Artifacts: `deqp-gles2` `47759484…` (`62885c40…` as converted for the
+memory group), kernel `0b82c847…`, GPU executor `f512bcb0…`, data
+`fdfc40b9…`, `libkandelo_gl.a` `6a14c757…` (1,702,616 B). WebKit and
+Chromium ran only the cross-checks named below.
+
+| Family | Cases | Firefox P / F / NS / C | Wall time (s) |
+|---|---:|---|---:|
+| `functional.shaders` | 10,252 | 10,237 / 15 / 0 / 0 | 1,308 |
+| `functional.uniform_api` | 1,267 | 1,267 / 0 / 0 / 0 | 116 |
+| `functional.vertex_arrays` | 571 | 571 / 0 / 0 / 0 | 411 |
+| `functional.draw` | 101 | 101 / 0 / 0 / 0 | 76 |
+| `functional.fragment_ops` | 1,923 | 1,087 / 836 / 0 / 0 | 236 |
+| `functional.texture` | 976 | 834 / 29 / 113 / 0 | 315 |
+| `functional.fbo` | 711 | 487 / 0 / 224 / 0 | 96 |
+| `functional.clipping` | 602 | 594 / 0 / 8 / 0 | 98 |
+| `functional.rasterization` | 52 | 41 / 0 / 9 / 0 | 52 |
+| `functional.default_vertex_attrib` | 40 | 40 / 0 / 0 / 0 | 70 |
+| `functional.buffer` | 49 | 49 / 0 / 0 / 0 | 70 |
+| `functional.lifetime` | 33 | 33 / 0 / 0 / 0 | 39 |
+| `functional.depth_range` | 28 | 20 / 8 / 0 / 0 | 41 |
+| `functional.dither` | 20 | 20 / 0 / 0 / 0 | 39 |
+| `functional.light_amount` | 19 | 19 / 0 / 0 / 0 | 35 |
+| `functional.polygon_offset` | 14 | 14 / 0 / 0 / 0 | 34 |
+| `functional.depth_stencil_clear` | 11 | 11 / 0 / 0 / 0 | 46 |
+| `functional.read_pixels` | 8 | 8 / 0 / 0 / 0 | 38 |
+| `functional.flush_finish` | 5 | 5 / 0 / 0 / 0 | 186 |
+| `functional.multisample` | 16 | 0 / 0 / 16 / 0 | 39 |
+| **Total** | 16,698 | 15,438 / 888 / 370 / 0 | 3,345 |
+
+P is Pass, F Fail, NS NotSupported and C Crash. No case crashed, timed
+out or went missing. The `shaders` wall time includes about seven minutes
+shared with a concurrent `scripts/build-programs.sh`; the first pass
+(below) took 1,179 s alone. No chunk came near its deadline, so per-draw
+cost is not a limit at this size; it is not measured. `rasterization` also has two QualityWarning cases
+(`interpolation.basic.lines` and `interpolation.projected.lines`:
+"Interpolation was calculated using projected coordinateds"), which are
+not Pass and not failures.
+
+**Every remaining failure is classified**, as a WebGL 2 boundary or an
+engine defect. None is a driver, emitter, executor or backend defect
+known to us:
+
+- **Stencil faces, 812 cases (boundary).**
+  `fragment_ops.depth_stencil.{stencil_depth_funcs, stencil_ops, random,
+  write_mask}` (612) fail with `GL_INVALID_OPERATION` after a draw:
+  dEQP gives the face it does not draw reference 0 and value mask 0
+  (`es2fDepthStencilTests.cpp`), so front and back differ and the driver
+  refuses the polygon draw (WebGL 1.0 §6.10, Known gaps). Every one of the
+  100 `fragment_ops.random.*` and 100 `fragment_ops.interaction.basic_shader.*`
+  cases draws at least once in such a state, or under the blend boundary
+  next: replaying each case's logged GL calls finds a differing-faces
+  draw in 197 and a constant-color/constant-alpha blend in 17 (14 both).
+  Whether these 200 would pass without the boundary is not known.
+- **Constant-color blending, 24 cases (boundary, F5).**
+  `fragment_ops.blend.equation_src_func_dst_func.*_constant_{color,alpha}_*`
+  mix the two families in one RGB pair under a blend color whose RGB is
+  not its alpha. The draw is refused (Known gaps), so the image differs.
+- **Reversed depth range, 10 cases (boundary).** `depth_range.compare.*`
+  and `depth_range.write.*` for `0_8_to_third`, `half_to_zero`,
+  `one_to_half` and `reverse` (8), and
+  `shaders.builtin_variable.depth_range_{fragment,vertex}` (2), set near
+  past far with the depth test on or read `gl_DepthRange`, and are
+  refused (WebGL 1.0 §6.12, Known gaps).
+- **Seamless cube filtering, 23 cases (boundary).**
+  `texture.mipmap.cube.{basic,bias,projected}.linear_{linear,nearest}`
+  and `projected.nearest_linear` (7),
+  `texture.vertex.cube.{filtering,wrap}.*` with a `LINEAR` filter (15),
+  and `shaders.texture_functions.vertex.texturecubelod` (1). ES 3.0.6
+  §3.8.9.1 filters cube maps seamlessly, across face edges, and WebGL 2
+  cannot turn that off; ES 2.0.25 §3.7.7 filters each face alone, which
+  dEQP's reference does. The errors lie along the drawn faces' edges,
+  only `LINEAR` filtering fails (every `NEAREST` case passes), and
+  Chromium 153 and WebKit 26.6 fail the same cases except
+  `mipmap.cube.projected.nearest_linear`, which fails on Firefox only.
+- **`invariant gl_Position` not honored on Firefox, 12 cases (engine
+  defect, confirmed).** `shaders.invariance.{highp,mediump}.
+  {common_subexpression_1,2,3, loop_4}` and `lowp.{common_subexpression_1,
+  2,3, loop_1}` find variance in window z between two invariant vertex
+  shaders. The emitted shaders declare `invariant gl_Position;` and
+  compute it with the same expression. A standalone WebGL 2 page with no
+  Kandelo code (`.context/s4bt6-kgpu-cts/invariance-repro/repro.html` of
+  the producing worktree, self-judging, after
+  `common_subexpression_1`) reproduces it on Firefox 155.0 (4,646 variant
+  pixels) and not on Chromium 153.0.8010.12 or WebKit 26.6, and dEQP's 12
+  cases pass on both of those. There is no workaround, so there is no
+  registry entry.
+- **Projected 2D mipmapping on Firefox, 6 cases (suspected engine
+  defect).** `texture.mipmap.2d.projected.{linear_linear_clamp,
+  linear_nearest_mirror, linear_nearest_repeat, nearest_linear_clamp,
+  nearest_linear_repeat, nearest_nearest_mirror}` find 31 or so pixels
+  outside dEQP's LOD bounds on Firefox and pass on Chromium and WebKit,
+  from the same `deqp-gles2.wasm` and stream. No standalone reproduction
+  separates the engine yet, so this is suspected.
+
+**NotSupported, with dEQP's reasons:** `texture` 113 (72 compressed
+formats: "Compressed texture format not supported"; 41
+"GL_OES_texture_half_float is not supported"); `fbo` 224 (90
+"GL_EXT_texture_format_BGRA8888 is not supported"; 69
+`completeness.attachment_combinations` as in slice 4a; 65 "Not supported",
+every one a `depth_component16_stencil_index8` configuration, which the
+driver reports `GL_FRAMEBUFFER_UNSUPPORTED` as WebGL 2 requires for
+separate depth and stencil images); `clipping` 8 "Maximum line width is
+too low for this test"; `rasterization` 9 "Support for line width 5 is
+required"; `multisample` 16 "No multisample buffers" (the runner's
+`ms0` config).
+
+**Fixed during this run** (each its own commit, with native tests):
+
+- `11cc97f5dd`: a deleted texture or renderbuffer stays in use while
+  another framebuffer attaches it (ES 2.0.25 Appendix C.1.3). The driver
+  had called that attachment dead and the framebuffer incomplete, so
+  `fbo.render.recreate_*.no_rebind_*` (25) and
+  `lifetime.attach.deleted_{input,output}.*` (4) got
+  `GL_INVALID_FRAMEBUFFER_OPERATION`.
+- `297b4beef7`: WebGL 2 always restarts primitives at the index type's
+  largest value (WebGL 2.0 §5.18); GLES 2.0 draws it as a vertex. Indices
+  that reach it are widened, so `buffer.write.use.index_array.*` (2) no
+  longer lose line segments.
+- `905af6254f`: differing stencil faces are drawn when only one face is
+  used (points and lines, or culling on). dEQP's depth-stencil cases
+  draw polygons with culling off, so their counts do not change.
+- `61ffd61398` (Task 5 review): a reversed depth range is lowered only
+  when nothing observes it, which turned the two `gl_DepthRange` cases'
+  wrong images into the boundary's `GL_INVALID_OPERATION`.
+
+A first Firefox pass at `24f60b6f0a` (before these) gave `shaders`
+10,237 / 15 / 0 / 0 in 1,179 s, the same 15 cases.
+
+Not run for this task: WebKit and Chromium over whole families, and the
+legacy stack. Evidence: `.context/s4bt6-kgpu-cts/` of the producing
+worktree holds `runs.sh`, `summarize.py`, `partial.py`,
+`attribute_random.py`, the invariance reproduction with its verdicts, and
+each family's `summary.json` and `cases.tsv` (`results/`).
+
 ### Slice 4b Task 3: uniforms (Firefox only)
 
 Run 2026-11-28 at commit `f337b01167` (slice 4b Task 3: `glUniform*`,
@@ -422,8 +561,12 @@ These are open limits of the stack or of this record, not results.
 - **Each draw reads `getError`.** The WebGL 2 backend checks every draw for
   a refusal, a synchronous round trip to the renderer. Its cost is not
   measured.
-- **dEQP's rendering families have not run** on the draws yet (slice 4b
-  Task 6).
+- **Seamless cube filtering.** WebGL 2 filters cube maps across face
+  edges (ES 3.0.6 §3.8.9.1) and cannot turn it off; GLES 2.0 filters each
+  face alone. `LINEAR` cube sampling near a face edge differs (slice 4b
+  Task 6, above).
+- **Firefox ignores `invariant gl_Position`** (confirmed by a standalone
+  reproduction, slice 4b Task 6 above), with no workaround.
 
 ## Defects found and fixed
 
