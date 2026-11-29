@@ -142,7 +142,6 @@ void WeakenPersistentCell(PersistentCell* cell,std::function<void(Isolate*)> cal
   root->weakCallback=std::make_shared<WeakGlobalCallback>(std::move(callback));
 }
 void StrengthenPersistentCell(PersistentCell* cell){if(cell)MakeGlobalStrong(cell->isolate,cell->root);}
-JSObject* BorrowPersistentObject(const PersistentCell* cell){return cell?BorrowGlobalObject(cell->root):nullptr;}
 
 void Isolate::TerminateExecution() {
   auto state = owner.lock();CHECK(state);

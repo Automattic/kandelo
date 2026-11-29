@@ -125,12 +125,6 @@ bool GlobalRootIsEmpty(const std::shared_ptr<GlobalRoot>& root) {
   if(auto state=root->state.lock())state->AssertForeground();
   return root->weakMode?!root->HasWeakTarget():!root->strong||!root->strong->cell().value.initialized();
 }
-JSObject* BorrowGlobalObject(const std::shared_ptr<GlobalRoot>& root) {
-  if(!root)return nullptr;
-  if(root->weakMode)return root->ReadWeakTarget();
-  if(!root->strong||!root->strong->cell().value.initialized())return nullptr;
-  const auto value=root->strong->cell().value.get();CHECK(value.isObject());return &value.toObject();
-}
 void MakeGlobalWeak(Isolate* isolate,const std::shared_ptr<GlobalRoot>& root) {
   auto& frame=Current(isolate);CHECK(root&&root->state.lock()==frame.state&&!root->weakMode&&root->strong);
   frame.state->AssertForeground();

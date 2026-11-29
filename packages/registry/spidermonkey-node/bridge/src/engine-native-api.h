@@ -33,7 +33,6 @@
 #include "engine-gc-callback-api.h"
 #include "engine-property-enum-api.h"
 #include "engine-string-flags.h"
-namespace js { class NativeArrayBufferOwner; class SharedArrayRawBuffer; }
 
 namespace v8 {
 class ArrayBuffer; class SharedArrayBuffer; class Value; class Name; class Object; class String; class Function; class Isolate; class ObjectTemplate; class FunctionTemplate;class Array;class Promise;
@@ -407,7 +406,6 @@ void MakeGlobalStrong(Isolate*,const std::shared_ptr<GlobalRoot>&);
 void MakeGlobalWeakTenured(Isolate*,const std::shared_ptr<GlobalRoot>&);
 bool GlobalRootIsWeak(const std::shared_ptr<GlobalRoot>&);
 bool GlobalRootIsEmpty(const std::shared_ptr<GlobalRoot>&);
-JSObject* BorrowGlobalObject(const std::shared_ptr<GlobalRoot>&);
 struct PersistentCell;
 PersistentCell* NewPersistentCell(Isolate*,Local<Data>);
 void DeletePersistentCell(PersistentCell*);
@@ -420,7 +418,6 @@ bool SamePersistentCells(const PersistentCell*,const PersistentCell*);
 void WeakenPersistentCell(PersistentCell*,bool);
 void WeakenPersistentCell(PersistentCell*,std::function<void(Isolate*)>);
 void StrengthenPersistentCell(PersistentCell*);
-JSObject* BorrowPersistentObject(const PersistentCell*);
 // The first member is an actual Local, pointer-interconvertible with this
 // standard-layout object. Node's unchanged PersistentToLocal::Strong borrows
 // this member; its pointee is a stable native wrapper, never a JS heap address.
@@ -463,7 +460,6 @@ template<class T> class PersistentBase {
   void SetWeakTenured(){WeakenPersistentCell(cell_,true);}
   bool IsWeak()const{return PersistentCellIsWeak(cell_);}
   Local<T> Get(Isolate* isolate)const{return ReadPersistentCell(isolate,cell_).template As<T>();}
-  JSObject* BorrowObject()const{return BorrowPersistentObject(cell_);}
 };
 static_assert(PersistentBase<Value>::HasCompatibleLayout());
 template<class T> class Global:public PersistentBase<T> {
@@ -665,8 +661,13 @@ struct BackingStore {
   std::shared_ptr<void> lifetime;
   bool shared=false,resizable=false;
   size_t maximum;
-  std::shared_ptr<js::NativeArrayBufferOwner> nativeOwner;
-  js::SharedArrayRawBuffer* sharedOwner=nullptr;
+ private:
+  // The adapter restores the owner types where the backing is adopted.
+  std::shared_ptr<void> nativeOwner;
+  void* sharedOwner=nullptr;
+  friend class ArrayBuffer;
+  friend class SharedArrayBuffer;
+ public:
   std::vector<const void*> retainedOwnerKeys;
   bool IsShared()const{return shared;}
   BackingStore(void*,size_t,void(*)(void*,size_t,void*),void*,std::shared_ptr<void> = {});

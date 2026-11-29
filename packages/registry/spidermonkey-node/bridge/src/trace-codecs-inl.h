@@ -88,8 +88,12 @@ BackingStore::BackingStore(void* data,size_t size,void(*deleter)(void*,size_t,vo
 }
 size_t BackingStore::ByteLength()const{
   // Native jobs may read these lengths without entering a JavaScript context.
-  if(nativeOwner)return nativeOwner->byteLength();
-  if(sharedOwner&&resizable)return sharedOwner->volatileByteLength();
+  if (nativeOwner) {
+    return static_cast<js::NativeArrayBufferOwner*>(nativeOwner.get())->byteLength();
+  }
+  if (sharedOwner && resizable) {
+    return static_cast<js::SharedArrayRawBuffer*>(sharedOwner)->volatileByteLength();
+  }
   return size;
 }
 BackingStore::~BackingStore() {
@@ -108,8 +112,9 @@ Local<ArrayBuffer> ArrayBuffer::New(Isolate* isolate,std::shared_ptr<BackingStor
   try {
     JS::RootedObject object(f.cx);
     if(store->IsResizableByUserJavaScript()){
-      CHECK(store->nativeOwner&&store->nativeOwner->resizable());
-      object=js::ResizableArrayBufferObject::createWithKandeloContents(f.cx,store->nativeOwner);
+      auto owner = std::static_pointer_cast<js::NativeArrayBufferOwner>(store->nativeOwner);
+      CHECK(owner && owner->resizable());
+      object=js::ResizableArrayBufferObject::createWithKandeloContents(f.cx,owner);
     }else if(!store->data){CHECK(store->size==0);object=JS::NewArrayBuffer(f.cx,0);}
     else {
       auto context=std::make_unique<std::shared_ptr<BackingStore>>(store);
@@ -180,7 +185,7 @@ Local<SharedArrayBuffer> SharedArrayBuffer::New(Isolate* isolate,std::shared_ptr
   auto& frame=Current(isolate);NativeNoScriptEntry entry(frame);
   if(entry.Terminated()||JS_IsExceptionPending(frame.cx))return {};
   CHECK(store&&store->IsShared()&&store->sharedOwner);
-  auto* raw=store->sharedOwner;
+  auto* raw = static_cast<js::SharedArrayRawBuffer*>(store->sharedOwner);
   if(!raw->addReference()){JS_ReportOutOfMemory(frame.cx);return {};}
   auto rollback=mozilla::MakeScopeExit([&]{raw->dropReference();});
   JS::RootedObject object(frame.cx,store->IsResizableByUserJavaScript()?
