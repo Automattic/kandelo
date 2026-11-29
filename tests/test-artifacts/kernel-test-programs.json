@@ -32,11 +32,12 @@
         "apps/browser-demos/test/ruby-posix-spawn.spec.ts",
         "apps/browser-demos/test/vfork-lifecycle.spec.ts",
         "host/test/exec.test.ts",
-        "host/test/exec-state-tracking.test.ts",
         "host/test/fixtures/ordinary-nonzero-exit.ts",
         "host/test/spawn-pid-authority.test.ts",
         "host/test/vfork-lifecycle-guest.test.ts",
-        "packages/registry/ruby/test/posix-spawn.test.ts"
+        "packages/registry/ruby/test/posix-spawn.test.ts",
+        "scripts/ci-run-test-suite.sh",
+        "tests/scripts/ci-run-test-suite-groups.test.sh"
       ]
     },
     {

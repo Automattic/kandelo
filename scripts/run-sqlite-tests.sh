@@ -9,7 +9,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SQLITE3="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/sqlite.wasm 2>/dev/null || true)"
+SQLITE3="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/sqlite3.wasm 2>/dev/null || true)"
 TESTS_DIR="$REPO_ROOT/packages/registry/sqlite/test/fixtures"
 
 # Per-test timeout
@@ -28,17 +28,18 @@ done
 
 # --- Prerequisites ---
 if [ -z "$SQLITE3" ] || [ ! -f "$SQLITE3" ]; then
-  echo "FAIL: sqlite.wasm not found. Run: bash packages/registry/sqlite/build-sqlite.sh"
+  echo "FAIL: sqlite3.wasm not found. Run: ./run.sh build sqlite-cli"
   exit 1
 fi
 if ! "$REPO_ROOT/scripts/resolve-binary.sh" kernel.wasm >/dev/null 2>&1; then
-  echo "FAIL: kernel wasm not found. Run: bash build.sh"
+  echo "FAIL: kernel wasm not found. Run: ./run.sh build kernel"
   exit 1
 fi
 
 # --- Collect tests ---
 TESTS=""
 for f in "$TESTS_DIR"/*.sql; do
+  [ -f "$f" ] || continue
   name="$(basename "$f" .sql)"
   if [ -n "$FILTER" ] && [ "$name" != "$FILTER" ]; then
     continue
@@ -48,6 +49,10 @@ done
 
 TEST_COUNT=0
 for t in $TESTS; do TEST_COUNT=$((TEST_COUNT + 1)); done
+if [ "$TEST_COUNT" -eq 0 ]; then
+  echo "FAIL: no SQLite test fixtures match ${FILTER:-$TESTS_DIR}" >&2
+  exit 1
+fi
 
 echo "=== SQLite test suite ==="
 echo "Tests: $TEST_COUNT"
