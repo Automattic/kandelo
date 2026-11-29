@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { SCUMMVM_PLAY_SCRIPT } from "../../images/vfs/scripts/build-source-rootfs-shell-image";
+import { SCUMMVM_PLAY_SCRIPT } from "../../images/vfs/scripts/scummvm-play-script";
 
 const roots: string[] = [];
 afterEach(() => {
