@@ -533,10 +533,13 @@ impl Linker {
             ),
             (f, MAX_FRAGMENT_UNIFORM_VECTORS, MAX_TEXTURE_IMAGE_UNITS),
         ];
-        for (u, vectors, units) in limits {
+        // A vertex shader's gl_DepthRange takes no cell: it reads the
+        // driver's depth uniform, which the vertex limit already leaves
+        // out (ruling F11).
+        for (stage, (u, vectors, units)) in limits.into_iter().enumerate() {
             let leaves = u
                 .globals(Uniform)
-                .filter(|x| x.used)
+                .filter(|x| x.used && !(x.builtin && stage == 0))
                 .fold(0u64, |n, x| n.saturating_add(u.types().leaves(x.ty)));
             let room = 4 * vectors as u64 + units as u64;
             if leaves > room {
@@ -593,13 +596,13 @@ impl Linker {
                 );
                 return;
             }
-            // A fragment shader's gl_DepthRange is the driver's depth
-            // uniform, `uniform highp vec4 _gDepth` (ruling F11): one whole
-            // row of the fragment grid, not three floats that could share
-            // the columns others leave free. The vertex shader declares
-            // _gDepth whatever it reads, and its limit leaves that row out
-            // (`check::MAX_VERTEX_UNIFORM_VECTORS`); its gl_DepthRange is
-            // counted as its three floats.
+            // gl_DepthRange is the driver's depth uniform, `uniform highp
+            // vec4 _gDepth` (ruling F11). In a fragment shader it is one
+            // whole row of the grid, not three floats that could share the
+            // columns others leave free. Every vertex shader declares
+            // _gDepth whatever it reads, and the vertex limit already
+            // leaves that row out (`check::MAX_VERTEX_UNIFORM_VECTORS`), so
+            // there it costs nothing.
             if var.builtin && in_fragment {
                 items[1].push(Item {
                     shape: Shape::Vec4,
@@ -614,7 +617,7 @@ impl Linker {
                 let sampler = leaf.ty == crate::reflect::gl::SAMPLER_2D
                     || leaf.ty == crate::reflect::gl::SAMPLER_CUBE;
                 for (stage, used) in [in_vertex, in_fragment].into_iter().enumerate() {
-                    if !used || (var.builtin && stage == 1) {
+                    if !used || var.builtin {
                         continue;
                     }
                     if sampler {

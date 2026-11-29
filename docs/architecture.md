@@ -8341,7 +8341,9 @@ one fragment uniform vector, so the driver reports
 requires 256 and 224 of the renderer, WebGL 2's minimums
 (`RESERVED_VERTEX_UNIFORM_VECTORS`, `RESERVED_FRAGMENT_UNIFORM_VECTORS`).
 A fragment shader that reads `gl_DepthRange` also declares `_gDepth`; the
-linker packs it there as one whole vec4 row, not as three floats. WebGL 1.0 §6.10 takes one stencil
+linker packs it there as one whole vec4 row, not as three floats. A
+vertex shader's `gl_DepthRange` costs nothing: it reads the `_gDepth` that
+the 255 already leaves out. WebGL 1.0 §6.10 takes one stencil
 reference and pair of masks for both faces (each face keeps its own
 function and ops). Where front and back differ in the stencil bits with
 the test on, points and lines use the front state (§4.1.4), and with

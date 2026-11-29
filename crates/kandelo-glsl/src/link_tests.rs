@@ -568,6 +568,31 @@ fn uniform_and_varying_packing_limits() {
     fails(&vs("", ""), &f_vec3(223, true), "uniform");
     links(&vs("", ""), &fs("uniform vec4 u[222];", "gl_FragColor = u[0] + gl_DepthRange.far;"));
     fails(&vs("", ""), &fs("uniform vec4 u[223];", "gl_FragColor = u[0] + gl_DepthRange.far;"), "uniform");
+    // A vertex shader's gl_DepthRange reads the driver's depth uniform,
+    // which every emitted vertex shader declares and the 255 already
+    // leaves out (F11): it costs nothing, in the packing or in the count
+    // of leaves against the grid and the sampler units.
+    let v_depth = |n: u32, extra: &str, read: &str| {
+        vs(
+            &format!("uniform vec4 u[{n}];{extra}"),
+            &format!("gl_Position = u[0] + vec4(gl_DepthRange.near{read});"),
+        )
+    };
+    links(&v_depth(255, "", ""), &fs("", ""));
+    fails(&v_depth(256, "", ""), &fs("", ""), "uniform");
+    // 1,020 float leaves fill the grid's cells and 16 samplers its units:
+    // gl_DepthRange's three floats would be one leaf too many.
+    let full = vs(
+        "uniform float a[255], b[255], c[255], d[255]; uniform sampler2D s[16];",
+        "gl_Position = vec4(a[0], b[0], c[0], d[0]) \
+         + texture2DLod(s[0], vec2(0.0), 0.0) + vec4(gl_DepthRange.near);",
+    );
+    links(&full, &fs("", ""));
+    // Both stages reading it: the fragment row counts there only.
+    links(
+        &v_depth(255, "", ""),
+        &fs("uniform vec4 w[222];", "gl_FragColor = w[0] + gl_DepthRange.diff;"),
+    );
     // Unused uniforms do not count; a mat2 takes two rows.
     links(
         &vs(
