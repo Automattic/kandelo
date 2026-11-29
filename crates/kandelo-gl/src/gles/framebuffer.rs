@@ -123,9 +123,12 @@ pub struct Attachment {
     /// For a texture, `GL_TEXTURE_2D` or the cube face attached; 0 for a
     /// renderbuffer. The level is always 0 (§4.4.3).
     pub face: GLenum,
-    /// The named object still exists. Deleting it while another
-    /// framebuffer is bound leaves the attachment naming it, dead.
-    pub live: bool,
+    /// 0 while the attachment is the object `name` names. Deleting the
+    /// object while another framebuffer is bound leaves this attachment
+    /// naming it and holding it: the object lives on as orphan `orphan`
+    /// (`State`'s orphans) while any attachment holds it (ES 2.0.25
+    /// Appendix C.1.3), and a new object under the name is another one.
+    pub orphan: u32,
 }
 
 /// What an attached image is renderable as, with its size.
@@ -216,6 +219,16 @@ fn point(attachment: GLenum) -> Result<usize, GLenum> {
     ATTACHMENTS.iter().position(|&a| a == attachment).ok_or(GL_INVALID_ENUM)
 }
 
+impl Context {
+    /// Queues the destroy records of the deleted objects whose last
+    /// framebuffer attachment let go of them (`State::take_released`).
+    pub(crate) fn push_released(&mut self, dev: &mut impl Device, call: &'static str) {
+        for command in self.gl.take_released() {
+            self.push(dev, call, command);
+        }
+    }
+}
+
 /// Runs `f` on the calling thread's current context and records the
 /// error it returns, if any.
 fn fb_call<G: Gpu>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) -> Result<(), GLenum>) {
@@ -262,6 +275,8 @@ pub unsafe fn delete_framebuffers(g: &mut impl Gpu, n: GLsizei, framebuffers: *c
             if let Some(exec) = c.gl.delete_framebuffer(name) {
                 c.push(dev, CALL, Command::FramebufferDestroy { framebuffer: exec });
             }
+            // The orphans only it held go after it (ES 2.0.25 C.1.3).
+            c.push_released(dev, CALL);
         }
         Ok(())
     });
@@ -417,8 +432,10 @@ pub fn framebuffer_renderbuffer(
     renderbuffertarget: GLenum,
     renderbuffer: GLuint,
 ) {
-    state(g, |s| {
-        let result = (|| {
+    const CALL: &str = "glFramebufferRenderbuffer";
+    fb_call(g, |c, dev| {
+        let s = &mut c.gl;
+        (|| {
             if target != GL_FRAMEBUFFER {
                 return Err(GL_INVALID_ENUM);
             }
@@ -433,13 +450,12 @@ pub fn framebuffer_renderbuffer(
                 return Err(GL_INVALID_OPERATION);
             }
             let attached = (renderbuffer != 0)
-                .then_some(Attachment { kind: GL_RENDERBUFFER, name: renderbuffer, face: 0, live: true });
+                .then_some(Attachment { kind: GL_RENDERBUFFER, name: renderbuffer, face: 0, orphan: 0 });
             s.attach(i, attached);
             Ok(())
-        })();
-        if let Err(error) = result {
-            s.set_error(error);
-        }
+        })()?;
+        c.push_released(dev, CALL);
+        Ok(())
     });
 }
 
@@ -454,8 +470,10 @@ pub fn framebuffer_texture_2d(
     texture: GLuint,
     level: GLint,
 ) {
-    state(g, |s| {
-        let result = (|| {
+    const CALL: &str = "glFramebufferTexture2D";
+    fb_call(g, |c, dev| {
+        let s = &mut c.gl;
+        (|| {
             if target != GL_FRAMEBUFFER {
                 return Err(GL_INVALID_ENUM);
             }
@@ -483,13 +501,12 @@ pub fn framebuffer_texture_2d(
                     _ => return Err(GL_INVALID_OPERATION),
                 }
             }
-            let attached = object.map(|_| Attachment { kind: GL_TEXTURE, name: texture, face: textarget, live: true });
+            let attached = object.map(|_| Attachment { kind: GL_TEXTURE, name: texture, face: textarget, orphan: 0 });
             s.attach(i, attached);
             Ok(())
-        })();
-        if let Err(error) = result {
-            s.set_error(error);
-        }
+        })()?;
+        c.push_released(dev, CALL);
+        Ok(())
     });
 }
 

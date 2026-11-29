@@ -8193,9 +8193,13 @@ color-renderable after Khronos bug 7333 and with the extension. Nothing
 else is renderable: luminance and alpha textures are renderable at no
 point, and there are no depth or stencil textures. Deleting an
 attached renderbuffer or texture detaches it from the bound framebuffer
-only (§4.4.3); another framebuffer still answers its type and name, but
-its image is no longer "a component of an existing object", so that point
-is incomplete until it is replaced, even if the name is reused. WebGL 2
+only (§4.4.3). Another framebuffer keeps the object (ES 2.0.25 Appendix
+C.1.3: it stays in use while attached to any container): it still
+answers its type and name, stays complete and renders into it, while the
+name is free and a new object under it is another object. The driver
+holds such an object as an orphan, with its executor object, until the
+last attachment holding it is replaced or its framebuffer deleted; then
+the executor object is destroyed. WebGL 2
 makes depth and stencil attachments that are different images
 `FRAMEBUFFER_UNSUPPORTED`, and no GLES 2.0 format is both, so every
 framebuffer with both is `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that

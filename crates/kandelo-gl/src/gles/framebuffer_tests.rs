@@ -244,9 +244,11 @@ fn unsupported_combinations_report_unsupported() {
 #[test]
 fn delete_attached_detaches_from_bound_only() {
     // §4.4.3: deleting an attached texture or renderbuffer detaches it from
-    // the bound framebuffer only. Another framebuffer keeps naming it, but
-    // the object no longer exists, so that attachment is incomplete
-    // (§4.4.5: "image is a component of an existing object").
+    // the bound framebuffer only. ES 2.0.25 Appendix C.1.3: the object
+    // stays in use while another framebuffer attaches it, so that
+    // framebuffer keeps naming and rendering into it; a new object under
+    // the name is another object. The executor object goes when the last
+    // attachment lets go.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let a = fbo(&mut g);
     let t = texture(&mut g, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, 4, 4);
@@ -275,27 +277,36 @@ fn delete_attached_detaches_from_bound_only() {
     let name = |g: &mut Gl, a| attachment_param(g, a, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
     assert_eq!((ty(&mut g, GL_COLOR_ATTACHMENT0), name(&mut g, GL_COLOR_ATTACHMENT0)), (Some(GL_TEXTURE as GLint), Some(t as GLint)));
     assert_eq!((ty(&mut g, GL_STENCIL_ATTACHMENT), name(&mut g, GL_STENCIL_ATTACHMENT)), (Some(GL_RENDERBUFFER as GLint), Some(r as GLint)));
-    assert_eq!(status(&mut g), GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT);
-    // A new object under the old name is another object: still incomplete.
-    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, t)).unwrap();
-    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 4, 4, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, NULL) };
-    assert_eq!(status(&mut g), GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT);
-    // Re-attaching the new one makes the color point complete again.
-    attach_rb(&mut g, GL_STENCIL_ATTACHMENT, 0);
-    attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t);
+    // b still holds both objects: complete, and it renders into them.
     assert_eq!(status(&mut g), GL_FRAMEBUFFER_COMPLETE);
-    // The executor's objects died at once; it detached them itself.
-    let commands = commands_since(&g, from);
+    clear(&mut g, GL_COLOR_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    // A new object under the old name is another object: a 2x2 image in
+    // it leaves b's 4x4 color image (and so its completeness) alone.
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, t)).unwrap();
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 2, 2, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, NULL) };
+    assert_eq!(status(&mut g), GL_FRAMEBUFFER_COMPLETE);
     flush(&mut g);
-    let commands = [commands, commands_since(&g, from)].concat();
+    let held = commands_since(&g, from);
+    assert!(!held.iter().any(|c| matches!(c, Command::TextureDestroy { .. } | Command::RenderbufferDestroy { .. })), "{held:?}");
+    // Attaching the new one lets go of the old texture: destroyed now. The
+    // new image is 2x2 against the 4x4 stencil: incomplete dimensions.
+    let from = g.dev.log().len();
+    attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t);
+    assert_eq!(status(&mut g), GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS);
+    flush(&mut g);
+    let commands = commands_since(&g, from);
     assert!(commands.contains(&Command::TextureDestroy { texture: 1 }), "{commands:?}");
-    assert!(commands.contains(&Command::RenderbufferDestroy { renderbuffer: 1 }), "{commands:?}");
-    // Deleting the bound framebuffer binds 0; its executor object goes.
+    assert!(!commands.iter().any(|c| matches!(c, Command::RenderbufferDestroy { .. })), "{commands:?}");
+    // Deleting the bound framebuffer binds 0; its executor object goes,
+    // then the renderbuffer only it held.
     let from = g.dev.log().len();
     unsafe { delete_framebuffers(&mut g, 1, &b) };
     assert_eq!(ints(&mut g, GL_FRAMEBUFFER_BINDING), [0]);
     flush(&mut g);
-    assert!(commands_since(&g, from).contains(&Command::FramebufferDestroy { framebuffer: 1 }));
+    let commands = commands_since(&g, from);
+    let at = |want: Command| commands.iter().position(|c| *c == want).unwrap_or_else(|| panic!("{want:?} in {commands:?}"));
+    assert!(at(Command::FramebufferDestroy { framebuffer: 1 }) < at(Command::RenderbufferDestroy { renderbuffer: 1 }));
     assert!(diags().is_empty());
 }
 

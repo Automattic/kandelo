@@ -535,6 +535,14 @@ pub struct State {
     exec_renderbuffers: ExecNames,
     /// Framebuffer objects by name (§4.4.1).
     framebuffers: BTreeMap<GLuint, Framebuffer>,
+    /// Deleted textures and renderbuffers that framebuffer attachments
+    /// still hold, by orphan id (`Attachment::orphan`; ES 2.0.25 Appendix
+    /// C.1.3), with how many attachments hold each.
+    orphans: BTreeMap<u32, (Orphan, u32)>,
+    next_orphan: u32,
+    /// Executor objects whose last holder let go since they were last
+    /// taken (`take_released`): their destroy records.
+    released: alloc::vec::Vec<Command>,
     /// Names `glGenFramebuffers` returned that are not bound yet.
     reserved_framebuffers: BTreeSet<GLuint>,
     next_framebuffer_name: GLuint,
@@ -557,6 +565,14 @@ pub struct State {
     /// The draw-time boundaries already reported in this context, by bit
     /// (`Boundary`): each is written once.
     reported: u32,
+}
+
+/// A deleted object a framebuffer attachment still holds (ES 2.0.25
+/// Appendix C.1.3: in use while attached to any container object).
+#[derive(Debug)]
+enum Orphan {
+    Texture(Texture),
+    Renderbuffer(Renderbuffer),
 }
 
 /// A GLES 2.0 draw state no WebGL 2 draw can express, a documented kgpu
@@ -668,6 +684,9 @@ impl State {
             next_renderbuffer_name: 1,
             exec_renderbuffers: ExecNames::new(fb::MAX_RENDERBUFFERS),
             framebuffers: BTreeMap::new(),
+            orphans: BTreeMap::new(),
+            next_orphan: 1,
+            released: alloc::vec::Vec::new(),
             reserved_framebuffers: BTreeSet::new(),
             next_framebuffer_name: 1,
             exec_framebuffers: ExecNames::new(fb::MAX_FRAMEBUFFERS),
@@ -769,34 +788,87 @@ impl State {
         for b in bindings.iter_mut().filter(|b| **b == name) {
             *b = 0;
         }
-        self.orphan_attachments(GL_TEXTURE, name);
+        if self.orphan_attachments(GL_TEXTURE, name, || Orphan::Texture(texture.clone())) {
+            return None;
+        }
         let exec = texture.exec();
         if let Some(exec) = exec {
-            self.exec_textures.release();
-            self.forget_exec(fb::TEXTURE, exec);
-            // The executor's units holding it sample black once it is gone.
-            for unit in self.sent_units.iter_mut().flatten().filter(|(_, t)| *t == exec) {
-                unit.1 = 0;
-            }
+            self.destroyed_texture(exec);
         }
         exec
     }
 
-    /// The object `kind` `name` was deleted: the bound framebuffer detaches
-    /// it, and every other framebuffer's attachment to it is dead.
-    fn orphan_attachments(&mut self, kind: GLenum, name: GLuint) {
+    /// The executor texture `exec` is destroyed: its name is free, and its
+    /// framebuffer points and units are what the executor leaves them.
+    fn destroyed_texture(&mut self, exec: u32) {
+        self.exec_textures.release();
+        self.forget_exec(fb::TEXTURE, exec);
+        // The executor's units holding it sample black once it is gone.
+        for unit in self.sent_units.iter_mut().flatten().filter(|(_, t)| *t == exec) {
+            unit.1 = 0;
+        }
+    }
+
+    /// The object `kind` `name` was deleted (§4.4.3, ES 2.0.25 Appendix
+    /// C.1.3): the bound framebuffer detaches it; an attachment of any
+    /// other framebuffer keeps the object, which lives on as an orphan
+    /// (made by `orphan`) while one holds it. True if one does, so the
+    /// object is not destroyed yet.
+    fn orphan_attachments(&mut self, kind: GLenum, name: GLuint, orphan: impl FnOnce() -> Orphan) -> bool {
         let bound = self.framebuffer;
+        let id = self.next_orphan;
+        let mut holders = 0;
         for (&f, framebuffer) in self.framebuffers.iter_mut() {
             for p in framebuffer.points.iter_mut() {
-                if p.is_some_and(|a| a.live && a.kind == kind && a.name == name) {
+                if p.is_some_and(|a| a.orphan == 0 && a.kind == kind && a.name == name) {
                     if f == bound {
                         *p = None;
                     } else if let Some(a) = p {
-                        a.live = false;
+                        a.orphan = id;
+                        holders += 1;
                     }
                 }
             }
         }
+        if holders > 0 {
+            self.next_orphan = self.next_orphan.checked_add(1).expect("fewer than 2^32 deletions of attached objects");
+            self.orphans.insert(id, (orphan(), holders));
+        }
+        holders > 0
+    }
+
+    /// An attachment holding `a` lets go of it: an orphan whose last
+    /// holder this was is destroyed (its executor object's destroy record
+    /// is queued for `take_released`).
+    fn release_attachment(&mut self, a: Option<Attachment>) {
+        let Some(a) = a.filter(|a| a.orphan != 0) else { return };
+        let (_, holders) = self.orphans.get_mut(&a.orphan).expect("a held orphan exists");
+        *holders -= 1;
+        if *holders > 0 {
+            return;
+        }
+        let (orphan, _) = self.orphans.remove(&a.orphan).expect("checked");
+        match orphan {
+            Orphan::Texture(t) => {
+                if let Some(exec) = t.exec() {
+                    self.destroyed_texture(exec);
+                    self.released.push(Command::TextureDestroy { texture: exec });
+                }
+            }
+            Orphan::Renderbuffer(rb) => {
+                if let Some(exec) = rb.exec() {
+                    self.exec_renderbuffers.release();
+                    self.forget_exec(fb::RENDERBUFFER, exec);
+                    self.released.push(Command::RenderbufferDestroy { renderbuffer: exec });
+                }
+            }
+        }
+    }
+
+    /// The destroy records of executor objects whose last holder let go
+    /// (`release_attachment`), for the caller to queue.
+    pub fn take_released(&mut self) -> alloc::vec::Vec<Command> {
+        core::mem::take(&mut self.released)
     }
 
     /// The executor destroyed object `exec` of `kind`, detaching it from
@@ -844,6 +916,9 @@ impl State {
         if self.framebuffer == name {
             self.framebuffer = 0;
         }
+        for a in framebuffer.points {
+            self.release_attachment(a);
+        }
         let exec = framebuffer.exec();
         if let Some(exec) = exec {
             self.exec_framebuffers.release();
@@ -866,7 +941,9 @@ impl State {
     /// Sets attachment point `i` of the bound framebuffer object.
     pub fn attach(&mut self, i: usize, attachment: Option<Attachment>) {
         let bound = self.framebuffer;
-        self.framebuffers.get_mut(&bound).expect("a framebuffer object is bound").points[i] = attachment;
+        let point = &mut self.framebuffers.get_mut(&bound).expect("a framebuffer object is bound").points[i];
+        let old = core::mem::replace(point, attachment);
+        self.release_attachment(old);
     }
 
     /// A renderbuffer name no object uses and no earlier
@@ -890,7 +967,9 @@ impl State {
         if self.renderbuffer == name {
             self.renderbuffer = 0;
         }
-        self.orphan_attachments(GL_RENDERBUFFER, name);
+        if self.orphan_attachments(GL_RENDERBUFFER, name, || Orphan::Renderbuffer(rb.clone())) {
+            return None;
+        }
         let exec = rb.exec();
         if let Some(exec) = exec {
             self.exec_renderbuffers.release();
@@ -931,16 +1010,22 @@ impl State {
 
     /// The image `a` attaches, if its object exists and holds one (§4.4.5).
     fn image(&self, a: &Attachment) -> Option<Image> {
-        if !a.live {
-            return None;
-        }
+        let orphan = (a.orphan != 0).then(|| &self.orphans[&a.orphan].0);
         if a.kind == GL_RENDERBUFFER {
-            let rb = self.renderbuffers.get(&a.name)?;
+            let rb = match orphan {
+                Some(Orphan::Renderbuffer(rb)) => rb,
+                Some(Orphan::Texture(_)) => unreachable!("an orphan of the attachment's kind"),
+                None => self.renderbuffers.get(&a.name)?,
+            };
             let exec = rb.exec().map(|e| (fb::RENDERBUFFER, e, fb::RENDERBUFFER));
             let renderable = super::framebuffer::renderbuffer_renderable(rb.format);
             return Some(Image { width: rb.width, height: rb.height, renderable, exec });
         }
-        let texture = self.textures.get(&a.name)?;
+        let texture = match orphan {
+            Some(Orphan::Texture(t)) => t,
+            Some(Orphan::Renderbuffer(_)) => unreachable!("an orphan of the attachment's kind"),
+            None => self.textures.get(&a.name)?,
+        };
         let face = if a.face == GL_TEXTURE_2D { 0 } else { (a.face - GL_TEXTURE_CUBE_MAP_POSITIVE_X) as usize };
         let level = texture.level(face, 0)?;
         let renderable = match super::framebuffer::color_texture(level.format, level.type_) {
@@ -1025,7 +1110,7 @@ impl State {
     pub fn color_attachment_is(&self, name: GLuint, face: GLenum) -> bool {
         self.framebuffer != 0
             && self.framebuffers[&self.framebuffer].points[0]
-                .is_some_and(|a| a.live && a.kind == GL_TEXTURE && a.name == name && a.face == face)
+                .is_some_and(|a| a.orphan == 0 && a.kind == GL_TEXTURE && a.name == name && a.face == face)
     }
 
     /// The commands that make the executor target the bound framebuffer,
