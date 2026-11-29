@@ -114,6 +114,7 @@ fn outputs() -> Vec<(&'static str, String)> {
             "module":kgpu2::MODULE,"name":kgpu2::IMPORT,"kind":"function",
             "params":["pointer", "i32", "i32"],"results":["i32"],
             "linkAllowance":kgpu2::LINK_ALLOWANCE,
+            "wire":kgpu2_wire(),
             "errors":kgpu2::ERRORS.iter().map(|(key,value)| (*key,*value)).collect::<std::collections::BTreeMap<_,_>>(),
         },{
             "module":growth::MODULE,"name":growth::IMPORT,"kind":"function",
@@ -145,23 +146,94 @@ fn outputs() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// `kandelo.kgpu.v2`'s wire contract (review of slice 5 Task 4, I1): op
+/// numbers, argument struct sizes and field offsets, buffer access bits
+/// and reset classes, read from their one definition in
+/// `wasm_posix_shared::kgpu`. v2 is frozen when the GPU batch merges;
+/// recording the contract in `abi/program-extensions.json` makes any later
+/// change to it fail `xtask program-extensions --check` until the record is
+/// regenerated, so it shows in review as an ABI change. It lives here
+/// rather than in `crates/program-abi` (where `stack_v1`'s `WIRE` is)
+/// because that crate is an input of the fork-instrumentation tool, and
+/// editing it re-keys every fork-instrumented package. The record is not
+/// a program-digest input, so the digest is unchanged.
+fn kgpu2_wire() -> std::collections::BTreeMap<String, u64> {
+    use core::mem::{offset_of, size_of};
+    use wasm_posix_shared::kgpu as k;
+    let mut wire = std::collections::BTreeMap::new();
+    let mut put = |name: &str, value: u64| {
+        assert!(wire.insert(name.to_string(), value).is_none(), "duplicate kgpu2 wire key {name}");
+    };
+    for (name, op) in [
+        ("OP_CONTEXT_CREATE", k::KGPU2_OP_CONTEXT_CREATE),
+        ("OP_CONTEXT_DESTROY", k::KGPU2_OP_CONTEXT_DESTROY),
+        ("OP_SUBMIT", k::KGPU2_OP_SUBMIT),
+        ("OP_WAIT", k::KGPU2_OP_WAIT),
+        ("OP_CONTEXT_STATUS", k::KGPU2_OP_CONTEXT_STATUS),
+        ("OP_FENCE_EXPORT", k::KGPU2_OP_FENCE_EXPORT),
+    ] {
+        put(name, op as u64);
+        // The size the import admits for the op is its struct's.
+        put(&format!("{name}.argBytes"), k::op_arg_size_v2(op).expect("a v2 op") as u64);
+    }
+    macro_rules! layout {
+        ($ty:ident { $($field:ident),* }) => {{
+            put(concat!(stringify!($ty), ".bytes"), size_of::<k::$ty>() as u64);
+            $(put(concat!(stringify!($ty), ".", stringify!($field)), offset_of!(k::$ty, $field) as u64);)*
+        }};
+    }
+    layout!(KgpuContextCreate { flags, context });
+    layout!(KgpuContextDestroy { context, pad });
+    layout!(KgpuSubmit { context, flags, stream_addr, stream_len, buffer_count, buffers_addr, seqno });
+    layout!(KgpuBufferV2 { addr, len, access, fd, handle });
+    layout!(KgpuWait { context, flags, seqno, timeout_ns });
+    layout!(KgpuContextStatus { context, flags, status, reset });
+    layout!(KgpuFenceExport { context, flags, seqno, fd, pad });
+    put("ACCESS_READ", k::KGPU_ACCESS_READ as u64);
+    put("ACCESS_WRITE", k::KGPU_ACCESS_WRITE as u64);
+    put("ACCESS_BO", k::KGPU_ACCESS_BO as u64);
+    put("RESET_NONE", k::KGPU_RESET_NONE as u64);
+    put("RESET_GUILTY", k::KGPU_RESET_GUILTY as u64);
+    put("RESET_INNOCENT", k::KGPU_RESET_INNOCENT as u64);
+    put("RESET_UNKNOWN", k::KGPU_RESET_UNKNOWN as u64);
+    wire
+}
+
+/// The generated files whose committed text differs from `outputs`, by
+/// name, reading each through `read`.
+fn stale_outputs(
+    outputs: &[(&'static str, String)],
+    mut read: impl FnMut(&str) -> Result<String, String>,
+) -> Result<Vec<&'static str>, String> {
+    let mut stale = Vec::new();
+    for (name, content) in outputs {
+        if read(name)? != *content {
+            stale.push(*name);
+        }
+    }
+    Ok(stale)
+}
+
 pub fn run(args: Vec<String>) -> Result<(), String> {
     let check = match args.as_slice() {
         [] => false,
         [arg] if arg == "--check" => true,
         _ => return Err("usage: xtask program-extensions [--check]".into()),
     };
-    for (name, content) in outputs() {
-        let path = crate::repo_root().join(name);
-        if check {
-            let actual =
-                std::fs::read_to_string(&path).map_err(|error| format!("read {name}: {error}"))?;
-            if actual != content {
-                return Err(format!(
-                    "{name} differs from extension declarations; run xtask program-extensions"
-                ));
-            }
-        } else {
+    let generated = outputs();
+    if check {
+        let stale = stale_outputs(&generated, |name| {
+            std::fs::read_to_string(crate::repo_root().join(name))
+                .map_err(|error| format!("read {name}: {error}"))
+        })?;
+        if let Some(name) = stale.first() {
+            return Err(format!(
+                "{name} differs from extension declarations; run xtask program-extensions"
+            ));
+        }
+    } else {
+        for (name, content) in generated {
+            let path = crate::repo_root().join(name);
             std::fs::create_dir_all(path.parent().unwrap()).map_err(|error| error.to_string())?;
             std::fs::write(path, content).map_err(|error| error.to_string())?;
         }
@@ -230,4 +302,69 @@ fn foreign_access_module() -> Result<String, String> {
     }
     source.push_str("]);\n");
     Ok(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn committed(name: &str) -> Result<String, String> {
+        std::fs::read_to_string(crate::repo_root().join(name)).map_err(|error| error.to_string())
+    }
+
+    /// The committed record holds v2's whole wire contract, as generated.
+    #[test]
+    fn kgpu2_wire_is_recorded() {
+        let spec: serde_json::Value =
+            serde_json::from_str(&committed("abi/program-extensions.json").unwrap()).unwrap();
+        let entry = spec["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["module"] == kgpu2::MODULE)
+            .expect("the kgpu2 entry");
+        let wire = entry["wire"].as_object().expect("a wire map");
+        assert_eq!(wire.len(), kgpu2_wire().len());
+        for (key, value) in kgpu2_wire() {
+            assert_eq!(wire[&key].as_u64(), Some(value), "{key}");
+        }
+        // Spot values from the v2 table (program-extensions.md).
+        assert_eq!(wire["OP_FENCE_EXPORT"], 6);
+        assert_eq!(wire["KgpuContextStatus.bytes"], 16);
+        assert_eq!(wire["KgpuFenceExport.fd"], 16);
+        assert_eq!(wire["KgpuBufferV2.handle"], 20);
+        assert_eq!(wire["ACCESS_BO"], 4);
+        assert_eq!(wire["RESET_UNKNOWN"], 3);
+    }
+
+    /// Any change to the contract -- an op renumbered, a struct resized, a
+    /// field moved, an access bit or reset class changed -- makes the check
+    /// fail on the committed record until it is regenerated.
+    #[test]
+    fn a_changed_kgpu2_wire_fails_the_check() {
+        let generated = outputs();
+        assert_eq!(stale_outputs(&generated, committed).unwrap(), Vec::<&str>::new());
+        for key in ["OP_FENCE_EXPORT", "KgpuContextStatus.bytes", "KgpuSubmit.seqno", "ACCESS_BO", "RESET_GUILTY"] {
+            let mut changed = generated.clone();
+            let (_, json) = changed
+                .iter_mut()
+                .find(|(name, _)| *name == "abi/program-extensions.json")
+                .unwrap();
+            let mut spec: serde_json::Value = serde_json::from_str(json).unwrap();
+            let entry = spec["extensions"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|e| e["module"] == kgpu2::MODULE)
+                .unwrap();
+            let old = entry["wire"][key].as_u64().unwrap();
+            entry["wire"][key] = serde_json::json!(old + 1);
+            *json = format!("{}\n", serde_json::to_string_pretty(&spec).unwrap());
+            assert_eq!(
+                stale_outputs(&changed, committed).unwrap(),
+                ["abi/program-extensions.json"],
+                "{key}"
+            );
+        }
+    }
 }

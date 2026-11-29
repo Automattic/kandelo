@@ -378,7 +378,14 @@ With the default `EGL_NO_RESET_NOTIFICATION_EXT` it always answers
 
 **Status.** Served beside v1 on Node and in browsers, and in the
 implemented-extension and grouped-worker lists. v2 is frozen when the Rust
-GPU slice 5 batch merges: any later change is a new version.
+GPU slice 5 batch merges: any later change is a new version. Its wire
+contract (op numbers, argument struct sizes and field offsets, buffer
+access bits and reset classes) is recorded as the kgpu2 entry's `wire` map
+in `abi/program-extensions.json`, generated from
+`wasm_posix_shared::kgpu`. A change to any of them fails
+`cargo xtask program-extensions --check` until the record is regenerated,
+so it shows in review as the ABI change it is. The record is not a
+program-digest input.
 
 See [optional source-line maps](fork-instrumentation.md#optional-source-line-maps)
 and the [Rust debugging workflow](rust-target.md#source-diagnostics-and-backtraces).
