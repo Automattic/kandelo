@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { build as viteBuild, loadConfigFromFile, preview as vitePreview, type Plugin } from "vite";
+import { build as viteBuild, createServer, loadConfigFromFile, preview as vitePreview, type Plugin } from "vite";
 
 const appRoot = dirname(fileURLToPath(import.meta.url));
 const configFile = join(appRoot, "vite.config.ts");
@@ -81,7 +81,7 @@ test("binary URL imports are external during the dependency scan", async () => {
     (candidate) => candidate.name === "resolve-binaries-alias",
   );
   assert.ok(plugin);
-  const source = "@binaries/programs/wasm32/bash.wasm?url";
+  const source = "@binaries/programs/wasm32/bash/bash.wasm?url";
   const resolved = await invokePluginHook(
     plugin,
     "resolveId",
@@ -90,6 +90,35 @@ test("binary URL imports are external during the dependency scan", async () => {
     { scan: true },
   );
   assert.deepEqual(resolved, { id: source, external: true });
+});
+
+test("browser test servers disable the dev socket and hot updates", async () => {
+  const savedNoHmr = process.env.KANDELO_BROWSER_TEST_NO_HMR;
+  const cacheDir = mkdtempSync(join(tmpdir(), "kandelo-vite-test-deps-"));
+  try {
+    process.env.KANDELO_BROWSER_TEST_NO_HMR = "1";
+    const server = await createServer({
+      configFile,
+      cacheDir,
+      logLevel: "silent",
+      server: { middlewareMode: true, watch: null },
+    });
+    try {
+      assert.equal(server.config.server.hmr, false);
+      assert.equal(server.config.server.ws, false);
+      assert.equal(server.config.optimizeDeps.noDiscovery, true);
+      const client = await server.transformRequest("/@vite/client");
+      assert.ok(client);
+      assert.doesNotMatch(client.code, /transport\.connect\(createHMRHandler\(handleMessage\)\)/);
+      assert.match(client.code, /export \{[^}]*\bupdateStyle\b/);
+    } finally {
+      await server.close();
+    }
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+    if (savedNoHmr === undefined) delete process.env.KANDELO_BROWSER_TEST_NO_HMR;
+    else process.env.KANDELO_BROWSER_TEST_NO_HMR = savedNoHmr;
+  }
 });
 
 test("an absolute /a/ prefix reaches Vite and generated browser HTML", async () => {

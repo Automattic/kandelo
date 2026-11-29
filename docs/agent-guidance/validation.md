@@ -514,6 +514,8 @@ run used the wrong config and toolchain, and its results are invalid.
   `KANDELO_PLAYWRIGHT_PORT` only when needed; an occupied explicit port
   fails loudly. Vite retains `--strictPort`, so losing the free-port probe's
   bind race also fails rather than moving silently to a different origin.
+  The browser test server disables Vite's dev socket and dependency
+  rediscovery so test pages keep their document state across host activity.
   Each run owns `test-results/<run-id>/artifacts` and default HTML, blob,
   JSON and JUnit reports beside it. CI uploads the enclosing `test-results`
   directory. Explicit `--output`, reporter options or reporter environment

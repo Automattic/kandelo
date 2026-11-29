@@ -206,7 +206,7 @@ export default defineConfig<{}, KandeloWorkerOptions>({
       port,
       env: webServerEnvironment,
       reuseExistingServer: false,
-      timeout: 30_000,
+      timeout: 180_000,
     }
     : undefined,
   projects: [
