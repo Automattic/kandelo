@@ -4,6 +4,7 @@ import { createGroupedWorkerCancellation } from './grouped-worker-initialization
 import { assertInitialExecutionBackend, type ExecutionBackend } from './execution-backend';
 import { sharedMemoryProgramPath, memoryGroupSourceDigest } from './shared-memory-program';
 import { KmsBitmapRelay } from './dri/kms-bitmap-relay';
+import { confirmLossAfterCaptureError, readRestoredKmsPixels, useChromiumKmsBitmapRecovery } from "./dri/kms-bitmap-recovery";
 import { GROUPED_WORKER_EXTENSIONS } from "./program-extensions";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import type { WorkerHandle } from "./worker-adapter";
@@ -3933,6 +3934,7 @@ export class CentralizedKernelWorker {
    *  cache so the next tick rebuilds program, texture and a full
    *  repaint via the fresh presenter's never-presented sentinels. */
   private kmsContextLossHooked = new WeakSet<OffscreenCanvas>();
+  private kmsRestoredCanvases = new WeakSet<OffscreenCanvas>();
   /** Embedder-reported display size (device pixels) per CRTC, fed by
    *  `setKmsDisplaySize`. The webgl2-scanout presenter sizes the canvas
    *  drawing buffer to this and lets the GPU scale the framebuffer
@@ -35416,9 +35418,12 @@ export class CentralizedKernelWorker {
     this.kmsBitmapRelays.delete(crtc_id);
     this.kmsBitmapCursorCanvases.delete(crtc_id);
     if (opts?.bitmapPort) {
+      // [RUNTIME-WORKAROUND: CHROMIUM-WEBGL-SNAPSHOT-RECOVERY] Keep ordinary
+      // bitmap capture until this particular scanout canvas is restored.
+      const capture = useChromiumKmsBitmapRecovery() ? this.restoredKmsCapture(canvas) : undefined;
       this.kmsBitmapRelays.set(crtc_id, new KmsBitmapRelay(opts.bitmapPort, error => {
         this.callbacks.onHostDiagnostic?.({pid: 0, source: 'kms-bitmap-relay', message: error.message + (error.cause === undefined ? '' : ': ' + String(error.cause))});
-      }));
+      }, capture));
       if (opts.cursorCanvas) this.kmsBitmapCursorCanvases.set(crtc_id, opts.cursorCanvas);
     }
     const statsView = statsSab === undefined
@@ -36138,6 +36143,9 @@ export class CentralizedKernelWorker {
       }
     });
     canvas.addEventListener("webglcontextrestored", () => {
+      // [RUNTIME-WORKAROUND: CHROMIUM-WEBGL-SNAPSHOT-RECOVERY] Native canvas
+      // snapshots can lose the restored framebuffer even as drawing resumes.
+      this.kmsRestoredCanvases.add(canvas);
       for (const [id, c] of this.kmsCanvases) {
         if (c !== canvas) continue;
         console.warn(
@@ -36146,6 +36154,29 @@ export class CentralizedKernelWorker {
         this.kmsGlPresenters.delete(id);
       }
     });
+  }
+
+  // [RUNTIME-WORKAROUND: CHROMIUM-WEBGL-SNAPSHOT-RECOVERY] The bounded
+  // relay owns one capture at a time, so reuse one device-sized image for it.
+  private restoredKmsCapture(canvas: OffscreenCanvas): (source: OffscreenCanvas) => Promise<ImageBitmap | null> | null {
+    let image: ImageData | undefined;
+    return source => {
+      if (source !== canvas || !this.kmsRestoredCanvases.has(source)) return createImageBitmap(source);
+      const gl = getCanvasWebGl2Context(source);
+      if (!gl || gl.isContextLost() || gl.drawingBufferWidth === 0 || gl.drawingBufferHeight === 0) return null;
+      if (image?.width !== source.width || image.height !== source.height) {
+        image = new ImageData(source.width, source.height);
+      }
+      const currentImage = image;
+      try {
+        const captured = getKernelGraphicsAccess(this.#kernel).withGraphicsState(gl, () => readRestoredKmsPixels(gl, currentImage));
+        if (!captured) return null;
+      } catch (error) {
+        return gl.isContextLost() ? null : confirmLossAfterCaptureError(source, gl, error);
+      }
+      // WebGL rows start at the lower edge, whereas ImageData starts at the top.
+      return createImageBitmap(currentImage, { imageOrientation: "flipY" });
+    };
   }
 
   private releaseKmsPresenter(crtcId: number): void {
