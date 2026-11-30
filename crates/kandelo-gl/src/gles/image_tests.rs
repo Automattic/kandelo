@@ -6,7 +6,8 @@ use super::tests::{Gl, diags};
 use super::texture::egl_image_target;
 use super::*;
 use crate::egl::image::{
-    EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_LINUX_DMA_BUF_EXT, EGL_LINUX_DRM_FOURCC_EXT,
+    EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT, EGL_LINUX_DMA_BUF_EXT,
+    EGL_LINUX_DRM_FOURCC_EXT,
 };
 use crate::egl::{self, DISPLAY, EGLAttrib, NO_HANDLE};
 use crate::kgpu::{Call, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE};
@@ -18,11 +19,17 @@ const XRGB8888: u32 = 0x3432_5258;
 
 /// `eglCreateImage` of a 64x64 dma-buf `fd` of `fourcc`.
 fn create(g: &mut Gl, fd: i32, fourcc: u32) -> usize {
-    let attribs: [EGLAttrib; 11] = [
-        egl::EGL_WIDTH as EGLAttrib, 64, egl::EGL_HEIGHT as EGLAttrib, 64,
+    create_sized(g, fd, fourcc, 64, 64, 256)
+}
+
+/// `eglCreateImage` of dma-buf `fd` claiming `width` x `height` at `pitch`.
+fn create_sized(g: &mut Gl, fd: i32, fourcc: u32, width: EGLAttrib, height: EGLAttrib, pitch: EGLAttrib) -> usize {
+    let attribs: [EGLAttrib; 13] = [
+        egl::EGL_WIDTH as EGLAttrib, width, egl::EGL_HEIGHT as EGLAttrib, height,
         EGL_LINUX_DRM_FOURCC_EXT as EGLAttrib, fourcc as EGLAttrib,
         EGL_DMA_BUF_PLANE0_FD_EXT as EGLAttrib, fd as EGLAttrib,
         EGL_DMA_BUF_PLANE0_OFFSET_EXT as EGLAttrib, 0,
+        EGL_DMA_BUF_PLANE0_PITCH_EXT as EGLAttrib, pitch,
         egl::EGL_NONE as EGLAttrib,
     ];
     g.drv.create_image(&mut g.dev, DISPLAY, NO_HANDLE, EGL_LINUX_DMA_BUF_EXT as u32, 0, &attribs)
@@ -229,4 +236,36 @@ fn queued_records_keep_a_released_sibling_listed() {
     clear(&mut g, GL_COLOR_BUFFER_BIT);
     flush(&mut g);
     assert_eq!(listed(&g), vec![]);
+}
+
+#[test]
+fn dmabuf_image_pitch_and_size_checked() {
+    // Task 7 review M1, as Mesa: the pitch is required (EGL_BAD_PARAMETER),
+    // one that cannot hold a row or a plane past the dma-buf's end is
+    // EGL_BAD_ACCESS, and a layout other than the whole BO's is
+    // EGL_BAD_MATCH; nothing is imported for any of them.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let fd = g.dev.add_dmabuf(7, false, false);
+    let attribs: [EGLAttrib; 11] = [
+        egl::EGL_WIDTH as EGLAttrib, 64, egl::EGL_HEIGHT as EGLAttrib, 64,
+        EGL_LINUX_DRM_FOURCC_EXT as EGLAttrib, ARGB8888 as EGLAttrib,
+        EGL_DMA_BUF_PLANE0_FD_EXT as EGLAttrib, fd as EGLAttrib,
+        EGL_DMA_BUF_PLANE0_OFFSET_EXT as EGLAttrib, 0,
+        egl::EGL_NONE as EGLAttrib,
+    ];
+    assert_eq!(g.drv.create_image(&mut g.dev, DISPLAY, NO_HANDLE, EGL_LINUX_DMA_BUF_EXT as u32, 0, &attribs), NO_HANDLE);
+    assert_eq!(egl::eglGetError(), egl::EGL_BAD_PARAMETER, "no pitch");
+    for (width, height, pitch, error) in [
+        (64, 64, 0, egl::EGL_BAD_ACCESS),
+        (64, 64, 128, egl::EGL_BAD_ACCESS),
+        (64, 128, 256, egl::EGL_BAD_ACCESS),
+        (64, 64, 512, egl::EGL_BAD_ACCESS),
+        (32, 64, 128, egl::EGL_BAD_MATCH),
+        (32, 64, 256, egl::EGL_BAD_MATCH),
+    ] {
+        assert_eq!(create_sized(&mut g, fd, ARGB8888, width, height, pitch), NO_HANDLE, "{width}x{height} at {pitch}");
+        assert_eq!(egl::eglGetError(), error, "{width}x{height} at {pitch}");
+    }
+    assert!(!g.dev.log().iter().any(|c| matches!(c, Call::PrimeToHandle { .. })), "nothing imported");
+    assert_ne!(create_sized(&mut g, fd, ARGB8888, 64, 64, 256), NO_HANDLE);
 }

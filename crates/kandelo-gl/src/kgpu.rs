@@ -91,6 +91,9 @@ pub trait Device {
     fn bo_is_cpu(&mut self, drm: i32, handle: u32) -> bool;
     /// `DRM_IOCTL_WPK_CHECK_BO_FORMAT`: `fourcc` names BO `handle`'s storage.
     fn bo_check_format(&mut self, drm: i32, handle: u32, fourcc: u32) -> Result<(), i32>;
+    /// The size of dma-buf `fd`'s buffer: `lseek(fd, 0, SEEK_END)`, as on
+    /// a Linux dma-buf (then rewound).
+    fn dmabuf_size(&mut self, fd: i32) -> Result<u64, i32>;
 }
 
 /// The real device: the `kandelo.kgpu.v2` import of the program the driver
@@ -222,6 +225,10 @@ impl Device for KgpuDevice {
         let mut arg = [handle, fourcc];
         fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_WPK_CHECK_BO_FORMAT, arg.as_mut_ptr().cast())
     }
+
+    fn dmabuf_size(&mut self, fd: i32) -> Result<u64, i32> {
+        fdio::dmabuf_size(fd)
+    }
 }
 
 /// The libc calls on `sync_file` descriptors, from the C runtime the
@@ -251,6 +258,7 @@ mod fdio {
         fn clock_gettime(clock: c_int, ts: *mut Timespec) -> c_int;
         fn __errno_location() -> *mut c_int;
         fn ioctl(fd: c_int, request: c_int, ...) -> c_int;
+        fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
     }
 
     const POLLIN: i16 = 0x001;
@@ -282,6 +290,19 @@ mod fdio {
     pub fn open_render_node() -> Result<i32, i32> {
         let fd = unsafe { open(c"/dev/dri/renderD128".as_ptr().cast(), O_RDWR | O_CLOEXEC) };
         if fd < 0 { Err(-errno()) } else { Ok(fd) }
+    }
+
+    /// A dma-buf's size, as `lseek(fd, 0, SEEK_END)` reports it, with the
+    /// file rewound after (a dma-buf seeks only to 0 or its end).
+    pub fn dmabuf_size(fd: i32) -> Result<u64, i32> {
+        const SEEK_SET: c_int = 0;
+        const SEEK_END: c_int = 2;
+        let size = unsafe { lseek(fd, 0, SEEK_END) };
+        if size < 0 {
+            return Err(-errno());
+        }
+        unsafe { lseek(fd, 0, SEEK_SET) };
+        Ok(size as u64)
     }
 
     /// One DRM ioctl, re-issued on `EINTR` as `drmIoctl` does.
@@ -404,6 +425,9 @@ impl Device for KgpuDevice {
     fn bo_check_format(&mut self, _drm: i32, _handle: u32, _fourcc: u32) -> Result<(), i32> {
         unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
     }
+    fn dmabuf_size(&mut self, _fd: i32) -> Result<u64, i32> {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
 }
 
 #[cfg(any(test, feature = "fake"))]
@@ -466,6 +490,9 @@ mod fake {
         pub bo: u32,
         pub cpu: bool,
         pub rgb_only: bool,
+        /// What `lseek(SEEK_END)` reports: 64x64 at 4 bytes a pixel unless
+        /// a test changes it.
+        pub size: u64,
     }
 
     /// A device that records every call and, unless a scripted error is
@@ -535,7 +562,7 @@ mod fake {
         /// A PRIME fd for a dma-buf of BO `bo`.
         pub fn add_dmabuf(&mut self, bo: u32, cpu: bool, rgb_only: bool) -> i32 {
             let fd = self.new_fd();
-            self.dmabufs.insert(fd, FakeDmabuf { bo, cpu, rgb_only });
+            self.dmabufs.insert(fd, FakeDmabuf { bo, cpu, rgb_only, size: 64 * 64 * 4 });
             fd
         }
 
@@ -770,6 +797,10 @@ mod fake {
                 Some(rgb) if rgb == d.rgb_only => Ok(()),
                 _ => Err(-22),
             }
+        }
+
+        fn dmabuf_size(&mut self, fd: i32) -> Result<u64, i32> {
+            self.dmabufs.get(&fd).map(|d| d.size).ok_or(-9)
         }
 
         fn fd_close(&mut self, fd: i32) {

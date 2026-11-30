@@ -261,6 +261,9 @@ fn the_stream_is_the_encoder_s() {
         fn bo_check_format(&mut self, _: i32, _: u32, _: u32) -> Result<(), i32> {
             unreachable!()
         }
+        fn dmabuf_size(&mut self, _: i32) -> Result<u64, i32> {
+            unreachable!()
+        }
     }
     let mut bytes = Bytes(Vec::new());
     assert_eq!(cmds.flush(&mut bytes), Ok(Some(1)));

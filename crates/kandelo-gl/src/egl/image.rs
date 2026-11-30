@@ -19,7 +19,7 @@
 //! as a dma-buf imported as a texture samples on Linux.
 
 use super::{
-    Driver, EGL_BAD_MATCH, EGL_BAD_PARAMETER, EGL_FALSE, EGL_HEIGHT, EGL_NONE, EGL_TRUE, EGL_WIDTH, EGLAttrib,
+    Driver, EGL_BAD_ACCESS, EGL_BAD_MATCH, EGL_BAD_PARAMETER, EGL_FALSE, EGL_HEIGHT, EGL_NONE, EGL_TRUE, EGL_WIDTH, EGLAttrib,
     EGLBoolean, EGLint, NO_HANDLE, Result, thread,
 };
 use crate::kgpu::Device;
@@ -91,7 +91,7 @@ impl Driver {
             return Err(EGL_BAD_PARAMETER);
         }
         let (mut width, mut height, mut fourcc, mut fd) = (None, None, None, None);
-        let (mut offset, mut lo, mut hi) = (0, None, None);
+        let (mut offset, mut pitch, mut lo, mut hi) = (None, None, None, None);
         let mut i = 0;
         while i < attribs.len() && attribs[i] != EGL_NONE as EGLAttrib {
             let value = *attribs.get(i + 1).ok_or(super::EGL_BAD_ATTRIBUTE)?;
@@ -100,8 +100,8 @@ impl Driver {
                 EGL_HEIGHT => height = Some(value),
                 EGL_LINUX_DRM_FOURCC_EXT => fourcc = Some(value as u32),
                 EGL_DMA_BUF_PLANE0_FD_EXT => fd = Some(value as i32),
-                EGL_DMA_BUF_PLANE0_OFFSET_EXT => offset = value,
-                EGL_DMA_BUF_PLANE0_PITCH_EXT => {}
+                EGL_DMA_BUF_PLANE0_OFFSET_EXT => offset = Some(value),
+                EGL_DMA_BUF_PLANE0_PITCH_EXT => pitch = Some(value),
                 EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT => lo = Some(value as u32),
                 EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT => hi = Some(value as u32),
                 EGL_IMAGE_PRESERVED_KHR => {}
@@ -113,7 +113,11 @@ impl Driver {
             }
             i += 2;
         }
-        let (Some(width), Some(height), Some(fourcc), Some(fd)) = (width, height, fourcc, fd) else {
+        // EXT_image_dma_buf_import: plane 0's fd, offset and pitch are
+        // required with the size and format.
+        let (Some(width), Some(height), Some(fourcc), Some(fd), Some(offset), Some(pitch)) =
+            (width, height, fourcc, fd, offset, pitch)
+        else {
             return Err(EGL_BAD_PARAMETER);
         };
         let max = kgpu_stream::limits::MAX_TEXTURE_SIZE as EGLAttrib;
@@ -128,7 +132,26 @@ impl Driver {
             Some(rgb) if DMABUF_FORMATS.contains(&fourcc) => rgb,
             _ => return Err(EGL_BAD_MATCH),
         };
-        if offset != 0 || modifier != DRM_FORMAT_MOD_LINEAR {
+        // As Mesa checks a plane (`dri2_check_dma_buf_attribs`, then the
+        // driver's import): a pitch or offset that cannot describe the
+        // buffer is EGL_BAD_ACCESS, the plane must lie inside the dma-buf
+        // (its size from `lseek`, Task 7 review M1), and a layout the
+        // storage does not have is EGL_BAD_MATCH. A kgpu BO is device
+        // storage with no byte layout: the image is the whole BO, rows of
+        // exactly `width * 4` bytes from offset 0. Its width and height are
+        // checked only through the size: the kernel reports no other
+        // geometry of a dma-buf, so a 32x128 claim of a 64x64 BO passes
+        // here and samples the BO as its own 64x64 texture.
+        if pitch <= 0 || offset < 0 {
+            return Err(EGL_BAD_ACCESS);
+        }
+        let row = width as u64 * 4;
+        let size = dev.dmabuf_size(fd).map_err(|_| EGL_BAD_PARAMETER)?;
+        let pitch = pitch as u64;
+        if pitch < row || (offset as u64).saturating_add(pitch.saturating_mul(height as u64 - 1)).saturating_add(row) > size {
+            return Err(EGL_BAD_ACCESS);
+        }
+        if offset != 0 || modifier != DRM_FORMAT_MOD_LINEAR || pitch != row || pitch * height as u64 != size {
             return Err(EGL_BAD_MATCH);
         }
         let handle = self.drm.import(dev, fd).map_err(|_| EGL_BAD_PARAMETER)?;
