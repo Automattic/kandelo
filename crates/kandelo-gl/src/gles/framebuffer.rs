@@ -87,7 +87,8 @@ pub struct Renderbuffer {
     /// sibling of no BO.
     pub(crate) gl_sibling: bool,
     /// It is the source of the GL-object EGLImage of that handle, until
-    /// re-specified or the image is destroyed.
+    /// re-specified or deleted; destroying the image leaves the mark
+    /// (Task 12 review I1).
     pub(crate) source_of: Option<usize>,
 }
 

@@ -92,7 +92,8 @@ pub struct Texture {
     gl_sibling: bool,
     /// One of its images, (face index, level), is the source of the
     /// GL-object EGLImage of that handle (`egl::image`), until it is
-    /// re-specified (orphaned) or the image is destroyed.
+    /// re-specified (orphaned) or deleted. Destroying the image leaves the
+    /// mark: siblings may still share the storage (Task 12 review I1).
     pub(crate) source_of: Option<(usize, usize, usize)>,
 }
 

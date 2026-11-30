@@ -5245,3 +5245,32 @@ fn faulted_run_gl_image_sibling_not_zeroed() {
     let key = first_key(&exec, 1);
     assert!(exec.backend().calls.contains(&Call::ImageDestroy { key }));
 }
+
+#[test]
+fn a_source_stays_one_after_its_image_is_released() {
+    // Task 12 review I1: the guest driver keeps an image's source marked
+    // after eglDestroyImage (siblings may share its storage), and orphans
+    // it when re-specified. The executor's role agrees: ImageRelease
+    // leaves the Source role, so the orphan is accepted and the sibling
+    // keeps the old storage. A moved color renderbuffer stays a sibling,
+    // so a second image of it is refused, as the driver refuses it.
+    let mut exec = two_contexts();
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.push(Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D });
+    s.push(Command::TextureFromImage { texture: 9, image: 1 });
+    s.push(Command::ImageRelease { image: 1 });
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let orphan = [Command::TextureOrphan { texture: 3 }];
+    assert_eq!(run(&mut exec, 1, 2, &encode_for(1, &orphan)), retired(1, 2));
+    assert!(exec.backend().calls.contains(&Call::TextureOrphan { context: 1, texture: 3 }));
+    let s = [
+        Command::RenderbufferCreate { renderbuffer: 4 },
+        Command::RenderbufferStorage { renderbuffer: 4, internalformat: fb::RGBA4, width: 64, height: 64 },
+        image_of_renderbuffer(2, 4, fb::RGBA4),
+        Command::ImageRelease { image: 2 },
+    ];
+    assert_eq!(run(&mut exec, 1, 3, &encode_for(1, &s)), retired(1, 3));
+    let again = [image_of_renderbuffer(3, 4, fb::RGBA4)];
+    assert_eq!(run(&mut exec, 1, 4, &encode_for(1, &again)), lost(1, 4, EINVAL));
+}

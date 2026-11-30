@@ -36,7 +36,8 @@
 //! sibling made from it is refused the same way (Known gaps).
 //!
 //! Error codes follow the EGL 1.5 §3.9.1 text: a resource that is already
-//! an EGLImage sibling, the source of a live image included, is
+//! an EGLImage sibling, an image's source included until it is
+//! re-specified or deleted (even after `eglDestroyImage`), is
 //! `EGL_BAD_ACCESS`; a texture of the wrong type `EGL_BAD_PARAMETER`; a
 //! level that is not a valid mipmap level `EGL_BAD_MATCH`.
 //!
@@ -330,7 +331,7 @@ impl Driver {
     pub fn destroy_image(&mut self, dev: &mut impl Device, dpy: usize, image: usize) -> EGLBoolean {
         if self.gl_images.get(&image).is_some_and(|i| i.display == dpy) && self.initialized_display(dpy).is_ok() {
             let gl = self.gl_images.remove(&image).expect("checked");
-            self.release_gl_image(dev, image, gl);
+            self.release_gl_image(dev, gl);
             return thread::report(Ok(EGL_TRUE as EGLBoolean), EGL_FALSE as EGLBoolean);
         }
         let result = self.initialized_display(dpy).and_then(|()| {
@@ -346,23 +347,19 @@ impl Driver {
         }
     }
 
-    /// A destroyed GL-object image leaves every holder's table, and its
-    /// source is no longer one; siblings keep the storage (EGL 1.5 §3.9.1).
-    fn release_gl_image(&mut self, dev: &mut impl Device, handle: usize, image: GlImage) {
+    /// A destroyed GL-object image leaves every holder's table; siblings
+    /// keep the storage (EGL 1.5 §3.9.1). Its source stays marked: under
+    /// KHR_image_base the source is an EGLImage sibling for as long as any
+    /// sibling shares its storage, which the driver cannot see across
+    /// contexts, so the mark goes only when the source is re-specified
+    /// (orphaned) or deleted. Until then a new image of it is
+    /// `EGL_BAD_ACCESS`, and re-specifying it orphans it (Task 12 review
+    /// I1).
+    fn release_gl_image(&mut self, dev: &mut impl Device, image: GlImage) {
         for (&context, &name) in &image.holders {
             if let Some(c) = self.contexts.get_mut(&context) {
                 c.push(dev, "eglDestroyImage", Command::ImageRelease { image: name });
                 c.image_names.release();
-            }
-        }
-        let (context, renderbuffer, name) = image.source;
-        if let Some(c) = self.contexts.get_mut(&context) {
-            if renderbuffer {
-                if let Some(rb) = c.gl.renderbuffer_mut(name).filter(|rb| rb.source_of == Some(handle)) {
-                    rb.source_of = None;
-                }
-            } else if let Some(t) = c.gl.texture_mut(name).filter(|t| t.source_of.is_some_and(|s| s.0 == handle)) {
-                t.source_of = None;
             }
         }
     }
@@ -441,7 +438,7 @@ impl Driver {
             self.gl_images.iter().filter(|(_, i)| i.display == dpy).map(|(h, _)| *h).collect();
         for handle in handles {
             let image = self.gl_images.remove(&handle).expect("listed");
-            self.release_gl_image(dev, handle, image);
+            self.release_gl_image(dev, image);
         }
     }
 

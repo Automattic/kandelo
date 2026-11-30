@@ -382,3 +382,62 @@ fn dma_buf_images_keep_refusing_a_context() {
     assert_eq!(g.drv.create_image(&mut g.dev, DISPLAY, ctx, target, 0, &attribs), NO_HANDLE);
     assert_eq!(egl::eglGetError(), egl::EGL_BAD_CONTEXT);
 }
+
+#[test]
+fn a_source_stays_one_after_its_image_is_destroyed() {
+    // Task 12 review I1 (a): KHR_image_base keeps the source an EGLImage
+    // sibling while any sibling shares its storage, after eglDestroyImage
+    // too. Re-specifying it then still orphans it, so the sibling in the
+    // other context keeps the old storage instead of sampling the new
+    // size in place.
+    let mut g = Gl::current_pbuffer(4, 4).0;
+    let (a, a_kgpu) = current(&mut g);
+    let source = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    let image = create(&mut g, a, EGL_GL_TEXTURE_2D, source, &[]);
+    let (b, s) = (g.context(), g.pbuffer(4, 4));
+    assert_eq!(g.make_current(s, b), 1);
+    let mut sibling = 0;
+    unsafe { gen_textures(&mut g, 1, &mut sibling) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, sibling)).unwrap();
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    assert_eq!(g.drv.destroy_image(&mut g.dev, DISPLAY, image), 1);
+    let pa = g.pbuffer(4, 4);
+    assert_eq!(g.make_current(pa, a), 1);
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, source)).unwrap();
+    // A new image of it is refused: it is still a sibling.
+    refused(&mut g, a, EGL_GL_TEXTURE_2D, source, &[], egl::EGL_BAD_ACCESS);
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let commands = commands_of(&g, a_kgpu);
+    let release = commands.iter().position(|c| matches!(c, Command::ImageRelease { .. })).expect("released");
+    let orphan = commands.iter().position(|c| matches!(c, Command::TextureOrphan { .. })).expect("orphaned");
+    assert!(release < orphan, "{commands:?}");
+    assert!(matches!(commands[orphan + 1], Command::TextureImage(t) if t.width == 16), "{commands:?}");
+    // Orphaned, it is no longer a source: a new image of it is allowed.
+    assert_ne!(create(&mut g, a, EGL_GL_TEXTURE_2D, source, &[]), NO_HANDLE);
+}
+
+#[test]
+fn a_moved_color_renderbuffer_is_not_imaged_again_after_destroy() {
+    // Task 12 review I1 (b): a color renderbuffer's image moves its storage
+    // into a texture and makes it that texture's sibling in the executor.
+    // After eglDestroyImage a second image of it must be EGL_BAD_ACCESS,
+    // not an ImageCreate the executor refuses (EINVAL), which would lose
+    // the context.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, kgpu) = current(&mut g);
+    let rb = renderbuffer(&mut g, GL_RGBA4);
+    let image = create(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[]);
+    assert_ne!(image, NO_HANDLE);
+    assert_eq!(g.drv.destroy_image(&mut g.dev, DISPLAY, image), 1);
+    refused(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[], egl::EGL_BAD_ACCESS);
+    flush(&mut g);
+    assert_eq!(commands_of(&g, kgpu).iter().filter(|c| matches!(c, Command::ImageCreate(_))).count(), 1);
+    // Re-specified, it has storage of its own again and may be imaged.
+    renderbuffer_storage(&mut g, GL_RENDERBUFFER, GL_RGBA4, 32, 32);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_ne!(create(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[]), NO_HANDLE);
+}
