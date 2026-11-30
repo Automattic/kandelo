@@ -1573,3 +1573,126 @@ fn create_sync_unknown_type_error_follows_the_entry() {
     assert_eq!(e.drv.create_sync_khr(&mut e.dev, DISPLAY, EGL_NONE as EGLenum, &[]), NO_HANDLE);
     assert_eq!(error(), EGL_BAD_ATTRIBUTE);
 }
+
+/// The blocking kgpu waits (`timeout_ns` other than zero) logged since
+/// `from`, by kgpu context.
+fn blocking_waits(e: &Egl, from: usize) -> Vec<u32> {
+    e.dev.log()[from..]
+        .iter()
+        .filter_map(|c| match *c {
+            Call::Wait { context, timeout_ns, .. } if timeout_ns != 0 => Some(context),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Brings the calling thread's current context to `RECLAIM_AT` held
+/// submissions, without waiting, and drops any throttle that armed.
+fn fill_to_the_throttle(e: &mut Egl) {
+    let r = crate::egl::current().unwrap().1;
+    for _ in 0..crate::gles::cmdbuf::RECLAIM_AT {
+        e.clear();
+        e.sync(EGL_SYNC_FENCE, &[]);
+    }
+    let cmds = &mut e.drv.context_mut(r).unwrap().cmds;
+    let _ = cmds.take_throttle();
+    assert!(cmds.in_flight() >= crate::gles::cmdbuf::RECLAIM_AT);
+}
+
+/// Runs `f` on a second thread whose current context is a fresh one on a
+/// 4x4 pbuffer, and answers the blocking waits it made, by kgpu context.
+fn on_another_thread(shared: &Arc<Mutex<Egl>>, f: impl FnOnce(&mut Egl) + Send) -> Vec<u32> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut guard = shared.lock().unwrap();
+                let e = &mut *guard;
+                e.current();
+                let from = e.dev.log().len();
+                f(e);
+                let waits = blocking_waits(e, from);
+                assert_eq!(e.release(), T);
+                waits
+            })
+            .join()
+            .unwrap()
+    })
+}
+
+#[test]
+fn a_zero_timeout_client_wait_throttle_waits_only_on_its_own_thread() {
+    // Slice review M1: the throttle a zero-timeout eglClientWaitSync's
+    // flush arms is not waited by another thread's unrelated call; the
+    // flushing context's own next call waits for it (F15's bound).
+    let shared = Arc::new(Mutex::new(Egl::init()));
+    let a = {
+        let mut e = shared.lock().unwrap();
+        let a = e.current();
+        fill_to_the_throttle(&mut e);
+        e.clear();
+        let sync = e.sync(EGL_SYNC_FENCE, &[]);
+        let r = crate::egl::current().unwrap().1;
+        let _ = e.drv.context_mut(r).unwrap().cmds.take_throttle();
+        e.clear();
+        e.dev.fail_next(FakeOp::Wait, ETIME);
+        assert_eq!(sync::client_wait_sync(&mut *e, DISPLAY, sync, EGL_SYNC_FLUSH_COMMANDS_BIT, 0), EGL_TIMEOUT_EXPIRED);
+        a
+    };
+    let waits = on_another_thread(&shared, |e| {
+        e.clear();
+        assert_eq!(crate::gles::get_error(e), crate::gles::GL_NO_ERROR);
+    });
+    assert_eq!(waits, Vec::<u32>::new(), "another thread waited on context {a}'s backlog");
+    let mut e = shared.lock().unwrap();
+    let from = e.dev.log().len();
+    assert_eq!(crate::gles::get_error(&mut *e), crate::gles::GL_NO_ERROR);
+    assert_eq!(blocking_waits(&e, from), vec![a], "the flushing context's next call waits");
+}
+
+#[test]
+fn an_exporters_throttle_waits_only_on_its_own_thread() {
+    // Slice review M1: importing a GL-object image flushes the exporting
+    // context; the throttle that flush arms is the exporter's, waited by
+    // its own thread's next call, not by the importing thread.
+    use crate::gles::{GL_RGBA, GL_TEXTURE_2D, GL_UNSIGNED_BYTE, GLint};
+    let shared = Arc::new(Mutex::new(Egl::init()));
+    let (a, image) = {
+        let mut guard = shared.lock().unwrap();
+        let e = &mut *guard;
+        let a = e.current();
+        let r = crate::egl::current().unwrap().1;
+        let mut name = 0;
+        unsafe { crate::gles::texture::gen_textures(e, 1, &mut name) };
+        crate::gles::call(e, |drv, _| drv.context_mut(r).unwrap().gl.bind_texture(GL_TEXTURE_2D, name));
+        unsafe {
+            crate::gles::texture::tex_image_2d(
+                e, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null(),
+            )
+        };
+        let attribs = [EGL_NONE as EGLAttrib];
+        let image = e.drv.create_image(&mut e.dev, DISPLAY, r.handle, image::EGL_GL_TEXTURE_2D as u32, name as usize, &attribs);
+        assert_ne!(image, NO_HANDLE);
+        fill_to_the_throttle(e);
+        e.clear();
+        (a, image)
+    };
+    let waits = on_another_thread(&shared, |e| {
+        let r = crate::egl::current().unwrap().1;
+        let mut name = 0;
+        unsafe { crate::gles::texture::gen_textures(e, 1, &mut name) };
+        crate::gles::call(e, |drv, _| drv.context_mut(r).unwrap().gl.bind_texture(GL_TEXTURE_2D, name));
+        let from = e.dev.log().len();
+        crate::gles::texture::egl_image_target(e, GL_TEXTURE_2D, image, false);
+        assert!(
+            e.dev.log()[from..].iter().any(|c| matches!(c, Call::Submit { commands, .. }
+                if commands.iter().any(|c| matches!(c, Command::ImageExport { .. })))),
+            "the exporter flushed"
+        );
+        assert_eq!(crate::gles::get_error(e), crate::gles::GL_NO_ERROR);
+    });
+    assert_eq!(waits, Vec::<u32>::new(), "the importing thread waited on context {a}'s backlog");
+    let mut e = shared.lock().unwrap();
+    let from = e.dev.log().len();
+    assert_eq!(crate::gles::get_error(&mut *e), crate::gles::GL_NO_ERROR);
+    assert_eq!(blocking_waits(&e, from), vec![a], "the exporter's next call waits");
+}

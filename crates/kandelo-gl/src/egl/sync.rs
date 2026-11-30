@@ -369,8 +369,11 @@ pub fn client_wait_sync(g: &mut impl Gpu, dpy: usize, sync: usize, flags: EGLint
         Ok(Some(target))
     };
     // A zero timeout never blocks (Task 5 review M4): the submission
-    // throttle a flush here arms is left for the context's next call, as
-    // Mesa's flush on a zero-timeout client wait does not wait either.
+    // throttle a flush here arms stays on the current context, and that
+    // context's next call on this thread waits for it (slice review M1:
+    // `take_throttles` takes only the calling thread's current context's,
+    // so no other thread's call waits on it), as Mesa's flush on a
+    // zero-timeout client wait does not wait either.
     let begun = if timeout == 0 { g.locked(begin) } else { crate::gles::call_egl(g, begin) };
     let target = match begun {
         Ok(None) => {

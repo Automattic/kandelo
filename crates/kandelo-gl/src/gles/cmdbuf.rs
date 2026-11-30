@@ -44,7 +44,10 @@
 //! held arms a wait on the newest held submission whose retirement brings
 //! both back under the limits (`take_throttle`). The entry point that took
 //! the lock makes that one blocking `kgpu wait` after releasing it
-//! (`gles::call`), and then releases what retired. So every surface kind,
+//! (`gles::call`), and then releases what retired; it takes only the
+//! throttle of its thread's current context, so a throttle armed by a
+//! flush of another context waits for that context's own next call
+//! (`egl::Driver::take_throttles`). So every surface kind,
 //! pbuffers included, has at most about `RECLAIM_AT` submissions in flight
 //! per context, and a program that only submits blocks in its submit as it
 //! would on a native driver. A failed staging allocation still polls every

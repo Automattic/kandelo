@@ -466,8 +466,10 @@ impl Gpu for Global {
 }
 
 /// Runs one EGL or GL call: `f` under the driver lock, then, with the lock
-/// released, the submission throttle any flush inside `f` armed (ruling
-/// F15, `cmdbuf`): one blocking wait per throttled context, after which
+/// released, the submission throttle armed on the calling thread's current
+/// context, as the call found it or leaves it (ruling F15, `cmdbuf`,
+/// `egl::Driver::take_throttles`): one blocking wait per throttled
+/// context, after which
 /// the lock is taken again to release what retired. A failed wait releases
 /// nothing and reports nothing; the context's next submit or wait owns the
 /// loss and its diagnostic, as a failed poll did before. Last, still
@@ -485,8 +487,9 @@ pub fn call_egl<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -
 
 fn call_at<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R, egl: bool) -> R {
     let (out, armed) = g.locked(|drv, dev| {
+        let before = drv.current_handle();
         let out = f(drv, dev);
-        (out, drv.take_throttles())
+        (out, drv.take_throttles(before))
     });
     for (kgpu, seqno) in armed {
         if g.wait(kgpu, seqno).is_ok() {

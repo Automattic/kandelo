@@ -413,7 +413,9 @@ impl Driver {
         c.push(dev, call, Command::ImageExport { image: source, to });
         // The export reaches the ring before the import: a submit failing
         // here loses that context, and the import then finds no offer and
-        // makes a dead image of zeros, faulting nothing in `r`.
+        // makes a dead image of zeros, faulting nothing in `r`. A
+        // throttle this flush arms stays on the exporter for its own
+        // thread's next call (slice review M1, `take_throttles`).
         let _ = c.flush(dev, call);
         let from_kgpu = c.kgpu;
         let d = self.contexts.get_mut(&r.handle).expect("checked");

@@ -447,14 +447,33 @@ impl Driver {
         }
     }
 
-    /// Takes every submission throttle a flush under this lock armed
-    /// (`gles::CommandBuffer::take_throttle`): (kgpu context, seqno) pairs
-    /// for `gles::call` to wait on once the lock is released. No allocation
+    /// The calling thread's current context in this state, by handle.
+    pub(crate) fn current_handle(&self) -> Option<usize> {
+        self.current().map(|c| c.context)
+    }
+
+    /// Takes the submission throttles (`gles::CommandBuffer::take_throttle`)
+    /// of the calling thread's current context as the call found it
+    /// (`before`) and as it leaves it: (kgpu context, seqno) pairs for
+    /// `gles::call` to wait on once the lock is released. No allocation
     /// unless one is armed.
-    pub(crate) fn take_throttles(&mut self) -> Vec<(u32, u64)> {
+    ///
+    /// WHY only those (slice review M1): a call may flush a context that
+    /// is not the caller's, as `gl_image_in` flushes an image's exporter,
+    /// and a zero-timeout `eglClientWaitSync` flushes without waiting.
+    /// Their throttles stay armed on their own command buffers, so the
+    /// context's next call on the thread it is current to waits for them:
+    /// F15's bound still holds, paid by the context whose backlog it is,
+    /// and no unrelated call of another thread makes a hidden wait on
+    /// another context's work. `eglMakeCurrent` still waits for the
+    /// context it switched away from, which was the caller's.
+    pub(crate) fn take_throttles(&mut self, before: Option<usize>) -> Vec<(u32, u64)> {
         let mut armed = Vec::new();
-        for c in self.contexts.values_mut() {
-            if let Some(seqno) = c.cmds.take_throttle() {
+        let after = self.current_handle();
+        for handle in before.into_iter().chain(after.filter(|&a| Some(a) != before)) {
+            if let Some(c) = self.contexts.get_mut(&handle)
+                && let Some(seqno) = c.cmds.take_throttle()
+            {
                 armed.push((c.kgpu, seqno));
             }
         }
