@@ -176,7 +176,8 @@ fn query_strings_exact() {
     assert_eq!(q(&mut e, DISPLAY, EGL_EXTENSIONS), Some(
         "EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_create_context_robustness \
          EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync EGL_KHR_image_base \
-         EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers"
+         EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers EGL_KHR_gl_texture_2D_image \
+         EGL_KHR_gl_texture_cubemap_image EGL_KHR_gl_renderbuffer_image"
     ));
     assert_eq!(error(), EGL_SUCCESS);
     assert_eq!(q(&mut e, DISPLAY, EGL_WIDTH), None);

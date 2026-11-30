@@ -12,8 +12,33 @@
 //! modifier), of one of the four 32-bit formats a kgpu BO stores (G9). A
 //! dma-buf of a CPU-tier BO is `EGL_BAD_MATCH` with one diagnostic (G10:
 //! the executor cannot sample guest memory without a re-upload in every
-//! submission that lists it). Images of GL textures and renderbuffers are
-//! not offered (`EGL_BAD_PARAMETER`).
+//! submission that lists it).
+//!
+//! Images of GL objects (EGL 1.5 §3.9, `EGL_KHR_gl_texture_2D_image`,
+//! `_cubemap_image`, `_renderbuffer_image`; Rust GPU slice 5 Task 12) alias
+//! the GPU worker's object: a 2D texture's level, a cube map's face, or a
+//! renderbuffer (stream version 19). They are never BO-backed: the driver
+//! offers no dma-buf export (`EGL_MESA_image_dma_buf_export` is not
+//! listed), so such an image has no fd and cannot leave its process by
+//! construction. Within the process, the executor names images per
+//! context: `eglCreateImage` queues `ImageCreate` in `ctx`, and a sibling
+//! in another context first has a context that holds the image export it
+//! (`ImageExport`, flushed at once) and then imports it (`ImageImport`),
+//! the handshake that keeps two processes' contexts from aliasing.
+//!
+//! What WebGL 2 cannot alias is refused with `GL_INVALID_OPERATION` (as
+//! OES_EGL_image allows) and one diagnostic: a texture sibling of a cube
+//! face or of a level above 0 (WebGL 2 has no texture views), of a depth
+//! or stencil renderbuffer, and a renderbuffer sibling of a luminance or
+//! alpha image. A color renderbuffer's storage moves into a texture at
+//! creation, so texture siblings can share it. An image whose every
+//! holding context has been destroyed or lost has no storage left, and a
+//! sibling made from it is refused the same way (Known gaps).
+//!
+//! Error codes follow the EGL 1.5 §3.9.1 text: a resource that is already
+//! an EGLImage sibling, the source of a live image included, is
+//! `EGL_BAD_ACCESS`; a texture of the wrong type `EGL_BAD_PARAMETER`; a
+//! level that is not a valid mipmap level `EGL_BAD_MATCH`.
 //!
 //! Siblings are not y-flipped (Open decision 8): row 0 of the BO is t = 0,
 //! as a dma-buf imported as a texture samples on Linux.
@@ -40,6 +65,30 @@ pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 /// The formats a kgpu BO stores (G9), as `eglQueryDmaBufFormatsEXT` lists
 /// them: `ARGB8888`, `ABGR8888`, `XRGB8888`, `XBGR8888`.
 pub const DMABUF_FORMATS: [u32; 4] = [0x3432_5241, 0x3432_4241, 0x3432_5258, 0x3432_4258];
+
+pub const EGL_GL_TEXTURE_2D: EGLint = 0x30B1;
+pub const EGL_GL_TEXTURE_CUBE_MAP_POSITIVE_X: EGLint = 0x30B3;
+pub const EGL_GL_TEXTURE_CUBE_MAP_NEGATIVE_Z: EGLint = 0x30B8;
+pub const EGL_GL_RENDERBUFFER: EGLint = 0x30B9;
+pub const EGL_GL_TEXTURE_LEVEL: EGLint = 0x30BC;
+pub const EGL_GL_TEXTURE_ZOFFSET: EGLint = 0x30BD;
+
+/// An EGLImage of a GL object (Task 12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlImage {
+    /// The display it was created on.
+    pub display: usize,
+    /// Its storage's size and format, as stream version 19 describes it.
+    pub desc: kgpu_stream::ImageDesc,
+    /// A texture sibling can share it: a 2D texture's level 0, or a color
+    /// renderbuffer (moved into a texture).
+    pub texture_ok: bool,
+    /// Its source: the context, whether a renderbuffer, and the GL name.
+    pub source: (usize, bool, u32),
+    /// Each context whose executor image table holds it, with its name
+    /// there.
+    pub holders: BTreeMap<usize, u32>,
+}
 
 /// One EGLImage: the BO's handle in the driver's file, and its size and
 /// format as the dma-buf's attributes give them.
@@ -81,6 +130,11 @@ impl Driver {
         attribs: &[EGLAttrib],
     ) -> Result<usize> {
         self.initialized_display(dpy)?;
+        if matches!(target as EGLint, EGL_GL_TEXTURE_2D | EGL_GL_RENDERBUFFER)
+            || (EGL_GL_TEXTURE_CUBE_MAP_POSITIVE_X..=EGL_GL_TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(&(target as EGLint))
+        {
+            return self.create_gl_image(dev, dpy, ctx, target as EGLint, buffer, attribs);
+        }
         if target as EGLint != EGL_LINUX_DMA_BUF_EXT {
             return Err(EGL_BAD_PARAMETER);
         }
@@ -175,9 +229,110 @@ impl Driver {
         Ok(handle)
     }
 
+    /// `eglCreateImage` of a GL texture's image or a renderbuffer (EGL 1.5
+    /// §3.9, Task 12): checked against `ctx`'s model, then queued there as
+    /// `ImageCreate`.
+    fn create_gl_image(
+        &mut self,
+        dev: &mut impl Device,
+        dpy: usize,
+        ctx: usize,
+        target: EGLint,
+        buffer: usize,
+        attribs: &[EGLAttrib],
+    ) -> Result<usize> {
+        let renderbuffer = target == EGL_GL_RENDERBUFFER;
+        let mut level: EGLAttrib = 0;
+        let mut i = 0;
+        while i < attribs.len() && attribs[i] != EGL_NONE as EGLAttrib {
+            let value = *attribs.get(i + 1).ok_or(super::EGL_BAD_ATTRIBUTE)?;
+            match attribs[i] as EGLint {
+                // Table 3.11: valid for the texture targets only.
+                EGL_GL_TEXTURE_LEVEL if renderbuffer => return Err(EGL_BAD_MATCH),
+                EGL_GL_TEXTURE_LEVEL => level = value,
+                // Valid for EGL_GL_TEXTURE_3D only, which is not offered.
+                EGL_GL_TEXTURE_ZOFFSET => return Err(EGL_BAD_MATCH),
+                // The pixels are always kept.
+                EGL_IMAGE_PRESERVED_KHR => {}
+                _ => return Err(EGL_BAD_PARAMETER),
+            }
+            i += 2;
+        }
+        // ctx must be a context of dpy; EGL_NO_CONTEXT is not one.
+        if ctx == NO_HANDLE {
+            return Err(super::EGL_BAD_CONTEXT);
+        }
+        self.live_context(dpy, ctx)?;
+        let name = GLuint::try_from(buffer).map_err(|_| EGL_BAD_PARAMETER)?;
+        if name == 0 {
+            return Err(EGL_BAD_PARAMETER);
+        }
+        let handle_counter = self.next_sync;
+        let c = self.contexts.get_mut(&ctx).expect("live");
+        // A lost context's executor holds nothing to make the image of.
+        if c.lost || c.image_names.full() {
+            return Err(super::EGL_BAD_ALLOC);
+        }
+        let (desc, texture_ok, kind, object, face, level) = if renderbuffer {
+            let rb = c.gl.renderbuffer_mut(name).ok_or(EGL_BAD_PARAMETER)?;
+            if rb.sizes() == [0; 6] || rb.width <= 0 || rb.height <= 0 {
+                return Err(EGL_BAD_PARAMETER);
+            }
+            if rb.is_sibling() || rb.source_of.is_some() {
+                return Err(EGL_BAD_ACCESS);
+            }
+            let desc = kgpu_stream::ImageDesc { width: rb.width, height: rb.height, format: rb.format, type_: 0 };
+            let exec = rb.exec().ok_or(EGL_BAD_PARAMETER)?;
+            (desc, kgpu_stream::img::texture_pair(&desc).is_some(), kgpu_stream::img::RENDERBUFFER, exec, 0, 0)
+        } else {
+            let (object_target, face) = if target == EGL_GL_TEXTURE_2D {
+                (GL_TEXTURE_2D, 0)
+            } else {
+                (GL_TEXTURE_CUBE_MAP, (target - EGL_GL_TEXTURE_CUBE_MAP_POSITIVE_X) as usize)
+            };
+            let texture = c.gl.texture_mut(name).filter(|t| t.target == object_target).ok_or(EGL_BAD_PARAMETER)?;
+            let l = gl_image_level(texture, face, level)?;
+            if texture.is_sibling() || texture.source_of.is_some() {
+                return Err(EGL_BAD_ACCESS);
+            }
+            let exec = texture.exec().ok_or(EGL_BAD_PARAMETER)?;
+            let desc = kgpu_stream::ImageDesc { width: l.width, height: l.height, format: l.format, type_: l.type_ };
+            let face_target =
+                if face == 0 && object_target == GL_TEXTURE_2D { GL_TEXTURE_2D } else { GL_TEXTURE_CUBE_MAP_POSITIVE_X + face as u32 };
+            let texture_ok = object_target == GL_TEXTURE_2D && level == 0;
+            (desc, texture_ok, kgpu_stream::img::TEXTURE, exec, face_target, level as i32)
+        };
+        let mut counter = handle_counter;
+        let handle = super::next_handle(&mut counter, super::TAG_SYNC)?;
+        self.next_sync = counter;
+        let c = self.contexts.get_mut(&ctx).expect("live");
+        if renderbuffer {
+            c.gl.renderbuffer_mut(name).expect("checked").source_of = Some(handle);
+        } else {
+            let face_index = if target == EGL_GL_TEXTURE_2D { 0 } else { (target - EGL_GL_TEXTURE_CUBE_MAP_POSITIVE_X) as usize };
+            c.gl.texture_mut(name).expect("checked").source_of = Some((handle, face_index, level as usize));
+        }
+        let image = c.image_names.take();
+        let create = kgpu_stream::ImageCreate { image, kind, object, face, level, desc };
+        c.push(dev, "eglCreateImage", Command::ImageCreate(create));
+        self.gl_images.insert(handle, GlImage {
+            display: dpy,
+            desc,
+            texture_ok,
+            source: (ctx, renderbuffer, name),
+            holders: BTreeMap::from([(ctx, image)]),
+        });
+        Ok(handle)
+    }
+
     /// `eglDestroyImage` / `eglDestroyImageKHR`: the image's handle
     /// reference goes; siblings keep theirs.
     pub fn destroy_image(&mut self, dev: &mut impl Device, dpy: usize, image: usize) -> EGLBoolean {
+        if self.gl_images.get(&image).is_some_and(|i| i.display == dpy) && self.initialized_display(dpy).is_ok() {
+            let gl = self.gl_images.remove(&image).expect("checked");
+            self.release_gl_image(dev, image, gl);
+            return thread::report(Ok(EGL_TRUE as EGLBoolean), EGL_FALSE as EGLBoolean);
+        }
         let result = self.initialized_display(dpy).and_then(|()| {
             self.images.get(&image).filter(|i| i.display == dpy).ok_or(EGL_BAD_PARAMETER)?;
             Ok(self.images.remove(&image).expect("checked"))
@@ -189,6 +344,84 @@ impl Driver {
             }
             Err(e) => thread::report(Err(e), EGL_FALSE as EGLBoolean),
         }
+    }
+
+    /// A destroyed GL-object image leaves every holder's table, and its
+    /// source is no longer one; siblings keep the storage (EGL 1.5 §3.9.1).
+    fn release_gl_image(&mut self, dev: &mut impl Device, handle: usize, image: GlImage) {
+        for (&context, &name) in &image.holders {
+            if let Some(c) = self.contexts.get_mut(&context) {
+                c.push(dev, "eglDestroyImage", Command::ImageRelease { image: name });
+                c.image_names.release();
+            }
+        }
+        let (context, renderbuffer, name) = image.source;
+        if let Some(c) = self.contexts.get_mut(&context) {
+            if renderbuffer {
+                if let Some(rb) = c.gl.renderbuffer_mut(name).filter(|rb| rb.source_of == Some(handle)) {
+                    rb.source_of = None;
+                }
+            } else if let Some(t) = c.gl.texture_mut(name).filter(|t| t.source_of.is_some_and(|s| s.0 == handle)) {
+                t.source_of = None;
+            }
+        }
+    }
+
+    /// The GL-object image `image` names, for `GL_OES_EGL_image`.
+    pub(crate) fn gl_image(&self, image: usize) -> Option<GlImage> {
+        self.gl_images.get(&image).cloned()
+    }
+
+    /// The name of GL-object image `image` in context `r`'s executor table,
+    /// exporting it from a context that holds it and importing it into `r`
+    /// first if `r` does not (the handshake, module docs). `None` after
+    /// setting `r`'s GL error: no live context holds it any more
+    /// (`GL_INVALID_OPERATION`, Known gaps), or `r`'s table is full
+    /// (`GL_OUT_OF_MEMORY`).
+    pub(crate) fn gl_image_in(
+        &mut self,
+        dev: &mut impl Device,
+        image: usize,
+        r: super::ContextRef,
+        call: &'static str,
+    ) -> Option<u32> {
+        let found = self.gl_images.get(&image)?.clone();
+        if let Some(&name) = found.holders.get(&r.handle) {
+            return Some(name);
+        }
+        let contexts = &self.contexts;
+        let from = found
+            .holders
+            .iter()
+            .find(|(c, _)| contexts.get(c).is_some_and(|c| !c.lost))
+            .map(|(&c, &name)| (c, name));
+        let Some((from, source)) = from else {
+            crate::diag(format_args!(
+                "{call}: the EGLImage's storage went with the last context that held it (Task 12 Known gaps)"
+            ));
+            if let Some(c) = self.contexts.get_mut(&r.handle) {
+                c.gl.set_error(crate::gles::GL_INVALID_OPERATION);
+            }
+            return None;
+        };
+        let d = self.contexts.get_mut(&r.handle)?;
+        if d.image_names.full() {
+            d.gl.set_error(crate::gles::GL_OUT_OF_MEMORY);
+            return None;
+        }
+        let to = d.kgpu;
+        let c = self.contexts.get_mut(&from).expect("found");
+        c.push(dev, call, Command::ImageExport { image: source, to });
+        // The export reaches the ring before the import: a submit failing
+        // here loses that context, and the import then finds no offer and
+        // makes a dead image of zeros, faulting nothing in `r`.
+        let _ = c.flush(dev, call);
+        let from_kgpu = c.kgpu;
+        let d = self.contexts.get_mut(&r.handle).expect("checked");
+        let name = d.image_names.take();
+        d.push(dev, call, Command::ImageImport { image: name, from: from_kgpu, source, desc: found.desc });
+        self.gl_images.get_mut(&image).expect("found").holders.insert(r.handle, name);
+        Some(name)
     }
 
     /// The image `image` names, for `GL_OES_EGL_image`.
@@ -203,6 +436,12 @@ impl Driver {
         for handle in handles {
             let image = self.images.remove(&handle).expect("listed");
             self.drm.release(dev, image.handle);
+        }
+        let handles: alloc::vec::Vec<usize> =
+            self.gl_images.iter().filter(|(_, i)| i.display == dpy).map(|(h, _)| *h).collect();
+        for handle in handles {
+            let image = self.gl_images.remove(&handle).expect("listed");
+            self.release_gl_image(dev, handle, image);
         }
     }
 
@@ -249,3 +488,36 @@ impl Driver {
 }
 
 use super::EGLenum;
+use crate::gles::{GL_TEXTURE_2D, GL_TEXTURE_CUBE_MAP, GL_TEXTURE_CUBE_MAP_POSITIVE_X, GLuint, texture::Level, texture::Texture};
+use alloc::collections::BTreeMap;
+use kgpu_stream::Command;
+
+/// Image (`face`, `level`) of `texture` as an EGLImage source (EGL 1.5
+/// §3.9.1): `EGL_BAD_PARAMETER` where the texture is not complete as the
+/// level requires, `EGL_BAD_MATCH` for a level that is not one of its
+/// mipmap levels.
+fn gl_image_level(texture: &Texture, face: usize, level: EGLAttrib) -> Result<Level> {
+    let cube = texture.target == GL_TEXTURE_CUBE_MAP;
+    let max = if cube { kgpu_stream::tex::MAX_LEVEL_CUBE } else { kgpu_stream::tex::MAX_LEVEL_2D };
+    if !(0..=max as EGLAttrib).contains(&level) {
+        return Err(EGL_BAD_MATCH);
+    }
+    let level = level as usize;
+    let faces = if cube { 6 } else { 1 };
+    let complete = if cube { texture.mipmap_cube_complete() } else { texture.mipmap_complete(0) };
+    if !complete {
+        if level != 0 {
+            return Err(EGL_BAD_PARAMETER);
+        }
+        let others = (0..faces).any(|f| (1..super::super::gles::texture::LEVELS).any(|l| texture.level(f, l).is_some()));
+        let missing = (0..faces).any(|f| texture.level(f, 0).is_none());
+        if others || missing {
+            return Err(EGL_BAD_PARAMETER);
+        }
+    }
+    let image = texture.level(face, level).ok_or(EGL_BAD_MATCH)?;
+    if image.width <= 0 || image.height <= 0 {
+        return Err(EGL_BAD_PARAMETER);
+    }
+    Ok(image)
+}

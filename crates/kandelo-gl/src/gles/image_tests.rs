@@ -211,8 +211,12 @@ fn image_target_errors() {
     let bad = g.dev.add_dmabuf(9, false, false);
     assert_eq!(create(&mut g, bad, 0x3631_4752), NO_HANDLE);
     assert_eq!(egl::eglGetError(), egl::EGL_BAD_MATCH);
+    // A GL target needs a context (Task 12): EGL_NO_CONTEXT is not one.
     let attribs: [EGLAttrib; 1] = [egl::EGL_NONE as EGLAttrib];
     assert_eq!(g.drv.create_image(&mut g.dev, DISPLAY, NO_HANDLE, 0x30B1, 0, &attribs), NO_HANDLE);
+    assert_eq!(egl::eglGetError(), egl::EGL_BAD_CONTEXT);
+    // A target in no table: EGL_GL_TEXTURE_3D is not offered.
+    assert_eq!(g.drv.create_image(&mut g.dev, DISPLAY, NO_HANDLE, 0x30B2, 0, &attribs), NO_HANDLE);
     assert_eq!(egl::eglGetError(), egl::EGL_BAD_PARAMETER);
 }
 

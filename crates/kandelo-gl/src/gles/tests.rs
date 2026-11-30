@@ -79,7 +79,7 @@ impl Gl {
         configs[0]
     }
 
-    fn pbuffer(&mut self, width: EGLint, height: EGLint) -> usize {
+    pub(super) fn pbuffer(&mut self, width: EGLint, height: EGLint) -> usize {
         let config = self.config();
         let attribs = [egl::EGL_WIDTH, width, egl::EGL_HEIGHT, height, egl::EGL_NONE];
         let s = self.drv.create_pbuffer_surface(DISPLAY, config, &attribs);
@@ -87,14 +87,14 @@ impl Gl {
         s
     }
 
-    fn context(&mut self) -> usize {
+    pub(super) fn context(&mut self) -> usize {
         let config = self.config();
         let c = self.drv.create_context(&mut self.dev, DISPLAY, config, NO_HANDLE, &ES2);
         assert_ne!(c, NO_HANDLE);
         c
     }
 
-    fn make_current(&mut self, surface: usize, context: usize) -> u32 {
+    pub(super) fn make_current(&mut self, surface: usize, context: usize) -> u32 {
         self.drv.make_current(&mut self.dev, DISPLAY, surface, surface, context)
     }
 

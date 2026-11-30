@@ -925,6 +925,16 @@ impl State {
         }
     }
 
+    /// Texture `name`, if it exists (`egl::image`).
+    pub(crate) fn texture_mut(&mut self, name: GLuint) -> Option<&mut Texture> {
+        self.textures.get_mut(&name)
+    }
+
+    /// Renderbuffer `name`, if it exists (`egl::image`).
+    pub(crate) fn renderbuffer_mut(&mut self, name: GLuint) -> Option<&mut Renderbuffer> {
+        self.renderbuffers.get_mut(&name)
+    }
+
     /// The target `name` was first bound to, if it is a texture.
     pub fn texture_target(&self, name: GLuint) -> Option<GLenum> {
         self.textures.get(&name).map(|t| t.target)

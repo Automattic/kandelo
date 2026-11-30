@@ -53,6 +53,8 @@ mod uniform_tests;
 mod texture_tests;
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod gl_image_tests;
 
 pub use cmdbuf::CommandBuffer;
 pub use entry::*;

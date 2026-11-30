@@ -1,0 +1,384 @@
+//! EGLImages of GL objects over `FakeDevice` (Rust GPU slice 5 Task 12):
+//! each target and EGL 1.5 §3.9.1 error, levels and completeness, the
+//! export/import handshake between contexts, orphaning, and lifetimes.
+
+use super::framebuffer::{gen_renderbuffers, renderbuffer_storage};
+use super::tests::{Gl, diags};
+use super::texture::egl_image_target;
+use super::*;
+use crate::egl::image::{EGL_GL_RENDERBUFFER, EGL_GL_TEXTURE_2D, EGL_GL_TEXTURE_LEVEL, EGL_GL_TEXTURE_ZOFFSET};
+use crate::egl::{self, DISPLAY, EGLAttrib, EGLint, NO_HANDLE};
+use kgpu_stream::{ImageCreate, ImageDesc, img};
+use std::vec::Vec;
+
+const CUBE_PX: EGLint = 0x30B3;
+const PRESERVED: EGLAttrib = 0x30D2;
+
+/// The current context's handle and kgpu id.
+fn current(g: &mut Gl) -> (usize, u32) {
+    let (_, r) = egl::current().expect("current");
+    (r.handle, g.drv.context_mut(r).unwrap().kgpu_context())
+}
+
+/// A texture named `name` of `target`, bound, with every face's level 0
+/// 64x64 RGBA and the minification filter `min`.
+fn texture(g: &mut Gl, target: GLenum, min: GLenum) -> GLuint {
+    let mut name = 0;
+    unsafe { gen_textures(g, 1, &mut name) };
+    state(g, |s| s.bind_texture(target, name)).unwrap();
+    let faces: Vec<GLenum> = if target == GL_TEXTURE_2D {
+        vec![GL_TEXTURE_2D]
+    } else {
+        (GL_TEXTURE_CUBE_MAP_POSITIVE_X..=GL_TEXTURE_CUBE_MAP_NEGATIVE_Z).collect()
+    };
+    for face in faces {
+        unsafe { tex_image_2d(g, face, 0, GL_RGBA as GLint, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    }
+    tex_parameter_i(g, target, GL_TEXTURE_MIN_FILTER, min as GLint);
+    assert_eq!(get_error(g), GL_NO_ERROR);
+    name
+}
+
+/// A 64x64 renderbuffer of `format`, bound.
+fn renderbuffer(g: &mut Gl, format: GLenum) -> GLuint {
+    let mut name = 0;
+    unsafe { gen_renderbuffers(g, 1, &mut name) };
+    state(g, |s| s.bind_renderbuffer(GL_RENDERBUFFER, name)).unwrap();
+    renderbuffer_storage(g, GL_RENDERBUFFER, format, 64, 64);
+    assert_eq!(get_error(g), GL_NO_ERROR);
+    name
+}
+
+fn create(g: &mut Gl, ctx: usize, target: EGLint, name: GLuint, attribs: &[EGLAttrib]) -> usize {
+    let mut list: Vec<EGLAttrib> = attribs.to_vec();
+    list.push(egl::EGL_NONE as EGLAttrib);
+    g.drv.create_image(&mut g.dev, DISPLAY, ctx, target as u32, name as usize, &list)
+}
+
+/// `create` that must fail with `error`.
+fn refused(g: &mut Gl, ctx: usize, target: EGLint, name: GLuint, attribs: &[EGLAttrib], error: EGLint) {
+    assert_eq!(create(g, ctx, target, name, attribs), NO_HANDLE, "target {target:#x} name {name}");
+    assert_eq!(egl::eglGetError(), error, "target {target:#x} name {name} attribs {attribs:?}");
+}
+
+/// Every command the context with kgpu id `kgpu` submitted.
+fn commands_of(g: &Gl, kgpu: u32) -> Vec<Command> {
+    g.dev
+        .log()
+        .iter()
+        .filter_map(|c| match c {
+            crate::kgpu::Call::Submit { context, commands, .. } if *context == kgpu => Some(commands.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+const RGBA_64: ImageDesc = ImageDesc { width: 64, height: 64, format: GL_RGBA, type_: GL_UNSIGNED_BYTE };
+
+#[test]
+fn texture_2d_image_queues_image_create_in_its_context() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, kgpu) = current(&mut g);
+    let name = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    let image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, name, &[EGL_GL_TEXTURE_LEVEL as EGLAttrib, 0, PRESERVED, 1]);
+    assert_ne!(image, NO_HANDLE);
+    assert_eq!(egl::eglGetError(), egl::EGL_SUCCESS);
+    flush(&mut g);
+    let commands = commands_of(&g, kgpu);
+    assert!(commands.iter().any(|c| matches!(c, Command::ImageCreate(ImageCreate {
+        kind: img::TEXTURE, face: GL_TEXTURE_2D, level: 0, desc: RGBA_64, ..
+    }))), "{commands:?}");
+    // No BO: the submission lists nothing (ruling F19).
+    let (_, buffers) = g.submits().pop().unwrap();
+    assert!(buffers.iter().all(|b| b.access & wasm_posix_shared::kgpu::KGPU_ACCESS_BO == 0));
+}
+
+#[test]
+fn each_target_and_error() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, _) = current(&mut g);
+    let flat = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    let cube = texture(&mut g, GL_TEXTURE_CUBE_MAP, GL_LINEAR);
+    let color = renderbuffer(&mut g, GL_RGBA4);
+    let depth = renderbuffer(&mut g, GL_DEPTH_COMPONENT16);
+    let stencil = renderbuffer(&mut g, GL_STENCIL_INDEX8);
+    let level = |l| [EGL_GL_TEXTURE_LEVEL as EGLAttrib, l];
+    // ctx: EGL_NO_CONTEXT, or not a context of the display.
+    refused(&mut g, NO_HANDLE, EGL_GL_TEXTURE_2D, flat, &[], egl::EGL_BAD_CONTEXT);
+    refused(&mut g, 0x1234_5678, EGL_GL_TEXTURE_2D, flat, &[], egl::EGL_BAD_CONTEXT);
+    // buffer: 0, no object, an object of another type.
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, 0, &[], egl::EGL_BAD_PARAMETER);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, 999, &[], egl::EGL_BAD_PARAMETER);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, cube, &[], egl::EGL_BAD_PARAMETER);
+    refused(&mut g, ctx, CUBE_PX, flat, &[], egl::EGL_BAD_PARAMETER);
+    refused(&mut g, ctx, EGL_GL_RENDERBUFFER, flat + 1000, &[], egl::EGL_BAD_PARAMETER);
+    // Levels: past the maximum, or not one of a complete texture's.
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &level(13), egl::EGL_BAD_MATCH);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &level(-1), egl::EGL_BAD_MATCH);
+    // Attributes: one of no table, one valid for another target.
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &[0x3333, 0], egl::EGL_BAD_PARAMETER);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &[EGL_GL_TEXTURE_ZOFFSET as EGLAttrib, 0], egl::EGL_BAD_MATCH);
+    refused(&mut g, ctx, EGL_GL_RENDERBUFFER, color, &level(0), egl::EGL_BAD_MATCH);
+    // Every target succeeds once; another image of the same source is
+    // refused, since the source of a live image is an EGLImage sibling.
+    assert_ne!(create(&mut g, ctx, CUBE_PX + 5, cube, &[]), NO_HANDLE);
+    refused(&mut g, ctx, CUBE_PX + 5, cube, &[], egl::EGL_BAD_ACCESS);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &[PRESERVED, 1]), NO_HANDLE);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &[], egl::EGL_BAD_ACCESS);
+    for rb in [color, depth, stencil] {
+        assert_ne!(create(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[]), NO_HANDLE, "renderbuffer {rb}");
+        refused(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[], egl::EGL_BAD_ACCESS);
+    }
+    // A renderbuffer without storage is not complete.
+    let mut empty = 0;
+    unsafe { gen_renderbuffers(&mut g, 1, &mut empty) };
+    state(&mut g, |s| s.bind_renderbuffer(GL_RENDERBUFFER, empty)).unwrap();
+    refused(&mut g, ctx, EGL_GL_RENDERBUFFER, empty, &[], egl::EGL_BAD_PARAMETER);
+}
+
+#[test]
+fn levels_follow_the_completeness_rule() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, _) = current(&mut g);
+    // Level 0 alone, mipmap filter (incomplete): allowed, as dEQP's
+    // `_level0_only` cases make it.
+    let only = texture(&mut g, GL_TEXTURE_2D, GL_NEAREST_MIPMAP_LINEAR);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, only, &[]), NO_HANDLE);
+    // Incomplete with another level specified: EGL_BAD_PARAMETER at level
+    // 0, and at any other level.
+    let partial = texture(&mut g, GL_TEXTURE_2D, GL_NEAREST_MIPMAP_LINEAR);
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 1, GL_RGBA as GLint, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, partial, &[], egl::EGL_BAD_PARAMETER);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, partial, &[EGL_GL_TEXTURE_LEVEL as EGLAttrib, 1], egl::EGL_BAD_PARAMETER);
+    // Complete: any of its levels.
+    let full = texture(&mut g, GL_TEXTURE_2D, GL_NEAREST_MIPMAP_LINEAR);
+    generate_mipmap_target(&mut g, GL_TEXTURE_2D);
+    let image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, full, &[EGL_GL_TEXTURE_LEVEL as EGLAttrib, 3]);
+    assert_ne!(image, NO_HANDLE);
+    assert_eq!(g.drv.gl_image(image).unwrap().desc, ImageDesc { width: 8, height: 8, ..RGBA_64 });
+    assert!(!g.drv.gl_image(image).unwrap().texture_ok, "a level above 0 is no texture sibling's");
+    // A cube map with a face missing.
+    let mut cube = 0;
+    unsafe { gen_textures(&mut g, 1, &mut cube) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_CUBE_MAP, cube)).unwrap();
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA as GLint, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    refused(&mut g, ctx, CUBE_PX, cube, &[], egl::EGL_BAD_PARAMETER);
+}
+
+#[test]
+fn a_sibling_in_another_context_exports_then_imports() {
+    // dEQP's render_multiple_contexts: the image is made in one context
+    // and its source deleted; a sibling in another, unshared context of
+    // the display aliases it.
+    let mut g = Gl::current_pbuffer(4, 4).0;
+    let (a, a_kgpu) = current(&mut g);
+    let name = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    let image = create(&mut g, a, EGL_GL_TEXTURE_2D, name, &[PRESERVED, 1]);
+    unsafe { delete_textures(&mut g, 1, &name) };
+    let (b, s) = (g.context(), g.pbuffer(4, 4));
+    assert_eq!(g.make_current(s, b), 1);
+    let (_, b_kgpu) = current(&mut g);
+    let mut sibling = 0;
+    unsafe { gen_textures(&mut g, 1, &mut sibling) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, sibling)).unwrap();
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let from_a = commands_of(&g, a_kgpu);
+    let create_at = from_a.iter().position(|c| matches!(c, Command::ImageCreate(_))).unwrap();
+    let Command::ImageCreate(created) = from_a[create_at] else { unreachable!() };
+    assert!(from_a[create_at..].contains(&Command::ImageExport { image: created.image, to: b_kgpu }), "{from_a:?}");
+    let from_b = commands_of(&g, b_kgpu);
+    let import = from_b
+        .iter()
+        .find_map(|c| match *c {
+            Command::ImageImport { image, from, source, desc } if from == a_kgpu && source == created.image => {
+                assert_eq!(desc, RGBA_64);
+                Some(image)
+            }
+            _ => None,
+        })
+        .expect("an import");
+    assert!(from_b.iter().any(|c| matches!(c, Command::TextureFromImage { image, .. } if *image == import)));
+    // A second sibling in b needs no second import.
+    let mut again = 0;
+    unsafe { gen_textures(&mut g, 1, &mut again) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, again)).unwrap();
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    flush(&mut g);
+    assert_eq!(commands_of(&g, b_kgpu).iter().filter(|c| matches!(c, Command::ImageImport { .. })).count(), 1);
+    assert_eq!(commands_of(&g, a_kgpu).iter().filter(|c| matches!(c, Command::ImageExport { .. })).count(), 1);
+}
+
+#[test]
+fn re_specifying_the_source_orphans_it_keeping_its_other_images() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, kgpu) = current(&mut g);
+    // A single-level source: fresh storage, nothing kept.
+    let only = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, only, &[]), NO_HANDLE);
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    flush(&mut g);
+    let commands = commands_of(&g, kgpu);
+    let at = commands.iter().position(|c| matches!(c, Command::TextureOrphan { .. })).expect("orphaned");
+    assert!(matches!(commands[at + 1], Command::TextureImage(t) if t.width == 16), "{commands:?}");
+    // It is no longer a source: a new image of it is allowed.
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, only, &[]), NO_HANDLE);
+    // A cube source's face: the other five faces are kept.
+    let cube = texture(&mut g, GL_TEXTURE_CUBE_MAP, GL_LINEAR);
+    assert_ne!(create(&mut g, ctx, CUBE_PX + 2, cube, &[]), NO_HANDLE);
+    let before = commands_of(&g, kgpu).len();
+    flush(&mut g);
+    // Re-specifying another face changes nothing of the image.
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA as GLint, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_CUBE_MAP_POSITIVE_Y, 0, GL_RGBA as GLint, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    flush(&mut g);
+    let commands = commands_of(&g, kgpu)[before..].to_vec();
+    let at = commands.iter().position(|c| matches!(c, Command::TextureOrphan { .. })).expect("orphaned");
+    let keeps: Vec<u32> = commands[at..].iter().filter_map(|c| match c {
+        Command::TextureKeep(k) => Some(k.face),
+        _ => None,
+    }).collect();
+    assert_eq!(keeps, vec![
+        GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_TEXTURE_CUBE_MAP_NEGATIVE_X, GL_TEXTURE_CUBE_MAP_NEGATIVE_Y,
+        GL_TEXTURE_CUBE_MAP_POSITIVE_Z, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z,
+    ]);
+    assert_eq!(commands.iter().filter(|c| matches!(c, Command::TextureOrphan { .. })).count(), 1);
+}
+
+#[test]
+fn generate_mipmap_orphans_only_an_incomplete_source() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, kgpu) = current(&mut g);
+    let complete = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, complete, &[]), NO_HANDLE);
+    generate_mipmap_target(&mut g, GL_TEXTURE_2D);
+    flush(&mut g);
+    assert!(!commands_of(&g, kgpu).iter().any(|c| matches!(c, Command::TextureOrphan { .. })));
+    let incomplete = texture(&mut g, GL_TEXTURE_2D, GL_NEAREST_MIPMAP_LINEAR);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, incomplete, &[]), NO_HANDLE);
+    generate_mipmap_target(&mut g, GL_TEXTURE_2D);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let commands = commands_of(&g, kgpu);
+    let at = commands.iter().position(|c| matches!(c, Command::TextureOrphan { .. })).expect("orphaned");
+    assert!(matches!(commands[at + 1], Command::TextureKeep(k) if k.level == 0 && k.desc == RGBA_64));
+    assert!(matches!(commands[at + 2], Command::GenerateMipmap { .. }));
+}
+
+#[test]
+fn a_sibling_outlives_the_image_and_the_source_and_orphans_alone() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, kgpu) = current(&mut g);
+    let source = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    let image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, source, &[]);
+    let mut sibling = 0;
+    unsafe { gen_textures(&mut g, 1, &mut sibling) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, sibling)).unwrap();
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    // Destroying the image releases the table entry; the sibling stays
+    // one (it still refuses mipmaps of its own).
+    assert_eq!(g.drv.destroy_image(&mut g.dev, DISPLAY, image), 1);
+    unsafe { delete_textures(&mut g, 1, &source) };
+    generate_mipmap_target(&mut g, GL_TEXTURE_2D);
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    flush(&mut g);
+    let commands = commands_of(&g, kgpu);
+    assert!(commands.iter().any(|c| matches!(c, Command::ImageRelease { .. })), "{commands:?}");
+    // Re-specifying the sibling orphans it alone: no orphan of anything
+    // else, and it may now generate mipmaps.
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    generate_mipmap_target(&mut g, GL_TEXTURE_2D);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    assert!(!commands_of(&g, kgpu).iter().any(|c| matches!(c, Command::TextureOrphan { .. })));
+    // A destroyed image makes no more siblings.
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    assert_eq!(get_error(&mut g), GL_INVALID_VALUE);
+}
+
+#[test]
+fn what_webgl_2_cannot_alias_is_invalid_operation_said_once() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, _) = current(&mut g);
+    let cube = texture(&mut g, GL_TEXTURE_CUBE_MAP, GL_LINEAR);
+    let face = create(&mut g, ctx, CUBE_PX, cube, &[]);
+    let depth = renderbuffer(&mut g, GL_DEPTH_COMPONENT16);
+    let depth_image = create(&mut g, ctx, EGL_GL_RENDERBUFFER, depth, &[]);
+    let mut lum = 0;
+    unsafe { gen_textures(&mut g, 1, &mut lum) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, lum)).unwrap();
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_LUMINANCE as GLint, 8, 8, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    let lum_image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, lum, &[]);
+    assert!([face, depth_image, lum_image].iter().all(|&i| i != NO_HANDLE));
+    let before = diags().len();
+    let mut t = 0;
+    unsafe { gen_textures(&mut g, 1, &mut t) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, t)).unwrap();
+    for image in [face, depth_image] {
+        egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+        assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    }
+    // A luminance image samples, but is renderable at no attachment.
+    egl_image_target(&mut g, GL_TEXTURE_2D, lum_image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let rb = renderbuffer(&mut g, GL_RGBA4);
+    egl_image_target(&mut g, GL_RENDERBUFFER, lum_image, true);
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    // A cube face and a depth renderbuffer make renderbuffer siblings.
+    egl_image_target(&mut g, GL_RENDERBUFFER, face, true);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    egl_image_target(&mut g, GL_RENDERBUFFER, depth_image, true);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(state(&mut g, |s| s.renderbuffer(rb).format).unwrap(), GL_DEPTH_COMPONENT16);
+    // One diagnostic per reason.
+    let said = diags()[before..].to_vec();
+    assert_eq!(said.len(), 2, "{said:?}");
+}
+
+#[test]
+fn a_color_renderbuffer_image_has_texture_siblings() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, _) = current(&mut g);
+    let rb = renderbuffer(&mut g, GL_RGB565);
+    let image = create(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[PRESERVED, 1]);
+    let mut t = 0;
+    unsafe { gen_textures(&mut g, 1, &mut t) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, t)).unwrap();
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let level = state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).level(0, 0)).unwrap().unwrap();
+    assert_eq!((level.format, level.type_, level.width), (GL_RGB, GL_UNSIGNED_SHORT_5_6_5, 64));
+}
+
+#[test]
+fn an_image_dies_with_the_last_context_that_held_it() {
+    // Known gaps: the executor's image lives in its holders' tables, so
+    // once every holder is gone a sibling has no storage to share.
+    let mut g = Gl::current_pbuffer(4, 4).0;
+    let (a, _) = current(&mut g);
+    let name = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    let image = create(&mut g, a, EGL_GL_TEXTURE_2D, name, &[]);
+    let (b, s) = (g.context(), g.pbuffer(4, 4));
+    assert_eq!(g.make_current(s, b), 1);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, a), 1);
+    let before = diags().len();
+    let mut t = 0;
+    unsafe { gen_textures(&mut g, 1, &mut t) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, t)).unwrap();
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    assert!(diags()[before..].iter().any(|d| d.contains("last context that held it")), "{:?}", diags());
+}
+
+#[test]
+fn dma_buf_images_keep_refusing_a_context() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, _) = current(&mut g);
+    let attribs = [egl::EGL_NONE as EGLAttrib];
+    let target = crate::egl::image::EGL_LINUX_DMA_BUF_EXT as u32;
+    assert_eq!(g.drv.create_image(&mut g.dev, DISPLAY, ctx, target, 0, &attribs), NO_HANDLE);
+    assert_eq!(egl::eglGetError(), egl::EGL_BAD_CONTEXT);
+}

@@ -59,6 +59,9 @@ pub struct Context {
     pub(crate) window: Option<super::window::Window>,
     /// The records queued for the next submission.
     pub(crate) cmds: CommandBuffer,
+    /// The names of its executor image table (stream version 19,
+    /// `egl::image`).
+    pub(crate) image_names: gles::state::ExecNames,
     /// The OpenGL ES state, errors included.
     pub(crate) gl: gles::State,
     /// The entry point that last queued or flushed work, which names the
@@ -407,6 +410,7 @@ impl Driver {
                 storage_count: 0,
                 window: None,
                 cmds: CommandBuffer::new(kgpu),
+                image_names: gles::state::ExecNames::new(kgpu_stream::img::MAX_IMAGES),
                 gl: gles::State::with_robustness(robustness.robust_access, robustness.lose_context_on_reset),
                 call: "eglCreateContext",
             });

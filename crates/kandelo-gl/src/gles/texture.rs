@@ -86,13 +86,92 @@ pub struct Texture {
     /// its level 0 is the BO's storage. The texture holds one reference
     /// until it is re-specified (orphaned) or destroyed.
     sibling: Option<u32>,
+    /// Its level 0 is an EGLImage of a GL object's storage (stream version
+    /// 19, `glEGLImageTargetTexture2DOES`): a sibling of no BO, which holds
+    /// no handle reference.
+    gl_sibling: bool,
+    /// One of its images, (face index, level), is the source of the
+    /// GL-object EGLImage of that handle (`egl::image`), until it is
+    /// re-specified (orphaned) or the image is destroyed.
+    pub(crate) source_of: Option<(usize, usize, usize)>,
 }
 
 const INITIAL_PARAMS: [GLenum; 4] = [tex::PARAMS[0].1, tex::PARAMS[1].1, tex::PARAMS[2].1, tex::PARAMS[3].1];
 
 impl Texture {
     pub fn new(target: GLenum) -> Self {
-        Self { target, images: [[None; LEVELS]; 6], params: INITIAL_PARAMS, exec: None, sent: INITIAL_PARAMS, sibling: None }
+        Self {
+            target, images: [[None; LEVELS]; 6], params: INITIAL_PARAMS, exec: None, sent: INITIAL_PARAMS, sibling: None,
+            gl_sibling: false, source_of: None,
+        }
+    }
+
+    /// An EGLImage sibling, of a BO or of a GL object's image.
+    pub fn is_sibling(&self) -> bool {
+        self.sibling.is_some() || self.gl_sibling
+    }
+
+    /// Makes this 2D texture a sibling of a GL-object EGLImage whose
+    /// storage is `level0`, as `become_sibling` does for a BO; it is no
+    /// longer any image's source. Returns the BO reference an earlier
+    /// relation held.
+    pub(crate) fn become_gl_sibling(&mut self, level0: Level) -> Option<u32> {
+        self.images = [[None; LEVELS]; 6];
+        self.images[0][0] = Some(level0);
+        self.gl_sibling = true;
+        self.source_of = None;
+        self.sibling.take()
+    }
+
+    /// The face's executor target: `GL_TEXTURE_2D`, or a cube face.
+    fn face_target(&self, face: usize) -> GLenum {
+        if self.target == GL_TEXTURE_CUBE_MAP { GL_TEXTURE_CUBE_MAP_POSITIVE_X + face as GLenum } else { GL_TEXTURE_2D }
+    }
+
+    /// Complete for its own filter (§3.7.10), as KHR_gl_image's
+    /// `glGenerateMipmap` orphaning rule reads "complete".
+    fn complete_for_filter(&self) -> bool {
+        match (self.target == GL_TEXTURE_CUBE_MAP, self.needs_mipmaps()) {
+            (true, true) => self.mipmap_cube_complete(),
+            (true, false) => self.cube_complete(),
+            (false, true) => self.mipmap_complete(0),
+            (false, false) => self.images[0][0].is_some_and(|l| l.width > 0 && l.height > 0),
+        }
+    }
+
+    /// If this texture is an image's source: the commands that orphan it
+    /// (stream version 19), giving it fresh executor storage and copying
+    /// back each of its images with an area but `skip`, so only the image's
+    /// level leaves it. It is no longer the source.
+    fn orphan_source(&mut self, skip: Option<(usize, usize)>) -> Vec<Command> {
+        let (Some(_), Some(exec)) = (self.source_of.take(), self.exec) else { return Vec::new() };
+        let mut out = alloc::vec![Command::TextureOrphan { texture: exec }];
+        for face in 0..self.faces() {
+            for (level, image) in self.images[face].iter().enumerate() {
+                let Some(l) = image.filter(|l| l.width > 0 && l.height > 0) else { continue };
+                if skip == Some((face, level)) {
+                    continue;
+                }
+                out.push(Command::TextureKeep(kgpu_stream::TextureKeep {
+                    texture: exec,
+                    face: self.face_target(face),
+                    level: level as i32,
+                    desc: kgpu_stream::ImageDesc { width: l.width, height: l.height, format: l.format, type_: l.type_ },
+                }));
+            }
+        }
+        out
+    }
+
+    /// Re-specifying image (`face`, `level`) orphans the source of an image
+    /// of exactly that image (KHR_gl_image issue 2), and ends a GL-object
+    /// sibling relation (the executor gives it fresh storage itself).
+    fn respecify(&mut self, face: usize, level: usize) -> Vec<Command> {
+        self.gl_sibling = false;
+        match self.source_of {
+            Some((_, f, l)) if (f, l) == (face, level) => self.orphan_source(Some((face, level))),
+            _ => Vec::new(),
+        }
     }
 
     /// The BO handle this texture is a sibling of, if it is one.
@@ -113,6 +192,8 @@ impl Texture {
     pub(crate) fn become_sibling(&mut self, handle: u32, level0: Level) -> Option<u32> {
         self.images = [[None; LEVELS]; 6];
         self.images[0][0] = Some(level0);
+        self.gl_sibling = false;
+        self.source_of = None;
         self.sibling.replace(handle)
     }
 
@@ -148,7 +229,7 @@ impl Texture {
     /// Face `face`'s mipmap arrays 0 through q are specified with level
     /// 0's format and type and the sizes §3.7.7 requires, and level 0 has
     /// an area (§3.7.10).
-    fn mipmap_complete(&self, face: usize) -> bool {
+    pub(crate) fn mipmap_complete(&self, face: usize) -> bool {
         let Some(base) = self.images[face][0] else { return false };
         if base.width <= 0 || base.height <= 0 {
             return false;
@@ -364,10 +445,13 @@ pub unsafe fn tex_image_2d(
         };
         let (texture, _) = c.gl.bound_texture_and_names(object);
         // Re-specifying a sibling orphans it (OES_EGL_image): the executor
-        // gives it fresh storage, and its BO reference is let go.
+        // gives it fresh storage, and its BO reference is let go. An
+        // image's source is orphaned at the image's level (Task 12).
+        let orphan = texture.respecify(face, level as usize);
         if let Some(handle) = texture.take_sibling() {
             c.gl.release_sibling(handle);
         }
+        push_all(c, dev, CALL, orphan);
         let (texture, names) = c.gl.bound_texture_and_names(object);
         texture.images[face][level as usize] = Some(Level { width, height, format, type_ });
         // Nothing to give the executor: it holds no texture for this one,
@@ -517,6 +601,7 @@ pub fn copy_tex_image_2d(
         }
         let sync = if encodes && !feedback { c.gl.sync_target()? } else { Vec::new() };
         let (texture, _) = c.gl.bound_texture_and_names(object);
+        let orphan = texture.respecify(face, level as usize);
         if let Some(handle) = texture.take_sibling() {
             c.gl.release_sibling(handle);
         }
@@ -525,7 +610,7 @@ pub fn copy_tex_image_2d(
         if !encodes {
             return Ok(());
         }
-        let mut commands = Vec::new();
+        let mut commands = orphan;
         let exec = texture.ensure_exec(names, &mut commands);
         commands.extend(sync);
         // From a window surface the rectangle is at storage y, copied with
@@ -757,7 +842,7 @@ pub fn generate_mipmap_target(g: &mut impl Gpu, target: GLenum) {
         // shared texture, changing every other sibling of it; the executor
         // refuses it, and OES_EGL_image leaves mipmaps of a sibling to the
         // implementation (slice 5 Task 7).
-        if texture.sibling().is_some() {
+        if texture.is_sibling() {
             return Err(GL_INVALID_OPERATION);
         }
         // Level 0's sizes must be powers of two; zero, or no level 0, is
@@ -768,6 +853,10 @@ pub fn generate_mipmap_target(g: &mut impl Gpu, target: GLenum) {
             return Err(GL_INVALID_OPERATION);
         }
         let q = (base.width.max(base.height) as u32).ilog2() as usize;
+        // An image's source that was not complete is orphaned (KHR_gl_image
+        // issue 5): it keeps its images in fresh storage, and the image
+        // keeps the old one. A complete one is not (issue 4).
+        let orphan = if texture.complete_for_filter() { Vec::new() } else { texture.orphan_source(None) };
         for face in 0..texture.faces() {
             let base = texture.images[face][0].expect("cube complete");
             for i in 1..=q {
@@ -776,6 +865,7 @@ pub fn generate_mipmap_target(g: &mut impl Gpu, target: GLenum) {
             }
         }
         let exec = texture.exec.expect("an image with an area has an executor texture");
+        push_all(c, dev, CALL, orphan);
         c.push(dev, CALL, Command::GenerateMipmap { texture: exec });
         Ok(())
     });
@@ -849,6 +939,9 @@ pub fn egl_image_target<G: Gpu>(g: &mut G, target: GLenum, image: usize, renderb
         if renderbuffer { "glEGLImageTargetRenderbufferStorageOES" } else { "glEGLImageTargetTexture2DOES" };
     let Some((_, r)) = crate::egl::current() else { return };
     super::call(g, |drv, dev| {
+        if let Some(gl) = drv.gl_image(image) {
+            return gl_image_target(drv, dev, r, target, image, &gl, renderbuffer, call);
+        }
         let img = drv.image(image);
         let fd = drv.drm.fd();
         let Some(c) = drv.context_mut(r) else { return };
@@ -899,4 +992,92 @@ pub fn egl_image_target<G: Gpu>(g: &mut G, target: GLenum, image: usize, renderb
         drv.drm.retain(img.handle);
         drv.settle_siblings(dev, r);
     });
+}
+
+/// Says once per process why a GL-object EGLImage cannot make a sibling
+/// WebGL 2 would have to alias (Task 12, Known gaps).
+fn refuse_once(seen: &core::sync::atomic::AtomicBool, call: &str, why: &str) {
+    if !seen.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        crate::diag(format_args!("{call}: {why} (GL_INVALID_OPERATION; slice 5 Task 12 Known gaps)"));
+    }
+}
+
+static TEXTURE_REFUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static RENDERBUFFER_REFUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// `glEGLImageTargetTexture2DOES` and `glEGLImageTargetRenderbufferStorageOES`
+/// of an EGLImage of a GL object (stream version 19): the bound object
+/// shares the image's storage in the executor, through `r`'s own image
+/// table (imported first if `r` did not hold the image). A texture sibling
+/// takes the storage's format and size as its level 0, a renderbuffer
+/// sibling the matching renderbuffer format. Nothing is listed: there is
+/// no BO.
+#[allow(clippy::too_many_arguments)]
+fn gl_image_target(
+    drv: &mut crate::egl::Driver,
+    dev: &mut impl crate::kgpu::Device,
+    r: crate::egl::ContextRef,
+    target: GLenum,
+    image: usize,
+    gl: &crate::egl::image::GlImage,
+    renderbuffer: bool,
+    call: &'static str,
+) {
+    let Some(c) = drv.context_mut(r) else { return };
+    if c.is_lost() {
+        return;
+    }
+    let want = if renderbuffer { GL_RENDERBUFFER } else { GL_TEXTURE_2D };
+    if target != want {
+        return c.gl.set_error(GL_INVALID_ENUM);
+    }
+    let rb_format = kgpu_stream::img::renderbuffer_format(&gl.desc);
+    if renderbuffer {
+        let name = c.gl.renderbuffer_binding();
+        if name == 0 {
+            return c.gl.set_error(GL_INVALID_OPERATION);
+        }
+        if rb_format.is_none() {
+            refuse_once(&RENDERBUFFER_REFUSED, call, "a luminance or alpha image cannot be a renderbuffer");
+            return c.gl.set_error(GL_INVALID_OPERATION);
+        }
+        let (rb, names) = c.gl.renderbuffer_and_names(name);
+        if rb.exec().is_none() && names.full() {
+            return c.gl.set_error(GL_OUT_OF_MEMORY);
+        }
+    } else {
+        if !gl.texture_ok {
+            refuse_once(&TEXTURE_REFUSED, call,
+                "WebGL 2 has no texture views: only a 2D texture's level 0 or a color renderbuffer's image can be \
+                 sampled as a texture, not a cube face, another level, or a depth or stencil renderbuffer");
+            return c.gl.set_error(GL_INVALID_OPERATION);
+        }
+        let (texture, names) = c.gl.bound_texture_and_names(GL_TEXTURE_2D);
+        if texture.exec.is_none() && names.full() {
+            return c.gl.set_error(GL_OUT_OF_MEMORY);
+        }
+    }
+    let Some(name) = drv.gl_image_in(dev, image, r, call) else { return };
+    let Some(c) = drv.context_mut(r) else { return };
+    let mut commands = Vec::new();
+    let old = if renderbuffer {
+        let bound = c.gl.renderbuffer_binding();
+        let (rb, names) = c.gl.renderbuffer_and_names(bound);
+        let format = rb_format.expect("checked");
+        let (old, exec) = rb.become_gl_sibling(format, gl.desc.width, gl.desc.height, names, &mut commands);
+        commands.push(Command::RenderbufferFromImage { renderbuffer: exec, image: name });
+        old
+    } else {
+        let (texture, names) = c.gl.bound_texture_and_names(GL_TEXTURE_2D);
+        let exec = texture.ensure_exec(names, &mut commands);
+        let (format, type_) = kgpu_stream::img::texture_pair(&gl.desc).expect("texture_ok");
+        let old = texture.become_gl_sibling(Level { width: gl.desc.width, height: gl.desc.height, format, type_ });
+        commands.push(Command::TextureFromImage { texture: exec, image: name });
+        old
+    };
+    if let Some(old) = old {
+        c.gl.release_sibling(old);
+    }
+    push_all(c, dev, call, commands);
+    drv.settle_siblings(dev, r);
 }

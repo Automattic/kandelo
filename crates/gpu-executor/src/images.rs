@@ -34,6 +34,7 @@
 
 use super::*;
 use kgpu_stream::{ImageDesc, img};
+pub(crate) use kgpu_stream::img::{renderbuffer_format, texture_pair};
 
 /// One device image (`Executor::gl_images`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,39 +91,6 @@ pub(crate) struct ContextImages {
 impl ContextImages {
     pub fn len(&self) -> usize {
         self.names.len() + self.roles.len()
-    }
-}
-
-/// The texture pair an image's storage samples as: its own, or a color
-/// renderbuffer format's unsized equivalent.
-pub(crate) fn texture_pair(desc: &ImageDesc) -> Option<(u32, u32)> {
-    if desc.type_ != 0 {
-        return Some((desc.format, desc.type_));
-    }
-    match desc.format {
-        fb::RGBA8 => Some((tex::RGBA, tex::UNSIGNED_BYTE)),
-        fb::RGB8 => Some((tex::RGB, tex::UNSIGNED_BYTE)),
-        fb::RGBA4 => Some((tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4)),
-        fb::RGB5_A1 => Some((tex::RGBA, tex::UNSIGNED_SHORT_5_5_5_1)),
-        fb::RGB565 => Some((tex::RGB, tex::UNSIGNED_SHORT_5_6_5)),
-        _ => None,
-    }
-}
-
-/// The renderbuffer format a renderbuffer sibling of the storage has, if
-/// it can be one: a renderbuffer's own, or a color-renderable texture
-/// pair's (luminance and alpha are renderable at no attachment point).
-pub(crate) fn renderbuffer_format(desc: &ImageDesc) -> Option<u32> {
-    if desc.type_ == 0 {
-        return Some(desc.format);
-    }
-    match (desc.format, desc.type_) {
-        (tex::RGBA, tex::UNSIGNED_BYTE) => Some(fb::RGBA8),
-        (tex::RGB, tex::UNSIGNED_BYTE) => Some(fb::RGB8),
-        (tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4) => Some(fb::RGBA4),
-        (tex::RGBA, tex::UNSIGNED_SHORT_5_5_5_1) => Some(fb::RGB5_A1),
-        (tex::RGB, tex::UNSIGNED_SHORT_5_6_5) => Some(fb::RGB565),
-        _ => None,
     }
 }
 

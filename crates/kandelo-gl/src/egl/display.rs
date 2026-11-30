@@ -38,10 +38,14 @@ pub const CLIENT_APIS: &CStr = c"OpenGL_ES";
 /// `EGL_EXT_create_context_robustness` (ruling G6): robust buffer access,
 /// which WebGL 2 guarantees, and a reset notification strategy, which
 /// `GL_EXT_robustness` reports. The three sync extensions (slice 5 Task
-/// 5) are EGL sync objects over kgpu fences (`sync`).
+/// 5) are EGL sync objects over kgpu fences (`sync`). The three GL-object
+/// image extensions (Task 12) are core in EGL 1.5 and listed for clients
+/// that check the string; ES 2.0 has no 3D textures, so
+/// `EGL_KHR_gl_texture_3D_image` is not offered.
 pub const DISPLAY_EXTENSIONS: &CStr = c"EGL_KHR_surfaceless_context EGL_KHR_no_config_context \
     EGL_EXT_create_context_robustness EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync \
-    EGL_KHR_image_base EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers";
+    EGL_KHR_image_base EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers \
+    EGL_KHR_gl_texture_2D_image EGL_KHR_gl_texture_cubemap_image EGL_KHR_gl_renderbuffer_image";
 /// The client extensions. `EGL_MESA_platform_surfaceless` needs EGL 1.5 or
 /// `EGL_EXT_platform_base`; the client version is 1.5, so the core
 /// `eglGetPlatformDisplay` serves it. `EGL_EXT_platform_base` is not

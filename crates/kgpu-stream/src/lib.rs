@@ -1557,6 +1557,43 @@ pub mod img {
     /// without the matching `ImageImport`): the offerer pays, so no
     /// context can fill another's.
     pub const MAX_OFFERS: usize = 64;
+
+    use super::{ImageDesc, fb, tex};
+
+    /// The texture pair an image's storage samples as: its own, or a color
+    /// renderbuffer format's unsized equivalent (the texture a color
+    /// renderbuffer's storage moves into); `None` for depth and stencil.
+    pub fn texture_pair(desc: &ImageDesc) -> Option<(u32, u32)> {
+        if desc.type_ != 0 {
+            return Some((desc.format, desc.type_));
+        }
+        match desc.format {
+            fb::RGBA8 => Some((tex::RGBA, tex::UNSIGNED_BYTE)),
+            fb::RGB8 => Some((tex::RGB, tex::UNSIGNED_BYTE)),
+            fb::RGBA4 => Some((tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4)),
+            fb::RGB5_A1 => Some((tex::RGBA, tex::UNSIGNED_SHORT_5_5_5_1)),
+            fb::RGB565 => Some((tex::RGB, tex::UNSIGNED_SHORT_5_6_5)),
+            _ => None,
+        }
+    }
+
+    /// The renderbuffer format a renderbuffer sibling of the storage has,
+    /// if it can be one: a renderbuffer's own, or a color-renderable
+    /// texture pair's (luminance and alpha are renderable at no attachment
+    /// point).
+    pub fn renderbuffer_format(desc: &ImageDesc) -> Option<u32> {
+        if desc.type_ == 0 {
+            return Some(desc.format);
+        }
+        match (desc.format, desc.type_) {
+            (tex::RGBA, tex::UNSIGNED_BYTE) => Some(fb::RGBA8),
+            (tex::RGB, tex::UNSIGNED_BYTE) => Some(fb::RGB8),
+            (tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4) => Some(fb::RGBA4),
+            (tex::RGBA, tex::UNSIGNED_SHORT_5_5_5_1) => Some(fb::RGB5_A1),
+            (tex::RGB, tex::UNSIGNED_SHORT_5_6_5) => Some(fb::RGB565),
+            _ => None,
+        }
+    }
 }
 
 /// `DrawState`'s payload: `draw::STATE_WORDS` little-endian words in field

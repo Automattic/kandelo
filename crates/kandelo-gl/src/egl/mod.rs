@@ -335,6 +335,9 @@ pub struct Driver {
     /// EGLImages (`image`), by handle: they take sync handles' tag and
     /// counter, so no handle names both.
     images: BTreeMap<usize, image::Image>,
+    /// EGLImages of GL objects (`image::GlImage`), by handle from the same
+    /// counter, so no handle names both kinds.
+    pub(crate) gl_images: BTreeMap<usize, image::GlImage>,
     /// The driver's own DRM file and its GEM handle references (ruling
     /// G9, review I4).
     pub(crate) drm: crate::drm::Handles,
@@ -390,6 +393,7 @@ impl Driver {
             surfaces: BTreeMap::new(),
             syncs: BTreeMap::new(),
             images: BTreeMap::new(),
+            gl_images: BTreeMap::new(),
             drm: crate::drm::Handles::new(),
             retiring: Vec::new(),
             #[cfg(test)]
