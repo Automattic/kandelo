@@ -391,7 +391,9 @@ interface Context {
   vertexArray: unknown;
   /** Each generic attribute's current value, four floats per index. */
   current: Float32Array;
-  /** Each kgpu renderbuffer's WebGL renderbuffer. */
+  /** Each kgpu renderbuffer's WebGL renderbuffer, or null while it is an
+   * EGLImage sibling, whose storage is elsewhere (Task 12 review M4): its
+   * own object is let go then, and made again when it is re-specified. */
   renderbuffers: Map<number, unknown>;
   /** The renderbuffers that are EGLImage siblings, with their BO or GL-object
    * image: attaching one attaches that storage. */
@@ -721,7 +723,19 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     const shared = state.renderbufferShared.get(name);
     state.renderbufferShared.delete(name);
     if (shared) unref(shared);
-    else deleteRenderbuffer(state.renderbuffers.get(name));
+    else if (state.renderbuffers.get(name)) deleteRenderbuffer(state.renderbuffers.get(name));
+  };
+  /** A renderbuffer whose storage is now an EGLImage's or a BO's lets go
+   * of its own WebGL renderbuffer, which nothing uses any more: the
+   * executor attaches the sibling's storage again wherever the
+   * renderbuffer was attached (Task 12 review M4). An image source's own
+   * object is shared, so it drops its reference instead. */
+  const dropOwnStorage = (state: Context, name: number) => {
+    const shared = state.renderbufferShared.get(name);
+    state.renderbufferShared.delete(name);
+    if (shared) unref(shared);
+    else if (state.renderbuffers.get(name)) deleteRenderbuffer(state.renderbuffers.get(name));
+    state.renderbuffers.set(name, null);
   };
   /** A framebuffer holding `image` at its color point for reading or
    * drawing (`target`), or false after a refused bind. */
@@ -1772,19 +1786,20 @@ ${fragment}`);
     renderbufferStorage(context, name, internalformat, width, height) {
       const state = contexts.get(context);
       let renderbuffer = state?.renderbuffers.get(name);
-      if (!state || !renderbuffer) return -ENOENT;
-      // Re-specifying a sibling orphans it: it has its own storage again.
+      if (!state || renderbuffer === undefined) return -ENOENT;
+      // Re-specifying a sibling orphans it: it has its own storage again,
+      // in a fresh object, since a sibling let go of its own.
       const sibling = state.renderbufferSiblings.get(name);
       if (typeof sibling === "object") unref(sibling.shared);
       state.renderbufferSiblings.delete(name);
       // An image's source keeps its storage for the image; the
       // renderbuffer gets a fresh object (OES_EGL_image's orphaning).
       const shared = state.renderbufferShared.get(name);
-      if (shared) {
+      if (shared || renderbuffer === null) {
         const fresh = gl.createRenderbuffer();
         if (!fresh) return -ENOMEM;
         state.renderbufferShared.delete(name);
-        unref(shared);
+        if (shared) unref(shared);
         state.renderbuffers.set(name, fresh);
         renderbuffer = fresh;
       }
@@ -1996,6 +2011,7 @@ ${fragment}`);
       const sibling = state.renderbufferSiblings.get(name);
       if (typeof sibling === "object") unref(sibling.shared);
       state.renderbufferSiblings.set(name, bo);
+      dropOwnStorage(state, name);
       return 0;
     },
     imageCreate(context, key, kind, object, face, level, width, height, format, type) {
@@ -2010,8 +2026,10 @@ ${fragment}`);
         images.set(key, { shared: texture.shared, face, level });
         return 0;
       }
+      // A sibling (no object of its own) is never a source: the executor
+      // refuses it.
       const renderbuffer = state.renderbuffers.get(object);
-      if (renderbuffer === undefined) return -ENOENT;
+      if (!renderbuffer) return -ENOENT;
       const pair = RENDERBUFFER_TEXTURE_PAIRS.get(format);
       if (!pair) {
         // Depth or stencil: the renderbuffer's own object is the storage.
@@ -2046,6 +2064,8 @@ ${fragment}`);
       const sibling = state.renderbufferSiblings.get(object);
       if (typeof sibling === "object") unref(sibling.shared);
       state.renderbufferSiblings.set(object, storage);
+      // The pixels are in the texture now: the original object goes.
+      dropOwnStorage(state, object);
       return 0;
     },
     imageDestroy(key) {
@@ -2078,6 +2098,7 @@ ${fragment}`);
       if (typeof sibling === "object") unref(sibling.shared);
       image.shared.refs += 1;
       state.renderbufferSiblings.set(name, image);
+      dropOwnStorage(state, name);
       return 0;
     },
     textureOrphan(context, name) {
