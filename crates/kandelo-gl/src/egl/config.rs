@@ -14,9 +14,17 @@
 //!   alpha 0, with `DRM_FORMAT_XRGB8888`, in the same three depth and
 //!   stencil pairs. All six make windows and pbuffers, and none has the
 //!   preserved bit (ruling G11): each frame renders into another BO.
+//! - A Wayland display has the same six IDs (Task 10), but libwayland-egl's
+//!   frames are `DRM_FORMAT_XBGR8888`, which has no alpha. So IDs 1-3 make
+//!   pbuffers only (no `EGL_WINDOW_BIT`, native visual 0), and IDs 4-6
+//!   make windows and pbuffers with `DRM_FORMAT_XBGR8888` as their visual.
+//!   A chooser asking for alpha in a window therefore gets no config,
+//!   truthfully, and one that scores configs (GLFW) falls back to an
+//!   alpha-less one (Task 10 review M1).
 //!
-//! A config's handle carries its key, unique across both tables (1-3
-//! surfaceless, 101-106 window), so a handle names one display's config;
+//! A config's handle carries its key, unique across the tables (1-3
+//! surfaceless, 101-106 GBM, 201-206 Wayland), so a handle names one
+//! display's config;
 //! `EGL_CONFIG_ID` is the attribute. Matching and sorting follow Table 3.4
 //! for every attribute, so a request the configs cannot satisfy gets zero
 //! configs rather than a near miss.
@@ -33,13 +41,17 @@ const ATTRIBUTE_COUNT: usize = 32;
 /// the window configs, which a GBM surface's format must equal.
 pub const DRM_FORMAT_ARGB8888: EGLint = 0x3432_5241;
 pub const DRM_FORMAT_XRGB8888: EGLint = 0x3432_5258;
+/// `DRM_FORMAT_XBGR8888`: libwayland-egl's frames.
+pub const DRM_FORMAT_XBGR8888: EGLint = 0x3432_4258;
 
 /// Which display a config table serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Surfaceless,
-    /// `EGL_PLATFORM_GBM_KHR` (and, in Task 10, Wayland).
-    Window,
+    /// `EGL_PLATFORM_GBM_KHR`.
+    Gbm,
+    /// `EGL_PLATFORM_WAYLAND_KHR`.
+    Wayland,
 }
 
 pub struct Config {
@@ -70,7 +82,11 @@ impl Config {
 
     /// The display table it belongs to.
     pub fn platform(&self) -> Platform {
-        if self.key > 100 { Platform::Window } else { Platform::Surfaceless }
+        match self.key {
+            201.. => Platform::Wayland,
+            101.. => Platform::Gbm,
+            _ => Platform::Surfaceless,
+        }
     }
 
     /// Its color bits: (red, green, blue, alpha).
@@ -90,20 +106,22 @@ impl Config {
     }
 }
 
-/// An ES 2.0 config with `depth` and `stencil` bits; its pair is one of
-/// the executor's `kgpu_stream::SURFACE_DEPTH_STENCIL`. A surfaceless
-/// config (`window` false) is RGBA8 and pbuffer-only, with the preserved
-/// bit; a window config is RGBA8 or RGB8 (`alpha`) with its DRM format as
-/// native visual, makes windows and pbuffers, and lacks the bit (G11).
-const fn config(key: EGLint, id: EGLint, window: bool, alpha: bool, depth: EGLint, stencil: EGLint) -> Config {
+/// An ES 2.0 config of `platform` with `depth` and `stencil` bits; its
+/// pair is one of the executor's `kgpu_stream::SURFACE_DEPTH_STENCIL`. A
+/// surfaceless config is RGBA8 and pbuffer-only, with the preserved bit.
+/// A GBM config is RGBA8 or RGB8 (`alpha`) with its DRM format as native
+/// visual, makes windows and pbuffers, and lacks the bit (G11). A Wayland
+/// config is the same, except that frames are XBGR8888, so an RGBA8 one
+/// makes pbuffers only and has no visual.
+const fn config(key: EGLint, id: EGLint, platform: Platform, alpha: bool, depth: EGLint, stencil: EGLint) -> Config {
     let alpha_bits = if alpha { 8 } else { 0 };
-    let visual = match (window, alpha) {
-        (false, _) => 0,
-        (true, true) => DRM_FORMAT_ARGB8888,
-        (true, false) => DRM_FORMAT_XRGB8888,
+    let (visual, surface_type) = match (platform, alpha) {
+        (Platform::Surfaceless, _) => (0, EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT),
+        (Platform::Gbm, true) => (DRM_FORMAT_ARGB8888, EGL_WINDOW_BIT | EGL_PBUFFER_BIT),
+        (Platform::Gbm, false) => (DRM_FORMAT_XRGB8888, EGL_WINDOW_BIT | EGL_PBUFFER_BIT),
+        (Platform::Wayland, true) => (0, EGL_PBUFFER_BIT),
+        (Platform::Wayland, false) => (DRM_FORMAT_XBGR8888, EGL_WINDOW_BIT | EGL_PBUFFER_BIT),
     };
-    let surface_type =
-        if window { EGL_WINDOW_BIT | EGL_PBUFFER_BIT } else { EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT };
     Config {
         key,
         attribs: [
@@ -130,7 +148,8 @@ const fn config(key: EGLint, id: EGLint, window: bool, alpha: bool, depth: EGLin
             (EGL_MAX_SWAP_INTERVAL, 1),
             (EGL_MIN_SWAP_INTERVAL, 0),
             (EGL_NATIVE_RENDERABLE, EGL_FALSE),
-            // The DRM format a GBM surface must have; none surfaceless.
+            // The DRM format a GBM surface must have, or a Wayland window's
+            // frames are; none surfaceless.
             (EGL_NATIVE_VISUAL_ID, visual),
             (EGL_NATIVE_VISUAL_TYPE, EGL_NONE),
             (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT),
@@ -148,35 +167,53 @@ const fn config(key: EGLint, id: EGLint, window: bool, alpha: bool, depth: EGLin
 }
 
 /// The surfaceless display's configs; their keys are their IDs.
-pub static CONFIGS: [Config; 3] =
-    [config(1, 1, false, true, 0, 0), config(2, 2, false, true, 24, 0), config(3, 3, false, true, 24, 8)];
+pub static CONFIGS: [Config; 3] = [
+    config(1, 1, Platform::Surfaceless, true, 0, 0),
+    config(2, 2, Platform::Surfaceless, true, 24, 0),
+    config(3, 3, Platform::Surfaceless, true, 24, 8),
+];
 
 /// A GBM display's configs (slice 5 Task 9), keys 101-106.
 pub static WINDOW_CONFIGS: [Config; 6] = [
-    config(101, 1, true, true, 0, 0),
-    config(102, 2, true, true, 24, 0),
-    config(103, 3, true, true, 24, 8),
-    config(104, 4, true, false, 0, 0),
-    config(105, 5, true, false, 24, 0),
-    config(106, 6, true, false, 24, 8),
+    config(101, 1, Platform::Gbm, true, 0, 0),
+    config(102, 2, Platform::Gbm, true, 24, 0),
+    config(103, 3, Platform::Gbm, true, 24, 8),
+    config(104, 4, Platform::Gbm, false, 0, 0),
+    config(105, 5, Platform::Gbm, false, 24, 0),
+    config(106, 6, Platform::Gbm, false, 24, 8),
+];
+
+/// A Wayland display's configs (Task 10, review M1), keys 201-206.
+pub static WAYLAND_CONFIGS: [Config; 6] = [
+    config(201, 1, Platform::Wayland, true, 0, 0),
+    config(202, 2, Platform::Wayland, true, 24, 0),
+    config(203, 3, Platform::Wayland, true, 24, 8),
+    config(204, 4, Platform::Wayland, false, 0, 0),
+    config(205, 5, Platform::Wayland, false, 24, 0),
+    config(206, 6, Platform::Wayland, false, 24, 8),
 ];
 
 /// The configs of a display of `platform`.
 pub fn table(platform: Platform) -> &'static [Config] {
     match platform {
         Platform::Surfaceless => &CONFIGS,
-        Platform::Window => &WINDOW_CONFIGS,
+        Platform::Gbm => &WINDOW_CONFIGS,
+        Platform::Wayland => &WAYLAND_CONFIGS,
     }
 }
 
 /// The config whose key is `key` (a surfaceless config's key is its ID).
 pub fn by_key(key: EGLint) -> Option<&'static Config> {
-    CONFIGS.iter().chain(WINDOW_CONFIGS.iter()).find(|c| c.key == key)
+    all().find(|c| c.key == key)
 }
 
 /// The config `handle` names, on any display.
 pub fn by_handle(handle: usize) -> Option<&'static Config> {
-    CONFIGS.iter().chain(WINDOW_CONFIGS.iter()).find(|c| config_handle(c.key) == handle)
+    all().find(|c| config_handle(c.key) == handle)
+}
+
+fn all() -> impl Iterator<Item = &'static Config> {
+    CONFIGS.iter().chain(WINDOW_CONFIGS.iter()).chain(WAYLAND_CONFIGS.iter())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

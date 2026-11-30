@@ -8413,9 +8413,10 @@ into and samples.
 - **EGL on Wayland (Task 10, rulings G9, G11, G12).**
   `eglGetPlatformDisplay` with `EGL_PLATFORM_WAYLAND_KHR`, or
   `eglGetDisplay`, gives one EGL display per live `wl_display`
-  (`_wpk_wl_display_metadata`), with the six window configs; a Wayland
-  window takes the alpha-less ones (4-6), since libwayland-egl's frames
-  are XBGR8888. The hooks of `wayland-native.h` and the client calls the
+  (`_wpk_wl_display_metadata`), with six configs of its own: since
+  libwayland-egl's frames are XBGR8888, IDs 1-3 (alpha 8) make pbuffers
+  only, and only the alpha-less 4-6 make windows, with `XBGR8888` as
+  their native visual (Task 10 review M1). The hooks of `wayland-native.h` and the client calls the
   frame callbacks need are `extern_weak`, so a program that links no
   libwayland links unchanged. A window surface takes a `wl_egl_window`;
   `_wpk_wlegl_acquire`'s idle back is its anchor, and the metadata frame
@@ -9713,10 +9714,11 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   libwayland-egl is unchanged in slice 5; deferring the resize to
   `_wpk_wlegl_finish` is slice 7 or 8 work.
 - **Wayland windows need a config without alpha.** libwayland-egl's
-  frames are XBGR8888 (kgpu RGB8), so configs 1-3 are `EGL_BAD_MATCH` on a
-  Wayland window, with a diagnostic; a client that wants an alpha channel
-  in its buffer cannot have one until libwayland-egl allocates ARGB
-  fronts.
+  frames are XBGR8888 (kgpu RGB8), so a Wayland display's configs 1-3
+  lack `EGL_WINDOW_BIT`: a chooser that requires alpha in a window gets
+  no config, and one that scores configs falls back to 4-6. A client
+  that wants an alpha channel in its buffer cannot have one until
+  libwayland-egl allocates ARGB fronts.
 - **Each window keeps one idle back BO.** Its anchor is the hooks' idle
   back frame, which is never rendered to: one window-sized GPU BO per GBM
   or Wayland window, the cost of using the hooks unchanged.

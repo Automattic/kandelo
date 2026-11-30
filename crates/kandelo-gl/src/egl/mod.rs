@@ -526,7 +526,11 @@ impl Driver {
 
     /// The config table display `dpy` serves.
     pub(crate) fn platform(&self, dpy: usize) -> config::Platform {
-        if dpy == DISPLAY { config::Platform::Surfaceless } else { config::Platform::Window }
+        match self.native_display(dpy).map(|d| d.kind) {
+            Some(NativeKind::Wayland) => config::Platform::Wayland,
+            Some(NativeKind::Gbm) => config::Platform::Gbm,
+            None => config::Platform::Surfaceless,
+        }
     }
 
     /// `dpy` names a display (`EGL_BAD_DISPLAY` otherwise) and it is

@@ -326,14 +326,9 @@ impl Driver {
             return Err(EGL_BAD_MATCH);
         }
         // libwayland-egl's frames are XBGR8888, which kgpu stores as RGB8
-        // with no alpha: a config with alpha would promise GL an alpha
-        // channel the frames do not have.
-        if config.color_bits()[3] != 0 {
-            crate::diag(format_args!(
-                "eglCreateWindowSurface: libwayland-egl frames are XBGR8888; a Wayland window needs a config without alpha"
-            ));
-            return Err(EGL_BAD_MATCH);
-        }
+        // with no alpha, so a Wayland display's alpha configs lack
+        // EGL_WINDOW_BIT (config.rs) and were refused just above.
+        debug_assert_eq!(config.color_bits()[3], 0);
         // §3.5.1: one EGL surface per native window.
         let taken = |w: &Window| matches!(&w.kind, WindowKind::Wayland(wl) if wl.native == window);
         let in_surfaces = self.surfaces.values().filter_map(|s| s.window.as_ref()).any(taken);
@@ -810,8 +805,14 @@ pub fn swap_buffers<G: Gpu>(g: &mut G, dpy: usize, surface: usize) -> EGLBoolean
     gles::call(g, |drv, dev| drv.swap_buffers(dev, dpy, surface))
 }
 
-/// The configs a window surface can take, for the tests.
+/// The configs a window surface can take, for the tests: a GBM display's.
 #[cfg(test)]
 pub(crate) fn window_config(id: EGLint) -> usize {
     config_handle(super::config::WINDOW_CONFIGS.iter().find(|c| c.id() == id).expect("a window config").key())
+}
+
+/// A Wayland display's config `id`, for the tests.
+#[cfg(test)]
+pub(crate) fn wayland_config(id: EGLint) -> usize {
+    config_handle(super::config::WAYLAND_CONFIGS.iter().find(|c| c.id() == id).expect("a Wayland config").key())
 }

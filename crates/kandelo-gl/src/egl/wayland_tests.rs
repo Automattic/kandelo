@@ -71,7 +71,7 @@ impl L {
     fn current() -> (Self, usize, usize, usize) {
         let mut l = L::new();
         let dpy = l.display();
-        let config = window::window_config(4);
+        let config = window::wayland_config(4);
         let c = l.drv.create_context(&mut l.dev, dpy, config, NO_HANDLE, &ES2);
         assert_ne!(c, NO_HANDLE);
         let s = l.drv.create_window_surface(&mut l.dev, dpy, config, WL_WINDOW, &[]);
@@ -147,13 +147,15 @@ fn wayland_platform_display() {
 fn wayland_window_surface_takes_the_back_as_anchor() {
     let mut l = L::new();
     let dpy = l.display();
-    // libwayland-egl's frames are XBGR8888: an alpha config is refused.
-    diags();
-    assert_eq!(l.drv.create_window_surface(&mut l.dev, dpy, window::window_config(1), WL_WINDOW, &[]), NO_HANDLE);
+    // libwayland-egl's frames are XBGR8888: an alpha config makes no
+    // window (review M1), so it is refused before any hook runs.
+    assert_eq!(l.drv.create_window_surface(&mut l.dev, dpy, window::wayland_config(1), WL_WINDOW, &[]), NO_HANDLE);
     assert_eq!(thread::get_error(), EGL_BAD_MATCH);
-    assert_eq!(diags().len(), 1);
     assert!(!l.wl_calls().iter().any(|c| matches!(c, Call::WlAcquire { .. })));
-    let s = l.drv.create_window_surface(&mut l.dev, dpy, window::window_config(4), WL_WINDOW, &[]);
+    // A GBM display's config is not this display's.
+    assert_eq!(l.drv.create_window_surface(&mut l.dev, dpy, window::window_config(4), WL_WINDOW, &[]), NO_HANDLE);
+    assert_eq!(thread::get_error(), EGL_BAD_CONFIG);
+    let s = l.drv.create_window_surface(&mut l.dev, dpy, window::wayland_config(4), WL_WINDOW, &[]);
     assert_ne!(s, NO_HANDLE);
     // The acquire's metadata frame is ended at once, and the frame-callback
     // queue is made.
@@ -170,10 +172,37 @@ fn wayland_window_surface_takes_the_back_as_anchor() {
     assert_eq!(l.drv.query_surface(dpy, s, EGL_HEIGHT, Some(&mut v)), T);
     assert_eq!(v, 2);
     // One EGL surface per native window (§3.5.1); an unknown window.
-    assert_eq!(l.drv.create_window_surface(&mut l.dev, dpy, window::window_config(4), WL_WINDOW, &[]), NO_HANDLE);
+    assert_eq!(l.drv.create_window_surface(&mut l.dev, dpy, window::wayland_config(4), WL_WINDOW, &[]), NO_HANDLE);
     assert_eq!(thread::get_error(), EGL_BAD_ALLOC);
-    assert_eq!(l.drv.create_window_surface(&mut l.dev, dpy, window::window_config(4), 0x7777, &[]), NO_HANDLE);
+    assert_eq!(l.drv.create_window_surface(&mut l.dev, dpy, window::wayland_config(4), 0x7777, &[]), NO_HANDLE);
     assert_eq!(thread::get_error(), EGL_BAD_NATIVE_WINDOW);
+}
+
+#[test]
+fn wayland_configs_offer_windows_only_without_alpha() {
+    // Review M1: a chooser asking for a window with alpha gets nothing,
+    // truthfully; one asking for a window gets the alpha-less configs,
+    // whose native visual is the frames' XBGR8888.
+    let mut l = L::new();
+    let dpy = l.display();
+    let mut n = 0;
+    let want = [EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_ALPHA_SIZE, 8, EGL_NONE];
+    assert_eq!(l.drv.choose_config(dpy, &want, None, Some(&mut n)), T);
+    assert_eq!(n, 0);
+    let mut out = [0usize; 8];
+    let want = [EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE];
+    assert_eq!(l.drv.choose_config(dpy, &want, Some(&mut out), Some(&mut n)), T);
+    assert_eq!(n, 3);
+    for &config in &out[..3] {
+        let (mut alpha, mut visual) = (-1, -1);
+        assert_eq!(l.drv.get_config_attrib(dpy, config, EGL_ALPHA_SIZE, Some(&mut alpha)), T);
+        assert_eq!(l.drv.get_config_attrib(dpy, config, EGL_NATIVE_VISUAL_ID, Some(&mut visual)), T);
+        assert_eq!((alpha, visual), (0, config::DRM_FORMAT_XBGR8888));
+    }
+    // The alpha configs still make pbuffers.
+    let want = [EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_ALPHA_SIZE, 8, EGL_NONE];
+    assert_eq!(l.drv.choose_config(dpy, &want, None, Some(&mut n)), T);
+    assert_eq!(n, 3);
 }
 
 #[test]
@@ -419,7 +448,7 @@ fn unreleased_fronts_block_only_client() {
                             let dpy = {
                                 let l = &mut *self.0.lock().unwrap();
                                 let dpy = l.drv.get_platform_display(&mut l.dev, EGL_PLATFORM_WAYLAND_KHR as EGLenum, WL_DISPLAY, &[]);
-                                let config = window::window_config(4);
+                                let config = window::wayland_config(4);
                                 let c = l.drv.create_context(&mut l.dev, dpy, config, NO_HANDLE, &ES2);
                                 let p = l.drv.create_pbuffer_surface(dpy, config, &[EGL_WIDTH, 2, EGL_HEIGHT, 2, EGL_NONE]);
                                 assert_eq!(l.drv.make_current(&mut l.dev, dpy, p, p, c), T);
