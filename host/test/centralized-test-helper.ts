@@ -47,6 +47,7 @@ import type { ForkExternrefGeneration } from "../src/fork-reference-broker";
 import type { HostDiagnostic } from "../src/host-diagnostic";
 import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage, WorkerToHostMessage } from "../src/worker-protocol";
 import type { PlatformIO } from "../src/types";
+import { nodeKgpuConfig } from "../src/kgpu-node";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -539,7 +540,15 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
   // Callbacks close over this worker during construction. Fix its type so
   // callback result inference cannot recursively define the worker itself.
   const kernelWorker: CentralizedKernelWorker = new CentralizedKernelWorker(
-    { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true, enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG },
+    {
+      maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true, enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
+      // KANDELO_TEST_KGPU_DISPLAY=1 runs the same program on a kgpu display
+      // machine (Rust GPU slice 5 ruling G1), so the KMS tests can show
+      // both machines' behavior: there no host presenter is used, and with
+      // no memory group for a GPU worker the device is down, so the kernel
+      // worker's down-mode timer completes flips (Task 8a).
+      ...(process.env.KANDELO_TEST_KGPU_DISPLAY === "1" ? { kgpu: nodeKgpuConfig(undefined, true) } : {}),
+    },
     io,
     {
       onSpawn: async (_parentPid, childPid, program, envp) => {
