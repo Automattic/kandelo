@@ -533,6 +533,16 @@ pub(crate) fn wl_release_then_fork_for_test(dev: &mut impl Native) {
     note_fork_child();
 }
 
+/// A fork that lands in a sweep after it took a node marked for release
+/// (RELEASING) and before it called `_wpk_wlegl_release_pending`, for
+/// tests: the child copies the node with its lease still in `live`.
+#[cfg(test)]
+pub(crate) fn wl_fork_before_release_for_test() {
+    let node = wl_nodes().find(|n| n.state.compare_exchange(RELEASE, RELEASING, Ordering::AcqRel, Ordering::Acquire).is_ok());
+    assert!(node.is_some(), "a lease marked for release");
+    note_fork_child();
+}
+
 /// The leases in the list, for tests.
 #[cfg(test)]
 pub(crate) fn wl_leases_for_test() -> alloc::vec::Vec<usize> {

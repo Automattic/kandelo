@@ -609,12 +609,11 @@ fn fork_child_releases_inherited_wayland_lease() {
 
 #[test]
 fn fork_mid_release_drops_the_reference_once() {
-    // Task 10 review M4: a fork that lands in the parent's sweep just
-    // after the release returned. The child's capsule shows the reference
-    // already gone (libwayland-egl clears `live` with it), so the child's
-    // sweep drops nothing and frees the node; before, the lease was taken
-    // out of the node before the call, and a fork before it leaked the
-    // child's reference.
+    // The other timing of Task 10 review M4: a fork that lands in the
+    // parent's sweep just after the release returned. The child's capsule
+    // shows the reference already gone (libwayland-egl clears `live` with
+    // it), so the child's sweep drops nothing and frees the node. The fork
+    // before the call is `fork_before_the_release_call_drops_the_child_reference_once`.
     let (mut l, dpy, _, s) = L::current();
     assert_eq!(gles::call(&mut l, |d, dev| d.make_current(dev, dpy, NO_HANDLE, NO_HANDLE, NO_HANDLE)), T);
     let before = l.wl_calls().len();
@@ -625,6 +624,29 @@ fn fork_mid_release_drops_the_reference_once() {
     native::release_requested(&mut l.dev, true);
     let releases: Vec<Call> = l.wl_calls()[before..].iter().filter(|c| matches!(c, Call::WlReleasePending { .. })).cloned().collect();
     assert_eq!(releases, [Call::WlReleasePending { lease: WL_WINDOW }, Call::WlReleasePending { lease: 0 }]);
+    assert_eq!(l.fake().refs, 0);
+    assert!(native::wl_leases_for_test().is_empty());
+}
+
+#[test]
+fn fork_before_the_release_call_drops_the_child_reference_once() {
+    // Task 11 review M1, aimed at Task 10 review M4's defect: a fork that
+    // lands in the parent's sweep after it took the node (RELEASING) and
+    // before the release call. The child's copy still holds the lease in
+    // its capsule; the child's first entry adopts the node and its sweep
+    // drops that reference exactly once. The old design took the lease out
+    // of the node before the call, so a fork here leaked the child's
+    // reference.
+    let (mut l, dpy, _, s) = L::current();
+    assert_eq!(gles::call(&mut l, |d, dev| d.make_current(dev, dpy, NO_HANDLE, NO_HANDLE, NO_HANDLE)), T);
+    let before = l.wl_calls().len();
+    assert_eq!(l.drv.destroy_surface(&mut l.dev, dpy, s), T);
+    native::wl_fork_before_release_for_test();
+    assert_eq!(l.fake().refs, 1);
+    native::adopt_inherited();
+    native::release_requested(&mut l.dev, true);
+    let releases: Vec<Call> = l.wl_calls()[before..].iter().filter(|c| matches!(c, Call::WlReleasePending { .. })).cloned().collect();
+    assert_eq!(releases, [Call::WlReleasePending { lease: WL_WINDOW }]);
     assert_eq!(l.fake().refs, 0);
     assert!(native::wl_leases_for_test().is_empty());
 }
