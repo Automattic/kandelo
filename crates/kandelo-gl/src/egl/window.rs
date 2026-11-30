@@ -640,13 +640,19 @@ impl Driver {
     /// it is dropped (`_wpk_wlegl_finish(lease, 0)`), and a front of
     /// another allocation (a resize the driver had not seen) makes the
     /// next reservation re-read the anchor.
+    ///
+    /// Returns whether a second reservation may succeed where this one did
+    /// not: after a front of another allocation, or a failed prepare, both
+    /// of which another thread's resize between the two halves causes
+    /// (Task 10 review M2). A failure is reported only when `last`.
     pub(crate) fn install_wayland_frame(
         &mut self,
         dev: &mut impl Device,
         r: ContextRef,
         lease: usize,
         front: core::result::Result<native::WlEglFrame, i32>,
-    ) {
+        last: bool,
+    ) -> bool {
         let held = self
             .context_mut(r)
             .and_then(|c| c.window.as_mut())
@@ -656,21 +662,26 @@ impl Driver {
                 let WindowKind::Wayland(wl) = &mut w.kind else { unreachable!("filtered") };
                 if front.fd == w.alias && (front.width, front.height) == (wl.width, wl.height) {
                     w.frame = Some(front.handle);
+                    false
                 } else {
                     wl.epoch = None;
                     dev.wlegl_finish(lease, false);
+                    true
                 }
             }
             (None, Ok(_)) => {
                 dev.wlegl_finish(lease, false);
+                false
             }
+            (Some(_), Err(_)) if !last => true,
             (Some(w), Err(errno)) => {
                 if !w.reported {
                     w.reported = true;
                     crate::diag(format_args!("Wayland window frame unavailable: {}", crate::Errno(-errno)));
                 }
+                false
             }
-            (None, Err(_)) => {}
+            (None, Err(_)) => false,
         }
     }
 
@@ -778,9 +789,18 @@ fn reserve<G: Gpu>(g: &mut G, swap: Option<usize>) {
         return;
     }
     let Some((_, r)) = super::current() else { return };
-    let Some(lease) = g.locked(|drv, dev| drv.wayland_frame_wanted(dev, r, swap)) else { return };
-    let front = g.unlocked(|dev| dev.wlegl_prepare_present(lease));
-    gles::call(g, |drv, dev| drv.install_wayland_frame(dev, r, lease, front));
+    // A resize on another thread between the two halves gives a front of
+    // the new allocation or a refused prepare; the second attempt re-reads
+    // the anchor first (`wayland_frame_wanted`), so the command is not
+    // dropped (Task 10 review M2).
+    for attempt in 0..2 {
+        let Some(lease) = g.locked(|drv, dev| drv.wayland_frame_wanted(dev, r, swap)) else { return };
+        let front = g.unlocked(|dev| dev.wlegl_prepare_present(lease));
+        let last = attempt == 1;
+        if !gles::call(g, |drv, dev| drv.install_wayland_frame(dev, r, lease, front, last)) {
+            return;
+        }
+    }
 }
 
 /// `eglSwapBuffers` through `g`: the window throttle (G11) waits without

@@ -375,16 +375,46 @@ fn retarget_reacquires_back_next_frame() {
 fn front_of_another_allocation_is_dropped_and_the_anchor_reread() {
     // A resize the driver had not seen when it reserved (no retarget): the
     // front does not belong to the anchor's allocation, so it is dropped,
-    // the command skipped, and the next use re-reads the back.
+    // the anchor re-read, and the reservation made again, so the clear is
+    // not lost (Task 10 review M2).
     let (mut l, dpy, _, s) = L::current();
     l.fake().stray = Some((FD + 7, 77));
     gles::clear(&mut l, GL_COLOR_BUFFER_BIT);
-    assert!(l.wl_calls().contains(&Call::WlFinish { lease: WL_WINDOW, present: false }));
-    assert!(!l.fake().active);
-    gles::clear(&mut l, GL_COLOR_BUFFER_BIT);
-    assert!(l.wl_calls().contains(&Call::WlPrepare { lease: WL_WINDOW }));
+    let calls = l.wl_calls();
+    let dropped = calls.iter().position(|c| *c == Call::WlFinish { lease: WL_WINDOW, present: false }).unwrap();
+    let reread = calls.iter().rposition(|c| *c == Call::WlPrepare { lease: WL_WINDOW }).unwrap();
+    assert!(dropped < reread, "{calls:?}");
+    assert!(l.fake().active, "the second reservation holds a front");
+    gles::flush(&mut l);
+    let (commands, buffers) = l.submits().pop().unwrap();
+    assert!(commands.iter().any(|c| matches!(c, Command::Clear { .. })));
+    assert!(buffers.contains(&bo(FD, FRONT, KGPU_ACCESS_WRITE)));
     assert_eq!(l.swap(dpy, s), T);
     assert_eq!(l.fake().commits, [(21, 4, 2)]);
+}
+
+#[test]
+fn resize_racing_a_draw_keeps_the_draw() {
+    // Task 10 review M2: another thread resizes the window between the
+    // driver's two reservation halves, so the first front is of the new
+    // allocation. The driver re-reads the anchor, reserves again, and the
+    // clear lands in a front of the new size.
+    let (mut l, dpy, _, s) = L::current();
+    l.fake().resize_at_prepare = Some((8, 6));
+    gles::clear(&mut l, GL_COLOR_BUFFER_BIT);
+    assert_eq!(gles::get_error(&mut l), GL_NO_ERROR);
+    assert!(l.fake().active, "a front of the new allocation is reserved");
+    let (fd, back) = (l.fake().fd, l.fake().back);
+    gles::flush(&mut l);
+    let (commands, buffers) = l.submits().pop().unwrap();
+    assert!(commands.iter().any(|c| matches!(c, Command::Clear { .. })));
+    assert!(buffers.contains(&bo(fd, FRONT + 10, KGPU_ACCESS_WRITE)), "{buffers:?}");
+    assert!(buffers.contains(&bo(fd, back, KGPU_ACCESS_READ)));
+    let mut v = 0;
+    assert_eq!(l.drv.query_surface(dpy, s, EGL_WIDTH, Some(&mut v)), T);
+    assert_eq!(v, 8);
+    assert_eq!(l.swap(dpy, s), T);
+    assert_eq!(l.fake().commits, [(31, 8, 6)]);
 }
 
 #[test]

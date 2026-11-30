@@ -721,6 +721,11 @@ mod fake {
         /// as `_wpk_wlegl_finish(lease, 1)` returns 0 when locking or
         /// wrapping the front, or the present itself, fails.
         pub fail_presents: u32,
+        /// A resize another thread makes between the driver's two
+        /// reservation halves: the next prepare_present resizes the window
+        /// to this size first (a retarget), then reserves a front of the
+        /// new allocation.
+        pub resize_at_prepare: Option<(u32, u32)>,
     }
 
     impl FakeWlWindow {
@@ -917,6 +922,9 @@ mod fake {
             self.log.push(Call::WlPreparePresent { lease, locked });
             let w = self.wl.windows.get_mut(&lease).filter(|w| w.refs > 0 && !w.active);
             let w = w.ok_or(crate::egl::native::EINVAL)?;
+            if let Some((width, height)) = w.resize_at_prepare.take() {
+                w.resize(lease, width, height);
+            }
             if let Some((fd, handle)) = w.stray.take() {
                 w.active = true;
                 w.pending = Some(handle);
