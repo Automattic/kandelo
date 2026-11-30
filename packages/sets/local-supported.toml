@@ -924,6 +924,10 @@ name = "posix-utils-lite"
 class = "user-software"
 
 [[packages]]
+name = "proc-docs"
+class = "browser-product"
+
+[[packages]]
 name = "quickjs-ng"
 class = "platform"
 

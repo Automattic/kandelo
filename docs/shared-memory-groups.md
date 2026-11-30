@@ -535,7 +535,7 @@ not something the image could own. Neither becomes a zero.
 
 `/proc/<pid>/stat` `vsize`/`rss` and `ru_maxrss` stay the historical zeros.
 That fixed record cannot represent `unavailable`, so it is not this
-measurement. Peak resident memory is not tracked. The embedding host's
+measurement. The guest manual page `proc(5)` states the same contract. Peak resident memory is not tracked. The embedding host's
 process RSS is a different quantity. Reading another process uses the same
 procfs visibility rules as the other `/proc/<pid>` files. No new syscall or
 host-adapter import carries this value.

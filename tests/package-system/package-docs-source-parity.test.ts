@@ -10,9 +10,10 @@ import { SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-ar
 // the program leaves the shipped manual describing a different release, and
 // nothing notices: the page still renders, it is just wrong.
 //
-// coreutils-docs and lsof-docs are excluded by construction: they carry no
-// upstream archive (their pages come from the running binary and from an
-// in-repository source), so they declare a repository source instead.
+// coreutils-docs, lsof-docs, and proc-docs are excluded by construction:
+// they carry no upstream archive (their pages come from the running binary
+// or from an in-repository source), so they declare a repository source
+// instead.
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 const registry = join(repoRoot, "packages/registry");
