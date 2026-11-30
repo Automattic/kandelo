@@ -164,6 +164,27 @@ describe('kandelo-gl link', () => {
     expect(importNames(linked).filter(name => /kgpu/.test(name))).toEqual([KGPU_IMPORT]);
   });
 
+  it('links_without_libgbm', () => {
+    // Slice 5 ruling G12: libgbm's window hooks are extern_weak in the
+    // driver, so a surfaceless program that links no libgbm links with no
+    // unresolved symbol (beforeAll), and neither a hook nor a GOT entry
+    // for one becomes an import: its imports are an ordinary program's
+    // and the kgpu extension.
+    const names = importNames(linked);
+    expect(names.filter(name => /_wpk_|GOT\./.test(name))).toEqual([]);
+    const ordinary = new Set(importNames(control));
+    expect(names.filter(name => !ordinary.has(name))).toEqual([KGPU_IMPORT]);
+  });
+
+  it('gbm_frame_layout_matches_c', () => {
+    // Review M5: the driver's mirrors of wpk_gbm_frame and the retirement
+    // capsule have gbm_window.h's wasm32 layout; the fixture's static
+    // asserts state the numbers the driver asserts, so it compiles only
+    // if they agree.
+    compileSdkFixture(new URL('./fixtures/kgpu-gbm-frame-layout.c', import.meta.url),
+      [`-I${join(root, 'libc/glue')}`]).cleanup();
+  });
+
   it('adds no import beyond an ordinary program and the kgpu extension', () => {
     expect(WebAssembly.validate(linked)).toBe(true);
     // The conversion replaces env.memory with the memory group's memory;

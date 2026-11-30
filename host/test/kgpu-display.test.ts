@@ -39,6 +39,13 @@ beforeAll(async () => {
     fs.writeFile('/bin/kgpu-kms-dumb', grouped(new URL('../../programs/kgpu-kms-dumb.c', import.meta.url)), 0o755);
     fs.writeFile('/bin/kgpu-park-signal', grouped(new URL('./fixtures/kgpu-park-signal.c', import.meta.url),
       [`-I${join(root, 'crates/kgpu-stream/include')}`]), 0o755);
+    // EGL on GBM (slice 5 Task 9): the Rust driver, then libgbm and
+    // libdrm, as scripts/build-programs.sh links it.
+    const sysroot = join(root, 'sysroot');
+    fs.writeFile('/bin/kgpu-egl-gbm', grouped(new URL('../../programs/kgpu-egl-gbm.c', import.meta.url), [
+      `-I${join(sysroot, 'include/libdrm')}`, `-I${join(sysroot, 'include/drm')}`,
+      join(root, 'local-binaries/libkandelo_gl.a'), join(sysroot, 'lib/libgbm.a'), join(sysroot, 'lib/libdrm.a'),
+    ]), 0o755);
     writeFileSync(image, await fs.saveImage());
   } finally { fs.reset(); }
 }, 300_000);
@@ -114,6 +121,24 @@ describe('kgpu display machine', () => {
     expect(vblank![0]).toBeGreaterThan(flips.at(-1)![0]!);
     expect(r.status.resets).toBe(0);
     expect(r.status.workersStarted).toBe(1);
+    expect(r.stderr).toBe('');
+  }, 240_000);
+
+  it('egl_gbm_window_frames_flip_through_kms', async () => {
+    // Slice 5 Task 9: 60 GBM window frames rendered directly into the
+    // ring's kgpu BOs, each handed over by eglSwapBuffers, locked, added
+    // as a framebuffer and page-flipped with an event; then the flip
+    // scene, its 1x1 readback, and a GL-rendered kgpu cursor (Task 8b
+    // review M6). The browser spec checks the pixels; here the double
+    // runs the same streams with the null presenter.
+    const r = await scenario('run-display', { program: '/bin/kgpu-egl-gbm' }, 'webgl2');
+    expect(r.code, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('gbm ok');
+    expect(r.stdout).toContain('cursor ok');
+    const [flips] = lines(r.stdout, 'flips');
+    expect(flips![0]).toBe(60);
+    expect(lines(r.stdout, 'pixel')).toHaveLength(1);
+    expect(r.status.resets).toBe(0);
     expect(r.stderr).toBe('');
   }, 240_000);
 

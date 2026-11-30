@@ -725,10 +725,11 @@ for src in "$REPO_ROOT/programs/"*.c; do
             build_program "$src" "$OUT_DIR_32" \
                 "-I$REPO_ROOT/crates/kgpu-stream/include"
             ;;
-        kgpu-egl-image.c)
-            # The Rust driver, then libgbm and libdrm for gbm_bo_create and
-            # its PRIME export (slice 5 Task 7, review M3); never the
-            # old-stack libEGL.a/libGLESv2.a.
+        kgpu-egl-image.c|kgpu-egl-gbm.c)
+            # The Rust driver, then libgbm and libdrm: gbm_bo_create and
+            # its PRIME export (slice 5 Task 7, review M3), and GBM
+            # windows and KMS (Task 9); never the old-stack
+            # libEGL.a/libGLESv2.a.
             build_program "$src" "$OUT_DIR_32" "$KANDELO_GL_ARCHIVE" \
                 "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a"
             ;;
