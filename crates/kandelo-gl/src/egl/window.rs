@@ -344,7 +344,13 @@ impl Driver {
         // refuses a resize and a present until it ends.
         dev.wlegl_finish(lease, false);
         let node = native::wl_lease_claim(lease);
-        let frames = match dev.wl_frames_create(display, window) {
+        // A hold on the window's wl_surface, which a fork child's discard
+        // of the inherited queue and callback needs (Task 10 review M5).
+        let frames = dev.wl_surface_hold(window).and_then(|hold| {
+            native::wl_node_set_hold(node, hold);
+            dev.wl_frames_create(display, window)
+        });
+        let frames = match frames {
             Ok(frames) => frames,
             Err(errno) => {
                 crate::diag(format_args!(
@@ -355,6 +361,7 @@ impl Driver {
                 return Err(EGL_BAD_ALLOC);
             }
         };
+        native::wl_node_set_queue(node, frames.queue);
         let depth_stencil = config.depth_stencil();
         let mut s = super::Surface::new(handle, dpy, config, back.width as EGLint, back.height as EGLint);
         s.window = Some(Window {
@@ -456,6 +463,10 @@ impl Driver {
                 if w.frame.is_some() {
                     dev.wlegl_finish(w.lease, false);
                 }
+                // The node forgets them first, so a fork child never
+                // discards what the parent destroyed.
+                native::wl_node_set_callback(wl.node, 0);
+                native::wl_node_set_queue(wl.node, 0);
                 if let Some(callback) = wl.callback {
                     dev.wl_frame_cancel(callback);
                 }
@@ -546,10 +557,14 @@ impl Driver {
                 // which the next swap waits for.
                 if submitted && interval == 1 {
                     if let Some(old) = wl.callback.take() {
+                        native::wl_node_set_callback(wl.node, 0);
                         dev.wl_frame_cancel(old);
                     }
                     match dev.wl_frame_request(&wl.frames) {
-                        Ok(callback) => wl.callback = Some(callback),
+                        Ok(callback) => {
+                            wl.callback = Some(callback);
+                            native::wl_node_set_callback(wl.node, callback);
+                        }
                         Err(errno) => crate::diag(format_args!(
                             "{CALL}: wl_surface.frame request failed: {}",
                             crate::Errno(-errno)
@@ -564,6 +579,7 @@ impl Driver {
                 // events for a destroyed proxy are dropped, so this is safe
                 // even if a commit did go out.
                 if !presented && let Some(callback) = wl.callback.take() {
+                    native::wl_node_set_callback(wl.node, 0);
                     dev.wl_frame_cancel(callback);
                 }
                 presented
@@ -602,6 +618,7 @@ impl Driver {
         let w = self.contexts.get_mut(&current.context)?.window.as_mut()?;
         let WindowKind::Wayland(wl) = &mut w.kind else { return None };
         let callback = wl.callback.take()?;
+        native::wl_node_set_callback(wl.node, 0);
         Some((wl.frames, callback))
     }
 

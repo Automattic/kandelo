@@ -81,6 +81,10 @@ const _: () = {
 /// both clear (`native::WlNode`).
 pub type WlEglRetirement = super::GbmRetirement;
 
+/// `struct wpk_wl_surface_retirement`: a `wl_surface` hold being released,
+/// with the same two-pointer layout.
+pub type WlSurfaceRetirement = super::GbmRetirement;
+
 /// The driver's frame-callback machinery for one window: its own event
 /// queue and a wrapper of the window's `wl_surface` set to that queue,
 /// with the `wl_display` they belong to.
@@ -134,6 +138,16 @@ mod hooks {
         pub static _wpk_wlegl_finish: Option<unsafe extern "C" fn(*mut c_void, c_int) -> c_int>;
         #[linkage = "extern_weak"]
         pub static _wpk_wlegl_release_pending: Option<unsafe extern "C" fn(*mut super::WlEglRetirement) -> c_int>;
+        #[linkage = "extern_weak"]
+        pub static _wpk_wl_surface_acquire:
+            Option<unsafe extern "C" fn(*const c_void, *mut *const c_void, *mut u64) -> *mut c_void>;
+        #[linkage = "extern_weak"]
+        pub static _wpk_wl_surface_release_pending:
+            Option<unsafe extern "C" fn(*mut super::WlSurfaceRetirement) -> c_int>;
+        #[linkage = "extern_weak"]
+        pub static _wpk_wl_proxy_discard_inherited: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>;
+        #[linkage = "extern_weak"]
+        pub static _wpk_wl_queue_discard_inherited: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>;
         #[linkage = "extern_weak"]
         pub static _wpk_wlegl_drain_deferred: Option<unsafe extern "C" fn() -> c_int>;
         #[linkage = "extern_weak"]
@@ -244,6 +258,10 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
                 && hooks::_wpk_wlegl_prepare_present.is_some()
                 && hooks::_wpk_wlegl_finish.is_some()
                 && hooks::_wpk_wlegl_release_pending.is_some()
+                && hooks::_wpk_wl_surface_acquire.is_some()
+                && hooks::_wpk_wl_surface_release_pending.is_some()
+                && hooks::_wpk_wl_proxy_discard_inherited.is_some()
+                && hooks::_wpk_wl_queue_discard_inherited.is_some()
                 && hooks::_wpk_wlegl_drain_deferred.is_some()
                 && hooks::_wpk_wl_log_drain_deferred.is_some()
                 && hooks::wl_display_create_queue.is_some()
@@ -311,6 +329,44 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
             // list, owned by the calling sweep. The result is read from
             // the capsule's fields, as the header requires.
             unsafe { hook(capsule) };
+        }
+    }
+
+    fn wl_surface_hold(&mut self, window: usize) -> Result<usize, i32> {
+        let hook = unsafe { hooks::_wpk_wl_surface_acquire }.ok_or(super::ENOSYS)?;
+        // SAFETY: `window` is a live `wl_egl_window` (the acquire found
+        // it), whose `surface` field libwayland-egl set at creation.
+        let surface = unsafe { (*(window as *const WlEglWindow)).surface };
+        let (mut display, mut identity) = (core::ptr::null(), 0u64);
+        hooks::clear_errno();
+        // SAFETY: the hook looks `surface` up among the live connections'
+        // proxies before it uses it; the outputs are ours.
+        let hold = unsafe { hook(surface, &mut display, &mut identity) };
+        if hold.is_null() { Err(hooks::errno()) } else { Ok(hold as usize) }
+    }
+
+    fn wl_surface_release_pending(&mut self, capsule: *mut WlSurfaceRetirement) {
+        if let Some(hook) = unsafe { hooks::_wpk_wl_surface_release_pending } {
+            // SAFETY: as `wlegl_release_pending`.
+            unsafe { hook(capsule) };
+        }
+    }
+
+    fn wl_discard_inherited(&mut self, hold: usize, callback: usize, queue: usize) {
+        // SAFETY: the parent's hold, callback token and queue, inherited
+        // and taken once by the child's sweep. The hooks discard the proxy
+        // and the queue without a request or the inherited display mutex.
+        // The surface wrapper is left: no hook discards a wrapper, and the
+        // proxy hook would treat it as the wl_surface it wraps.
+        unsafe {
+            if callback != 0 {
+                let cb = Callback::from_token(callback);
+                hooks::_wpk_wl_proxy_discard_inherited.unwrap()(hold as *mut c_void, cb.proxy);
+                drop(alloc::boxed::Box::from_raw(cb.done));
+            }
+            if queue != 0 {
+                hooks::_wpk_wl_queue_discard_inherited.unwrap()(hold as *mut c_void, queue as *mut c_void);
+            }
         }
     }
 

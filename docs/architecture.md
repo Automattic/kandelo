@@ -8440,9 +8440,17 @@ into and samples.
   if it changed, replaces the executor surface in each context (new
   anchor, new depth storage) and takes the new size. The driver's
   `_wpk_egl_request_native_drain` only sets a flag, and the next entry
-  runs both drain hooks once the lock is released. Leases are released
-  outside the lock, as on GBM, and a fork child releases inherited ones
-  with `_wpk_wlegl_release_inherited`. Pinned by `egl::wayland_tests`,
+  runs both drain hooks once the lock is released. Each window holds its
+  lease and a hold on its `wl_surface` (`_wpk_wl_surface_acquire`), each
+  in a retirement capsule of a leaked process-global node, released
+  outside the lock, as on GBM, with `_wpk_wlegl_release_pending` and
+  `_wpk_wl_surface_release_pending`. libwayland clears a capsule's
+  `live` with the reference it drops, so a fork child that inherits a
+  node in any state releases it again without dropping a reference twice.
+  The child first discards the inherited frame callback and queue with
+  `_wpk_wl_proxy_discard_inherited` and `_wpk_wl_queue_discard_inherited`;
+  the surface wrapper stays leaked, since no hook discards a wrapper.
+  Pinned by `egl::wayland_tests`,
   `links_without_libwayland`, `wlegl_frame_layout_matches_c`,
   `egl_wayland_client_presents_through_a_compositor` (Node) and
   `kgpu-egl-wayland.spec.ts` (three engines).

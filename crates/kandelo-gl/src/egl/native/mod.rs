@@ -46,10 +46,10 @@ pub mod gbm;
 pub mod wayland;
 
 pub use gbm::{GbmFrame, GbmRetirement};
-pub use wayland::{WlEglFrame, WlEglRetirement, WlFrames};
+pub use wayland::{WlEglFrame, WlEglRetirement, WlFrames, WlSurfaceRetirement};
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 /// `EINVAL`, `EBUSY`, `ENOSYS` and `ENOMEM`, as positive errnos (what the
 /// hooks leave in `errno`).
@@ -158,6 +158,21 @@ pub trait WaylandNative {
     /// state can call this again without dropping the reference twice
     /// (Task 10 review M4).
     fn wlegl_release_pending(&mut self, _capsule: *mut WlEglRetirement) {}
+    /// `_wpk_wl_surface_acquire`: a hold on the `wl_surface` of the
+    /// `wl_egl_window` `window`, which the fork child's discard hooks
+    /// need (Task 10 review M5).
+    fn wl_surface_hold(&mut self, _window: usize) -> Result<usize, i32> {
+        Err(ENOSYS)
+    }
+    /// `_wpk_wl_surface_release_pending`: drops the hold in `capsule.live`,
+    /// as `wlegl_release_pending` drops a lease.
+    fn wl_surface_release_pending(&mut self, _capsule: *mut WlSurfaceRetirement) {}
+    /// In a fork child: discards the inherited frame callback `callback`
+    /// (a token, or 0) and queue `queue` through
+    /// `_wpk_wl_proxy_discard_inherited` and
+    /// `_wpk_wl_queue_discard_inherited` with the inherited `hold`, which
+    /// touch none of the parent's state.
+    fn wl_discard_inherited(&mut self, _hold: usize, _callback: usize, _queue: usize) {}
     /// `_wpk_wlegl_drain_deferred` then `_wpk_wl_log_drain_deferred`, with
     /// no driver lock held. True if libwayland-egl asks for another pass.
     fn wl_drain_deferred(&mut self) -> bool {
@@ -327,11 +342,22 @@ fn release_marked(dev: &mut impl Native) {
         // libwayland-egl clears `live` in the critical section that drops
         // the reference, so a fork at any point here leaves the child a
         // capsule that says whether the reference is gone (review M4).
+        // A fork child's inherited callback and queue: discarded with the
+        // hold before the hold goes (Task 10 review M5). The parent zeroes
+        // both before it destroys them, so this runs only in a child.
+        let (callback, queue) = (node.callback.swap(0, Ordering::AcqRel), node.queue.swap(0, Ordering::AcqRel));
+        // SAFETY: the node is leaked and this sweep owns it.
+        let hold = unsafe { (*node.surface.get()).live } as usize;
+        if (callback != 0 || queue != 0) && hold != 0 {
+            dev.wl_discard_inherited(hold, callback, queue);
+        }
+        let surface = node.surface.get();
+        dev.wl_surface_release_pending(surface);
         let capsule = node.capsule.get();
         dev.wlegl_release_pending(capsule);
-        // SAFETY: the node is leaked and this sweep owns it.
-        let c = unsafe { *capsule };
-        if c.live.is_null() && c.retired.is_null() {
+        // SAFETY: as above.
+        let (c, h) = unsafe { (*capsule, *surface) };
+        if c.live.is_null() && c.retired.is_null() && h.live.is_null() && h.retired.is_null() {
             node.state.store(FREE, Ordering::Release);
         } else {
             node.state.store(RELEASE, Ordering::Release);
@@ -376,6 +402,13 @@ pub(crate) fn adopt_inherited() {
 /// Nodes are leaked, never freed, so a capsule stays reachable.
 struct WlNode {
     capsule: UnsafeCell<WlEglRetirement>,
+    /// The window's `wl_surface` hold, in its own capsule.
+    surface: UnsafeCell<WlSurfaceRetirement>,
+    /// The frame callback token and queue while the window lives (0 once
+    /// the parent destroyed them). Nonzero at a sweep only in a fork
+    /// child, which discards them before it drops the hold.
+    callback: AtomicUsize,
+    queue: AtomicUsize,
     state: AtomicU8,
     next: AtomicPtr<WlNode>,
 }
@@ -434,6 +467,9 @@ pub(crate) fn wl_lease_claim(lease: usize) -> usize {
         None => {
             let node: &'static WlNode = alloc::boxed::Box::leak(alloc::boxed::Box::new(WlNode {
                 capsule: UnsafeCell::new(WlEglRetirement::EMPTY),
+                surface: UnsafeCell::new(WlSurfaceRetirement::EMPTY),
+                callback: AtomicUsize::new(0),
+                queue: AtomicUsize::new(0),
                 state: AtomicU8::new(HELD),
                 next: AtomicPtr::new(wl().head.load(Ordering::Acquire)),
             }));
@@ -445,6 +481,25 @@ pub(crate) fn wl_lease_claim(lease: usize) -> usize {
     // to HELD.
     unsafe { *node.capsule.get() = WlEglRetirement { live: lease as *mut _, retired: core::ptr::null_mut() } };
     node as *const WlNode as usize
+}
+
+/// Records the window's `wl_surface` hold in `node`. Under the lock.
+pub(crate) fn wl_node_set_hold(node: usize, hold: usize) {
+    // SAFETY: `node` came from `wl_lease_claim` and is HELD by the caller.
+    let node = unsafe { &*(node as *const WlNode) };
+    unsafe { *node.surface.get() = WlSurfaceRetirement { live: hold as *mut _, retired: core::ptr::null_mut() } };
+}
+
+/// Records the window's frame queue (0 before the parent destroys it).
+pub(crate) fn wl_node_set_queue(node: usize, queue: usize) {
+    // SAFETY: as `wl_node_set_hold`.
+    unsafe { &*(node as *const WlNode) }.queue.store(queue, Ordering::Release);
+}
+
+/// Records the window's pending frame callback token (0: none).
+pub(crate) fn wl_node_set_callback(node: usize, callback: usize) {
+    // SAFETY: as `wl_node_set_hold`.
+    unsafe { &*(node as *const WlNode) }.callback.store(callback, Ordering::Release);
 }
 
 /// Marks the lease in `node` for release (`_wpk_wlegl_release_pending`)

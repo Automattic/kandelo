@@ -163,6 +163,7 @@ fn wayland_window_surface_takes_the_back_as_anchor() {
         Call::WlDisplayMetadata { native: WL_DISPLAY },
         Call::WlAcquire { window: WL_WINDOW },
         Call::WlFinish { lease: WL_WINDOW, present: false },
+        Call::WlSurfaceHold { window: WL_WINDOW },
         Call::WlFramesCreate { display: WL_DISPLAY, window: WL_WINDOW },
     ]);
     assert!(!l.fake().active, "a resize is not refused");
@@ -552,27 +553,40 @@ fn destroy_releases_the_lease_outside_the_lock() {
     // after it.
     let cancel = calls.iter().position(|c| matches!(c, Call::WlFrameCancel { callback: 1 })).unwrap();
     let destroy = calls.iter().position(|c| *c == Call::WlFramesDestroy).unwrap();
+    let hold = calls.iter().position(|c| *c == Call::WlSurfaceRelease { hold: WL_WINDOW + 3 }).unwrap();
     let release = calls.iter().position(|c| *c == Call::WlReleasePending { lease: WL_WINDOW }).unwrap();
-    assert!(cancel < destroy && destroy < release);
+    assert!(cancel < destroy && destroy < hold && hold < release);
+    // The parent destroyed its queue and callback itself: nothing is
+    // discarded as inherited.
+    assert!(!calls.iter().any(|c| matches!(c, Call::WlDiscardInherited { .. })));
     assert!(native::wl_leases_for_test().is_empty());
-    assert_eq!(l.fake().refs, 0);
+    assert_eq!((l.fake().refs, l.fake().holds), (0, 0));
 }
 
 #[test]
 fn fork_child_releases_inherited_wayland_lease() {
-    let (mut l, _, _, _) = L::current();
+    let (mut l, dpy, _, s) = L::current();
+    // A present leaves its frame callback pending (interval 1).
+    gles::clear(&mut l, GL_COLOR_BUFFER_BIT);
+    assert_eq!(l.swap(dpy, s), T);
     let before = l.wl_calls().len();
     l.drv.reset_after_fork();
     assert_eq!(l.wl_calls().len(), before, "the handler calls nothing");
     native::adopt_inherited();
     native::release_requested(&mut l.dev);
-    // Released once through its capsule; the parent's queue is not
-    // touched.
-    assert_eq!(l.wl_calls()[before..], [Call::WlReleasePending { lease: WL_WINDOW }]);
-    assert_eq!(l.fake().refs, 0);
+    // Task 10 review M5: the inherited callback and queue are discarded
+    // with the surface hold, through the hooks that touch none of the
+    // parent's state; then the hold and the lease are released once,
+    // through their capsules.
+    assert_eq!(l.wl_calls()[before..], [
+        Call::WlDiscardInherited { hold: WL_WINDOW + 3, callback: 1, queue: WL_WINDOW + 1 },
+        Call::WlSurfaceRelease { hold: WL_WINDOW + 3 },
+        Call::WlReleasePending { lease: WL_WINDOW },
+    ]);
+    assert_eq!((l.fake().refs, l.fake().holds), (0, 0));
     native::adopt_inherited();
     native::release_requested(&mut l.dev);
-    assert_eq!(l.wl_calls().len(), before + 1);
+    assert_eq!(l.wl_calls().len(), before + 3, "released once");
 }
 
 #[test]

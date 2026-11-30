@@ -564,6 +564,11 @@ mod fake {
         /// `_wpk_wlegl_release_pending`, with the capsule's `live` lease
         /// at the call (0 once released).
         WlReleasePending { lease: usize },
+        WlSurfaceHold { window: usize },
+        /// `_wpk_wl_surface_release_pending`, with the capsule's hold (0
+        /// once released).
+        WlSurfaceRelease { hold: usize },
+        WlDiscardInherited { hold: usize, callback: usize, queue: usize },
         WlDrain { locked: bool },
         WlFramesCreate { display: usize, window: usize },
         WlFrameRequest { callback: usize },
@@ -727,6 +732,8 @@ mod fake {
         /// to this size first (a retarget), then reserves a front of the
         /// new allocation.
         pub resize_at_prepare: Option<(u32, u32)>,
+        /// `wl_surface` holds the driver has (`_wpk_wl_surface_acquire`).
+        pub holds: u32,
     }
 
     impl FakeWlWindow {
@@ -978,6 +985,29 @@ mod fake {
                 w.refs -= 1;
                 c.live = core::ptr::null_mut();
             }
+        }
+
+        fn wl_surface_hold(&mut self, window: usize) -> Result<usize, i32> {
+            self.log.push(Call::WlSurfaceHold { window });
+            let w = self.wl.windows.get_mut(&window).ok_or(crate::egl::native::EINVAL)?;
+            w.holds += 1;
+            Ok(window + 3)
+        }
+
+        fn wl_surface_release_pending(&mut self, capsule: *mut crate::egl::native::WlSurfaceRetirement) {
+            // SAFETY: the driver passes a leaked node's capsule.
+            let c = unsafe { &mut *capsule };
+            let hold = c.live as usize;
+            self.log.push(Call::WlSurfaceRelease { hold });
+            if let Some(w) = self.wl.windows.get_mut(&hold.wrapping_sub(3)) {
+                w.holds -= 1;
+                c.live = core::ptr::null_mut();
+            }
+        }
+
+        fn wl_discard_inherited(&mut self, hold: usize, callback: usize, queue: usize) {
+            self.log.push(Call::WlDiscardInherited { hold, callback, queue });
+            self.wl.callbacks.retain(|&c| c != callback);
         }
 
         fn wl_drain_deferred(&mut self) -> bool {
