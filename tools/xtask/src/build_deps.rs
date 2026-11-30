@@ -18440,13 +18440,21 @@ fn cmd_output_path(m: &DepsManifest, wasm_basename: &str) -> Result<(), String> 
 /// instrument the source artifact. Returning destination and policy together
 /// prevents separate manifest reads from observing different registry state.
 fn cmd_output_metadata(m: &DepsManifest, wasm_artifact: &str) -> Result<(), String> {
-    let output = m.output_for_wasm_artifact(wasm_artifact)?;
-    let value = output_metadata_value(m, output);
-    println!(
-        "{}",
-        serde_json::to_string(&value).map_err(|e| format!("serialize output metadata: {e}"))?
-    );
+    println!("{}", resolved_output_metadata(m, wasm_artifact)?);
     Ok(())
+}
+
+pub(crate) fn package_output_metadata(
+    package: &str,
+    artifact: &str,
+) -> Result<(PathBuf, serde_json::Value), String> {
+    let manifest = load_target(package, &Registry::from_env(&repo_root()))?;
+    let metadata = resolved_output_metadata(&manifest, artifact)?;
+    Ok((manifest.dir, metadata))
+}
+
+fn resolved_output_metadata(m: &DepsManifest, artifact: &str) -> Result<serde_json::Value, String> {
+    Ok(output_metadata_value(m, m.output_for_wasm_artifact(artifact)?))
 }
 
 fn output_metadata_value(m: &DepsManifest, output: &crate::pkg_manifest::ProgramOutput) -> serde_json::Value {
