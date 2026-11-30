@@ -79,6 +79,10 @@ pub struct Renderbuffer {
     /// format's from then on, and 0 before.
     stored: bool,
     exec: Option<u32>,
+    /// The GEM handle of the BO this renderbuffer is an EGLImage sibling
+    /// of (`glEGLImageTargetRenderbufferStorageOES`), holding one
+    /// reference until re-specified or destroyed.
+    pub(crate) sibling: Option<u32>,
 }
 
 impl Default for Renderbuffer {
@@ -90,11 +94,31 @@ impl Default for Renderbuffer {
 impl Renderbuffer {
     /// A new renderbuffer: a zero-sized image of `GL_RGBA4` (Table 6.23).
     pub fn new() -> Self {
-        Self { format: GL_RGBA4, width: 0, height: 0, stored: false, exec: None }
+        Self { format: GL_RGBA4, width: 0, height: 0, stored: false, exec: None, sibling: None }
     }
 
     pub fn exec(&self) -> Option<u32> {
         self.exec
+    }
+
+    /// Becomes a sibling of BO `handle` (`glEGLImageTargetRenderbufferStorageOES`):
+    /// `width` x `height` RGBA8, or RGB8 for `rgb_only`, stored. Returns
+    /// the reference an earlier relation held, and its executor name,
+    /// made from `names` if it had none (the caller checked there is room).
+    pub(crate) fn become_sibling(&mut self, handle: u32, width: i32, height: i32, rgb_only: bool,
+        names: &mut super::state::ExecNames, out: &mut alloc::vec::Vec<Command>) -> (Option<u32>, u32) {
+        let exec = match self.exec {
+            Some(exec) => exec,
+            None => {
+                let exec = names.take();
+                out.push(Command::RenderbufferCreate { renderbuffer: exec });
+                exec
+            }
+        };
+        let format = if rgb_only { GL_RGB8_OES } else { GL_RGBA8_OES };
+        let old = self.sibling.replace(handle);
+        *self = Renderbuffer { format, width, height, stored: true, exec: Some(exec), sibling: Some(handle) };
+        (old, exec)
     }
 
     /// The red, green, blue, alpha, depth and stencil bits of its image.
@@ -365,7 +389,13 @@ pub fn renderbuffer_storage(g: &mut impl Gpu, target: GLenum, internalformat: GL
         if rb.exec.is_none() && area && names.full() {
             return Err(GL_OUT_OF_MEMORY);
         }
-        *rb = Renderbuffer { format: internalformat, width, height, stored: true, exec: rb.exec };
+        let orphaned = rb.sibling.take();
+        *rb = Renderbuffer { format: internalformat, width, height, stored: true, exec: rb.exec, sibling: None };
+        if let Some(handle) = orphaned {
+            // Re-specifying a sibling orphans it (OES_EGL_image).
+            c.gl.release_sibling(handle);
+        }
+        let (rb, names) = c.gl.renderbuffer_and_names(name);
         // Nothing to give the executor: it holds no renderbuffer for this
         // one, and an image without an area holds nothing to keep.
         if rb.exec.is_none() && !area {

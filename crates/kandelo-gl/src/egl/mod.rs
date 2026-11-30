@@ -32,6 +32,7 @@ pub mod config;
 pub mod context;
 pub mod display;
 mod entry;
+pub mod image;
 pub mod surface;
 pub mod sync;
 pub mod thread;
@@ -285,6 +286,12 @@ pub struct Driver {
     surfaces: BTreeMap<usize, Surface>,
     /// EGL sync objects (`sync`).
     syncs: BTreeMap<usize, sync::Sync>,
+    /// EGLImages (`image`), by handle: they take sync handles' tag and
+    /// counter, so no handle names both.
+    images: BTreeMap<usize, image::Image>,
+    /// The driver's own DRM file and its GEM handle references (ruling
+    /// G9, review I4).
+    pub(crate) drm: crate::drm::Handles,
     /// Destroyed contexts' command buffers whose submissions have not all
     /// retired, each with its kgpu context still undestroyed (Ruling S13,
     /// `gles::cmdbuf`). `poll_retiring` frees each, then destroys its
@@ -335,6 +342,8 @@ impl Driver {
             contexts: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             syncs: BTreeMap::new(),
+            images: BTreeMap::new(),
+            drm: crate::drm::Handles::new(),
             retiring: Vec::new(),
             #[cfg(test)]
             _drop_probe: DropProbe,
@@ -458,6 +467,38 @@ impl Driver {
             return Err(EGL_NOT_INITIALIZED);
         }
         Ok(())
+    }
+
+    /// After a GL call on context `r`: when its set of EGLImage siblings
+    /// changed, every later submission lists the BOs of the live ones
+    /// (`CommandBuffer::set_sticky`), and the references the others let go
+    /// are released once no queued record can name them.
+    pub(crate) fn settle_siblings(&mut self, dev: &mut impl Device, r: ContextRef) {
+        let fd = self.drm.fd();
+        let Some(c) = self.context_mut(r) else { return };
+        if !c.gl.siblings_changed {
+            return;
+        }
+        if let Some(fd) = fd {
+            let sticky = c.gl.sibling_handles().into_iter().map(|h| (fd, h)).collect();
+            c.cmds.set_sticky(sticky);
+        }
+        if !c.cmds.is_empty() {
+            // A queued record may name a released BO: wait for the flush.
+            return;
+        }
+        c.gl.siblings_changed = false;
+        let released = core::mem::take(&mut c.gl.released_siblings);
+        for handle in released {
+            self.drm.release(dev, handle);
+        }
+    }
+
+    /// A destroyed context's siblings let go of their references.
+    pub(crate) fn release_context_siblings(&mut self, dev: &mut impl Device, gl: &mut gles::State) {
+        for handle in gl.sibling_handles().into_iter().chain(core::mem::take(&mut gl.released_siblings)) {
+            self.drm.release(dev, handle);
+        }
     }
 
     /// The calling thread's current context in this state, if any.

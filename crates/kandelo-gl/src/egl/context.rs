@@ -89,6 +89,25 @@ impl Context {
         }
     }
 
+    /// Queues the record `command` builds from the buffer table index of a
+    /// BO entry (`CommandBuffer::record_bo`); as `push` otherwise.
+    pub(crate) fn push_bo(
+        &mut self,
+        dev: &mut impl Device,
+        call: &'static str,
+        command: impl FnOnce(u32) -> Command,
+        bo: (i32, u32),
+        access: u32,
+    ) {
+        self.call = call;
+        if self.lost {
+            return;
+        }
+        if let Err(errno) = self.cmds.record_bo(dev, command, bo, access) {
+            self.fail(dev, call, "submit", errno);
+        }
+    }
+
     /// Queues the upload record `command` builds from its buffer index, with
     /// `staging` as its source; as `push` otherwise.
     pub(crate) fn push_upload(
@@ -609,6 +628,9 @@ impl Driver {
             self.contexts.values().filter(|c| c.deleted && c.thread.is_none()).map(|c| c.handle).collect();
         for handle in dead_contexts {
             let mut c = self.contexts.remove(&handle).expect("listed");
+            // Its siblings' references go with it; the kernel keeps each BO
+            // until its last submission retires (review focus 5).
+            self.release_context_siblings(dev, &mut c.gl);
             for s in self.surfaces.values_mut() {
                 if s.storage == Storage::In(handle) {
                     s.storage = Storage::Lost;

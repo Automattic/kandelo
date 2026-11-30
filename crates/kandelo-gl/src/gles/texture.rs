@@ -81,13 +81,39 @@ pub struct Texture {
     exec: Option<u32>,
     /// The parameters the executor texture has.
     sent: [GLenum; 4],
+    /// The GEM handle (on the driver's DRM file, `drm::Handles`) of the
+    /// BO this texture is an EGLImage sibling of (`GL_OES_EGL_image`):
+    /// its level 0 is the BO's storage. The texture holds one reference
+    /// until it is re-specified (orphaned) or destroyed.
+    sibling: Option<u32>,
 }
 
 const INITIAL_PARAMS: [GLenum; 4] = [tex::PARAMS[0].1, tex::PARAMS[1].1, tex::PARAMS[2].1, tex::PARAMS[3].1];
 
 impl Texture {
     pub fn new(target: GLenum) -> Self {
-        Self { target, images: [[None; LEVELS]; 6], params: INITIAL_PARAMS, exec: None, sent: INITIAL_PARAMS }
+        Self { target, images: [[None; LEVELS]; 6], params: INITIAL_PARAMS, exec: None, sent: INITIAL_PARAMS, sibling: None }
+    }
+
+    /// The BO handle this texture is a sibling of, if it is one.
+    pub fn sibling(&self) -> Option<u32> {
+        self.sibling
+    }
+
+    /// Ends the sibling relation (re-specification orphans it, OES_EGL_image),
+    /// handing back the handle reference it held.
+    pub(crate) fn take_sibling(&mut self) -> Option<u32> {
+        self.sibling.take()
+    }
+
+    /// Makes this 2D texture a sibling of BO `handle`, whose storage is
+    /// `level0`: every other image is gone, as `glEGLImageTargetTexture2DOES`
+    /// respecifies the texture. Returns the reference an earlier relation
+    /// held.
+    pub(crate) fn become_sibling(&mut self, handle: u32, level0: Level) -> Option<u32> {
+        self.images = [[None; LEVELS]; 6];
+        self.images[0][0] = Some(level0);
+        self.sibling.replace(handle)
     }
 
     fn faces(&self) -> usize {
@@ -336,6 +362,12 @@ pub unsafe fn tex_image_2d(
             let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
             Some(c.stage(dev, repack)?)
         };
+        let (texture, _) = c.gl.bound_texture_and_names(object);
+        // Re-specifying a sibling orphans it (OES_EGL_image): the executor
+        // gives it fresh storage, and its BO reference is let go.
+        if let Some(handle) = texture.take_sibling() {
+            c.gl.release_sibling(handle);
+        }
         let (texture, names) = c.gl.bound_texture_and_names(object);
         texture.images[face][level as usize] = Some(Level { width, height, format, type_ });
         // Nothing to give the executor: it holds no texture for this one,
@@ -476,6 +508,10 @@ pub fn copy_tex_image_2d(
         // Every check passed once the target is synced (which may run out
         // of executor framebuffers); only then does the model change.
         let sync = if encodes && !feedback { c.gl.sync_target()? } else { Vec::new() };
+        let (texture, _) = c.gl.bound_texture_and_names(object);
+        if let Some(handle) = texture.take_sibling() {
+            c.gl.release_sibling(handle);
+        }
         let (texture, names) = c.gl.bound_texture_and_names(object);
         texture.images[face][level as usize] = Some(Level { width, height, format: internalformat, type_ });
         if !encodes {
@@ -697,6 +733,13 @@ pub fn generate_mipmap_target(g: &mut impl Gpu, target: GLenum) {
         if target == GL_TEXTURE_CUBE_MAP && !texture.cube_complete() {
             return Err(GL_INVALID_OPERATION);
         }
+        // An EGLImage sibling's levels past 0 would live in the BO's
+        // shared texture, changing every other sibling of it; the executor
+        // refuses it, and OES_EGL_image leaves mipmaps of a sibling to the
+        // implementation (slice 5 Task 7).
+        if texture.sibling().is_some() {
+            return Err(GL_INVALID_OPERATION);
+        }
         // Level 0's sizes must be powers of two; zero, or no level 0, is
         // not one.
         let base = texture.images[0][0].ok_or(GL_INVALID_OPERATION)?;
@@ -770,4 +813,67 @@ pub unsafe fn delete_textures(g: &mut impl Gpu, n: GLsizei, textures: *const GLu
 /// `glIsTexture` (§6.1.4): a name bound at least once and not deleted.
 pub fn is_texture(g: &mut impl Gpu, texture: GLuint) -> GLboolean {
     with_context(g, |c, _| c.gl.texture_exists(texture)).map_or(GL_FALSE, |e| if e { GL_TRUE } else { GL_FALSE })
+}
+
+/// `glEGLImageTargetTexture2DOES` (`renderbuffer` false) and
+/// `glEGLImageTargetRenderbufferStorageOES` (GL_OES_EGL_image, slice 5
+/// ruling G9): the bound 2D texture or renderbuffer becomes a sibling of
+/// `image`'s kgpu BO, holding a reference of its own to the BO's handle. Its
+/// level 0 (or its storage) is the BO's: RGBA/`UNSIGNED_BYTE`, or RGB for
+/// an `XRGB8888`/`XBGR8888` BO, at the image's size; a texture is complete
+/// per §3.7.10 with its own parameters. Every later submission of the
+/// context lists the BO (`CommandBuffer::set_sticky`).
+pub fn egl_image_target<G: Gpu>(g: &mut G, target: GLenum, image: usize, renderbuffer: bool) {
+    let call: &'static str =
+        if renderbuffer { "glEGLImageTargetRenderbufferStorageOES" } else { "glEGLImageTargetTexture2DOES" };
+    let Some((_, r)) = crate::egl::current() else { return };
+    super::call(g, |drv, dev| {
+        let img = drv.image(image);
+        let fd = drv.drm.fd();
+        let Some(c) = drv.context_mut(r) else { return };
+        if c.is_lost() {
+            return;
+        }
+        let want = if renderbuffer { GL_RENDERBUFFER } else { GL_TEXTURE_2D };
+        if target != want {
+            return c.gl.set_error(GL_INVALID_ENUM);
+        }
+        let (Some(img), Some(fd)) = (img, fd) else { return c.gl.set_error(GL_INVALID_VALUE) };
+        let format = if img.rgb_only { tex::RGB } else { tex::RGBA };
+        let mut commands = Vec::new();
+        let (old, command) = if renderbuffer {
+            let name = c.gl.renderbuffer_binding();
+            if name == 0 {
+                return c.gl.set_error(GL_INVALID_OPERATION);
+            }
+            let (rb, names) = c.gl.renderbuffer_and_names(name);
+            if rb.exec().is_none() && names.full() {
+                return c.gl.set_error(GL_OUT_OF_MEMORY);
+            }
+            let (old, exec) = rb.become_sibling(img.handle, img.width, img.height, img.rgb_only, names, &mut commands);
+            (old, Command::RenderbufferFromBo { renderbuffer: exec, buffer: 0 })
+        } else {
+            let (texture, names) = c.gl.bound_texture_and_names(GL_TEXTURE_2D);
+            if texture.exec.is_none() && names.full() {
+                return c.gl.set_error(GL_OUT_OF_MEMORY);
+            }
+            let exec = texture.ensure_exec(names, &mut commands);
+            let level0 = Level { width: img.width, height: img.height, format, type_: tex::UNSIGNED_BYTE };
+            let old = texture.become_sibling(img.handle, level0);
+            (old, Command::TextureFromBo { texture: exec, buffer: 0 })
+        };
+        if let Some(old) = old {
+            c.gl.release_sibling(old);
+        }
+        c.gl.siblings_changed = true;
+        push_all(c, dev, call, commands);
+        let with_buffer = |buffer| match command {
+            Command::RenderbufferFromBo { renderbuffer, .. } => Command::RenderbufferFromBo { renderbuffer, buffer },
+            Command::TextureFromBo { texture, .. } => Command::TextureFromBo { texture, buffer },
+            other => other,
+        };
+        c.push_bo(dev, call, with_buffer, (fd, img.handle), crate::kgpu::KGPU_ACCESS_READ | crate::kgpu::KGPU_ACCESS_WRITE);
+        drv.drm.retain(img.handle);
+        drv.settle_siblings(dev, r);
+    });
 }

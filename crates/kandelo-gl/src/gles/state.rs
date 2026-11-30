@@ -552,6 +552,12 @@ pub struct State {
     /// C.1.3), with how many attachments hold each.
     orphans: BTreeMap<u32, (Orphan, u32)>,
     next_orphan: u32,
+    /// GEM handle references EGLImage siblings let go of (orphaned or
+    /// destroyed), for the driver to release (`drm::Handles`) once no
+    /// queued record names them; and whether the set of live siblings
+    /// changed, so the BOs every submission lists are recomputed.
+    pub(crate) released_siblings: Vec<u32>,
+    pub(crate) siblings_changed: bool,
     /// Executor objects whose last holder let go since they were last
     /// taken (`take_released`): their destroy records.
     released: alloc::vec::Vec<Command>,
@@ -684,6 +690,8 @@ impl State {
             framebuffers: BTreeMap::new(),
             orphans: BTreeMap::new(),
             next_orphan: 1,
+            released_siblings: Vec::new(),
+            siblings_changed: false,
             released: alloc::vec::Vec::new(),
             reserved_framebuffers: BTreeSet::new(),
             next_framebuffer_name: 1,
@@ -789,6 +797,9 @@ impl State {
         if self.orphan_attachments(GL_TEXTURE, name, || Orphan::Texture(texture.clone())) {
             return None;
         }
+        if let Some(handle) = texture.sibling() {
+            self.release_sibling(handle);
+        }
         let exec = texture.exec();
         if let Some(exec) = exec {
             self.destroyed_texture(exec);
@@ -846,6 +857,13 @@ impl State {
             return;
         }
         let (orphan, _) = self.orphans.remove(&a.orphan).expect("checked");
+        let sibling = match &orphan {
+            Orphan::Texture(t) => t.sibling(),
+            Orphan::Renderbuffer(rb) => rb.sibling,
+        };
+        if let Some(handle) = sibling {
+            self.release_sibling(handle);
+        }
         match orphan {
             Orphan::Texture(t) => {
                 if let Some(exec) = t.exec() {
@@ -861,6 +879,28 @@ impl State {
                 }
             }
         }
+    }
+
+    /// An EGLImage sibling let go of its reference to BO `handle`.
+    pub(crate) fn release_sibling(&mut self, handle: u32) {
+        self.released_siblings.push(handle);
+        self.siblings_changed = true;
+    }
+
+    /// The GEM handle of every live EGLImage sibling of the context:
+    /// textures (the defaults too), renderbuffers, and orphans an
+    /// attachment still holds.
+    pub(crate) fn sibling_handles(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self.textures.values().chain(self.default_textures.iter()).filter_map(Texture::sibling)
+            .chain(self.renderbuffers.values().filter_map(|rb| rb.sibling))
+            .chain(self.orphans.values().filter_map(|(o, _)| match o {
+                Orphan::Texture(t) => t.sibling(),
+                Orphan::Renderbuffer(rb) => rb.sibling,
+            }))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The destroy records of executor objects whose last holder let go
@@ -967,6 +1007,9 @@ impl State {
         }
         if self.orphan_attachments(GL_RENDERBUFFER, name, || Orphan::Renderbuffer(rb.clone())) {
             return None;
+        }
+        if let Some(handle) = rb.sibling {
+            self.release_sibling(handle);
         }
         let exec = rb.exec();
         if let Some(exec) = exec {

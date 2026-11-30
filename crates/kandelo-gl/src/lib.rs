@@ -23,6 +23,7 @@ extern crate alloc;
 
 pub mod egl;
 pub mod gles;
+pub mod drm;
 pub mod kgpu;
 mod sys;
 

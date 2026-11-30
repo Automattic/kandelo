@@ -493,6 +493,104 @@ pub extern "C" fn eglDupNativeFenceFDANDROID(dpy: Handle, sync: Handle) -> EGLin
     with_driver(|d, dev| d.dup_native_fence_fd(dev, dpy as usize, sync as usize))
 }
 
+// --- Images (EGL 1.5 §3.9, EGL_EXT_image_dma_buf_import; `super::image`) --
+
+/// # Safety
+/// `attrib_list` is NULL or `EGL_NONE`-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglCreateImage(
+    dpy: Handle,
+    ctx: Handle,
+    target: EGLenum,
+    buffer: Handle,
+    attrib_list: *const EGLAttrib,
+) -> Handle {
+    let attribs = unsafe { self::attrib_list(attrib_list, EGL_NONE as EGLAttrib) };
+    h(with_driver(|d, dev| d.create_image(dev, dpy as usize, ctx as usize, target, buffer as usize, attribs)))
+}
+
+/// EGL_KHR_image_base's form, with `EGLint` attributes.
+///
+/// # Safety
+/// `attrib_list` is NULL or `EGL_NONE`-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglCreateImageKHR(
+    dpy: Handle,
+    ctx: Handle,
+    target: EGLenum,
+    buffer: Handle,
+    attrib_list: *const EGLint,
+) -> Handle {
+    let attribs: Vec<EGLAttrib> =
+        unsafe { self::attrib_list(attrib_list, EGL_NONE) }.iter().map(|&v| v as EGLAttrib).collect();
+    h(with_driver(|d, dev| d.create_image(dev, dpy as usize, ctx as usize, target, buffer as usize, &attribs)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglDestroyImage(dpy: Handle, image: Handle) -> EGLBoolean {
+    with_driver(|d, dev| d.destroy_image(dev, dpy as usize, image as usize))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn eglDestroyImageKHR(dpy: Handle, image: Handle) -> EGLBoolean {
+    eglDestroyImage(dpy, image)
+}
+
+/// # Safety
+/// `formats` is NULL or writable for `max` values; `num` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglQueryDmaBufFormatsEXT(dpy: Handle, max: EGLint, formats: *mut EGLint, num: *mut EGLint) -> EGLBoolean {
+    let out = (!formats.is_null() && max > 0).then(|| unsafe { core::slice::from_raw_parts_mut(formats, max as usize) });
+    let result = with_driver(|d, _| d.query_dmabuf_formats(dpy as usize, max, out));
+    unsafe { report_count(result, num) }
+}
+
+/// # Safety
+/// `modifiers` and `external_only` are NULL or writable for `max` values;
+/// `num` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglQueryDmaBufModifiersEXT(
+    dpy: Handle,
+    format: EGLint,
+    max: EGLint,
+    modifiers: *mut u64,
+    external_only: *mut EGLBoolean,
+    num: *mut EGLint,
+) -> EGLBoolean {
+    let m = (!modifiers.is_null() && max > 0).then(|| unsafe { core::slice::from_raw_parts_mut(modifiers, max as usize) });
+    let e = (!external_only.is_null() && max > 0)
+        .then(|| unsafe { core::slice::from_raw_parts_mut(external_only, max as usize) });
+    let result = with_driver(|d, _| d.query_dmabuf_modifiers(dpy as usize, format, max, m, e));
+    unsafe { report_count(result, num) }
+}
+
+/// Reports a count query's answer through `num`.
+///
+/// # Safety
+/// `num` is NULL or writable.
+unsafe fn report_count(result: Result<EGLint>, num: *mut EGLint) -> EGLBoolean {
+    match result {
+        Ok(n) if !num.is_null() => {
+            unsafe { num.write(n) };
+            thread::report(Ok(EGL_TRUE as EGLBoolean), EGL_FALSE as EGLBoolean)
+        }
+        Ok(_) => thread::report(Err(EGL_BAD_PARAMETER), EGL_FALSE as EGLBoolean),
+        Err(e) => thread::report(Err(e), EGL_FALSE as EGLBoolean),
+    }
+}
+
+/// `glEGLImageTargetTexture2DOES` (GL_OES_EGL_image).
+#[unsafe(no_mangle)]
+pub extern "C" fn glEGLImageTargetTexture2DOES(target: crate::gles::GLenum, image: Handle) {
+    crate::gles::texture::egl_image_target(&mut crate::gles::Global, target, image as usize, false)
+}
+
+/// `glEGLImageTargetRenderbufferStorageOES` (GL_OES_EGL_image).
+#[unsafe(no_mangle)]
+pub extern "C" fn glEGLImageTargetRenderbufferStorageOES(target: crate::gles::GLenum, image: Handle) {
+    crate::gles::texture::egl_image_target(&mut crate::gles::Global, target, image as usize, true)
+}
+
 /// `void (*)(void)`, as `eglGetProcAddress` returns it.
 pub type Proc = unsafe extern "C" fn();
 
@@ -529,7 +627,9 @@ procs! {
     eglSurfaceAttrib, eglCopyBuffers, eglWaitGL, eglWaitNative,
     eglCreateSync, eglDestroySync, eglClientWaitSync, eglGetSyncAttrib, eglWaitSync,
     eglCreateSyncKHR, eglDestroySyncKHR, eglClientWaitSyncKHR, eglGetSyncAttribKHR, eglWaitSyncKHR,
-    eglDupNativeFenceFDANDROID,
+    eglDupNativeFenceFDANDROID, eglCreateImage, eglCreateImageKHR, eglDestroyImage, eglDestroyImageKHR,
+    eglQueryDmaBufFormatsEXT, eglQueryDmaBufModifiersEXT, glEGLImageTargetTexture2DOES,
+    glEGLImageTargetRenderbufferStorageOES,
     glGetError, glGetString, glGetBooleanv, glGetIntegerv, glGetFloatv, glViewport, glClearColor,
     glClear, glReadPixels, glFlush, glFinish, glActiveTexture, glBindBuffer, glBindFramebuffer,
     glBindRenderbuffer, glBindTexture, glBlendColor, glBlendEquation, glBlendEquationSeparate, glBlendFunc,

@@ -246,6 +246,21 @@ fn the_stream_is_the_encoder_s() {
         fn fd_close(&mut self, _: i32) {
             unreachable!()
         }
+        fn drm_open(&mut self) -> Result<i32, i32> {
+            unreachable!()
+        }
+        fn prime_to_handle(&mut self, _: i32, _: i32) -> Result<u32, i32> {
+            unreachable!()
+        }
+        fn gem_close(&mut self, _: i32, _: u32) {
+            unreachable!()
+        }
+        fn bo_is_cpu(&mut self, _: i32, _: u32) -> bool {
+            unreachable!()
+        }
+        fn bo_check_format(&mut self, _: i32, _: u32, _: u32) -> Result<(), i32> {
+            unreachable!()
+        }
     }
     let mut bytes = Bytes(Vec::new());
     assert_eq!(cmds.flush(&mut bytes), Ok(Some(1)));
@@ -279,7 +294,7 @@ fn modeled_values_and_conversions() {
     assert_eq!(get_string(&mut g, GL_RENDERER), Some(c"kandelo-gl (WebGL 2)"));
     assert_eq!(get_string(&mut g, GL_VERSION), Some(c"OpenGL ES 2.0 kandelo-gl"));
     assert_eq!(get_string(&mut g, GL_SHADING_LANGUAGE_VERSION), Some(c"OpenGL ES GLSL ES 1.00"));
-    assert_eq!(get_string(&mut g, GL_EXTENSIONS), Some(c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness"));
+    assert_eq!(get_string(&mut g, GL_EXTENSIONS), Some(c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image"));
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     assert_eq!(get_string(&mut g, GL_VIEWPORT), None);
     assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
@@ -1165,7 +1180,9 @@ fn every_gl2_header_function_is_exported() {
     assert_eq!(header.len(), 142, "GLES 2.0 has 142 functions");
     // GL_EXT_robustness's entry points are extension functions, not
     // gl2.h's (ruling G6).
-    let robustness = ["glGetGraphicsResetStatusEXT", "glReadnPixelsEXT", "glGetnUniformfvEXT", "glGetnUniformivEXT"];
+    // GL_OES_EGL_image's (slice 5 Task 7) too.
+    let robustness = ["glGetGraphicsResetStatusEXT", "glReadnPixelsEXT", "glGetnUniformfvEXT", "glGetnUniformivEXT",
+        "glEGLImageTargetTexture2DOES", "glEGLImageTargetRenderbufferStorageOES"];
     let implemented: Vec<&str> =
         egl::exported_names().iter().copied().filter(|n| n.starts_with("gl") && !robustness.contains(n)).collect();
     let stubbed = stubs::STUB_NAMES;

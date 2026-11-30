@@ -169,7 +169,8 @@ fn query_strings_exact() {
     assert_eq!(q(&mut e, DISPLAY, EGL_CLIENT_APIS), Some("OpenGL_ES"));
     assert_eq!(q(&mut e, DISPLAY, EGL_EXTENSIONS), Some(
         "EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_create_context_robustness \
-         EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync"
+         EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync EGL_KHR_image_base \
+         EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers"
     ));
     assert_eq!(error(), EGL_SUCCESS);
     assert_eq!(q(&mut e, DISPLAY, EGL_WIDTH), None);
@@ -863,7 +864,7 @@ fn get_proc_address_known_and_unknown() {
     assert_eq!(get_error as usize, eglGetError as *const () as usize);
     // Defined nowhere in this library: EGL 1.5 functions the driver does
     // not define yet, an extension's suffixed name, and near misses.
-    for name in ["eglCreateImage", "eglGetPlatformDisplayEXT", "", "eglgeterror", "egl"] {
+    for name in ["eglCreatePlatformPixmapSurface", "eglGetPlatformDisplayEXT", "", "eglgeterror", "egl"] {
         assert!(get_proc_address(name.as_bytes()).is_none(), "{name}");
     }
 }
@@ -992,6 +993,10 @@ fn every_egl14_function_is_exported() {
         "eglGetPlatformDisplay", "eglCreateSync", "eglDestroySync", "eglClientWaitSync", "eglGetSyncAttrib",
         "eglWaitSync", "eglCreateSyncKHR", "eglDestroySyncKHR", "eglClientWaitSyncKHR", "eglGetSyncAttribKHR",
         "eglWaitSyncKHR", "eglDupNativeFenceFDANDROID",
+        // EGL 1.5's images, EGL_KHR_image_base's forms and the dma-buf
+        // format queries (slice 5 Task 7).
+        "eglCreateImage", "eglDestroyImage", "eglCreateImageKHR", "eglDestroyImageKHR",
+        "eglQueryDmaBufFormatsEXT", "eglQueryDmaBufModifiersEXT",
     ];
     syncs.sort_unstable();
     assert_eq!(extra, syncs);

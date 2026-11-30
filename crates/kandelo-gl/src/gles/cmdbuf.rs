@@ -54,7 +54,8 @@
 use crate::kgpu::{Buffer, Device, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use crate::kgpu::KGPU_ACCESS_READ;
+use crate::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE};
+use wasm_posix_shared::kgpu::KGPU_ACCESS_BO;
 use kgpu_stream::{Command, Encoder, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, prog};
 
 /// The offset of the stream header's `record_bytes` field (the layout in
@@ -121,6 +122,12 @@ pub struct CommandBuffer {
     /// The interface table bytes the queued `ProgramCreate` records name,
     /// at most `prog::MAX_STREAM_INTERFACE_BYTES` (`record_program`).
     interface_bytes: usize,
+    /// The BOs every submission lists, as (DRM fd, GEM handle): the live
+    /// EGLImage siblings of the context (ruling G9). A draw, a bind or an
+    /// upload may touch any of them, and a submission may touch a BO only
+    /// if it lists it, so each is listed READ and WRITE in every
+    /// submission, as an execbuffer lists the BOs its batch may use.
+    sticky: Vec<(i32, u32)>,
 }
 
 impl CommandBuffer {
@@ -137,6 +144,7 @@ impl CommandBuffer {
             throttle: None,
             submissions: 0,
             interface_bytes: 0,
+            sticky: Vec::new(),
         }
     }
 
@@ -259,6 +267,48 @@ impl CommandBuffer {
         self.last_seqno
     }
 
+    /// The BOs every submission lists from now on (`sticky`).
+    pub fn set_sticky(&mut self, bos: Vec<(i32, u32)>) {
+        self.sticky = bos;
+    }
+
+    /// The buffer table entries a stream may still add before a flush: the
+    /// sticky BOs are added at the flush.
+    fn table_full(&self, more: usize) -> bool {
+        self.buffers.len() + self.sticky.len() + more > KGPU_MAX_BUFFERS as usize
+    }
+
+    /// The index of a BO entry for (`fd`, `handle`) with `access` in the
+    /// queued submission's table: an existing entry for the BO gains the
+    /// access, else one is added.
+    fn bo_entry(&mut self, fd: i32, handle: u32, access: u32) -> u32 {
+        let access = access | KGPU_ACCESS_BO;
+        if let Some(i) = self.buffers.iter().position(|b| b.access & KGPU_ACCESS_BO != 0 && b.fd == fd && b.handle == handle) {
+            self.buffers[i].access |= access;
+            return i as u32;
+        }
+        self.buffers.push(Buffer { addr: 0, len: 0, access, fd, handle });
+        (self.buffers.len() - 1) as u32
+    }
+
+    /// Queues the record `command` builds from the buffer table index of a
+    /// BO entry for (`fd`, `handle`) with `access` (`SurfaceBo`,
+    /// `SurfaceColor`, `TextureFromBo`, `RenderbufferFromBo`).
+    pub fn record_bo(
+        &mut self,
+        dev: &mut impl Device,
+        command: impl FnOnce(u32) -> Command,
+        (fd, handle): (i32, u32),
+        access: u32,
+    ) -> Result<(), i32> {
+        if self.table_full(1) {
+            self.flush(dev)?;
+        }
+        self.make_room(dev, MAX_RECORD)?;
+        let index = self.bo_entry(fd, handle, access);
+        self.record(dev, command(index))
+    }
+
     /// Queues `command`, submitting what is queued first if the record
     /// would push the stream past `KGPU_MAX_STREAM`. `Err` is the failed
     /// submission's errno; `command` is then not queued.
@@ -295,7 +345,7 @@ impl CommandBuffer {
         command: impl FnOnce(u32) -> Command,
         target: Buffer,
     ) -> Result<(), i32> {
-        if self.buffers.len() == KGPU_MAX_BUFFERS as usize {
+        if self.table_full(1) {
             self.flush(dev)?;
         }
         // Room first, so the record's buffer index names the table the
@@ -316,7 +366,7 @@ impl CommandBuffer {
         staging: Vec<u8>,
     ) -> Result<(), i32> {
         let len = u32::try_from(staging.len()).expect("an upload fits a kgpu buffer");
-        if self.buffers.len() == KGPU_MAX_BUFFERS as usize {
+        if self.table_full(1) {
             self.flush(dev)?;
         }
         self.make_room(dev, MAX_RECORD)?;
@@ -335,7 +385,7 @@ impl CommandBuffer {
         command: impl FnOnce([u32; N]) -> Command,
         staging: [Vec<u8>; N],
     ) -> Result<(), i32> {
-        if self.buffers.len() + N > KGPU_MAX_BUFFERS as usize {
+        if self.table_full(N) {
             self.flush(dev)?;
         }
         self.make_room(dev, MAX_RECORD)?;
@@ -396,6 +446,10 @@ impl CommandBuffer {
             .finish()
             .expect("the header space is a stream header");
         self.bytes[RECORD_BYTES_OFFSET..RECORD_BYTES_OFFSET + 4].copy_from_slice(&record_bytes.to_le_bytes());
+        for i in 0..self.sticky.len() {
+            let (fd, handle) = self.sticky[i];
+            self.bo_entry(fd, handle, KGPU_ACCESS_READ | KGPU_ACCESS_WRITE);
+        }
         let throttle = self.throttle_target();
         let result = dev.submit(self.kgpu, &self.bytes, &self.buffers);
         let Ok(seqno) = result else {

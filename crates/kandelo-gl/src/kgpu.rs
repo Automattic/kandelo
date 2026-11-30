@@ -76,6 +76,21 @@ pub trait Device {
     fn fd_dup(&mut self, fd: i32) -> Result<i32, i32>;
     /// Closes `fd`, which the driver owns.
     fn fd_close(&mut self, fd: i32);
+    /// Opens the driver's own DRM file, `/dev/dri/renderD128`
+    /// (`O_RDWR | O_CLOEXEC`; ruling G9, review I4). `drm::Handles` makes
+    /// it once per process.
+    fn drm_open(&mut self) -> Result<i32, i32>;
+    /// `DRM_IOCTL_PRIME_FD_TO_HANDLE` on DRM file `drm`: the GEM handle of
+    /// the BO dma-buf `prime_fd` names in that file. A BO the file already
+    /// holds answers its existing handle, as on Linux.
+    fn prime_to_handle(&mut self, drm: i32, prime_fd: i32) -> Result<u32, i32>;
+    /// `DRM_IOCTL_GEM_CLOSE` of `handle` on `drm`.
+    fn gem_close(&mut self, drm: i32, handle: u32);
+    /// Whether BO `handle` of `drm` has CPU storage: `MODE_MAP_DUMB`
+    /// succeeds only for a CPU-tier BO (a kgpu BO has none, G9).
+    fn bo_is_cpu(&mut self, drm: i32, handle: u32) -> bool;
+    /// `DRM_IOCTL_WPK_CHECK_BO_FORMAT`: `fourcc` names BO `handle`'s storage.
+    fn bo_check_format(&mut self, drm: i32, handle: u32, fourcc: u32) -> Result<(), i32>;
 }
 
 /// The real device: the `kandelo.kgpu.v2` import of the program the driver
@@ -180,6 +195,33 @@ impl Device for KgpuDevice {
     fn fd_close(&mut self, fd: i32) {
         fdio::close(fd)
     }
+
+    fn drm_open(&mut self) -> Result<i32, i32> {
+        fdio::open_render_node()
+    }
+
+    fn prime_to_handle(&mut self, drm: i32, prime_fd: i32) -> Result<u32, i32> {
+        // struct drm_prime_handle { u32 handle; u32 flags; s32 fd; }
+        let mut arg = [0u32, 0, prime_fd as u32];
+        fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_PRIME_FD_TO_HANDLE, arg.as_mut_ptr().cast())?;
+        Ok(arg[0])
+    }
+
+    fn gem_close(&mut self, drm: i32, handle: u32) {
+        let mut arg = [handle, 0u32];
+        let _ = fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_GEM_CLOSE, arg.as_mut_ptr().cast());
+    }
+
+    fn bo_is_cpu(&mut self, drm: i32, handle: u32) -> bool {
+        // struct drm_mode_map_dumb { u32 handle; u32 pad; u64 offset; }
+        let mut arg = [handle, 0u32, 0, 0];
+        fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_MODE_MAP_DUMB, arg.as_mut_ptr().cast()).is_ok()
+    }
+
+    fn bo_check_format(&mut self, drm: i32, handle: u32, fourcc: u32) -> Result<(), i32> {
+        let mut arg = [handle, fourcc];
+        fdio::drm_ioctl(drm, wasm_posix_shared::dri::DRM_IOCTL_WPK_CHECK_BO_FORMAT, arg.as_mut_ptr().cast())
+    }
 }
 
 /// The libc calls on `sync_file` descriptors, from the C runtime the
@@ -228,6 +270,30 @@ mod fdio {
 
     fn errno() -> i32 {
         unsafe { *__errno_location() }
+    }
+
+    unsafe extern "C" {
+        fn open(path: *const u8, flags: c_int, ...) -> c_int;
+    }
+    const O_RDWR: c_int = 2;
+    const O_CLOEXEC: c_int = 0o2000000;
+
+    /// The driver's own render node (ruling G9).
+    pub fn open_render_node() -> Result<i32, i32> {
+        let fd = unsafe { open(c"/dev/dri/renderD128".as_ptr().cast(), O_RDWR | O_CLOEXEC) };
+        if fd < 0 { Err(-errno()) } else { Ok(fd) }
+    }
+
+    /// One DRM ioctl, re-issued on `EINTR` as `drmIoctl` does.
+    pub fn drm_ioctl(fd: i32, request: u32, arg: *mut core::ffi::c_void) -> Result<(), i32> {
+        loop {
+            if unsafe { ioctl(fd, request as c_int, arg) } == 0 {
+                return Ok(());
+            }
+            if errno() != EINTR {
+                return Err(-errno());
+            }
+        }
     }
 
     fn now_ns() -> i64 {
@@ -323,6 +389,21 @@ impl Device for KgpuDevice {
     fn fd_close(&mut self, _fd: i32) {
         unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
     }
+    fn drm_open(&mut self) -> Result<i32, i32> {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
+    fn prime_to_handle(&mut self, _drm: i32, _prime_fd: i32) -> Result<u32, i32> {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
+    fn gem_close(&mut self, _drm: i32, _handle: u32) {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
+    fn bo_is_cpu(&mut self, _drm: i32, _handle: u32) -> bool {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
+    fn bo_check_format(&mut self, _drm: i32, _handle: u32, _fourcc: u32) -> Result<(), i32> {
+        unimplemented!("kgpu exists only in a wasm32 Kandelo guest")
+    }
 }
 
 #[cfg(any(test, feature = "fake"))]
@@ -371,6 +452,20 @@ mod fake {
         FdWait { fd: i32, timeout_ns: i64 },
         FdDup { fd: i32 },
         FdClose { fd: i32 },
+        DrmOpen,
+        PrimeToHandle { drm: i32, prime_fd: i32 },
+        GemClose { drm: i32, handle: u32 },
+        BoIsCpu { drm: i32, handle: u32 },
+        BoCheckFormat { drm: i32, handle: u32, fourcc: u32 },
+    }
+
+    /// A dma-buf the fake knows: the BO it names, whether that BO has CPU
+    /// storage, and whether its storage is RGB8 (`XRGB8888`, `XBGR8888`).
+    #[derive(Clone, Copy, Debug)]
+    pub struct FakeDmabuf {
+        pub bo: u32,
+        pub cpu: bool,
+        pub rgb_only: bool,
     }
 
     /// A device that records every call and, unless a scripted error is
@@ -423,11 +518,29 @@ mod fake {
         open_fds: Vec<i32>,
         /// The last fd number handed out; the first is 100.
         last_fd: i32,
+        /// Each open PRIME fd's dma-buf (`add_dmabuf`).
+        pub dmabufs: alloc::collections::BTreeMap<i32, FakeDmabuf>,
+        /// The driver's DRM file's GEM handles: BO -> handle, as one Linux
+        /// file names a BO by one handle.
+        pub handles: alloc::collections::BTreeMap<u32, u32>,
     }
 
     impl FakeDevice {
         pub fn new() -> Self {
             Self::default()
+        }
+
+        /// A PRIME fd for a dma-buf of BO `bo`.
+        pub fn add_dmabuf(&mut self, bo: u32, cpu: bool, rgb_only: bool) -> i32 {
+            let fd = self.new_fd();
+            self.dmabufs.insert(fd, FakeDmabuf { bo, cpu, rgb_only });
+            fd
+        }
+
+        /// The BO behind GEM handle `handle` of the driver's DRM file.
+        fn handle_bo(&self, handle: u32) -> Option<FakeDmabuf> {
+            let bo = self.handles.iter().find(|(_, h)| **h == handle).map(|(bo, _)| *bo)?;
+            self.dmabufs.values().find(|d| d.bo == bo).copied()
         }
 
         /// The next `op` call fails with `errno` (a negative errno).
@@ -541,7 +654,9 @@ mod fake {
             }
             self.model_stores(context, buffers);
             self.unread.push((context, self.next_seqno, stream.as_ptr() as usize, stream.to_vec()));
-            for b in buffers.iter().filter(|b| b.access & super::KGPU_ACCESS_READ != 0) {
+            // A BO entry names device storage, not memory (ruling G9).
+            let bo = wasm_posix_shared::kgpu::KGPU_ACCESS_BO;
+            for b in buffers.iter().filter(|b| b.access & super::KGPU_ACCESS_READ != 0 && b.access & bo == 0) {
                 // SAFETY: the driver hands the kernel only live ranges it
                 // owns; the fake reads them as the GPU would.
                 let bytes = unsafe { core::slice::from_raw_parts(b.addr as usize as *const u8, b.len as usize) }.to_vec();
@@ -610,6 +725,38 @@ mod fake {
             self.log.push(Call::FdDup { fd });
             self.scripted(FakeOp::FdDup)?;
             Ok(self.new_fd())
+        }
+
+        fn drm_open(&mut self) -> Result<i32, i32> {
+            self.log.push(Call::DrmOpen);
+            Ok(self.new_fd())
+        }
+
+        fn prime_to_handle(&mut self, drm: i32, prime_fd: i32) -> Result<u32, i32> {
+            self.log.push(Call::PrimeToHandle { drm, prime_fd });
+            let Some(d) = self.dmabufs.get(&prime_fd).copied() else { return Err(-9) };
+            let next = self.handles.len() as u32 + 1;
+            Ok(*self.handles.entry(d.bo).or_insert(next))
+        }
+
+        fn gem_close(&mut self, drm: i32, handle: u32) {
+            self.log.push(Call::GemClose { drm, handle });
+            self.handles.retain(|_, h| *h != handle);
+        }
+
+        fn bo_is_cpu(&mut self, drm: i32, handle: u32) -> bool {
+            self.log.push(Call::BoIsCpu { drm, handle });
+            self.handle_bo(handle).is_some_and(|d| d.cpu)
+        }
+
+        fn bo_check_format(&mut self, drm: i32, handle: u32, fourcc: u32) -> Result<(), i32> {
+            self.log.push(Call::BoCheckFormat { drm, handle, fourcc });
+            let d = self.handle_bo(handle).ok_or(-2)?;
+            match wasm_posix_shared::kgpu::kgpu_bo_rgb_only(fourcc) {
+                _ if d.cpu => Ok(()),
+                Some(rgb) if rgb == d.rgb_only => Ok(()),
+                _ => Err(-22),
+            }
         }
 
         fn fd_close(&mut self, fd: i32) {

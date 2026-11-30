@@ -84,33 +84,37 @@ EXPECTED_EGL="$(awk '
         sub(/ \(.*/, ""); sub(/.*EGLAPIENTRY /, ""); print
     }' "$EGL_H")"
 test "$(wc -l <<<"$EXPECTED_GL")" -eq 142 || { echo "error: expected 142 GLES 2.0 functions in $GL2_H" >&2; exit 1; }
-EXPECTED_GLEXT="$(for extension in GL_EXT_robustness; do
+EXPECTED_GLEXT="$(for extension in GL_EXT_robustness GL_OES_EGL_image; do
     awk -v x="$extension" '
         $0 == "#ifndef " x { f = 1 }
         f && /^GL_APICALL / { sub(/ \(.*/, ""); sub(/.*GL_APIENTRY /, ""); print }
         f && $0 == "#endif /* " x " */" { f = 0 }' "$GL2EXT_H"
 done)"
-test "$(wc -l <<<"$EXPECTED_GLEXT")" -eq 4 || { echo "error: expected 4 GL_EXT_robustness functions in $GL2EXT_H" >&2; exit 1; }
+test "$(wc -l <<<"$EXPECTED_GLEXT")" -eq 6 || { echo "error: expected 6 GL_EXT_robustness and GL_OES_EGL_image functions in $GL2EXT_H" >&2; exit 1; }
 test "$(wc -l <<<"$EXPECTED_EGL")" -eq 34 || { echo "error: expected 34 EGL 1.4 functions in $EGL_H" >&2; exit 1; }
 # EGL 1.5's sync functions, each checked to be declared in egl.h's 1.5
 # block, and the entry points of the sync extensions the display lists
 # (slice 5 Task 5), read from eglext.h's block for each. EGL_KHR_wait_sync
 # appears there twice, so the names are deduplicated.
 EGLEXT_H=libc/musl-overlay/include/EGL/eglext.h
-EXPECTED_EGL15="eglCreateSync eglDestroySync eglClientWaitSync eglGetSyncAttrib eglWaitSync eglGetPlatformDisplay"
+EXPECTED_EGL15="eglCreateSync eglDestroySync eglClientWaitSync eglGetSyncAttrib eglWaitSync eglGetPlatformDisplay \
+eglCreateImage eglDestroyImage"
 DECLARED_EGL15="$(awk '
     /^#ifndef EGL_VERSION_/ { v = $2 }
     v == "EGL_VERSION_1_5" && /^EGLAPI / { sub(/ \(.*/, ""); sub(/.*EGLAPIENTRY /, ""); print }' "$EGL_H")"
 for name in $EXPECTED_EGL15; do
     grep -qx "$name" <<<"$DECLARED_EGL15" || { echo "error: $name is not an EGL 1.5 function in $EGL_H" >&2; exit 1; }
 done
-EXPECTED_EGLEXT="$(for extension in EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync; do
+# Slice 5 Task 7: EGL_KHR_image's two (which EGL_KHR_image_base needs) and
+# EGL_EXT_image_dma_buf_import_modifiers' format queries.
+EXPECTED_EGLEXT="$(for extension in EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync EGL_KHR_image \
+    EGL_EXT_image_dma_buf_import_modifiers; do
     awk -v x="$extension" '
         $0 == "#ifndef " x { f = 1 }
         f && /^EGLAPI / { sub(/ \(.*/, ""); sub(/.*EGLAPIENTRY /, ""); print }
         f && $0 == "#endif /* " x " */" { f = 0 }' "$EGLEXT_H"
 done | sort -u)"
-test "$(wc -l <<<"$EXPECTED_EGLEXT")" -eq 6 || { echo "error: expected 6 sync extension functions in $EGLEXT_H" >&2; exit 1; }
+test "$(wc -l <<<"$EXPECTED_EGLEXT")" -eq 10 || { echo "error: expected 10 sync and image extension functions in $EGLEXT_H" >&2; exit 1; }
 EXPECTED="$(printf '%s\n%s\n%s\n%s\n' "$EXPECTED_GL" "$EXPECTED_GLEXT" "$EXPECTED_EGL" "$EXPECTED_EGLEXT" \
     | cat - <(tr ' ' '\n' <<<"$EXPECTED_EGL15") | sort)"
 DEFINED="$(llvm-nm --defined-only "$SOURCE" 2>/dev/null \

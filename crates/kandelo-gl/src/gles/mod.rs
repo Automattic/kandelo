@@ -50,6 +50,8 @@ pub mod uniform;
 mod uniform_tests;
 #[cfg(test)]
 mod texture_tests;
+#[cfg(test)]
+mod image_tests;
 
 pub use cmdbuf::CommandBuffer;
 pub use entry::*;
@@ -404,8 +406,9 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 /// `fwidth`, core in the GLSL ES 3.00 the driver emits, and its hint
 /// (slice 4b F4). `GL_EXT_robustness` reports a context reset and bounds
 /// reads by the caller's buffer size (ruling G6); its robust buffer access
-/// is WebGL 2's own.
-pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness";
+/// is WebGL 2's own. `GL_OES_EGL_image` makes a 2D texture or a
+/// renderbuffer a sibling of an EGLImage's kgpu BO (slice 5 ruling G9).
+pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 
@@ -478,6 +481,7 @@ fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) 
         }
         let before = c.cmds.submissions();
         let out = f(c, dev);
+        drv.settle_siblings(dev, r);
         if let Some(call) = drv.context_mut(r).filter(|c| c.cmds.submissions() != before).map(|c| c.call) {
             drv.poll_retiring(dev, call);
         }
