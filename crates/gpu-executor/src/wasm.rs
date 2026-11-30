@@ -284,6 +284,17 @@ unsafe extern "C" {
     fn import_bo_create(bo: u32, width: u32, height: u32, rgb_only: u32) -> i32;
     #[link_name = "bo_destroy"]
     fn import_bo_destroy(bo: u32);
+    #[link_name = "surface_bo"]
+    fn import_surface_bo(context: u32, surface: u32, anchor: u32, width: u32, height: u32, rgb_only: u32,
+        depth_bits: u32, stencil_bits: u32) -> i32;
+    #[link_name = "surface_color"]
+    fn import_surface_color(context: u32, surface: u32, bo: u32) -> i32;
+    #[link_name = "zero_bo"]
+    fn import_zero_bo(bo: u32) -> i32;
+    #[link_name = "texture_from_bo"]
+    fn import_texture_from_bo(context: u32, texture: u32, bo: u32) -> i32;
+    #[link_name = "renderbuffer_from_bo"]
+    fn import_renderbuffer_from_bo(context: u32, renderbuffer: u32, bo: u32) -> i32;
 }
 
 fn status(code: i32) -> Result<(), i32> {
@@ -621,6 +632,25 @@ impl Backend for ImportBackend {
     }
     fn bo_destroy(&mut self, bo: u32) {
         unsafe { import_bo_destroy(bo) }
+    }
+    fn surface_bo(&mut self, context: u32, surface: u32, anchor: u32, width: u32, height: u32, rgb_only: bool,
+        depth_bits: u8, stencil_bits: u8) -> Result<(), i32> {
+        status(unsafe {
+            import_surface_bo(context, surface, anchor, width, height, u32::from(rgb_only), u32::from(depth_bits),
+                u32::from(stencil_bits))
+        })
+    }
+    fn surface_color(&mut self, context: u32, surface: u32, bo: u32) -> Result<(), i32> {
+        status(unsafe { import_surface_color(context, surface, bo) })
+    }
+    fn zero_bo(&mut self, bo: u32) -> Result<(), i32> {
+        status(unsafe { import_zero_bo(bo) })
+    }
+    fn texture_from_bo(&mut self, context: u32, texture: u32, bo: u32) -> Result<(), i32> {
+        status(unsafe { import_texture_from_bo(context, texture, bo) })
+    }
+    fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32> {
+        status(unsafe { import_renderbuffer_from_bo(context, renderbuffer, bo) })
     }
 }
 

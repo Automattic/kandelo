@@ -98,7 +98,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 5;
+const GE_INTERFACE_VERSION = 6;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -404,6 +404,16 @@ export class GpuShell {
       bo_create: (bo: number, width: number, height: number, rgbOnly: number) =>
         b.boCreate(bo >>> 0, width >>> 0, height >>> 0, rgbOnly !== 0),
       bo_destroy: (bo: number) => b.boDestroy(bo >>> 0),
+      surface_bo: (context: number, surface: number, anchor: number, width: number, height: number, rgbOnly: number,
+        depthBits: number, stencilBits: number) =>
+        b.surfaceBo(context >>> 0, surface >>> 0, anchor >>> 0, width >>> 0, height >>> 0, rgbOnly !== 0, depthBits >>> 0,
+          stencilBits >>> 0),
+      surface_color: (context: number, surface: number, bo: number) => b.surfaceColor(context >>> 0, surface >>> 0, bo >>> 0),
+      zero_bo: (bo: number) => b.zeroBo(bo >>> 0),
+      texture_from_bo: (context: number, texture: number, bo: number) =>
+        b.textureFromBo(context >>> 0, texture >>> 0, bo >>> 0),
+      renderbuffer_from_bo: (context: number, renderbuffer: number, bo: number) =>
+        b.renderbufferFromBo(context >>> 0, renderbuffer >>> 0, bo >>> 0),
       diag: (ptr: number, len: number) => {
         // The executor's own memory: a failure is an executor defect.
         const bytes = this.#executorBytes(ptr >>> 0, len >>> 0);

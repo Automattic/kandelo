@@ -84,7 +84,7 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
         // Stream version 16 (crates/kgpu-stream KGPU_STREAM_VERSION).
         const header = (view: DataView, end: number) => {
             view.setUint32(0, 0x5547_4b4b, true);
-            view.setUint16(4, 16, true);
+            view.setUint16(4, 17, true);
             view.setUint32(8, CONTEXT, true);
             view.setUint32(12, end - 16, true);
         };
@@ -201,6 +201,11 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                     // Nor GPU buffer objects.
                     bo_create: () => -abi.ERRNO.EINVAL,
                     bo_destroy: () => {},
+                    surface_bo: () => -abi.ERRNO.EINVAL,
+                    surface_color: () => -abi.ERRNO.EINVAL,
+                    zero_bo: () => 0,
+                    texture_from_bo: () => -abi.ERRNO.EINVAL,
+                    renderbuffer_from_bo: () => -abi.ERRNO.EINVAL,
                     diag: () => {},
                 },
             });
@@ -352,7 +357,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             }
             // Stream version 16 (crates/kgpu-stream KGPU_STREAM_VERSION).
             v.setUint32(0, 0x5547_4b4b, true);
-            v.setUint16(4, 16, true);
+            v.setUint16(4, 17, true);
             v.setUint32(8, context, true);
             v.setUint32(12, size - 16, true);
             return bytes;
@@ -406,16 +411,20 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
         const switching = [1, 2].map(c => streamOf(pairs.slice(0, perRun), c));
         const expectedPixels = Array.from({ length: 16 }, () => '51,102,153,255').join();
 
-        const submission = (seqno: bigint, streamLen: number, buffers: Uint8Array[], groupAt: number[], context = CONTEXT) => {
+        /** A submit of `buffers` (READ memory entries), then one BO entry
+         * per `bos` item, an access and a BO (stream version 17). */
+        const submission = (seqno: bigint, streamLen: number, buffers: Uint8Array[], groupAt: number[], context = CONTEXT,
+            bos: [number, number][] = []) => {
             const size = abi.KGPU_SUBMISSION_HEADER_SIZE + abi.KGPU_EXTENT_SIZE
-                + buffers.length * (abi.KGPU_BUFFER_HEADER_SIZE + abi.KGPU_EXTENT_SIZE);
+                + buffers.length * (abi.KGPU_BUFFER_HEADER_SIZE + abi.KGPU_EXTENT_SIZE)
+                + bos.length * abi.KGPU_BUFFER_HEADER_SIZE;
             const r = new Uint8Array(size);
             const v = new DataView(r.buffer);
             v.setUint32(F.submission.kind, abi.KGPU_SUBMISSION_SUBMIT, true);
             v.setUint32(F.submission.context, context, true);
             v.setBigUint64(F.submission.seqno, seqno, true);
             v.setUint32(F.submission.streamExtentCount, 1, true);
-            v.setUint32(F.submission.bufferCount, buffers.length, true);
+            v.setUint32(F.submission.bufferCount, buffers.length + bos.length, true);
             v.setUint32(abi.KGPU_SUBMISSION_HEADER_SIZE + F.extent.len, streamLen, true);
             let at = abi.KGPU_SUBMISSION_HEADER_SIZE + abi.KGPU_EXTENT_SIZE;
             buffers.forEach((b, i) => {
@@ -426,8 +435,33 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
                 v.setUint32(at + F.extent.len, b.byteLength, true);
                 at += abi.KGPU_EXTENT_SIZE;
             });
+            for (const [access, bo] of bos) {
+                v.setUint32(at + F.buffer.access, access | abi.KGPU_ACCESS_BO, true);
+                v.setUint32(at + F.buffer.bo, bo, true);
+                at += abi.KGPU_BUFFER_HEADER_SIZE;
+            }
             return r;
         };
+        /** The device's BoCreate of a 4x4 ARGB8888 BO. */
+        const boCreateOf = (bo: number) => {
+            const r = new Uint8Array(abi.KGPU_SUBMISSION_HEADER_SIZE + 16);
+            const v = new DataView(r.buffer);
+            v.setUint32(F.submission.kind, abi.KGPU_SUBMISSION_BO_CREATE, true);
+            v.setUint32(F.submission.payloadLen, 16, true);
+            [bo, 4, 4, 0x3432_5241].forEach((x, i) => v.setUint32(abi.KGPU_SUBMISSION_HEADER_SIZE + 4 * i, x, true));
+            return r;
+        };
+        // The listed-BO variant (slice 5 Task 7): the pairs drawn into a
+        // window surface whose color is BO 2 (anchor BO 1), every submit
+        // listing both, as a GBM or Wayland client's frames are. Zero on
+        // fault records the frame once per stream, at planning, so its
+        // draws should cost what the pairs' do.
+        const BO_LISTING: [number, number][] = [[abi.KGPU_ACCESS_READ, 1], [abi.KGPU_ACCESS_WRITE, 2]];
+        const boSetupRecords: [number, number[]][] = [
+            [40, [1, 4, 0]], // SurfaceBo(1, anchor = entry 4, no depth or stencil)
+            [41, [1, 5]], // SurfaceColor(1, entry 5)
+            ...setupRecords.slice(1),
+        ];
         const createOf = (context: number) => {
             const create = new Uint8Array(abi.KGPU_SUBMISSION_HEADER_SIZE);
             const cv = new DataView(create.buffer);
@@ -442,7 +476,8 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
         // `switching`). `stubGetError` replaces the renderer's getError for
         // this variant only; `noRelease` makes its executor's release of
         // every binding at a run's end do nothing (review C1's null-bind).
-        const instantiate = async (kind: 'pairs' | 'alone' | 'switching', stubGetError: boolean, noRelease = false) => {
+        const instantiate = async (kind: 'pairs' | 'alone' | 'switching' | 'pairsListedBo', stubGetError: boolean,
+            noRelease = false) => {
             const rendered = createOffscreenWebgl2();
             if (!rendered) throw new Error('no WebGL 2 on OffscreenCanvas');
             const backend = createWebgl2Backend(rendered);
@@ -496,10 +531,15 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             };
             const none = [0, 0] as const;
             const contexts = kind === 'switching' ? [1, 2] : [CONTEXT];
+            const listing = kind === 'pairsListedBo' ? BO_LISTING : [];
+            if (kind === 'pairsListedBo') {
+                for (const bo of [1, 2]) handle(place(boCreateOf(bo)), none, abi.KGPU_COMPLETION_RETIRED);
+            }
             for (const context of contexts) {
                 handle(place(createOf(context)), none, abi.KGPU_COMPLETION_CONTEXT_READY);
-                const own = streamOf(setupRecords, context);
-                handle(place(submission(2n, own.byteLength, entries, groupAt, context)), place(own), abi.KGPU_COMPLETION_RETIRED);
+                const own = streamOf(kind === 'pairsListedBo' ? boSetupRecords : setupRecords, context);
+                handle(place(submission(2n, own.byteLength, entries, groupAt, context, listing)), place(own),
+                    abi.KGPU_COMPLETION_RETIRED);
                 await retired();
             }
             if (kind === 'alone') {
@@ -512,7 +552,9 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
                     const c = k % 2;
                     return [place(submission(4n, switching[c]!.byteLength, [], [], c + 1)), place(switching[c]!)] as const;
                 })
-                : [[place(submission(4n, streams[kind].byteLength, [], [])), place(streams[kind])] as const];
+                : kind === 'pairsListedBo'
+                    ? [[place(submission(4n, streams.pairs.byteLength, [], [], CONTEXT, listing)), place(streams.pairs)] as const]
+                    : [[place(submission(4n, streams[kind].byteLength, [], [])), place(streams[kind])] as const];
             const pixels = new Uint8Array(4 * 4 * 4);
             // [the submits and the flush that ends their runs with the
             // error check, then that and the readback that drains them]
@@ -537,6 +579,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             aloneNoGetError: await instantiate('alone', true),
             switching: await instantiate('switching', false),
             switchingNoRelease: await instantiate('switching', false, true),
+            pairsListedBo: await instantiate('pairsListedBo', false),
         };
         const samples: Record<string, number[]> = {};
         for (const name of Object.keys(variants)) samples[name] = [], samples[`${name}Drained`] = [];
@@ -664,7 +707,7 @@ self.postMessage('loaded');
                 words.forEach((w, i) => v.setUint32(p + 8 + 4 * i, w >>> 0, true));
                 p += 8 + 4 * words.length;
             }
-            v.setUint32(0, 0x5547_4b4b, true); v.setUint16(4, 16, true);
+            v.setUint32(0, 0x5547_4b4b, true); v.setUint16(4, 17, true);
             v.setUint32(8, CONTEXT, true); v.setUint32(12, size - 16, true);
             return size;
         };

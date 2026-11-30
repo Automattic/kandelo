@@ -76,5 +76,11 @@ export function createNullBackend(): KgpuBackend {
     // there is no storage to keep, and nothing ever draws into it.
     boCreate: () => 0,
     boDestroy: () => {},
+    // Window surfaces and siblings need contexts, which never exist here.
+    surfaceBo: () => -ENODEV,
+    surfaceColor: () => -ENODEV,
+    zeroBo: () => 0,
+    textureFromBo: () => -ENODEV,
+    renderbufferFromBo: () => -ENODEV,
   };
 }

@@ -106,6 +106,10 @@ export interface DoubleTexture {
   target: number; images: Map<string, DoubleImage>; params: Map<number, number>; deleted: boolean;
 }
 
+/** A sampler object (WebGL 2.0 §3.7.15): its parameters, which replace
+ * the bound texture's while it is bound to that unit. */
+export interface DoubleSampler { params: Map<number, number>; deleted: boolean }
+
 /** A buffer: its store, its usage, and its WebGL buffer type once its
  * first bind has fixed it (WebGL 2.0 §5.1). */
 export interface DoubleBuffer { data: Uint8Array; usage: number; type: 'element' | 'other' | null; deleted: boolean }
@@ -196,6 +200,9 @@ export interface DoubleDraw {
   /** The texture each of the program's samplers read, by sampler name
    * (null: none bound to its unit and target). */
   textures: Map<string, DoubleTexture | null>;
+  /** The sampler object bound to each of the program's samplers' units,
+   * by sampler name (null: the texture's own parameters apply). */
+  samplers: Map<string, DoubleSampler | null>;
 }
 const ALWAYS = 0x0207, BLEND = 0x0be2, CULL_FACE = 0x0b44, DEPTH_TEST = 0x0b71, STENCIL_TEST = 0x0b90;
 const DRAW_CAPS = [BLEND, CULL_FACE, DEPTH_TEST, STENCIL_TEST, 0x8037, 0x809e, 0x80a0];
@@ -357,6 +364,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   let unpackAlignment = 4;
   /** Each unit's bindings, keyed `unit * 0x10000 + target`. */
   const textureBindings = new Map<number, DoubleTexture | null>();
+  const samplerBindings = new Map<number, DoubleSampler | null>();
   let activeUnit = 0;
   const unitKey = (target: number) => activeUnit * 0x10000 + target;
   const bufferBindings = new Map<number, DoubleBuffer | null>();
@@ -806,6 +814,22 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         dst.set(x, y, src.get(sx, sy), [true, true, true, true]);
       }
     },
+    createSampler: (): DoubleSampler => ({ params: new Map(), deleted: false }),
+    deleteSampler(sampler: DoubleSampler | null) {
+      if (!sampler) return;
+      sampler.deleted = true;
+      for (const [unit, bound] of samplerBindings) if (bound === sampler) samplerBindings.set(unit, null);
+    },
+    bindSampler(unit: number, sampler: DoubleSampler | null) {
+      if (!(unit >= 0 && unit < MAX_COMBINED_TEXTURE_IMAGE_UNITS)) return fail(INVALID_VALUE);
+      if (sampler?.deleted) return fail(INVALID_OPERATION);
+      samplerBindings.set(unit, sampler);
+    },
+    samplerParameteri(sampler: DoubleSampler | null, pname: number, value: number) {
+      if (!sampler || sampler.deleted) return fail(INVALID_OPERATION);
+      if (!PARAM_VALUES[pname]?.includes(value)) return fail(INVALID_ENUM);
+      sampler.params.set(pname, value);
+    },
     texParameteri(target: number, pname: number, value: number) {
       const texture = textureBindings.get(unitKey(target));
       if (!texture) return fail(INVALID_OPERATION);
@@ -1051,15 +1075,17 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       // A texture an active sampler reads may not be the color image drawn
       // to (WebGL 2.0 §5.?? feedback loops).
       const textures = new Map<string, DoubleTexture | null>();
+      const samplers = new Map<string, DoubleSampler | null>();
       for (const [name, t] of program.types) {
         if (t !== 0x8b5e && t !== 0x8b60) continue;
         const unit = program.values.get(name)?.[0] ?? 0;
+        samplers.set(name, samplerBindings.get(unit) ?? null);
         const texture = textureBindings.get(unit * 0x10000 + (t === 0x8b5e ? TEXTURE_2D : TEXTURE_CUBE_MAP)) ?? null;
         if (texture && isImageRef(fb.color) && fb.color.texture === texture) return fail(INVALID_OPERATION);
         textures.set(name, texture);
       }
       const rasterized = gl.rasterize(program, mode, first, count, type, offset, fb, textures);
-      draws.push({ mode, first, count, type, offset, program, rasterized, textures });
+      draws.push({ mode, first, count, type, offset, program, rasterized, textures, samplers });
     },
     /** Writes the pixels of a TRIANGLES draw whose program the double can
      * evaluate, and answers whether it did: a vertex shader that sets

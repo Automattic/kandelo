@@ -15,6 +15,7 @@ import { resolveBinary } from '../src/binary-resolver';
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import {
+  KGPU_ACCESS_BO,
   KGPU_ACCESS_READ,
   KGPU_ACCESS_WRITE,
   KGPU_BUFFER_HEADER_SIZE,
@@ -546,7 +547,7 @@ describe('kgpu record assembly', () => {
 // does with an upload's extents (`#gather`) and a readback's size.
 describe('GPU worker uploads', () => {
   /** kgpu-stream's KGPU_STREAM_VERSION. */
-  const STREAM_VERSION = 16;
+  const STREAM_VERSION = 17;
   const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
   const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
   const EFAULT = 14, ENOMEM = 12, EINVAL = 22;
@@ -778,7 +779,7 @@ describe('GPU worker uploads', () => {
 // double keeps GL's real bindings apart from the backend's `held` cache,
 // so a refused bind shows what GL really sampled (review C1).
 describe('kgpu run checks', () => {
-  const STREAM_VERSION = 16;
+  const STREAM_VERSION = 17;
   const f = KGPU_RECORD_FIELDS;
   const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, FLOAT = 0x1406, SAMPLER_2D = 0x8b5e;
   const ARRAY_BUFFER = 0x8892, STATIC_DRAW = 0x88e4, TRIANGLES = 4, EPROTO = 71;
@@ -825,8 +826,9 @@ describe('kgpu run checks', () => {
     for (const e of entries) { at.push(free); group.set(e, free); free += (e.byteLength + 15) & ~15; }
     let streamAt = 0x10000, seqno = 0;
     /** A submit of `records` for `context` with the shared entries, its
-     * texel (entry 4, READ) and its readback (entry 5, WRITE). */
-    const submit = (context: number, records: [number, number[]][]) => {
+     * texel (entry 4, READ), its readback (entry 5, WRITE), and then one
+     * BO entry per `bos` item (entries 6 on), each an access and a BO. */
+    const submit = (context: number, records: [number, number[]][], bos: [number, number][] = []) => {
       const length = 16 + records.reduce((n, [, w]) => n + 8 + 4 * w.length, 0);
       const stream = new DataView(groupMemory.buffer, streamAt, length);
       stream.setUint32(0, 0x5547_4b4b, true); stream.setUint16(4, STREAM_VERSION, true);
@@ -839,13 +841,14 @@ describe('kgpu run checks', () => {
       }
       const buffers: [number, number, number][] = [...entries.map((e, i) => [KGPU_ACCESS_READ, at[i]!, e.byteLength] as [number, number, number]),
         [KGPU_ACCESS_READ, 0x3000 + 16 * context, 4], [KGPU_ACCESS_WRITE, 0x4000 + 64 * context, 64]];
-      const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + KGPU_EXTENT_SIZE + buffers.length * (KGPU_BUFFER_HEADER_SIZE + KGPU_EXTENT_SIZE));
+      const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + KGPU_EXTENT_SIZE
+        + buffers.length * (KGPU_BUFFER_HEADER_SIZE + KGPU_EXTENT_SIZE) + bos.length * KGPU_BUFFER_HEADER_SIZE);
       const view = new DataView(record.buffer);
       view.setUint32(f.submission.kind, KGPU_SUBMISSION_SUBMIT, true);
       view.setUint32(f.submission.context, context, true);
       view.setBigUint64(f.submission.seqno, BigInt(++seqno), true);
       view.setUint32(f.submission.streamExtentCount, 1, true);
-      view.setUint32(f.submission.bufferCount, buffers.length, true);
+      view.setUint32(f.submission.bufferCount, buffers.length + bos.length, true);
       let r = KGPU_SUBMISSION_HEADER_SIZE;
       view.setBigUint64(r + f.extent.offset, BigInt(streamAt), true); view.setUint32(r + f.extent.len, length, true);
       r += KGPU_EXTENT_SIZE;
@@ -855,9 +858,22 @@ describe('kgpu run checks', () => {
         view.setBigUint64(r + f.extent.offset, BigInt(offset), true); view.setUint32(r + f.extent.len, len, true);
         r += KGPU_EXTENT_SIZE;
       }
+      for (const [access, bo] of bos) {
+        view.setUint32(r + f.buffer.access, access | KGPU_ACCESS_BO, true);
+        view.setUint32(r + f.buffer.bo, bo, true);
+        r += KGPU_BUFFER_HEADER_SIZE;
+      }
       streamAt += (length + 15) & ~15;
       expect(submissions.push(record)).toBe(true);
       return seqno;
+    };
+    /** A device BoCreate of a `width` x `height` ARGB8888 BO. */
+    const boCreate = (bo: number, width: number, height: number) => {
+      const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + 16), view = new DataView(record.buffer);
+      view.setUint32(f.submission.kind, KGPU_SUBMISSION_BO_CREATE, true);
+      view.setUint32(f.submission.payloadLen, 16, true);
+      [bo, width, height, 0x3432_5241].forEach((v, i) => view.setUint32(KGPU_SUBMISSION_HEADER_SIZE + 4 * i, v, true));
+      expect(submissions.push(record)).toBe(true);
     };
     const create = (context: number) => {
       const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE), view = new DataView(record.buffer);
@@ -898,7 +914,7 @@ describe('kgpu run checks', () => {
       ];
     };
     const drawAndRead: [number, number[]][] = [[38, [TRIANGLES, 0, 3]], [4, [0, 0, 4, 4, 5]]];
-    return { double, group, posted, create, submit, pump, setup, drawAndRead, close: () => { channel.port1.close(); channel.port2.close(); } };
+    return { double, group, posted, create, submit, boCreate, pump, setup, drawAndRead, close: () => { channel.port1.close(); channel.port2.close(); } };
   }
 
   it('refused_bind_leaks_nothing', async () => {
@@ -942,6 +958,50 @@ describe('kgpu run checks', () => {
       expect(rebinds).toContain(call);
     }
     expect([...w.posted.at(-1).bytes]).toEqual(new Array(64).fill(0xa5));
+    w.close();
+  }, 120_000);
+
+  const OP_SURFACE_BO = 40, OP_SURFACE_COLOR = 41, OP_TEXTURE_FROM_BO = 42;
+  const OP_FRAMEBUFFER_CREATE = 24, OP_FRAMEBUFFER_ATTACH = 26, OP_FRAMEBUFFER_BIND = 27, OP_CLEAR_COLOR = 2, OP_CLEAR = 3;
+  const COLOR_ATTACHMENT0 = 0x8ce0, TEXTURE = 0x1702, COLOR_BIT = 0x4000, MIN_FILTER = 0x2801, NEAREST = 0x2600;
+  const f32 = (v: number) => new Uint32Array(new Float32Array([v]).buffer)[0]!;
+
+  it('faulted_run_bo_writes_zeroed', async () => {
+    // Zero on fault (ruling G4): A clears its window frame (BO 4) and a
+    // framebuffer object holding a sibling of BO 5, then a refused bind
+    // fails its run's check. Both BOs are zeroed before anything else
+    // runs: B's draw sampling BO 5 and its readback see zeros, and A's own
+    // readback is dropped. The anchor (BO 3) is never written.
+    const w = await shellOverDouble();
+    const A = 1, B = 2;
+    w.boCreate(3, 4, 4); w.boCreate(4, 4, 4); w.boCreate(5, 4, 4);
+    w.create(A); w.create(B);
+    w.submit(A, w.setup(A, 0x11));
+    w.submit(B, w.setup(B, 0xa5));
+    await w.pump();
+    const R = 6, F = 7, S = 9, WIN = 11;
+    w.double.gl.refuseNext('bindTexture');
+    const aSeq = w.submit(A, [
+      [OP_SURFACE_BO, [WIN, R, 0]], [OP_SURFACE_COLOR, [WIN, R + 1]], [7, [WIN]], [1, [0, 0, 4, 4]],
+      [OP_CLEAR_COLOR, [f32(1), f32(0), f32(0), f32(1)]], [OP_CLEAR, [COLOR_BIT]],
+      [9, [S, TEXTURE_2D]], [OP_TEXTURE_FROM_BO, [S, R + 2]],
+      [OP_FRAMEBUFFER_CREATE, [F]], [OP_FRAMEBUFFER_ATTACH, [F, COLOR_ATTACHMENT0, TEXTURE, S, TEXTURE_2D, 0]],
+      [OP_FRAMEBUFFER_BIND, [F]], [OP_CLEAR, [COLOR_BIT]],
+      ...w.drawAndRead,
+    ], [[KGPU_ACCESS_READ, 3], [KGPU_ACCESS_WRITE, 4], [KGPU_ACCESS_WRITE, 5]]);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_CONTEXT_LOST, A, aSeq, -EPROTO, 0]]);
+    expect(w.posted).toHaveLength(0);
+    // B samples a sibling of BO 5 and reads its surface.
+    const bSeq = w.submit(B, [
+      [9, [S, TEXTURE_2D]], [OP_TEXTURE_FROM_BO, [S, 6]], [15, [S, MIN_FILTER, NEAREST]], [37, [0, TEXTURE_2D, S]],
+      ...w.drawAndRead,
+    ], [[KGPU_ACCESS_READ, 5]]);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_RETIRED, B, bSeq, 0, 1]]);
+    const sampled = w.double.gl.draws().at(-1)!.textures.get('u_tex');
+    expect([...sampled.images.get(`${TEXTURE_2D}:0`).data]).toEqual(new Array(64).fill(0));
+    expect([...w.posted[0].bytes]).toEqual(new Array(64).fill(0));
+    // B's sampler holds B's parameter, not the BO texture's.
+    expect(w.double.gl.draws().at(-1)!.samplers.get('u_tex')?.params.get(MIN_FILTER)).toBe(NEAREST);
     w.close();
   }, 120_000);
 

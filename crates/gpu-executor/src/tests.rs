@@ -3721,29 +3721,280 @@ fn unknown_listed_bo_faults_device() {
     assert!(exec.device_faulted());
 }
 
+// --- BO surfaces, EGLImage siblings and zero on fault (slice 5 Task 7) ---
+
+/// The window surface the BO tests make, and a sibling texture's name.
+const WINDOW: u32 = 7;
+const SIBLING: u32 = 9;
+
+/// A stream that makes window `WINDOW` (anchor entry 1, color entry
+/// `color`, both BO entries of `submit_listing`), binds it and clears it.
+fn window_clear(context: u32, color: u32) -> Vec<u8> {
+    stream(context, |e| {
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 24, stencil_bits: 8 }).unwrap();
+        e.command(&Command::SurfaceColor { surface: WINDOW, buffer: color }).unwrap();
+        e.surface_bind(WINDOW).unwrap();
+        e.viewport(0, 0, 4, 4).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    })
+}
+
+/// A device table of 4x4 BOs `bos`.
+fn with_bos(exec: &mut Executor<RecordingBackend>, bos: &[u32]) {
+    for &bo in bos {
+        assert_eq!(exec.handle_record(&bo_create(bo, 4, 4, ARGB8888), &[]), Some(retired(0, 0)));
+    }
+}
+
 #[test]
-fn faulted_run_records_its_listed_write_bos() {
-    // Zero on fault (Task 7) needs, per run, the BOs its submissions list
-    // WRITE: two submits of one run, a READ listing that is not one, and a
-    // run of another context that keeps its own.
+fn surface_color_renders_into_listed_bo() {
+    // The window's color is the frame BO itself: the clear goes straight
+    // to it, with no copy op (ruling G9).
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4]);
+    let s = window_clear(1, 2);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s),
+        vec![]);
+    let calls: Vec<_> = exec.backend().calls.iter().filter(|c| !matches!(c, Call::BoCreate { .. } | Call::CreateContext { .. })).cloned().collect();
+    assert_eq!(&calls[..3], &[
+        Call::SurfaceBo { context: 1, surface: WINDOW, anchor: 3, width: 4, height: 4, rgb_only: false, depth_bits: 24, stencil_bits: 8 },
+        Call::SurfaceColor { context: 1, surface: WINDOW, bo: 4 },
+        Call::BindSurface { context: 1, surface: WINDOW },
+    ]);
+    assert!(calls.iter().any(|c| matches!(c, Call::Clear { context: 1, .. })));
+    assert!(calls.iter().all(|c| !matches!(c, Call::TextureCopy { .. } | Call::TextureCopySub { .. } | Call::TextureBlitSub { .. })));
+}
+
+#[test]
+fn stream_using_unlisted_bo_faults_eacces() {
+    // A stream touches a BO-backed object only in a submission that lists
+    // its BO (ruling G9); the refusal comes before anything runs.
+    for (listing, why) in [
+        (vec![(KGPU_ACCESS_READ, 3)], "color not listed"),
+        (vec![(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_READ, 4)], "color listed READ"),
+        (vec![(KGPU_ACCESS_WRITE, 4), (KGPU_ACCESS_WRITE, 4)], "anchor not listed"),
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 1);
+        with_bos(&mut exec, &[3, 4]);
+        let before = exec.backend().calls.len();
+        let s = window_clear(1, 2);
+        let record = submit_listing(1, 10, &s, &listing);
+        let expected = if why == "anchor not listed" {
+            // Entry 1 is then the WRITE frame, which an anchor must not be.
+            EACCES
+        } else if why == "color not listed" {
+            EINVAL
+        } else {
+            EACCES
+        };
+        assert_eq!(exec.handle_record(&record, &s), Some(completion(CompletionKind::ContextLost, 1, 10, expected)), "{why}");
+        assert!(exec.backend().calls[before..].iter().all(|c| !matches!(c, Call::SurfaceBo { .. } | Call::Clear { .. })), "{why}");
+    }
+    // A later stream that clears the bound window must list it again.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4]);
+    let s = window_clear(1, 2);
+    handle(&mut exec, &submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s);
+    let again = clear_only(1);
+    assert_eq!(exec.handle_record(&submit_listing(1, 11, &again, &[(KGPU_ACCESS_READ, 3)]), &again),
+        Some(completion(CompletionKind::ContextLost, 1, 11, EACCES)));
+}
+
+/// Make texture `SIBLING` a sibling of the BO at entry 1, set its
+/// MIN_FILTER to `filter`, and bind it on unit 0.
+fn sibling_draw(filter: u32) -> Vec<Command> {
+    vec![
+        Command::TextureCreate { texture: SIBLING, target: tex::TEXTURE_2D },
+        Command::TextureFromBo { texture: SIBLING, buffer: 1 },
+        Command::TextureParam { texture: SIBLING, pname: tex::TEXTURE_MIN_FILTER, value: filter },
+        Command::TextureBind { unit: 0, target: tex::TEXTURE_2D, texture: SIBLING },
+    ]
+}
+
+#[test]
+fn sibling_sampler_params_per_context() {
+    // Two contexts' siblings of one BO: each sets its own parameter, sent
+    // for its own texture (the backend keeps it in that texture's sampler).
     let mut exec = recording();
     create(&mut exec, 1);
     create(&mut exec, 2);
-    for bo in [3, 4, 5] {
-        exec.handle_record(&bo_create(bo, 4, 4, ARGB8888), &[]);
+    with_bos(&mut exec, &[3]);
+    for (context, filter, seqno) in [(1, tex::NEAREST, 10), (2, tex::LINEAR, 11)] {
+        let s = encode_for(context, &sibling_draw(filter));
+        assert_eq!(handle(&mut exec, &submit_listing(context, seqno, &s, &[(KGPU_ACCESS_READ, 3)]), &s), vec![],
+            "context {context}");
     }
+    let params: Vec<_> = exec.backend().calls.iter().filter_map(|c| match *c {
+        Call::TextureParam { context, texture: SIBLING, value, .. } => Some((context, value)),
+        _ => None,
+    }).collect();
+    assert_eq!(params, vec![(1, tex::NEAREST), (2, tex::LINEAR)]);
+    assert!(exec.backend().calls.contains(&Call::TextureFromBo { context: 1, texture: SIBLING, bo: 3 }));
+    assert!(exec.backend().calls.contains(&Call::TextureFromBo { context: 2, texture: SIBLING, bo: 3 }));
+}
+
+#[test]
+fn draw_sampling_a_sibling_needs_its_bo_listed() {
+    let mut exec = draw_ready();
+    with_bos(&mut exec, &[3]);
+    let s = encode_for(7, &sibling_draw(tex::NEAREST));
+    assert_eq!(handle(&mut exec, &submit_listing(7, 2, &s, &[(KGPU_ACCESS_READ, 3)]), &s), vec![]);
+    let draw = encode_for(7, &[Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 }]);
+    assert_eq!(handle(&mut exec, &submit_listing(7, 3, &draw, &[(KGPU_ACCESS_READ, 3)]), &draw), vec![]);
+    assert_eq!(exec.handle_record(&submit_listing(7, 4, &draw, &[]), &draw),
+        Some(completion(CompletionKind::ContextLost, 7, 4, EACCES)));
+}
+
+#[test]
+fn respecify_orphans_sibling() {
+    // TextureImage on a sibling makes it a fresh texture: drawing with it
+    // no longer needs the BO, and an upload no longer writes it.
+    let mut exec = draw_ready();
+    with_bos(&mut exec, &[3]);
+    let s = encode_for(7, &sibling_draw(tex::NEAREST));
+    assert_eq!(handle(&mut exec, &submit_listing(7, 2, &s, &[(KGPU_ACCESS_READ, 3)]), &s), vec![]);
+    let image = kgpu_stream::TextureImage {
+        texture: SIBLING, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, width: 1, height: 1,
+        format: tex::RGBA, type_: tex::UNSIGNED_BYTE, buffer: tex::NO_BUFFER,
+    };
+    let s = encode_for(7, &[Command::TextureImage(image), Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 }]);
+    assert_eq!(handle(&mut exec, &submit_listing(7, 3, &s, &[]), &s), vec![], "orphaned: no BO needed");
+    assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::Draw { context: 7, .. })));
+}
+
+#[test]
+fn surface_color_size_mismatch_einval() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3]);
+    assert_eq!(exec.handle_record(&bo_create(4, 8, 4, ARGB8888), &[]), Some(retired(0, 0)));
+    let s = window_clear(1, 2);
+    assert_eq!(exec.handle_record(&submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s),
+        Some(completion(CompletionKind::ContextLost, 1, 10, EINVAL)));
+}
+
+#[test]
+fn depth_shared_across_frame_bos_by_anchor() {
+    // One window, three frames: one SurfaceBo (one depth storage, keyed by
+    // the anchor in the backend), three colors.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4, 5, 6]);
+    let s = window_clear(1, 2);
+    handle(&mut exec, &submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s);
+    for (seqno, frame) in [(11, 5), (12, 6)] {
+        let s = stream(1, |e| {
+            e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 2 }).unwrap();
+            e.clear(CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT).unwrap();
+        });
+        assert_eq!(handle(&mut exec, &submit_listing(1, seqno, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, frame)]), &s),
+            vec![]);
+    }
+    let calls = &exec.backend().calls;
+    assert_eq!(calls.iter().filter(|c| matches!(c, Call::SurfaceBo { anchor: 3, .. })).count(), 1);
+    let colors: Vec<_> = calls.iter().filter_map(|c| match *c { Call::SurfaceColor { bo, .. } => Some(bo), _ => None }).collect();
+    assert_eq!(colors, vec![4, 5, 6]);
+}
+
+#[test]
+fn anchor_never_written() {
+    // The idle back is the window's identity, never its color (ruling G9):
+    // a SurfaceColor naming it is refused, and a faulted window run zeroes
+    // only the frame it drew.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4]);
+    let s = stream(1, |e| {
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0 }).unwrap();
+        e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 1 }).unwrap();
+    });
+    assert_eq!(exec.handle_record(&submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 3)]), &s),
+        Some(completion(CompletionKind::ContextLost, 1, 10, EINVAL)));
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4]);
     exec.backend_mut().raise_on = Some(refuse_clears_of_1);
-    let a = first_clear(1);
-    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &a, &[(KGPU_ACCESS_WRITE, 3), (KGPU_ACCESS_READ, 4)]), &a),
-        vec![]);
-    let again = clear_only(1);
-    assert_eq!(handle(&mut exec, &submit_listing(1, 11, &again, &[(KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 5),
-        (KGPU_ACCESS_WRITE, 3)]), &again), vec![]);
-    let b = clear_and_read(2);
-    assert_eq!(handle(&mut exec, &submit_listing(2, 12, &b, &[(KGPU_ACCESS_WRITE, 4)]), &b),
-        vec![completion(CompletionKind::ContextLost, 1, 11, EPROTO)]);
-    assert_eq!(exec.faulted_write_bos, vec![(1, vec![3, 5])]);
-    // Context 2's run passes, and its record ends with the run.
+    let s = window_clear(1, 2);
+    handle(&mut exec, &submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 3), (KGPU_ACCESS_WRITE, 4)]), &s);
     end_pump(&mut exec);
-    assert_eq!(exec.faulted_write_bos.len(), 1);
+    assert_eq!(exec.faulted_write_bos, vec![(1, vec![4])]);
+    assert!(!exec.backend().calls.contains(&Call::ZeroBo { bo: 3 }));
+}
+
+#[test]
+fn faulted_run_bo_writes_zeroed() {
+    // A run draws into a window frame and uploads into a sibling, then a
+    // refusal fails its check. Before the next record runs, both BOs are
+    // zeroed in a device run; the run's readback is dropped; the context
+    // faults. A BO the run listed WRITE but never wrote is left alone.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    with_bos(&mut exec, &[3, 4, 5, 6]);
+    exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+    let upload = kgpu_stream::TextureSubImage {
+        texture: SIBLING, face: tex::TEXTURE_2D, level: 0, x: 0, y: 0, width: 1, height: 1,
+        format: tex::RGBA, type_: tex::UNSIGNED_BYTE, buffer: 4,
+    };
+    let s = stream(1, |e| {
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0 }).unwrap();
+        e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 2 }).unwrap();
+        e.surface_bind(WINDOW).unwrap();
+        e.texture_create(SIBLING, tex::TEXTURE_2D).unwrap();
+        e.command(&Command::TextureFromBo { texture: SIBLING, buffer: 3 }).unwrap();
+        e.command(&Command::TextureSubImage(upload)).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+    });
+    let dst = [ext(0x2000, 64)];
+    let src = [ext(0x3000, 4)];
+    let mut out = vec![0u8; 4096];
+    let specs = [
+        BufferSpec { access: KGPU_ACCESS_WRITE, bo: 0, extents: &dst },
+        BufferSpec { access: KGPU_ACCESS_READ | KGPU_ACCESS_BO, bo: 3, extents: &[] },
+        BufferSpec { access: KGPU_ACCESS_WRITE | KGPU_ACCESS_BO, bo: 4, extents: &[] },
+        BufferSpec { access: KGPU_ACCESS_WRITE | KGPU_ACCESS_BO, bo: 5, extents: &[] },
+        BufferSpec { access: KGPU_ACCESS_READ, bo: 0, extents: &src },
+        BufferSpec { access: KGPU_ACCESS_WRITE | KGPU_ACCESS_BO, bo: 6, extents: &[] },
+    ];
+    let n = encode_submission(&mut out, &SubmissionHeader { kind: SubmissionKind::Submit, context: 1, seqno: 10 },
+        &[ext(0x1000, s.len() as u32)], &specs, &[]).unwrap();
+    out.truncate(n);
+    exec.backend_mut().guest = vec![0u8; 0x4000];
+    // The read is the run's branch check: the refused clear fails it there.
+    assert_eq!(exec.handle_record(&out, &s), Some(completion(CompletionKind::ContextLost, 1, 10, EPROTO)));
+    // In the order the stream wrote them: the upload, then the clear.
+    assert_eq!(exec.faulted_write_bos, vec![(1, vec![5, 4])]);
+    let calls = &exec.backend().calls;
+    let zeroed: Vec<_> = calls.iter().enumerate().filter_map(|(i, c)| match *c { Call::ZeroBo { bo } => Some((i, bo)), _ => None }).collect();
+    assert_eq!(zeroed.iter().map(|&(_, bo)| bo).collect::<Vec<_>>(), vec![5, 4]);
+    let destroyed = calls.iter().position(|c| matches!(c, Call::DestroyContext { context: 1 })).unwrap();
+    assert!(zeroed.iter().all(|&(i, _)| i < destroyed), "zeroed before the fault is reported");
+    // The readback was dropped (its run failed), and the zeroing was a
+    // device run of its own, checked on both sides.
+    assert_eq!(exec.backend().checked.last().map(|&(_, ok)| ok), Some(false));
+    assert!(!exec.device_faulted());
+    // Context 2's next record runs only after all of it.
+    exec.backend_mut().raise_on = None;
+    let b = clear_and_read(2);
+    let before = exec.backend().calls.len();
+    handle(&mut exec, &with_write(2, 11, &b), &b);
+    assert!(exec.backend().calls[before..].iter().all(|c| !matches!(c, Call::ZeroBo { .. })));
+}
+
+#[test]
+fn zero_failure_faults_device() {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4]);
+    exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+    exec.backend_mut().zero_bo_result = Err(EIO);
+    let s = window_clear(1, 2);
+    handle(&mut exec, &submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s);
+    end_pump(&mut exec);
+    assert!(exec.device_faulted());
+    assert!(exec.backend().diags.iter().any(|d| d.contains("zeroing")), "{:?}", exec.backend().diags);
 }

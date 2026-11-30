@@ -207,8 +207,29 @@ export interface KgpuBackend {
    * texel row 0 the image's top row. 0, or a negative errno. The executor
    * calls it in a device run, so a refusal faults the device. */
   boCreate(bo: number, width: number, height: number, rgbOnly: boolean): number;
-  /** Free BO `bo`'s storage. */
+  /** Free BO `bo`'s storage, and the window depth and stencil storage it
+   * anchors. */
   boDestroy(bo: number): void;
+  /** Make `surface` of `context` a window surface (stream version 17): a
+   * framebuffer with no color buffer until `surfaceColor`, and the
+   * device's depth and stencil storage for (`anchor`, the bits), of the
+   * anchor's size, made at first use and shared by every surface with
+   * that key. */
+  surfaceBo(context: number, surface: number, anchor: number, width: number, height: number, rgbOnly: boolean,
+    depthBits: number, stencilBits: number): number;
+  /** The window surface's color buffer becomes BO `bo`'s texture. */
+  surfaceColor(context: number, surface: number, bo: number): number;
+  /** Zero BO `bo` (zero on fault, ruling G4): every channel, with every
+   * write mask on and no scissor, restoring what GL held after. */
+  zeroBo(bo: number): number;
+  /** Texture `texture` (2D) of `context` becomes a sibling of BO `bo`:
+   * it samples the BO's texture through a sampler object of its own, which
+   * holds the texture's parameters. Re-specifying or destroying it ends
+   * the relation (the texture gets fresh storage). */
+  textureFromBo(context: number, texture: number, bo: number): number;
+  /** Renderbuffer `renderbuffer` of `context` becomes a sibling of `bo`:
+   * attaching it attaches the BO's texture. */
+  renderbufferFromBo(context: number, renderbuffer: number, bo: number): number;
 }
 
 /** kgpu_stream::DrawState, field by field (stencil ops are [func, fail,

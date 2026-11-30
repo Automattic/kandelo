@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x10u)
+#define KGPU_STREAM_VERSION (0x11u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -48,6 +48,10 @@
 #define KGPU_OP_TEXTURE_BIND (37u)
 #define KGPU_OP_DRAW (38u)
 #define KGPU_OP_DRAW_INDEXED (39u)
+#define KGPU_OP_SURFACE_BO (40u)
+#define KGPU_OP_SURFACE_COLOR (41u)
+#define KGPU_OP_TEXTURE_FROM_BO (42u)
+#define KGPU_OP_RENDERBUFFER_FROM_BO (43u)
 #define KGPU_DRAW_FLAG_BLEND (1u)
 #define KGPU_DRAW_FLAG_DEPTH_TEST (2u)
 #define KGPU_DRAW_FLAG_STENCIL_TEST (4u)
@@ -110,6 +114,18 @@ struct __attribute__((packed)) kgpu_surface_create {
 	uint16_t reserved;
 };
 struct __attribute__((packed)) kgpu_surface_destroy { uint32_t surface; };
+/* Version 17: a window surface whose depth and stencil are keyed by the
+ * BO of READ BO entry `anchor`; no color until kgpu_surface_color. */
+struct __attribute__((packed)) kgpu_surface_bo {
+	uint32_t surface, anchor;
+	uint8_t depth_bits, stencil_bits;
+	uint16_t reserved;
+};
+/* The surface's color becomes the BO of WRITE BO entry `buffer`. */
+struct __attribute__((packed)) kgpu_surface_color { uint32_t surface, buffer; };
+/* The object becomes a sibling of the BO of BO entry `buffer`. */
+struct __attribute__((packed)) kgpu_texture_from_bo { uint32_t texture, buffer; };
+struct __attribute__((packed)) kgpu_renderbuffer_from_bo { uint32_t renderbuffer, buffer; };
 /* Make `surface` the draw and read surface; 0 = none. */
 struct __attribute__((packed)) kgpu_surface_bind { uint32_t surface; };
 /* Clear-time state: `present` (KGPU_STATE_*) says which fields are set;
@@ -212,6 +228,10 @@ _Static_assert(sizeof(struct kgpu_read_pixels) == 20, "kgpu_read_pixels ABI size
 _Static_assert(sizeof(struct kgpu_surface_create) == 16, "kgpu_surface_create ABI size");
 _Static_assert(sizeof(struct kgpu_surface_destroy) == 4, "kgpu_surface_destroy ABI size");
 _Static_assert(sizeof(struct kgpu_surface_bind) == 4, "kgpu_surface_bind ABI size");
+_Static_assert(sizeof(struct kgpu_surface_bo) == 12, "kgpu_surface_bo ABI size");
+_Static_assert(sizeof(struct kgpu_surface_color) == 8, "kgpu_surface_color ABI size");
+_Static_assert(sizeof(struct kgpu_texture_from_bo) == 8, "kgpu_texture_from_bo ABI size");
+_Static_assert(sizeof(struct kgpu_renderbuffer_from_bo) == 8, "kgpu_renderbuffer_from_bo ABI size");
 _Static_assert(sizeof(struct kgpu_set_state) == 40, "kgpu_set_state ABI size");
 _Static_assert(sizeof(struct kgpu_texture_create) == 8, "kgpu_texture_create ABI size");
 _Static_assert(sizeof(struct kgpu_texture_destroy) == 4, "kgpu_texture_destroy ABI size");

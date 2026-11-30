@@ -18,6 +18,16 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 17 adds kgpu BO surfaces and EGLImage siblings (Rust GPU slice
+//! 5 ruling G9). Each names a BO by its index in the submission's buffer
+//! table, which must be a BO entry (`KGPU_ACCESS_BO`): `SurfaceBo` makes a
+//! window surface name whose depth and stencil are keyed by its anchor BO
+//! (the window's idle back buffer, listed READ); `SurfaceColor` makes a
+//! listed WRITE BO that surface's color buffer until the next
+//! `SurfaceColor`; `TextureFromBo` and `RenderbufferFromBo` make an object
+//! a sibling of a listed BO, sharing its storage (`GL_OES_EGL_image`).
+//! Version 16 streams are refused, since their executor knew none of them.
+//!
 //! Version 16 refuses a `DrawState` whose RGB blend factors mix the
 //! constant-color and constant-alpha families, which WebGL 2 refuses
 //! (`draw::constant_blend_conflict`), whatever the blend color; the guest
@@ -123,7 +133,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 16;
+pub const KGPU_STREAM_VERSION: u16 = 17;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -174,6 +184,10 @@ pub const DRAW_STATE_PAYLOAD_SIZE: u32 = 4 * draw::STATE_WORDS as u32;
 pub const TEXTURE_BIND_PAYLOAD_SIZE: u32 = 12;
 pub const DRAW_PAYLOAD_SIZE: u32 = 12;
 pub const DRAW_INDEXED_PAYLOAD_SIZE: u32 = 20;
+pub const SURFACE_BO_PAYLOAD_SIZE: u32 = 12;
+pub const SURFACE_COLOR_PAYLOAD_SIZE: u32 = 8;
+pub const TEXTURE_FROM_BO_PAYLOAD_SIZE: u32 = 8;
+pub const RENDERBUFFER_FROM_BO_PAYLOAD_SIZE: u32 = 8;
 /// The largest payload of any op (`DrawState`).
 pub const MAX_PAYLOAD_SIZE: u32 = DRAW_STATE_PAYLOAD_SIZE;
 const _: () = assert!(UNIFORM_DATA_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
@@ -1220,6 +1234,24 @@ pub enum Op {
     /// Draw `count` vertices named by indices of `type_` (one of
     /// `draw::INDEX_TYPES`) at `offset` of buffer `buffer`'s store.
     DrawIndexed = 39,
+    /// Create window surface `surface` (a nonzero name, as for
+    /// `SurfaceCreate`) whose depth and stencil buffers, of `depth_bits`
+    /// and `stencil_bits` (one of `SURFACE_DEPTH_STENCIL`), are device
+    /// storage keyed by (the BO of entry `anchor`, the bits), at that BO's
+    /// size. The entry is a READ BO entry; the surface has no color buffer
+    /// until a `SurfaceColor`.
+    SurfaceBo = 40,
+    /// Make the BO of entry `buffer`, a WRITE BO entry of the anchor's
+    /// size, the color buffer of window surface `surface` until its next
+    /// `SurfaceColor`: draws, clears and reads with the surface bound go
+    /// straight to it.
+    SurfaceColor = 41,
+    /// Make 2D texture `texture` a sibling of the BO of entry `buffer`: its
+    /// level 0 is the BO's storage (`GL_OES_EGL_image`).
+    TextureFromBo = 42,
+    /// Make renderbuffer `renderbuffer` a sibling of the BO of entry
+    /// `buffer`.
+    RenderbufferFromBo = 43,
 }
 
 impl Op {
@@ -1264,6 +1296,10 @@ impl Op {
             37 => Some(Op::TextureBind),
             38 => Some(Op::Draw),
             39 => Some(Op::DrawIndexed),
+            40 => Some(Op::SurfaceBo),
+            41 => Some(Op::SurfaceColor),
+            42 => Some(Op::TextureFromBo),
+            43 => Some(Op::RenderbufferFromBo),
             _ => None,
         }
     }
@@ -1309,6 +1345,10 @@ impl Op {
             Op::TextureBind => TEXTURE_BIND_PAYLOAD_SIZE,
             Op::Draw => DRAW_PAYLOAD_SIZE,
             Op::DrawIndexed => DRAW_INDEXED_PAYLOAD_SIZE,
+            Op::SurfaceBo => SURFACE_BO_PAYLOAD_SIZE,
+            Op::SurfaceColor => SURFACE_COLOR_PAYLOAD_SIZE,
+            Op::TextureFromBo => TEXTURE_FROM_BO_PAYLOAD_SIZE,
+            Op::RenderbufferFromBo => RENDERBUFFER_FROM_BO_PAYLOAD_SIZE,
         }
     }
 }
@@ -1363,6 +1403,14 @@ pub enum Command {
     Draw { mode: u32, first: u32, count: u32 },
     /// Five words in this order.
     DrawIndexed { mode: u32, count: u32, type_: u32, buffer: u32, offset: u32 },
+    /// Two words, then the two bit counts as bytes and two zero bytes.
+    SurfaceBo { surface: u32, anchor: u32, depth_bits: u8, stencil_bits: u8 },
+    /// Two words in this order.
+    SurfaceColor { surface: u32, buffer: u32 },
+    /// Two words in this order.
+    TextureFromBo { texture: u32, buffer: u32 },
+    /// Two words in this order.
+    RenderbufferFromBo { renderbuffer: u32, buffer: u32 },
 }
 
 /// `DrawState`'s payload: `draw::STATE_WORDS` little-endian words in field
@@ -1816,6 +1864,14 @@ impl<'a> Encoder<'a> {
             Command::DrawIndexed { mode, count, type_, buffer, offset } => {
                 self.words(Op::DrawIndexed, &[mode, count, type_, buffer, offset])
             }
+            Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits } => {
+                self.words(Op::SurfaceBo, &[surface, anchor, u32::from(depth_bits) | u32::from(stencil_bits) << 8])
+            }
+            Command::SurfaceColor { surface, buffer } => self.words(Op::SurfaceColor, &[surface, buffer]),
+            Command::TextureFromBo { texture, buffer } => self.words(Op::TextureFromBo, &[texture, buffer]),
+            Command::RenderbufferFromBo { renderbuffer, buffer } => {
+                self.words(Op::RenderbufferFromBo, &[renderbuffer, buffer])
+            }
             Command::UniformData(u) => {
                 let mut w = [0u32; 5 + uni::MAX_INLINE as usize];
                 w[..5].copy_from_slice(&[u.program, u.location, u.count, u.type_, u.src]);
@@ -2121,6 +2177,15 @@ impl<'a> RecordIter<'a> {
                 buffer: u32_at(p, 12),
                 offset: u32_at(p, 16),
             },
+            Op::SurfaceBo => {
+                if p[10] != 0 || p[11] != 0 {
+                    return Err(StreamError::BadField { op });
+                }
+                Command::SurfaceBo { surface: u32_at(p, 0), anchor: u32_at(p, 4), depth_bits: p[8], stencil_bits: p[9] }
+            }
+            Op::SurfaceColor => Command::SurfaceColor { surface: u32_at(p, 0), buffer: u32_at(p, 4) },
+            Op::TextureFromBo => Command::TextureFromBo { texture: u32_at(p, 0), buffer: u32_at(p, 4) },
+            Op::RenderbufferFromBo => Command::RenderbufferFromBo { renderbuffer: u32_at(p, 0), buffer: u32_at(p, 4) },
         };
         self.rest = &b[total..];
         Ok(cmd)
@@ -2874,6 +2939,42 @@ mod tests {
         let mut v9 = buf[..n].to_vec();
         v9[4..6].copy_from_slice(&9u16.to_le_bytes());
         assert_eq!(decode(&v9).err(), Some(StreamError::BadVersion));
+    }
+
+    #[test]
+    fn bo_ops_round_trip() {
+        let cmds = [
+            Command::SurfaceBo { surface: 3, anchor: 0, depth_bits: 24, stencil_bits: 8 },
+            Command::SurfaceColor { surface: 3, buffer: 1 },
+            Command::TextureFromBo { texture: 9, buffer: 2 },
+            Command::RenderbufferFromBo { renderbuffer: 4, buffer: 2 },
+        ];
+        let mut buf = [0u8; 256];
+        let mut e = Encoder::new(&mut buf, 6);
+        for c in &cmds {
+            e.command(c).unwrap();
+        }
+        let n = e.finish().unwrap();
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(got, cmds);
+        assert_eq!(n, STREAM_HEADER_SIZE + 4 * RECORD_HEADER_SIZE + 12 + 8 + 8 + 8);
+        // SurfaceBo's two padding bytes are reserved.
+        let mut bad = buf[..n].to_vec();
+        bad[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 10] = 1;
+        let r: Vec<_> = decode(&bad).unwrap().records.collect();
+        assert_eq!(r[0], Err(StreamError::BadField { op: Op::SurfaceBo as u16 }));
+    }
+
+    #[test]
+    fn rejects_version_16_stream() {
+        // v17 adds BO surfaces and EGLImage siblings, which a v16 executor
+        // refused as unknown ops.
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v16 = buf[..n].to_vec();
+        v16[4..6].copy_from_slice(&16u16.to_le_bytes());
+        assert_eq!(decode(&v16).err(), Some(StreamError::BadVersion));
+        assert_eq!(KGPU_STREAM_VERSION, 17);
     }
 
     #[test]

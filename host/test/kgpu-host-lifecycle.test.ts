@@ -1550,7 +1550,7 @@ describe("Task 3 review fixes", () => {
     } as GpuWorkerInit, createNullBackend(), new WebAssembly.Memory({ initial: 1 }), error => failures.push(error));
     let next = 16;
     shell.attach({
-      ge_version: () => 2, ge_interface: () => 5, ge_alloc: (n: number) => { const at = next; next += n; return at; },
+      ge_version: () => 2, ge_interface: () => 6, ge_alloc: (n: number) => { const at = next; next += n; return at; },
       ge_handle: () => 0, ge_poll: () => 0, ge_pending: () => 0, ...exports,
     } as never);
     return { shell, failures };
@@ -1642,7 +1642,7 @@ describe("GPU worker handshake (Task 2 review M4)", () => {
     } as GpuWorkerInit, createNullBackend(), new WebAssembly.Memory({ initial: 1 }), () => {});
     // The same kgpu protocol, but an executor from before the shell
     // interface had a version (slice 5 Task 2), and one of another version.
-    expect(() => shell.attach({ ge_version: () => 2 } as never)).toThrow(/shell interface none, expected 5: a stale/);
-    expect(() => shell.attach({ ge_version: () => 2, ge_interface: () => 2 } as never)).toThrow(/shell interface 2, expected 5/);
+    expect(() => shell.attach({ ge_version: () => 2 } as never)).toThrow(/shell interface none, expected 6: a stale/);
+    expect(() => shell.attach({ ge_version: () => 2, ge_interface: () => 2 } as never)).toThrow(/shell interface 2, expected 6/);
   });
 });

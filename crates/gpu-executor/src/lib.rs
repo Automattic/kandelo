@@ -239,7 +239,7 @@ use backend::{Backend, ReadTarget, Twin};
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
     RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
-    TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
+    TextureImage, TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -285,6 +285,7 @@ const ENOMEM: i32 = neg(Errno::ENOMEM);
 const ENOSPC: i32 = neg(Errno::ENOSPC);
 const ENOTSUP: i32 = neg(Errno::ENOTSUP);
 const EBUSY: i32 = neg(Errno::EBUSY);
+const EACCES: i32 = neg(Errno::EACCES);
 
 /// The most RGBA8 bytes a sub-copy through executor memory reads at once
 /// (module docs). The executor's memory grows to at most 256 MiB
@@ -342,6 +343,22 @@ impl Surfaces {
                 self.names[self.len] = surface;
                 self.len += 1;
             }
+            Command::SurfaceBo { surface, depth_bits, stencil_bits, .. } => {
+                if surface == 0 || !SURFACE_DEPTH_STENCIL.contains(&(depth_bits, stencil_bits)) {
+                    return Err(EINVAL);
+                }
+                if self.position(surface).is_some() {
+                    return Err(EEXIST);
+                }
+                if self.len == MAX_SURFACES_PER_CONTEXT {
+                    return Err(ENOSPC);
+                }
+                self.names[self.len] = surface;
+                self.len += 1;
+            }
+            Command::SurfaceColor { surface, .. } => {
+                self.position(surface).ok_or(ENOENT)?;
+            }
             Command::SurfaceDestroy { surface } => {
                 // The table never holds name 0 (`SurfaceCreate` refuses
                 // it), so destroying 0 is `ENOENT` like any unknown name.
@@ -397,10 +414,273 @@ impl Surfaces {
             | Command::ProgramUse { .. }
             | Command::UniformData(_)
             | Command::DrawState(_)
-            | Command::TextureBind { .. } => {}
+            | Command::TextureBind { .. }
+            | Command::TextureFromBo { .. }
+            | Command::RenderbufferFromBo { .. } => {}
         }
         Ok(())
     }
+}
+
+/// A window surface (stream version 17, ruling G9): the BO that keys its
+/// depth and stencil (the window's idle back, never written), and the BO
+/// its color buffer is now (none until the first `SurfaceColor`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BoSurface {
+    anchor: u32,
+    color: Option<u32>,
+}
+
+/// A context's window surfaces by surface name.
+type BoSurfaces = BTreeMap<u32, BoSurface>;
+
+/// A context's EGLImage siblings (`GL_OES_EGL_image`): object name -> BO.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Siblings {
+    textures: BTreeMap<u32, u32>,
+    renderbuffers: BTreeMap<u32, u32>,
+}
+
+impl Siblings {
+    fn len(&self) -> usize {
+        self.textures.len() + self.renderbuffers.len()
+    }
+}
+
+/// The texture each unit's 2D target holds, as the stream leaves it: a
+/// draw samples a sibling bound there, so it needs the sibling's BO.
+type Units = [u32; draw::UNITS as usize];
+
+/// What planning keeps for the BO rules (stream version 17): the window
+/// surfaces and siblings as the stream leaves them, each unit's 2D
+/// texture, and the BOs the stream's commands write, which zero on fault
+/// clears if the run faults (ruling G4).
+struct BoPlan<'a> {
+    bo_surfaces: Cow<'a, BoSurfaces>,
+    siblings: Cow<'a, Siblings>,
+    units: Units,
+    writes: Vec<u32>,
+}
+
+impl BoPlan<'_> {
+    fn wrote(&mut self, bo: u32) -> Result<(), i32> {
+        if !self.writes.contains(&bo) {
+            self.writes.try_reserve(1).map_err(|_| ENOMEM)?;
+            self.writes.push(bo);
+        }
+        Ok(())
+    }
+}
+
+/// The BO of entry `index` of the submission's table, and its access. The
+/// entry must be a BO entry (`EINVAL` otherwise).
+fn entry_bo(view: &SubmissionView<'_>, index: u32) -> Result<(u32, u32), i32> {
+    let entry = view.buffer(index).ok_or(EINVAL)?;
+    if entry.access & KGPU_ACCESS_BO == 0 {
+        return Err(EINVAL);
+    }
+    Ok((entry.bo, entry.access))
+}
+
+/// BO `bo` is listed in the submission's table, with WRITE if `write`
+/// (ruling G9: a stream touches a BO-backed object only in a submission
+/// that lists its BO, as a Linux execbuffer lists its BOs), else `EACCES`.
+fn listed(view: &SubmissionView<'_>, bo: u32, write: bool) -> Result<(), i32> {
+    let need = if write { KGPU_ACCESS_WRITE } else { KGPU_ACCESS_READ | KGPU_ACCESS_WRITE };
+    for index in 0..view.buffer_count() {
+        if let Some(entry) = view.buffer(index) {
+            if entry.access & KGPU_ACCESS_BO != 0 && entry.bo == bo && entry.access & need != 0 {
+                return Ok(());
+            }
+        }
+    }
+    Err(EACCES)
+}
+
+/// The color BO and the anchor BO of the context's draw target, as the
+/// stream leaves it at this command: a window surface's, or a sibling
+/// attached at a framebuffer object's color attachment (no anchor).
+/// `EINVAL` for a window surface with no color buffer yet.
+fn target_bos(
+    surfaces: &Surfaces,
+    framebuffers: &Framebuffers,
+    plan: &BoPlan<'_>,
+) -> Result<(Option<u32>, Option<u32>), i32> {
+    if framebuffers.bound != 0 {
+        let color = match framebuffers.objects.get(&framebuffers.bound).and_then(|points| points[0]) {
+            Some((fb::TEXTURE, name)) => plan.siblings.textures.get(&name).copied(),
+            Some((fb::RENDERBUFFER, name)) => plan.siblings.renderbuffers.get(&name).copied(),
+            _ => None,
+        };
+        return Ok((color, None));
+    }
+    match plan.bo_surfaces.get(&surfaces.bound) {
+        Some(BoSurface { color: None, .. }) => Err(EINVAL),
+        Some(&BoSurface { anchor, color }) => Ok((color, Some(anchor))),
+        None => Ok((None, None)),
+    }
+}
+
+/// Check one command against the BO rules (stream version 17, module docs)
+/// and apply its effect on the window surfaces and siblings. Every other
+/// table already holds the command's effect.
+#[allow(clippy::too_many_arguments)]
+fn apply_bo(
+    plan: &mut BoPlan<'_>,
+    view: &SubmissionView<'_>,
+    command: &Command,
+    bos: &BTreeMap<u32, Bo>,
+    surfaces: &Surfaces,
+    textures: &Textures,
+    renderbuffers: &Renderbuffers,
+    framebuffers: &Framebuffers,
+) -> Result<(), i32> {
+    let texture_sibling = |plan: &BoPlan<'_>, texture: u32| plan.siblings.textures.get(&texture).copied();
+    match *command {
+        Command::SurfaceBo { surface, anchor, .. } => {
+            let (bo, access) = entry_bo(view, anchor)?;
+            if access & KGPU_ACCESS_READ == 0 {
+                return Err(EACCES);
+            }
+            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor: bo, color: None });
+        }
+        Command::SurfaceColor { surface, buffer } => {
+            let Some(&BoSurface { anchor, .. }) = plan.bo_surfaces.get(&surface) else { return Err(EINVAL) };
+            let (bo, access) = entry_bo(view, buffer)?;
+            if access & KGPU_ACCESS_WRITE == 0 {
+                return Err(EACCES);
+            }
+            // The anchor is the window's identity, never rendered to (G9).
+            let size = |bo: u32| bos.get(&bo).map(|b| (b.width, b.height));
+            if bo == anchor || size(bo).is_none() || size(bo) != size(anchor) {
+                return Err(EINVAL);
+            }
+            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: Some(bo) });
+        }
+        Command::SurfaceDestroy { surface } => {
+            if plan.bo_surfaces.contains_key(&surface) {
+                plan.bo_surfaces.to_mut().remove(&surface);
+            }
+        }
+        Command::SurfaceBind { surface } => {
+            if let Some(&BoSurface { anchor, color }) = plan.bo_surfaces.get(&surface) {
+                listed(view, anchor, false)?;
+                if let Some(color) = color {
+                    listed(view, color, false)?;
+                }
+            }
+        }
+        Command::TextureFromBo { texture, buffer } => {
+            if texture_target(textures, texture)? != tex::TEXTURE_2D {
+                return Err(EINVAL);
+            }
+            let (bo, _) = entry_bo(view, buffer)?;
+            plan.siblings.to_mut().textures.insert(texture, bo);
+        }
+        Command::RenderbufferFromBo { renderbuffer, buffer } => {
+            if !renderbuffers.contains(&renderbuffer) {
+                return Err(ENOENT);
+            }
+            let (bo, _) = entry_bo(view, buffer)?;
+            plan.siblings.to_mut().renderbuffers.insert(renderbuffer, bo);
+        }
+        // Re-specifying a sibling, or destroying it, ends the relation: a
+        // re-specified sibling is a fresh object (OES_EGL_image's orphaning).
+        Command::TextureImage(TextureImage { texture, .. })
+        | Command::TextureCopy(kgpu_stream::TextureCopy { texture, .. })
+        | Command::TextureDestroy { texture } => {
+            if let Command::TextureCopy(_) = command {
+                let (color, anchor) = target_bos(surfaces, framebuffers, plan)?;
+                for bo in color.into_iter().chain(anchor) {
+                    listed(view, bo, false)?;
+                }
+            }
+            if texture_sibling(plan, texture).is_some() {
+                plan.siblings.to_mut().textures.remove(&texture);
+            }
+            if matches!(command, Command::TextureDestroy { .. }) {
+                for unit in plan.units.iter_mut().filter(|t| **t == texture) {
+                    *unit = 0;
+                }
+            }
+        }
+        Command::RenderbufferStorage { renderbuffer, .. } | Command::RenderbufferDestroy { renderbuffer } => {
+            if plan.siblings.renderbuffers.contains_key(&renderbuffer) {
+                plan.siblings.to_mut().renderbuffers.remove(&renderbuffer);
+            }
+        }
+        Command::TextureSubImage(TextureSubImage { texture, .. }) => {
+            if let Some(bo) = texture_sibling(plan, texture) {
+                listed(view, bo, true)?;
+                plan.wrote(bo)?;
+            }
+        }
+        Command::TextureCopySub(t) => {
+            let (color, anchor) = target_bos(surfaces, framebuffers, plan)?;
+            for bo in color.into_iter().chain(anchor) {
+                listed(view, bo, false)?;
+            }
+            if let Some(bo) = texture_sibling(plan, t.texture) {
+                listed(view, bo, true)?;
+                plan.wrote(bo)?;
+            }
+        }
+        // A sibling's levels past 0 would live in the BO's shared texture,
+        // changing every other sibling: the guest driver refuses it.
+        Command::GenerateMipmap { texture } => {
+            if texture_sibling(plan, texture).is_some() {
+                return Err(EINVAL);
+            }
+        }
+        Command::TextureParam { texture, .. } => {
+            if let Some(bo) = texture_sibling(plan, texture) {
+                listed(view, bo, false)?;
+            }
+        }
+        Command::TextureBind { unit, target, texture } => {
+            if target == tex::TEXTURE_2D {
+                plan.units[unit as usize] = texture;
+                if let Some(bo) = texture_sibling(plan, texture) {
+                    listed(view, bo, false)?;
+                }
+            }
+        }
+        Command::FramebufferAttach(a) => {
+            let sibling = match a.kind {
+                fb::TEXTURE => texture_sibling(plan, a.name),
+                fb::RENDERBUFFER => plan.siblings.renderbuffers.get(&a.name).copied(),
+                _ => None,
+            };
+            if let Some(bo) = sibling {
+                listed(view, bo, false)?;
+            }
+        }
+        Command::Clear { .. } | Command::Draw { .. } | Command::DrawIndexed { .. } => {
+            let (color, anchor) = target_bos(surfaces, framebuffers, plan)?;
+            if let Some(anchor) = anchor {
+                listed(view, anchor, false)?;
+            }
+            if let Some(color) = color {
+                listed(view, color, true)?;
+                plan.wrote(color)?;
+            }
+            if !matches!(command, Command::Clear { .. }) && !plan.siblings.textures.is_empty() {
+                for i in 0..plan.units.len() {
+                    if let Some(bo) = texture_sibling(plan, plan.units[i]) {
+                        listed(view, bo, false)?;
+                    }
+                }
+            }
+        }
+        Command::ReadPixels { .. } => {
+            let (color, anchor) = target_bos(surfaces, framebuffers, plan)?;
+            for bo in color.into_iter().chain(anchor) {
+                listed(view, bo, false)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// A context's textures: name -> target.
@@ -825,6 +1105,11 @@ struct Live {
     /// Each live program's uniform locations and their types, from its
     /// interface table: what a `UniformData` may name.
     locations: Locations,
+    /// The window surfaces, EGLImage siblings and each unit's 2D texture
+    /// (stream version 17).
+    bo_surfaces: BoSurfaces,
+    siblings: Siblings,
+    units: Units,
     /// The persistent bytes these tables are accounted at (Ruling F9).
     footprint: usize,
 }
@@ -1001,6 +1286,10 @@ struct Run {
 /// `GE_INTERFACE_VERSION` in `host/src/kgpu/gpu-worker.ts`, which
 /// `build-wasm.sh` checks against the built module.
 ///
+/// 6: `surface_bo`, `surface_color`, `zero_bo`, `texture_from_bo` and
+/// `renderbuffer_from_bo` (slice 5 Task 7, BO surfaces, siblings and zero
+/// on fault).
+///
 /// 5: `bo_create` and `bo_destroy` (slice 5 Task 6, kgpu BOs).
 ///
 /// 1: protocol 2's fences (slice 5 Task 1). 2: readbacks named by
@@ -1009,7 +1298,7 @@ struct Run {
 /// capacity (Task 3). 4: `ge_handle` writes every completion a record
 /// decided, up to its capacity, and answers `-EFAULT` rather than drop
 /// one (Task 3 review M7).
-pub const GE_INTERFACE_VERSION: u32 = 5;
+pub const GE_INTERFACE_VERSION: u32 = 6;
 
 /// Encode `done` into `out`, whole completions from the start; the bytes
 /// written, or `None` (writing nothing) if they do not all fit: a dropped
@@ -1306,13 +1595,33 @@ impl<B: Backend> Executor<B> {
     /// a failure inside a record (`fail`).
     fn fault_run(&mut self, context: u32, run: Run, seqno: u64, status: i32) -> Completion {
         let _written_by = run;
-        // Task 7 zeroes what the run wrote into these, in a device run,
-        // before the fault is reported.
         let write_bos = core::mem::take(&mut self.run_write_bos);
+        if !write_bos.is_empty() {
+            // Zero on fault (ruling G4): in a device run, before anything
+            // else runs (another context's record, the presenter, a
+            // readback post), so nothing the faulted run wrote into a BO
+            // another reader shares is ever seen. Contents after a fault
+            // are undefined, as after a Linux GPU reset; zero is chosen.
+            let zeroed = self.device_run(|exec| {
+                exec.issued();
+                let mut result = Ok(());
+                for &bo in &write_bos {
+                    if exec.bos.get(&bo).is_some_and(|b| b.stored) {
+                        result = result.and(exec.backend.zero_bo(bo));
+                    }
+                }
+                result
+            });
+            if let Err(status) = zeroed {
+                self.backend.diag(&alloc::format!(
+                    "kgpu: zeroing the BOs context {context}'s faulted run wrote failed: {}",
+                    errno_name(status)
+                ));
+                self.device_fault = true;
+            }
+        }
         #[cfg(test)]
         self.faulted_write_bos.push((context, write_bos));
-        #[cfg(not(test))]
-        drop(write_bos);
         self.fault(context, seqno, status)
     }
 
@@ -1658,6 +1967,9 @@ impl<B: Backend> Executor<B> {
                         framebuffers: Framebuffers::default(),
                         programs: Programs::default(),
                         locations: Locations::new(),
+                        bo_surfaces: BoSurfaces::new(),
+                        siblings: Siblings::default(),
+                        units: [0; draw::UNITS as usize],
                         footprint: bytes,
                     }),
                 );
@@ -1724,20 +2036,13 @@ impl<B: Backend> Executor<B> {
 
     fn submit(&mut self, view: &SubmissionView<'_>, stream: &[u8]) -> Completion {
         let h = view.header;
-        // The BOs the submission lists (ruling G9). Its WRITE ones join the
-        // run's record before any of its commands runs, so a fault anywhere
-        // in the run covers them (zero on fault, Task 7).
+        // The BOs the submission lists (ruling G9): each must be in the
+        // device table, with storage.
         match self.listed_bos(view) {
             Ok(listed) if listed.iter().any(|(bo, _)| !self.bos[bo].stored) => {
                 return self.fail(h.context, h.seqno, ENOMEM);
             }
-            Ok(listed) => {
-                for (bo, access) in listed {
-                    if access & KGPU_ACCESS_WRITE != 0 && !self.run_write_bos.contains(&bo) {
-                        self.run_write_bos.push(bo);
-                    }
-                }
-            }
+            Ok(_) => {}
             Err(bo) => {
                 self.backend.diag(&alloc::format!(
                     "kgpu: context {} seqno {} lists BO {bo}, which the device does not hold",
@@ -1751,9 +2056,12 @@ impl<B: Backend> Executor<B> {
             None => return completion(CompletionKind::ContextLost, h, ENOENT),
             Some(State::Lost) => return completion(CompletionKind::ContextLost, h, EIO),
             Some(State::Live(_)) if self.backend.is_lost() => Err(EIO),
-            Some(State::Live(live)) => plan(view, stream, live),
+            Some(State::Live(live)) => plan(view, stream, live, &self.bos),
         };
-        let Planned { commands, surfaces, textures, buffers, renderbuffers, framebuffers, programs } = match planned {
+        let Planned {
+            commands, surfaces, textures, buffers, renderbuffers, framebuffers, programs, bo_surfaces, siblings, units,
+            writes,
+        } = match planned {
             Ok(planned) => planned,
             Err(status) => return self.fail(h.context, h.seqno, status),
         };
@@ -1797,12 +2105,24 @@ impl<B: Backend> Executor<B> {
                     programs.as_ref().unwrap_or(&live.programs),
                     &Locations::new(),
                 );
-                (live.footprint, tables + locations.max(0) as usize)
+                let bo_tables = TABLE_ENTRY_BYTES
+                    * (bo_surfaces.as_ref().unwrap_or(&live.bo_surfaces).len()
+                        + siblings.as_ref().unwrap_or(&live.siblings).len());
+                (live.footprint, tables + bo_tables + locations.max(0) as usize)
             }
             _ => (0, 0),
         };
         if self.persistent - old + new > self.ceiling {
             return self.fail(h.context, h.seqno, ENOMEM);
+        }
+        // The BOs the stream writes join the run's record before any of its
+        // commands runs, so a fault anywhere in the run covers them (zero
+        // on fault, ruling G4). Recorded once per stream, at planning, so
+        // a draw into a listed BO costs no more than any other.
+        for bo in writes {
+            if !self.run_write_bos.contains(&bo) {
+                self.run_write_bos.push(bo);
+            }
         }
         let mut stores = match self.contexts.get_mut(&h.context) {
             Some(State::Live(live)) => core::mem::take(&mut live.stores),
@@ -1834,6 +2154,13 @@ impl<B: Backend> Executor<B> {
             if let Some(programs) = programs {
                 live.programs = programs;
             }
+            if let Some(bo_surfaces) = bo_surfaces {
+                live.bo_surfaces = bo_surfaces;
+            }
+            if let Some(siblings) = siblings {
+                live.siblings = siblings;
+            }
+            live.units = units;
             for (program, locations) in location_changes {
                 match locations {
                     Some(locations) => live.locations.insert(program, locations),
@@ -2074,6 +2401,25 @@ impl<B: Backend> Executor<B> {
                 }
                 Command::FramebufferBind { framebuffer } => {
                     self.backend.bind_framebuffer(context, framebuffer)
+                }
+                Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits } => {
+                    let bo = view.buffer(anchor).ok_or(EPROTO)?.bo;
+                    let info = *self.bos.get(&bo).ok_or(EPROTO)?;
+                    self.backend
+                        .surface_bo(context, surface, bo, info.width, info.height, info.rgb_only, depth_bits, stencil_bits)
+                        .map_err(errno)?;
+                }
+                Command::SurfaceColor { surface, buffer } => {
+                    let bo = view.buffer(buffer).ok_or(EPROTO)?.bo;
+                    self.backend.surface_color(context, surface, bo).map_err(errno)?;
+                }
+                Command::TextureFromBo { texture, buffer } => {
+                    let bo = view.buffer(buffer).ok_or(EPROTO)?.bo;
+                    self.backend.texture_from_bo(context, texture, bo).map_err(errno)?;
+                }
+                Command::RenderbufferFromBo { renderbuffer, buffer } => {
+                    let bo = view.buffer(buffer).ok_or(EPROTO)?.bo;
+                    self.backend.renderbuffer_from_bo(context, renderbuffer, bo).map_err(errno)?;
                 }
             }
         }
@@ -2368,6 +2714,10 @@ fn command_op(command: &Command) -> Op {
         Command::TextureBind { .. } => Op::TextureBind,
         Command::Draw { .. } => Op::Draw,
         Command::DrawIndexed { .. } => Op::DrawIndexed,
+        Command::SurfaceBo { .. } => Op::SurfaceBo,
+        Command::SurfaceColor { .. } => Op::SurfaceColor,
+        Command::TextureFromBo { .. } => Op::TextureFromBo,
+        Command::RenderbufferFromBo { .. } => Op::RenderbufferFromBo,
     }
 }
 
@@ -2381,6 +2731,11 @@ struct Planned {
     renderbuffers: Option<Renderbuffers>,
     framebuffers: Option<Framebuffers>,
     programs: Option<Programs>,
+    bo_surfaces: Option<BoSurfaces>,
+    siblings: Option<Siblings>,
+    units: Units,
+    /// The BOs the stream's commands write (zero on fault, ruling G4).
+    writes: Vec<u32>,
 }
 
 /// The table a `Cow` holds if it was changed.
@@ -2394,8 +2749,14 @@ fn changed<T: Clone>(table: Cow<'_, T>) -> Option<T> {
 /// Decode and validate a whole stream into commands, or refuse it.
 /// `live` holds the context's tables before the stream; the tables the
 /// stream leaves are returned for the caller to keep once it has run.
-fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned, i32> {
+fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live, bos: &BTreeMap<u32, Bo>) -> Result<Planned, i32> {
     let mut surfaces = live.surfaces;
+    let mut bo_plan = BoPlan {
+        bo_surfaces: Cow::Borrowed(&live.bo_surfaces),
+        siblings: Cow::Borrowed(&live.siblings),
+        units: live.units,
+        writes: Vec::new(),
+    };
     let mut textures = Cow::Borrowed(&live.textures);
     let mut buffers = Cow::Borrowed(&live.buffers);
     let mut renderbuffers = Cow::Borrowed(&live.renderbuffers);
@@ -2436,6 +2797,7 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
         apply_buffer(&mut buffers, &command)?;
         apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, &mut commands)?;
         apply_program(&mut programs, view, &command, &mut interface_bytes)?;
+        apply_bo(&mut bo_plan, view, &command, bos, &surfaces, &textures, &renderbuffers, &framebuffers)?;
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
         at += RECORD_HEADER_SIZE + command_op(&command).payload_size() as usize;
@@ -2448,6 +2810,10 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live) -> Result<Planned
         renderbuffers: changed(renderbuffers),
         framebuffers: changed(framebuffers),
         programs: changed(programs),
+        bo_surfaces: changed(bo_plan.bo_surfaces),
+        siblings: changed(bo_plan.siblings),
+        units: bo_plan.units,
+        writes: bo_plan.writes,
     })
 }
 
@@ -2477,7 +2843,11 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         | Command::FramebufferBind { .. }
         | Command::ProgramCreate(_)
         | Command::ProgramDestroy { .. }
-        | Command::ProgramUse { .. } => {}
+        | Command::ProgramUse { .. }
+        | Command::SurfaceBo { .. }
+        | Command::SurfaceColor { .. }
+        | Command::TextureFromBo { .. }
+        | Command::RenderbufferFromBo { .. } => {}
         Command::BufferData { size, src, .. } => {
             if src != buf::NO_SOURCE {
                 source_holds(view, src, u64::from(size))?;

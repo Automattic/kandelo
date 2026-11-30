@@ -388,8 +388,29 @@ pub trait Backend {
     /// row first. The executor calls it in a device run, so a platform
     /// refusal (out of memory) faults the device, never a context.
     fn bo_create(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool) -> Result<(), i32>;
-    /// Free BO `bo`'s storage; no record names it again.
+    /// Free BO `bo`'s storage, and any window depth and stencil storage
+    /// it anchors; no record names it again.
     fn bo_destroy(&mut self, bo: u32);
+    /// Make `surface` of `context` a window surface (stream version 17):
+    /// no color buffer until `surface_color`, and depth and stencil of
+    /// `depth_bits` and `stencil_bits` from device storage keyed by
+    /// (`anchor_bo`, the bits), of the anchor's `width` x `height`, made at
+    /// its first use and shared by every surface with that key.
+    #[allow(clippy::too_many_arguments)]
+    fn surface_bo(&mut self, context: u32, surface: u32, anchor_bo: u32, width: u32, height: u32,
+        rgb_only: bool, depth_bits: u8, stencil_bits: u8) -> Result<(), i32>;
+    /// Window surface `surface`'s color buffer becomes BO `bo`'s storage:
+    /// draws, clears and reads with it bound go straight to the BO.
+    fn surface_color(&mut self, context: u32, surface: u32, bo: u32) -> Result<(), i32>;
+    /// Zero BO `bo`, which a faulted run wrote (ruling G4): every channel,
+    /// whatever write masks or scissor any context set.
+    fn zero_bo(&mut self, bo: u32) -> Result<(), i32>;
+    /// Texture `texture` of `context` (2D) becomes a sibling of BO `bo`:
+    /// its level 0 is the BO's storage, sampled with the texture's own
+    /// parameters. Re-specifying or destroying the texture ends it.
+    fn texture_from_bo(&mut self, context: u32, texture: u32, bo: u32) -> Result<(), i32>;
+    /// Renderbuffer `renderbuffer` of `context` becomes a sibling of `bo`.
+    fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32>;
 }
 
 /// The backend for a host with no renderer (Node without an
@@ -550,6 +571,21 @@ impl Backend for NullBackend {
         Ok(())
     }
     fn bo_destroy(&mut self, _: u32) {}
+    fn surface_bo(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: bool, _: u8, _: u8) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
+    fn surface_color(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
+    fn zero_bo(&mut self, _: u32) -> Result<(), i32> {
+        Ok(())
+    }
+    fn texture_from_bo(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
+    fn renderbuffer_from_bo(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
 }
 
 /// One backend call, as `RecordingBackend` saw it.
@@ -827,6 +863,34 @@ pub enum Call {
     BoDestroy {
         bo: u32,
     },
+    SurfaceBo {
+        context: u32,
+        surface: u32,
+        anchor: u32,
+        width: u32,
+        height: u32,
+        rgb_only: bool,
+        depth_bits: u8,
+        stencil_bits: u8,
+    },
+    SurfaceColor {
+        context: u32,
+        surface: u32,
+        bo: u32,
+    },
+    ZeroBo {
+        bo: u32,
+    },
+    TextureFromBo {
+        context: u32,
+        texture: u32,
+        bo: u32,
+    },
+    RenderbufferFromBo {
+        context: u32,
+        renderbuffer: u32,
+        bo: u32,
+    },
 }
 
 /// Records every call so native tests can assert the exact sequence the
@@ -860,6 +924,8 @@ pub struct RecordingBackend {
     pub uniform_result: Result<(), i32>,
     /// What `bo_create` answers (after recording the call).
     pub bo_create_result: Result<(), i32>,
+    /// What `zero_bo` answers (after recording the call).
+    pub zero_bo_result: Result<(), i32>,
     /// `create_program` marks the renderer lost.
     pub lose_on_create_program: bool,
     /// The memory group's backing as `read_guest` reads it, from offset 0.
@@ -910,6 +976,7 @@ impl RecordingBackend {
             create_program_result: Ok(()),
             uniform_result: Ok(()),
             bo_create_result: Ok(()),
+            zero_bo_result: Ok(()),
             lose_on_create_program: false,
             guest: Vec::new(),
             parameters: Vec::new(),
@@ -1220,6 +1287,23 @@ impl Backend for RecordingBackend {
     }
     fn bo_destroy(&mut self, bo: u32) {
         let _ = self.record(Call::BoDestroy { bo });
+    }
+    fn surface_bo(&mut self, context: u32, surface: u32, anchor: u32, width: u32, height: u32, rgb_only: bool,
+        depth_bits: u8, stencil_bits: u8) -> Result<(), i32> {
+        self.record(Call::SurfaceBo { context, surface, anchor, width, height, rgb_only, depth_bits, stencil_bits })
+    }
+    fn surface_color(&mut self, context: u32, surface: u32, bo: u32) -> Result<(), i32> {
+        self.record(Call::SurfaceColor { context, surface, bo })
+    }
+    fn zero_bo(&mut self, bo: u32) -> Result<(), i32> {
+        self.record(Call::ZeroBo { bo })?;
+        self.zero_bo_result
+    }
+    fn texture_from_bo(&mut self, context: u32, texture: u32, bo: u32) -> Result<(), i32> {
+        self.record(Call::TextureFromBo { context, texture, bo })
+    }
+    fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32> {
+        self.record(Call::RenderbufferFromBo { context, renderbuffer, bo })
     }
     fn fence_insert(&mut self) -> Result<u32, i32> {
         if let Some(status) = self.fence_insert_result {

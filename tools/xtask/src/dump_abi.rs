@@ -6124,6 +6124,10 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_TEXTURE_BIND", Op::TextureBind as u32),
         ("KGPU_OP_DRAW", Op::Draw as u32),
         ("KGPU_OP_DRAW_INDEXED", Op::DrawIndexed as u32),
+        ("KGPU_OP_SURFACE_BO", Op::SurfaceBo as u32),
+        ("KGPU_OP_SURFACE_COLOR", Op::SurfaceColor as u32),
+        ("KGPU_OP_TEXTURE_FROM_BO", Op::TextureFromBo as u32),
+        ("KGPU_OP_RENDERBUFFER_FROM_BO", Op::RenderbufferFromBo as u32),
         ("KGPU_DRAW_FLAG_BLEND", kgpu_stream::draw::FLAG_BLEND),
         ("KGPU_DRAW_FLAG_DEPTH_TEST", kgpu_stream::draw::FLAG_DEPTH_TEST),
         ("KGPU_DRAW_FLAG_STENCIL_TEST", kgpu_stream::draw::FLAG_STENCIL_TEST),
@@ -6196,6 +6200,18 @@ fn render_kgpu_stream_header() -> String {
          \tuint16_t reserved;\n\
          };\n\
          struct __attribute__((packed)) kgpu_surface_destroy { uint32_t surface; };\n\
+         /* Version 17: a window surface whose depth and stencil are keyed by the\n\
+         \x20* BO of READ BO entry `anchor`; no color until kgpu_surface_color. */\n\
+         struct __attribute__((packed)) kgpu_surface_bo {\n\
+         \tuint32_t surface, anchor;\n\
+         \tuint8_t depth_bits, stencil_bits;\n\
+         \tuint16_t reserved;\n\
+         };\n\
+         /* The surface's color becomes the BO of WRITE BO entry `buffer`. */\n\
+         struct __attribute__((packed)) kgpu_surface_color { uint32_t surface, buffer; };\n\
+         /* The object becomes a sibling of the BO of BO entry `buffer`. */\n\
+         struct __attribute__((packed)) kgpu_texture_from_bo { uint32_t texture, buffer; };\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_from_bo { uint32_t renderbuffer, buffer; };\n\
          /* Make `surface` the draw and read surface; 0 = none. */\n\
          struct __attribute__((packed)) kgpu_surface_bind { uint32_t surface; };\n\
          /* Clear-time state: `present` (KGPU_STATE_*) says which fields are set;\n\
@@ -6300,6 +6316,10 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_surface_create", SURFACE_CREATE_PAYLOAD_SIZE),
         ("kgpu_surface_destroy", SURFACE_DESTROY_PAYLOAD_SIZE),
         ("kgpu_surface_bind", SURFACE_BIND_PAYLOAD_SIZE),
+        ("kgpu_surface_bo", kgpu_stream::SURFACE_BO_PAYLOAD_SIZE),
+        ("kgpu_surface_color", kgpu_stream::SURFACE_COLOR_PAYLOAD_SIZE),
+        ("kgpu_texture_from_bo", kgpu_stream::TEXTURE_FROM_BO_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_from_bo", kgpu_stream::RENDERBUFFER_FROM_BO_PAYLOAD_SIZE),
         ("kgpu_set_state", SET_STATE_PAYLOAD_SIZE),
         ("kgpu_texture_create", TEXTURE_CREATE_PAYLOAD_SIZE),
         ("kgpu_texture_destroy", TEXTURE_DESTROY_PAYLOAD_SIZE),
