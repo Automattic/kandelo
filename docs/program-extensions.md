@@ -381,9 +381,11 @@ the third reset in the trailing 60 s of host monotonic time
 else -1, and the device stays down. The kernel worker's `KgpuHost` only
 obeys it: after the delay it starts a new GPU worker and sets the renderer
 once that worker is ready, and the kernel then replays the device state to
-it. In slice 5 Task 4 that replay covers contexts, which need nothing: every
-context of the dead executor is lost, and a guest that wants one again
-creates it. Until the renderer is set again, context creation answers
+it: every live kgpu BO is created again with zeroed contents, as VRAM is
+lost in a Linux GPU reset, then the current display state is applied.
+Contexts are not replayed: every context of the dead executor is lost, and
+a guest that wants one again creates it. Until the renderer is set again,
+context creation answers
 `-19`. `BrowserKernel.restartGpu()` and `NodeKernelHost.restartGpu()` are
 the manual restart for a device the kernel kept down.
 
