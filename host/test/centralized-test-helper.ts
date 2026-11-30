@@ -319,6 +319,11 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
           : mount
       ),
     enableTcpNetwork: options.enableTcpNetwork,
+    // KANDELO_TEST_KGPU_DISPLAY=1: a kgpu display machine here too, as in
+    // `runOnMainThread` below. These programs are not memory-group
+    // modules, so no GPU worker can serve them: the device stays down and
+    // the down-mode timer completes flips (Task 8a).
+    ...(process.env.KANDELO_TEST_KGPU_DISPLAY === "1" ? { kgpuDisplay: {} } : {}),
     onStdout: (_pid: number, data: Uint8Array) => {
       stdout += new TextDecoder().decode(data);
       stdoutChunks.push(new Uint8Array(data));
