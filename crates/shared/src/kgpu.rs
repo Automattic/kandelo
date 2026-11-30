@@ -245,6 +245,174 @@ impl BoDestroyPayload {
     }
 }
 
+/// A `DisplayOp` buffer index that names no buffer: a cursor plane that is
+/// hidden, or a CPU scanout whose BO has no memory-group storage the GPU
+/// worker could read (it scans out black).
+pub const DISPLAY_BUFFER_NONE: u32 = u32::MAX;
+
+/// The gamma LUT a `DisplayOp::Gamma` carries: `GAMMA_SIZE` red entries,
+/// then as many green and blue (the KMS color stage, `kms::GAMMA_SIZE`).
+pub const DISPLAY_GAMMA_ENTRIES: usize = 256;
+
+/// The largest `DisplayOp` payload: a gamma update.
+pub const DISPLAY_OP_MAX_SIZE: usize = 12 + DISPLAY_GAMMA_ENTRIES * 3 * 2;
+
+const DISPLAY_SCANOUT: u32 = 1;
+const DISPLAY_DARK: u32 = 2;
+const DISPLAY_GAMMA: u32 = 3;
+const DISPLAY_CURSOR: u32 = 4;
+const SCANOUT_KGPU: u32 = 1;
+const SCANOUT_CPU: u32 = 2;
+
+/// What a CRTC's primary plane scans out (slice 5 Task 8a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanoutSource {
+    /// A kgpu BO: `buffer` indexes the record's buffer table, a BO entry.
+    Kgpu { buffer: u32 },
+    /// A CPU BO, read by the presenter from the record's buffer `buffer`
+    /// (its READ extents), laid out as ADDFB2 gave it.
+    Cpu { buffer: u32, fourcc: u32, pitch: u32, offset: u32 },
+}
+
+/// One KMS display effect, the payload of a `SubmissionKind::Display`
+/// record (slice 5 Task 8a). The kernel's commit engine queues these on a
+/// kgpu display machine (ruling G1) where it otherwise calls the
+/// `host_kms_*` imports; the executor applies them to its device CRTC
+/// state at its next vblank. The record's header names no context, and
+/// its `seqno` is the kernel's display sequence, from 1.
+///
+/// Wire layout (little-endian u32 words; `i32` fields as two's
+/// complement):
+///
+/// ```text
+/// Scanout  { op 1, crtc, kind (1 kgpu, 2 cpu), buffer, fourcc, pitch,
+///            offset, src_x, src_y, src_w, src_h, mode_w, mode_h }     52
+/// Dark     { op 2, crtc }                                              8
+/// Gamma    { op 3, crtc, entries (0 | 256), lut [u16; 768] }        1548
+/// Cursor   { op 4, crtc, buffer, width, height, x, y, hot_x, hot_y }  36
+/// ```
+///
+/// A kgpu scanout's `fourcc`, `pitch` and `offset` are 0: device storage
+/// has no byte layout. A gamma update with no LUT (`entries` 0) carries a
+/// zero LUT, so every payload of a kind has one size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayOp {
+    Scanout {
+        crtc: u32,
+        source: ScanoutSource,
+        /// The viewport of the framebuffer the CRTC shows: x, y, w, h.
+        src: [u32; 4],
+        /// The CRTC's mode: hdisplay, vdisplay.
+        mode: [u32; 2],
+    },
+    /// The CRTC is off: nothing is scanned out.
+    Dark { crtc: u32 },
+    /// The color stage's LUT, or none (colors pass through).
+    Gamma { crtc: u32, lut: Option<[u16; DISPLAY_GAMMA_ENTRIES * 3]> },
+    /// The cursor plane: its image (`buffer`, or `DISPLAY_BUFFER_NONE`
+    /// when hidden), size, position and hotspot.
+    Cursor { crtc: u32, buffer: u32, width: u32, height: u32, x: i32, y: i32, hot_x: i32, hot_y: i32 },
+}
+
+impl DisplayOp {
+    pub fn crtc(&self) -> u32 {
+        match *self {
+            Self::Scanout { crtc, .. } | Self::Dark { crtc } | Self::Gamma { crtc, .. } | Self::Cursor { crtc, .. } => crtc,
+        }
+    }
+
+    /// Encode into `out` (at least `DISPLAY_OP_MAX_SIZE` bytes); returns
+    /// the bytes written.
+    pub fn encode(&self, out: &mut [u8; DISPLAY_OP_MAX_SIZE]) -> usize {
+        let mut words = [0u32; 13];
+        let n = match *self {
+            Self::Scanout { crtc, source, src, mode } => {
+                let (kind, buffer, fourcc, pitch, offset) = match source {
+                    ScanoutSource::Kgpu { buffer } => (SCANOUT_KGPU, buffer, 0, 0, 0),
+                    ScanoutSource::Cpu { buffer, fourcc, pitch, offset } => (SCANOUT_CPU, buffer, fourcc, pitch, offset),
+                };
+                words = [DISPLAY_SCANOUT, crtc, kind, buffer, fourcc, pitch, offset, src[0], src[1], src[2], src[3], mode[0], mode[1]];
+                13
+            }
+            Self::Dark { crtc } => {
+                words[..2].copy_from_slice(&[DISPLAY_DARK, crtc]);
+                2
+            }
+            Self::Gamma { crtc, lut } => {
+                words[..3].copy_from_slice(&[DISPLAY_GAMMA, crtc, if lut.is_some() { DISPLAY_GAMMA_ENTRIES as u32 } else { 0 }]);
+                for (at, v) in lut.unwrap_or([0; DISPLAY_GAMMA_ENTRIES * 3]).iter().enumerate() {
+                    out[12 + at * 2..14 + at * 2].copy_from_slice(&v.to_le_bytes());
+                }
+                3
+            }
+            Self::Cursor { crtc, buffer, width, height, x, y, hot_x, hot_y } => {
+                words[..9].copy_from_slice(&[DISPLAY_CURSOR, crtc, buffer, width, height, x as u32, y as u32, hot_x as u32, hot_y as u32]);
+                9
+            }
+        };
+        for (i, w) in words[..n].iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        if matches!(self, Self::Gamma { .. }) { DISPLAY_OP_MAX_SIZE } else { n * 4 }
+    }
+
+    /// The op, if `bytes` is exactly one the kernel could have sent: a
+    /// known op at its size, a nonzero CRTC, a known scanout kind, and a
+    /// gamma size of 0 (with a zero LUT) or 256.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let w = |i: usize| -> Option<u32> {
+            Some(u32::from_le_bytes(bytes.get(i * 4..i * 4 + 4)?.try_into().ok()?))
+        };
+        let (op, crtc) = (w(0)?, w(1)?);
+        if crtc == 0 {
+            return None;
+        }
+        let size = match op {
+            DISPLAY_SCANOUT => 52,
+            DISPLAY_DARK => 8,
+            DISPLAY_GAMMA => DISPLAY_OP_MAX_SIZE,
+            DISPLAY_CURSOR => 36,
+            _ => return None,
+        };
+        if bytes.len() != size {
+            return None;
+        }
+        Some(match op {
+            DISPLAY_SCANOUT => {
+                let buffer = w(3)?;
+                let source = match w(2)? {
+                    SCANOUT_KGPU if w(4)? == 0 && w(5)? == 0 && w(6)? == 0 => ScanoutSource::Kgpu { buffer },
+                    SCANOUT_CPU => ScanoutSource::Cpu { buffer, fourcc: w(4)?, pitch: w(5)?, offset: w(6)? },
+                    _ => return None,
+                };
+                Self::Scanout { crtc, source, src: [w(7)?, w(8)?, w(9)?, w(10)?], mode: [w(11)?, w(12)?] }
+            }
+            DISPLAY_DARK => Self::Dark { crtc },
+            DISPLAY_GAMMA => {
+                let mut lut = [0u16; DISPLAY_GAMMA_ENTRIES * 3];
+                for (at, v) in lut.iter_mut().enumerate() {
+                    *v = u16::from_le_bytes([bytes[12 + at * 2], bytes[13 + at * 2]]);
+                }
+                match w(2)? {
+                    0 if lut.iter().all(|&v| v == 0) => Self::Gamma { crtc, lut: None },
+                    n if n as usize == DISPLAY_GAMMA_ENTRIES => Self::Gamma { crtc, lut: Some(lut) },
+                    _ => return None,
+                }
+            }
+            _ => Self::Cursor {
+                crtc,
+                buffer: w(2)?,
+                width: w(3)?,
+                height: w(4)?,
+                x: w(5)? as i32,
+                y: w(6)? as i32,
+                hot_x: w(7)? as i32,
+                hot_y: w(8)? as i32,
+            },
+        })
+    }
+}
+
 /// The device storage a kgpu BO of DRM `fourcc` has (slice 5 ruling G9):
 /// `Some(false)` for `ARGB8888` and `ABGR8888` (WebGL `RGBA8`),
 /// `Some(true)` for `XRGB8888` and `XBGR8888` (`RGB8`, so sampling reads
@@ -1063,6 +1231,77 @@ mod tests {
         assert_eq!(kgpu_bo_rgb_only(0x3432_5258), Some(true)); // XRGB8888
         assert_eq!(kgpu_bo_rgb_only(0x3432_4258), Some(true)); // XBGR8888
         assert_eq!(kgpu_bo_rgb_only(0x3631_4752), None); // RGB565
+    }
+
+    /// Display payloads (slice 5 Task 8a) round-trip, each at its exact
+    /// size, and decode only what the kernel could have sent.
+    #[test]
+    fn display_ops_round_trip_and_refuse_what_the_kernel_never_sends() {
+        let mut lut = [0u16; 768];
+        for (i, v) in lut.iter_mut().enumerate() {
+            *v = (i as u16).wrapping_mul(85);
+        }
+        let ops = [
+            DisplayOp::Scanout {
+                crtc: 1,
+                source: ScanoutSource::Kgpu { buffer: 0 },
+                src: [0, 0, 640, 480],
+                mode: [640, 480],
+            },
+            DisplayOp::Scanout {
+                crtc: 1,
+                source: ScanoutSource::Cpu { buffer: 2, fourcc: 0x3432_5258, pitch: 2560, offset: 64 },
+                src: [8, 4, 320, 200],
+                mode: [320, 200],
+            },
+            DisplayOp::Scanout {
+                crtc: 1,
+                source: ScanoutSource::Cpu { buffer: DISPLAY_BUFFER_NONE, fourcc: 0x3432_5258, pitch: 2560, offset: 0 },
+                src: [0, 0, 640, 480],
+                mode: [640, 480],
+            },
+            DisplayOp::Dark { crtc: 1 },
+            DisplayOp::Gamma { crtc: 1, lut: Some(lut) },
+            DisplayOp::Gamma { crtc: 1, lut: None },
+            DisplayOp::Cursor { crtc: 1, buffer: 1, width: 64, height: 64, x: -3, y: 7, hot_x: 2, hot_y: 5 },
+            DisplayOp::Cursor { crtc: 1, buffer: DISPLAY_BUFFER_NONE, width: 0, height: 0, x: 10, y: 20, hot_x: 0, hot_y: 0 },
+        ];
+        for op in ops {
+            let mut out = [0u8; DISPLAY_OP_MAX_SIZE];
+            let n = op.encode(&mut out);
+            assert!(n <= KGPU_MAX_PAYLOAD as usize && n % 4 == 0, "{op:?}");
+            assert_eq!(DisplayOp::decode(&out[..n]), Some(op));
+            // Exact sizes only: a short or long payload is refused.
+            assert_eq!(DisplayOp::decode(&out[..n - 4]), None, "{op:?} short");
+            let mut long = [0u8; DISPLAY_OP_MAX_SIZE + 4];
+            long[..n].copy_from_slice(&out[..n]);
+            assert_eq!(DisplayOp::decode(&long[..n + 4]), None, "{op:?} long");
+            // It travels as a Display record's payload.
+            let mut record = [0u8; 2048];
+            let len = encode_submission(&mut record, &header(SubmissionKind::Display), &[], &[], &out[..n]).unwrap();
+            assert_eq!(DisplayOp::decode(decode_submission(&record[..len]).unwrap().payload()), Some(op));
+        }
+        // An unknown op, a CRTC 0, a bad source kind, a gamma size other
+        // than 0 or 256, and nonzero LUT entries with size 0 are refused.
+        let mut out = [0u8; DISPLAY_OP_MAX_SIZE];
+        let n = DisplayOp::Dark { crtc: 1 }.encode(&mut out);
+        let mut bad = out;
+        bad[0] = 9;
+        assert_eq!(DisplayOp::decode(&bad[..n]), None);
+        let mut bad = out;
+        bad[4] = 0;
+        assert_eq!(DisplayOp::decode(&bad[..n]), None);
+        let n = ops[0].encode(&mut out);
+        let mut bad = out;
+        bad[8] = 3;
+        assert_eq!(DisplayOp::decode(&bad[..n]), None, "source kind");
+        let n = DisplayOp::Gamma { crtc: 1, lut: None }.encode(&mut out);
+        let mut bad = out;
+        bad[8] = 255;
+        assert_eq!(DisplayOp::decode(&bad[..n]), None, "gamma size");
+        let mut bad = out;
+        bad[20] = 1;
+        assert_eq!(DisplayOp::decode(&bad[..n]), None, "an entry with size 0");
     }
 
     /// A payload follows the buffers, padded to 4 bytes, and only the
