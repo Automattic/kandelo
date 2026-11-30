@@ -32,7 +32,7 @@ import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor
 
 /** crates/kgpu-stream KGPU_STREAM_VERSION, which every hand-made stream
  * here carries; the executor refuses any other. Passed into the page. */
-const STREAM_VERSION = 18;
+const STREAM_VERSION = 19;
 
 const root = resolve(import.meta.dirname, '../../..');
 const PAIRS = 10_000;
