@@ -20,8 +20,9 @@
 //! reused), and capped per offering context (`img::MAX_OFFERS`), so the
 //! offerer pays and no one can fill another context's slots.
 //!
-//! An import with no matching offer (the exporter faulted first, say) does
-//! not fault the importer: its entry is a dead image, whose siblings get
+//! An export to a context that is not live records nothing and succeeds,
+//! and an import with no matching offer (the exporter faulted first, say)
+//! does not fault the importer: its entry is a dead image, whose siblings get
 //! zero storage of the size and format the import records, as a sibling
 //! of a BO with no storage does (Task 7 review M2). One context's fault
 //! never faults another.
@@ -269,8 +270,14 @@ pub(crate) fn apply_image(
             if to == context {
                 return Err(EINVAL);
             }
+            // A receiving context that is lost or destroyed takes nothing,
+            // so the export records no offer and succeeds. The driver learns
+            // of the loss only at its next call, so its export may follow a
+            // fault of the receiver's that is already in the ring; refusing
+            // it would lose the innocent exporter (Task 12 review I2). With
+            // no offer, a later context that reuses the id finds none.
             if !(device.live)(to) {
-                return Err(ENOENT);
+                return Ok(());
             }
             let outstanding = device.offers.iter().enumerate().filter(|(i, o)| o.from == context && !plan.taken.contains(i)).count()
                 + plan.offers.len();

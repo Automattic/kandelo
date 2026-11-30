@@ -4970,12 +4970,10 @@ fn export_names_another_live_context() {
     let mut exec = two_contexts();
     let mut base = texture_64(3, tex::TEXTURE_2D);
     base.push(image_of_texture(1, 3, tex::TEXTURE_2D));
-    for (to, status) in [(1, EINVAL), (8, ENOENT)] {
-        let mut exec = two_contexts();
-        let mut s = base.clone();
-        s.push(Command::ImageExport { image: 1, to });
-        assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), lost(1, 1, status), "to {to}");
-    }
+    let mut exec1 = two_contexts();
+    let mut s = base.clone();
+    s.push(Command::ImageExport { image: 1, to: 1 });
+    assert_eq!(run(&mut exec1, 1, 1, &encode_for(1, &s)), lost(1, 1, EINVAL));
     // An image the context does not name.
     let s = [Command::ImageExport { image: 4, to: 2 }];
     assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), lost(1, 1, ENOENT));
@@ -5273,4 +5271,38 @@ fn a_source_stays_one_after_its_image_is_released() {
     assert_eq!(run(&mut exec, 1, 3, &encode_for(1, &s)), retired(1, 3));
     let again = [image_of_renderbuffer(3, 4, fb::RGBA4)];
     assert_eq!(run(&mut exec, 1, 4, &encode_for(1, &again)), lost(1, 4, EINVAL));
+}
+
+#[test]
+fn export_to_a_context_that_is_not_live_succeeds_with_no_offer() {
+    // Task 12 review I2: the driver exports from a holder to its current
+    // context, which may have faulted earlier in the ring. The export
+    // must not lose the exporter (one context's fault never faults
+    // another): it records no offer and succeeds, for a lost context and
+    // for one that does not exist.
+    let mut exec = two_contexts();
+    let bad = [Command::TextureDestroy { texture: 77 }];
+    assert_eq!(run(&mut exec, 2, 1, &encode_for(2, &bad)), lost(2, 1, ENOENT));
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.push(Command::ImageExport { image: 1, to: 2 });
+    s.push(Command::ImageExport { image: 1, to: 8 });
+    assert_eq!(run(&mut exec, 1, 2, &encode_for(1, &s)), retired(1, 2));
+    assert!(exec.offers.is_empty(), "{:?}", exec.offers);
+    // The image's only name is context 1's: releasing it destroys it at
+    // once, with no offer holding a reference.
+    let key = first_key(&exec, 1);
+    let release = [Command::ImageRelease { image: 1 }];
+    assert_eq!(run(&mut exec, 1, 3, &encode_for(1, &release)), retired(1, 3));
+    assert!(exec.backend().calls.contains(&Call::ImageDestroy { key }));
+    // A context that later takes the id finds no offer: a dead image.
+    exec.answer(&control(SubmissionKind::ContextDestroy, 2), &[]);
+    create(&mut exec, 2);
+    let take = [
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::ImageImport { image: 5, from: 1, source: 1, desc: RGBA8_64 },
+        Command::TextureFromImage { texture: 9, image: 5 },
+    ];
+    assert_eq!(run(&mut exec, 2, 4, &encode_for(2, &take)), retired(2, 4));
+    assert!(!exec.backend().calls.contains(&Call::TextureFromImage { context: 2, texture: 9, key }));
 }
