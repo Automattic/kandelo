@@ -305,6 +305,14 @@ pub fn retire_pending_commit(host: &mut dyn HostIO, now_ns: i64, applied: Option
     if device.commit_fences.in_fences.iter().any(blocks_latch) {
         return false;
     }
+    // The effects are published while the commit is still pending (before
+    // Task 8a they were published after `pending_commit` was cleared). A
+    // display machine needs that order: publishing notes the commit's
+    // display records, and the commit stays pending until the executor has
+    // applied them. It is safe on every machine because nothing on the
+    // publish path reads `pending_commit` or `commit_fences`: the effects
+    // are host imports or display notes, and `release_kms_fb` runs only for
+    // a closed framebuffer that is not scanned out (Task 8a review M8).
     if let Some(effects) = device.commit_fences.effects.take() {
         effects.publish(host);
         kms::dev().commit_fences.display_seq = crate::dri::kgpu::display_seq();

@@ -253,10 +253,10 @@ use kgpu_stream::{
     TextureImage, TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::kgpu::{DISPLAY_BUFFER_NONE, DisplayOp, KGPU_BO_BUDGET_BYTES, ScanoutSource, kgpu_accounted_bytes, 
-    BoCreatePayload, BoDestroyPayload, Completion, CompletionKind, Extent, KGPU_ACCESS_BO, KGPU_ACCESS_READ,
-    KGPU_ACCESS_WRITE, KGPU_MAX_STREAM, SubmissionHeader, SubmissionKind, SubmissionView, decode_submission,
-    kgpu_bo_rgb_only,
+use wasm_posix_shared::kgpu::{
+    BoCreatePayload, BoDestroyPayload, Completion, CompletionKind, DISPLAY_BUFFER_NONE, DisplayOp, Extent,
+    KGPU_ACCESS_BO, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE, KGPU_BO_BUDGET_BYTES, KGPU_MAX_STREAM, ScanoutSource,
+    SubmissionHeader, SubmissionKind, SubmissionView, decode_submission, kgpu_accounted_bytes, kgpu_bo_rgb_only,
 };
 
 /// The most surfaces one context may hold at once. A guest driver needs one

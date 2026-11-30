@@ -9594,6 +9594,15 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   restarts the timeout instead. So a hang is detected late, never early;
   a host whose timers are always more than 2 s late (intensive background
   throttling) detects none.
+- **A dma-buf EGLImage's width and height are checked only through its
+  size.** The kernel reports no geometry of a dma-buf beyond its byte
+  size (`lseek(SEEK_END)`), so `eglCreateImage` checks a kgpu BO's
+  claimed `EGL_WIDTH`, `EGL_HEIGHT` and pitch only against that size
+  (`egl/image.rs`, Task 7 review M1). A claim of other dimensions with
+  the same byte count (32x128 of a 64x64 BO) passes and samples the BO
+  as its own 64x64 texture, where Linux would reinterpret the bytes.
+  Only the importer's own view is affected; isolation holds. Closing it
+  needs a dma-buf geometry query, an ABI change.
 - **A display machine presents nothing yet.** Its KMS effects reach the
   GPU worker as display records and its flips complete at the worker's
   vblanks (slice 5 Task 8a), but until Task 8b no frame is drawn: the
