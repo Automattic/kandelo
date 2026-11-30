@@ -542,11 +542,10 @@ fn undrained_display_records_coalesce_per_plane() {
     // A's hold passed from B's record to C's: it ends when C is applied,
     // not when the (earlier) cursor record is.
     let cursor = records.iter().find(|(_, op, _)| matches!(op, DisplayOp::Cursor { .. })).unwrap().0;
-    if cursor < primary.0 {
-        d.vblank(cursor).unwrap();
-        assert_eq!(d.refcount(a_bo), held_a, "A still shown");
-    }
-    d.vblank(primary.0.max(cursor)).unwrap();
+    assert!(cursor < primary.0, "the cursor moves came before C's modeset");
+    d.vblank(cursor).unwrap();
+    assert_eq!(d.refcount(a_bo), held_a, "A still shown");
+    d.vblank(primary.0).unwrap();
     assert_eq!(d.refcount(a_bo), held_a.map(|r| r - 1));
     d.assert_no_host_presenter();
 }
@@ -575,12 +574,11 @@ fn vblank_clock_follows_crtc_and_pending_commits() {
     off.count_connectors = 0;
     d.kms(DRM_IOCTL_MODE_SETCRTC, off).unwrap();
     // Still on while the flip is pending: only a vblank completes it.
-    if kms::flip_pending() {
-        assert_eq!(clocks(&mut d), Vec::<bool>::new());
-        let seq = display_seq();
-        d.vblank(seq).unwrap();
-        assert!(!kms::flip_pending());
-    }
+    assert!(kms::flip_pending(), "the flip queued before the CRTC went dark");
+    assert_eq!(clocks(&mut d), Vec::<bool>::new());
+    let seq = display_seq();
+    d.vblank(seq).unwrap();
+    assert!(!kms::flip_pending());
     assert_eq!(clocks(&mut d), vec![false]);
 }
 
