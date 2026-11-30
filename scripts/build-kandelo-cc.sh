@@ -20,9 +20,27 @@ if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; the
     exit 1
 fi
 
-# Record the inputs before building: a source edited during the build then
-# leaves a stamp that no longer matches, and the next run rebuilds.
+# Cargo releases its target lock before the install below. Keep one writer
+# across the build and publication so another Cargo invocation cannot replace
+# the executable while it is being installed.
+if [ "${KANDELO_CC_BUILD_LOCK:-}" != "$OUT_DIR" ]; then
+    mkdir -p "$OUT_DIR"
+    KANDELO_CC_BUILD_LOCK="$OUT_DIR" exec python3 -c '
+import fcntl, os, sys
+lock = open(sys.argv[1], "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+os.set_inheritable(lock.fileno(), True)
+os.execvp(sys.argv[2], sys.argv[2:])
+' "$OUT_DIR/.kandelo-cc.lock" bash "$0" "$@"
+fi
+
+# Read the inputs after taking the lock. A parallel wrapper may have already
+# installed the correct driver while this invocation was waiting.
 STAMP="$(kandelo_cc_inputs_stamp "$REPO_ROOT")"
+if [ "${1:-}" = --if-stale ] && [ -x "$BIN" ] &&
+    [ "$STAMP" = "$(cat "$BIN.inputs" 2>/dev/null)" ]; then
+    exit 0
+fi
 HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
 
 echo "==> Building the SDK driver (kandelo-cc) for $HOST_TARGET..."

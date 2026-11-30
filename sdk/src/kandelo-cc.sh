@@ -17,6 +17,6 @@ fi
 . "$__kandelo_sdk/src/kandelo-cc-inputs.sh"
 __kandelo_stamp="$(kandelo_cc_inputs_stamp "$__kandelo_repo")" || exit 1
 if [ ! -x "$__kandelo_cc" ] || [ "$__kandelo_stamp" != "$(cat "$__kandelo_cc.inputs" 2>/dev/null)" ]; then
-    bash "$__kandelo_repo/scripts/build-kandelo-cc.sh" >&2 || exit 1
+    bash "$__kandelo_repo/scripts/build-kandelo-cc.sh" --if-stale >&2 || exit 1
 fi
 exec "$__kandelo_cc" "$@"
