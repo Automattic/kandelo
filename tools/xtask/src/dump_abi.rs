@@ -6222,6 +6222,29 @@ fn render_kgpu_stream_header() -> String {
          /* The object becomes a sibling of the BO of BO entry `buffer`. */\n\
          struct __attribute__((packed)) kgpu_texture_from_bo { uint32_t texture, buffer; };\n\
          struct __attribute__((packed)) kgpu_renderbuffer_from_bo { uint32_t renderbuffer, buffer; };\n\
+         /* Version 19: EGLImages of GL objects. A description is a texture pair, or\n\
+         \x20* a renderbuffer format with type 0 (KGPU_IMAGE_TEXTURE, _RENDERBUFFER). */\n\
+         struct __attribute__((packed)) kgpu_image_desc { int32_t width, height; uint32_t format, type; };\n\
+         struct __attribute__((packed)) kgpu_image_create {\n\
+         \tuint32_t image, kind, object, face;\n\
+         \tint32_t level;\n\
+         \tstruct kgpu_image_desc desc;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_image_release { uint32_t image; };\n\
+         /* Offer image `image` to context `to`; the import names (from, image). */\n\
+         struct __attribute__((packed)) kgpu_image_export { uint32_t image, to; };\n\
+         struct __attribute__((packed)) kgpu_image_import {\n\
+         \tuint32_t image, from, source;\n\
+         \tstruct kgpu_image_desc desc;\n\
+         };\n\
+         struct __attribute__((packed)) kgpu_texture_from_image { uint32_t texture, image; };\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_from_image { uint32_t renderbuffer, image; };\n\
+         struct __attribute__((packed)) kgpu_texture_orphan { uint32_t texture; };\n\
+         struct __attribute__((packed)) kgpu_texture_keep {\n\
+         \tuint32_t texture, face;\n\
+         \tint32_t level;\n\
+         \tstruct kgpu_image_desc desc;\n\
+         };\n\
          /* Make `surface` the draw and read surface; 0 = none. */\n\
          struct __attribute__((packed)) kgpu_surface_bind { uint32_t surface; };\n\
          /* Clear-time state: `present` (KGPU_STATE_*) says which fields are set;\n\

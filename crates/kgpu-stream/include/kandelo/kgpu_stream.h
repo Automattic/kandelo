@@ -136,6 +136,29 @@ struct __attribute__((packed)) kgpu_surface_color { uint32_t surface, buffer; };
 /* The object becomes a sibling of the BO of BO entry `buffer`. */
 struct __attribute__((packed)) kgpu_texture_from_bo { uint32_t texture, buffer; };
 struct __attribute__((packed)) kgpu_renderbuffer_from_bo { uint32_t renderbuffer, buffer; };
+/* Version 19: EGLImages of GL objects. A description is a texture pair, or
+ * a renderbuffer format with type 0 (KGPU_IMAGE_TEXTURE, _RENDERBUFFER). */
+struct __attribute__((packed)) kgpu_image_desc { int32_t width, height; uint32_t format, type; };
+struct __attribute__((packed)) kgpu_image_create {
+	uint32_t image, kind, object, face;
+	int32_t level;
+	struct kgpu_image_desc desc;
+};
+struct __attribute__((packed)) kgpu_image_release { uint32_t image; };
+/* Offer image `image` to context `to`; the import names (from, image). */
+struct __attribute__((packed)) kgpu_image_export { uint32_t image, to; };
+struct __attribute__((packed)) kgpu_image_import {
+	uint32_t image, from, source;
+	struct kgpu_image_desc desc;
+};
+struct __attribute__((packed)) kgpu_texture_from_image { uint32_t texture, image; };
+struct __attribute__((packed)) kgpu_renderbuffer_from_image { uint32_t renderbuffer, image; };
+struct __attribute__((packed)) kgpu_texture_orphan { uint32_t texture; };
+struct __attribute__((packed)) kgpu_texture_keep {
+	uint32_t texture, face;
+	int32_t level;
+	struct kgpu_image_desc desc;
+};
 /* Make `surface` the draw and read surface; 0 = none. */
 struct __attribute__((packed)) kgpu_surface_bind { uint32_t surface; };
 /* Clear-time state: `present` (KGPU_STATE_*) says which fields are set;
