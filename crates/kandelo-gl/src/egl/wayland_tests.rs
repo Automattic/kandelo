@@ -297,6 +297,24 @@ fn swap_behavior_destroyed() {
 }
 
 #[test]
+fn window_leaves_pbuffer_attribute_queries_unmodified() {
+    // EGL 1.5 §3.5.6: querying EGL_LARGEST_PBUFFER, EGL_TEXTURE_FORMAT,
+    // EGL_TEXTURE_TARGET, EGL_MIPMAP_TEXTURE or EGL_MIPMAP_LEVEL of a
+    // window is not an error and leaves `value` unmodified (dEQP-EGL
+    // query_surface.*.window.*). Also after eglSurfaceAttrib sets a level.
+    let (mut l, dpy, _, s) = L::current();
+    assert_eq!(l.drv.surface_attrib(dpy, s, EGL_MIPMAP_LEVEL, 1), T);
+    for attribute in [EGL_LARGEST_PBUFFER, EGL_TEXTURE_FORMAT, EGL_TEXTURE_TARGET, EGL_MIPMAP_TEXTURE, EGL_MIPMAP_LEVEL] {
+        let mut v = -42;
+        assert_eq!(l.drv.query_surface(dpy, s, attribute, Some(&mut v)), T);
+        assert_eq!((attribute, v, thread::get_error()), (attribute, -42, EGL_SUCCESS));
+    }
+    let mut v = 0;
+    assert_eq!(l.drv.query_surface(dpy, s, EGL_WIDTH, Some(&mut v)), T);
+    assert_eq!(v, 4);
+}
+
+#[test]
 fn interval_zero_skips_frame_wait() {
     let (mut l, dpy, _, s) = L::current();
     assert_eq!(gles::call(&mut l, |d, _| d.swap_interval(dpy, 0)), T);

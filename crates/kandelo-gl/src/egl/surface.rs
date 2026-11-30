@@ -119,8 +119,20 @@ impl Surface {
         config::by_key(self.config_id).expect("a surface's config exists").color_bits()[3]
     }
 
-    fn query(&self, attribute: EGLint) -> Result<EGLint> {
-        Ok(match attribute {
+    /// The value of `attribute`, or `None` for a pbuffer-only attribute of
+    /// a window, whose `value` §3.5.6 leaves unmodified: "Querying
+    /// EGL_TEXTURE_FORMAT, EGL_TEXTURE_TARGET, EGL_MIPMAP_TEXTURE, or
+    /// EGL_MIPMAP_LEVEL for a non-pbuffer surface is not an error, but
+    /// value is not modified", and likewise `EGL_LARGEST_PBUFFER`.
+    fn query(&self, attribute: EGLint) -> Result<Option<EGLint>> {
+        let pbuffer_only = matches!(
+            attribute,
+            EGL_LARGEST_PBUFFER | EGL_TEXTURE_FORMAT | EGL_TEXTURE_TARGET | EGL_MIPMAP_TEXTURE | EGL_MIPMAP_LEVEL
+        );
+        if self.is_window && pbuffer_only {
+            return Ok(None);
+        }
+        Ok(Some(match attribute {
             EGL_CONFIG_ID => config::by_key(self.config_id).expect("a surface's config exists").id(),
             EGL_WIDTH => self.width,
             EGL_HEIGHT => self.height,
@@ -142,7 +154,7 @@ impl Surface {
             // §3.5.6: unknown for an offscreen surface.
             EGL_HORIZONTAL_RESOLUTION | EGL_VERTICAL_RESOLUTION | EGL_PIXEL_ASPECT_RATIO => EGL_UNKNOWN,
             _ => return Err(EGL_BAD_ATTRIBUTE),
-        })
+        }))
     }
 }
 
@@ -274,7 +286,10 @@ impl Driver {
     pub fn query_surface(&mut self, dpy: usize, surface: usize, attribute: EGLint, value: Option<&mut EGLint>) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
             let v = self.live_surface(dpy, surface)?.query(attribute)?;
-            *value.ok_or(EGL_BAD_PARAMETER)? = v;
+            let value = value.ok_or(EGL_BAD_PARAMETER)?;
+            if let Some(v) = v {
+                *value = v;
+            }
             Ok(EGL_TRUE as EGLBoolean)
         });
         thread::report(result, EGL_FALSE as EGLBoolean)
