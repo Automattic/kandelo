@@ -339,6 +339,8 @@ the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
   the helpers used by Wasm setjmp and longjmp. Imports search the executable
   and global modules first, then the importing module and its dependencies.
   Direct function imports and GOT function pointers use the same binding order.
+  In grouped memory, Node's approved Amaro and Undici modules use the installed
+  translated variant selected by the ordinary module's digest.
   `dylink.0` carries dependencies for side modules. Cyclic dependencies
   and side TLS exports remain unsupported by this loader.
 

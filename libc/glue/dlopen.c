@@ -35,9 +35,10 @@ struct guest_module {
     uint32_t binding_count;
     uint32_t dependency_count;
     uint32_t generation;
+    uint32_t path_length;
+    char *path;
     const unsigned char *index;
     size_t index_size;
-    char *path;
     uintptr_t table_base;
     uintptr_t memory_base;
     dev_t device;
@@ -52,6 +53,8 @@ struct guest_module {
 _Static_assert(sizeof(struct guest_binding) == 3 * sizeof(void *), "binding vector row size");
 _Static_assert(offsetof(struct guest_module, generation) == 2 * sizeof(void *) + 8,
                "mapping descriptor generation offset");
+_Static_assert(offsetof(struct guest_module, path) == 2 * sizeof(void *) + 16,
+               "mapping descriptor path offset");
 
 static struct guest_module *modules;
 static size_t module_count;
@@ -363,6 +366,7 @@ static struct guest_module *load_side(const char *path)
     }
     module->device = file.st_dev;
     module->inode = file.st_ino;
+    module->path_length = strlen(module->path);
     append_module(module);
     linked = 1;
 

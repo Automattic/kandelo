@@ -1,4 +1,6 @@
-use shared_memory_instrument::{ARTIFACT_SECTION, EXTENSION_MODULE, check_sdk_input, translate};
+use shared_memory_instrument::{
+    ARTIFACT_SECTION, EXTENSION_MODULE, check_sdk_input, translate, translate_side_module,
+};
 use std::{borrow::Cow, fs, path::Path, process::Command};
 use wasm_encoder::{CustomSection, Encode};
 const DIGEST: [u8; 32] = [0x42; 32];
@@ -57,6 +59,82 @@ fn refuses_side_modules_and_reserved_vm_exports() {
     let wide=stamp(wat::parse_str(format!("(module (import \"env\" \"memory\" (memory i64 2 32)) (func(export \"__abi_version\")(result i32)i32.const {}))",wasm_posix_program_abi::ABI_VERSION)).unwrap(),&DIGEST);
     assert!(check_sdk_input(&wide, &digest()).is_err());
 }
+fn with_dylink(module: Vec<u8>) -> Vec<u8> {
+    let dylink: &[u8] = &[
+        0x00, 0x0f, 0x08, b'd', b'y', b'l', b'i', b'n', b'k', b'.', b'0', 0x01, 0x04, 0x00, 0x00,
+        0x00, 0x00,
+    ];
+    let mut out = Vec::with_capacity(module.len() + dylink.len());
+    out.extend_from_slice(&module[..8]);
+    out.extend_from_slice(dylink);
+    out.extend_from_slice(&module[8..]);
+    out
+}
+#[test]
+fn side_module_translation_exports_its_start_without_the_process_gate() {
+    let directory = tempfile::tempdir().unwrap();
+    let helper = helpers(directory.path());
+    let source = with_dylink(input(
+        r#"(func $start (export "touch") (i32.const 16) (i32.load) drop) (start $start) (data (i32.const 16) "hi")"#,
+    ));
+    assert!(translate(&source, &helper, &digest()).is_err());
+    let (bytes, _) = translate_side_module(&source, &helper, &digest()).unwrap();
+    let mut side_init = None;
+    let mut start = false;
+    let mut dylink = false;
+    for payload in wasmparser::Parser::new(0).parse_all(&bytes) {
+        match payload.unwrap() {
+            wasmparser::Payload::ExportSection(exports) => {
+                for export in exports {
+                    let export = export.unwrap();
+                    if export.name == "__vm_side_initialize" {
+                        side_init = Some(export.index);
+                    }
+                }
+            }
+            wasmparser::Payload::StartSection { .. } => start = true,
+            wasmparser::Payload::CustomSection(section) if section.name() == "dylink.0" => {
+                dylink = true;
+            }
+            _ => {}
+        }
+    }
+    let side_init = side_init.expect("side entry");
+    assert!(dylink && !start);
+    let mut calls_start = false;
+    let bodies =
+        wasmparser::Parser::new(0)
+            .parse_all(&bytes)
+            .filter_map(|payload| match payload.unwrap() {
+                wasmparser::Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            });
+    // Imported functions have no body. The side entry is the last defined function.
+    let body = bodies.last().unwrap();
+    for operator in body.get_operators_reader().unwrap() {
+        if matches!(operator.unwrap(), wasmparser::Operator::Call { .. }) {
+            calls_start = true;
+        }
+    }
+    assert!(
+        calls_start,
+        "side entry {side_init} must call the original start"
+    );
+    let mut object = with_dylink(input(""));
+    object.push(0);
+    CustomSection {
+        name: Cow::Borrowed("linking"),
+        data: Cow::Borrowed(&[]),
+    }
+    .encode(&mut object);
+    assert!(
+        translate_side_module(&object, &[], &digest())
+            .unwrap_err()
+            .to_string()
+            .contains("relocatable object")
+    );
+    assert!(translate_side_module(&input(""), &[], &digest()).is_err());
+}
 fn command(command: &mut Command) {
     let output = command.output().unwrap();
     assert!(
@@ -81,7 +159,8 @@ fn helpers(directory: &Path) -> Vec<u8> {
 fn outlined_offsets_share_code_without_changing_effective_addresses() {
     let directory = tempfile::tempdir().unwrap();
     let helper = helpers(directory.path());
-    let source = input(r#"
+    let source = input(
+        r#"
         (func(export "load0")(param i32)(result i32) local.get 0 i32.load)
         (func(export "load4")(param i32)(result i32) local.get 0 i32.load offset=4)
         (func(export "loadMax")(param i32)(result i32) local.get 0 i32.load offset=4294967295)
@@ -97,14 +176,17 @@ fn outlined_offsets_share_code_without_changing_effective_addresses() {
         (func(export "storeWide16")(param i32 i64) local.get 0 local.get 1 i64.store offset=16)
         (func(export "loadWide8")(param i32)(result i64) local.get 0 i64.load offset=8)
         (func(export "loadWide16")(param i32)(result i64) local.get 0 i64.load offset=16)
-    "#);
+    "#,
+    );
     let (bytes, report) = translate(&source, &helper, &digest()).unwrap();
     // Alignment and operation remain significant; only constant offsets share.
     assert_eq!(report["accessWrappers"], 8);
     let output = directory.path().join("offsets.wasm");
     fs::write(&output, &bytes).unwrap();
     let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/offsets-node.mjs").canonicalize().unwrap();
+        .join("tests/fixtures/offsets-node.mjs")
+        .canonicalize()
+        .unwrap();
     let result = Command::new("node").args(["--input-type=module", "-e", r#"
         import {Worker} from 'node:worker_threads';
         const worker=new Worker(process.argv[1],{workerData:process.argv[2],execArgv:['--import','tsx']});
@@ -112,7 +194,11 @@ fn outlined_offsets_share_code_without_changing_effective_addresses() {
         worker.on('message',result=>{clearTimeout(timer);console.log(JSON.stringify(result));});
         worker.on('error',error=>{clearTimeout(timer);console.error(error);process.exitCode=1;});
     "#]).arg(worker).arg(output).output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(result["passed"], true);
     assert_eq!(result["checks"].as_array().unwrap().len(), 10);
@@ -121,14 +207,25 @@ fn outlined_offsets_share_code_without_changing_effective_addresses() {
 #[test]
 fn bounded_copy_matches_snapshot_oracle_for_all_small_alias_mappings() {
     let directory = tempfile::tempdir().unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/copy-graph-oracle.c");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/copy-graph-oracle.c");
     let executable = directory.path().join("copy-graph-oracle");
-    command(Command::new("clang").args(["-O2", "-std=c11"]).arg(fixture).arg("-o").arg(&executable));
+    command(
+        Command::new("clang")
+            .args(["-O2", "-std=c11"])
+            .arg(fixture)
+            .arg("-o")
+            .arg(&executable),
+    );
     let result = Command::new(executable).output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(),
-        "copy_graph_snapshot_oracle_cases=4048380\ncopy_graph_sparse_oracle_cases=144");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout).trim(),
+        "copy_graph_snapshot_oracle_cases=4048380\ncopy_graph_sparse_oracle_cases=144"
+    );
 }
 // Change an actual compiled marker without invalidating the module or its
 // function type. All low-bit changes preserve the original signed LEB width.
@@ -147,12 +244,23 @@ fn stale_layout_marker(helper: &[u8], name: &str) -> Vec<u8> {
         }
     }
     let target = target.expect("compiled C marker export");
-    let imported = Parser::new(0).parse_all(helper).filter_map(|payload| match payload.unwrap() {
-        Payload::ImportSection(imports) => Some(imports.into_imports()
-            .filter(|entry| matches!(entry.as_ref().unwrap().ty, wasmparser::TypeRef::Func(_))).count() as u32),
-        _ => None,
-    }).sum::<u32>();
-    let target = target.checked_sub(imported).expect("marker must be a defined function");
+    let imported = Parser::new(0)
+        .parse_all(helper)
+        .filter_map(|payload| match payload.unwrap() {
+            Payload::ImportSection(imports) => Some(
+                imports
+                    .into_imports()
+                    .filter(|entry| {
+                        matches!(entry.as_ref().unwrap().ty, wasmparser::TypeRef::Func(_))
+                    })
+                    .count() as u32,
+            ),
+            _ => None,
+        })
+        .sum::<u32>();
+    let target = target
+        .checked_sub(imported)
+        .expect("marker must be a defined function");
     let mut function = 0;
     for payload in Parser::new(0).parse_all(helper) {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
@@ -184,7 +292,9 @@ fn helper_signatures_are_checked_without_source_operations() {
         if let wasmparser::Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
-                if export.name == "vm_size" { size_index = Some(export.index); }
+                if export.name == "vm_size" {
+                    size_index = Some(export.index);
+                }
             }
         }
     }
@@ -199,16 +309,28 @@ fn helper_signatures_are_checked_without_source_operations() {
                     wasmparser::ExternalKind::Memory => wasm_encoder::ExportKind::Memory,
                     _ => panic!("unexpected helper export"),
                 };
-                section.export(export.name, kind,
-                    if export.name == "vm_span" { size_index.unwrap() } else { export.index });
+                section.export(
+                    export.name,
+                    kind,
+                    if export.name == "vm_span" {
+                        size_index.unwrap()
+                    } else {
+                        export.index
+                    },
+                );
             }
             wrong.section(&section);
         } else if let Some((id, range)) = payload.as_section() {
-            wrong.section(&wasm_encoder::RawSection {id, data: &helper[range]});
+            wrong.section(&wasm_encoder::RawSection {
+                id,
+                data: &helper[range],
+            });
         }
     }
     let wrong = wrong.finish();
-    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all()).validate_all(&wrong).unwrap();
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&wrong)
+        .unwrap();
     let Err(error) = translate(&input(""), &wrong, &digest()) else {
         panic!("accepted an incompatible helper signature without source operations");
     };
@@ -233,32 +355,43 @@ fn compiled_helpers_reject_every_stale_layout_constant() {
 fn passive_initialization_preserves_large_ranges_and_segment_bounds() {
     let directory = tempfile::tempdir().unwrap();
     let helper = helpers(directory.path());
-    let data: String = (0..2 * 65536 + 31).map(|i| format!("\\{:02x}", i % 251)).collect();
-    let source = input(&format!(r#"(data $payload "{data}")
+    let data: String = (0..2 * 65536 + 31)
+        .map(|i| format!("\\{:02x}", i % 251))
+        .collect();
+    let source = input(&format!(
+        r#"(data $payload "{data}")
         (func(export "init")(param i32 i32 i32)
             local.get 0 local.get 1 local.get 2 memory.init $payload)
-        (func(export "drop") data.drop $payload)"#));
+        (func(export "drop") data.drop $payload)"#
+    ));
     let (bytes, report) = translate(&source, &helper, &digest()).unwrap();
     assert_eq!(report["rewritten"]["MemoryInit"], 1);
-    let active_source = input(r#"(data (i32.const 0) "abc")
+    let active_source = input(
+        r#"(data (i32.const 0) "abc")
         (func $start i32.const 10 i32.const 0 i32.const 1 memory.init 0)
-        (start $start)"#);
+        (start $start)"#,
+    );
     let (active_bytes, _) = translate(&active_source, &helper, &digest()).unwrap();
     let ordinary = directory.path().join("ordinary.wasm");
     let grouped = directory.path().join("grouped.wasm");
     let active_ordinary = directory.path().join("active-ordinary.wasm");
     let active_grouped = directory.path().join("active-grouped.wasm");
-    fs::write(&ordinary, &source).unwrap();fs::write(&grouped, &bytes).unwrap();
-    fs::write(&active_ordinary, &active_source).unwrap();fs::write(&active_grouped, &active_bytes).unwrap();
+    fs::write(&ordinary, &source).unwrap();
+    fs::write(&grouped, &bytes).unwrap();
+    fs::write(&active_ordinary, &active_source).unwrap();
+    fs::write(&active_grouped, &active_bytes).unwrap();
     if let Ok(path) = std::env::var("KANDELO_SHARED_SDK_EVIDENCE_DIR") {
-        let path = Path::new(&path);fs::create_dir_all(path).unwrap();
+        let path = Path::new(&path);
+        fs::create_dir_all(path).unwrap();
         fs::write(path.join("passive-ordinary.wasm"), &source).unwrap();
         fs::write(path.join("passive-grouped.wasm"), &bytes).unwrap();
         fs::write(path.join("active-ordinary.wasm"), &active_source).unwrap();
         fs::write(path.join("active-grouped.wasm"), &active_bytes).unwrap();
     }
     let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/data-init-node.mjs").canonicalize().unwrap();
+        .join("tests/fixtures/data-init-node.mjs")
+        .canonicalize()
+        .unwrap();
     let output = Command::new("node").args(["--input-type=module", "-e", r#"
         import {Worker} from 'node:worker_threads';
         const worker=new Worker(process.argv[1],{workerData:{ordinary:process.argv[2],grouped:process.argv[3],activeOrdinary:process.argv[4],activeGrouped:process.argv[5]},execArgv:[]});
@@ -266,7 +399,11 @@ fn passive_initialization_preserves_large_ranges_and_segment_bounds() {
         worker.on('message',result=>{clearTimeout(timer);console.log(JSON.stringify(result));});
         worker.on('error',error=>{clearTimeout(timer);console.error(error);process.exitCode=1;});
     "#]).arg(worker).arg(ordinary).arg(grouped).arg(active_ordinary).arg(active_grouped).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["checks"].as_array().unwrap().len(), 12);
     println!("{}", String::from_utf8_lossy(&output.stdout));
@@ -376,7 +513,10 @@ fn helper_contract_and_fork_custom_sections_remain_exact() {
     }
     .encode(&mut source);
     let (bytes, report) = translate(&source, &helper, &digest()).unwrap();
-    assert_eq!(wasm_artifact::read_abi_version(&bytes), Some(wasm_posix_program_abi::ABI_VERSION as i32));
+    assert_eq!(
+        wasm_artifact::read_abi_version(&bytes),
+        Some(wasm_posix_program_abi::ABI_VERSION as i32)
+    );
     assert_eq!(
         wasm_artifact::read_custom_section(&bytes, name),
         Some(&payload[..])

@@ -37,6 +37,8 @@ node_wasm="$NODE_DIR/node.wasm"
 [ -f "$SOURCE_DIR/deps/npm/bin/npm-cli.js" ] || fail "bundled npm not found in pinned Node archive"
 [ -f "$AMARO_DIR/lib/libnode-amaro.so" ] || fail "native Amaro dependency is missing"
 [ -f "$UNDICI_DIR/lib/libnode-undici-llhttp.so" ] || fail "native Undici parser dependency is missing"
+[ -f "$AMARO_DIR/lib/libnode-amaro.grouped.wasm" ] || fail "grouped Amaro variant is missing"
+[ -f "$UNDICI_DIR/lib/libnode-undici-llhttp.grouped.wasm" ] || fail "grouped Undici variant is missing"
 
 # Run the memfs->zip staging through the repo-locked tsx (never `npx`, which
 # would download a fresh tsx and fail offline). Point TMPDIR at a short /tmp
@@ -53,7 +55,8 @@ archive="$WORK_DIR/spidermonkey-node.zip"
 TMPDIR="$TSX_TMP" PATH="$DECLARED_TOOL_PATH" \
     "$NODE_BIN" "$TSX_CLI" \
     "$REPO_ROOT/images/vfs/scripts/build-node-zip.ts" \
-    "$node_wasm" "$SOURCE_DIR/deps/npm" "$AMARO_DIR/lib/libnode-amaro.so" "$UNDICI_DIR/lib/libnode-undici-llhttp.so" "$archive"
+    "$node_wasm" "$SOURCE_DIR/deps/npm" "$AMARO_DIR/lib/libnode-amaro.so" "$UNDICI_DIR/lib/libnode-undici-llhttp.so" "$archive" \
+    "$AMARO_DIR/lib/libnode-amaro.grouped.wasm" "$UNDICI_DIR/lib/libnode-undici-llhttp.grouped.wasm"
 
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled

@@ -24,6 +24,7 @@ import {
   DynamicLinker,
   getTableEntry,
   tableLength,
+  type GroupedSideModuleBinding,
   FORK_CAP_DYLINK_MAIN,
   forkInstrumentRoleAvailable,
   parseDylinkSection,
@@ -174,6 +175,7 @@ import {
   STAT_CACHE_MODULE,
 } from "./generated/program-extensions";
 import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-worker-runtime";
+import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { ProcessAtomicI32, ProcessAtomicU64 } from "./process-atomic-word";
 import { processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, checkProcessWriteRange,
@@ -1147,6 +1149,18 @@ function checkedWasmMemoryRange(
  * thread's buffer but still inherits the one process-wide dlopen archive.
  */
 /** @internal Exported so the pointer-width host import contract can be tested directly. */
+function installedGroupedSideModule(
+  grouped: GroupedWorkerRuntime | undefined,
+): GroupedSideModuleBinding | undefined {
+  if (!grouped) return undefined;
+  return {
+    memory: grouped.memory,
+    root: grouped.descriptor.root,
+    scratch: grouped.descriptor.scratch,
+    replica: grouped.descriptor.replica,
+  };
+}
+
 export function buildDlopenImports(
   memory: ProcessMemorySource,
   channelOffset: number,
@@ -1172,6 +1186,7 @@ export function buildDlopenImports(
   stackProgramBytes?: ArrayBuffer | (() => ArrayBuffer),
   statLeaseBinding?: StatLeaseBinding,
   groupedWait32?: GroupedWorkerWait32,
+  groupedSideModule?: GroupedSideModuleBinding,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1656,7 +1671,7 @@ export function buildDlopenImports(
     linkerAllocations.delete(allocation.address);
   };
 
-  const readDependencyFile = (path: string): Uint8Array | null => {
+  const readDependencyFile = (path: string, maxBytes = 64 * 1024 * 1024): Uint8Array | null => {
     if (path.includes("\0")) {
       throw new Error("dlopen dependency path contains NUL");
     }
@@ -1704,7 +1719,6 @@ export function buildDlopenImports(
 
     const fd = openResult.result;
     const chunkSize = 64 * 1024;
-    const maxBytes = 64 * 1024 * 1024;
     let chunkAddr: number | undefined;
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -1823,11 +1837,33 @@ export function buildDlopenImports(
     if (ptrWidth === 4) view.setUint32(offset, value, true);
     else view.setBigUint64(offset, BigInt(value), true);
   };
+  const readGuestExportName = (address: number, name: string): string => {
+    const limit = Math.min(address + 4096, processMemoryByteLength(memory));
+    let offset = address;
+    while (offset < limit) {
+      // A grouped address space can have unmapped pages after the string.
+      const end = memory instanceof WebAssembly.Memory
+        ? limit
+        : Math.min(limit, (Math.floor(offset / 65536) + 1) * 65536);
+      const bytes = readProcessBytes(memory, offset, end - offset);
+      const nul = bytes.indexOf(0);
+      if (nul >= 0) {
+        const length = offset - address + nul;
+        if (!length) break;
+        return decoder.decode(offset === address
+          ? bytes.subarray(0, nul)
+          : readProcessBytes(memory, address, length));
+      }
+      offset = end;
+    }
+    throw new Error(`guest mapping import ${name} has no provider export name`);
+  };
   // The archive identity includes a guest generation. A later load may
   // reuse the address without matching a pthread's old engine instance.
   const guestMappingPrefix = `\0${LOADER_MODULE}/`;
   const guestGenerationOffset = 2 * ptrWidth + 8;
   const guestRecordSize = guestGenerationOffset + 4;
+  const guestPathOffset = guestRecordSize + 4;
   const guestMappingName = (address: number): string => {
     const range = guestRange(address, guestRecordSize, "guest mapping record");
     const generation = processDataView(memory, range.offset, range.length)
@@ -1943,7 +1979,10 @@ export function buildDlopenImports(
           releaseLoaderOwnershipIfIdle();
           return -22;
         }
-        if (reuse) preparedGuestModule = { name, module: prepared.module };
+        // Grouped mappings instantiate the translated artifact selected by
+        // the installed path and the digest of these ordinary bytes.
+        if (reuse && memory instanceof WebAssembly.Memory)
+          preparedGuestModule = { name, module: prepared.module };
         ownedDlopenTransactions.add(transaction);
         return transaction;
       }
@@ -2054,6 +2093,19 @@ export function buildDlopenImports(
         return compiled;
       },
       guestModuleGeneration: (moduleName) => guestRecord(moduleName)?.getUint32(guestGenerationOffset, true),
+      guestModulePath: (moduleName) => {
+        if (!guestRecord(moduleName)) return undefined;
+        const address = Number(moduleName.slice(guestMappingPrefix.length).split("/")[0]);
+        const field = guestRange(address, guestPathOffset + ptrWidth, "guest mapping path descriptor");
+        const view = processDataView(memory, field.offset, field.length);
+        const path = readGuestWord(view, guestPathOffset / ptrWidth);
+        const length = view.getUint32(guestRecordSize, true);
+        if (!path || !length || length >= 4096) throw new Error("invalid guest mapping path");
+        const range = guestRange(path, length + 1, "guest mapping path");
+        const bytes = readProcessBytes(memory, range.offset, range.length);
+        if (bytes.indexOf(0) !== length) throw new Error("invalid guest mapping path");
+        return decoder.decode(bytes.subarray(0, length));
+      },
       guestModuleDependencies: (moduleName, expectedCount) => {
         const record = guestRecord(moduleName);
         if (!record) return undefined;
@@ -2111,13 +2163,7 @@ export function buildDlopenImports(
           const memoryLength = processMemoryByteLength(memory);
           if ((!relative && !address) || !nameAddress || nameAddress >= memoryLength)
             throw new Error(`guest mapping import ${name} has an invalid binding`);
-          const nameBuffer = readProcessBytes(
-            memory, nameAddress, Math.min(4096, memoryLength - nameAddress),
-          );
-          const end = nameBuffer.indexOf(0);
-          if (end <= 0)
-            throw new Error(`guest mapping import ${name} has no provider export name`);
-          const exportName = decoder.decode(nameBuffer.slice(0, end));
+          const exportName = readGuestExportName(nameAddress, name);
           if (relative) {
             const prior = localFunctions.get(name);
             if (functions.has(name) || (prior &&
@@ -2160,6 +2206,23 @@ export function buildDlopenImports(
         ? (imported, implementation) =>
             hostImportRuntime.routeFunction(imported, implementation)
         : undefined,
+      groupedSideModule: groupedSideModule && {
+        memory: groupedSideModule.memory,
+        root: groupedSideModule.root,
+        scratch: groupedSideModule.scratch,
+        replica: groupedSideModule.replica,
+        growPrivate: (delta: number) => channel.growPrivate(delta),
+        resolveVariant: groupedSideModule.resolveVariant ?? ((libraryName, ordinary) => {
+          const digest = Array.from(computeForkModuleTemplateIdSync(ordinary), (byte) =>
+            byte.toString(16).padStart(2, "0")).join("");
+          const path = sharedMemoryProgramPath(digest);
+          const bytes = readDependencyFile(path, 256 * 1024 * 1024);
+          if (!bytes) {
+            throw new Error(`${libraryName}: grouped variant ${path} is not installed`);
+          }
+          return bytes;
+        }),
+      },
     });
     return linker;
   };
@@ -4042,6 +4105,7 @@ export async function centralizedWorkerMain(
         programBytes,
         initData.statLeaseBinding,
         grouped?.wait32,
+        installedGroupedSideModule(grouped),
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -4605,6 +4669,7 @@ export async function centralizedWorkerMain(
         programBytes,
         initData.statLeaseBinding,
         grouped?.wait32,
+        installedGroupedSideModule(grouped),
       );
       const importObject = buildImportObject(
         module,
@@ -6067,6 +6132,7 @@ export async function centralizedThreadWorkerMain(
       () => programBytes ?? patchWasmForThread(initData.programBytes),
       undefined,
       grouped?.wait32,
+      installedGroupedSideModule(grouped),
     );
     if (threadActivationRegistry) {
       threadTableReplication = createProcessTableReplicationOwner({

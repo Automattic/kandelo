@@ -22,7 +22,11 @@ Other Rust panics retain their actual payload until the library releases it.
 No Rust panic may unwind through a C++ callback.
 
 Node loads `/usr/lib/libnode-amaro.so` on the first actual transform, using
-ordinary guest `dlopen`/`dlsym`. It retains the library's code through process
+ordinary guest `dlopen`/`dlsym`. A grouped process cannot instantiate that
+ordinary module against the group's physical memory. The build also installs
+`libnode-amaro.grouped.wasm`, and the node archive publishes it at the
+content-addressed path of these ordinary bytes. The grouped loader substitutes
+that variant only for this installed path. It retains the library's code through process
 retirement so Rust TLS destructors and Worker callbacks cannot outlive it.
 Individual Environment cleanup does not unload shared executable code. JS
 roots and transform results retire at the end of each call. The library is

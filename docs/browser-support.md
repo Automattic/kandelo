@@ -1056,7 +1056,9 @@ computer's storage policy. The shell supplies independently lazy SDK
 alternatives without replacing ordinary executable identities. Custom image
 metadata cannot grant the host capability. SFWBar links its application-menu
 implementation into its executable because grouped side modules remain
-unsupported. See [the shell desktop contract](shared-memory-groups.md#ordinary-shell-image-integration).
+unsupported. Installed Node is the exception: its Amaro and Undici libraries
+have translated variants and share the calling process's page table. That
+exception is not a general `dlopen` capability. See [the shell desktop contract](shared-memory-groups.md#ordinary-shell-image-integration).
 
 ### Wayland desktop demo (retired from the default build)
 
