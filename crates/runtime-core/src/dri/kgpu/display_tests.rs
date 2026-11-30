@@ -501,3 +501,47 @@ fn host_vblank_counts_only_while_device_down() {
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
 }
+
+#[test]
+fn undrained_display_records_coalesce_per_plane() {
+    // Task 8a review M3: legacy commits apply unpaced, so a master can
+    // queue records faster than the GPU worker drains them. A record
+    // replaces every undrained record of its plane (latest wins), the
+    // replaced record's BO hold ends, and the holds it was to end pass to
+    // the replacement, so at most one record per plane waits.
+    let (_r, _g, mut d) = machine();
+    let (a, _, a_bo) = d.gpu_fb(640, 480);
+    let (b, _, b_bo) = d.gpu_fb(640, 480);
+    let (c, _, c_bo) = d.gpu_fb(640, 480);
+    let base = d.refcount(b_bo);
+    d.modeset(a);
+    d.ring();
+    d.vblank(1).unwrap();
+    let held_a = d.refcount(a_bo);
+    // Each call is its own entry, as each ioctl ends with the settle.
+    d.modeset(b);
+    d.f.table.kgpu_settle(&d.f.host);
+    assert_eq!(d.refcount(b_bo), base.map(|r| r + 1), "B's record holds it");
+    for x in 0..50 {
+        d.kms(DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID, x, ..Default::default() }).unwrap();
+        d.f.table.kgpu_settle(&d.f.host);
+    }
+    d.modeset(c);
+    d.f.table.kgpu_settle(&d.f.host);
+    assert_eq!(d.refcount(b_bo), base, "B's replaced record holds it no longer");
+    let records = d.displays();
+    assert_eq!(records.len(), 2, "one primary and one cursor record: {records:?}");
+    let primary = records.iter().find(|(_, op, _)| matches!(op, DisplayOp::Scanout { .. })).unwrap();
+    assert_eq!(primary.2, vec![(BO_READ, c_bo)]);
+    assert!(records.windows(2).all(|w| w[0].0 < w[1].0), "display order holds");
+    // A's hold passed from B's record to C's: it ends when C is applied,
+    // not when the (earlier) cursor record is.
+    let cursor = records.iter().find(|(_, op, _)| matches!(op, DisplayOp::Cursor { .. })).unwrap().0;
+    if cursor < primary.0 {
+        d.vblank(cursor).unwrap();
+        assert_eq!(d.refcount(a_bo), held_a, "A still shown");
+    }
+    d.vblank(primary.0.max(cursor)).unwrap();
+    assert_eq!(d.refcount(a_bo), held_a.map(|r| r - 1));
+    d.assert_no_host_presenter();
+}

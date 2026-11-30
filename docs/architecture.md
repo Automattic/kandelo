@@ -8460,6 +8460,17 @@ sees a kgpu BO.
   commit only once its last record has been applied: a commit behind
   the GPU worker's backlog stays pending. A vblank for another CRTC, or
   claiming a record never queued or not yet drained, is malformed.
+- **Coalescing (review M3).** Legacy commits (SETCRTC, SETGAMMA,
+  `MODE_CURSOR`) apply at once, unpaced, so a master can note records
+  faster than the GPU worker drains them. A record therefore replaces
+  every undrained record of its plane (primary, cursor, color stage):
+  the executor would only have overwritten it at its next vblank. The
+  replaced record's own hold ends, the holds it was to end pass to its
+  replacement, and a commit whose record was replaced completes when the
+  replacement is applied. At most one record per plane waits, and each
+  plane has one note slot, so noting never allocates; queueing reserves
+  first, and a record that cannot get memory stays noted and is tried
+  again at the next entry, its commit pending meanwhile.
 - **BO lifetime (review focus 5).** A record holds the kgpu BO it shows
   (a kernel reference taken when it is noted) or the CPU BO's storage,
   until a later record of its plane has been applied. RMFB, `GEM_CLOSE`

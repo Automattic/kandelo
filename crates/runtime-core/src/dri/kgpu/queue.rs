@@ -29,8 +29,18 @@ pub struct Record {
     pub context: u32,
     /// The sequence number of a submit record; `None` for control records.
     pub submit: Option<u64>,
-    /// The display sequence of a display record (slice 5 Task 8a).
-    pub display: Option<u64>,
+    /// The display sequence and plane of a display record (slice 5 Task
+    /// 8a).
+    pub display: Option<DisplayTag>,
+}
+
+/// What names a display record in the outbox: its display sequence, and
+/// its plane, as a small key (`DisplayPlane`), so a later record of the
+/// same plane can replace it while it is undrained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayTag {
+    pub seq: u64,
+    pub plane: u8,
 }
 
 pub struct Outbox {
@@ -92,7 +102,28 @@ impl Outbox {
     /// Whether a display record at or below display sequence `seq` has not
     /// been drained yet: the executor cannot have applied it.
     pub fn holds_display_through(&self, seq: u64) -> bool {
-        self.ready.iter().chain(self.backlog.iter()).any(|r| r.display.is_some_and(|s| s <= seq))
+        self.ready.iter().chain(self.backlog.iter()).any(|r| r.display.is_some_and(|d| d.seq <= seq))
+    }
+
+    /// Remove every undrained display record of `plane` (a later record of
+    /// that plane replaces it), calling `dropped` with each one's display
+    /// sequence. Other records keep their order.
+    pub fn drop_displays(&mut self, plane: u8, mut dropped: impl FnMut(u64)) {
+        let mut ready_bytes = self.ready_bytes;
+        let mut take = |r: &Record, bytes: Option<&mut usize>| match r.display {
+            Some(tag) if tag.plane == plane => {
+                dropped(tag.seq);
+                if let Some(bytes) = bytes {
+                    *bytes -= r.bytes.len();
+                }
+                false
+            }
+            _ => true,
+        };
+        self.ready.retain(|r| take(r, Some(&mut ready_bytes)));
+        self.backlog.retain(|r| take(r, None));
+        self.ready_bytes = ready_bytes;
+        self.refill();
     }
 
     /// Copy whole records from the front of the outbox into `out`, then
@@ -160,6 +191,29 @@ mod tests {
             submit,
             display: None,
         }
+    }
+
+    #[test]
+    fn dropping_a_planes_displays_keeps_the_rest_in_order() {
+        let display = |seq: u64, plane: u8| Record {
+            bytes: vec![seq as u8; 8],
+            context: 0,
+            submit: None,
+            display: Some(DisplayTag { seq, plane }),
+        };
+        let mut outbox = Outbox::new();
+        assert!(outbox.push(record(OUTBOX_CAPACITY - 12, 0, Some(1))));
+        assert!(outbox.push(display(1, 0)));
+        assert!(!outbox.push(display(2, 1)), "backlog");
+        assert!(!outbox.push(display(3, 0)), "backlog");
+        let mut dropped = Vec::new();
+        outbox.drop_displays(0, |seq| dropped.push(seq));
+        assert_eq!(dropped, vec![1, 3]);
+        assert!(!outbox.holds_display_through(1));
+        assert!(outbox.holds_display_through(2));
+        let mut out = vec![0u8; OUTBOX_CAPACITY];
+        assert_eq!(outbox.drain(&mut out, |_| {}), OUTBOX_CAPACITY - 12 + 8, "the backlog moved up");
+        assert_eq!(&out[OUTBOX_CAPACITY - 12..OUTBOX_CAPACITY - 4], &[2u8; 8]);
     }
 
     #[test]

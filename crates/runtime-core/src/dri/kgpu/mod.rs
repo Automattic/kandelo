@@ -117,7 +117,7 @@ use crate::wait_park::Resume;
 use crate::wait_queue::{WaitKind, WakeSource};
 
 use context::Contexts;
-use queue::{Outbox, Record};
+use queue::{DisplayTag, Outbox, Record};
 
 /// The one device's identity in wake sources.
 const DEVICE: u32 = 0;
@@ -221,6 +221,18 @@ pub(crate) enum DisplayPlane {
     Gamma,
 }
 
+impl DisplayPlane {
+    const COUNT: usize = 3;
+
+    fn index(self) -> usize {
+        match self {
+            DisplayPlane::Primary => 0,
+            DisplayPlane::Cursor => 1,
+            DisplayPlane::Gamma => 2,
+        }
+    }
+}
+
 /// The BO a display record shows: a kgpu BO, by name (the note took a
 /// kernel reference on it), or a CPU BO, by the extents of its group
 /// storage when the record is queued.
@@ -244,9 +256,11 @@ struct DisplayEvent {
 /// replaced it on its plane, has been applied (review focus 5).
 struct DisplayHold {
     plane: DisplayPlane,
+    /// The display sequence of the record that holds.
+    seq: u64,
     bo: Option<BoId>,
-    #[allow(dead_code)]
-    pages: Option<IoArc<SharedPages>>,
+    /// A drop guard: the CPU BO's storage stays mapped while it is held.
+    _pages: Option<IoArc<SharedPages>>,
     until: Option<u64>,
 }
 
@@ -455,16 +469,31 @@ impl KgpuDevice {
 
     /// Queue the display records noted since the last entry, in order;
     /// while the device is down, drop them (and their holds) instead.
+    ///
+    /// A record that cannot be queued for want of memory stays noted and
+    /// is tried again at the next entry, with every record after it, so
+    /// display order holds; its commit stays pending meanwhile. Nothing
+    /// here allocates without a fallible reservation (Task 8a review M3).
     fn apply_display_events(&mut self) {
-        let events = with_shared(|shared| core::mem::take(&mut shared.display_events));
-        for event in events {
+        let mut events = with_shared(|shared| core::mem::replace(&mut shared.display_events, [None; DisplayPlane::COUNT]));
+        // One per plane; queue them in display order.
+        events.sort_unstable_by_key(|event| event.map_or(u64::MAX, |e| e.seq));
+        for (at, event) in events.iter().enumerate() {
+            let Some(event) = *event else { break };
             if self.replay_pending {
                 if let Some(DisplaySource::Kgpu(bo)) = event.source {
                     crate::dri::with_registry(|registry| registry.release_device_hold(bo));
                 }
                 continue;
             }
-            self.queue_display(event);
+            if self.queue_display(event).is_err() {
+                with_shared(|shared| {
+                    for event in events[at..].iter().flatten() {
+                        shared.display_events[event.plane.index()] = Some(*event);
+                    }
+                });
+                return;
+            }
         }
     }
 
@@ -475,14 +504,21 @@ impl KgpuDevice {
     }
 
     /// Queue one display record. It has no caller to send back, so it may
-    /// wait in the backlog, as cleanup records do; the commit engine's
-    /// pace (one commit per vblank at most) bounds how many there are. A
-    /// CPU BO whose storage the GPU worker cannot reach (no group storage)
-    /// is named by no buffer, and scans out black.
-    fn queue_display(&mut self, event: DisplayEvent) {
+    /// wait in the backlog, as cleanup records do. Nothing paces legacy
+    /// commits (SETCRTC, SETGAMMA, `MODE_CURSOR` apply at once), so a
+    /// record replaces every undrained record of its plane, which the
+    /// executor would only have overwritten at its next vblank: at most
+    /// one record per plane waits, however fast the master calls (Task 8a
+    /// review M3). The replaced record's holds pass to this one. A CPU BO
+    /// whose storage the GPU worker cannot reach (no group storage) is
+    /// named by no buffer, and scans out black.
+    ///
+    /// `ENOMEM` leaves everything as it was, for `apply_display_events`
+    /// to try again.
+    fn queue_display(&mut self, event: DisplayEvent) -> Result<(), Errno> {
         let mut op = event.op;
         let mut extents: Vec<abi::Extent> = Vec::new();
-        let mut hold = DisplayHold { plane: event.plane, bo: None, pages: None, until: None };
+        let mut hold = DisplayHold { plane: event.plane, seq: event.seq, bo: None, _pages: None, until: None };
         let mut spec: Option<(u32, BoId)> = None;
         match event.source {
             Some(DisplaySource::Kgpu(bo)) => {
@@ -494,9 +530,10 @@ impl KgpuDevice {
                 match group.map(|group| bo_entry(bo, abi::KGPU_ACCESS_READ, group)) {
                     Some(Ok(Entry::Cpu { extents: e, pages, .. })) => {
                         extents = e;
-                        hold.pages = Some(pages);
+                        hold._pages = Some(pages);
                         spec = Some((abi::KGPU_ACCESS_READ, bo));
                     }
+                    Some(Err(Errno::ENOMEM)) => return Err(Errno::ENOMEM),
                     _ => set_display_buffer(&mut op, abi::DISPLAY_BUFFER_NONE),
                 }
             }
@@ -504,23 +541,55 @@ impl KgpuDevice {
         }
         let mut payload = [0u8; abi::DISPLAY_OP_MAX_SIZE];
         let len = op.encode(&mut payload);
-        let specs: Vec<BufferSpec<'_>> = spec.into_iter().map(|(access, bo)| BufferSpec { access, bo, extents: &extents }).collect();
+        let spec = spec.map(|(access, bo)| BufferSpec { access, bo, extents: &extents });
+        let specs = spec.as_slice();
         let size = abi::SUBMISSION_HEADER_SIZE
             + specs.iter().map(|b| abi::BUFFER_HEADER_SIZE + b.extents.len() * abi::EXTENT_SIZE).sum::<usize>()
             + len.next_multiple_of(4);
-        let mut bytes = alloc::vec![0u8; size];
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(size).map_err(|_| Errno::ENOMEM)?;
+        bytes.resize(size, 0);
         let header = SubmissionHeader { kind: SubmissionKind::Display, context: 0, seqno: event.seq };
-        let written = abi::encode_submission(&mut bytes, &header, &[], &specs, &payload[..len])
+        let written = abi::encode_submission(&mut bytes, &header, &[], specs, &payload[..len])
             .expect("fatal kgpu fault: a display record the kernel built does not encode");
         bytes.truncate(written);
+        self.queue.reserve()?;
+        let keeps = hold.bo.is_some() || hold._pages.is_some();
+        if keeps {
+            self.display_holds.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+        }
+        // Nothing below allocates. Undrained records of this plane are
+        // replaced: their own holds end now (the executor never saw them),
+        // and the holds they were to end pass to this record.
+        let plane = event.plane.index() as u8;
+        let holds = &mut self.display_holds;
+        self.queue.drop_displays(plane, |dropped| {
+            let mut at = 0;
+            while at < holds.len() {
+                if holds[at].seq == dropped && holds[at].plane == event.plane {
+                    holds.swap_remove(at).release();
+                    continue;
+                }
+                if holds[at].until == Some(dropped) {
+                    holds[at].until = Some(event.seq);
+                }
+                at += 1;
+            }
+        });
         // The holds this record replaces end once it has been applied.
         for held in self.display_holds.iter_mut().filter(|h| h.plane == event.plane && h.until.is_none()) {
             held.until = Some(event.seq);
         }
-        if hold.bo.is_some() || hold.pages.is_some() {
+        if keeps {
             self.display_holds.push(hold);
         }
-        self.queue.push(Record { bytes, context: 0, submit: None, display: Some(event.seq) });
+        self.queue.push(Record {
+            bytes,
+            context: 0,
+            submit: None,
+            display: Some(DisplayTag { seq: event.seq, plane }),
+        });
+        Ok(())
     }
 
     /// The executor has applied every display record through `applied`:
@@ -1598,7 +1667,9 @@ struct Shared {
     /// The last display sequence assigned (Task 8a), and the records
     /// noted with it and not yet queued.
     display_seq: u64,
-    display_events: Vec<DisplayEvent>,
+    /// One slot per plane (`DisplayPlane::index`): a later note of a
+    /// plane replaces an unqueued one, so noting never allocates.
+    display_events: [Option<DisplayEvent>; DisplayPlane::COUNT],
     /// The device is down: a reset whose replay has not run.
     down: bool,
 }
@@ -1616,7 +1687,7 @@ static SHARED: SharedGlobal = SharedGlobal(core::cell::UnsafeCell::new(Shared {
     bo_events: Vec::new(),
     gl_refused: Vec::new(),
     display_seq: 0,
-    display_events: Vec::new(),
+    display_events: [None; DisplayPlane::COUNT],
     down: false,
 }));
 
@@ -1627,7 +1698,7 @@ std::thread_local! {
         bo_events: Vec::new(),
         gl_refused: Vec::new(),
         display_seq: 0,
-        display_events: Vec::new(),
+        display_events: [None; DisplayPlane::COUNT],
         down: false,
     }) };
 }
@@ -1657,12 +1728,18 @@ pub(crate) fn note_display(plane: DisplayPlane, op: abi::DisplayOp, source: Opti
         assert!(crate::dri::with_registry(|r| r.incref(bo)).is_some(),
             "fatal kgpu fault: a display record names BO {bo}, which is gone");
     }
-    with_shared(|shared| {
+    let replaced = with_shared(|shared| {
         shared.display_seq += 1;
         let seq = shared.display_seq;
-        shared.display_events.push(DisplayEvent { seq, plane, op, source });
-        seq
-    })
+        let replaced = shared.display_events[plane.index()].replace(DisplayEvent { seq, plane, op, source });
+        (seq, replaced)
+    });
+    // A note not yet queued is simply replaced; the BO it named is held
+    // no longer.
+    if let Some(DisplayEvent { source: Some(DisplaySource::Kgpu(bo)), .. }) = replaced.1 {
+        crate::dri::with_registry(|registry| registry.release_device_hold(bo));
+    }
+    replaced.0
 }
 
 /// The last display sequence assigned: what a commit whose effects were
@@ -1752,7 +1829,7 @@ impl DisplayGuard {
             shared.bo_events.clear();
             shared.gl_refused.clear();
             shared.display_seq = 0;
-            shared.display_events.clear();
+            shared.display_events = [None; DisplayPlane::COUNT];
             shared.down = false;
         });
         DisplayGuard
@@ -1767,7 +1844,7 @@ impl Drop for DisplayGuard {
             shared.bo_events.clear();
             shared.gl_refused.clear();
             shared.display_seq = 0;
-            shared.display_events.clear();
+            shared.display_events = [None; DisplayPlane::COUNT];
             shared.down = false;
         });
     }
