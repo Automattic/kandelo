@@ -230,6 +230,10 @@ test('present_pacing_against_the_kernel_worker_presenter', async ({ page }, info
     // guest sees pacing as its flip events; the sink also records frame
     // intervals and the relay's cost.
     test.setTimeout(120000);
+    const consoleErrors: string[] = [];
+    page.on('console', message => { if (message.type() === 'error') consoleErrors.push(`${message.text()} (${message.location().url})`); });
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
     const flips = (stdout: string) => stdout.split('\n').filter(line => line.startsWith('flip '))
         .map(line => line.split(' ').slice(1, 3).map(Number) as [number, number]);
     const flipIntervals = (stdout: string) => {
@@ -291,4 +295,6 @@ test('present_pacing_against_the_kernel_worker_presenter', async ({ page }, info
     expect(measured.kgpuFlipMs.n).toBe(109);
     // The GPU worker's vblank clock keeps the mode's 60 Hz on every engine.
     expect(Math.abs(measured.kgpuVblank.periodHz - 60), JSON.stringify(measured)).toBeLessThanOrEqual(0.5);
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
 });
