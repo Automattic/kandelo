@@ -127,13 +127,46 @@ const EINTR: i32 = -4;
 /// Run `call` until it answers anything but `-EINTR`, as libdrm's
 /// `drmIoctl` re-issues an interrupted DRM ioctl: an interrupted kgpu
 /// call committed nothing (Task 6 review I2), and GL and EGL entry points
-/// have no `EINTR` to report. A wait re-issued this way waits its whole
-/// timeout again, as `drmIoctl`'s re-issue does.
+/// have no `EINTR` to report. A timed wait is re-issued against its
+/// deadline instead (`wait_until_deadline`).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn retry_interrupted<T>(mut call: impl FnMut() -> Result<T, i32>) -> Result<T, i32> {
     loop {
         match call() {
             Err(EINTR) => continue,
+            other => return other,
+        }
+    }
+}
+
+/// `-ETIME`: a timed kgpu wait that ran out.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+const ETIME: i32 = -62;
+
+/// A kgpu wait of `timeout_ns` (negative: forever; 0: a poll), re-issued
+/// on `-EINTR` for only the time left before its deadline on `now`'s
+/// clock (Task 7 review M3), so periodic signals cannot stretch an
+/// `eglClientWaitSync` timeout: once the deadline has passed it answers
+/// `-ETIME`, as the wait itself would have.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn wait_until_deadline(
+    timeout_ns: i64,
+    mut now: impl FnMut() -> i64,
+    mut wait: impl FnMut(i64) -> Result<(), i32>,
+) -> Result<(), i32> {
+    if timeout_ns <= 0 {
+        return retry_interrupted(|| wait(timeout_ns));
+    }
+    let deadline = now().saturating_add(timeout_ns);
+    let mut left = timeout_ns;
+    loop {
+        match wait(left) {
+            Err(EINTR) => {
+                left = deadline.saturating_sub(now());
+                if left <= 0 {
+                    return Err(ETIME);
+                }
+            }
             other => return other,
         }
     }
@@ -168,7 +201,11 @@ impl Device for KgpuDevice {
     }
 
     fn wait(&mut self, context: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32> {
-        call(KGPU2_OP_WAIT, &mut KgpuWait { context, flags: 0, seqno, timeout_ns }).map(drop)
+        wait_until_deadline(timeout_ns, fdio::now_ns, |timeout_ns| {
+            let mut arg = KgpuWait { context, flags: 0, seqno, timeout_ns };
+            let r = unsafe { __kandelo_kgpu_v2(&mut arg as *mut KgpuWait as *mut u8, size_of::<KgpuWait>() as i32, KGPU2_OP_WAIT) };
+            if r < 0 { Err(r) } else { Ok(()) }
+        })
     }
 
     fn status(&mut self, context: u32) -> Result<(i32, u32), i32> {
@@ -317,7 +354,7 @@ mod fdio {
         }
     }
 
-    fn now_ns() -> i64 {
+    pub fn now_ns() -> i64 {
         let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
         unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) };
         ts.tv_sec.saturating_mul(1_000_000_000).saturating_add(ts.tv_nsec as i64)
@@ -921,6 +958,29 @@ mod tests {
         assert_eq!(calls, 3);
         // Any other error is the call's answer.
         assert_eq!(super::retry_interrupted(|| Err::<u64, i32>(-5)), Err(-5));
+    }
+
+    #[test]
+    fn an_interrupted_wait_is_reissued_for_the_time_left() {
+        // Task 7 review M3: each re-issue waits only until the deadline,
+        // and one interrupted after it answers -ETIME.
+        let clock = core::cell::Cell::new(1_000i64);
+        let mut asked = Vec::new();
+        let result = super::wait_until_deadline(100, || clock.get(), |left| {
+            asked.push(left);
+            clock.set(clock.get() + 40);
+            Err(-4)
+        });
+        assert_eq!(result, Err(-62));
+        assert_eq!(asked, vec![100, 60, 20]);
+        // A wait that completes answers its result; untimed waits re-issue
+        // as before.
+        let mut answers = vec![Err(-4), Ok(())];
+        assert_eq!(super::wait_until_deadline(100, || 0, |_| answers.remove(0)), Ok(()));
+        let mut asked = Vec::new();
+        let mut answers = vec![Err(-4), Err(-4), Ok(())];
+        assert_eq!(super::wait_until_deadline(-1, || 0, |t| { asked.push(t); answers.remove(0) }), Ok(()));
+        assert_eq!(asked, vec![-1, -1, -1]);
     }
 
     #[test]
