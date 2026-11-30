@@ -8410,6 +8410,41 @@ into and samples.
   inherited the same way. Pinned by `egl::window_tests`, `links_without_libgbm`,
   `gbm_frame_layout_matches_c`, `egl_gbm_window_frames_flip_through_kms`
   (Node) and `kgpu-egl-gbm.spec.ts` (three engines).
+- **EGL on Wayland (Task 10, rulings G9, G11, G12).**
+  `eglGetPlatformDisplay` with `EGL_PLATFORM_WAYLAND_KHR`, or
+  `eglGetDisplay`, gives one EGL display per live `wl_display`
+  (`_wpk_wl_display_metadata`), with the six window configs; a Wayland
+  window takes the alpha-less ones (4-6), since libwayland-egl's frames
+  are XBGR8888. The hooks of `wayland-native.h` and the client calls the
+  frame callbacks need are `extern_weak`, so a program that links no
+  libwayland links unchanged. A window surface takes a `wl_egl_window`;
+  `_wpk_wlegl_acquire`'s idle back is its anchor, and the metadata frame
+  the acquire opens is ended at once (`_wpk_wlegl_finish(lease, 0)`), as
+  that frame refuses resizes. Frames are fronts of libwayland-egl's GBM
+  ring, listed with the ring's own DRM file and handles, which the driver
+  never imports or closes. Reserving a front
+  (`_wpk_wlegl_prepare_present`) dispatches until the compositor releases
+  one, and the interval-1 frame-callback wait dispatches the driver's own
+  queue; both run without the driver lock, so an unreleased front blocks
+  only the thread that needs a frame of that window (Review focus 2): a
+  thread whose current surface is a Wayland window reserves its frame
+  before each draw, clear, read or copy, and the swap reserves and waits
+  before it takes the lock. `eglSwapBuffers` throttles, waits for the
+  previous frame callback (interval 1), reserves a frame if none,
+  detaches and submits, requests `wl_surface.frame` on the driver's
+  wrapper of the window's surface, then `_wpk_wlegl_finish(lease, 1)`
+  attaches and commits; a failure is `EGL_BAD_SURFACE`. A resize between
+  frames calls the driver's `_wpk_egl_window_retarget`, which advances a
+  process-wide epoch; the window's next use reads its idle back again and,
+  if it changed, replaces the executor surface in each context (new
+  anchor, new depth storage) and takes the new size. The driver's
+  `_wpk_egl_request_native_drain` only sets a flag, and the next entry
+  runs both drain hooks once the lock is released. Leases are released
+  outside the lock, as on GBM, and a fork child releases inherited ones
+  with `_wpk_wlegl_release_inherited`. Pinned by `egl::wayland_tests`,
+  `links_without_libwayland`, `wlegl_frame_layout_matches_c`,
+  `egl_wayland_client_presents_through_a_compositor` (Node) and
+  `kgpu-egl-wayland.spec.ts` (three engines).
 - **Zero on fault (G4, review C1).** Planning also finds the BOs each
   stream writes, once per stream, so a draw into a listed BO costs what any
   other draw does: the crossing bench's `pairsListedBo` variant measured
@@ -9671,8 +9706,20 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   the blit framebuffer), so it is due when slice 6 moves the demos. In the browser, pins are checked only after each
   exit, not while work is held; Node covers the held case. Native Safari
   and iOS are unverified.
-- **No Wayland platform yet.** The driver has the surfaceless and GBM
-  platforms (slice 5 Task 9); Wayland windows are slice 5 Task 10.
+- **A Wayland resize mid-frame is dropped (Open decision 7).**
+  libwayland-egl refuses `wl_egl_window_resize` while a frame's front is
+  reserved, which with direct rendering is from the frame's first draw to
+  its swap, so such a resize is lost; Mesa applies it to the next frame.
+  libwayland-egl is unchanged in slice 5; deferring the resize to
+  `_wpk_wlegl_finish` is slice 7 or 8 work.
+- **Wayland windows need a config without alpha.** libwayland-egl's
+  frames are XBGR8888 (kgpu RGB8), so configs 1-3 are `EGL_BAD_MATCH` on a
+  Wayland window, with a diagnostic; a client that wants an alpha channel
+  in its buffer cannot have one until libwayland-egl allocates ARGB
+  fronts.
+- **Each window keeps one idle back BO.** Its anchor is the hooks' idle
+  back frame, which is never rendered to: one window-sized GPU BO per GBM
+  or Wayland window, the cost of using the hooks unchanged.
 - **A non-kgpu GBM frame loses the context.** A frame libgbm hands out
   is a kgpu BO on a kgpu display machine (CPU fronts are refused at
   surface creation). On any other machine a GPU-tier frame is an
