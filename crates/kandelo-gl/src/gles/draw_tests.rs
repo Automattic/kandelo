@@ -1752,6 +1752,22 @@ fn fbo_and_pbuffer_never_flipped() {
     unsafe { framebuffer::gen_framebuffers(&mut g, 1, &mut fbo) };
     state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
     assert_eq!(state(&mut g, |s| s.flip_height()).unwrap(), None);
+    // A draw into it (Task 7 review M6): the identity flip, the viewport
+    // as set, and no CW front face, as for the pbuffer.
+    let mut rb = 0;
+    unsafe { framebuffer::gen_renderbuffers(&mut g, 1, &mut rb) };
+    state(&mut g, |s| s.bind_renderbuffer(GL_RENDERBUFFER, rb)).unwrap();
+    framebuffer::renderbuffer_storage(&mut g, GL_RENDERBUFFER, GL_RGBA4, 16, 8);
+    framebuffer::framebuffer_renderbuffer(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    viewport(&mut g, 1, 1, 6, 3);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let sent = sent_since(&mut g, from);
+    assert!(sent.iter().any(|c| matches!(c, Command::Draw { .. })), "{sent:?}");
+    assert!(sent.contains(&Command::Viewport { x: 1, y: 1, w: 6, h: 3 }), "{sent:?}");
+    assert!(flip_uploads(&sent).iter().all(|f| *f == [1.0, 0.0, 0.0, 0.0]), "{sent:?}");
+    assert!(sent.iter().all(|c| !matches!(c, Command::DrawState(d) if d.front_face == kdraw::CW)), "{sent:?}");
     state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 0)).unwrap();
     assert_eq!(state(&mut g, |s| s.flip_height()).unwrap(), Some(8));
 }

@@ -1024,6 +1024,37 @@ describe('kgpu run checks', () => {
     expect([...w.posted[0].bytes]).toEqual(new Array(64).fill(0));
     // B's sampler holds B's parameter, not the BO texture's.
     expect(w.double.gl.draws().at(-1)!.samplers.get('u_tex')?.params.get(MIN_FILTER)).toBe(NEAREST);
+    // The window frame (BO 4) A cleared red reads zero too (Task 7
+    // review M6).
+    expect(await sampledByB(w, B, 4)).toEqual(new Array(64).fill(0));
+    w.close();
+  }, 120_000);
+
+  it('sibling_sampler_params_per_context', async () => {
+    // Task 7 review M6: two contexts' siblings of one BO each keep their
+    // own MIN_FILTER, in a sampler of their own; the BO's shared texture
+    // is never given either.
+    const w = await shellOverDouble();
+    // The BO's texture filters LINEAR (the backend's storage default).
+    const A = 1, B = 2, S = 9, LINEAR = 0x2601, NEAREST_MIPMAP_NEAREST = 0x2700;
+    w.boCreate(5, 4, 4);
+    w.create(A); w.create(B);
+    w.submit(A, w.setup(A, 0x11));
+    w.submit(B, w.setup(B, 0xa5));
+    await w.pump();
+    for (const [context, filter] of [[A, NEAREST], [B, NEAREST_MIPMAP_NEAREST]] as const) {
+      w.submit(context, [
+        [9, [S, TEXTURE_2D]], [OP_TEXTURE_FROM_BO, [S, 6]], [15, [S, MIN_FILTER, filter]], [37, [0, TEXTURE_2D, S]],
+        [38, [TRIANGLES, 0, 3]],
+      ], [[KGPU_ACCESS_READ, 5]]);
+      expect((await w.pump()).filter(c => c[0] === KGPU_COMPLETION_CONTEXT_LOST)).toEqual([]);
+    }
+    const [a, b] = w.double.gl.draws().slice(-2);
+    expect(a.samplers.get('u_tex')?.params.get(MIN_FILTER)).toBe(NEAREST);
+    expect(b.samplers.get('u_tex')?.params.get(MIN_FILTER)).toBe(NEAREST_MIPMAP_NEAREST);
+    expect(a.samplers.get('u_tex')).not.toBe(b.samplers.get('u_tex'));
+    expect(a.textures.get('u_tex')).toBe(b.textures.get('u_tex'));
+    expect(a.textures.get('u_tex').params.get(MIN_FILTER)).toBe(LINEAR);
     w.close();
   }, 120_000);
 
