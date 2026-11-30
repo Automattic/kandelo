@@ -73,6 +73,11 @@ import {
 // WebGL 2 enumerants (the WebGL 2 specification's values), named here so the
 // backend does not depend on the context object exposing them.
 const GL = {
+  RGBA4: 0x8056,
+  RGB5_A1: 0x8057,
+  RGB565: 0x8d62,
+  TEXTURE_BASE_LEVEL: 0x813c,
+  TEXTURE_MAX_LEVEL: 0x813d,
   FRAMEBUFFER: 0x8d40,
   READ_FRAMEBUFFER: 0x8ca8,
   DRAW_FRAMEBUFFER: 0x8ca9,
@@ -140,6 +145,52 @@ const GL = {
   CLAMP_TO_EDGE: 0x812f,
   TRIANGLES: 0x0004,
 } as const;
+
+/** `ImageCreate`'s kinds (`kgpu_stream::img`). */
+const IMAGE_TEXTURE = 1;
+
+/** The texture pair a color renderbuffer format's storage moves into
+ * (stream version 19); depth and stencil formats have none. */
+const RENDERBUFFER_TEXTURE_PAIRS = new Map<number, [number, number]>([
+  [GL.RGBA8, [GL.RGBA, GL.UNSIGNED_BYTE]],
+  [GL.RGB8, [GL.RGB, GL.UNSIGNED_BYTE]],
+  [GL.RGBA4, [GL.RGBA, GL.UNSIGNED_SHORT_4_4_4_4]],
+  [GL.RGB5_A1, [GL.RGBA, GL.UNSIGNED_SHORT_5_5_5_1]],
+  [GL.RGB565, [GL.RGB, GL.UNSIGNED_SHORT_5_6_5]],
+]);
+
+/** The level copy's program (`keepByDraw`): a full-screen triangle that
+ * writes texel (x, y) of a 2D texture's base level, or of a cube face's
+ * (ES 3.0.6 Table 3.21 inverted at texel centers), into an RGBA8 target. */
+const LEVEL_COPY_VERTEX = `#version 300 es
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+const LEVEL_COPY_FRAGMENT = `#version 300 es
+precision highp float;
+uniform highp sampler2D uFlat;
+uniform highp samplerCube uCube;
+uniform int uFace;
+uniform vec2 uSize;
+out vec4 color;
+void main() {
+  if (uFace < 0) {
+    color = texelFetch(uFlat, ivec2(gl_FragCoord.xy), 0);
+    return;
+  }
+  vec2 st = gl_FragCoord.xy / uSize * 2.0 - 1.0;
+  vec3 d;
+  if (uFace == 0) d = vec3(1.0, -st.y, -st.x);
+  else if (uFace == 1) d = vec3(-1.0, -st.y, st.x);
+  else if (uFace == 2) d = vec3(st.x, 1.0, st.y);
+  else if (uFace == 3) d = vec3(st.x, -1.0, -st.y);
+  else if (uFace == 4) d = vec3(st.x, -st.y, 1.0);
+  else d = vec3(-st.x, -st.y, -1.0);
+  color = texture(uCube, d);
+}
+`;
 
 /** The subset of `WebGL2RenderingContext` the backend uses. */
 export interface KgpuGl {
@@ -281,6 +332,28 @@ interface Texture {
    * shared storage, sampled through `sampler`, which holds this texture's
    * own parameters (ruling G9). */
   sibling: { bo: number; sampler: unknown } | null;
+  /** The texture object is shared storage of an EGLImage of a GL object
+   * (stream version 19): this texture is the image's source, or (with
+   * `sibling` set, `bo` 0) a sibling of it. Releasing it lets go of one
+   * reference instead of deleting the object. */
+  shared: Shared | null;
+}
+
+/** A WebGL object that EGLImages of GL objects share (stream version 19,
+ * the executor's `images.rs`): held by each image, its source and every
+ * sibling, and deleted when the last lets go. */
+interface Shared {
+  object: unknown;
+  kind: "texture" | "renderbuffer";
+  refs: number;
+}
+
+/** What an image's storage is: `shared`'s image of `face` and `level` for a
+ * texture, or the whole renderbuffer. */
+interface ImageStorage {
+  shared: Shared;
+  face: number;
+  level: number;
 }
 
 interface Surface {
@@ -320,9 +393,12 @@ interface Context {
   current: Float32Array;
   /** Each kgpu renderbuffer's WebGL renderbuffer. */
   renderbuffers: Map<number, unknown>;
-  /** The renderbuffers that are EGLImage siblings, with their BO: attaching
-   * one attaches the BO's texture. */
-  renderbufferSiblings: Map<number, number>;
+  /** The renderbuffers that are EGLImage siblings, with their BO or GL-object
+   * image: attaching one attaches that storage. */
+  renderbufferSiblings: Map<number, number | ImageStorage>;
+  /** The renderbuffers whose own object is an image's source storage
+   * (depth and stencil ones; a color one moves into a texture). */
+  renderbufferShared: Map<number, Shared>;
   framebuffers: Map<number, FramebufferObject>;
   programs: Map<number, Program>;
   /** The program the context's draws run, 0 for none: GL state that all
@@ -358,7 +434,7 @@ function newContext(vertexArray: unknown): Context {
   for (let i = 3; i < current.length; i += 4) current[i] = 1;
   return {
     surfaces: new Map(), textures: new Map(), buffers: new Map(), vertexArray, current,
-    renderbuffers: new Map(), renderbufferSiblings: new Map(), framebuffers: new Map(), programs: new Map(), program: 0,
+    renderbuffers: new Map(), renderbufferSiblings: new Map(), renderbufferShared: new Map(), framebuffers: new Map(), programs: new Map(), program: 0,
     bound: null, boundFramebuffer: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
     scissor: [0, 0, 0, 0], scissorTest: false, dither: true, colorMask: [true, true, true, true],
     depthMask: true, stencilMask: [0xffffffff, 0xffffffff], clearDepth: 1, clearStencil: 0,
@@ -453,6 +529,19 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   const windowDepth = new Map<string, unknown>();
   /** The framebuffer `zeroBo` clears a BO through. */
   let zeroTarget: unknown = null;
+  /** EGLImages of GL objects by the executor's device key (stream version
+   * 19), and the old storage of the source `textureOrphan` last gave fresh
+   * storage, which the `textureKeep`s after it copy from until the run
+   * ends (`releaseBindings`). */
+  const images = new Map<number, ImageStorage>();
+  let pendingOrphan: { shared: Shared; target: number } | null = null;
+  /** The framebuffers an image's pixels are copied through. */
+  let copyRead: unknown = null;
+  let copyDraw: unknown = null;
+  /** The program that copies a level WebGL 2 cannot attach (luminance and
+   * alpha) through an RGBA8 texture, and that texture. */
+  let levelCopy: { program: unknown; vertexArray: unknown; sampler: unknown; uniforms: Map<string, unknown> } | null =
+    null;
   let nextFence = 1;
   /** What the one GL context holds now, for the bindings and the program
    * GL keeps context-wide. Every kgpu context shares the GL context, so a
@@ -603,13 +692,157 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   /** Release what a kgpu texture owns: its own WebGL texture, or, for a
    * sibling, only its sampler (the BO's storage is the device's). */
   const releaseTexture = (texture: Texture) => {
+    const boSibling = texture.sibling !== null && texture.shared === null;
     if (texture.sibling) {
       for (const [unit, s] of held.samplers) if (s === texture.sibling.sampler) { gl.bindSampler(unit, null); held.samplers.delete(unit); }
       gl.deleteSampler(texture.sibling.sampler);
       texture.sibling = null;
-    } else {
+    }
+    if (texture.shared) {
+      unref(texture.shared);
+      texture.shared = null;
+    } else if (!boSibling) {
       deleteTexture(texture.texture);
     }
+  };
+  /** One holder of shared image storage lets go; the last deletes it. */
+  const unref = (shared: Shared) => {
+    shared.refs -= 1;
+    if (shared.refs > 0) return;
+    if (shared.kind === "texture") deleteTexture(shared.object);
+    else deleteRenderbuffer(shared.object);
+  };
+  /** Release what a kgpu renderbuffer holds: its sibling relation, and its
+   * own object, shared or not. */
+  const releaseRenderbuffer = (state: Context, name: number) => {
+    const sibling = state.renderbufferSiblings.get(name);
+    if (typeof sibling === "object") unref(sibling.shared);
+    state.renderbufferSiblings.delete(name);
+    const shared = state.renderbufferShared.get(name);
+    state.renderbufferShared.delete(name);
+    if (shared) unref(shared);
+    else deleteRenderbuffer(state.renderbuffers.get(name));
+  };
+  /** A framebuffer holding `image` at its color point for reading or
+   * drawing (`target`), or false after a refused bind. */
+  const attachImage = (target: number, framebuffer: unknown, image: ImageStorage): boolean => {
+    if (!bindFramebuffer(target, framebuffer)) return false;
+    if (image.shared.kind === "texture") {
+      gl.framebufferTexture2D(target, GL.COLOR_ATTACHMENT0, image.face, image.shared.object, image.level);
+    } else {
+      gl.framebufferRenderbuffer(target, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, image.shared.object);
+    }
+    return true;
+  };
+  const detachCopyTargets = () => {
+    for (const [target, framebuffer] of [[GL.READ_FRAMEBUFFER, copyRead], [GL.DRAW_FRAMEBUFFER, copyDraw]] as const) {
+      if (held[target === GL.READ_FRAMEBUFFER ? "readFramebuffer" : "drawFramebuffer"] === framebuffer) {
+        gl.framebufferTexture2D(target, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, null, 0);
+        gl.framebufferRenderbuffer(target, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, null);
+      }
+    }
+    bindFramebuffer(GL.FRAMEBUFFER, sentinel);
+  };
+  /** Copy image (`face`, `level`) of the texture `from` (of `target`) into
+   * the same image of `to`, for a luminance or alpha format WebGL 2 cannot
+   * attach: draw it into an RGBA8 texture, then copy that into `to` (a
+   * copy of RGBA8 into LUMINANCE, ALPHA or LUMINANCE_ALPHA keeps red and
+   * alpha, which the draw took exactly from the 8-bit texels). The draw
+   * owns the GL context for its length, as the presenter does: what `held`
+   * names is released first, and everything is unbound after. */
+  const keepByDraw = (from: unknown, target: number, face: number, level: number, width: number, height: number,
+    to: Texture): number => {
+    if (!levelCopy) {
+      const vertex = gl.createShader(GL.VERTEX_SHADER), fragment = gl.createShader(GL.FRAGMENT_SHADER);
+      const program = gl.createProgram();
+      const vertexArray = gl.createVertexArray();
+      const sampler = gl.createSampler();
+      if (!vertex || !fragment || !program || !vertexArray || !sampler) return -ENOMEM;
+      for (const [shader, source] of [[vertex, LEVEL_COPY_VERTEX], [fragment, LEVEL_COPY_FRAGMENT]] as const) {
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(program, shader);
+      }
+      gl.linkProgram(program);
+      gl.deleteShader(vertex);
+      gl.deleteShader(fragment);
+      if (!gl.getProgramParameter(program, GL.LINK_STATUS)) {
+        console.error(`kgpu: the level copy program did not link: ${gl.getProgramInfoLog(program)}`);
+        return -EIO;
+      }
+      for (const [pname, value] of [[GL.TEXTURE_MIN_FILTER, GL.NEAREST], [GL.TEXTURE_MAG_FILTER, GL.NEAREST],
+        [GL.TEXTURE_WRAP_S, GL.CLAMP_TO_EDGE], [GL.TEXTURE_WRAP_T, GL.CLAMP_TO_EDGE]]) {
+        gl.samplerParameteri(sampler, pname, value);
+      }
+      const uniforms = new Map<string, unknown>();
+      for (const name of ["uFlat", "uCube", "uFace", "uSize"]) uniforms.set(name, gl.getUniformLocation(program, name));
+      levelCopy = { program, vertexArray, sampler, uniforms };
+    }
+    const scratch = gl.createTexture();
+    copyDraw ??= gl.createFramebuffer();
+    if (!scratch || !copyDraw) {
+      if (scratch) gl.deleteTexture(scratch);
+      return -ENOMEM;
+    }
+    unbindAll();
+    held.fixed = null;
+    gl.bindTexture(GL.TEXTURE_2D, scratch);
+    gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA8, width, height, 0, GL.RGBA, GL.UNSIGNED_BYTE, null);
+    gl.bindTexture(GL.TEXTURE_2D, null);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, copyDraw);
+    gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, scratch, 0);
+    gl.viewport(0, 0, width, height);
+    for (const cap of [GL.SCISSOR_TEST, GL.BLEND, GL.DEPTH_TEST, GL.STENCIL_TEST, GL.CULL_FACE, GL.DITHER,
+      GL.SAMPLE_ALPHA_TO_COVERAGE, GL.SAMPLE_COVERAGE, GL.POLYGON_OFFSET_FILL]) gl.disable(cap);
+    gl.colorMask(true, true, true, true);
+    gl.useProgram(levelCopy.program);
+    gl.bindVertexArray(levelCopy.vertexArray);
+    // The 2D sampler on unit 0 and the cube one on unit 1, so the two
+    // types never share a unit. Only `level` is sampled: the base and
+    // maximum levels are set to it for the draw and put back after.
+    const unit = target === GL.TEXTURE_CUBE_MAP ? 1 : 0;
+    gl.activeTexture(GL.TEXTURE0 + unit);
+    gl.bindTexture(target, from);
+    gl.bindSampler(unit, levelCopy.sampler);
+    gl.texParameteri(target, GL.TEXTURE_BASE_LEVEL, level);
+    gl.texParameteri(target, GL.TEXTURE_MAX_LEVEL, level);
+    gl.uniform1iv(levelCopy.uniforms.get("uFlat"), Int32Array.of(0));
+    gl.uniform1iv(levelCopy.uniforms.get("uCube"), Int32Array.of(1));
+    const faceIndex = target === GL.TEXTURE_CUBE_MAP ? face - GL.TEXTURE_CUBE_MAP_POSITIVE_X : -1;
+    gl.uniform1iv(levelCopy.uniforms.get("uFace"), Int32Array.of(faceIndex));
+    gl.uniform2fv(levelCopy.uniforms.get("uSize"), Float32Array.of(width, height));
+    gl.drawArrays(GL.TRIANGLES, 0, 3);
+    gl.texParameteri(target, GL.TEXTURE_BASE_LEVEL, 0);
+    gl.texParameteri(target, GL.TEXTURE_MAX_LEVEL, 1000);
+    gl.bindSampler(unit, null);
+    gl.bindTexture(target, null);
+    gl.activeTexture(GL.TEXTURE0);
+    // The scratch framebuffer is the read framebuffer of the copy.
+    gl.bindTexture(to.target, to.texture);
+    gl.copyTexSubImage2D(face, level, 0, 0, 0, 0, width, height);
+    gl.bindTexture(to.target, null);
+    gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, null, 0);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
+    gl.useProgram(null);
+    gl.bindVertexArray(null);
+    gl.deleteTexture(scratch);
+    return 0;
+  };
+  /** Copy `width` x `height` pixels of `from` into `to`, both color images
+   * WebGL 2 can attach, with a blit: no fragment operation but the
+   * scissor test applies, which is turned off (each context's draws and
+   * clears apply theirs again). */
+  const blitImage = (from: ImageStorage, to: ImageStorage, width: number, height: number): number => {
+    copyRead ??= gl.createFramebuffer();
+    copyDraw ??= gl.createFramebuffer();
+    if (!copyRead || !copyDraw) return -ENOMEM;
+    if (attachImage(GL.READ_FRAMEBUFFER, copyRead, from) && attachImage(GL.DRAW_FRAMEBUFFER, copyDraw, to)) {
+      held.fixed = null;
+      gl.disable(GL.SCISSOR_TEST);
+      gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, GL.COLOR_BUFFER_BIT, GL.NEAREST);
+    }
+    detachCopyTargets();
+    return 0;
   };
   /** End a sibling relation (orphaning, OES_EGL_image): the texture gets
    * fresh storage of its own with the parameters it had. false if WebGL
@@ -970,49 +1203,56 @@ void main() {
     return next;
   };
   if (options.display === true && !isLost()) beginPresenterCompile();
+  /** Unbind everything `held` names (review C1). */
+  const unbindAll = () => {
+    // Each point is unbound only where `held` names an object: binding
+    // null is never refused, so `held` is null only where GL holds
+    // nothing, and an object it names may be one a refused bind never
+    // made (review C1).
+    if (held.program !== null) gl.useProgram(null);
+    // An element binding is vertex array object state. The shared upload
+    // object's is unbound with it bound (Task 3 review I1): left bound,
+    // a later context's refused element bind would let its store land
+    // in this context's buffer. The default object's is unbound with it.
+    if (uploadVertexArray && (held.elements.get(uploadVertexArray) ?? null) !== null) {
+      gl.bindVertexArray(uploadVertexArray);
+      gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
+      gl.bindVertexArray(null);
+    } else if (held.vertexArray !== null) {
+      gl.bindVertexArray(null);
+    }
+    if ((held.elements.get(null) ?? null) !== null) gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
+    for (const [bufferTarget, buffer] of held.buffers) if (buffer !== null) gl.bindBuffer(bufferTarget, null);
+    let units = false;
+    for (const [key, texture] of held.textures) {
+      if (texture === null) continue;
+      gl.activeTexture(GL.TEXTURE0 + (key >> 1));
+      gl.bindTexture(key & 1 ? GL.TEXTURE_CUBE_MAP : GL.TEXTURE_2D, null);
+      units = true;
+    }
+    if (units || held.activeUnit !== 0) gl.activeTexture(GL.TEXTURE0);
+    for (const [unit, sampler] of held.samplers) if (sampler !== null) gl.bindSampler(unit, null);
+    held.samplers.clear();
+    if (held.drawFramebuffer !== sentinel || held.readFramebuffer !== sentinel) gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
+    if (held.renderbuffer !== null) gl.bindRenderbuffer(GL.RENDERBUFFER, null);
+    held.program = held.vertexArray = held.renderbuffer = null;
+    held.drawFramebuffer = held.readFramebuffer = sentinel;
+    held.elements.delete(null);
+    if (uploadVertexArray) held.elements.delete(uploadVertexArray);
+    held.buffers.clear();
+    held.textures.clear();
+    held.activeUnit = 0;
+  };
   const flags: number[] = [];
   const backend: KgpuBackend = {
     getError() {
       return flags.length > 0 ? flags.shift()! : gl.getError();
     },
     releaseBindings() {
-      // Each point is unbound only where `held` names an object: binding
-      // null is never refused, so `held` is null only where GL holds
-      // nothing, and an object it names may be one a refused bind never
-      // made (review C1).
-      if (held.program !== null) gl.useProgram(null);
-      // An element binding is vertex array object state. The shared upload
-      // object's is unbound with it bound (Task 3 review I1): left bound,
-      // a later context's refused element bind would let its store land
-      // in this context's buffer. The default object's is unbound with it.
-      if (uploadVertexArray && (held.elements.get(uploadVertexArray) ?? null) !== null) {
-        gl.bindVertexArray(uploadVertexArray);
-        gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
-        gl.bindVertexArray(null);
-      } else if (held.vertexArray !== null) {
-        gl.bindVertexArray(null);
-      }
-      if ((held.elements.get(null) ?? null) !== null) gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
-      for (const [bufferTarget, buffer] of held.buffers) if (buffer !== null) gl.bindBuffer(bufferTarget, null);
-      let units = false;
-      for (const [key, texture] of held.textures) {
-        if (texture === null) continue;
-        gl.activeTexture(GL.TEXTURE0 + (key >> 1));
-        gl.bindTexture(key & 1 ? GL.TEXTURE_CUBE_MAP : GL.TEXTURE_2D, null);
-        units = true;
-      }
-      if (units || held.activeUnit !== 0) gl.activeTexture(GL.TEXTURE0);
-      for (const [unit, sampler] of held.samplers) if (sampler !== null) gl.bindSampler(unit, null);
-      held.samplers.clear();
-      if (held.drawFramebuffer !== sentinel || held.readFramebuffer !== sentinel) gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
-      if (held.renderbuffer !== null) gl.bindRenderbuffer(GL.RENDERBUFFER, null);
-      held.program = held.vertexArray = held.renderbuffer = null;
-      held.drawFramebuffer = held.readFramebuffer = sentinel;
-      held.elements.delete(null);
-      if (uploadVertexArray) held.elements.delete(uploadVertexArray);
-      held.buffers.clear();
-      held.textures.clear();
-      held.activeUnit = 0;
+      unbindAll();
+      // A run's orphaned source storage is copied from only within the run.
+      if (pendingOrphan) unref(pendingOrphan.shared);
+      pendingOrphan = null;
     },
     forgetState() {
       // After a failed check (Task 3 review M5): a refused fixed-function
@@ -1057,7 +1297,7 @@ void main() {
       for (const twins of state.buffers.values()) for (const buffer of twins) if (buffer) deleteBuffer(buffer);
       deleteVertexArray(state.vertexArray);
       for (const fbo of state.framebuffers.values()) deleteFramebuffer(fbo.framebuffer);
-      for (const renderbuffer of state.renderbuffers.values()) deleteRenderbuffer(renderbuffer);
+      for (const name of state.renderbuffers.keys()) releaseRenderbuffer(state, name);
       for (const { program } of state.programs.values()) {
         // A program GL holds stays installed until another is; none is.
         if (held.program === program) useProgram(null);
@@ -1187,7 +1427,7 @@ void main() {
       if (isLost()) return -EIO;
       const texture = gl.createTexture();
       if (!texture) return -ENOMEM;
-      state.textures.set(name, { texture, target, params: new Map(), sibling: null });
+      state.textures.set(name, { texture, target, params: new Map(), sibling: null, shared: null });
       return 0;
     },
     destroyTexture(context, name) {
@@ -1526,15 +1766,28 @@ ${fragment}`);
       const state = contexts.get(context);
       if (!state?.renderbuffers.has(name)) return;
       // The executor detached it from every framebuffer object first.
-      deleteRenderbuffer(state.renderbuffers.get(name));
+      releaseRenderbuffer(state, name);
       state.renderbuffers.delete(name);
-      state.renderbufferSiblings.delete(name);
     },
     renderbufferStorage(context, name, internalformat, width, height) {
-      const renderbuffer = contexts.get(context)?.renderbuffers.get(name);
-      if (!renderbuffer) return -ENOENT;
+      const state = contexts.get(context);
+      let renderbuffer = state?.renderbuffers.get(name);
+      if (!state || !renderbuffer) return -ENOENT;
       // Re-specifying a sibling orphans it: it has its own storage again.
-      contexts.get(context)!.renderbufferSiblings.delete(name);
+      const sibling = state.renderbufferSiblings.get(name);
+      if (typeof sibling === "object") unref(sibling.shared);
+      state.renderbufferSiblings.delete(name);
+      // An image's source keeps its storage for the image; the
+      // renderbuffer gets a fresh object (OES_EGL_image's orphaning).
+      const shared = state.renderbufferShared.get(name);
+      if (shared) {
+        const fresh = gl.createRenderbuffer();
+        if (!fresh) return -ENOMEM;
+        state.renderbufferShared.delete(name);
+        unref(shared);
+        state.renderbuffers.set(name, fresh);
+        renderbuffer = fresh;
+      }
       bindRenderbuffer(renderbuffer);
       gl.renderbufferStorage(GL.RENDERBUFFER, internalformat, width, height);
       return 0;
@@ -1565,7 +1818,16 @@ ${fragment}`);
       // it complete (Task 8b review I1). The bind's error faults the run.
       if (!bindFramebuffer(GL.FRAMEBUFFER, fbo.framebuffer)) return 0;
       const siblingBo = kind === GL.RENDERBUFFER ? state.renderbufferSiblings.get(object) : undefined;
-      if (siblingBo !== undefined) {
+      if (typeof siblingBo === "object") {
+        // A sibling of a GL-object image attaches the image's storage: a
+        // texture's level or cube face, or a renderbuffer (stream version
+        // 19). Bound above, so never the sentinel (review I1).
+        if (siblingBo.shared.kind === "texture") {
+          gl.framebufferTexture2D(GL.FRAMEBUFFER, attachment, siblingBo.face, siblingBo.shared.object, siblingBo.level);
+        } else {
+          gl.framebufferRenderbuffer(GL.FRAMEBUFFER, attachment, GL.RENDERBUFFER, siblingBo.shared.object);
+        }
+      } else if (siblingBo !== undefined) {
         // A renderbuffer sibling is the BO's texture, attached as one.
         const storage = bos.get(siblingBo);
         if (!storage) return -ENOENT;
@@ -1731,8 +1993,122 @@ ${fragment}`);
     renderbufferFromBo(context, name, bo) {
       const state = contexts.get(context);
       if (!state?.renderbuffers.has(name) || !bos.has(bo)) return -ENOENT;
+      const sibling = state.renderbufferSiblings.get(name);
+      if (typeof sibling === "object") unref(sibling.shared);
       state.renderbufferSiblings.set(name, bo);
       return 0;
+    },
+    imageCreate(context, key, kind, object, face, level, width, height, format, type) {
+      const state = contexts.get(context);
+      if (!state || images.has(key)) return -ENOENT;
+      if (isLost()) return -EIO;
+      if (kind === IMAGE_TEXTURE) {
+        const texture = state.textures.get(object);
+        if (!texture) return -ENOENT;
+        texture.shared ??= { object: texture.texture, kind: "texture", refs: 1 };
+        texture.shared.refs += 1;
+        images.set(key, { shared: texture.shared, face, level });
+        return 0;
+      }
+      const renderbuffer = state.renderbuffers.get(object);
+      if (renderbuffer === undefined) return -ENOENT;
+      const pair = RENDERBUFFER_TEXTURE_PAIRS.get(format);
+      if (!pair) {
+        // Depth or stencil: the renderbuffer's own object is the storage.
+        let shared = state.renderbufferShared.get(object);
+        if (!shared) {
+          shared = { object: renderbuffer, kind: "renderbuffer", refs: 1 };
+          state.renderbufferShared.set(object, shared);
+        }
+        shared.refs += 1;
+        images.set(key, { shared, face: 0, level: 0 });
+        return 0;
+      }
+      // A color renderbuffer moves into a texture of the same format, so
+      // texture siblings can share it (WebGL 2 cannot sample a
+      // renderbuffer); its pixels are copied, as EGL_IMAGE_PRESERVED asks,
+      // and the renderbuffer becomes the texture's sibling.
+      const texture = gl.createTexture();
+      if (!texture) return -ENOMEM;
+      bindTextureObject(GL.TEXTURE_2D, texture);
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(GL.TEXTURE_2D, 0, pair[0], width, height, 0, pair[0], pair[1], null);
+      gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+      const shared: Shared = { object: texture, kind: "texture", refs: 2 };
+      const storage = { shared, face: GL.TEXTURE_2D, level: 0 };
+      const copied = blitImage({ shared: { object: renderbuffer, kind: "renderbuffer", refs: 1 }, face: 0, level: 0 },
+        storage, width, height);
+      if (copied < 0) {
+        deleteTexture(texture);
+        return copied;
+      }
+      images.set(key, storage);
+      const sibling = state.renderbufferSiblings.get(object);
+      if (typeof sibling === "object") unref(sibling.shared);
+      state.renderbufferSiblings.set(object, storage);
+      return 0;
+    },
+    imageDestroy(key) {
+      const image = images.get(key);
+      if (!image) return;
+      images.delete(key);
+      unref(image.shared);
+    },
+    textureFromImage(context, name, key) {
+      const texture = contexts.get(context)?.textures.get(name);
+      const image = images.get(key);
+      if (!texture || !image || image.shared.kind !== "texture") return -ENOENT;
+      if (isLost()) return -EIO;
+      const sampler = gl.createSampler();
+      if (!sampler) return -ENOMEM;
+      // Its parameters so far carry over, as for a BO's sibling (G9).
+      for (const [pname, value] of texture.params) gl.samplerParameteri(sampler, pname, value);
+      releaseTexture(texture);
+      image.shared.refs += 1;
+      texture.texture = image.shared.object;
+      texture.shared = image.shared;
+      texture.sibling = { bo: 0, sampler };
+      return 0;
+    },
+    renderbufferFromImage(context, name, key) {
+      const state = contexts.get(context);
+      const image = images.get(key);
+      if (!state?.renderbuffers.has(name) || !image) return -ENOENT;
+      const sibling = state.renderbufferSiblings.get(name);
+      if (typeof sibling === "object") unref(sibling.shared);
+      image.shared.refs += 1;
+      state.renderbufferSiblings.set(name, image);
+      return 0;
+    },
+    textureOrphan(context, name) {
+      const texture = contexts.get(context)?.textures.get(name);
+      if (!texture?.shared || texture.sibling) return -ENOENT;
+      if (isLost()) return -EIO;
+      const fresh = gl.createTexture();
+      if (!fresh) return -ENOMEM;
+      if (pendingOrphan) unref(pendingOrphan.shared);
+      // The texture's reference passes to the pending copy source.
+      pendingOrphan = { shared: texture.shared, target: texture.target };
+      texture.shared = null;
+      texture.texture = fresh;
+      bindTextureObject(texture.target, fresh);
+      for (const [pname, value] of texture.params) gl.texParameteri(texture.target, pname, value);
+      return 0;
+    },
+    textureKeep(context, name, face, level, width, height, format, type) {
+      const texture = contexts.get(context)?.textures.get(name);
+      if (!texture || !pendingOrphan) return -ENOENT;
+      if (isLost()) return -EIO;
+      bindTextureObject(texture.target, texture.texture);
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(face, level, format, width, height, 0, format, type, null);
+      const to = { shared: { object: texture.texture, kind: "texture" as const, refs: 1 }, face, level };
+      // RGB and RGBA of every type are color-renderable: one blit.
+      // Luminance and alpha are not, so they go through a draw.
+      if (format === GL.RGB || format === GL.RGBA) {
+        return blitImage({ shared: pendingOrphan.shared, face, level }, to, width, height);
+      }
+      return keepByDraw(pendingOrphan.shared.object, pendingOrphan.target, face, level, width, height, texture);
     },
     scanoutUpload(pixels, internalFormat, format, type, width, height) {
       if (isLost()) return -EIO;

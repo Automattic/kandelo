@@ -83,6 +83,12 @@ export function createNullBackend(): KgpuBackend {
     zeroBo: () => 0,
     textureFromBo: () => -ENODEV,
     renderbufferFromBo: () => -ENODEV,
+    imageCreate: () => -ENODEV,
+    imageDestroy: () => {},
+    textureFromImage: () => -ENODEV,
+    renderbufferFromImage: () => -ENODEV,
+    textureOrphan: () => -ENODEV,
+    textureKeep: () => -ENODEV,
     // The presenter runs here too (G13, review M1): it draws nothing, but
     // a present is a frame, with no bitmap, so the frame path (skips,
     // relay, sink, acknowledgements) runs on Node as in browsers.

@@ -234,6 +234,35 @@ export interface KgpuBackend {
   /** Renderbuffer `renderbuffer` of `context` becomes a sibling of `bo`:
    * attaching it attaches the BO's texture. */
   renderbufferFromBo(context: number, renderbuffer: number, bo: number): number;
+  /** EGLImages of GL objects (stream version 19; the executor's
+   * `images.rs` decides every rule). `context`'s object `object` (a
+   * texture's image of `face` and `level` for `kind` 1, a renderbuffer for
+   * `kind` 2) becomes the storage of device image `key`, described by
+   * `width`, `height`, `format` and `type` (a renderbuffer format with
+   * type 0). A color renderbuffer's storage moves into a new texture of the
+   * same format, its pixels copied, and the renderbuffer becomes a sibling
+   * of that texture. The storage lives while the image, the source or any
+   * sibling holds it. */
+  imageCreate(context: number, key: number, kind: number, object: number, face: number, level: number,
+    width: number, height: number, format: number, type: number): number;
+  /** Device image `key` lets go of its storage; the source and siblings
+   * keep theirs. */
+  imageDestroy(key: number): void;
+  /** Texture `texture` (2D) of `context` becomes a sibling of image `key`
+   * (a 2D level 0, or a moved renderbuffer): it shares the image's texture
+   * through a sampler of its own, as a BO's sibling does. */
+  textureFromImage(context: number, texture: number, key: number): number;
+  /** Renderbuffer `renderbuffer` of `context` becomes a sibling of image
+   * `key`: attaching it attaches the image's storage. */
+  renderbufferFromImage(context: number, renderbuffer: number, key: number): number;
+  /** Image source `texture` of `context` gets fresh storage with its
+   * parameters; the old storage stays with the image, and the
+   * `textureKeep`s that follow (in the same run) copy from it. */
+  textureOrphan(context: number, texture: number): number;
+  /** Copy image (`face`, `level`), `width` x `height` of `format`/`type`,
+   * into the storage `textureOrphan` just gave `texture`, from its old one. */
+  textureKeep(context: number, texture: number, face: number, level: number, width: number, height: number,
+    format: number, type: number): number;
   /** The presenter (slice 5 Task 8b; the executor's `presenter.rs` decides
    * every argument). Upload a CPU scanout's `width` x `height` pixels in
    * tight rows (`pixels`, the type WebGL 2 needs for `type`) as the plane
