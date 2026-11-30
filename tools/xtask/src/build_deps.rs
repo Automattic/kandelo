@@ -7670,6 +7670,7 @@ const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
     "sdk/activate.sh",
     "sdk/bin",
     "sdk/config.site",
+    "sdk/lld/0001-kandelo-dynamic-symbol-index.patch",
     "sdk/package.json",
     "sdk/package-lock.json",
     "sdk/src",
@@ -14819,6 +14820,13 @@ fn build_into_cache(
         // transaction allocated its stage. It is still a miss-side Published
         // transition, not an initial cache hit.
         return Ok(LocalBuildDisposition::Published);
+    }
+    if target.build.toolchain == PackageToolchain::Sdk
+        && repo_root.join("crates/kandelo-cc/Cargo.toml").is_file()
+    {
+        // Prepare the host tool before the recipe gets a private HOME and
+        // Cargo configuration. Its vendor tree serves the guest build.
+        crate::local_build::ensure_package_sdk_driver(repo_root)?;
     }
     let basename = canonical
         .file_name()

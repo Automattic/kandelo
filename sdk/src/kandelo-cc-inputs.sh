@@ -9,6 +9,9 @@
 # flat src/ directory so this list stays a glob.
 kandelo_cc_inputs_stamp() {
     local repo_root="$1"
+    # Configure and Cargo build scripts may change the caller's locale.
+    # Shell glob expansion must order the same inputs in every recipe.
+    local LC_ALL=C
     cksum \
         "$repo_root/Cargo.toml" \
         "$repo_root/Cargo.lock" \

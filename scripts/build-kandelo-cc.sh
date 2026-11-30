@@ -14,6 +14,16 @@ TARGET_DIR="$REPO_ROOT/sdk/.build/kandelo-cc-target"
 # shellcheck source=../sdk/src/kandelo-cc-inputs.sh
 source "$REPO_ROOT/sdk/src/kandelo-cc-inputs.sh"
 
+driver_is_current() {
+    [ "$1" = --if-stale ] && [ -x "$BIN" ] && [ -n "$STAMP" ] &&
+        [ "$STAMP" = "$(cat "$BIN.inputs" 2>/dev/null)" ]
+}
+
+STAMP="$(kandelo_cc_inputs_stamp "$REPO_ROOT")"
+if driver_is_current "${1:-}"; then
+    exit 0
+fi
+
 if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
     echo "build-kandelo-cc: the SDK driver must be built, and cargo/rustc are not on PATH." >&2
     echo "       Run inside scripts/dev-shell.sh." >&2
@@ -37,10 +47,10 @@ fi
 # Read the inputs after taking the lock. A parallel wrapper may have already
 # installed the correct driver while this invocation was waiting.
 STAMP="$(kandelo_cc_inputs_stamp "$REPO_ROOT")"
-if [ "${1:-}" = --if-stale ] && [ -x "$BIN" ] &&
-    [ "$STAMP" = "$(cat "$BIN.inputs" 2>/dev/null)" ]; then
+if driver_is_current "${1:-}"; then
     exit 0
 fi
+cd "$REPO_ROOT"
 HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
 
 echo "==> Building the SDK driver (kandelo-cc) for $HOST_TARGET..."
