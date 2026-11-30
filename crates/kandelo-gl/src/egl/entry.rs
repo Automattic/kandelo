@@ -125,9 +125,10 @@ pub fn with_driver<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
 /// `with_driver`.
 pub(crate) fn with_driver_locked<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
     let mut driver = DRIVER.lock();
-    // A fork child's first entry releases the window leases it inherited
-    // (`native`), before it answers as uninitialized.
-    super::native::release_inherited(&mut KgpuDevice);
+    // A fork child's first entry marks the window leases it inherited for
+    // release (`native`); the entry's sweep releases them once the lock
+    // is released (`gles::call`), before it answers as uninitialized.
+    super::native::adopt_inherited();
     f(&mut driver, &mut KgpuDevice)
 }
 

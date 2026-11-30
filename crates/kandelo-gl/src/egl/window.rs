@@ -4,7 +4,7 @@
 //! Ownership: a window surface holds libgbm's window lease
 //! (`_wpk_gbm_window_acquire`) from its creation until it is destroyed and
 //! no longer current, and releases it through a retirement capsule
-//! (`native::release_lease`). The acquire's back frame is the window's
+//! (`native::request_release`, swept without the lock). The acquire's back frame is the window's
 //! anchor: never rendered to, it is the window's identity, which keys its
 //! depth and stencil in the executor (`SurfaceBo`), and binding the window
 //! lists it READ. Each frame's color buffer is a free GPU slot of the
@@ -220,7 +220,7 @@ impl Driver {
         let capsule = native::capsule_for(lease) as usize;
         // Its frames must name BOs of this display's device file.
         if anchor.fd != device_fd {
-            native::release_lease(dev, capsule as *mut GbmRetirement);
+            native::request_release(capsule as *mut GbmRetirement);
             return Err(EGL_BAD_NATIVE_WINDOW);
         }
         let depth_stencil = config.depth_stencil();
@@ -280,7 +280,8 @@ impl Driver {
     /// A destroyed window that no thread has current: each context that
     /// registered it drops its executor surface and submits (so no queued
     /// record names its BOs once libgbm may destroy them), a reserved
-    /// frame is dropped, and the lease is released through its capsule.
+    /// frame is dropped, and the lease's capsule is marked for release,
+    /// which the entry's sweep performs without the lock.
     pub(crate) fn retire_window(&mut self, dev: &mut impl Device, call: &'static str, name: u32, w: Window) {
         for context in &w.registered {
             if let Some(c) = self.contexts.get_mut(context) {
@@ -297,7 +298,10 @@ impl Driver {
         if w.frame.is_some() {
             dev.gbm_window_finish(w.lease, false);
         }
-        native::release_lease(dev, w.capsule as *mut GbmRetirement);
+        // The release itself runs once the lock is released (Task 9
+        // review M4): libgbm may destroy the ring's BOs, whose user-data
+        // callbacks may call EGL.
+        native::request_release(w.capsule as *mut GbmRetirement);
     }
 
     /// A destroyed context leaves every window's registration.

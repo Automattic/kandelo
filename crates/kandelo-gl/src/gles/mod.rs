@@ -429,6 +429,10 @@ pub trait Gpu {
     /// Waits, without the driver lock, until the `sync_file` `fd` is
     /// readable, for at most `timeout_ns` (`Device::fd_wait`).
     fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32>;
+    /// Runs `f` on the device without the driver lock: native hooks that
+    /// may block or call back into the program (window releases, Task 9
+    /// review M4).
+    fn unlocked<R>(&mut self, f: impl FnOnce(&mut Self::Dev) -> R) -> R;
 }
 
 /// The process's driver state behind the global lock, and the real device.
@@ -448,6 +452,9 @@ impl Gpu for Global {
     fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32> {
         KgpuDevice.fd_wait(fd, timeout_ns)
     }
+    fn unlocked<R>(&mut self, f: impl FnOnce(&mut KgpuDevice) -> R) -> R {
+        f(&mut KgpuDevice)
+    }
 }
 
 /// Runs one EGL or GL call: `f` under the driver lock, then, with the lock
@@ -455,7 +462,9 @@ impl Gpu for Global {
 /// F15, `cmdbuf`): one blocking wait per throttled context, after which
 /// the lock is taken again to release what retired. A failed wait releases
 /// nothing and reports nothing; the context's next submit or wait owns the
-/// loss and its diagnostic, as a failed poll did before.
+/// loss and its diagnostic, as a failed poll did before. Last, still
+/// without the lock, the window leases the call let go of are released
+/// (`egl::native::release_requested`, Task 9 review M4).
 pub fn call<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R) -> R {
     let (out, armed) = g.locked(|drv, dev| {
         let out = f(drv, dev);
@@ -466,6 +475,7 @@ pub fn call<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R)
             g.locked(|drv, _| drv.retire_throttled(kgpu, seqno));
         }
     }
+    g.unlocked(egl::native::release_requested);
     out
 }
 

@@ -483,7 +483,7 @@ impl Driver {
     pub(crate) fn reset_after_fork(&mut self) {
         // `Driver::new` allocates nothing. The child's libgbm still holds
         // the parent's window leases: its first EGL or GL entry releases
-        // them (`native::release_inherited`), outside this handler.
+        // them (`native::adopt_inherited`), outside this handler.
         native::note_fork_child();
         core::mem::forget(core::mem::replace(self, Driver::new()));
         self.epoch = thread::fresh_epoch();

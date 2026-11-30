@@ -8402,8 +8402,12 @@ into and samples.
   (`_wpk_gbm_device_acquire_fd`). Surfaces whose flags would give a CPU
   front (`GBM_BO_USE_WRITE`, `_LINEAR`, `_CURSOR`) are `EGL_BAD_MATCH`.
   Leases are released through retirement capsules kept in a
-  process-global list; a fork child's first EGL or GL entry releases the
-  ones it inherited. Pinned by `egl::window_tests`, `links_without_libgbm`,
+  process-global list. A release runs without the driver lock, at the
+  end of the entry that let the window go, since retiring a ring runs
+  the program's `gbm_bo_destroy` user-data callbacks, which may call EGL;
+  a release libgbm cannot finish yet stays marked, and each later entry
+  retries it. A fork child's first EGL or GL entry releases the ones it
+  inherited the same way. Pinned by `egl::window_tests`, `links_without_libgbm`,
   `gbm_frame_layout_matches_c`, `egl_gbm_window_frames_flip_through_kms`
   (Node) and `kgpu-egl-gbm.spec.ts` (three engines).
 - **Zero on fault (G4, review C1).** Planning also finds the BOs each

@@ -39,6 +39,9 @@ impl Gpu for Gl {
         self.waits += 1;
         self.dev.fd_wait(fd, timeout_ns)
     }
+    fn unlocked<R>(&mut self, f: impl FnOnce(&mut FakeDevice) -> R) -> R {
+        f(&mut self.dev)
+    }
 }
 
 /// One driver shared by threads, as the global lock shares it.
@@ -57,6 +60,9 @@ impl Gpu for &Mutex<Gl> {
     }
     fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> Result<(), i32> {
         self.lock().unwrap().fd_wait(fd, timeout_ns)
+    }
+    fn unlocked<R>(&mut self, f: impl FnOnce(&mut FakeDevice) -> R) -> R {
+        f(&mut self.lock().unwrap().dev)
     }
 }
 

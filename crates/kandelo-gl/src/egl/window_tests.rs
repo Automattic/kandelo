@@ -44,6 +44,9 @@ impl Gpu for W {
     fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> core::result::Result<(), i32> {
         self.dev.fd_wait(fd, timeout_ns)
     }
+    fn unlocked<R>(&mut self, f: impl FnOnce(&mut FakeDevice) -> R) -> R {
+        f(&mut self.dev)
+    }
 }
 
 fn surface(handles: Vec<u32>, flags: u32) -> FakeGbmSurface {
@@ -425,9 +428,15 @@ fn retirement_capsule_globally_reachable() {
     let (capsule, fields) = used[0];
     assert_eq!(fields, native::GbmRetirement { live: WINDOW as *mut _, retired: core::ptr::null_mut() });
     assert!(native::capsule_addresses_for_test().contains(&capsule));
-    // Destroying the surface releases the lease through that capsule; the
-    // node stays in the list, free, and the next window reuses it.
-    assert_eq!(w.drv.destroy_surface(&mut w.dev, dpy, s), T);
+    // Destroying the surface releases the lease through that capsule, once
+    // the driver lock is released (Task 9 review M4): libgbm may run the
+    // program's BO callbacks. The node stays in the list, free, and the
+    // next window reuses it.
+    assert_eq!(gles::call(&mut w, |d, dev| {
+        let destroyed = d.destroy_surface(dev, dpy, s);
+        assert!(!dev.log().iter().any(|c| matches!(c, Call::GbmReleasePending { .. })), "not under the lock");
+        destroyed
+    }), T);
     assert_eq!(w.gbm_calls().last(), Some(&Call::GbmReleasePending { live: WINDOW }));
     assert!(native::used_capsules_for_test().is_empty());
     assert!(native::capsule_addresses_for_test().contains(&capsule));
@@ -442,11 +451,15 @@ fn fork_child_releases_inherited_window_lease() {
     // The child handler makes no libgbm call.
     w.drv.reset_after_fork();
     assert_eq!(w.gbm_calls().len(), before);
-    // The first entry releases the inherited lease, once.
-    native::release_inherited(&mut w.dev);
+    // The first entry marks the inherited lease under the lock, and its
+    // sweep releases it once the lock is released, once.
+    native::adopt_inherited();
+    assert_eq!(w.gbm_calls().len(), before);
+    native::release_requested(&mut w.dev);
     assert_eq!(w.gbm_calls()[before..], [Call::GbmReleasePending { live: WINDOW }]);
     assert!(!w.fake().owned);
-    native::release_inherited(&mut w.dev);
+    native::adopt_inherited();
+    native::release_requested(&mut w.dev);
     assert_eq!(w.gbm_calls().len(), before + 1);
     assert!(native::used_capsules_for_test().is_empty());
 }
@@ -520,4 +533,24 @@ fn make_current_flushes_draws_before_another_context_swaps_the_frame() {
     });
     let finish = log.iter().position(|c| matches!(c, Call::GbmFinish { accepted: true, .. })).unwrap();
     assert!(a_clear.is_some_and(|i| i < finish), "A's clear is submitted before the swap hands X over: {log:?}");
+}
+
+#[test]
+fn pending_capsule_release_retried_by_the_next_entry() {
+    // Task 9 review M3: a release that leaves the ring retired but pending
+    // (libgbm could not finish it yet) keeps its capsule marked, and the
+    // parent's next entry retries it until both fields clear.
+    let mut w = W::new();
+    let dpy = w.display();
+    let s = w.window(dpy, window::window_config(4));
+    w.dev.gbm.stall_retirements = 1;
+    assert_eq!(gles::call(&mut w, |d, dev| d.destroy_surface(dev, dpy, s)), T);
+    let used = native::used_capsules_for_test();
+    assert_eq!(used.len(), 1, "still pending");
+    assert_eq!(used[0].1.live, core::ptr::null_mut());
+    assert_ne!(used[0].1.retired, core::ptr::null_mut());
+    // Any later entry retries it.
+    assert_eq!(gles::call(&mut w, |d, _| d.get_current_context()), NO_HANDLE);
+    assert!(native::used_capsules_for_test().is_empty());
+    assert_eq!(w.gbm_calls().iter().filter(|c| matches!(c, Call::GbmReleasePending { .. })).count(), 2);
 }

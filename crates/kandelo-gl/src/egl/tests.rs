@@ -1221,6 +1221,9 @@ impl crate::gles::Gpu for Egl {
     fn fd_wait(&mut self, fd: i32, timeout_ns: i64) -> core::result::Result<(), i32> {
         self.dev.fd_wait(fd, timeout_ns)
     }
+    fn unlocked<R>(&mut self, f: impl FnOnce(&mut FakeDevice) -> R) -> R {
+        f(&mut self.dev)
+    }
 }
 
 const ETIME: i32 = -62;
@@ -1379,6 +1382,9 @@ fn client_wait_blocks_only_the_calling_thread() {
             let other = std::thread::scope(|scope| scope.spawn(|| self.0.lock().map(|_| ()).is_ok()).join().unwrap());
             assert!(other, "the driver lock is free during the wait");
             self.0.lock().unwrap().dev.fd_wait(fd, timeout_ns)
+        }
+        fn unlocked<R>(&mut self, f: impl FnOnce(&mut FakeDevice) -> R) -> R {
+            f(&mut self.0.lock().unwrap().dev)
         }
     }
     let mut e = Egl::init();

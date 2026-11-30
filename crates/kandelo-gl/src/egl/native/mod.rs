@@ -15,19 +15,27 @@
 //! process may own each, and a fork child adopts its parent's. So every
 //! capsule lives in a leaked, lock-free, process-global list (`Capsules`)
 //! from the window's creation until its release completes, and a node is
-//! reused only once both fields are clear. The parent releases a lease
-//! through its capsule (`release_lease`); a fork child's handler only sets
-//! a flag, since it may not call into libgbm or allocate, and the child's
-//! first EGL or GL entry, under the driver lock and outside the handler,
-//! releases every capsule it inherited (`release_inherited`), before the
-//! driver answers as uninitialized.
+//! reused only once both fields are clear.
+//!
+//! A release runs without the driver lock (Task 9 review M4): retiring a
+//! ring destroys its BOs, and `gbm_bo_destroy` runs the program's
+//! user-data callbacks, which may call EGL. So destroying a window only
+//! marks its capsule for release (`request_release`, under the lock), and
+//! every entry, once it has released the lock, sweeps the marked capsules
+//! (`release_requested`). A release that leaves a field set (libgbm keeps
+//! a ring it cannot retire yet) stays marked, and the next entry's sweep
+//! retries it (Task 9 review M3). A fork child's handler only sets a
+//! flag, since it may not call into libgbm or allocate; the child's first
+//! EGL or GL entry marks every capsule it inherited (`adopt_inherited`),
+//! and that entry's sweep releases them, before the driver answers as
+//! uninitialized.
 
 pub mod gbm;
 
 pub use gbm::{GbmFrame, GbmRetirement};
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 
 /// `EINVAL`, `EBUSY` and `ENOSYS`, as positive errnos (what the hooks
 /// leave in `errno`).
@@ -93,27 +101,40 @@ pub trait Native {
 /// freed, so a capsule stays reachable for the process's life.
 struct Node {
     capsule: UnsafeCell<GbmRetirement>,
-    /// Held by a window, or by a release that has not cleared both
-    /// fields yet.
-    used: AtomicBool,
+    /// `FREE`, `HELD`, `RELEASE` or `RELEASING`.
+    state: AtomicU8,
     next: AtomicPtr<Node>,
 }
 
-// SAFETY: the capsule is written only under the driver lock (or by
-// libgbm under its own guard, through the pointer the driver passes),
-// and `used` and `next` are atomics.
+/// Neither field set: the node may take a new lease.
+const FREE: u8 = 0;
+/// A window holds the lease in `live`.
+const HELD: u8 = 1;
+/// The window is gone: the next sweep releases the capsule.
+const RELEASE: u8 = 2;
+/// A sweep is releasing it, with no lock held.
+const RELEASING: u8 = 3;
+
+// SAFETY: the capsule is written by the one actor that moved `state` to
+// `HELD` or `RELEASING` (or by libgbm under its own guard, through the
+// pointer that actor passes), and `state` and `next` are atomics.
 unsafe impl Sync for Node {}
 
-/// The list's head and the fork child's flag. Process-global in the
-/// library; each test thread has its own, so parallel tests never see
-/// another test's windows.
+/// The list's head, the fork child's flag, and whether any capsule is
+/// marked for release. Process-global in the library; each test thread
+/// has its own, so parallel tests never see another test's windows.
 struct Capsules {
     head: AtomicPtr<Node>,
     inherited: AtomicBool,
+    pending: AtomicBool,
 }
 
 #[cfg(not(test))]
-static CAPSULES: Capsules = Capsules { head: AtomicPtr::new(core::ptr::null_mut()), inherited: AtomicBool::new(false) };
+static CAPSULES: Capsules = Capsules {
+    head: AtomicPtr::new(core::ptr::null_mut()),
+    inherited: AtomicBool::new(false),
+    pending: AtomicBool::new(false),
+};
 
 #[cfg(not(test))]
 fn capsules() -> &'static Capsules {
@@ -126,6 +147,7 @@ fn capsules() -> &'static Capsules {
         static LIST: &'static Capsules = alloc::boxed::Box::leak(alloc::boxed::Box::new(Capsules {
             head: AtomicPtr::new(core::ptr::null_mut()),
             inherited: AtomicBool::new(false),
+            pending: AtomicBool::new(false),
         }));
     }
     LIST.with(|l| *l)
@@ -143,37 +165,60 @@ fn nodes() -> impl Iterator<Item = &'static Node> {
 }
 
 /// A capsule holding `lease`, from a free node or a new leaked one. Runs
-/// under the driver lock, which serializes every claim.
+/// under the driver lock, which serializes every claim and every push.
 pub(crate) fn capsule_for(lease: usize) -> *mut GbmRetirement {
-    let node = match nodes().find(|n| !n.used.load(Ordering::Acquire)) {
+    let free = nodes().find(|n| n.state.compare_exchange(FREE, HELD, Ordering::AcqRel, Ordering::Acquire).is_ok());
+    let node = match free {
         Some(node) => node,
         None => {
             let node: &'static Node = alloc::boxed::Box::leak(alloc::boxed::Box::new(Node {
                 capsule: UnsafeCell::new(GbmRetirement::EMPTY),
-                used: AtomicBool::new(false),
+                state: AtomicU8::new(HELD),
                 next: AtomicPtr::new(capsules().head.load(Ordering::Acquire)),
             }));
             capsules().head.store(node as *const Node as *mut Node, Ordering::Release);
             node
         }
     };
-    node.used.store(true, Ordering::Release);
-    // SAFETY: the node is free (both fields clear) and claimed under the
-    // driver lock.
+    // SAFETY: the node was free (both fields clear) and this call moved
+    // it to HELD.
     unsafe { *node.capsule.get() = GbmRetirement { live: lease as *mut _, retired: core::ptr::null_mut() } };
     node.capsule.get()
 }
 
-/// Releases the lease `capsule` holds. The node is freed for reuse once
-/// both fields are clear; otherwise it stays held, and the next release
-/// of an inherited or pending capsule retries it.
-pub(crate) fn release_lease(dev: &mut impl Native, capsule: *mut GbmRetirement) {
-    dev.gbm_window_release_pending(capsule);
-    if let Some(node) = nodes().find(|n| n.capsule.get() == capsule) {
-        // SAFETY: the node is leaked and the release has returned.
+/// Marks the capsule of a window that is gone for release by the next
+/// sweep (`release_requested`). Runs under the driver lock; calls nothing.
+pub(crate) fn request_release(capsule: *mut GbmRetirement) {
+    if let Some(node) = nodes().find(|n| n.capsule.get() == capsule)
+        && node.state.compare_exchange(HELD, RELEASE, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    {
+        capsules().pending.store(true, Ordering::Release);
+    }
+}
+
+/// Releases every capsule marked for release, with no driver lock held
+/// (`gles::call` runs it after each entry). A node is freed once both
+/// fields are clear; otherwise it stays marked and the next sweep retries
+/// it. One atomic load when nothing is marked.
+pub(crate) fn release_requested(dev: &mut impl Native) {
+    if !capsules().pending.load(Ordering::Acquire) || !capsules().pending.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    for node in nodes() {
+        // Another thread's sweep may hold a node; each node is released
+        // by one actor at a time.
+        if node.state.compare_exchange(RELEASE, RELEASING, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            continue;
+        }
+        let capsule = node.capsule.get();
+        dev.gbm_window_release_pending(capsule);
+        // SAFETY: the node is leaked and this sweep owns it.
         let c = unsafe { *capsule };
         if c.live.is_null() && c.retired.is_null() {
-            node.used.store(false, Ordering::Release);
+            node.state.store(FREE, Ordering::Release);
+        } else {
+            node.state.store(RELEASE, Ordering::Release);
+            capsules().pending.store(true, Ordering::Release);
         }
     }
 }
@@ -185,14 +230,21 @@ pub(crate) fn note_fork_child() {
     capsules().inherited.store(true, Ordering::Release);
 }
 
-/// The fork child's first EGL or GL entry, under the driver lock:
-/// releases every inherited capsule. Cheap (one atomic load) otherwise.
-pub(crate) fn release_inherited(dev: &mut impl Native) {
+/// The fork child's first EGL or GL entry, under the driver lock: marks
+/// every inherited capsule for release by that entry's sweep. A capsule
+/// the parent's sweep held at the fork is marked too. Cheap (one atomic
+/// load) otherwise.
+pub(crate) fn adopt_inherited() {
     if !capsules().inherited.swap(false, Ordering::AcqRel) {
         return;
     }
-    for node in nodes().filter(|n| n.used.load(Ordering::Acquire)) {
-        release_lease(dev, node.capsule.get());
+    for node in nodes() {
+        if matches!(node.state.load(Ordering::Acquire), HELD | RELEASING) {
+            node.state.store(RELEASE, Ordering::Release);
+        }
+        if node.state.load(Ordering::Acquire) == RELEASE {
+            capsules().pending.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -200,7 +252,7 @@ pub(crate) fn release_inherited(dev: &mut impl Native) {
 #[cfg(test)]
 pub(crate) fn used_capsules_for_test() -> alloc::vec::Vec<(*mut GbmRetirement, GbmRetirement)> {
     nodes()
-        .filter(|n| n.used.load(Ordering::Acquire))
+        .filter(|n| n.state.load(Ordering::Acquire) != FREE)
         .map(|n| (n.capsule.get(), unsafe { *n.capsule.get() }))
         .collect()
 }

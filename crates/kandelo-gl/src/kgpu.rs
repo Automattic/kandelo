@@ -595,6 +595,10 @@ mod fake {
     #[derive(Default)]
     pub struct FakeGbm {
         pub linked: bool,
+        /// How many releases leave the ring retired but pending
+        /// (`retired` set), as libgbm's `retire_surface_pending` does when
+        /// it cannot finish yet; the next release completes it.
+        pub stall_retirements: u32,
         pub devices: alloc::collections::BTreeMap<usize, (i32, u64)>,
         pub surfaces: alloc::collections::BTreeMap<usize, FakeGbmSurface>,
     }
@@ -834,6 +838,19 @@ mod fake {
             let c = unsafe { &mut *capsule };
             let live = c.live as usize;
             self.log.push(Call::GbmReleasePending { live });
+            if live == 0 {
+                // A retry of a pending retirement.
+                if self.gbm.stall_retirements == 0 {
+                    c.retired = core::ptr::null_mut();
+                } else {
+                    self.gbm.stall_retirements -= 1;
+                }
+                return;
+            }
+            if self.gbm.stall_retirements > 0 {
+                self.gbm.stall_retirements -= 1;
+                c.retired = c.live;
+            }
             if let Some(s) = self.gbm.surfaces.get_mut(&live) {
                 s.owned = false;
                 s.back = None;
