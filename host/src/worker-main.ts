@@ -22,6 +22,7 @@ import {
   createCppExceptionTag,
   createLongjmpTag,
   DynamicLinker,
+  type GroupedSideModuleBinding,
   FORK_CAP_DYLINK_MAIN,
   forkInstrumentRoleAvailable,
   readForkInstrumentCapabilityClaim,
@@ -157,6 +158,7 @@ import {
   STAT_CACHE_MODULE,
 } from "./generated/program-extensions";
 import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-worker-runtime";
+import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { ProcessAtomicI32, ProcessAtomicU64 } from "./process-atomic-word";
 import { processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, checkProcessWriteRange,
@@ -1144,6 +1146,18 @@ function checkedWasmMemoryRange(
  * thread's buffer but still inherits the one process-wide dlopen archive.
  */
 /** @internal Exported so the pointer-width host import contract can be tested directly. */
+function installedGroupedSideModule(
+  grouped: GroupedWorkerRuntime | undefined,
+): GroupedSideModuleBinding | undefined {
+  if (!grouped) return undefined;
+  return {
+    memory: grouped.memory,
+    root: grouped.descriptor.root,
+    scratch: grouped.descriptor.scratch,
+    replica: grouped.descriptor.replica,
+  };
+}
+
 export function buildDlopenImports(
   memory: ProcessMemorySource,
   channelOffset: number,
@@ -1169,6 +1183,7 @@ export function buildDlopenImports(
   stackProgramBytes?: ArrayBuffer | (() => ArrayBuffer),
   statLeaseBinding?: StatLeaseBinding,
   groupedWait32?: GroupedWorkerWait32,
+  groupedSideModule?: GroupedSideModuleBinding,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1652,7 +1667,7 @@ export function buildDlopenImports(
     linkerAllocations.delete(allocation.address);
   };
 
-  const readDependencyFile = (path: string): Uint8Array | null => {
+  const readDependencyFile = (path: string, maxBytes = 64 * 1024 * 1024): Uint8Array | null => {
     if (path.includes("\0")) {
       throw new Error("dlopen dependency path contains NUL");
     }
@@ -1700,7 +1715,6 @@ export function buildDlopenImports(
 
     const fd = openResult.result;
     const chunkSize = 64 * 1024;
-    const maxBytes = 64 * 1024 * 1024;
     let chunkAddr: number | undefined;
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -1891,6 +1905,23 @@ export function buildDlopenImports(
         ? (imported, implementation) =>
             hostImportRuntime.routeFunction(imported, implementation)
         : undefined,
+      groupedSideModule: groupedSideModule && {
+        memory: groupedSideModule.memory,
+        root: groupedSideModule.root,
+        scratch: groupedSideModule.scratch,
+        replica: groupedSideModule.replica,
+        growPrivate: (delta: number) => channel.growPrivate(delta),
+        resolveVariant: groupedSideModule.resolveVariant ?? ((libraryName, ordinary) => {
+          const digest = Array.from(computeForkModuleTemplateIdSync(ordinary), (byte) =>
+            byte.toString(16).padStart(2, "0")).join("");
+          const path = sharedMemoryProgramPath(digest);
+          const bytes = readDependencyFile(path, 256 * 1024 * 1024);
+          if (!bytes) {
+            throw new Error(`${libraryName}: grouped variant ${path} is not installed`);
+          }
+          return bytes;
+        }),
+      },
     });
     return linker;
   };
@@ -3763,6 +3794,7 @@ export async function centralizedWorkerMain(
         programBytes,
         initData.statLeaseBinding,
         grouped?.wait32,
+        installedGroupedSideModule(grouped),
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -4325,6 +4357,7 @@ export async function centralizedWorkerMain(
         programBytes,
         initData.statLeaseBinding,
         grouped?.wait32,
+        installedGroupedSideModule(grouped),
       );
       const importObject = buildImportObject(
         module,
@@ -5788,6 +5821,7 @@ export async function centralizedThreadWorkerMain(
       () => programBytes ?? patchWasmForThread(initData.programBytes),
       undefined,
       grouped?.wait32,
+      installedGroupedSideModule(grouped),
     );
     if (threadActivationRegistry) {
       threadTableReplication = createProcessTableReplicationOwner({

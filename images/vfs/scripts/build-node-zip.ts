@@ -1,12 +1,18 @@
 #!/usr/bin/env -S npx tsx
-/** Package the normal Node executable, native Amaro and unchanged bundled npm. */
+/** Package the normal Node executable, native Amaro and unchanged bundled npm.
+ * Grouped translations of the two approved side modules are addressed by the
+ * SHA-256 of the ordinary library bytes that this archive also installs.
+ */
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {chmodSync,copyFileSync,cpSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,symlinkSync} from 'node:fs';
 import {join,relative} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
-const [nodePath,npmSource,amaroPath,undiciPath,outputZip]=process.argv.slice(2);
-if(!nodePath||!npmSource||!amaroPath||!undiciPath||!outputZip)throw Error('usage: build-node-zip.ts NODE_WASM NPM_SOURCE AMARO_LIBRARY UNDICI_LIBRARY OUTPUT_ZIP');
+const [nodePath,npmSource,amaroPath,undiciPath,outputZip,amaroGrouped,undiciGrouped]=process.argv.slice(2);
+if(!nodePath||!npmSource||!amaroPath||!undiciPath||!outputZip||!amaroGrouped||!undiciGrouped) {
+  throw Error('usage: build-node-zip.ts NODE_WASM NPM_SOURCE AMARO_LIBRARY UNDICI_LIBRARY OUTPUT_ZIP AMARO_GROUPED UNDICI_GROUPED');
+}
 const pkg=JSON.parse(readFileSync(join(npmSource,'package.json'),'utf8'));
 if(pkg.name!=='npm'||pkg.version!=='11.20.0')throw Error('Expected pinned Node26.13.0 bundled npm11.20.0');
 const work=mkdtempSync(join(process.env.WASM_POSIX_DEP_WORK_DIR||tmpdir(),'node-zip.'));
@@ -17,6 +23,8 @@ try {
  symlinkSync('spidermonkey-node',join(work,'bin/node'));
  copyFileSync(amaroPath,join(work,'lib/libnode-amaro.so'));chmodSync(join(work,'lib/libnode-amaro.so'),0o755);
  copyFileSync(undiciPath,join(work,'lib/libnode-undici-llhttp.so'));chmodSync(join(work,'lib/libnode-undici-llhttp.so'),0o755);
+ installGroupedVariant(amaroPath,amaroGrouped);
+ installGroupedVariant(undiciPath,undiciGrouped);
  cpSync(npmSource,join(work,'lib/npm'),{recursive:true,verbatimSymlinks:true,filter:(path)=>{
   const rel=relative(npmSource,path).replaceAll('\\','/');
   // The separate npm-docs archive owns these upstream pages.
@@ -30,6 +38,13 @@ try {
 }finally{makeDirectoriesWritable(work);rmSync(work,{recursive:true,force:true});}
 // Resolver source trees are sealed read-only. Change only our private copy,
 // leaving verified inputs untouched and preserving symlinks and file bytes.
+function installGroupedVariant(ordinaryPath:string,groupedPath:string):void {
+ const digest=createHash('sha256').update(readFileSync(ordinaryPath)).digest('hex');
+ const destination=join(work,'libexec/kandelo/memory-group',digest);
+ mkdirSync(destination,{recursive:true});
+ copyFileSync(groupedPath,join(destination,'program.wasm'));
+ chmodSync(join(destination,'program.wasm'),0o755);
+}
 function makeDirectoriesWritable(directory:string):void {
  chmodSync(directory,0o755);
  for(const entry of readdirSync(directory,{withFileTypes:true})) {

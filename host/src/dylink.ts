@@ -7,7 +7,18 @@
  */
 
 import { GroupProcessAddressSpace } from "./process-address-space";
-import type { ProcessMemorySource } from "./process-memory-views";
+import {
+  fillProcessBytes,
+  processMemoryByteLength,
+  type ProcessMemorySource,
+} from "./process-memory-views";
+import {
+  MEMORY_GROUP_GROWTH_IMPORT,
+  MEMORY_GROUP_GROWTH_MODULE,
+  MEMORY_GROUP_IMPORT,
+  MEMORY_GROUP_MODULE,
+  MEMORY_GROUP_SECTION,
+} from "./generated/program-extensions";
 import { describeProgramExtensionFailures } from "./program-extensions";
 import {
   checkSideModuleForkContract,
@@ -41,6 +52,111 @@ import {
   wasmModuleImports,
 } from "./wasm-module-reflection";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
+
+const GROUPED_SECTION_NAME = new TextEncoder().encode(MEMORY_GROUP_SECTION);
+/** Installed Node libraries whose grouped variants share the caller's page table. */
+const APPROVED_GROUPED_SIDE_MODULES = new Set([
+  "/usr/lib/libnode-amaro.so",
+  "/usr/lib/libnode-undici-llhttp.so",
+]);
+
+export interface GroupedSideModuleBinding {
+  readonly memory: WebAssembly.Memory;
+  readonly root: number;
+  readonly scratch: number;
+  readonly replica: number;
+  /** Production omits this and reads the installed content-addressed variant. */
+  readonly resolveVariant?: (name: string, ordinaryBytes: Uint8Array) => Uint8Array;
+}
+
+interface ResolvedGroupedSideModule extends GroupedSideModuleBinding {
+  readonly growPrivate: (delta: number) => number;
+  readonly resolveVariant: (name: string, ordinaryBytes: Uint8Array) => Uint8Array;
+}
+
+function moduleDeclaresGroupedMemory(bytes: Uint8Array): boolean {
+  if (
+    bytes.length < 8
+    || bytes[0] !== 0
+    || bytes[1] !== 0x61
+    || bytes[2] !== 0x73
+    || bytes[3] !== 0x6d
+  ) return false;
+  let offset = 8;
+  while (offset < bytes.length) {
+    const id = bytes[offset++]!;
+    let length = 0;
+    let shift = 0;
+    let byte = 0;
+    do {
+      if (offset >= bytes.length || shift > 28) return false;
+      byte = bytes[offset++]!;
+      length += (byte & 0x7f) * 2 ** shift;
+      shift += 7;
+    } while (byte & 0x80);
+    if (length > bytes.length - offset) return false;
+    const section = offset;
+    if (id === 0) {
+      let nameLength = 0;
+      shift = 0;
+      do {
+        if (offset >= section + length || shift > 28) return false;
+        byte = bytes[offset++]!;
+        nameLength += (byte & 0x7f) * 2 ** shift;
+        shift += 7;
+      } while (byte & 0x80);
+      if (
+        nameLength === GROUPED_SECTION_NAME.length
+        && offset + nameLength <= section + length
+        && GROUPED_SECTION_NAME.every((value, index) => bytes[offset + index] === value)
+      ) return true;
+    }
+    offset = section + length;
+  }
+  return false;
+}
+
+function groupedSideModuleBytes(
+  name: string,
+  wasmBytes: Uint8Array,
+  options: LoadSharedLibraryOptions,
+): Uint8Array {
+  if (!(options.memory instanceof GroupProcessAddressSpace)) return wasmBytes;
+  const binding = options.groupedSideModule;
+  if (!APPROVED_GROUPED_SIDE_MODULES.has(name) || binding === undefined) {
+    throw new Error(
+      `${name}: grouped side modules are not supported; use a compatible static grouped build`,
+    );
+  }
+  if (moduleDeclaresGroupedMemory(wasmBytes)) return wasmBytes;
+  return binding.resolveVariant(name, wasmBytes);
+}
+
+function bindGroupedSideModule(
+  name: string,
+  instance: WebAssembly.Instance,
+  binding: ResolvedGroupedSideModule,
+  replay: boolean,
+): void {
+  const root = instance.exports.__vm_root;
+  const scratch = instance.exports.__vm_scratch;
+  const replica = instance.exports.__vm_replica;
+  const sideInit = instance.exports.__vm_side_initialize;
+  if (
+    !(root instanceof WebAssembly.Global) || typeof root.value !== "number"
+    || !(scratch instanceof WebAssembly.Global) || typeof scratch.value !== "number"
+    || !(replica instanceof WebAssembly.Global) || typeof replica.value !== "number"
+    || typeof sideInit !== "function"
+  ) {
+    throw new Error(`${name}: grouped side module is missing its replica binding`);
+  }
+  root.value = binding.root;
+  scratch.value = binding.scratch;
+  replica.value = binding.replica;
+  // Replay already holds the parent's initialized bytes. Calling the original
+  // start again would rewrite passive data and TLS over that snapshot.
+  if (!replay) (sideInit as () => void)();
+}
 
 // dylink.0 sub-section types
 const WASM_DYLINK_MEM_INFO = 1;
@@ -794,9 +910,12 @@ export interface DylinkForkReconcileOptions {
 export interface LoadSharedLibraryOptions {
   programExtensionImports?: WebAssembly.Imports;
   withModuleInstantiation?: <T>(operation: () => T) => T;
-  /** Process storage for metadata and main-symbol operations. Side-module
-   * instantiation currently requires genuine ordinary linear memory. */
+  /** Process storage for metadata and main-symbol operations. Ordinary side
+   * modules require linear memory. The two approved Node libraries can use a
+   * grouped root when `groupedSideModule` supplies their translated bytes. */
   memory: ProcessMemorySource;
+  /** Parent replica binding for an approved grouped Node side module. */
+  groupedSideModule?: ResolvedGroupedSideModule;
   /** The process's indirect function table */
   table: WebAssembly.Table;
   /** Stack pointer global (shared across all modules) */
@@ -1169,10 +1288,14 @@ export interface DylinkInitializationStep {
 }
 
 /** Keep metadata/main-symbol operations available without handing a physical
- * group backing to an ordinary side module. Reject before dependency I/O.
+ * group backing to an ordinary side module. Approved Node libraries are the
+ * exception and still fail before allocation when their binding is absent.
  */
-function requireNativeDylinkMemory(options: LoadSharedLibraryOptions, name: string): WebAssembly.Memory {
-  if (options.memory instanceof GroupProcessAddressSpace) {
+function requireNativeDylinkMemory(options: LoadSharedLibraryOptions, name: string): ProcessMemorySource {
+  if (
+    options.memory instanceof GroupProcessAddressSpace
+    && (!APPROVED_GROUPED_SIDE_MODULES.has(name) || options.groupedSideModule === undefined)
+  ) {
     throw new Error(`${name}: grouped side modules are not supported; use a compatible static grouped build`);
   }
   return options.memory;
@@ -1193,7 +1316,11 @@ function* instantiateSharedLibrarySteps(
   LoadedSharedLibrary,
   DylinkForkLibraryState | undefined
 > {
+  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options);
   const memory = requireNativeDylinkMemory(options, name);
+  const groupedBinding = memory instanceof GroupProcessAddressSpace
+    ? options.groupedSideModule
+    : undefined;
   validateLongjmpConfiguration(options);
   const ptrWidth = options.ptrWidth ?? 4;
   const pointerGlobalType = ptrWidth === 8 ? "i64" : "i32";
@@ -1206,7 +1333,7 @@ function* instantiateSharedLibrarySteps(
   registerWasmModuleReflection(sourceModule, wasmBytes);
   const borrowsMemory = replay?.memoryOwnership === "borrowed";
   if (borrowsMemory) {
-    if (!(memory.buffer instanceof SharedArrayBuffer)) {
+    if (!(memory instanceof GroupProcessAddressSpace) && !(memory.buffer instanceof SharedArrayBuffer)) {
       throw new Error(`${name}: borrowed replay requires Shared Memory`);
     }
     if (replay?.initializationStage !== undefined) {
@@ -1247,9 +1374,17 @@ function* instantiateSharedLibrarySteps(
     ) as ArrayBuffer,
   );
   const functionImportsByName = new Map<string, WasmFunctionImportType[]>();
+  const supportedExtensions = new Set(Object.keys(options.programExtensionImports ?? {}));
+  // The translated library imports the caller's physical memory. Those modules
+  // are not process-extension host functions, so they are absent from
+  // programExtensionImports and would otherwise be refused as unknown.
+  if (groupedBinding) {
+    supportedExtensions.add(MEMORY_GROUP_MODULE);
+    supportedExtensions.add(MEMORY_GROUP_GROWTH_MODULE);
+  }
   const extensionFailures = describeProgramExtensionFailures(
     moduleImports, functionImports, [options.ptrWidth ?? 4],
-    new Set(Object.keys(options.programExtensionImports ?? {})),
+    supportedExtensions,
   );
   if (extensionFailures.length) throw new Error(`${name}: ${extensionFailures.join("; ")}`);
   for (const imported of functionImports) {
@@ -1565,7 +1700,7 @@ function* instantiateSharedLibrarySteps(
         for (const allocation of archivedAllocations) {
           if (
             allocation.mappingAddress
-              > memory.buffer.byteLength - allocation.mappingSize
+              > processMemoryByteLength(memory) - allocation.mappingSize
           ) {
             throw new RangeError(
               `${name}: archived process mapping escapes copied linear memory`,
@@ -1580,9 +1715,9 @@ function* instantiateSharedLibrarySteps(
       } else if (options.allocateMemory) {
         memoryBase = allocate(metadata.memorySize, memAlign);
         const end = memoryBase + metadata.memorySize;
-        if (end > memory.buffer.byteLength) {
+        if (end > processMemoryByteLength(memory)) {
           throw new Error(
-            `${name}: allocator returned 0x${memoryBase.toString(16)} but memory only covers 0x${memory.buffer.byteLength.toString(16)}`,
+            `${name}: allocator returned 0x${memoryBase.toString(16)} but memory only covers 0x${processMemoryByteLength(memory).toString(16)}`,
           );
         }
       } else {
@@ -1596,8 +1731,11 @@ function* instantiateSharedLibrarySteps(
         // non-POSIX embedders. Process workers pass allocateMemory so side-module
         // data is tracked by the guest allocator instead of a host-only pointer.
         const neededPages = Math.ceil(options.heapPointer.value / 65536);
-        const currentPages = memory.buffer.byteLength / 65536;
+        const currentPages = processMemoryByteLength(memory) / 65536;
         if (neededPages > currentPages) {
+          if (memory instanceof GroupProcessAddressSpace) {
+            throw new Error(`${name}: grouped side-module reservation exceeds the published virtual extent`);
+          }
           growMemory(memory, neededPages - currentPages, ptrWidth);
         }
       }
@@ -1605,7 +1743,7 @@ function* instantiateSharedLibrarySteps(
       if (!replay) {
         // Skip zero-init in replay: child memory already holds parent's
         // post-startup data via fork memcpy.
-        new Uint8Array(memory.buffer, memoryBase, metadata.memorySize).fill(0);
+        fillProcessBytes(memory, memoryBase, metadata.memorySize, 0);
       }
     } else if ((replay?.allocations?.length ?? 0) !== 0) {
       throw new Error(`${name}: zero-memory side module owns archived mappings`);
@@ -1851,7 +1989,9 @@ function* instantiateSharedLibrarySteps(
         get(_target, prop: string) {
           let value: WebAssembly.ImportValue | WebAssembly.Tag | undefined;
           switch (prop) {
-            case "memory": value = memory; break;
+            case "memory":
+              value = memory instanceof WebAssembly.Memory ? memory : undefined;
+              break;
             case "__indirect_function_table": value = options.table; break;
             case "__memory_base": value = memoryBaseGlobal; break;
             case "__table_base": value = tableBaseGlobal; break;
@@ -1944,6 +2084,13 @@ function* instantiateSharedLibrarySteps(
     // lazily resolves this exact proxy graph. Give the process owner one
     // synchronous wrapper boundary; eager enumeration would collapse duplicate
     // `(module, name)` declarations and capture the wrong provider.
+    if (groupedBinding) {
+      imports[MEMORY_GROUP_MODULE] = { [MEMORY_GROUP_IMPORT]: groupedBinding.memory };
+      imports[MEMORY_GROUP_GROWTH_MODULE] = {
+        [MEMORY_GROUP_GROWTH_IMPORT]: (delta: number) => groupedBinding.growPrivate(delta),
+      };
+    }
+
     const instanceImports = preparedActivation
       ? preparedActivation.wrapImports(imports)
       : imports;
@@ -1955,6 +2102,7 @@ function* instantiateSharedLibrarySteps(
     instance = options.withModuleInstantiation
       ? options.withModuleInstantiation(() => new WebAssembly.Instance(module, instanceImports))
       : new WebAssembly.Instance(module, instanceImports);
+    if (groupedBinding) bindGroupedSideModule(name, instance, groupedBinding, replay !== undefined);
     noteProcessMemoryInstance(instance);
     preparedActivation?.register(instance);
     const ownedModuleBytes = wasmBytes.slice();
@@ -2117,7 +2265,7 @@ function* instantiateSharedLibrarySteps(
             `escapes module reservation 0x${memoryBase.toString(16)}..0x${moduleMemoryEnd.toString(16)}`,
         );
       }
-      if (tlsEnd > memory.buffer.byteLength) {
+      if (tlsEnd > processMemoryByteLength(memory)) {
         throw new Error(
           `${name}: TLS range 0x${tlsBase.toString(16)}..0x${tlsEnd.toString(16)} exceeds memory`,
         );
@@ -2453,6 +2601,7 @@ export async function loadSharedLibrary(
   options: LoadSharedLibraryOptions,
   globalVisibility = true,
 ): Promise<LoadedSharedLibrary> {
+  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options);
   requireNativeDylinkMemory(options, name);
   validateLongjmpConfiguration(options);
   const existing = options.loadedLibraries.get(name);
@@ -2522,6 +2671,7 @@ function* loadSharedLibrarySyncSteps(
   LoadedSharedLibrary,
   DylinkForkLibraryState | undefined
 > {
+  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options);
   requireNativeDylinkMemory(options, name);
   validateLongjmpConfiguration(options);
   const existing = options.loadedLibraries.get(name);

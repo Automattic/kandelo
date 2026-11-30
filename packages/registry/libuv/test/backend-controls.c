@@ -410,8 +410,31 @@ int main(int argc, char** argv) {
   passed("process-title-explicit-unsupported");
 
   size_t resident = 193;
+  char status_line[128];
+  FILE* status = fopen("/proc/self/status", "r");
+  char* vm_rss = NULL;
+  CHECK(status != NULL);
+  while (fgets(status_line, sizeof(status_line), status) != NULL) {
+    if (strncmp(status_line, "VmRSS:", 6) == 0) {
+      vm_rss = status_line + 6;
+      break;
+    }
+  }
+  fclose(status);
+  CHECK(vm_rss != NULL && strchr(vm_rss, '\n') != NULL);
+  while (*vm_rss == ' ' || *vm_rss == '\t') vm_rss++;
   CHECK(uv_resident_set_memory(NULL) == UV_EINVAL);
-  CHECK(uv_resident_set_memory(&resident) == UV_ENOSYS && resident == 193);
+  if (strncmp(vm_rss, "unavailable", 11) == 0) {
+    /* Ordinary linear memory has no guest-frame page table. Do not replace
+     * that word with the Wasm reservation. */
+    CHECK(uv_resident_set_memory(&resident) == UV_ENOSYS && resident == 193);
+  } else {
+    char* end = NULL;
+    unsigned long kib = strtoul(vm_rss, &end, 10);
+    CHECK(end != vm_rss && end != NULL && (*end == ' ' || *end == '\t'));
+    CHECK(uv_resident_set_memory(&resident) == 0);
+    CHECK(resident == (size_t) kib * 1024);
+  }
   CHECK(uv_get_free_memory() == 0 && uv_get_total_memory() == 0);
   CHECK(uv_get_available_memory() == uv_get_free_memory());
   uv_rusage_t usage;
@@ -424,7 +447,7 @@ int main(int argc, char** argv) {
   CHECK(uv_getrusage_thread(NULL) == UV_EINVAL);
   CHECK(uv_getrusage_thread(&usage) == UV_ENOSYS);
   CHECK(memcmp(&usage, original_usage, sizeof(usage)) == 0);
-  passed("physical-memory-explicitly-unknown-and-rss-unsupported");
+  passed("physical-memory-unknown-and-rss-follows-proc-status");
 
   struct rlimit address_limit, data_limit, reduced_data_limit;
   CHECK(getrlimit(RLIMIT_AS, &address_limit) == 0);
