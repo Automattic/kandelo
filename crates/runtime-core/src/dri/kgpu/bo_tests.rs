@@ -611,3 +611,55 @@ fn interrupted_submit_park_commits_nothing_and_reexecutes_once() {
     assert_eq!(seqno, next);
     assert_eq!(kinds(&decoded(&f.drain())), vec![SubmissionKind::Submit]);
 }
+
+#[test]
+fn caught_signal_ends_a_parked_submit_with_eintr() {
+    // Defect D1 (ruling F18): the kgpu import's requests defer signal
+    // delivery, so the host's blocking retry never ends the park itself.
+    // The kernel answers EINTR, with nothing committed, while a caught
+    // signal is pending for the caller; a blocked or ignored one leaves
+    // the park alone, and once the signal is delivered the re-issued call
+    // parks again.
+    use crate::signal::{SignalAction, SignalHandler};
+    use wasm_posix_shared::signal::{SIGCHLD, SIGUSR1};
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (handle, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let context = f.create();
+    f.drain();
+    let mut timeline = SwTimeline::new("sw_sync", Timeline::Static("foreign"));
+    let writer = timeline.create_fence(1, 0);
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&writer, Usage::Write));
+    let next = f.table.kgpu_parts().0.next_seqno;
+    let entry = [bo_entry(abi::KGPU_ACCESS_READ, fd, handle)];
+    let pid = f.pid;
+    let proc = f.table.get_mut(pid).unwrap();
+    proc.signals
+        .set_action(SIGUSR1, SignalAction { handler: SignalHandler::Handler(1), ..SignalAction::default() })
+        .unwrap();
+    assert_eq!(submit_v2(&mut f, context, &entry).0, Err(Errno::EAGAIN));
+
+    // Blocked: still a park.
+    let proc = f.table.get_mut(pid).unwrap();
+    proc.set_blocked_for(pid, crate::signal::sig_bit(SIGUSR1));
+    proc.raise_signal(SIGUSR1);
+    proc.main_thread_signals.raise(SIGCHLD);
+    assert_eq!(submit_v2(&mut f, context, &entry).0, Err(Errno::EAGAIN), "blocked or ignored");
+
+    // Unblocked: EINTR, with nothing pinned, numbered or queued.
+    f.table.get_mut(pid).unwrap().set_blocked_for(pid, 0);
+    assert_eq!(submit_v2(&mut f, context, &entry).0, Err(Errno::EINTR));
+    assert_eq!((f.pinned(), f.table.kgpu_parts().0.next_seqno), (0, next));
+    assert!(f.drain().is_empty());
+
+    // Delivered (as the guest's checkpoint does): the re-issue parks again.
+    let (proc, locks) = f.table.task_and_advisory_locks(pid, pid).unwrap();
+    let delivered = crate::signal::dequeue_caught_signal_for_task(proc, locks, &mut f.host, pid).unwrap();
+    assert_eq!(delivered.map(|signal| signal.signum), Some(SIGUSR1));
+    assert_eq!(submit_v2(&mut f, context, &entry).0, Err(Errno::EAGAIN));
+
+    timeline.inc(1, 0);
+    let (result, seqno) = submit_v2(&mut f, context, &entry);
+    assert_eq!((result, seqno), (Ok(ParkOutcome::Done(0)), next));
+}

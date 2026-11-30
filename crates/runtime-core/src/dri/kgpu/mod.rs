@@ -1051,9 +1051,10 @@ impl KgpuDevice {
     /// I2, ruled 2026-11-30), as a Linux driver's CPU wait on a
     /// reservation does (`dma_resv_wait_timeout(intr=true)`, which ends
     /// the ioctl with `-ERESTARTSYS`). Nothing commits before the park,
-    /// so an interrupted call has no effect: the host's blocking retry
-    /// answers `EINTR` once a caught handler is delivered, and the driver
-    /// re-issues the request, as libdrm's `drmIoctl` does. Once it
+    /// so an interrupted call has no effect: the kernel answers `EINTR`
+    /// while a caught signal is pending for the caller
+    /// (`ProcessTable::interrupt_host_park`), and the driver delivers it
+    /// and re-issues the request, as libdrm's `drmIoctl` does. Once it
     /// commits, each WRITE entry gets the submission's kgpu fence as its
     /// exclusive writer, and each READ entry as a reader.
     #[allow(clippy::too_many_arguments)]
@@ -1828,6 +1829,11 @@ impl ProcessTable {
     /// The argument size must be exactly the op's struct size in that
     /// interface (R11): the kernel's check is authoritative whatever the
     /// import prechecked.
+    ///
+    /// An op that would park its caller on the host's blocking retry
+    /// (`EAGAIN`: a submission waiting for another source's fence, ruling
+    /// G8, or for outbox room, R13) answers `EINTR` instead while a caught
+    /// signal is pending for the caller (`interrupt_host_park`).
     pub fn kgpu_request(
         &mut self,
         host: &mut dyn HostIO,
@@ -1843,7 +1849,49 @@ impl ProcessTable {
         let was_empty = self.kgpu_parts().0.queue.is_empty();
         let result = self.kgpu_dispatch(host, pid, tid, interface, op, arg);
         self.kgpu_kick_if_filled(&*host, was_empty);
-        result
+        self.interrupt_host_park(pid, tid, result)
+    }
+
+    /// Decide, in the kernel, whether a caught signal ends a kgpu call the
+    /// host would otherwise keep retrying (ruling F18, defect D1).
+    ///
+    /// The `kandelo.kgpu.*` imports are completed by the process worker's
+    /// JavaScript, not by libc's syscall trampoline, so their requests
+    /// carry `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY`: neither the host nor
+    /// the grouped completion path dequeues a caught signal for them. The
+    /// host's blocking retry, which ends an ordinary syscall's `EAGAIN`
+    /// park with `EINTR` only once it has dequeued a handler for it,
+    /// therefore never ended a parked kgpu submission: it re-executed it
+    /// until the fence signaled, or forever. The kernel decides instead,
+    /// with the targeting every kernel-owned park uses
+    /// (`wait_park::signal_targets_task`): an `EAGAIN` answer becomes
+    /// `EINTR` when a pending, unblocked, non-ignored signal targets the
+    /// caller. Every `EAGAIN` kgpu answer has committed nothing (R13, G8),
+    /// so the interrupted call has no effect.
+    ///
+    /// The signal stays pending. The guest caller delivers it through
+    /// libc (`__wasm_posix_signal_checkpoint`) before it re-issues the
+    /// call, as the driver does (`kandelo-gl` `kgpu::raw`); without that,
+    /// a re-issued call would meet the same signal and answer `EINTR`
+    /// again. No `SA_RESTART` restart is possible here: the import has no
+    /// libc restart path, so the caller re-issues, as libdrm's `drmIoctl`
+    /// re-issues every interrupted DRM ioctl.
+    fn interrupt_host_park(
+        &self,
+        pid: u32,
+        tid: u32,
+        result: Result<ParkOutcome, Errno>,
+    ) -> Result<ParkOutcome, Errno> {
+        match result {
+            Err(Errno::EAGAIN)
+                if self
+                    .get(pid)
+                    .is_some_and(|proc| crate::wait_park::signal_targets_task(proc, tid)) =>
+            {
+                Err(Errno::EINTR)
+            }
+            other => other,
+        }
     }
 
     fn kgpu_dispatch(
