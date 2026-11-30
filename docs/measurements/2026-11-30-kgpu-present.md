@@ -42,8 +42,10 @@ records, per engine:
 Run 2026-11-30 on Playwright headless Firefox 155.0, WebKit 26.6 and
 Chromium 153.0.8010.12 (macOS, Apple GPU), one engine at a time, on a
 shared 18-core machine (load average about 8). The executor is
-`kandelo_gpu_executor32.wasm` built from this change. Raw results:
-`pacing.json` in each engine's Playwright output.
+`kandelo_gpu_executor32.wasm` built from this change. Raw results are
+kept with the task's evidence, not in Playwright's output, which is not
+retained: `.context/s5t8b/measurements/pacing-<engine>.json` in the
+worktree that ran them.
 
 ## Results
 
@@ -125,7 +127,10 @@ and checks it:
 
 The spec asserts that the GPU worker's `periodHz` is 60 ± 0.5 Hz.
 
-Run 2026-11-30 on the same engines, at load average 12-14:
+Run 2026-11-30 on the same engines, at load average 12-14. Raw
+results: `.context/s5t9/measurements/pacing-<engine>.json`, and the
+Firefox run below that lost frames,
+`.context/s5t9/measurements/pacing-firefox-load12-frames-lost.json`.
 
 | Engine | GPU worker clock | `hz` / `periodHz` / `framesLost`, GPU worker | Same, kernel worker | Flip interval mean / median / p95, GPU worker |
 |---|---|---|---|---|
