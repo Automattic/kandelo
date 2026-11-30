@@ -206,6 +206,11 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                     zero_bo: () => 0,
                     texture_from_bo: () => -abi.ERRNO.EINVAL,
                     renderbuffer_from_bo: () => -abi.ERRNO.EINVAL,
+                    // Nor a display (slice 5 Task 8b).
+                    scanout_upload: () => -abi.ERRNO.EINVAL,
+                    cursor_upload: () => -abi.ERRNO.EINVAL,
+                    gamma_upload: () => -abi.ERRNO.EINVAL,
+                    present: () => -abi.ERRNO.EINVAL,
                     diag: () => {},
                 },
             });

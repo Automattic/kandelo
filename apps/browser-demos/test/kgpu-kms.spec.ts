@@ -146,7 +146,7 @@ test('kms_dumb_presents_through_the_sink', async ({ page }, info) => {
     await installBrowserMemoryBoundaryProbe(page);
     // Corners of the mode, and the cursor's hotspot (its image origin, at
     // (10, 20)) and its far corner.
-    const result = await run(page, ['30', '--hold', '1500'], 'kms hold',
+    const result = await run(page, ['60', '--hold', '1500'], 'kms hold',
         (w, h) => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1], [10, 20], [73, 83]]);
     const version = page.context().browser()?.version() ?? 'unknown';
     const measured = pacing(result.frames);
@@ -160,7 +160,7 @@ test('kms_dumb_presents_through_the_sink', async ({ page }, info) => {
     // frames pay one-time costs, the present program's compile among
     // them, so the window is not pinned to the first flip.)
     const flips = result.stdout.split('\n').filter(line => line.startsWith('flip ')).map(line => Number(line.split(' ')[2]));
-    expect(flips).toHaveLength(30);
+    expect(flips).toHaveLength(60);
     const window = Math.max(...flips.map(start => flips.filter(us => us >= start && us - start <= 500_000).length));
     expect(window, result.stdout).toBeGreaterThanOrEqual(25);
     // The last flip shows the red buffer; the gamma ramp halves every
