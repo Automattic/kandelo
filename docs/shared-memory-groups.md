@@ -502,6 +502,44 @@ before promotion: capacity benefit, total footprint, CPU, input response and
 presentation observations. Usable interaction permits measured overhead; it
 does not waive correct semantics, bounded ownership or truthful reporting.
 
+### Per-process resident bytes
+
+`/proc/<pid>/status` reports one kernel measurement of the caller's current
+address space. Grouped memory is the only backend with that measurement.
+`VmSize` is the published linear extent in KiB, including holes left inside
+that extent. `VmRSS` is the number of well-formed page-table entries below
+the extent whose frame is still in the image's private payload or an attached
+shared object, also in KiB. Kandelo pages are 65536 bytes, so both values are
+multiples of 64. The same snapshot supplies both lines. Re-open the file for
+a newer snapshot; procfs still freezes content at open.
+
+Each virtual page counts, including two aliases of one frame. Threads of one
+process share that process total, including a thread stack while that mapping
+exists. A private fork has its own table: private
+pages are copied and count in both address spaces, and a later private
+allocation in one does not move the other. An exec generation counts only its
+own table. `PROT_NONE` still names a frame, so it stays resident. Discarding
+advice, including `MADV_DONTNEED`, does not remove the entry. Unmap removes
+the entry but does not shrink the extent and does not forget a frame that the
+pool still charges. Control pages, scratch, pool high-water, `maximum_pages`,
+and group-wide `allocatedPages` are not this number.
+
+A live ordinary process has no page table of guest frames. Its `VmRSS` line
+is the literal `unavailable`. Its `VmSize` line stays the historical `0 kB`
+placeholder; that placeholder is not an extent. A zombie whose grouped image
+is already gone reports `VmRSS` and `VmSize` as `0 kB`. While the image still
+exists, including after exit and before retirement, the report is that table.
+Limbo processes stay invisible. `EAGAIN` means the root grow lock or a mapping
+publication was in progress. `EIO` means the pool or a page-table entry was
+not something the image could own. Neither becomes a zero.
+
+`/proc/<pid>/stat` `vsize`/`rss` and `ru_maxrss` stay the historical zeros.
+That fixed record cannot represent `unavailable`, so it is not this
+measurement. Peak resident memory is not tracked. The embedding host's
+process RSS is a different quantity. Reading another process uses the same
+procfs visibility rules as the other `/proc/<pid>` files. No new syscall or
+host-adapter import carries this value.
+
 ## SDK contract checks
 
 The maintained SDK cases prepare real C programs through `wasm32posix-cc`,

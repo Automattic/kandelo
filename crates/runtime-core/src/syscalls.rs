@@ -4138,7 +4138,7 @@ pub fn inspect_namespace_read_file(
     check_access(proc, &stat, R_OK)?;
     let path = &resolved.path;
     if let Some(entry) = crate::procfs::match_procfs(path, proc.pid) {
-        let content = crate::procfs::generate_content(proc, &entry)?;
+        let content = crate::procfs::generate_content(proc, &entry, Some(host))?;
         if offset as u64 >= content.len() as u64 {
             return Ok(0);
         }
@@ -5189,7 +5189,7 @@ pub fn sys_open(
 
     // Procfs (/proc/...) — in-kernel virtual filesystem
     if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags);
+        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -19292,7 +19292,7 @@ pub fn sys_openat(
 
     // Procfs (/proc/...) — in-kernel virtual filesystem
     if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags);
+        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -33976,6 +33976,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::Stat(PARENT),
             b"/proc/self/stat".to_vec(),
             0,
+            None,
         )
         .unwrap();
         let backing_idx = descriptor_backing_idx(table.get(PARENT).unwrap(), inherited_fd);
@@ -34037,6 +34038,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::Stat(spawn_child),
             b"/proc/self/stat".to_vec(),
             0,
+            None,
         )
         .unwrap();
         assert_ne!(
@@ -34155,6 +34157,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::Stat(PARENT),
             b"/proc/self/stat".to_vec(),
             O_CLOEXEC,
+            None,
         )
         .unwrap();
         let tracked = [
@@ -36455,6 +36458,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::FdInfo(88, first),
             alloc::format!("/proc/88/fdinfo/{first}").into_bytes(),
             O_RDONLY,
+            None,
         )
         .unwrap();
         let second_info = crate::procfs::procfs_open(
@@ -36462,6 +36466,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::FdInfo(88, second),
             alloc::format!("/proc/88/fdinfo/{second}").into_bytes(),
             O_RDONLY,
+            None,
         )
         .unwrap();
         let file_id = |proc: &Process, fd| {

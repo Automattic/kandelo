@@ -24,6 +24,12 @@ impl Mapping {
     pub(super) fn staging_bytes(&self) -> usize {
         (self.before.len() + self.after.len() + self.allocated.len()) * 4
     }
+
+    /// True only while this kernel entry has published the root lock and has
+    /// not yet released it. A staged description does not freeze the table.
+    pub(super) fn publication_locked(&self) -> bool {
+        self.holds_root_lock
+    }
 }
 
 impl Storage {
