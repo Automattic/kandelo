@@ -1,28 +1,32 @@
-# Package-owned composition of the complete pinned upstream GLES2 module on
-# the Rust GL driver. As in graphics-cts, no test source lists,
+# Package-owned composition of the complete pinned upstream GLES2 and EGL
+# modules on the Rust GL driver. As in graphics-cts, no test source lists,
 # registration, assertions, result policies or filters are replaced; only
-# the platform port and the EGL/GLES libraries differ. The EGL module is
-# not built: this package's consumer runs GLES2 only.
+# the platform port and the EGL/GLES libraries differ.
 cmake_minimum_required(VERSION 3.20)
 project(dEQP-Kandelo-kgpu LANGUAGES C CXX)
 set(DE_OS DE_OS_UNIX)
 set(DE_CPU DE_CPU_WASM32)
 set(DE_PTR_SIZE 4)
 set(DE_DEBUG 1)
-set(DEQP_TARGET_NAME "Kandelo kgpu surfaceless")
+set(DEQP_TARGET_NAME "Kandelo kgpu")
 set(DEQP_ANDROID_APP OFF)
 set(DEQP_ANDROID_EXE OFF)
 set(DEQP_SUPPORT_GLES1 OFF)
 set(DEQP_SUPPORT_VG OFF)
-# No DRM: the surfaceless platform opens no device node itself; the driver
-# reaches the GPU through the kernel's kgpu device.
+# DEQP_SUPPORT_DRM selects upstream's Linux DRM helpers for Vulkan, which
+# neither module uses. The GBM platform below reaches /dev/dri through the
+# SDK's libgbm and libdrm, as any GBM program does.
 set(DEQP_SUPPORT_DRM OFF)
-if(NOT KANDELO_GL_ARCHIVE)
-  message(FATAL_ERROR "KANDELO_GL_ARCHIVE must name libkandelo_gl.a")
-endif()
-# libkandelo_gl.a defines every GLES 2.0 and EGL 1.0-1.4 entry point and
-# eglGetPlatformDisplay, so it stands in for both libraries.
-set(DEQP_PLATFORM_LIBRARIES "${KANDELO_GL_ARCHIVE}" c++ c++abi)
+foreach(archive KANDELO_GL_ARCHIVE KANDELO_GBM_ARCHIVE KANDELO_DRM_ARCHIVE)
+  if(NOT ${archive})
+    message(FATAL_ERROR "${archive} must name an archive (build-graphics-cts-kgpu.sh)")
+  endif()
+endforeach()
+# libkandelo_gl.a defines every GLES 2.0 entry point and every EGL entry
+# point the driver serves, so it stands in for both libraries. libgbm and libdrm
+# follow it: the platform's GBM display and windows call libgbm, and the
+# driver's weak GBM window hooks resolve against the same libgbm object.
+set(DEQP_PLATFORM_LIBRARIES "${KANDELO_GL_ARCHIVE}" "${KANDELO_GBM_ARCHIVE}" "${KANDELO_DRM_ARCHIVE}" c++ c++abi)
 set(DEQP_EGL_LIBRARIES "${KANDELO_GL_ARCHIVE}")
 set(DEQP_GLES2_LIBRARIES "${KANDELO_GL_ARCHIVE}")
 set(DETHREAD_STANDALONE_TEST OFF CACHE BOOL "Separate library self-test, not a CTS module")
@@ -62,3 +66,4 @@ add_library(tcutil-platform STATIC framework/platform/tcuKandeloSurfacelessPlatf
 target_link_libraries(tcutil-platform tcutil glutil eglutil ${DEQP_PLATFORM_LIBRARIES})
 add_subdirectory(modules/glshared)
 add_subdirectory(modules/gles2)
+add_subdirectory(modules/egl)

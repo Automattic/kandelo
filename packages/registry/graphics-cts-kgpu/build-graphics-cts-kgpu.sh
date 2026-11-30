@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# dEQP-GLES2 on the Rust GL driver (kandelo-gl): the graphics-cts source,
-# pin check and patches, a surfaceless/pbuffer platform, and
-# libkandelo_gl.a in place of the old-stack EGL, GLESv2, gbm and drm.
+# dEQP-GLES2 and dEQP-EGL on the Rust GL driver (kandelo-gl): the
+# graphics-cts source, pin check and patches, a surfaceless/pbuffer and a
+# GBM platform, and libkandelo_gl.a in place of the old-stack EGL and
+# GLESv2, with the SDK's libgbm and libdrm for the GBM platform.
 set -euo pipefail
 package_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$package_dir/../../.." && pwd)"
@@ -32,8 +33,8 @@ source "$repo_root/sdk/activate.sh"
 kandelo_package_stage_verified_source graphics-cts-kgpu "$src" \
     "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$WASM_POSIX_DEP_SOURCE_URL" "$WASM_POSIX_DEP_SOURCE_SHA256" "$work"
 # graphics-cts's pin check and root-composition step, then this package's
-# composition and platform over its copies (prepare-source.py installs the
-# GBM ones, which this build does not compile).
+# composition and platform over its copies (prepare-source.py installs
+# graphics-cts's own platform, which this build does not compile).
 python3 "$shared_dir/prepare-source.py" "$src"
 cp "$package_dir/cmake/CMakeLists.txt" "$src/CMakeLists.txt"
 cp "$package_dir/src/tcuKandeloSurfacelessPlatform.cpp" "$src/framework/platform/tcuKandeloSurfacelessPlatform.cpp"
@@ -46,25 +47,33 @@ export WASM_POSIX_SYSROOT
 # and GLESv2 archives from it makes linking either one impossible, so every
 # GL and EGL symbol can only come from libkandelo_gl.a.
 rm -f "$WASM_POSIX_SYSROOT/lib/libEGL.a" "$WASM_POSIX_SYSROOT/lib/libGLESv2.a"
+# The GBM platform's libraries: the sysroot's libgbm and libdrm, which every
+# GBM program links (scripts/build-programs.sh). They are not GL libraries.
+gbm_archive="$WASM_POSIX_SYSROOT/lib/libgbm.a" drm_archive="$WASM_POSIX_SYSROOT/lib/libdrm.a"
+for archive in "$gbm_archive" "$drm_archive"; do
+    [[ -f "$archive" ]] || { echo "graphics-cts-kgpu: missing $archive in the SDK sysroot" >&2; exit 2; }
+done
 export SOURCE_DATE_EPOCH=0 TZ=UTC LC_ALL=C
 export CFLAGS="-ffile-prefix-map=$work=/usr/src/graphics-cts-kgpu"
 export CXXFLAGS="-fwasm-exceptions -isystem $WASM_POSIX_SYSROOT/include/c++/v1 -ffile-prefix-map=$work=/usr/src/graphics-cts-kgpu"
 cmake -S "$src" -B "$build" \
     -DCMAKE_TOOLCHAIN_FILE="$repo_root/sdk/cmake/kandelo-toolchain.cmake" \
     -DCMAKE_BUILD_TYPE=RelWithAsserts -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-    -DKANDELO_GL_ARCHIVE="$gl_archive" \
+    -DKANDELO_GL_ARCHIVE="$gl_archive" -DKANDELO_GBM_ARCHIVE="$gbm_archive" -DKANDELO_DRM_ARCHIVE="$drm_archive" \
     -DZLIB_LIBRARY="$WASM_POSIX_DEP_ZLIB_DIR/lib/libz.a" \
     -DZLIB_INCLUDE_DIR="$WASM_POSIX_DEP_ZLIB_DIR/include" \
     -DPNG_LIBRARY_RELEASE="$WASM_POSIX_DEP_LIBPNG_DIR/lib/libpng16.a" \
     -DPNG_PNG_INCLUDE_DIR="$WASM_POSIX_DEP_LIBPNG_DIR/include/libpng16" \
     -DJSONCPP_LIBRARY="$WASM_POSIX_DEP_JSONCPP_DIR/lib/libjsoncpp.a" \
     -DJSONCPP_INCLUDE_DIR="$WASM_POSIX_DEP_JSONCPP_DIR/include"
-cmake --build "$build" --target deqp-gles2 --parallel "$build_jobs"
-# The linked program reaches the GPU only through the Rust driver: its
+cmake --build "$build" --target deqp-gles2 deqp-egl --parallel "$build_jobs"
+# Each linked program reaches the GPU only through the Rust driver: its
 # imports are the kernel's, the C runtime's env imports, and the one
 # kandelo.kgpu.v2 entry point (the driver's interface since Rust GPU slice
-# 5), and no import names GL or EGL.
-python3 - "$build/modules/gles2/deqp-gles2.wasm" <<'PY'
+# 5), and no import names GL or EGL. kandelo.kgpu.v1 is refused too.
+for program in "$build/modules/gles2/deqp-gles2.wasm" "$build/modules/egl/deqp-egl.wasm"; do
+python3 - "$program" <<'PY'
+import os
 import re
 import sys
 data = open(sys.argv[1], "rb").read()
@@ -117,10 +126,12 @@ modules = {module for module, _ in imports}
 bad = sorted(modules - {"env", "kernel", "kandelo.kgpu.v2"})
 gl = sorted(f"{m}.{f}" for m, f in imports if re.search(r"(^|[._])e?gl", f, re.I) and m != "kandelo.kgpu.v2")
 kgpu = sorted(f for m, f in imports if m == "kandelo.kgpu.v2")
+program = os.path.basename(sys.argv[1])
 if bad or gl or kgpu != ["__kandelo_kgpu_v2"]:
-    raise SystemExit(f"deqp-gles2.wasm GPU imports are not the Rust driver's: modules {bad}, GL names {gl}, kgpu {kgpu}")
-print(f"deqp-gles2.wasm: {len(imports)} imports; GPU only through kandelo.kgpu.v2")
+    raise SystemExit(f"{program} GPU imports are not the Rust driver's: modules {bad}, GL names {gl}, kgpu {kgpu}")
+print(f"{program}: {len(imports)} imports; GPU only through kandelo.kgpu.v2")
 PY
+done
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 source "$repo_root/scripts/install-local-binary.sh"
 # As in graphics-cts: GLES2 exhausts the optional sink analysis work
@@ -129,6 +140,10 @@ source "$repo_root/scripts/install-local-binary.sh"
     "$build/modules/gles2/deqp-gles2.wasm" --no-sinks -o "$work/deqp-gles2.wasm"
 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
     install_local_binary graphics-cts-kgpu "$work/deqp-gles2.wasm" deqp-gles2.wasm
+# EGL takes the installer's ordinary fork preparation, as graphics-cts's
+# deqp-egl does.
+WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+    install_local_binary graphics-cts-kgpu "$build/modules/egl/deqp-egl.wasm" deqp-egl.wasm
 
 # Every upstream GLES2 asset, rooted at gles2/ for --deqp-archive-dir, in
 # the same layout graphics-cts ships.
