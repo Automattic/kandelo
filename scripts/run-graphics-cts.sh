@@ -7,12 +7,14 @@
 # --stack picks the GL stack under test (tests/graphics/cts-plan.mjs,
 # CTS_STACKS). `legacy` (the default) is the graphics-cts package on the
 # SDK's EGL/GLESv2 in process workers. `kgpu` is graphics-cts-kgpu: GLES2
-# on the Rust driver (crates/kandelo-gl), converted for and run in a
-# trusted memory group with the kgpu GPU worker, browsers only.
+# and EGL on the Rust driver (crates/kandelo-gl), converted for and run in a
+# trusted memory group with the kgpu GPU worker, browsers only. Its EGL runs
+# on a kgpu display machine (apps/browser-demos/test/graphics-cts-suite.run.ts).
 #
 # selector: all (default), a top-level group (functional, info, ...), a
-# family (functional.fbo or dEQP-GLES2.functional.fbo), a legacy GLES2
-# name (negative-state, negative-api, color-clear), an exact case name, or a
+# family (functional.fbo or dEQP-GLES2.functional.fbo), a group below a
+# family (functional.robustness.reset_context), a legacy GLES2 name
+# (negative-state, negative-api, color-clear), an exact case name, or a
 # comma-separated union. Environment:
 #   KANDELO_CTS_OUT          result directory (default .scratch/graphics-cts-runs/<suite>-<host>-<time>)
 #   KANDELO_CTS_CHUNK_SIZE   cases per chunk (default 100 GLES2, 50 EGL)

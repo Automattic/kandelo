@@ -52,6 +52,13 @@ test("selectors union families, groups and all in inventory order", () => {
   assert.deepEqual(union, cases.filter(path => union.includes(path)));
   assert.equal(selectCases("gles2", cases, "info").length, 6);
   assert.equal(selectCases("egl", inventories.egl, "functional.sharing").length, 1272);
+  // A group below a family selects every case under it, and no sibling
+  // (slice 5 Task 11 runs reset_context apart from the rest of robustness).
+  const robust = (group) => selectCases("egl", inventories.egl, `functional.robustness.${group}`);
+  assert.deepEqual([robust("reset_context").length, robust("create_context").length, robust("negative_context").length],
+    [52, 3, 3]);
+  assert.ok(robust("reset_context").every(path => path.startsWith("dEQP-EGL.functional.robustness.reset_context.")));
+  assert.throws(() => selectCases("egl", inventories.egl, "functional.robustness.reset"), /matches no egl case/);
   for (const bad of ["", " , ", "functional.nonexistent", "vulkan"]) assert.throws(() => selectCases("gles2", cases, bad));
 });
 
@@ -109,8 +116,12 @@ test("stacks share the inventory and reject what they cannot run", () => {
   assert.equal(kgpu.caseCount, 6);
   assert.equal(filterChunks(kgpu, kgpu.chunks[0].id).stack, "kgpu");
   assert.equal(stackSpec("kgpu", "gles2", "firefox"), CTS_STACKS.kgpu);
-  assert.throws(() => buildPlan({ suite: "egl", stack: "kgpu", cases: inventories.egl }), /runs gles2 only/);
+  const kgpuEgl = buildPlan({ suite: "egl", selector: "functional.color_clears", stack: "kgpu", cases: inventories.egl });
+  assert.deepEqual(kgpuEgl.chunks, buildPlan({ suite: "egl", selector: "functional.color_clears", cases: inventories.egl }).chunks);
+  assert.equal(stackSpec("kgpu", "egl", "webkit"), CTS_STACKS.kgpu);
+  assert.match(CTS_STACKS.kgpu.programs.egl, /graphics-cts-kgpu\/deqp-egl\.wasm$/);
   assert.throws(() => stackSpec("kgpu", "gles2", "node"), /not node/);
+  assert.throws(() => stackSpec("kgpu", "egl", "node"), /not node/);
   assert.throws(() => stackSpec("webgl", "gles2"), /Unknown GL stack/);
   assert.equal(stackSpec("legacy", "egl", "node"), CTS_STACKS.legacy);
 });

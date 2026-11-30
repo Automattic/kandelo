@@ -14,7 +14,10 @@
  * ordinary process worker. `kgpu` boots as apps/browser-demos/test/
  * kgpu-egl-clear.spec.ts does: a trusted memory group and the kgpu GPU
  * worker's executor, with the grouped executable spawned on the
- * memory-group backend.
+ * memory-group backend. dEQP-EGL on kgpu also needs a kgpu display machine
+ * (`gpuDisplay`, as kgpu-egl-gbm.spec.ts boots), so its GBM windows are
+ * kgpu BOs; the page attaches the display sink to a canvas, which shows
+ * nothing unless a case scans a buffer out.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -24,8 +27,8 @@ import { chunkFileName } from "../../../tests/graphics/cts-plan.mjs";
 import { runChunk } from "../../../tests/graphics/cts-accounting.mjs";
 import { ctsAttemptCeilingMs, ctsChunkTimeoutMs, ctsDeadlineConfig, CtsHostDeadlineError, MAX_TIMER_MS,
   withCtsHostDeadline, watchCtsPageLiveness } from "../../../tests/graphics/cts-progress.mjs";
-import { buildCtsGuest, ctsArguments, ctsCaselist, CTS_CASELIST_PATH, CTS_KGPU_GROUP_PAGES, CTS_QPA_MAX_BYTES,
-  CTS_QPA_PATH, type CtsGuest } from "../../../tests/graphics/cts-guest";
+import { buildCtsGuest, ctsArguments, ctsCaselist, ctsNeedsKgpuDisplay, CTS_CASELIST_PATH, CTS_KGPU_GROUP_PAGES,
+  CTS_QPA_MAX_BYTES, CTS_QPA_PATH, type CtsGuest } from "../../../tests/graphics/cts-guest";
 
 const planPath = process.env.KANDELO_CTS_PLAN, outDir = process.env.KANDELO_CTS_OUT;
 if (!planPath || !outDir) throw new Error("KANDELO_CTS_PLAN and KANDELO_CTS_OUT are set by scripts/run-graphics-cts.sh");
@@ -41,6 +44,7 @@ if (glAudit !== undefined && glAudit !== "record" && glAudit !== "fatal") {
 }
 const GL_AUDIT_RECORDS_PER_ATTEMPT = 20_000;
 const deadlines = ctsDeadlineConfig();
+const kgpuDisplay = ctsNeedsKgpuDisplay(plan.suite, stack);
 let guestPromise: Promise<CtsGuest> | undefined;
 
 test.use({ headless: true, serviceWorkers: "block" });
@@ -77,10 +81,11 @@ for (const chunk of plan.chunks) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const moduleUrl = new URL(`/@fs${fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url))}`, baseURL).href;
     const progressUrl = new URL(`/@fs${fileURLToPath(new URL("../../../tests/graphics/cts-progress.mjs", import.meta.url))}`, baseURL).href;
+    const sinkUrl = new URL(`/@fs${fileURLToPath(new URL("../../../host/src/kgpu/display-sink.ts", import.meta.url))}`, baseURL).href;
 
     const result = await runChunk(chunk, async (cases: string[], attempt: number) => {
       await withCtsHostDeadline(page.evaluate(async ({ moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path, args, caselist, caselistPath,
-          glAudit, auditLimit, executorUrl, groupPages }) => {
+          glAudit, auditLimit, executorUrl, groupPages, kgpuDisplay, sinkUrl }) => {
         const scope = globalThis as any;
         const { CaseProgress } = await import(progressUrl);
         const progress = new CaseProgress(deadlines), decoder = new TextDecoder();
@@ -98,7 +103,18 @@ for (const chunk of plan.chunks) {
         // driver needs the GPU worker's executor (without it kgpu context
         // creation answers ENODEV).
         const grouped = executorUrl ? { experimentalMemoryGroup: { maximumPages: groupPages }, gpuExecutorUrl: executorUrl } : {};
-        const kernel = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 4, onStdout: append, onStderr: append, glAudit, ...grouped,
+        // A kgpu display machine (slice 5 ruling G1): its GPU BOs are kgpu
+        // BOs, and the GPU worker presents through the page's sink.
+        let display: Record<string, unknown> = {};
+        if (kgpuDisplay) {
+          const { attachKgpuDisplaySink } = await import(sinkUrl);
+          const canvas = document.createElement("canvas");
+          document.body.replaceChildren(canvas);
+          const channel = new MessageChannel();
+          scope.__ctsSuiteDisplay = { detach: attachKgpuDisplaySink(canvas, channel.port2), channel };
+          display = { gpuDisplay: { port: channel.port1 } };
+        }
+        const kernel = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 4, onStdout: append, onStderr: append, glAudit, ...grouped, ...display,
           onHostDiagnostic: (diagnostic: { source?: string; message?: string }) => {
             if (diagnostic.source === "gl-audit") {
               // Diagnostics and stdout share the kernel worker's ordered
@@ -126,7 +142,8 @@ for (const chunk of plan.chunks) {
         child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.error = String(error); });
       }, { moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path: guest.guestPath, args: ctsArguments(plan.suite, stack),
         caselist: [...ctsCaselist(cases)], caselistPath: CTS_CASELIST_PATH, glAudit,
-        auditLimit: GL_AUDIT_RECORDS_PER_ATTEMPT, executorUrl, groupPages: CTS_KGPU_GROUP_PAGES }), deadlines.startupMs + 60_000, "setup");
+        auditLimit: GL_AUDIT_RECORDS_PER_ATTEMPT, executorUrl, groupPages: CTS_KGPU_GROUP_PAGES, kgpuDisplay, sinkUrl }),
+        deadlines.startupMs + 60_000, "setup");
       let outcome: Record<string, unknown>;
       const deadlineEvidence: unknown[] = [];
       const liveness = watchCtsPageLiveness(() => page.evaluate(() => true));
@@ -175,7 +192,16 @@ for (const chunk of plan.chunks) {
           await Promise.race([scope.__ctsSuiteKernel?.destroy(),
             new Promise<never>((_, reject) => setTimeout(() => reject(new Error("kernel destroy timed out")), 30_000))]);
         } catch (error) { scope.__ctsSuiteState.destroyError = String(error); }
-        finally { scope.__ctsSuiteKernel = null; }
+        finally {
+          scope.__ctsSuiteKernel = null;
+          const display = scope.__ctsSuiteDisplay;
+          scope.__ctsSuiteDisplay = null;
+          if (display) {
+            display.detach();
+            display.channel.port1.close();
+            display.channel.port2.close();
+          }
+        }
         const { progress, ...state } = scope.__ctsSuiteState;
         return { ...state, progress: progress.snapshot() };
       }), 35_000, "kernel teardown");

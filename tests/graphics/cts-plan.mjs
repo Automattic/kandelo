@@ -42,16 +42,20 @@ export const CTS_SUITES = Object.freeze({
  *
  * `legacy` is the graphics-cts package on the SDK's EGL/GLESv2 and the GBM
  * platform, in ordinary process workers. `kgpu` is the graphics-cts-kgpu
- * package: GLES2 only, linked to the Rust driver (crates/kandelo-gl) on
- * the surfaceless/pbuffer platform. Its executable is converted for, and
- * runs in, a trusted memory group with the kgpu GPU worker, and only a
- * browser has a real renderer for it (slice 3 plan, D4). */
+ * package, linked to the Rust driver (crates/kandelo-gl): GLES2 on the
+ * surfaceless/pbuffer platform, and EGL (Rust GPU slice 5 Task 11) on the
+ * GBM platform of a kgpu display machine. Its executables are converted
+ * for, and run in, a trusted memory group with the kgpu GPU worker, and
+ * only a browser has a real renderer for them (slice 3 plan, D4). */
 export const CTS_STACKS = Object.freeze({
   legacy: Object.freeze({ suites: Object.freeze(["gles2", "egl"]), hosts: null }),
   kgpu: Object.freeze({
-    suites: Object.freeze(["gles2"]),
+    suites: Object.freeze(["gles2", "egl"]),
     hosts: Object.freeze(["chromium", "firefox", "webkit"]),
-    programs: Object.freeze({ gles2: "programs/wasm32/graphics-cts-kgpu/deqp-gles2.wasm" }),
+    programs: Object.freeze({
+      gles2: "programs/wasm32/graphics-cts-kgpu/deqp-gles2.wasm",
+      egl: "programs/wasm32/graphics-cts-kgpu/deqp-egl.wasm",
+    }),
     data: "programs/wasm32/graphics-cts-kgpu/data.zip",
   }),
 });
@@ -123,7 +127,9 @@ export function families(cases) {
 /** Selector forms, comma-separated and unioned in inventory order:
  * `all`; a top-level group (`functional`, `info`...); a family with or
  * without the suite root (`functional.fbo`, `dEQP-GLES2.functional.fbo`);
- * a legacy GLES2 name (`negative-state`, `negative-api`, `color-clear`). */
+ * a group below a family (`functional.robustness.reset_context`), which
+ * selects every case under it; an exact case; a legacy GLES2 name
+ * (`negative-state`, `negative-api`, `color-clear`). */
 export function selectCases(suite, cases, selector) {
   const spec = suiteSpec(suite);
   const terms = String(selector ?? "").split(",").map(term => term.trim()).filter(Boolean);
@@ -141,7 +147,8 @@ export function selectCases(suite, cases, selector) {
       matched = cases.filter(path => path.startsWith(`${spec.root}.${term}.`));
     } else {
       const family = term.startsWith(`${spec.root}.`) ? term : `${spec.root}.${term}`;
-      matched = byFamily.get(family) ?? (byCase.has(family) ? [family] : undefined);
+      matched = byFamily.get(family) ?? (byCase.has(family) ? [family]
+        : cases.filter(path => path.startsWith(`${family}.`)));
     }
     if (!matched || matched.length === 0) throw new Error(`CTS selector "${term}" matches no ${suite} case`);
     for (const path of matched) chosen.add(path);

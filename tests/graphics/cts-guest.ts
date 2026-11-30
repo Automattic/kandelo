@@ -34,8 +34,8 @@ export type CtsGuest = {
 
 /** The memory-group budget for the kgpu stack, in 64 KiB pages: the
  * protocol's ceiling (MEMORY_GROUP_MAXIMUM_PAGES, 1 GiB), which is also
- * deqp-gles2's own declared memory maximum, so the group can back
- * everything the executable may grow to. */
+ * the dEQP executables' own declared memory maximum, so the group can back
+ * everything an executable may grow to. */
 export const CTS_KGPU_GROUP_PAGES = 16384;
 
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -48,13 +48,29 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
 export function ctsArguments(suite: "gles2" | "egl", stack: CtsStack = "legacy"): string[] {
   const common = [`--deqp-caselist-file=${CTS_CASELIST_PATH}`, "--deqp-archive-dir=/cts",
     `--deqp-log-filename=${CTS_QPA_PATH}`];
+  if (stack === "kgpu" && suite === "egl") {
+    // dEQP-EGL on graphics-cts-kgpu's GBM display and window factories
+    // (tcuKandeloSurfacelessPlatform.cpp), which the runner backs with a
+    // kgpu display machine (ctsNeedsKgpuDisplay). A gbm_surface is never on
+    // a screen, so the windows are hidden.
+    return ["deqp-egl", ...common, "--deqp-egl-display-type=gbm", "--deqp-egl-window-type=gbm",
+      "--deqp-visibility=hidden"];
+  }
   if (stack === "kgpu") {
-    // The kgpu platform has pbuffers only (graphics-cts-kgpu's
-    // tcuKandeloSurfacelessPlatform.cpp), so every render context is a
-    // pbuffer of the driver's RGBA8888, depth 24, stencil 8 config.
+    // GLES2 on the kgpu platform's default, surfaceless display, which has
+    // pbuffers only, so every render context is a pbuffer of the driver's
+    // RGBA8888, depth 24, stencil 8 config.
     return ["deqp-gles2", ...common, "--deqp-surface-type=pbuffer", "--deqp-gl-config-name=rgba8888d24s8ms0"];
   }
   return [suite === "gles2" ? "deqp-gles2" : "deqp-egl", common[0], "--deqp-visibility=hidden", ...common.slice(1)];
+}
+
+/** Whether a run needs a kgpu display machine (Rust GPU slice 5 ruling G1):
+ * dEQP-EGL on kgpu makes GBM windows, whose frames are kgpu BOs the driver
+ * renders into only on such a machine (G9). Elsewhere a GPU BO is an
+ * old-stack one, which a kgpu window cannot use. */
+export function ctsNeedsKgpuDisplay(suite: "gles2" | "egl", stack: CtsStack): boolean {
+  return stack === "kgpu" && suite === "egl";
 }
 
 export function ctsCaselist(cases: readonly string[]): Uint8Array {
