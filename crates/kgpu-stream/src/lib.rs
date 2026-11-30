@@ -18,6 +18,16 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 20 gives each upload source an offset into its buffer table
+//! entry (Rust GPU slice 5 slice-review S1): `BufferData`,
+//! `BufferSubData`, `UniformData` (`src_offset`), `TextureImage` and
+//! `TextureSubImage` (`buffer_offset`) each gain a last payload word, the
+//! byte offset of their data in the entry they name. So one entry can
+//! carry every staging copy of a submission, and a draw from client
+//! arrays no longer spends two of the table's `KGPU_MAX_BUFFERS` entries.
+//! The offset of a record with no source (`buf::NO_SOURCE`,
+//! `tex::NO_BUFFER`, `uni::INLINE`) is 0. Version 19 streams are refused.
+//!
 //! Version 19 adds EGLImages of GL objects (Rust GPU slice 5 Task 12).
 //! Each context has an image table of nonzero names it chooses, as for
 //! textures. `ImageCreate` makes a texture's image (a 2D level or a cube
@@ -158,7 +168,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 19;
+pub const KGPU_STREAM_VERSION: u16 = 20;
 
 /// `SurfaceCreate`'s color formats (stream version 18).
 pub const SURFACE_RGBA8: u8 = 0;
@@ -190,16 +200,16 @@ pub const SURFACE_BIND_PAYLOAD_SIZE: u32 = 4;
 pub const SET_STATE_PAYLOAD_SIZE: u32 = 40;
 pub const TEXTURE_CREATE_PAYLOAD_SIZE: u32 = 8;
 pub const TEXTURE_DESTROY_PAYLOAD_SIZE: u32 = 4;
-pub const TEXTURE_IMAGE_PAYLOAD_SIZE: u32 = 36;
-pub const TEXTURE_SUB_IMAGE_PAYLOAD_SIZE: u32 = 40;
+pub const TEXTURE_IMAGE_PAYLOAD_SIZE: u32 = 40;
+pub const TEXTURE_SUB_IMAGE_PAYLOAD_SIZE: u32 = 44;
 pub const TEXTURE_COPY_PAYLOAD_SIZE: u32 = 32;
 pub const TEXTURE_COPY_SUB_PAYLOAD_SIZE: u32 = 52;
 pub const TEXTURE_PARAM_PAYLOAD_SIZE: u32 = 12;
 pub const GENERATE_MIPMAP_PAYLOAD_SIZE: u32 = 4;
 pub const BUFFER_CREATE_PAYLOAD_SIZE: u32 = 4;
 pub const BUFFER_DESTROY_PAYLOAD_SIZE: u32 = 4;
-pub const BUFFER_DATA_PAYLOAD_SIZE: u32 = 20;
-pub const BUFFER_SUB_DATA_PAYLOAD_SIZE: u32 = 16;
+pub const BUFFER_DATA_PAYLOAD_SIZE: u32 = 24;
+pub const BUFFER_SUB_DATA_PAYLOAD_SIZE: u32 = 20;
 pub const BUFFER_READ_PAYLOAD_SIZE: u32 = 16;
 pub const PROGRAM_CREATE_PAYLOAD_SIZE: u32 = 24;
 pub const PROGRAM_DESTROY_PAYLOAD_SIZE: u32 = 4;
@@ -215,7 +225,7 @@ pub const ATTRIB_POINTER_PAYLOAD_SIZE: u32 = 28;
 pub const ATTRIB_ENABLE_PAYLOAD_SIZE: u32 = 8;
 pub const ATTRIB_CURRENT_PAYLOAD_SIZE: u32 = 20;
 /// Five words, then `uni::MAX_INLINE` words of inline values.
-pub const UNIFORM_DATA_PAYLOAD_SIZE: u32 = 20 + 4 * uni::MAX_INLINE;
+pub const UNIFORM_DATA_PAYLOAD_SIZE: u32 = 24 + 4 * uni::MAX_INLINE;
 pub const DRAW_STATE_PAYLOAD_SIZE: u32 = 4 * draw::STATE_WORDS as u32;
 pub const TEXTURE_BIND_PAYLOAD_SIZE: u32 = 12;
 pub const DRAW_PAYLOAD_SIZE: u32 = 12;
@@ -1455,9 +1465,9 @@ pub enum Command {
     BufferCreate { buffer: u32 },
     BufferDestroy { buffer: u32 },
     /// Five words in this order; `target` is one of `buf::TARGETS`.
-    BufferData { buffer: u32, size: u32, usage: u32, src: u32, target: u32 },
+    BufferData { buffer: u32, size: u32, usage: u32, src: u32, target: u32, src_offset: u32 },
     /// Four words in this order.
-    BufferSubData { buffer: u32, offset: u32, size: u32, src: u32 },
+    BufferSubData { buffer: u32, offset: u32, size: u32, src: u32, src_offset: u32 },
     RenderbufferCreate { renderbuffer: u32 },
     RenderbufferDestroy { renderbuffer: u32 },
     /// Four words in this order.
@@ -1688,10 +1698,11 @@ impl DrawState {
     }
 }
 
-/// `UniformData`'s payload: five words in this order, then `data`. With
-/// `src` = `uni::INLINE` the values are `data`'s first `uni::values`
-/// words, the rest zero; otherwise `data` is all zero and the values are
-/// entry `src`'s first `4 * uni::values` bytes. Each value is a word: a
+/// `UniformData`'s payload: five words in this order, then `data`, then
+/// `src_offset`. With `src` = `uni::INLINE` the values are `data`'s first
+/// `uni::values` words, the rest zero, and `src_offset` is 0; otherwise
+/// `data` is all zero and the values are the `4 * uni::values` bytes at
+/// `src_offset` of entry `src`. Each value is a word: a
 /// float's bits for float and matrix types (matrices column-major), else
 /// an integer (a boolean is 0 or 1, a sampler its texture unit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1702,6 +1713,8 @@ pub struct UniformData {
     pub type_: u32,
     pub src: u32,
     pub data: [u32; uni::MAX_INLINE as usize],
+    /// Stream version 20: where the values start in entry `src`.
+    pub src_offset: u32,
 }
 
 /// `ProgramCreate`'s payload: six words in this order. `vertex`,
@@ -1745,7 +1758,7 @@ pub struct FramebufferAttach {
     pub level: i32,
 }
 
-/// `TextureImage`'s payload: nine little-endian words in this order.
+/// `TextureImage`'s payload: ten little-endian words in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureImage {
     pub texture: u32,
@@ -1759,9 +1772,12 @@ pub struct TextureImage {
     pub type_: u32,
     /// A buffer table index, or `tex::NO_BUFFER`.
     pub buffer: u32,
+    /// Stream version 20: where the tight rows start in entry `buffer`
+    /// (0 with `tex::NO_BUFFER`).
+    pub buffer_offset: u32,
 }
 
-/// `TextureSubImage`'s payload: ten words in this order.
+/// `TextureSubImage`'s payload: eleven words in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureSubImage {
     pub texture: u32,
@@ -1774,6 +1790,8 @@ pub struct TextureSubImage {
     pub format: u32,
     pub type_: u32,
     pub buffer: u32,
+    /// Stream version 20: where the tight rows start in entry `buffer`.
+    pub buffer_offset: u32,
 }
 
 /// `TextureCopy`'s payload: eight words in this order. `x, y, width,
@@ -1960,7 +1978,7 @@ impl<'a> Encoder<'a> {
     pub fn texture_image(&mut self, t: &TextureImage) -> Result<(), StreamError> {
         let w = [
             t.texture, t.face, t.level as u32, t.internalformat, t.width as u32, t.height as u32, t.format, t.type_,
-            t.buffer,
+            t.buffer, t.buffer_offset,
         ];
         self.words(Op::TextureImage, &w)
     }
@@ -1968,7 +1986,7 @@ impl<'a> Encoder<'a> {
     pub fn texture_sub_image(&mut self, t: &TextureSubImage) -> Result<(), StreamError> {
         let w = [
             t.texture, t.face, t.level as u32, t.x as u32, t.y as u32, t.width as u32, t.height as u32, t.format,
-            t.type_, t.buffer,
+            t.type_, t.buffer, t.buffer_offset,
         ];
         self.words(Op::TextureSubImage, &w)
     }
@@ -2020,11 +2038,11 @@ impl<'a> Encoder<'a> {
             Command::GenerateMipmap { texture } => self.generate_mipmap(texture),
             Command::BufferCreate { buffer } => self.words(Op::BufferCreate, &[buffer]),
             Command::BufferDestroy { buffer } => self.words(Op::BufferDestroy, &[buffer]),
-            Command::BufferData { buffer, size, usage, src, target } => {
-                self.words(Op::BufferData, &[buffer, size, usage, src, target])
+            Command::BufferData { buffer, size, usage, src, target, src_offset } => {
+                self.words(Op::BufferData, &[buffer, size, usage, src, target, src_offset])
             }
-            Command::BufferSubData { buffer, offset, size, src } => {
-                self.words(Op::BufferSubData, &[buffer, offset, size, src])
+            Command::BufferSubData { buffer, offset, size, src, src_offset } => {
+                self.words(Op::BufferSubData, &[buffer, offset, size, src, src_offset])
             }
             Command::RenderbufferCreate { renderbuffer } => self.words(Op::RenderbufferCreate, &[renderbuffer]),
             Command::RenderbufferDestroy { renderbuffer } => self.words(Op::RenderbufferDestroy, &[renderbuffer]),
@@ -2091,9 +2109,10 @@ impl<'a> Encoder<'a> {
                 self.words(Op::RenderbufferFromBo, &[renderbuffer, buffer])
             }
             Command::UniformData(u) => {
-                let mut w = [0u32; 5 + uni::MAX_INLINE as usize];
+                let mut w = [0u32; 6 + uni::MAX_INLINE as usize];
                 w[..5].copy_from_slice(&[u.program, u.location, u.count, u.type_, u.src]);
-                w[5..].copy_from_slice(&u.data);
+                w[5..5 + uni::MAX_INLINE as usize].copy_from_slice(&u.data);
+                w[5 + uni::MAX_INLINE as usize] = u.src_offset;
                 self.words(Op::UniformData, &w)
             }
         }
@@ -2273,6 +2292,7 @@ impl<'a> RecordIter<'a> {
                 format: u32_at(p, 24),
                 type_: u32_at(p, 28),
                 buffer: u32_at(p, 32),
+                buffer_offset: u32_at(p, 36),
             }),
             Op::TextureSubImage => Command::TextureSubImage(TextureSubImage {
                 texture: u32_at(p, 0),
@@ -2285,6 +2305,7 @@ impl<'a> RecordIter<'a> {
                 format: u32_at(p, 28),
                 type_: u32_at(p, 32),
                 buffer: u32_at(p, 36),
+                buffer_offset: u32_at(p, 40),
             }),
             Op::TextureCopy => Command::TextureCopy(TextureCopy {
                 texture: u32_at(p, 0),
@@ -2325,12 +2346,14 @@ impl<'a> RecordIter<'a> {
                 usage: u32_at(p, 8),
                 src: u32_at(p, 12),
                 target: u32_at(p, 16),
+                src_offset: u32_at(p, 20),
             },
             Op::BufferSubData => Command::BufferSubData {
                 buffer: u32_at(p, 0),
                 offset: u32_at(p, 4),
                 size: u32_at(p, 8),
                 src: u32_at(p, 12),
+                src_offset: u32_at(p, 16),
             },
             Op::RenderbufferCreate => Command::RenderbufferCreate { renderbuffer: u32_at(p, 0) },
             Op::RenderbufferDestroy => Command::RenderbufferDestroy { renderbuffer: u32_at(p, 0) },
@@ -2391,6 +2414,7 @@ impl<'a> RecordIter<'a> {
                 type_: u32_at(p, 12),
                 src: u32_at(p, 16),
                 data: core::array::from_fn(|i| u32_at(p, 20 + 4 * i)),
+                src_offset: u32_at(p, 20 + 4 * uni::MAX_INLINE as usize),
             }),
             Op::DrawState => {
                 let d = DrawState::from_words(p);
@@ -2685,10 +2709,11 @@ mod tests {
             format: tex::RGB,
             type_: tex::UNSIGNED_SHORT_5_6_5,
             buffer: tex::NO_BUFFER,
+            buffer_offset: 0,
         };
         let sub = TextureSubImage {
             texture: 3, face: tex::TEXTURE_2D, level: 0, x: 1, y: 2, width: 3, height: 4, format: tex::ALPHA,
-            type_: tex::UNSIGNED_BYTE, buffer: 0,
+            type_: tex::UNSIGNED_BYTE, buffer: 0, buffer_offset: 0x1234,
         };
         let copy = TextureCopy {
             texture: 4, face: tex::TEXTURE_2D, level: 2, internalformat: tex::LUMINANCE, x: -1, y: -2, width: 5,
@@ -2717,7 +2742,7 @@ mod tests {
         let n = e.finish().unwrap();
         let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
         assert_eq!(decoded, commands);
-        let payloads: u32 = [8, 36, 40, 32, 52, 12, 4, 4].iter().sum();
+        let payloads: u32 = [8, 40, 44, 32, 52, 12, 4, 4].iter().sum();
         assert_eq!(n, STREAM_HEADER_SIZE + commands.len() * RECORD_HEADER_SIZE + payloads as usize);
     }
 
@@ -2760,9 +2785,17 @@ mod tests {
                 usage: buf::STREAM_DRAW,
                 src: buf::NO_SOURCE,
                 target: buf::ARRAY_BUFFER,
+                src_offset: 0,
             },
-            Command::BufferData { buffer: 3, size: 4, usage: buf::DYNAMIC_DRAW, src: 1, target: buf::ELEMENT_ARRAY_BUFFER },
-            Command::BufferSubData { buffer: 3, offset: 2, size: 2, src: 0 },
+            Command::BufferData {
+                buffer: 3,
+                size: 4,
+                usage: buf::DYNAMIC_DRAW,
+                src: 1,
+                target: buf::ELEMENT_ARRAY_BUFFER,
+                src_offset: 8,
+            },
+            Command::BufferSubData { buffer: 3, offset: 2, size: 2, src: 0, src_offset: 12 },
             Command::BufferRead { buffer: 3, offset: 1, size: 3, dst: 2 },
             Command::BufferDestroy { buffer: 3 },
         ];
@@ -2774,7 +2807,7 @@ mod tests {
         let n = e.finish().unwrap();
         let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
         assert_eq!(decoded, commands);
-        let payloads: u32 = [4, 20, 20, 16, 16, 4].iter().sum();
+        let payloads: u32 = [4, 24, 24, 20, 16, 4].iter().sum();
         assert_eq!(n, STREAM_HEADER_SIZE + commands.len() * RECORD_HEADER_SIZE + payloads as usize);
     }
 
@@ -3051,8 +3084,8 @@ mod tests {
     fn uniform_data_round_trips() {
         let mut data = [0u32; uni::MAX_INLINE as usize];
         data[..3].copy_from_slice(&[1.0f32.to_bits(), 2.0f32.to_bits(), 3.0f32.to_bits()]);
-        let inline = UniformData { program: 3, location: 7, count: 1, type_: uni::FLOAT_VEC3, src: uni::INLINE, data };
-        let staged = UniformData { program: 3, location: 9, count: 8, type_: uni::FLOAT_VEC4, src: 2, data: [0; 16] };
+        let inline = UniformData { program: 3, location: 7, count: 1, type_: uni::FLOAT_VEC3, src: uni::INLINE, data, src_offset: 0 };
+        let staged = UniformData { program: 3, location: 9, count: 8, type_: uni::FLOAT_VEC4, src: 2, data: [0; 16], src_offset: 40 };
         let commands = [Command::UniformData(inline), Command::UniformData(staged)];
         let mut buf = [0u8; 512];
         let mut e = Encoder::new(&mut buf, 9);
@@ -3062,8 +3095,8 @@ mod tests {
         let n = e.finish().unwrap();
         let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
         assert_eq!(decoded, commands);
-        assert_eq!(n, STREAM_HEADER_SIZE + 2 * (RECORD_HEADER_SIZE + 84));
-        assert_eq!(UNIFORM_DATA_PAYLOAD_SIZE, 84);
+        assert_eq!(n, STREAM_HEADER_SIZE + 2 * (RECORD_HEADER_SIZE + 88));
+        assert_eq!(UNIFORM_DATA_PAYLOAD_SIZE, 88);
         assert!(MAX_PAYLOAD_SIZE >= UNIFORM_DATA_PAYLOAD_SIZE);
         // The uploads' types and their components.
         for (ty, n) in [
@@ -3272,7 +3305,18 @@ mod tests {
         let mut v18 = buf[..n].to_vec();
         v18[4..6].copy_from_slice(&18u16.to_le_bytes());
         assert_eq!(decode(&v18).err(), Some(StreamError::BadVersion));
-        assert_eq!(KGPU_STREAM_VERSION, 19);
+    }
+
+    #[test]
+    fn rejects_version_19_stream() {
+        // v20 gives every upload source an offset word, so a v19 record of
+        // those ops is a word short.
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v19 = buf[..n].to_vec();
+        v19[4..6].copy_from_slice(&19u16.to_le_bytes());
+        assert_eq!(decode(&v19).err(), Some(StreamError::BadVersion));
+        assert_eq!(KGPU_STREAM_VERSION, 20);
     }
 
     #[test]

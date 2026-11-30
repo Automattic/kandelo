@@ -88,6 +88,7 @@ fn rgba_image(texture: u32) -> Command {
         format: GL_RGBA,
         type_: GL_UNSIGNED_BYTE,
         buffer: tex::NO_BUFFER,
+        buffer_offset: 0,
     })
 }
 
@@ -115,6 +116,7 @@ fn sub_image(texture: u32) -> Command {
         format: GL_RGBA,
         type_: GL_UNSIGNED_BYTE,
         buffer: MEMORY,
+        buffer_offset: 0,
     })
 }
 

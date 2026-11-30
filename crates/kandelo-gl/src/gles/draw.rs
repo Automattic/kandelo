@@ -388,12 +388,12 @@ impl Context {
             }
         };
         if size < need {
-            let store = Command::BufferData { buffer: exec, size: need, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER };
+            let store = Command::BufferData { buffer: exec, size: need, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 };
             self.push(dev, call, store);
         }
         self.gl.vertex_sent_mut().staging[s.location] = Some((exec, size.max(need)));
         let offset = s.offset;
-        self.push_upload(dev, call, |src| Command::BufferSubData { buffer: exec, offset, size: len, src }, s.bytes);
+        self.push_upload(dev, call, |src, src_offset| Command::BufferSubData { buffer: exec, offset, size: len, src, src_offset }, s.bytes);
         Ok(AttribPointer {
             index: s.location as u32,
             buffer: exec,
@@ -858,12 +858,13 @@ fn widened_copy(c: &mut Context, dev: &mut impl Device, buffer: GLuint, size: us
             exec
         }
     };
-    let store = |src| Command::BufferData {
+    let store = |src, src_offset| Command::BufferData {
         buffer: exec,
         size: wide as u32,
         usage: buf::STATIC_DRAW,
         src,
         target: buf::ELEMENT_ARRAY_BUFFER,
+        src_offset,
     };
     c.push_upload(dev, CALL, store, out);
     c.gl.buffer_and_names(buffer).0.set_widened(buffer::Widened { exec, from: size, fresh: true });
@@ -895,11 +896,12 @@ impl Context {
                 usage: buf::STREAM_DRAW,
                 src: buf::NO_SOURCE,
                 target: buf::ELEMENT_ARRAY_BUFFER,
+                src_offset: 0,
             };
             self.push(dev, call, store);
         }
         self.gl.vertex_sent_mut().index_staging = Some((exec, size.max(len)));
-        self.push_upload(dev, call, |src| Command::BufferSubData { buffer: exec, offset: 0, size: len, src }, indices);
+        self.push_upload(dev, call, |src, src_offset| Command::BufferSubData { buffer: exec, offset: 0, size: len, src, src_offset }, indices);
         Ok(exec)
     }
 }

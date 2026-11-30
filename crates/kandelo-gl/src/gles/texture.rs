@@ -19,8 +19,9 @@
 //!   `TextureCreate`, and after that only changes.
 //! - Uploads are repacked to tight rows in a staging copy in the driver's
 //!   heap (`format`), so the caller may reuse its memory once the call
-//!   returns. The staging copy is a READ entry of the submission's buffer
-//!   table and is held with its stream until the submission retires, even
+//!   returns. The staging copy goes in the submission's staging arena, a
+//!   READ entry of its buffer table, and is held with its stream until the
+//!   submission retires, even
 //!   past the context's destroy (`CommandBuffer`, Ruling S13). A failed
 //!   staging allocation first releases what has retired
 //!   (`Context::stage`).
@@ -478,7 +479,7 @@ pub unsafe fn tex_image_2d(
         let mut commands = Vec::new();
         let exec = texture.ensure_exec(names, &mut commands);
         push_all(c, dev, CALL, commands);
-        let image = |buffer| {
+        let image = |buffer, buffer_offset| {
             Command::TextureImage(TextureImage {
                 texture: exec,
                 face: target,
@@ -489,10 +490,11 @@ pub unsafe fn tex_image_2d(
                 format,
                 type_,
                 buffer,
+                buffer_offset,
             })
         };
         match staging {
-            None => c.push(dev, CALL, image(tex::NO_BUFFER)),
+            None => c.push(dev, CALL, image(tex::NO_BUFFER, 0)),
             Some(bytes) => c.push_upload(dev, CALL, image, bytes),
         }
         Ok(())
@@ -553,7 +555,7 @@ pub unsafe fn tex_sub_image_2d(
             tight = c.stage(dev, || format::convert(&tight, format, type_, image.type_))?;
         }
         let exec = c.gl.bound_texture(object).exec.expect("an image with an area has an executor texture");
-        let sub = |buffer| {
+        let sub = |buffer, buffer_offset| {
             Command::TextureSubImage(TextureSubImage {
                 texture: exec,
                 face: target,
@@ -565,6 +567,7 @@ pub unsafe fn tex_sub_image_2d(
                 format,
                 type_: image.type_,
                 buffer,
+                buffer_offset,
             })
         };
         c.push_upload(dev, CALL, sub, tight);
@@ -645,6 +648,7 @@ pub fn copy_tex_image_2d(
                 format: internalformat,
                 type_,
                 buffer: tex::NO_BUFFER,
+                buffer_offset: 0,
             }));
         } else {
             commands.push(Command::TextureCopy(TextureCopy {

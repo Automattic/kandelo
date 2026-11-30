@@ -664,7 +664,8 @@ mod fake {
         /// Unretired submissions' streams and READ buffers: (context,
         /// seqno, address, bytes).
         unread: Vec<(u32, u64, usize, Vec<u8>)>,
-        /// Every READ buffer's bytes at its submit, in order.
+        /// The bytes each record reads from the READ buffers at its submit,
+        /// in order (stream version 20: an upload's at its offset).
         reads: Vec<Vec<u8>>,
         /// The RGBA8 pixel a `ReadPixels` writes across its target when its
         /// submission retires (`fill_reads`); `None` writes nothing.
@@ -843,8 +844,10 @@ mod fake {
             self.unread.iter().filter(|&&(c, _, _, _)| c == context).count()
         }
 
-        /// The bytes of every READ buffer submitted, as the GPU will read
-        /// them, in submission order.
+        /// The bytes each submitted record reads from memory, as the GPU
+        /// will read them, in submission and record order: an upload's
+        /// source at its offset in the staging arena, a program's sources
+        /// whole.
         pub fn reads(&self) -> &[Vec<u8>] {
             &self.reads
         }
@@ -1214,8 +1217,18 @@ mod fake {
                 // SAFETY: the driver hands the kernel only live ranges it
                 // owns; the fake reads them as the GPU would.
                 let bytes = unsafe { core::slice::from_raw_parts(b.addr as usize as *const u8, b.len as usize) }.to_vec();
-                self.unread.push((context, self.next_seqno, b.addr as usize, bytes.clone()));
-                self.reads.push(bytes);
+                self.unread.push((context, self.next_seqno, b.addr as usize, bytes));
+            }
+            for (src, offset, len) in commands_of(&self.log).iter().flat_map(read_sources) {
+                let b = buffers[src as usize];
+                assert!(b.access & super::KGPU_ACCESS_READ != 0 && b.access & bo == 0, "a source is a READ memory entry");
+                let len = len.unwrap_or(b.len);
+                assert!(u64::from(offset) + u64::from(len) <= u64::from(b.len), "a source past its entry's end");
+                // SAFETY: as above, inside the entry (checked).
+                let bytes = unsafe {
+                    core::slice::from_raw_parts((b.addr as usize + offset as usize) as *const u8, len as usize)
+                };
+                self.reads.push(bytes.to_vec());
             }
             Ok(self.next_seqno)
         }
@@ -1344,20 +1357,27 @@ mod fake {
         /// result for its retirement.
         fn model_stores(&mut self, context: u32, buffers: &[Buffer]) {
             // SAFETY: the driver hands the kernel only live ranges it owns.
-            let entry = |i: u32, len: u32| unsafe {
+            // The `len` bytes at `offset` of entry `i` (stream version 20),
+            // which the entry must hold, as the executor checks.
+            let entry = |i: u32, offset: u32, len: u32| unsafe {
                 let b = buffers[i as usize];
-                core::slice::from_raw_parts(b.addr as usize as *const u8, len as usize).to_vec()
+                assert!(offset as u64 + len as u64 <= b.len as u64, "a source past its entry's end");
+                core::slice::from_raw_parts((b.addr as usize + offset as usize) as *const u8, len as usize).to_vec()
             };
             for c in commands_of(&self.log) {
                 match c {
-                    Command::BufferData { buffer, size, src, .. } => {
-                        let store = if src == kgpu_stream::buf::NO_SOURCE { alloc::vec![0; size as usize] } else { entry(src, size) };
+                    Command::BufferData { buffer, size, src, src_offset, .. } => {
+                        let store = if src == kgpu_stream::buf::NO_SOURCE {
+                            alloc::vec![0; size as usize]
+                        } else {
+                            entry(src, src_offset, size)
+                        };
                         self.stores.insert((context, buffer), store);
                     }
-                    Command::BufferSubData { buffer, offset, size, src } => {
+                    Command::BufferSubData { buffer, offset, size, src, src_offset } => {
                         let at = offset as usize;
                         let store = self.stores.get_mut(&(context, buffer)).expect("a store the driver specified");
-                        store[at..at + size as usize].copy_from_slice(&entry(src, size));
+                        store[at..at + size as usize].copy_from_slice(&entry(src, src_offset, size));
                     }
                     Command::BufferDestroy { buffer } => {
                         self.stores.remove(&(context, buffer));
@@ -1371,6 +1391,26 @@ mod fake {
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// The memory a record reads: (entry, offset, length, or the whole
+    /// entry for `None`) each.
+    fn read_sources(c: &Command) -> Vec<(u32, u32, Option<u32>)> {
+        use kgpu_stream::{buf, tex, uni};
+        let tight = |w, h, f, t| tex::tight_bytes(w, h, f, t).map(|n| n as u32);
+        match *c {
+            Command::BufferData { src, size, src_offset, .. } if src != buf::NO_SOURCE => vec![(src, src_offset, Some(size))],
+            Command::BufferSubData { src, size, src_offset, .. } => vec![(src, src_offset, Some(size))],
+            Command::TextureImage(t) if t.buffer != tex::NO_BUFFER => {
+                vec![(t.buffer, t.buffer_offset, tight(t.width, t.height, t.format, t.type_))]
+            }
+            Command::TextureSubImage(t) => vec![(t.buffer, t.buffer_offset, tight(t.width, t.height, t.format, t.type_))],
+            Command::UniformData(u) if u.src != uni::INLINE => {
+                vec![(u.src, u.src_offset, uni::values(u.type_, u.count).map(|n| 4 * n))]
+            }
+            Command::ProgramCreate(p) => vec![(p.vertex, 0, None), (p.fragment, 0, None), (p.interface, 0, None)],
+            _ => Vec::new(),
         }
     }
 

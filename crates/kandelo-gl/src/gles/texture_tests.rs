@@ -237,7 +237,8 @@ fn client_memory_overwritten_after_call_is_not_seen() {
     // The uploads were staged, not the caller's memory.
     let reads: Vec<Buffer> =
         g.submits().into_iter().flat_map(|(_, b)| b).filter(|b| b.access == KGPU_ACCESS_READ).collect();
-    assert_eq!(reads.len(), 2);
+    // Both in the submission's one staging arena entry (slice review S1).
+    assert_eq!(reads.len(), 1);
     assert!(reads.iter().all(|b| b.addr != client_addr));
     // Staging copies are held until their submission retires.
     finish(&mut g);
@@ -290,6 +291,7 @@ fn texture_streams_are_lowered_and_lazy() {
     let rgb = |level, w, h, buffer| TextureImage {
         texture: 1, face: tex::TEXTURE_2D, level, internalformat: tex::RGB, width: w, height: h, format: tex::RGB,
         type_: tex::UNSIGNED_BYTE, buffer,
+        buffer_offset: 0,
     };
     assert_eq!(commands_since(&g, from), [
         Command::TextureCreate { texture: 1, target: tex::TEXTURE_2D },

@@ -32,7 +32,7 @@ import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor
 
 /** crates/kgpu-stream KGPU_STREAM_VERSION, which every hand-made stream
  * here carries; the executor refuses any other. Passed into the page. */
-const STREAM_VERSION = 19;
+const STREAM_VERSION = 20;
 
 const root = resolve(import.meta.dirname, '../../..');
 const PAIRS = 10_000;
@@ -380,7 +380,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
         const color = (rgba: number[]) => {
             const data = new Array(MAX_INLINE).fill(0);
             rgba.forEach((x, i) => { data[i] = bits(x); });
-            return [1, 0, 1, FLOAT_VEC4, INLINE, ...data];
+            return [1, 0, 1, FLOAT_VEC4, INLINE, ...data, 0]; // src_offset 0 (stream version 20)
         };
 
         // The group memory: what the guest's buffer table entries name.
@@ -402,7 +402,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             [7, [1]], // SurfaceBind
             [1, [0, 0, 4, 4]], // Viewport
             [17, [1]], // BufferCreate
-            [19, [1, vertices.byteLength, STATIC_DRAW, 0, ARRAY_BUFFER]], // BufferData from entry 0
+            [19, [1, vertices.byteLength, STATIC_DRAW, 0, ARRAY_BUFFER, 0]], // BufferData from entry 0 at offset 0
             [32, [1, 1, 2, 3, 1, 1]], // ProgramCreate(1; entries 1, 2, 3; 1 attribute, 1 uniform)
             [28, [0, 1, 2, FLOAT, 0, 0, 0]], // AttribPointer(0 <- buffer 1, vec2 float)
             [29, [0, 1]], // AttribEnable

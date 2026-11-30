@@ -35,9 +35,10 @@
 //!   store that has a size. Until then nothing is encoded: a zero-size
 //!   store holds nothing the executor could read.
 //! - Data is copied at the call into a staging copy in the driver's heap,
-//!   so the caller may reuse its memory once the call returns. The copy is
-//!   a READ entry of the submission's buffer table and is held with its
-//!   stream until the submission retires (`CommandBuffer`). A store with
+//!   so the caller may reuse its memory once the call returns. The copy
+//!   goes in the submission's staging arena, a READ entry of its buffer
+//!   table, and is held with its stream until the submission retires
+//!   (`CommandBuffer`). A store with
 //!   no data is zero-filled by the executor; GLES 2.0 leaves its contents
 //!   undefined.
 //! - A NULL source for a sub-data region with a size is
@@ -251,9 +252,9 @@ pub unsafe fn buffer_data(g: &mut impl Gpu, target: GLenum, size: GLsizeiptr, da
             c.push(dev, CALL, command);
         }
         let hint = if element { buf::ELEMENT_ARRAY_BUFFER } else { buf::ARRAY_BUFFER };
-        let store = |src| Command::BufferData { buffer: exec, size, usage, src, target: hint };
+        let store = |src, src_offset| Command::BufferData { buffer: exec, size, usage, src, target: hint, src_offset };
         match staging {
-            None => c.push(dev, CALL, store(buf::NO_SOURCE)),
+            None => c.push(dev, CALL, store(buf::NO_SOURCE, 0)),
             Some(bytes) => c.push_upload(dev, CALL, store, bytes),
         }
         Ok(())
@@ -309,7 +310,7 @@ pub unsafe fn buffer_sub_data(g: &mut impl Gpu, target: GLenum, offset: GLintptr
             }
         };
         let exec = buffer.exec.expect("a store with a size has an executor buffer");
-        c.push_upload(dev, CALL, |src| Command::BufferSubData { buffer: exec, offset, size, src }, bytes);
+        c.push_upload(dev, CALL, |src, src_offset| Command::BufferSubData { buffer: exec, offset, size, src, src_offset }, bytes);
         if let Some((wide, from, start, end)) = patch {
             let Ok(mut out) = c.stage(dev, || format::staging(2 * (end - start) as usize)) else {
                 c.gl.buffer_and_names(name).0.invalidate_widened();
@@ -318,7 +319,7 @@ pub unsafe fn buffer_sub_data(g: &mut impl Gpu, target: GLenum, offset: GLintptr
             let shadow = c.gl.buffer(name).contents().expect("checked above");
             super::draw::widen_into(&shadow[start as usize..end as usize], from, &mut out);
             let (offset, size) = (2 * start, 2 * (end - start));
-            c.push_upload(dev, CALL, |src| Command::BufferSubData { buffer: wide, offset, size, src }, out);
+            c.push_upload(dev, CALL, |src, src_offset| Command::BufferSubData { buffer: wide, offset, size, src, src_offset }, out);
         }
         Ok(())
     });

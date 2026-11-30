@@ -20,9 +20,24 @@
 //! retires every earlier one.
 //!
 //! Upload staging copies (`record_upload`, the tight rows of a texture
-//! upload in the driver's heap) follow the same rule: each is a READ entry
-//! of its submission's buffer table, travels with its stream into
-//! `in_flight`, and is released only with it.
+//! upload in the driver's heap) follow the same rule: they travel with
+//! their stream into `in_flight` and are released only with it.
+//!
+//! A submission packs its staging copies into a staging arena (slice
+//! review S1): chunks of at most `ARENA_CHUNK` bytes, each one READ entry
+//! of the buffer table, and each upload record names its chunk's entry
+//! and its byte offset in it (stream version 20). WHY: the table holds
+//! `KGPU_MAX_BUFFERS` (64) entries, and one entry per copy made a draw
+//! from client arrays (vertices and indices, two copies) fill it every 32
+//! draws, so a frame of such draws submitted every 32 draws and, past the
+//! throttle's count, waited for the GPU while still issuing. A chunk grows
+//! while the stream is queued (its address is written into its entry only
+//! when the stream is submitted), so the arena costs no copy beyond the
+//! staging copy itself. A copy of `ARENA_CHUNK` bytes or more is a chunk
+//! of its own, as is any copy the open chunk cannot grow to hold, so a
+//! large upload is never copied again and a failed growth costs nothing.
+//! `ProgramCreate`'s sources keep an entry each: their lengths are their
+//! entries' (`record_program`).
 //!
 //! Destroying the context does not retire its streams: the kernel queues
 //! the destroy after them, so the GPU worker may still copy one after the
@@ -86,13 +101,17 @@ const EIO: i32 = -5;
 /// A zero-timeout wait on a submission that has not retired.
 const ETIME: i32 = -62;
 
+/// The most bytes one staging arena chunk packs (module docs): far above
+/// a client-array draw's copies, far below `RECLAIM_BYTES`.
+pub(crate) const ARENA_CHUNK: usize = 64 << 10;
+
 /// One submission the GPU may not have read yet.
 struct InFlight {
     seqno: u64,
     stream: Vec<u8>,
     /// Held only so the memory stays allocated; dropped at retirement.
     #[allow(dead_code)]
-    staging: Vec<Vec<u8>>,
+    staging: Vec<(u32, Vec<u8>)>,
     /// The staging copies' total length.
     staging_bytes: usize,
 }
@@ -106,8 +125,12 @@ pub struct CommandBuffer {
     buffers: Vec<Buffer>,
     /// The sequence number of the last successful submission.
     last_seqno: Option<u64>,
-    /// The upload staging copies the queued records' READ buffers name.
-    staging: Vec<Vec<u8>>,
+    /// The queued submission's staging arena chunks and program sources,
+    /// each with the index of the READ entry that names it; the entries'
+    /// addresses are written at the flush (module docs).
+    staging: Vec<(u32, Vec<u8>)>,
+    /// The chunk of `staging` later uploads are packed into, if any.
+    open: Option<usize>,
     /// Submitted streams not yet known to be retired, oldest first, with
     /// their sequence numbers and staging copies. Their bytes must not
     /// change (module docs).
@@ -138,6 +161,7 @@ impl CommandBuffer {
             bytes: Vec::new(),
             buffers: Vec::new(),
             staging: Vec::new(),
+            open: None,
             last_seqno: None,
             in_flight: VecDeque::new(),
             spare: Vec::new(),
@@ -392,22 +416,53 @@ impl CommandBuffer {
         Ok(())
     }
 
-    /// Queues the record `command` builds from its buffer table index, with
-    /// `staging` (an upload's tight bytes, not empty) as that READ entry.
-    /// `staging` is held until the submission retires (module docs).
+    /// Queues the upload record `command` builds from the buffer table
+    /// index and byte offset of `staging` (an upload's tight bytes, not
+    /// empty) in the submission's staging arena (module docs). `staging`
+    /// is held until the submission retires.
     pub fn record_upload(
         &mut self,
         dev: &mut impl Device,
-        command: impl Fn(u32) -> Command,
+        command: impl Fn(u32, u32) -> Command,
         staging: Vec<u8>,
     ) -> Result<(), i32> {
-        let len = u32::try_from(staging.len()).expect("an upload fits a kgpu buffer");
-        let touched = self.listing.apply(&command(0), None);
-        self.list(dev, &touched, 1)?;
-        self.record_raw(dev, command(self.buffers.len() as u32))?;
-        self.buffers.push(Buffer::memory(staging.as_ptr() as usize as u64, len, KGPU_ACCESS_READ));
-        self.staging.push(staging);
+        u32::try_from(staging.len()).expect("an upload fits a kgpu buffer");
+        let touched = self.listing.apply(&command(0, 0), None);
+        let fits = self.open.is_some_and(|open| self.staging[open].1.len() + staging.len() <= ARENA_CHUNK);
+        self.list(dev, &touched, usize::from(!fits))?;
+        // `list` made room for the record, so queuing it submits nothing
+        // and the index and offset name this submission's arena.
+        let (index, offset) = self.place(staging);
+        let submissions = self.submissions;
+        self.record_raw(dev, command(index, offset))?;
+        debug_assert_eq!(self.submissions, submissions, "the record went in the arena's submission");
         Ok(())
+    }
+
+    /// Puts `bytes` in the staging arena: at the end of the open chunk if
+    /// it can grow to hold them within `ARENA_CHUNK`, else as a new chunk
+    /// with an entry of its own, which becomes the open chunk unless it
+    /// already holds `ARENA_CHUNK` bytes. The chunk's entry index and the
+    /// bytes' offset in it.
+    fn place(&mut self, bytes: Vec<u8>) -> (u32, u32) {
+        if let Some(open) = self.open {
+            let (index, chunk) = &mut self.staging[open];
+            if chunk.len() + bytes.len() <= ARENA_CHUNK && chunk.try_reserve(bytes.len()).is_ok() {
+                let offset = chunk.len() as u32;
+                chunk.extend_from_slice(&bytes);
+                return (*index, offset);
+            }
+        }
+        let index = self.buffers.len() as u32;
+        // The address is the chunk's once it stops growing (`flush`).
+        self.buffers.push(Buffer::memory(0, 0, KGPU_ACCESS_READ));
+        let small = bytes.len() < ARENA_CHUNK;
+        self.staging.push((index, bytes));
+        // A large copy leaves the open chunk open for the next small one.
+        if small {
+            self.open = Some(self.staging.len() - 1);
+        }
+        (index, 0)
     }
 
     /// Queues the record `command` builds from `N` consecutive buffer table
@@ -424,9 +479,10 @@ impl CommandBuffer {
         let first = self.buffers.len() as u32;
         self.record_raw(dev, command(core::array::from_fn(|i| first + i as u32)))?;
         for bytes in staging {
-            let len = u32::try_from(bytes.len()).expect("an upload fits a kgpu buffer");
-            self.buffers.push(Buffer::memory(bytes.as_ptr() as usize as u64, len, KGPU_ACCESS_READ));
-            self.staging.push(bytes);
+            u32::try_from(bytes.len()).expect("an upload fits a kgpu buffer");
+            let index = self.buffers.len() as u32;
+            self.buffers.push(Buffer::memory(0, 0, KGPU_ACCESS_READ));
+            self.staging.push((index, bytes));
         }
         Ok(())
     }
@@ -479,6 +535,13 @@ impl CommandBuffer {
             .expect("the header space is a stream header");
         self.bytes[RECORD_BYTES_OFFSET..RECORD_BYTES_OFFSET + 4].copy_from_slice(&record_bytes.to_le_bytes());
         let throttle = self.throttle_target();
+        // The arena's chunks have stopped growing: their entries get their
+        // addresses now.
+        for (index, chunk) in &self.staging {
+            let len = u32::try_from(chunk.len()).expect("a chunk fits a kgpu buffer");
+            self.buffers[*index as usize] = Buffer::memory(chunk.as_ptr() as usize as u64, len, KGPU_ACCESS_READ);
+        }
+        self.open = None;
         let result = dev.submit(self.kgpu, &self.bytes, &self.buffers);
         let Ok(seqno) = result else {
             // The kernel commits a submission whole or not at all, so a
@@ -489,7 +552,7 @@ impl CommandBuffer {
         let next = core::mem::take(&mut self.spare);
         let stream = core::mem::replace(&mut self.bytes, next);
         let staging = core::mem::take(&mut self.staging);
-        let staging_bytes = staging.iter().map(Vec::len).sum();
+        let staging_bytes = staging.iter().map(|(_, chunk)| chunk.len()).sum();
         self.held_bytes += staging_bytes;
         self.in_flight.push_back(InFlight { seqno, stream, staging, staging_bytes });
         // Several flushes under one lock wait once, for the newest target:
@@ -510,6 +573,7 @@ impl CommandBuffer {
         self.bytes = Vec::new();
         self.buffers = Vec::new();
         self.staging = Vec::new();
+        self.open = None;
         self.spare = Vec::new();
     }
 
@@ -519,13 +583,14 @@ impl CommandBuffer {
         self.bytes.clear();
         self.buffers.clear();
         self.staging.clear();
+        self.open = None;
     }
 
     /// What the command buffer holds beyond its submitted work, for tests:
     /// unsubmitted record and staging bytes, and the spare's capacity.
     #[cfg(test)]
     pub(crate) fn extra_for_test(&self) -> usize {
-        self.bytes.capacity() + self.buffers.len() + self.staging.iter().map(Vec::len).sum::<usize>() + self.spare.capacity()
+        self.bytes.capacity() + self.buffers.len() + self.staging.iter().map(|(_, chunk)| chunk.len()).sum::<usize>() + self.spare.capacity()
     }
 
     /// The bytes a flush would submit now, header included, for tests.

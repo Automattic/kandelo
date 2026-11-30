@@ -119,13 +119,14 @@ impl Context {
         }
     }
 
-    /// Queues the upload record `command` builds from its buffer index, with
-    /// `staging` as its source; as `push` otherwise.
+    /// Queues the upload record `command` builds from its source's buffer
+    /// index and byte offset there, with `staging` as its source
+    /// (`CommandBuffer::record_upload`); as `push` otherwise.
     pub(crate) fn push_upload(
         &mut self,
         dev: &mut impl Device,
         call: &'static str,
-        command: impl Fn(u32) -> Command,
+        command: impl Fn(u32, u32) -> Command,
         staging: Vec<u8>,
     ) {
         self.call = call;

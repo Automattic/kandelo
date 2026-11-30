@@ -1186,7 +1186,7 @@ fn apply_program(
     match *command {
         Command::ProgramCreate(p) => {
             for entry in [p.vertex, p.fragment, p.interface] {
-                source_holds(view, entry, 0)?;
+                source_holds(view, entry, 0, 0)?;
             }
             let table = entry_len(view, p.interface)?;
             *interface_bytes = interface_bytes.saturating_add(table);
@@ -2815,7 +2815,7 @@ impl<B: Backend> Executor<B> {
                     } else {
                         let need = tex::tight_bytes(t.width, t.height, t.format, t.type_)
                             .ok_or(EINVAL)?;
-                        covering(view, t.buffer, need, &mut dst)?;
+                        covering_at(view, t.buffer, t.buffer_offset, need, &mut dst)?;
                         Some(&dst[..])
                     };
                     self.backend
@@ -2825,7 +2825,7 @@ impl<B: Backend> Executor<B> {
                 Command::TextureSubImage(t) => {
                     let need =
                         tex::tight_bytes(t.width, t.height, t.format, t.type_).ok_or(EINVAL)?;
-                    covering(view, t.buffer, need, &mut dst)?;
+                    covering_at(view, t.buffer, t.buffer_offset, need, &mut dst)?;
                     self.backend
                         .texture_sub_image(context, &t, &dst)
                         .map_err(errno)?;
@@ -2864,6 +2864,7 @@ impl<B: Backend> Executor<B> {
                     usage,
                     src,
                     target,
+                    src_offset,
                 } => {
                     if twins_of(stores, buffer)?.next().is_none() {
                         let first = if target == buf::ELEMENT_ARRAY_BUFFER { Twin::Element } else { Twin::Other };
@@ -2872,7 +2873,7 @@ impl<B: Backend> Executor<B> {
                     let src = if src == buf::NO_SOURCE {
                         None
                     } else {
-                        covering(view, src, u64::from(size), &mut dst)?;
+                        covering_at(view, src, src_offset, u64::from(size), &mut dst)?;
                         Some(&dst[..])
                     };
                     for twin in twins_of(stores, buffer)? {
@@ -2888,8 +2889,9 @@ impl<B: Backend> Executor<B> {
                     offset,
                     size,
                     src,
+                    src_offset,
                 } => {
-                    covering(view, src, u64::from(size), &mut dst)?;
+                    covering_at(view, src, src_offset, u64::from(size), &mut dst)?;
                     for twin in twins_of(stores, buffer)? {
                         self.backend
                             .buffer_sub_data(context, buffer, twin, offset, &dst)
@@ -2997,6 +2999,7 @@ impl<B: Backend> Executor<B> {
                                 texture, face: tex::TEXTURE_2D, level: 0, internalformat: format,
                                 width: width as i32, height: height as i32, format, type_: tex::UNSIGNED_BYTE,
                                 buffer: tex::NO_BUFFER,
+                                buffer_offset: 0,
                             };
                             self.backend.texture_image(context, &image, None).map_err(errno)?;
                         }
@@ -3029,6 +3032,7 @@ impl<B: Backend> Executor<B> {
                             texture, face: tex::TEXTURE_2D, level: 0, internalformat: format,
                             width: image.desc.width, height: image.desc.height, format, type_,
                             buffer: tex::NO_BUFFER,
+                            buffer_offset: 0,
                         };
                         self.backend.texture_image(context, &zero, None).map_err(errno)?;
                     }
@@ -3077,7 +3081,7 @@ impl<B: Backend> Executor<B> {
             return self.refused(result);
         }
         let mut src = Vec::new();
-        covering(view, u.src, 4 * values as u64, &mut src)?;
+        covering_at(view, u.src, u.src_offset, 4 * values as u64, &mut src)?;
         // One copy: the guest's bytes land in the words themselves, which
         // are then read as little-endian in place.
         let mut words: Vec<u32> = Vec::new();
@@ -3159,6 +3163,7 @@ impl<B: Backend> Executor<B> {
             texture: t.texture, face: t.face, level: t.level, internalformat: t.internalformat,
             width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
             buffer: tex::NO_BUFFER,
+            buffer_offset: 0,
         };
         self.backend.texture_image(context, &image, None).map_err(errno)?;
         self.copy_sub(context, &TextureCopySub {
@@ -3222,6 +3227,7 @@ impl<B: Backend> Executor<B> {
                 format: t.format,
                 type_: t.type_,
                 buffer: 0,
+                buffer_offset: 0,
             };
             self.backend.texture_sub_image_bytes(context, &sub, dst).map_err(errno)?;
             row += rows;
@@ -3560,13 +3566,17 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         | Command::RenderbufferFromImage { .. }
         | Command::TextureOrphan { .. }
         | Command::TextureKeep(_) => {}
-        Command::BufferData { size, src, .. } => {
+        // Stream version 20: a source is the bytes at its offset into the
+        // entry; a record with no source has offset 0.
+        Command::BufferData { size, src, src_offset, .. } => {
             if src != buf::NO_SOURCE {
-                source_holds(view, src, u64::from(size))?;
+                source_holds(view, src, src_offset, u64::from(size))?;
+            } else if src_offset != 0 {
+                return Err(EINVAL);
             }
         }
-        Command::BufferSubData { size, src, .. } => {
-            source_holds(view, src, u64::from(size))?;
+        Command::BufferSubData { size, src, src_offset, .. } => {
+            source_holds(view, src, src_offset, u64::from(size))?;
         }
         Command::AttribPointer(p) => {
             let unit = vtx::type_size(p.type_).ok_or(EINVAL)?;
@@ -3588,12 +3598,14 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         Command::TextureImage(t) => {
             if t.buffer != tex::NO_BUFFER {
                 let need = tex::tight_bytes(t.width, t.height, t.format, t.type_).ok_or(EINVAL)?;
-                source_holds(view, t.buffer, need)?;
+                source_holds(view, t.buffer, t.buffer_offset, need)?;
+            } else if t.buffer_offset != 0 {
+                return Err(EINVAL);
             }
         }
         Command::TextureSubImage(t) => {
             let need = tex::tight_bytes(t.width, t.height, t.format, t.type_).ok_or(EINVAL)?;
-            source_holds(view, t.buffer, need)?;
+            source_holds(view, t.buffer, t.buffer_offset, need)?;
         }
         Command::Clear { mask } => {
             if mask & !(CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT) != 0 {
@@ -3635,7 +3647,9 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
                 return Err(EINVAL);
             }
             if u.src != uni::INLINE {
-                source_holds(view, u.src, 4 * u64::from(values))?;
+                source_holds(view, u.src, u.src_offset, 4 * u64::from(values))?;
+            } else if u.src_offset != 0 {
+                return Err(EINVAL);
             }
             // Words the record does not use are zero, so a reader never
             // silently ignores a value.
@@ -3712,8 +3726,10 @@ fn entry_len(view: &SubmissionView<'_>, buffer: u32) -> Result<u64, i32> {
     Ok(have)
 }
 
-/// Entry `buffer` of the table may be read and holds `need` bytes.
-fn source_holds(view: &SubmissionView<'_>, buffer: u32, need: u64) -> Result<(), i32> {
+/// Entry `buffer` of the table may be read and holds `need` bytes from
+/// byte `offset` on (stream version 20).
+fn source_holds(view: &SubmissionView<'_>, buffer: u32, offset: u32, need: u64) -> Result<(), i32> {
+    let need = need.checked_add(u64::from(offset)).ok_or(EINVAL)?;
     let source = view.buffer(buffer).ok_or(EINVAL)?;
     if source.access & KGPU_ACCESS_READ == 0 {
         return Err(EINVAL);
@@ -3742,14 +3758,35 @@ fn covering(
     need: u64,
     out: &mut Vec<Extent>,
 ) -> Result<(), i32> {
+    covering_at(view, buffer, 0, need, out)
+}
+
+/// As `covering`, for the `need` bytes at byte `offset` of `buffer`: an
+/// upload's source in a staging arena entry (stream version 20).
+fn covering_at(
+    view: &SubmissionView<'_>,
+    buffer: u32,
+    offset: u32,
+    need: u64,
+    out: &mut Vec<Extent>,
+) -> Result<(), i32> {
     out.clear();
     let target = view.buffer(buffer).ok_or(EINVAL)?;
+    let mut skip = u64::from(offset);
     let mut left = need;
     for i in 0..target.extent_count() {
         if left == 0 {
             break;
         }
         let mut extent = target.extent(i).ok_or(EPROTO)?;
+        if skip >= u64::from(extent.len) {
+            skip -= u64::from(extent.len);
+            continue;
+        }
+        // `skip` < `extent.len`, a u32, so both fit.
+        extent.offset += skip;
+        extent.len -= skip as u32;
+        skip = 0;
         if u64::from(extent.len) > left {
             extent.len = left as u32;
         }

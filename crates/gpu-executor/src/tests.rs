@@ -1284,6 +1284,7 @@ fn image(texture: u32, face: u32, width: i32, height: i32, buffer: u32) -> Textu
         format: tex::RGB,
         type_: tex::UNSIGNED_BYTE,
         buffer,
+        buffer_offset: 0,
     }
 }
 
@@ -1447,6 +1448,7 @@ fn texture_names_follow_the_context_table() {
             format: tex::ALPHA,
             type_: tex::UNSIGNED_BYTE,
             buffer: 0,
+            buffer_offset: 0,
         })
         .unwrap();
         e.generate_mipmap(1).unwrap();
@@ -1481,6 +1483,7 @@ fn texture_regions_and_copies_past_the_limits_fault() {
     let sub = |level, x, y, width, height| TextureSubImage {
         texture: 1, face: tex::TEXTURE_2D, level, x, y, width, height, format: tex::ALPHA, type_: tex::UNSIGNED_BYTE,
         buffer: 0,
+        buffer_offset: 0,
     };
     let copy = |face, level, width, height| TextureCopy {
         texture: if face == tex::TEXTURE_2D { 1 } else { 2 }, face, level, internalformat: tex::RGBA, x: 0, y: 0,
@@ -1568,10 +1571,10 @@ fn buffer_data_reads_src_once() {
     let src = [ext(0x3000, 40), ext(0x9000, 64)];
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
-        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0, target: buf::ARRAY_BUFFER }).unwrap();
-        e.command(&Command::BufferSubData { buffer: 4, offset: 40, size: 5, src: 0 }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0, target: buf::ARRAY_BUFFER, src_offset: 0 }).unwrap();
+        e.command(&Command::BufferSubData { buffer: 4, offset: 40, size: 5, src: 0, src_offset: 0 }).unwrap();
         // No source: zero-filled storage of the size, here 0 bytes.
-        e.command(&Command::BufferData { buffer: 4, size: 0, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 0, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 }).unwrap();
         e.command(&Command::BufferDestroy { buffer: 4 }).unwrap();
     });
     assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
@@ -1590,7 +1593,7 @@ fn buffer_data_reads_src_once() {
     // write, faults before anything runs.
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
-        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0, target: buf::ARRAY_BUFFER }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 45, usage: buf::STATIC_DRAW, src: 0, target: buf::ARRAY_BUFFER, src_offset: 0 }).unwrap();
     });
     for (access, extents) in [(KGPU_ACCESS_READ, &[ext(0x3000, 44)][..]), (KGPU_ACCESS_WRITE, &src[..])] {
         let mut exec = recording();
@@ -1601,11 +1604,60 @@ fn buffer_data_reads_src_once() {
     // A source index past the table faults too.
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
-        e.command(&Command::BufferData { buffer: 4, size: 1, usage: buf::STATIC_DRAW, src: 1, target: buf::ARRAY_BUFFER }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 1, usage: buf::STATIC_DRAW, src: 1, target: buf::ARRAY_BUFFER, src_offset: 0 }).unwrap();
     });
     let mut exec = recording();
     create(&mut exec, 7);
     assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
+}
+
+#[test]
+fn uploads_read_their_source_at_its_offset_in_the_entry() {
+    // Stream version 20 (slice review S1): one staging arena entry over
+    // two extents carries several uploads, each at its offset; the backend
+    // is handed exactly the extents under each, across the extent seam.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let arena = [ext(0x3000, 40), ext(0x9000, 64)];
+    let image = TextureImage { buffer: 0, buffer_offset: 36, ..image(5, tex::TEXTURE_2D, 2, 1, 0) };
+    let sub = TextureSubImage {
+        texture: 5, face: tex::TEXTURE_2D, level: 0, x: 0, y: 0, width: 1, height: 1, format: tex::RGBA,
+        type_: tex::UNSIGNED_BYTE, buffer: 0, buffer_offset: 100,
+    };
+    let s = stream(7, |e| {
+        e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
+        e.command(&Command::BufferData { buffer: 4, size: 8, usage: buf::STATIC_DRAW, src: 0, target: buf::ARRAY_BUFFER, src_offset: 4 }).unwrap();
+        e.command(&Command::BufferSubData { buffer: 4, offset: 2, size: 6, src: 0, src_offset: 40 }).unwrap();
+        e.command(&Command::TextureCreate { texture: 5, target: tex::TEXTURE_2D }).unwrap();
+        e.command(&Command::TextureImage(image)).unwrap();
+        e.command(&Command::TextureSubImage(sub)).unwrap();
+    });
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &arena)]), completion(CompletionKind::Retired, 7, 1, 0));
+    let other = Twin::Other;
+    let calls: Vec<_> = exec.backend().calls.iter().filter(|c| matches!(c,
+        Call::BufferData { .. } | Call::BufferSubData { .. } | Call::TextureImage { .. } | Call::TextureSubImage { .. })).cloned().collect();
+    assert_eq!(calls, [
+        Call::BufferData { context: 7, buffer: 4, twin: other, size: 8, usage: buf::STATIC_DRAW, src: Some(vec![ext(0x3004, 8)]) },
+        Call::BufferSubData { context: 7, buffer: 4, twin: other, offset: 2, src: vec![ext(0x9000, 6)] },
+        Call::TextureImage { context: 7, image, src: Some(vec![ext(0x3024, 4), ext(0x9000, 2)]) },
+        Call::TextureSubImage { context: 7, image: sub, src: vec![ext(0x903c, 4)] },
+    ]);
+    // A source running past the entry's end, or an offset on a record
+    // with no source, faults before anything runs.
+    for command in [
+        Command::BufferSubData { buffer: 4, offset: 0, size: 8, src: 0, src_offset: 97 },
+        Command::BufferData { buffer: 4, size: 8, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 4 },
+    ] {
+        let s = stream(7, |e| {
+            e.command(&Command::BufferCreate { buffer: 4 }).unwrap();
+            e.command(&Command::BufferData { buffer: 4, size: 8, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 }).unwrap();
+            e.command(&command).unwrap();
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &arena)]), completion(CompletionKind::ContextLost, 7, 1, EINVAL), "{command:?}");
+        assert_eq!(exec.backend().calls, [Call::CreateContext { context: 7 }, Call::DestroyContext { context: 7 }]);
+    }
 }
 
 #[test]
@@ -1614,8 +1666,8 @@ fn buffer_sub_data_out_of_range_faults() {
     let outcome = |offset: u32, size: u32| {
         let s = stream(7, |e| {
             e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
-            e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
-            e.command(&Command::BufferSubData { buffer: 1, offset, size, src: 0 }).unwrap();
+            e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 }).unwrap();
+            e.command(&Command::BufferSubData { buffer: 1, offset, size, src: 0, src_offset: 0 }).unwrap();
         });
         let mut exec = recording();
         create(&mut exec, 7);
@@ -1634,18 +1686,18 @@ fn buffer_sub_data_out_of_range_faults() {
     create(&mut exec, 7);
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
-        e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
-        e.command(&Command::BufferData { buffer: 1, size: 4, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
+        e.command(&Command::BufferData { buffer: 1, size: 10, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 }).unwrap();
+        e.command(&Command::BufferData { buffer: 1, size: 4, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 }).unwrap();
     });
     assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
-    let s = stream(7, |e| e.command(&Command::BufferSubData { buffer: 1, offset: 2, size: 4, src: 0 }).unwrap());
+    let s = stream(7, |e| e.command(&Command::BufferSubData { buffer: 1, offset: 2, size: 4, src: 0, src_offset: 0 }).unwrap());
     assert_eq!(run_with(&mut exec, 2, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::ContextLost, 7, 2, EINVAL));
 }
 
 #[test]
 fn buffer_names_usages_and_sizes_follow_the_table() {
     let none = buf::NO_SOURCE;
-    let data = |buffer, size, usage| Command::BufferData { buffer, size, usage, src: none, target: buf::ARRAY_BUFFER };
+    let data = |buffer, size, usage| Command::BufferData { buffer, size, usage, src: none, target: buf::ARRAY_BUFFER, src_offset: 0 };
     let faults = |commands: &[Command], status| {
         assert_faults_before_running(&stream(7, |e| commands.iter().for_each(|c| e.command(c).unwrap())), status);
     };
@@ -1654,7 +1706,7 @@ fn buffer_names_usages_and_sizes_follow_the_table() {
     // (`run` gives a WRITE buffer, which no source may be; this one reads.)
     let mut exec = recording();
     create(&mut exec, 7);
-    let s = stream(7, |e| e.command(&Command::BufferSubData { buffer: 1, offset: 0, size: 0, src: 0 }).unwrap());
+    let s = stream(7, |e| e.command(&Command::BufferSubData { buffer: 1, offset: 0, size: 0, src: 0, src_offset: 0 }).unwrap());
     let src = [ext(0x3000, 1)];
     assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::ContextLost, 7, 1, ENOENT));
     faults(&[Command::BufferCreate { buffer: 1 }, Command::BufferCreate { buffer: 1 }], EEXIST);
@@ -1682,7 +1734,7 @@ fn a_refused_buffer_upload_faults_its_stream() {
     exec.backend_mut().buffer_data_result = Err(EIO);
     let s = stream(7, |e| {
         e.command(&Command::BufferCreate { buffer: 1 }).unwrap();
-        e.command(&Command::BufferData { buffer: 1, size: 1, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER }).unwrap();
+        e.command(&Command::BufferData { buffer: 1, size: 1, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 }).unwrap();
     });
     assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EIO));
 }
@@ -1780,6 +1832,7 @@ fn read_from_fbo() {
         Command::TextureImage(TextureImage {
             texture: 3, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, width: 4, height: 4,
             format: tex::RGBA, type_: tex::UNSIGNED_SHORT_4_4_4_4, buffer: tex::NO_BUFFER,
+            buffer_offset: 0,
         }),
         rb_create(4),
         rb_storage(4, fb::DEPTH_COMPONENT16, 4, 4),
@@ -1877,6 +1930,7 @@ fn image_of(texture: u32, format: u32, type_: u32, width: i32, height: i32) -> T
     TextureImage {
         texture, face: tex::TEXTURE_2D, level: 0, internalformat: format, width, height, format, type_,
         buffer: tex::NO_BUFFER,
+        buffer_offset: 0,
     }
 }
 
@@ -1944,6 +1998,7 @@ fn an_image_that_cannot_take_a_blit_is_copied_through_memory() {
     let sub = TextureSubImage {
         texture: 1, face: tex::TEXTURE_2D, level: 0, x: 1, y: 2, width: 2, height: 1, format: tex::RGBA,
         type_: tex::UNSIGNED_SHORT_4_4_4_4, buffer: 0,
+        buffer_offset: 0,
     };
     assert_eq!(
         copy_calls(&exec),
@@ -1985,6 +2040,7 @@ fn alpha_and_luminance_copies_convert_in_row_chunks() {
         let sub = TextureSubImage {
             texture: 1, face: tex::TEXTURE_2D, level: 0, x: 1, y: 2, width: 2, height: 2, format,
             type_: tex::UNSIGNED_BYTE, buffer: 0,
+            buffer_offset: 0,
         };
         assert_eq!(
             copy_calls(&exec),
@@ -2092,7 +2148,7 @@ fn renderbuffer_and_framebuffer_tables_are_bounded() {
 use kgpu_stream::{AttribPointer, vtx};
 
 fn data(buffer: u32, size: u32, usage: u32, src: u32) -> Command {
-    Command::BufferData { buffer, size, usage, src, target: buf::ARRAY_BUFFER }
+    Command::BufferData { buffer, size, usage, src, target: buf::ARRAY_BUFFER, src_offset: 0 }
 }
 
 fn pointer(index: u32, buffer: u32) -> AttribPointer {
@@ -2142,7 +2198,7 @@ fn twins_created_lazily_and_seeded() {
     // Data ops update every twin; a destroy releases both.
     let before = exec.backend().calls.len();
     let s = encode(&[
-        Command::BufferSubData { buffer: 4, offset: 1, size: 2, src: 0 },
+        Command::BufferSubData { buffer: 4, offset: 1, size: 2, src: 0, src_offset: 0 },
         data(4, 6, buf::STREAM_DRAW, buf::NO_SOURCE),
         Command::BufferDestroy { buffer: 4 },
     ]);
@@ -2169,7 +2225,7 @@ fn element_hinted_store_makes_the_element_twin_first() {
     let src = [ext(0x3000, 64)];
     let mut exec = recording();
     create(&mut exec, 7);
-    let indices = Command::BufferData { buffer: 4, size: 8, usage: buf::STATIC_DRAW, src: 0, target: buf::ELEMENT_ARRAY_BUFFER };
+    let indices = Command::BufferData { buffer: 4, size: 8, usage: buf::STATIC_DRAW, src: 0, target: buf::ELEMENT_ARRAY_BUFFER, src_offset: 0 };
     let s = encode(&[Command::BufferCreate { buffer: 4 }, indices, data(4, 6, buf::DYNAMIC_DRAW, buf::NO_SOURCE)]);
     assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
     assert_eq!(
@@ -2194,7 +2250,7 @@ fn element_hinted_store_makes_the_element_twin_first() {
         ]
     );
     // Any other hint faults the stream before it runs.
-    let bad = Command::BufferData { buffer: 1, size: 1, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: 0x8F36 };
+    let bad = Command::BufferData { buffer: 1, size: 1, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: 0x8F36, src_offset: 0 };
     assert_faults_before_running(&encode(&[Command::BufferCreate { buffer: 1 }, bad]), EINVAL);
 }
 
@@ -2574,7 +2630,7 @@ fn uniform(program: u32, location: u32, count: u32, type_: u32, src: u32, values
     if src == kgpu_stream::uni::INLINE {
         data[..values.len()].copy_from_slice(values);
     }
-    Command::UniformData(kgpu_stream::UniformData { program, location, count, type_, src, data })
+    Command::UniformData(kgpu_stream::UniformData { program, location, count, type_, src, data, src_offset: 0 })
 }
 
 #[test]
@@ -2635,7 +2691,7 @@ fn malformed_uniform_data_faults_before_running() {
     use kgpu_stream::uni::{FLOAT, FLOAT_MAT4, FLOAT_VEC4, INLINE, SAMPLER_2D};
     let mut stray = [0u32; uni::MAX_INLINE as usize];
     stray[4] = 1;
-    let stray = Command::UniformData(kgpu_stream::UniformData { program: 5, location: 0, count: 1, type_: FLOAT_VEC4, src: INLINE, data: stray });
+    let stray = Command::UniformData(kgpu_stream::UniformData { program: 5, location: 0, count: 1, type_: FLOAT_VEC4, src: INLINE, data: stray, src_offset: 0 });
     let uniforms = [(0, "_ku", uni::FLOAT_VEC4), (1, "_km[0]", uni::FLOAT_MAT4), (2, "_km[1]", uni::FLOAT_MAT4), (4, "_ks", uni::SAMPLER_2D)];
     let small = [ext(0x800, 64)];
     let write = [ext(0x800, 128)];
@@ -2778,7 +2834,7 @@ fn draw_ready() -> Executor<RecordingBackend> {
         create_program(5, 1, 1),
         Command::ProgramUse { program: 5 },
         Command::BufferCreate { buffer: 2 },
-        Command::BufferData { buffer: 2, size: 8, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
+        Command::BufferData { buffer: 2, size: 8, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 },
         Command::TextureCreate { texture: 3, target: tex::TEXTURE_2D },
     ];
     assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
@@ -3081,7 +3137,7 @@ fn readback_batch_retires_without_fence() {
     // A buffer read ending the batch counts the same.
     let commands = [
         Command::BufferCreate { buffer: 1 },
-        Command::BufferData { buffer: 1, size: 8, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
+        Command::BufferData { buffer: 1, size: 8, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 },
         Command::BufferRead { buffer: 1, offset: 0, size: 8, dst: 0 },
     ];
     let fill = stream(1, |e| commands.iter().for_each(|c| e.command(c).unwrap()));
@@ -3871,6 +3927,7 @@ fn respecify_orphans_sibling() {
     let image = kgpu_stream::TextureImage {
         texture: SIBLING, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, width: 1, height: 1,
         format: tex::RGBA, type_: tex::UNSIGNED_BYTE, buffer: tex::NO_BUFFER,
+        buffer_offset: 0,
     };
     let s = encode_for(7, &[Command::TextureImage(image), Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 }]);
     assert_eq!(handle(&mut exec, &submit_listing(7, 3, &s, &[]), &s), vec![], "orphaned: no BO needed");
@@ -3950,6 +4007,7 @@ fn faulted_run_bo_writes_zeroed() {
     let upload = kgpu_stream::TextureSubImage {
         texture: SIBLING, face: tex::TEXTURE_2D, level: 0, x: 0, y: 0, width: 1, height: 1,
         format: tex::RGBA, type_: tex::UNSIGNED_BYTE, buffer: 4,
+        buffer_offset: 0,
     };
     let s = stream(1, |e| {
         e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0 }).unwrap();
@@ -4040,6 +4098,7 @@ fn plain_image(texture: u32) -> Command {
     Command::TextureImage(kgpu_stream::TextureImage {
         texture, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, width: 1, height: 1,
         format: tex::RGBA, type_: tex::UNSIGNED_BYTE, buffer: tex::NO_BUFFER,
+        buffer_offset: 0,
     })
 }
 
@@ -4867,6 +4926,7 @@ fn texture_64(texture: u32, target: u32) -> Vec<Command> {
         out.push(Command::TextureImage(kgpu_stream::TextureImage {
             texture, face, level: 0, internalformat: tex::RGBA, width: 64, height: 64, format: tex::RGBA,
             type_: tex::UNSIGNED_BYTE, buffer: tex::NO_BUFFER,
+            buffer_offset: 0,
         }));
     }
     out
@@ -5105,6 +5165,7 @@ fn luminance_image_has_no_renderbuffer_sibling() {
         Command::TextureImage(kgpu_stream::TextureImage {
             texture: 3, face: tex::TEXTURE_2D, level: 0, internalformat: tex::LUMINANCE, width: 8, height: 8,
             format: tex::LUMINANCE, type_: tex::UNSIGNED_BYTE, buffer: tex::NO_BUFFER,
+            buffer_offset: 0,
         }),
         Command::ImageCreate(kgpu_stream::ImageCreate {
             image: 1, kind: kgpu_stream::img::TEXTURE, object: 3, face: tex::TEXTURE_2D, level: 0, desc: lum,

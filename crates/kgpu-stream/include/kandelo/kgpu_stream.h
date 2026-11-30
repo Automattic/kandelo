@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x13u)
+#define KGPU_STREAM_VERSION (0x14u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -173,7 +173,8 @@ struct __attribute__((packed)) kgpu_set_state {
 };
 /* Textures: nonzero names unique in the context; targets, faces, formats,
  * types and parameters are the GLES 2.0 enumerants; uploads are tight rows
- * from entry `buffer` of the buffer table (KGPU_TEXTURE_NO_BUFFER = none). */
+ * at byte `buffer_offset` of entry `buffer` of the buffer table
+ * (KGPU_TEXTURE_NO_BUFFER = none, offset 0). */
 struct __attribute__((packed)) kgpu_texture_create { uint32_t texture, target; };
 struct __attribute__((packed)) kgpu_texture_destroy { uint32_t texture; };
 struct __attribute__((packed)) kgpu_texture_image {
@@ -181,12 +182,12 @@ struct __attribute__((packed)) kgpu_texture_image {
 	int32_t level;
 	uint32_t internalformat;
 	int32_t width, height;
-	uint32_t format, type, buffer;
+	uint32_t format, type, buffer, buffer_offset;
 };
 struct __attribute__((packed)) kgpu_texture_sub_image {
 	uint32_t texture, face;
 	int32_t level, x, y, width, height;
-	uint32_t format, type, buffer;
+	uint32_t format, type, buffer, buffer_offset;
 };
 /* From the bound surface's color buffer. */
 struct __attribute__((packed)) kgpu_texture_copy {
@@ -212,8 +213,8 @@ struct __attribute__((packed)) kgpu_buffer_create { uint32_t buffer; };
 struct __attribute__((packed)) kgpu_buffer_destroy { uint32_t buffer; };
 /* target: GL_ELEMENT_ARRAY_BUFFER for a store specified while bound as
  * indices, else GL_ARRAY_BUFFER (stream version 10). */
-struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src, target; };
-struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src; };
+struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src, target, src_offset; };
+struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src, src_offset; };
 /* Copy a region of a store into WRITE entry `dst` of the buffer table. */
 struct __attribute__((packed)) kgpu_buffer_read { uint32_t buffer, offset, size, dst; };
 /* Renderbuffers and framebuffer objects: nonzero names unique in the
@@ -241,7 +242,7 @@ struct __attribute__((packed)) kgpu_program_use { uint32_t program; };
 /* Uniforms (stream version 12): `count` elements of a GL uniform `type` from the
  * driver's `location`, values inline in `data` (`src` = KGPU_UNIFORM_INLINE) or
  * in entry `src`. */
-struct __attribute__((packed)) kgpu_uniform_data { uint32_t program, location, count, type, src, data[16]; };
+struct __attribute__((packed)) kgpu_uniform_data { uint32_t program, location, count, type, src, data[16], src_offset; };
 /* Draws (stream version 14): the draw-time state as one block (KGPU_DRAW_FLAG_*
  * capabilities; one stencil reference and pair of masks for both faces; stencil
  * ops are func, fail, depth fail, depth pass per face), the texture each unit
@@ -276,16 +277,16 @@ _Static_assert(sizeof(struct kgpu_texture_keep) == 28, "kgpu_texture_keep ABI si
 _Static_assert(sizeof(struct kgpu_set_state) == 40, "kgpu_set_state ABI size");
 _Static_assert(sizeof(struct kgpu_texture_create) == 8, "kgpu_texture_create ABI size");
 _Static_assert(sizeof(struct kgpu_texture_destroy) == 4, "kgpu_texture_destroy ABI size");
-_Static_assert(sizeof(struct kgpu_texture_image) == 36, "kgpu_texture_image ABI size");
-_Static_assert(sizeof(struct kgpu_texture_sub_image) == 40, "kgpu_texture_sub_image ABI size");
+_Static_assert(sizeof(struct kgpu_texture_image) == 40, "kgpu_texture_image ABI size");
+_Static_assert(sizeof(struct kgpu_texture_sub_image) == 44, "kgpu_texture_sub_image ABI size");
 _Static_assert(sizeof(struct kgpu_texture_copy) == 32, "kgpu_texture_copy ABI size");
 _Static_assert(sizeof(struct kgpu_texture_copy_sub) == 52, "kgpu_texture_copy_sub ABI size");
 _Static_assert(sizeof(struct kgpu_texture_param) == 12, "kgpu_texture_param ABI size");
 _Static_assert(sizeof(struct kgpu_generate_mipmap) == 4, "kgpu_generate_mipmap ABI size");
 _Static_assert(sizeof(struct kgpu_buffer_create) == 4, "kgpu_buffer_create ABI size");
 _Static_assert(sizeof(struct kgpu_buffer_destroy) == 4, "kgpu_buffer_destroy ABI size");
-_Static_assert(sizeof(struct kgpu_buffer_data) == 20, "kgpu_buffer_data ABI size");
-_Static_assert(sizeof(struct kgpu_buffer_sub_data) == 16, "kgpu_buffer_sub_data ABI size");
+_Static_assert(sizeof(struct kgpu_buffer_data) == 24, "kgpu_buffer_data ABI size");
+_Static_assert(sizeof(struct kgpu_buffer_sub_data) == 20, "kgpu_buffer_sub_data ABI size");
 _Static_assert(sizeof(struct kgpu_buffer_read) == 16, "kgpu_buffer_read ABI size");
 _Static_assert(sizeof(struct kgpu_renderbuffer_create) == 4, "kgpu_renderbuffer_create ABI size");
 _Static_assert(sizeof(struct kgpu_renderbuffer_destroy) == 4, "kgpu_renderbuffer_destroy ABI size");
@@ -300,7 +301,7 @@ _Static_assert(sizeof(struct kgpu_attrib_current) == 20, "kgpu_attrib_current AB
 _Static_assert(sizeof(struct kgpu_program_create) == 24, "kgpu_program_create ABI size");
 _Static_assert(sizeof(struct kgpu_program_destroy) == 4, "kgpu_program_destroy ABI size");
 _Static_assert(sizeof(struct kgpu_program_use) == 4, "kgpu_program_use ABI size");
-_Static_assert(sizeof(struct kgpu_uniform_data) == 84, "kgpu_uniform_data ABI size");
+_Static_assert(sizeof(struct kgpu_uniform_data) == 88, "kgpu_uniform_data ABI size");
 _Static_assert(sizeof(struct kgpu_draw_state) == 124, "kgpu_draw_state ABI size");
 _Static_assert(sizeof(struct kgpu_texture_bind) == 12, "kgpu_texture_bind ABI size");
 _Static_assert(sizeof(struct kgpu_draw) == 12, "kgpu_draw ABI size");

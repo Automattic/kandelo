@@ -119,8 +119,8 @@ fn client_array_overwritten_after_draw_is_not_seen() {
         sent,
         [
             Command::BufferCreate { buffer: staging },
-            Command::BufferData { buffer: staging, size: 48, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
-            Command::BufferSubData { buffer: staging, offset: 0, size: 48, src: 0 },
+            Command::BufferData { buffer: staging, size: 48, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 },
+            Command::BufferSubData { buffer: staging, offset: 0, size: 48, src: 0, src_offset: 0 },
             attrib(0, staging, 4, vtx::FLOAT, 16, 0),
             Command::AttribEnable { index: 0, enabled: true },
         ]
@@ -133,7 +133,7 @@ fn client_array_overwritten_after_draw_is_not_seen() {
     let third = floats(&client[8..12]);
     client.fill(-2.0);
     drop(client);
-    assert_eq!(sent_since(&mut g, from), [Command::BufferSubData { buffer: staging, offset: 32, size: 16, src: 0 }]);
+    assert_eq!(sent_since(&mut g, from), [Command::BufferSubData { buffer: staging, offset: 32, size: 16, src: 0, src_offset: 0 }]);
     for _ in 0..3 {
         clear(&mut g, GL_COLOR_BUFFER_BIT);
         flush(&mut g);
@@ -185,13 +185,13 @@ fn fixed_attributes_converted() {
             // back once, before anything is staged.
             Command::BufferRead { buffer: exec, offset: 0, size: 20, dst: 0 },
             Command::BufferCreate { buffer: uv },
-            Command::BufferData { buffer: uv, size: 24, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
-            Command::BufferSubData { buffer: uv, offset: 8, size: 16, src: 0 },
+            Command::BufferData { buffer: uv, size: 24, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 },
+            Command::BufferSubData { buffer: uv, offset: 8, size: 16, src: 0, src_offset: 0 },
             attrib(1, uv, 2, vtx::FLOAT, 8, 0),
             Command::AttribEnable { index: 1, enabled: true },
             Command::BufferCreate { buffer: w },
-            Command::BufferData { buffer: w, size: 12, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
-            Command::BufferSubData { buffer: w, offset: 4, size: 8, src: 1 },
+            Command::BufferData { buffer: w, size: 12, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 },
+            Command::BufferSubData { buffer: w, offset: 4, size: 8, src: 0, src_offset: 16 },
             attrib(2, w, 1, vtx::FLOAT, 4, 0),
             Command::AttribEnable { index: 2, enabled: true },
         ]
@@ -236,13 +236,13 @@ fn buffer_arrays_webgl_refuses_are_staged_from_a_read_back_copy() {
             // One read back for both arrays of the buffer (Ruling F8b).
             Command::BufferRead { buffer: exec, offset: 0, size: 600, dst: 0 },
             Command::BufferCreate { buffer: big },
-            Command::BufferData { buffer: big, size: 8, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
-            Command::BufferSubData { buffer: big, offset: 0, size: 8, src: 0 },
+            Command::BufferData { buffer: big, size: 8, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 },
+            Command::BufferSubData { buffer: big, offset: 0, size: 8, src: 0, src_offset: 0 },
             attrib(0, big, 4, vtx::UNSIGNED_BYTE, 4, 0),
             Command::AttribEnable { index: 0, enabled: true },
             Command::BufferCreate { buffer: odd },
-            Command::BufferData { buffer: odd, size: 8, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER },
-            Command::BufferSubData { buffer: odd, offset: 0, size: 8, src: 1 },
+            Command::BufferData { buffer: odd, size: 8, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 },
+            Command::BufferSubData { buffer: odd, offset: 0, size: 8, src: 0, src_offset: 8 },
             attrib(1, odd, 2, vtx::SHORT, 4, 0),
             Command::AttribEnable { index: 1, enabled: true },
             attrib(2, exec, 1, vtx::FLOAT, 8, 4),
@@ -887,7 +887,7 @@ fn huge_count_over_small_buffer() {
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     let sent = sent_since(&mut g, from);
     let Some(&Command::DrawIndexed { buffer, offset: 0, count: 3, .. }) = sent.last() else { panic!("{sent:?}") };
-    assert!(sent.contains(&Command::BufferData { buffer, size: 6, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ELEMENT_ARRAY_BUFFER }));
+    assert!(sent.contains(&Command::BufferData { buffer, size: 6, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ELEMENT_ARRAY_BUFFER, src_offset: 0 }));
     let unaligned: Vec<u8> = [0u8].into_iter().chain([0u16, 1, 2].iter().flat_map(|i| i.to_le_bytes())).collect();
     element_buffer(&mut g, &unaligned);
     let from = g.dev.log().len();
@@ -1928,4 +1928,35 @@ fn reading_a_sibling_framebuffer_binds_it_write() {
     let entry = buffers.iter().find(|e| e.access & wasm_posix_shared::kgpu::KGPU_ACCESS_BO != 0 && e.handle == b)
         .expect("the read lists B");
     assert_ne!(entry.access & crate::kgpu::KGPU_ACCESS_WRITE, 0);
+}
+
+#[test]
+fn client_array_draws_share_one_staging_entry_per_submission() {
+    // Slice review S1: each client-array glDrawElements stages its
+    // vertices and its indices. With an entry per copy the 64-entry
+    // buffer table filled every 32 draws, so 100 draws between two
+    // glFinish calls made about 4 submissions, each past F15's count a
+    // wait on the GPU while still issuing. The staging arena puts them in
+    // one entry, so the whole frame is one submission.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    program(&mut g);
+    let vertices = floats(&[0.0; 4 * 4]);
+    let indices: [u16; 3] = [0, 1, 2];
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, vertices.as_ptr() as usize);
+    enable(&mut g, 0, true);
+    finish(&mut g);
+    let from = g.dev.log().len();
+    for _ in 0..100 {
+        unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 3, GL_UNSIGNED_SHORT, indices.as_ptr().cast()) };
+    }
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    finish(&mut g);
+    let submits: Vec<&Call> = g.dev.log()[from..].iter().filter(|c| matches!(c, Call::Submit { .. })).collect();
+    assert_eq!(submits.len(), 1, "one submission for the frame");
+    let Call::Submit { commands, buffers, .. } = submits[0] else { unreachable!() };
+    assert_eq!(commands.iter().filter(|c| matches!(c, Command::DrawIndexed { .. })).count(), 100);
+    assert_eq!(buffers.iter().filter(|b| b.access == crate::kgpu::KGPU_ACCESS_READ).count(), 1, "one staging entry");
+    // Each draw's two copies are in it, at their own offsets.
+    let uploads = commands.iter().filter(|c| matches!(c, Command::BufferSubData { .. })).count();
+    assert_eq!(uploads, 200);
 }

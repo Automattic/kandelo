@@ -6259,7 +6259,8 @@ fn render_kgpu_stream_header() -> String {
          };\n\
          /* Textures: nonzero names unique in the context; targets, faces, formats,\n\
          \x20* types and parameters are the GLES 2.0 enumerants; uploads are tight rows\n\
-         \x20* from entry `buffer` of the buffer table (KGPU_TEXTURE_NO_BUFFER = none). */\n\
+         \x20* at byte `buffer_offset` of entry `buffer` of the buffer table\n\
+         \x20* (KGPU_TEXTURE_NO_BUFFER = none, offset 0). */\n\
          struct __attribute__((packed)) kgpu_texture_create { uint32_t texture, target; };\n\
          struct __attribute__((packed)) kgpu_texture_destroy { uint32_t texture; };\n\
          struct __attribute__((packed)) kgpu_texture_image {\n\
@@ -6267,12 +6268,12 @@ fn render_kgpu_stream_header() -> String {
          \tint32_t level;\n\
          \tuint32_t internalformat;\n\
          \tint32_t width, height;\n\
-         \tuint32_t format, type, buffer;\n\
+         \tuint32_t format, type, buffer, buffer_offset;\n\
          };\n\
          struct __attribute__((packed)) kgpu_texture_sub_image {\n\
          \tuint32_t texture, face;\n\
          \tint32_t level, x, y, width, height;\n\
-         \tuint32_t format, type, buffer;\n\
+         \tuint32_t format, type, buffer, buffer_offset;\n\
          };\n\
          /* From the bound surface's color buffer. */\n\
          struct __attribute__((packed)) kgpu_texture_copy {\n\
@@ -6298,8 +6299,8 @@ fn render_kgpu_stream_header() -> String {
          struct __attribute__((packed)) kgpu_buffer_destroy { uint32_t buffer; };\n\
          /* target: GL_ELEMENT_ARRAY_BUFFER for a store specified while bound as\n\
          \x20* indices, else GL_ARRAY_BUFFER (stream version 10). */\n\
-         struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src, target; };\n\
-         struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src; };\n\
+         struct __attribute__((packed)) kgpu_buffer_data { uint32_t buffer, size, usage, src, target, src_offset; };\n\
+         struct __attribute__((packed)) kgpu_buffer_sub_data { uint32_t buffer, offset, size, src, src_offset; };\n\
          /* Copy a region of a store into WRITE entry `dst` of the buffer table. */\n\
          struct __attribute__((packed)) kgpu_buffer_read { uint32_t buffer, offset, size, dst; };\n\
          /* Renderbuffers and framebuffer objects: nonzero names unique in the\n\
@@ -6327,7 +6328,7 @@ fn render_kgpu_stream_header() -> String {
          /* Uniforms (stream version 12): `count` elements of a GL uniform `type` from the\n\
          \x20* driver's `location`, values inline in `data` (`src` = KGPU_UNIFORM_INLINE) or\n\
          \x20* in entry `src`. */\n\
-         struct __attribute__((packed)) kgpu_uniform_data { uint32_t program, location, count, type, src, data[16]; };\n\
+         struct __attribute__((packed)) kgpu_uniform_data { uint32_t program, location, count, type, src, data[16], src_offset; };\n\
          /* Draws (stream version 14): the draw-time state as one block (KGPU_DRAW_FLAG_*\n\
          \x20* capabilities; one stencil reference and pair of masks for both faces; stencil\n\
          \x20* ops are func, fail, depth fail, depth pass per face), the texture each unit\n\

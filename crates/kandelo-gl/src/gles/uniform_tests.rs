@@ -118,7 +118,7 @@ fn exec_name(g: &mut Gl) -> u32 {
 fn inline(program: u32, location: GLint, count: u32, type_: GLenum, values: &[u32]) -> UniformData {
     let mut data = [0; uni::MAX_INLINE as usize];
     data[..values.len()].copy_from_slice(values);
-    UniformData { program, location: location as u32, count, type_, src: uni::INLINE, data }
+    UniformData { program, location: location as u32, count, type_, src: uni::INLINE, data, src_offset: 0 }
 }
 
 fn bits(values: &[f32]) -> Vec<u32> {

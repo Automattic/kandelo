@@ -569,7 +569,7 @@ describe('kgpu record assembly', () => {
 // does with an upload's extents (`#gather`) and a readback's size.
 describe('GPU worker uploads', () => {
   /** kgpu-stream's KGPU_STREAM_VERSION. */
-  const STREAM_VERSION = 19;
+  const STREAM_VERSION = 20;
   const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
   const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
   const EFAULT = 14, ENOMEM = 12, EINVAL = 22;
@@ -651,7 +651,7 @@ describe('GPU worker uploads', () => {
     /** A 2D texture 5 and its level 0 image from buffer 0. */
     const upload = (context: number, format: number, type: number, width: number, height: number, extents: [number, number][]) =>
       submit(context, [[OP_TEXTURE_CREATE, [5, TEXTURE_2D]],
-        [OP_TEXTURE_IMAGE, [5, TEXTURE_2D, 0, format, width, height, format, type, 0]]], KGPU_ACCESS_READ, extents);
+        [OP_TEXTURE_IMAGE, [5, TEXTURE_2D, 0, format, width, height, format, type, 0, 0]]], KGPU_ACCESS_READ, extents);
     const close = () => { channel.port1.close(); channel.port2.close(); };
     /** Wait until the shell has posted `count` messages in all. */
     const postedCount = async (count: number) => {
@@ -692,8 +692,8 @@ describe('GPU worker uploads', () => {
     for (const context of [5, 6]) expect(await w.create(context)).toEqual([KGPU_COMPLETION_CONTEXT_READY, context, 0]);
     const ARRAY_BUFFER = 0x8892, OP_BUFFER_READ = 31;
     w.group.set([1, 2, 3, 4, 5, 6, 7, 8], 0x200);
-    expect(await w.submit(5, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0, ARRAY_BUFFER]],
-      [OP_BUFFER_SUB_DATA, [1, 2, 4, 0]]], KGPU_ACCESS_READ, [[0x200, 8]])).toEqual([KGPU_COMPLETION_RETIRED, 5, 0]);
+    expect(await w.submit(5, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0, ARRAY_BUFFER, 0]],
+      [OP_BUFFER_SUB_DATA, [1, 2, 4, 0, 0]]], KGPU_ACCESS_READ, [[0x200, 8]])).toEqual([KGPU_COMPLETION_RETIRED, 5, 0]);
     // A read posts a region of the store (Ruling F8b): the store is
     // 0x200's bytes with 4 of them again at offset 2. The GPU worker never
     // writes guest memory (ruling G5): the bytes travel on the session
@@ -709,7 +709,7 @@ describe('GPU worker uploads', () => {
       type: 'readback', context: 5, seqno: BigInt(w.seqno()), buffer: 0, offset: 0, bytes: store.slice(1, 6), ordinal: 0,
     });
     expect(w.aux()).toBe(1);
-    expect(await w.submit(6, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0, ARRAY_BUFFER]]], KGPU_ACCESS_READ,
+    expect(await w.submit(6, [[OP_BUFFER_CREATE, [1]], [OP_BUFFER_DATA, [1, 8, STATIC_DRAW, 0, ARRAY_BUFFER, 0]]], KGPU_ACCESS_READ,
       [[w.groupBytes - 4, 8]])).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 6, -EFAULT]);
     // Vertex arrays reach the WebGL 2 backend through the imports: an
     // array of buffer 1's other-data twin, enabled, then disabled with a
@@ -801,7 +801,7 @@ describe('GPU worker uploads', () => {
 // double keeps GL's real bindings apart from the backend's `held` cache,
 // so a refused bind shows what GL really sampled (review C1).
 describe('kgpu run checks', () => {
-  const STREAM_VERSION = 19;
+  const STREAM_VERSION = 20;
   const f = KGPU_RECORD_FIELDS;
   const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, FLOAT = 0x1406, SAMPLER_2D = 0x8b5e;
   const ARRAY_BUFFER = 0x8892, STATIC_DRAW = 0x88e4, TRIANGLES = 4, EPROTO = 71;
@@ -929,9 +929,9 @@ describe('kgpu run checks', () => {
       group.fill(texel, 0x3000 + 16 * context, 0x3000 + 16 * context + 4);
       return [
         [5, [1, 4, 4, 0]], [7, [1]], [1, [0, 0, 4, 4]],
-        [17, [1]], [19, [1, vertices.byteLength, STATIC_DRAW, 0, ARRAY_BUFFER]],
+        [17, [1]], [19, [1, vertices.byteLength, STATIC_DRAW, 0, ARRAY_BUFFER, 0]],
         [32, [1, 1, 2, 3, 1, 1]], [28, [0, 1, 2, FLOAT, 0, 0, 0]], [29, [0, 1]], [34, [1]],
-        [9, [5, TEXTURE_2D]], [11, [5, TEXTURE_2D, 0, RGBA, 1, 1, RGBA, UNSIGNED_BYTE, 4]],
+        [9, [5, TEXTURE_2D]], [11, [5, TEXTURE_2D, 0, RGBA, 1, 1, RGBA, UNSIGNED_BYTE, 4, 0]],
         [15, [5, 0x2801, 0x2600]], [37, [0, TEXTURE_2D, 5]],
       ];
     };
@@ -1087,7 +1087,7 @@ describe('kgpu run checks', () => {
     const aSeq = w.submit(A, [
       [9, [S, TEXTURE_2D]], [OP_TEXTURE_FROM_BO, [S, 6]],
       [OP_FRAMEBUFFER_CREATE, [F]], [OP_FRAMEBUFFER_ATTACH, [F, COLOR_ATTACHMENT0, TEXTURE, S, TEXTURE_2D, 0]],
-      [11, [S, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, NO_SOURCE]],
+      [11, [S, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, NO_SOURCE, 0]],
       [OP_FRAMEBUFFER_BIND, [F]], [OP_CLEAR_COLOR, [f32(1), f32(0), f32(0), f32(1)]], [OP_CLEAR, [COLOR_BIT]],
     ], [[KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 5]]);
     expect((await w.pump()).filter(c => c[1] === A)).toEqual([[KGPU_COMPLETION_RETIRED, A, aSeq, 0, 0]]);
@@ -1106,7 +1106,7 @@ describe('kgpu run checks', () => {
     w.submit(B, w.setup(B, 0xa5));
     await w.pump();
     const aSeq = w.submit(A, [
-      [9, [S, TEXTURE_2D]], [11, [S, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, NO_SOURCE]],
+      [9, [S, TEXTURE_2D]], [11, [S, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, NO_SOURCE, 0]],
       [OP_FRAMEBUFFER_CREATE, [F]], [OP_FRAMEBUFFER_ATTACH, [F, COLOR_ATTACHMENT0, TEXTURE, S, TEXTURE_2D, 0]],
       [OP_TEXTURE_FROM_BO, [S, 6]],
       [OP_FRAMEBUFFER_BIND, [F]], [OP_CLEAR_COLOR, [f32(1), f32(0), f32(0), f32(1)]], [OP_CLEAR, [COLOR_BIT]],
@@ -1125,13 +1125,13 @@ describe('kgpu run checks', () => {
     const w = await shellOverDouble();
     const A = 1, B = 2;
     w.create(A); w.create(B);
-    w.submit(A, [[17, [2]], [19, [2, 6, STATIC_DRAW, NO_SOURCE, ELEMENT_ARRAY_BUFFER]]]);
+    w.submit(A, [[17, [2]], [19, [2, 6, STATIC_DRAW, NO_SOURCE, ELEMENT_ARRAY_BUFFER, 0]]]);
     await w.pump();
     const aElements = w.double.gl.buffers().filter(b => b.type === 'element');
     expect(aElements).toHaveLength(1);
     w.group.fill(0xa5, 0x3000 + 16 * B, 0x3000 + 16 * B + 4);
     w.double.gl.refuseNext('bindBuffer');
-    const bSeq = w.submit(B, [[17, [2]], [19, [2, 4, STATIC_DRAW, 4, ELEMENT_ARRAY_BUFFER]]]);
+    const bSeq = w.submit(B, [[17, [2]], [19, [2, 4, STATIC_DRAW, 4, ELEMENT_ARRAY_BUFFER, 0]]]);
     expect(await w.pump()).toEqual([[KGPU_COMPLETION_CONTEXT_LOST, B, bSeq, -EPROTO, 0]]);
     expect([...aElements[0].data]).toEqual([0, 0, 0, 0, 0, 0]);
     w.close();
@@ -1146,7 +1146,7 @@ describe('kgpu run checks', () => {
     const A = 1;
     w.create(A);
     w.submit(A, [...w.setup(A, 0x11),
-      [17, [2]], [19, [2, 6, STATIC_DRAW, NO_SOURCE, ELEMENT_ARRAY_BUFFER]],
+      [17, [2]], [19, [2, 6, STATIC_DRAW, NO_SOURCE, ELEMENT_ARRAY_BUFFER, 0]],
       [37, [1, TEXTURE_2D, 5]], [39, [TRIANGLES, 3, UNSIGNED_SHORT, 2, 0]],
       [21, [3]], [23, [3, RGBA4, 4, 4]], [31, [1, 0, 4, 5]]]);
     const done = await w.pump();
@@ -1190,7 +1190,7 @@ describe('kgpu run checks', () => {
     expect(w.double.gl.bindings().drawFramebuffer).toEqual(sentinel);
     w.double.gl.refuseNext('bindFramebuffer');
     const aSeq = w.submit(A, [
-      [9, [T, TEXTURE_2D]], [11, [T, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, NO_SOURCE]],
+      [9, [T, TEXTURE_2D]], [11, [T, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, NO_SOURCE, 0]],
       [OP_IMAGE_CREATE, [1, 1, T, TEXTURE_2D, 0, 4, 4, RGBA, UNSIGNED_BYTE]],
       [OP_RENDERBUFFER_CREATE, [R]], [OP_RENDERBUFFER_FROM_IMAGE, [R, 1]],
       [OP_FRAMEBUFFER_CREATE, [F]], [OP_FRAMEBUFFER_ATTACH, [F, COLOR_ATTACHMENT0, RENDERBUFFER, R, RENDERBUFFER, 0]],

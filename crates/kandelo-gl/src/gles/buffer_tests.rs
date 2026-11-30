@@ -98,13 +98,14 @@ fn buffer_lifecycle_and_queries() {
         commands_since(&g, from),
         [
             Command::BufferCreate { buffer: 1 },
-            Command::BufferData { buffer: 1, size: 10, usage: GL_STREAM_DRAW, src: none, target: buf::ARRAY_BUFFER },
-            Command::BufferData { buffer: 1, size: 3, usage: GL_STATIC_DRAW, src: none, target: buf::ARRAY_BUFFER },
-            Command::BufferData { buffer: 1, size: 0, usage: GL_DYNAMIC_DRAW, src: none, target: buf::ARRAY_BUFFER },
-            Command::BufferData { buffer: 1, size: 1024, usage: GL_STREAM_DRAW, src: none, target: buf::ARRAY_BUFFER },
+            Command::BufferData { buffer: 1, size: 10, usage: GL_STREAM_DRAW, src: none, target: buf::ARRAY_BUFFER, src_offset: 0 },
+            Command::BufferData { buffer: 1, size: 3, usage: GL_STATIC_DRAW, src: none, target: buf::ARRAY_BUFFER, src_offset: 0 },
+            Command::BufferData { buffer: 1, size: 0, usage: GL_DYNAMIC_DRAW, src: none, target: buf::ARRAY_BUFFER, src_offset: 0 },
+            Command::BufferData { buffer: 1, size: 1024, usage: GL_STREAM_DRAW, src: none, target: buf::ARRAY_BUFFER, src_offset: 0 },
             Command::BufferCreate { buffer: 2 },
-            Command::BufferData { buffer: 2, size: 4, usage: GL_STATIC_DRAW, src: 0, target: buf::ELEMENT_ARRAY_BUFFER },
-            Command::BufferSubData { buffer: 2, offset: 1, size: 2, src: 1 },
+            Command::BufferData { buffer: 2, size: 4, usage: GL_STATIC_DRAW, src: 0, target: buf::ELEMENT_ARRAY_BUFFER, src_offset: 0 },
+            // Both uploads in the one staging arena entry (slice review S1).
+            Command::BufferSubData { buffer: 2, offset: 1, size: 2, src: 0, src_offset: 4 },
             Command::BufferDestroy { buffer: 1 },
             Command::BufferDestroy { buffer: 2 },
         ]
@@ -294,7 +295,8 @@ fn client_memory_overwritten_after_call_is_not_seen() {
     assert_eq!(g.dev.reads(), [vec![7u8; 32], vec![0x55; 4]]);
     let reads: Vec<Buffer> =
         g.submits().into_iter().flat_map(|(_, b)| b).filter(|b| b.access == KGPU_ACCESS_READ).collect();
-    assert_eq!(reads.len(), 2);
+    // Both in the submission's one staging arena entry (slice review S1).
+    assert_eq!(reads.len(), 1);
     assert!(reads.iter().all(|b| b.addr != client_addr), "staged, not the caller's memory");
     finish(&mut g);
     assert!(diags().is_empty());
@@ -365,16 +367,57 @@ fn only_element_bound_uploads_keep_a_shadow() {
         commands_since(&g, from),
         [
             Command::BufferCreate { buffer: 1 },
-            Command::BufferData { buffer: 1, size: 4, usage: GL_STATIC_DRAW, src: 0, target: other },
+            Command::BufferData { buffer: 1, size: 4, usage: GL_STATIC_DRAW, src: 0, target: other, src_offset: 0 },
             Command::BufferCreate { buffer: 2 },
-            Command::BufferData { buffer: 2, size: 4, usage: GL_STATIC_DRAW, src: 1, target: element },
-            Command::BufferSubData { buffer: 2, offset: 1, size: 2, src: 2 },
-            Command::BufferSubData { buffer: 1, offset: 1, size: 2, src: 3 },
-            Command::BufferData { buffer: 2, size: 2, usage: GL_DYNAMIC_DRAW, src: buf::NO_SOURCE, target: other },
-            Command::BufferData { buffer: 1, size: 0, usage: GL_DYNAMIC_DRAW, src: buf::NO_SOURCE, target: other },
+            Command::BufferData { buffer: 2, size: 4, usage: GL_STATIC_DRAW, src: 0, target: element, src_offset: 4 },
+            Command::BufferSubData { buffer: 2, offset: 1, size: 2, src: 0, src_offset: 8 },
+            Command::BufferSubData { buffer: 1, offset: 1, size: 2, src: 0, src_offset: 10 },
+            Command::BufferData { buffer: 2, size: 2, usage: GL_DYNAMIC_DRAW, src: buf::NO_SOURCE, target: other, src_offset: 0 },
+            Command::BufferData { buffer: 1, size: 0, usage: GL_DYNAMIC_DRAW, src: buf::NO_SOURCE, target: other, src_offset: 0 },
         ]
     );
     // The uploads are the client's bytes, staged from client memory.
     assert_eq!(g.dev.reads()[g.dev.reads().len() - 4..], [vec![1, 2, 3, 4], vec![1, 2, 3, 4], vec![9, 8], vec![9, 8]]);
     assert!(diags().is_empty());
+}
+
+#[test]
+fn uploads_pack_into_staging_arena_chunks() {
+    // Slice review S1: small uploads share a chunk of at most ARENA_CHUNK
+    // bytes, each at its offset; one of ARENA_CHUNK bytes or more is a
+    // chunk of its own and leaves the open chunk open; one the open chunk
+    // cannot hold starts the next. Each chunk is one READ entry, its
+    // address written at the flush.
+    use super::cmdbuf::ARENA_CHUNK;
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let name = gen_one(&mut g);
+    bind(&mut g, GL_ARRAY_BUFFER, name);
+    let size = 3 * ARENA_CHUNK;
+    data(&mut g, GL_ARRAY_BUFFER, size as GLsizeiptr, NULL, GL_STREAM_DRAW);
+    flush(&mut g);
+    let from = g.dev.log().len();
+    let reads = g.dev.reads().len();
+    let parts: [Vec<u8>; 4] = [vec![1; 16], vec![2; ARENA_CHUNK + 8], vec![3; 16], vec![4; ARENA_CHUNK - 16]];
+    let mut at = 0;
+    for part in &parts {
+        sub(&mut g, GL_ARRAY_BUFFER, at, part.len() as GLsizeiptr, part.as_ptr().cast());
+        at += part.len() as GLintptr;
+    }
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let (commands, buffers) = g.submits().pop().unwrap();
+    assert!(g.dev.log()[from..].iter().filter(|c| matches!(c, Call::Submit { .. })).count() == 1);
+    let sources: Vec<(u32, u32)> = commands
+        .iter()
+        .filter_map(|c| match *c {
+            Command::BufferSubData { src, src_offset, .. } => Some((src, src_offset)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sources, [(0, 0), (1, 0), (0, 16), (2, 0)]);
+    let lens: Vec<u32> = buffers.iter().map(|b| b.len).collect();
+    assert_eq!(lens, [32, ARENA_CHUNK as u32 + 8, ARENA_CHUNK as u32 - 16]);
+    assert!(buffers.iter().all(|b| b.access == KGPU_ACCESS_READ && b.addr != 0));
+    // The GPU reads each upload's own bytes.
+    assert_eq!(g.dev.reads()[reads..], parts);
 }

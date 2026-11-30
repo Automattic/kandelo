@@ -589,7 +589,7 @@ impl Context {
         *held(uniforms) = Some(want);
         let mut data = [0u32; uni::MAX_INLINE as usize];
         data[..4].copy_from_slice(&want);
-        let upload = UniformData { program, location, count: 1, type_: GL_FLOAT_VEC4, src: uni::INLINE, data };
+        let upload = UniformData { program, location, count: 1, type_: GL_FLOAT_VEC4, src: uni::INLINE, data, src_offset: 0 };
         self.push(dev, call, Command::UniformData(upload));
     }
 
@@ -630,13 +630,13 @@ impl Context {
                 })?;
                 Some(bytes)
             };
-            uploads.push((UniformData { program, location, count, type_, src: uni::INLINE, data }, staged));
+            uploads.push((UniformData { program, location, count, type_, src: uni::INLINE, data, src_offset: 0 }, staged));
         }
         for (upload, staged) in uploads {
             match staged {
                 None => self.push(dev, call, Command::UniformData(upload)),
                 Some(bytes) => {
-                    self.push_upload(dev, call, |src| Command::UniformData(UniformData { src, ..upload }), bytes)
+                    self.push_upload(dev, call, |src, src_offset| Command::UniformData(UniformData { src, src_offset, ..upload }), bytes)
                 }
             }
         }
