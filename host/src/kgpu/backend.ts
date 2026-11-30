@@ -230,6 +230,50 @@ export interface KgpuBackend {
   /** Renderbuffer `renderbuffer` of `context` becomes a sibling of `bo`:
    * attaching it attaches the BO's texture. */
   renderbufferFromBo(context: number, renderbuffer: number, bo: number): number;
+  /** The presenter (slice 5 Task 8b; the executor's `presenter.rs` decides
+   * every argument). Upload a CPU scanout's `width` x `height` pixels in
+   * tight rows (`pixels`, the type WebGL 2 needs for `type`) as the plane
+   * texture, of `internalFormat`, `format` and `type`. */
+  scanoutUpload(pixels: ArrayBufferView, internalFormat: number, format: number, type: number, width: number,
+    height: number): number;
+  /** Upload a CPU cursor: `width` x `height` premultiplied ARGB8888
+   * pixels (bytes B, G, R, A), tight rows. */
+  cursorUpload(pixels: Uint8Array, width: number, height: number): number;
+  /** The gamma LUT, 768 `drm_color_lut` values (red, green, blue), or
+   * null for none. */
+  gammaUpload(lut: Uint16Array | null): number;
+  /** Draw one frame into the display and take it for the sink: 1 if a
+   * frame was taken (`takeFrame`), 0 if this backend has nothing to show
+   * on, or a negative errno. */
+  present(frame: KgpuPresent): number;
+  /** The frame the last present took, once: its bitmap (null over the
+   * null backend) and size. */
+  takeFrame(): KgpuFrame | null;
+}
+
+/** One present (`crate::backend::Present`): `source` 0 black, 1 a kgpu BO
+ * (`sourceArg` names it), 2 the uploaded CPU plane (`sourceArg` is its
+ * shader variant, `crate::scanout::shader`); `cursor` 0 none, 1 the
+ * uploaded CPU cursor, 2 a kgpu BO (`cursorBo`). Rectangles are x, y, w,
+ * h; `viewport` is in display pixels from the top left. */
+export interface KgpuPresent {
+  source: number;
+  sourceArg: number;
+  src: [number, number, number, number];
+  mode: [number, number];
+  cursor: number;
+  cursorBo: number;
+  cursorRect: [number, number, number, number];
+  gamma: boolean;
+  display: [number, number];
+  viewport: [number, number, number, number];
+}
+
+/** A frame a present took. */
+export interface KgpuFrame {
+  bitmap: ImageBitmap | null;
+  width: number;
+  height: number;
 }
 
 /** kgpu_stream::DrawState, field by field (stencil ops are [func, fail,

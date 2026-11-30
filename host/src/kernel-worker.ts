@@ -3923,6 +3923,7 @@ export class CentralizedKernelWorker {
       onDiagnostic: message => this.callbacks.onHostDiagnostic?.({ pid: 0, source: "kgpu", message }),
       onDown: () => this.#startKgpuDownVblanks(),
       onUp: () => this.#stopKgpuDownVblanks(),
+      onFrame: frame => this.#kgpuFrameStats(frame),
     });
     this.#schedulerReceiver = globalThis;
     this.#scheduleImmediate = setImmediate;
@@ -9627,6 +9628,28 @@ export class CentralizedKernelWorker {
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return undefined;
     });
+  }
+
+  /** A display machine's presenter draws at the display's size (Task 8b):
+   * the same size the connector's mode follows, clamped as it is. */
+  #setKgpuDisplaySize(crtcId: number, width: number, height: number): void {
+    if (this.config.kgpu?.display !== true || crtcId !== 1 || !(width >= 1) || !(height >= 1)) return;
+    this.#kgpuHost?.setDisplaySize(Math.min(Math.round(width), 4096), Math.min(Math.round(height), 4096));
+  }
+
+  /** The presenter's stats slots (0-4 and 7) for a frame the GPU worker
+   * drew and `KgpuHost` relayed (Task 8b): frames presented, the time of
+   * the last, its size, its draw time in µs, and presenter 4 (kgpu). The
+   * kernel's slots (5, 6, 8, 9) are written at each vblank. */
+  #kgpuFrameStats(frame: { width: number; height: number; drawUs: number }): void {
+    const stats = this.kmsStatsViews.get(1);
+    if (!stats || stats.length < 5) return;
+    Atomics.add(stats, 0, 1);
+    Atomics.store(stats, 1, performance.now() | 0);
+    Atomics.store(stats, 2, frame.width);
+    Atomics.store(stats, 3, frame.height);
+    Atomics.store(stats, 4, frame.drawUs);
+    if (stats.length > 7) Atomics.store(stats, 7, 4);
   }
 
   /** The kgpu display machine's down-mode clock (Task 8a). */
@@ -35344,6 +35367,7 @@ export class CentralizedKernelWorker {
     height: number,
     physicalMm?: { width: number; height: number },
   ): void {
+    this.#setKgpuDisplaySize(crtc_id, width, height);
     if (!(width >= 1) || !(height >= 1)) return;
     // Sanity cap: a bogus resize report must not allocate an absurd
     // drawing buffer.

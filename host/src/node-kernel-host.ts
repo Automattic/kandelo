@@ -113,9 +113,11 @@ export interface NodeKernelHostOptions {
    * buffers are kgpu buffers the GPU worker stores, old-stack GL is
    * refused, and KMS presents through the GPU worker, not through
    * `kmsAttachCanvas`. Until slice 8 every other machine keeps the old
-   * GPU tier.
+   * GPU tier. `port`, if given, receives the presenter's frames (Task 8b)
+   * for an `attachKgpuDisplaySink`; without it each frame is acknowledged
+   * as soon as it is drawn.
    */
-  kgpuDisplay?: Record<string, never>;
+  kgpuDisplay?: { port?: MessagePort };
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
   /** Opt-in fixed-size image-file overwrites journaled at this absolute path. */
@@ -563,6 +565,7 @@ export class NodeKernelHost {
             experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
             kgpuWebGL2Factory: this.options.kgpuWebGL2Factory,
             ...(this.options.kgpuDisplay === undefined ? {} : { kgpuDisplay: true }),
+            ...(this.options.kgpuDisplay?.port === undefined ? {} : { kgpuDisplayPort: this.options.kgpuDisplay.port }),
             maxWorkers,
             maxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.options.kernelMaxPages),
@@ -608,6 +611,9 @@ export class NodeKernelHost {
             (asset) => asset.bytes.buffer as ArrayBuffer,
           ),
         ];
+        if (this.options.kgpuDisplay?.port !== undefined) {
+          transfer.push(this.options.kgpuDisplay.port as unknown as import("node:worker_threads").MessagePort);
+        }
         this.worker.postMessage(initMsg, transfer);
       });
     } catch (error) {

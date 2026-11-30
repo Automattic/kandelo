@@ -927,7 +927,7 @@ export class BrowserKernel {
             experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
             gpuExecutorUrl: this.options.gpuExecutorUrl,
             ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
-            ...(this.options.gpuDisplay === undefined ? {} : { gpuDisplay: true }),
+            ...(this.options.gpuDisplay === undefined ? {} : { gpuDisplay: true, gpuDisplayPort: this.options.gpuDisplay.port }),
             maxWorkers: this.options.maxWorkers,
             maxMemoryPages: this.maxPages,
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
@@ -965,6 +965,7 @@ export class BrowserKernel {
         if (this.options.remoteNetwork?.role === "joiner") {
           transfer.push(this.options.remoteNetwork.peer.port as MessagePort);
         }
+        if (this.options.gpuDisplay !== undefined) transfer.push(this.options.gpuDisplay.port);
         worker.postMessage(initMsg, transfer);
       });
     } catch (error) {

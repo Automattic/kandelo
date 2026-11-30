@@ -14,10 +14,10 @@ import type { KgpuHostConfig } from "./kgpu/kgpu-host";
 import { wrapBrowserWorker } from "./worker-adapter-browser";
 
 export function browserKgpuConfig(executorUrl: string | undefined,
-  testHooks?: KgpuHostConfig["testHooks"], display = false): KgpuHostConfig {
+  testHooks?: KgpuHostConfig["testHooks"], display = false, displayPort?: MessagePort): KgpuHostConfig {
   // Module Workers, like every Kandelo Worker (see BrowserWorkerAdapter).
   const createWorker = () => wrapBrowserWorker(new Worker(gpuWorkerUrl, { type: "module" }));
-  const shown = display ? { display } : {};
+  const shown = display ? { display, ...(displayPort ? { displayPort } : {}) } : {};
   if (executorUrl === undefined) return { renderer: "null", createWorker, ...shown };
   // A display machine without OffscreenCanvas still runs the executor for
   // its display, over the null backend (ruling G13).

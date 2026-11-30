@@ -27,8 +27,9 @@ export function createNodeGpuWorker(): WorkerHandle {
   }));
 }
 
-export function nodeKgpuConfig(webgl2Factory: string | undefined, display = false): KgpuHostConfig {
-  const shown = display ? { display } : {};
+export function nodeKgpuConfig(webgl2Factory: string | undefined, display = false,
+  displayPort?: MessagePort): KgpuHostConfig {
+  const shown = display ? { display, ...(displayPort ? { displayPort } : {}) } : {};
   if (webgl2Factory === undefined && !display) return { renderer: "null", createWorker: createNodeGpuWorker };
   // A display machine runs the executor even without a renderer, over the
   // null backend, for its display records and vblank clock (ruling G13).

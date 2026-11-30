@@ -77,6 +77,10 @@ import {
   type GpuWorkerInit,
   type GpuWorkerReport,
   type KgpuReadback,
+  KGPU_DISPLAY_SIZE,
+  KGPU_FRAME,
+  KGPU_FRAME_ACK,
+  type KgpuFrameMessage,
 } from "./protocol.ts";
 import { RecordAssembler, streamExtents } from "./records.ts";
 import { createOffscreenWebgl2, createWebgl2Backend, type KgpuWebgl2Context } from "./webgl2-backend.ts";
@@ -87,6 +91,10 @@ const RENDERER_LOST = "WebGL context lost";
  * ENOMEM. A 4096x4096 RGBA8 image is exactly this, and so is the largest
  * buffer store (kgpu_stream::buf::MAX_SIZE). */
 const MAX_READBACK_BYTES = 64 * 1024 * 1024;
+/** The largest CPU plane the presenter stages: a 4096 x 4096 plane of
+ * 8-byte pixels (the kernel's framebuffer limit and widest format). */
+const MAX_PLANE_BYTES = 4096 * 4096 * 8;
+const GL_UNSIGNED_SHORT = 0x1403, GL_UNSIGNED_INT = 0x1405, GL_HALF_FLOAT = 0x140b;
 /** Completions one `ge_poll` call may write. */
 const POLL_COMPLETIONS = 64;
 /** The poll chain's interval: WebGL updates sync status only between
@@ -100,7 +108,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 8;
+const GE_INTERFACE_VERSION = 9;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -116,7 +124,7 @@ interface ExecutorExports {
   ge_flush(): number;
   ge_poll(outPtr: number, cap: number): number;
   ge_pending(): number;
-  ge_vblank(timeUs: bigint, outPtr: number, cap: number): number;
+  ge_vblank(timeUs: bigint, displayWidth: number, displayHeight: number, sinkReady: number, outPtr: number, cap: number): number;
   ge_clock(): number;
 }
 
@@ -145,7 +153,8 @@ async function openRenderer(init: GpuWorkerInit, onLost: () => void):
     context = createOffscreenWebgl2();
   }
   if (!context) throw new Error("this realm cannot create a WebGL 2 context");
-  const backend = createWebgl2Backend(context, onLost, { checkEachCall: init.checkEachCall === true });
+  const backend = createWebgl2Backend(context, onLost,
+    { checkEachCall: init.checkEachCall === true, display: init.display === true });
   const gl = context.gl as { getExtension?(name: string): { loseContext(): void } | null };
   const extension = init.testHooks?.loseContextAfter === undefined ? null : gl.getExtension?.("WEBGL_lose_context") ?? null;
   return extension ? { backend, loseContext: () => extension.loseContext() } : { backend };
@@ -176,7 +185,7 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
     const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, kgpu_backend: shell.imports() });
     shell.attach(instance.exports as unknown as ExecutorExports);
     if (lostBeforeStart || backend.isLost()) throw new Error(RENDERER_LOST);
-    init.port.onmessage = () => shell.pump();
+    init.port.onmessage = (event: MessageEvent) => shell.message(event.data);
     report({ type: GPU_WORKER_READY });
     // Records forwarded before the worker was listening are already queued.
     // On a display machine the pump also starts the vblank clock once the
@@ -212,6 +221,8 @@ export class GpuShell {
   /** Readbacks of the current context run, in order: posted when the
    * executor reports the run's check passed, dropped when it failed. */
   readonly #staged: KgpuReadback[] = [];
+  /** The presenter's staging buffers for CPU planes, by plane. */
+  readonly #staging = new Map<string, Uint8Array>();
   /** Readbacks posted on the session port, mod 2^32: the `aux` of every
    * completion pushed after them. */
   #readbacks = 0;
@@ -223,6 +234,12 @@ export class GpuShell {
   #rendererLost = false;
   /** The display's vblank clock (a kgpu display machine, Task 8a). */
   #vblankClock: VblankClock | null = null;
+  /** The last frame posted, and whether the sink has yet to acknowledge
+   * it (Task 8b): the executor draws no new frame until it has. */
+  #frameSequence = 0;
+  #frameOutstanding = false;
+  /** The display size `KgpuHost` reported (0 x 0: none, the mode's). */
+  #displaySize: [number, number] = [0, 0];
   /** Specs only (`GpuWorkerInit.testHooks`): records left before the
    * worker loses its WebGL context on purpose, and how. */
   #loseAfter = -1;
@@ -423,6 +440,30 @@ export class GpuShell {
         b.textureFromBo(context >>> 0, texture >>> 0, bo >>> 0),
       renderbuffer_from_bo: (context: number, renderbuffer: number, bo: number) =>
         b.renderbufferFromBo(context >>> 0, renderbuffer >>> 0, bo >>> 0),
+      scanout_upload: (extents: number, count: number, internalFormat: number, format: number, type: number,
+        bytesPerPixel: number, x: number, y: number, w: number, h: number, pitch: number, offset: number) =>
+        this.#scanoutUpload(extents >>> 0, count >>> 0, internalFormat >>> 0, format >>> 0, type >>> 0,
+          bytesPerPixel >>> 0, x >>> 0, y >>> 0, w >>> 0, h >>> 0, pitch >>> 0, offset >>> 0),
+      cursor_upload: (extents: number, count: number, width: number, height: number) => {
+        if (this.init.renderer === "null") return b.cursorUpload(new Uint8Array(0), width >>> 0, height >>> 0);
+        const pixels = this.#plane(extents >>> 0, count >>> 0, 0, width * 4, 0, 0, width >>> 0, height >>> 0, 4, "cursor");
+        return typeof pixels === "number" ? pixels : b.cursorUpload(pixels, width >>> 0, height >>> 0);
+      },
+      gamma_upload: (ptr: number, entries: number) => {
+        if (entries === 0) return b.gammaUpload(null);
+        if (entries !== 768) return -EINVAL;
+        const bytes = this.#executorBytes(ptr >>> 0, 768 * 2);
+        if (typeof bytes === "number") return bytes;
+        // Copied: executor memory may move before the backend is done.
+        return b.gammaUpload(new Uint16Array(bytes.slice().buffer));
+      },
+      present: (source: number, sourceArg: number, sx: number, sy: number, sw: number, sh: number, mw: number,
+        mh: number, cursor: number, cursorBo: number, cx: number, cy: number, cw: number, ch: number, gamma: number,
+        dw: number, dh: number, vx: number, vy: number, vw: number, vh: number) => b.present({
+        source: source >>> 0, sourceArg: sourceArg >>> 0, src: [sx >>> 0, sy >>> 0, sw >>> 0, sh >>> 0],
+        mode: [mw >>> 0, mh >>> 0], cursor: cursor >>> 0, cursorBo: cursorBo >>> 0, cursorRect: [cx, cy, cw >>> 0, ch >>> 0],
+        gamma: gamma !== 0, display: [dw >>> 0, dh >>> 0], viewport: [vx >>> 0, vy >>> 0, vw >>> 0, vh >>> 0],
+      }),
       diag: (ptr: number, len: number) => {
         // The executor's own memory: a failure is an executor defect.
         const bytes = this.#executorBytes(ptr >>> 0, len >>> 0);
@@ -447,6 +488,62 @@ export class GpuShell {
       extents.push({ offset, length });
     }
     return extents;
+  }
+
+  /** A CPU plane's `w` x `h` pixels at (`x`, `y`) of a BO whose bytes the
+   * extents hold, starting at byte `offset` with rows `pitch` apart, as
+   * tight rows in the presenter's own staging buffer (Task 8b, review I7):
+   * read once from the group backing, never through executor memory.
+   * Reused across vblanks, since a CPU plane is read at every one. */
+  #plane(extentsPtr: number, count: number, offset: number, pitch: number, x: number, y: number, w: number, h: number,
+    bytesPerPixel: number, which: "scanout" | "cursor"): Uint8Array | number {
+    const extents = this.#extents(extentsPtr, count);
+    if (typeof extents === "number") return extents;
+    const row = w * bytesPerPixel;
+    const total = row * h;
+    if (!Number.isSafeInteger(total) || total > MAX_PLANE_BYTES) return -ENOMEM;
+    let staging = this.#staging.get(which);
+    if (!staging || staging.byteLength < total) {
+      staging = new Uint8Array(total);
+      this.#staging.set(which, staging);
+    }
+    const out = staging.subarray(0, total);
+    const group = new Uint8Array(this.init.groupMemory.buffer);
+    // Each extent's start within the BO's bytes, for the row lookup.
+    let at = 0;
+    const starts = extents.map(e => { const start = at; at += e.length; return start; });
+    let e = 0;
+    for (let r = 0; r < h; r++) {
+      let from = offset + (y + r) * pitch + x * bytesPerPixel;
+      if (from + row > at) return -EFAULT;
+      let done = 0;
+      while (done < row) {
+        while (e > 0 && from < starts[e]!) e--;
+        while (e + 1 < extents.length && from >= starts[e + 1]!) e++;
+        const extent = extents[e]!, inside = from - starts[e]!;
+        const n = Math.min(row - done, extent.length - inside);
+        out.set(group.subarray(extent.offset + inside, extent.offset + inside + n), r * row + done);
+        done += n;
+        from += n;
+      }
+    }
+    return out;
+  }
+
+  #scanoutUpload(extentsPtr: number, count: number, internalFormat: number, format: number, type: number,
+    bytesPerPixel: number, x: number, y: number, w: number, h: number, pitch: number, offset: number): number {
+    if (![1, 2, 4, 8].includes(bytesPerPixel)) return -EINVAL;
+    // With no renderer nothing is drawn, so nothing need be read: the
+    // null backend's frames carry no pixels (G13).
+    if (this.init.renderer === "null") return this.backend.scanoutUpload(new Uint8Array(0), internalFormat, format, type, w, h);
+    const bytes = this.#plane(extentsPtr, count, offset, pitch, x, y, w, h, bytesPerPixel, "scanout");
+    if (typeof bytes === "number") return bytes;
+    // WebGL 2 takes 16- and 32-bit texels only from views of their width;
+    // the staging buffer starts aligned.
+    const view = type === GL_UNSIGNED_SHORT || type === GL_HALF_FLOAT
+      ? new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2)
+      : type === GL_UNSIGNED_INT ? new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4) : bytes;
+    return this.backend.scanoutUpload(view, internalFormat, format, type, w, h);
   }
 
   /** Copy an upload's bytes, extent by extent, out of the group backing
@@ -610,7 +707,10 @@ export class GpuShell {
    * timer (ruling G13). */
   startVblanks(): void {
     if (this.#vblankClock) return;
-    const scope = globalThis as VblankFrameScope;
+    const scope: VblankFrameScope = this.init.testHooks?.stalledFrames === true
+      // A hidden page: frames exist but never come (testHooks).
+      ? { requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, navigator: { userAgent: "kgpu-test" } }
+      : globalThis as VblankFrameScope;
     const frames = vblankFrameScheduler(scope);
     const clock = new VblankClock({
       now: () => performance.now(),
@@ -655,12 +755,45 @@ export class GpuShell {
     const origin = this.init.kernelTimeOrigin ?? performance.timeOrigin;
     const timeUs = BigInt(Math.max(0, Math.round((performance.timeOrigin + timeMs - origin) * 1000)));
     const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
-    const written = exports.ge_vblank(timeUs, this.#out, cap);
+    const started = performance.now();
+    const written = exports.ge_vblank(timeUs, this.#displaySize[0], this.#displaySize[1], this.#frameOutstanding ? 0 : 1,
+      this.#out, cap);
     if (written >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
     if (written !== KGPU_COMPLETION_SIZE) throw new Error(`ge_vblank answered ${written}, expected one completion`);
+    // A frame the presenter drew and took in this vblank goes to the sink
+    // (Task 8b, ruling G2); the executor drew one only if the last was
+    // acknowledged, so at most one is ever outstanding.
+    const frame = this.backend.takeFrame();
+    if (frame) {
+      this.#frameSequence = (this.#frameSequence + 1) >>> 0;
+      this.#frameOutstanding = true;
+      const message: KgpuFrameMessage = {
+        type: KGPU_FRAME, sequence: this.#frameSequence, bitmap: frame.bitmap, width: frame.width, height: frame.height,
+        drawUs: Math.round((performance.now() - started) * 1000), capturedAt: performance.timeOrigin + performance.now(),
+      };
+      this.init.port.postMessage(message, frame.bitmap ? [frame.bitmap] : []);
+    }
     this.#emit(new Uint8Array(this.memory.buffer, this.#out, written).slice());
     this.#poll();
     if (this.#completions.wakeConsumer()) this.init.port.postMessage(null);
+  }
+
+  /** A message on the session port: a doorbell (null), the sink's
+   * acknowledgement of the last frame, or the display's size (Task 8b). */
+  message(data: unknown): void {
+    if (data !== null && typeof data === "object") {
+      const m = data as { type?: unknown; sequence?: unknown; width?: unknown; height?: unknown };
+      if (m.type === KGPU_FRAME_ACK) {
+        if (m.sequence === this.#frameSequence) this.#frameOutstanding = false;
+        return;
+      }
+      if (m.type === KGPU_DISPLAY_SIZE && Number.isInteger(m.width) && Number.isInteger(m.height)) {
+        // The executor decides what the size means (0 x 0: the mode's).
+        this.#displaySize = [Math.min(Math.max(m.width as number, 0), 4096), Math.min(Math.max(m.height as number, 0), 4096)];
+        return;
+      }
+    }
+    this.pump();
   }
 
   /** Doorbell, and the poll timer: move every record and completion that

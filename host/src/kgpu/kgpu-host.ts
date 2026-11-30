@@ -53,8 +53,13 @@ import {
   GPU_WORKER_FAILED,
   GPU_WORKER_INIT,
   GPU_WORKER_READY,
+  KGPU_DISPLAY_SIZE,
+  KGPU_FRAME,
+  KGPU_FRAME_ACK,
   KGPU_READBACK,
   type GpuWorkerInit,
+  type KgpuFrameAck,
+  type KgpuFrameMessage,
   type KgpuExecutorSource,
   type KgpuReadback,
   type KgpuRenderer,
@@ -95,6 +100,11 @@ export interface KgpuHostConfig {
   /** A kgpu display machine (Rust GPU slice 5 ruling G1): the kernel
    * worker sets `kernel_kgpu_set_display(1)` at init. */
   display?: boolean;
+  /** The embedder's display (`BrowserKernelOptions.gpuDisplay.port`, Task
+   * 8b): the presenter's frames are relayed here, to an
+   * `attachKgpuDisplaySink`, and its acknowledgements relayed back. With
+   * none, each frame is acknowledged (and its bitmap closed) at once. */
+  displayPort?: MessagePort;
 }
 
 export interface KgpuHostOptions extends KgpuHostConfig {
@@ -110,6 +120,9 @@ export interface KgpuHostOptions extends KgpuHostConfig {
    * keep completing while no GPU worker exists. */
   onDown?: () => void;
   onUp?: () => void;
+  /** A frame was relayed to the display (Task 8b): the kernel worker
+   * writes the presenter's stats slots (0-4 and 7) from it. */
+  onFrame?: (frame: { width: number; height: number; drawUs: number }) => void;
 }
 
 export interface KgpuHostStatus {
@@ -169,10 +182,20 @@ export class KgpuHost {
    * work is pending (ruling F17). The kernel decides; this only asks. */
   #watchdogTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #completionBuffer = new Uint8Array(KGPU_COMPLETION_SIZE);
+  /** The display size `setKmsDisplaySize` reported, for every worker. */
+  #displaySize: { width: number; height: number } | null = null;
+  /** Frames relayed to the display, numbered across sessions so the sink
+   * sees one increasing sequence; the session and its own number of the
+   * frame the display has not acknowledged yet. */
+  #displaySequence = 0;
+  #displayPending: { sequence: number; session: Session; own: number } | null = null;
   readonly #stats = { workersStarted: 0, resets: 0, submittedBytes: 0, ringFullStalls: 0, completions: 0 };
 
   constructor(options: KgpuHostOptions) {
     this.#options = options;
+    if (options.displayPort) {
+      options.displayPort.onmessage = (event: MessageEvent) => this.#displayAck(event.data);
+    }
   }
 
   /** Whether this host can render at all: the kernel's renderer flag is set
@@ -301,8 +324,11 @@ export class KgpuHost {
     });
     channel.port1.onmessage = (event: MessageEvent) => {
       if (event.data === null || event.data === undefined) this.onDoorbell();
+      else if ((event.data as { type?: unknown }).type === KGPU_FRAME) this.#frame(session, event.data);
       else this.#readback(session, event.data);
     };
+    // The display size reported so far goes to every new worker.
+    if (this.#displaySize) channel.port1.postMessage({ type: KGPU_DISPLAY_SIZE, ...this.#displaySize });
     const init: GpuWorkerInit = {
       type: GPU_WORKER_INIT,
       ...executor,
@@ -537,6 +563,53 @@ export class KgpuHost {
     const seqno = view.getBigUint64(F.completion.seqno, true);
     for (const [key, writes] of s.writes) {
       if (writes.context === context && (kind === KGPU_COMPLETION_CONTEXT_LOST || key <= seqno)) s.writes.delete(key);
+    }
+  }
+
+  /** The display's size changed (`setKmsDisplaySize` on a display
+   * machine, Task 8b): the presenter draws at it from the next frame. */
+  setDisplaySize(width: number, height: number): void {
+    this.#displaySize = { width, height };
+    this.#session?.port.postMessage({ type: KGPU_DISPLAY_SIZE, width, height });
+  }
+
+  /** A frame from the session's GPU worker (Task 8b, ruling G2): relay
+   * it to the display, or acknowledge it at once when there is none. A
+   * failed session's frames are dropped (G5): its port is closed, and a
+   * frame that still arrives here is closed unseen. */
+  #frame(s: Session, message: unknown): void {
+    const m = message as Partial<KgpuFrameMessage>;
+    const bitmap = m.bitmap ?? null;
+    if (this.#session !== s || s.failing || !Number.isInteger(m.sequence)) {
+      bitmap?.close();
+      return;
+    }
+    const own = m.sequence!;
+    this.#options.onFrame?.({ width: m.width ?? 0, height: m.height ?? 0, drawUs: m.drawUs ?? 0 });
+    const display = this.#options.displayPort;
+    if (!display) {
+      bitmap?.close();
+      s.port.postMessage({ type: KGPU_FRAME_ACK, sequence: own });
+      return;
+    }
+    this.#displaySequence = (this.#displaySequence + 1) >>> 0;
+    this.#displayPending = { sequence: this.#displaySequence, session: s, own };
+    const relayed: KgpuFrameMessage = {
+      type: KGPU_FRAME, sequence: this.#displaySequence, bitmap, width: m.width ?? 0, height: m.height ?? 0,
+      drawUs: m.drawUs ?? 0, capturedAt: m.capturedAt ?? 0,
+    };
+    display.postMessage(relayed, bitmap ? [bitmap] : []);
+  }
+
+  /** The display acknowledged a frame: the session that drew it may draw
+   * the next. An acknowledgement of anything else is ignored. */
+  #displayAck(message: unknown): void {
+    const m = message as Partial<KgpuFrameAck>;
+    const pending = this.#displayPending;
+    if (m?.type !== KGPU_FRAME_ACK || !pending || m.sequence !== pending.sequence) return;
+    this.#displayPending = null;
+    if (this.#session === pending.session && !pending.session.failing) {
+      pending.session.port.postMessage({ type: KGPU_FRAME_ACK, sequence: pending.own });
     }
   }
 

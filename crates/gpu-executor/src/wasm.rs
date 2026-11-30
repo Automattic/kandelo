@@ -295,7 +295,27 @@ unsafe extern "C" {
     fn import_texture_from_bo(context: u32, texture: u32, bo: u32) -> i32;
     #[link_name = "renderbuffer_from_bo"]
     fn import_renderbuffer_from_bo(context: u32, renderbuffer: u32, bo: u32) -> i32;
+    #[link_name = "scanout_upload"]
+    fn import_scanout_upload(extents: u32, count: u32, internal_format: u32, format: u32, type_: u32,
+        bytes_per_pixel: u32, x: u32, y: u32, w: u32, h: u32, pitch: u32, offset: u32) -> i32;
+    #[link_name = "cursor_upload"]
+    fn import_cursor_upload(extents: u32, count: u32, width: u32, height: u32) -> i32;
+    #[link_name = "gamma_upload"]
+    fn import_gamma_upload(lut: u32, entries: u32) -> i32;
+    #[link_name = "present"]
+    fn import_present(source: u32, source_arg: u32, sx: u32, sy: u32, sw: u32, sh: u32, mw: u32, mh: u32,
+        cursor: u32, cursor_bo: u32, cx: i32, cy: i32, cw: u32, ch: u32, gamma: u32, dw: u32, dh: u32, vx: u32, vy: u32,
+        vw: u32, vh: u32) -> i32;
 }
+
+/// `present`'s `source` argument: what the primary plane shows.
+const PRESENT_BLACK: u32 = 0;
+const PRESENT_KGPU: u32 = 1;
+const PRESENT_CPU: u32 = 2;
+/// `present`'s `cursor` argument.
+const CURSOR_NONE: u32 = 0;
+const CURSOR_CPU: u32 = 1;
+const CURSOR_KGPU: u32 = 2;
 
 fn status(code: i32) -> Result<(), i32> {
     if code == 0 { Ok(()) } else { Err(code) }
@@ -652,6 +672,42 @@ impl Backend for ImportBackend {
     fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32> {
         status(unsafe { import_renderbuffer_from_bo(context, renderbuffer, bo) })
     }
+    fn scanout_upload(&mut self, src: &[Extent], decode: crate::scanout::ScanoutDecode, rect: [u32; 4], pitch: u32,
+        offset: u32) -> Result<(), i32> {
+        let upload = decode.upload();
+        status(unsafe {
+            import_scanout_upload(src.as_ptr() as u32, src.len() as u32, upload.internal_format, upload.format,
+                upload.type_, decode.bytes_per_pixel(), rect[0], rect[1], rect[2], rect[3], pitch, offset)
+        })
+    }
+    fn cursor_upload(&mut self, src: &[Extent], width: u32, height: u32) -> Result<(), i32> {
+        status(unsafe { import_cursor_upload(src.as_ptr() as u32, src.len() as u32, width, height) })
+    }
+    fn gamma_upload(&mut self, lut: Option<&[u16]>) -> Result<(), i32> {
+        let (ptr, len) = lut.map_or((0, 0), |lut| (lut.as_ptr() as u32, lut.len() as u32));
+        status(unsafe { import_gamma_upload(ptr, len) })
+    }
+    fn present(&mut self, p: &crate::backend::Present) -> Result<bool, i32> {
+        use crate::backend::{CursorImage, PresentSource};
+        let (source, arg) = match p.source {
+            PresentSource::Black => (PRESENT_BLACK, 0),
+            PresentSource::Kgpu(bo) => (PRESENT_KGPU, bo),
+            PresentSource::Cpu(decode) => (PRESENT_CPU, decode.shader()),
+        };
+        let (cursor, cursor_bo, cx, cy, cw, ch) = match p.cursor {
+            None => (CURSOR_NONE, 0, 0, 0, 0, 0),
+            Some(c) => match c.image {
+                CursorImage::Cpu => (CURSOR_CPU, 0, c.x, c.y, c.w, c.h),
+                CursorImage::Kgpu(bo) => (CURSOR_KGPU, bo, c.x, c.y, c.w, c.h),
+            },
+        };
+        let answer = unsafe {
+            import_present(source, arg, p.src[0], p.src[1], p.src[2], p.src[3], p.mode[0], p.mode[1], cursor,
+                cursor_bo, cx, cy, cw, ch, u32::from(p.gamma), p.display[0], p.display[1], p.viewport[0], p.viewport[1],
+                p.viewport[2], p.viewport[3])
+        };
+        if answer < 0 { Err(answer) } else { Ok(answer != 0) }
+    }
 }
 
 struct Global<T>(UnsafeCell<T>);
@@ -822,11 +878,15 @@ pub extern "C" fn ge_poll(out_ptr: u32, cap: u32) -> i32 {
 }
 
 /// One vblank of the shell's clock at `time_us` (`Executor::vblank`,
-/// slice 5 Task 8a): write its `Vblank` completion to `out_ptr` (`cap`
+/// slice 5 Tasks 8a and 8b): the presenter draws at `display_w` x
+/// `display_h` (0 x 0: the mode's size) if the screen changed and
+/// `sink_ready` is 1. Write its `Vblank` completion to `out_ptr` (`cap`
 /// bytes, at least one completion). Returns the bytes written, `-EFAULT`
-/// if the range is not inside a live allocation, or `GE_DEVICE_FAULT`.
+/// if the range is not inside a live allocation, or `GE_DEVICE_FAULT`
+/// (also when the presenter's device work failed).
 #[unsafe(no_mangle)]
-pub extern "C" fn ge_vblank(time_us: u64, out_ptr: u32, cap: u32) -> i32 {
+pub extern "C" fn ge_vblank(time_us: u64, display_w: u32, display_h: u32, sink_ready: u32, out_ptr: u32, cap: u32)
+    -> i32 {
     if cap < COMPLETION_SIZE as u32 || !inside_allocation(out_ptr, cap) {
         return EFAULT;
     }
@@ -834,7 +894,10 @@ pub extern "C" fn ge_vblank(time_us: u64, out_ptr: u32, cap: u32) -> i32 {
     if executor.device_faulted() {
         return DEVICE_FAULT;
     }
-    let done = executor.vblank(time_us);
+    let done = executor.vblank(time_us, [display_w, display_h], sink_ready != 0);
+    if executor.device_faulted() {
+        return DEVICE_FAULT;
+    }
     // SAFETY: `inside_allocation` proved `cap` bytes at `out_ptr`.
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, COMPLETION_SIZE) };
     match encode_completion(out, &done) {

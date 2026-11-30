@@ -119,6 +119,50 @@ describe('kgpu display machine', () => {
   }, 240_000);
 });
 
+describe('the presenter and the display sink (Task 8b)', () => {
+  /** Flip steps and per-vblank intervals from a run's `flip` lines. */
+  const pacing = (stdout: string) => {
+    const flips = lines(stdout, 'flip');
+    const steps = flips.slice(1).map(([seq], i) => seq! - flips[i]![0]!);
+    const gaps = flips.slice(1).map(([, us], i) => (us! - flips[i]![1]!) / 1000 / steps[i]!);
+    return { flips, steps, gaps };
+  };
+
+  it('sink_backpressure_skips_frames', async () => {
+    // Review M1, focus 4: the sink never acknowledges. The CPU scanout
+    // changes every vblank, yet exactly one frame is ever relayed: later
+    // presents are skipped, not queued, and vblanks (the flips) go on.
+    const r = await scenario('run-display', { sink: 'never-ack' });
+    expect(r.code, r.stdout).toBe(0);
+    expect(lines(r.stdout, 'flip')).toHaveLength(30);
+    expect(r.sinkFrames, JSON.stringify(r.sinkFrames)).toEqual([{ sequence: 1, width: expect.any(Number), bitmap: false }]);
+  }, 240_000);
+
+  it('acknowledged_frames_keep_coming', async () => {
+    // The same run with a sink that acknowledges: a frame per vblank the
+    // CPU scanout is up, numbered 1, 2, 3, ... (null backend: no bitmap).
+    const r = await scenario('run-display', { sink: 'ack' });
+    expect(r.code, r.stdout).toBe(0);
+    const frames = r.sinkFrames as { sequence: number; bitmap: boolean }[];
+    expect(frames.length).toBeGreaterThanOrEqual(25);
+    expect(frames.map(f => f.sequence)).toEqual(frames.map((_, i) => i + 1));
+    expect(frames.every(f => !f.bitmap)).toBe(true);
+  }, 240_000);
+
+  it('hidden_page_keeps_vblank_rate', async () => {
+    // Review M1, focus 4: requestAnimationFrame exists but never fires,
+    // as on a hidden page, so VblankClock's absent-frame timer takes over
+    // and vblanks stay 16.7 +- 4 ms apart.
+    const r = await scenario('run-display', { testHooks: { stalledFrames: true } });
+    expect(r.code, r.stdout).toBe(0);
+    const { flips, steps, gaps } = pacing(r.stdout);
+    expect(flips).toHaveLength(30);
+    expect(steps.every(step => step >= 1), r.stdout).toBe(true);
+    const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+    expect(Math.abs(mean - VBLANK_PERIOD_MS), JSON.stringify(gaps)).toBeLessThanOrEqual(4);
+  }, 240_000);
+});
+
 describe('a submission parked on a KMS out-fence', () => {
   // Task 7 review M6 (rulings F18 and G8): the park is interruptible, and
   // nothing commits before it. The GPU worker sends no vblanks here, so

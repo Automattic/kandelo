@@ -23,6 +23,8 @@ use kgpu_stream::{AttribPointer, DrawState, FramebufferAttach, TextureCopy, Text
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::Extent;
 
+pub use crate::scanout::ScanoutDecode;
+
 /// Where a readback's bytes go: `len` bytes at byte `offset` of entry
 /// `buffer` of submission `seqno`'s buffer table. The platform never sees
 /// the entry's guest extents. It hands the bytes, named by this target,
@@ -35,6 +37,74 @@ pub struct ReadTarget {
     pub buffer: u32,
     pub offset: u32,
     pub len: u32,
+}
+
+/// What the primary plane shows in a present (slice 5 Task 8b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresentSource {
+    /// Nothing: the CRTC is dark, or its CPU BO has no storage the GPU
+    /// worker can read (it scans out black).
+    Black,
+    /// Kgpu BO `bo`'s storage, sampled at `Present::src`.
+    Kgpu(u32),
+    /// The plane `Backend::scanout_upload` uploaded last, unpacked by the
+    /// decode's shader variant; `Present::src` is the whole upload.
+    Cpu(ScanoutDecode),
+}
+
+/// The cursor plane's image in a present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorImage {
+    /// The image `Backend::cursor_upload` uploaded last: premultiplied
+    /// ARGB8888 bytes (B, G, R, A).
+    Cpu,
+    /// Kgpu BO `bo`'s storage, a GL-rendered cursor (Task 8a review C1),
+    /// premultiplied RGBA.
+    Kgpu(u32),
+}
+
+/// The cursor plane: its image at (`x`, `y`) of the mode, `w` x `h`
+/// pixels. The DRM position is the image's origin; the hotspot is only a
+/// hint to virtualized displays, so it does not move the image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentCursor {
+    pub image: CursorImage,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// One frame of the CRTC (slice 5 Task 8b): the primary plane's `src`
+/// rectangle (x, y, w, h) scaled to the `mode` (w, h), the cursor blended
+/// over it as premultiplied source-over, then the gamma LUT
+/// (`gamma_upload`) when `gamma`, the whole mode shown in `viewport` (x,
+/// y, w, h from the display's top left) of the `display` (w, h), black
+/// around it. Every pixel of the display is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Present {
+    pub source: PresentSource,
+    pub src: [u32; 4],
+    pub mode: [u32; 2],
+    pub cursor: Option<PresentCursor>,
+    pub gamma: bool,
+    pub display: [u32; 2],
+    pub viewport: [u32; 4],
+}
+
+/// The largest rectangle of the mode's aspect that fits the display,
+/// centered (letterbox or pillarbox), each pixel mapped nearest. A mode
+/// of the display's size fills it exactly, one mode pixel per display
+/// pixel.
+pub fn letterbox(mode: [u32; 2], display: [u32; 2]) -> [u32; 4] {
+    let [mw, mh] = [u64::from(mode[0].max(1)), u64::from(mode[1].max(1))];
+    let [dw, dh] = [u64::from(display[0]), u64::from(display[1])];
+    let (w, h) = if dw * mh <= dh * mw {
+        (dw, ((dw * mh * 2 + mw) / (mw * 2)).min(dh))
+    } else {
+        (((dh * mw * 2 + mh) / (mh * 2)).min(dw), dh)
+    };
+    [((dw - w) / 2) as u32, ((dh - h) / 2) as u32, w as u32, h as u32]
 }
 
 /// The capabilities `Backend::set_enabled` switches, by their WebGL 2
@@ -411,6 +481,24 @@ pub trait Backend {
     fn texture_from_bo(&mut self, context: u32, texture: u32, bo: u32) -> Result<(), i32>;
     /// Renderbuffer `renderbuffer` of `context` becomes a sibling of `bo`.
     fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32>;
+    /// Upload a CPU scanout's `rect` (x, y, w, h, in pixels) straight from
+    /// the group-backing extents `src` of its BO, whose plane starts at
+    /// byte `offset` with rows `pitch` bytes apart, to the presenter's
+    /// plane texture as `decode` says (slice 5 Task 8b, review I7). The
+    /// shell reads the bytes itself, so they never pass through executor
+    /// memory. A device-run call: a refusal faults the device.
+    fn scanout_upload(&mut self, src: &[Extent], decode: ScanoutDecode, rect: [u32; 4], pitch: u32, offset: u32)
+        -> Result<(), i32>;
+    /// Upload a CPU cursor image of `width` x `height` premultiplied
+    /// ARGB8888 pixels (rows tightly packed) from the extents `src`.
+    fn cursor_upload(&mut self, src: &[Extent], width: u32, height: u32) -> Result<(), i32>;
+    /// The color stage's LUT: 256 red entries, then green, then blue
+    /// (`drm_color_lut` values), or none.
+    fn gamma_upload(&mut self, lut: Option<&[u16]>) -> Result<(), i32>;
+    /// Draw one frame into the display (the WebGL 2 backend's default
+    /// framebuffer, every pixel of it) and take it for the sink in the
+    /// same call; `Ok(true)` if a frame was taken.
+    fn present(&mut self, present: &Present) -> Result<bool, i32>;
 }
 
 /// The backend for a host with no renderer (Node without an
@@ -585,6 +673,21 @@ impl Backend for NullBackend {
     }
     fn renderbuffer_from_bo(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
         Err(-(Errno::ENODEV as i32))
+    }
+    // The presenter runs over the null backend too (G13, review M1): it
+    // draws nothing, but a present counts as a frame, so the frame path
+    // (backpressure, relay, sink) runs on Node.
+    fn scanout_upload(&mut self, _: &[Extent], _: ScanoutDecode, _: [u32; 4], _: u32, _: u32) -> Result<(), i32> {
+        Ok(())
+    }
+    fn cursor_upload(&mut self, _: &[Extent], _: u32, _: u32) -> Result<(), i32> {
+        Ok(())
+    }
+    fn gamma_upload(&mut self, _: Option<&[u16]>) -> Result<(), i32> {
+        Ok(())
+    }
+    fn present(&mut self, _: &Present) -> Result<bool, i32> {
+        Ok(true)
     }
 }
 
@@ -886,6 +989,22 @@ pub enum Call {
         texture: u32,
         bo: u32,
     },
+    ScanoutUpload {
+        extents: Vec<Extent>,
+        decode: ScanoutDecode,
+        rect: [u32; 4],
+        pitch: u32,
+        offset: u32,
+    },
+    CursorUpload {
+        extents: Vec<Extent>,
+        width: u32,
+        height: u32,
+    },
+    GammaUpload {
+        lut: Option<Vec<u16>>,
+    },
+    Present(Present),
     RenderbufferFromBo {
         context: u32,
         renderbuffer: u32,
@@ -926,6 +1045,8 @@ pub struct RecordingBackend {
     pub bo_create_result: Result<(), i32>,
     /// What `zero_bo` answers (after recording the call).
     pub zero_bo_result: Result<(), i32>,
+    /// What `present` answers (after recording the call).
+    pub present_result: Result<bool, i32>,
     /// `create_program` marks the renderer lost.
     pub lose_on_create_program: bool,
     /// The memory group's backing as `read_guest` reads it, from offset 0.
@@ -977,6 +1098,7 @@ impl RecordingBackend {
             uniform_result: Ok(()),
             bo_create_result: Ok(()),
             zero_bo_result: Ok(()),
+            present_result: Ok(true),
             lose_on_create_program: false,
             guest: Vec::new(),
             parameters: Vec::new(),
@@ -1304,6 +1426,20 @@ impl Backend for RecordingBackend {
     }
     fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32> {
         self.record(Call::RenderbufferFromBo { context, renderbuffer, bo })
+    }
+    fn scanout_upload(&mut self, src: &[Extent], decode: ScanoutDecode, rect: [u32; 4], pitch: u32, offset: u32)
+        -> Result<(), i32> {
+        self.record(Call::ScanoutUpload { extents: src.to_vec(), decode, rect, pitch, offset })
+    }
+    fn cursor_upload(&mut self, src: &[Extent], width: u32, height: u32) -> Result<(), i32> {
+        self.record(Call::CursorUpload { extents: src.to_vec(), width, height })
+    }
+    fn gamma_upload(&mut self, lut: Option<&[u16]>) -> Result<(), i32> {
+        self.record(Call::GammaUpload { lut: lut.map(|lut| lut.to_vec()) })
+    }
+    fn present(&mut self, present: &Present) -> Result<bool, i32> {
+        self.record(Call::Present(*present))?;
+        self.present_result
     }
     fn fence_insert(&mut self) -> Result<u32, i32> {
         if let Some(status) = self.fence_insert_result {

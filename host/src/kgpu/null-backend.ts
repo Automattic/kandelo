@@ -7,9 +7,10 @@
  * if one does arrive, every context creation answers ENODEV and the executor
  * reports the context lost with that errno.
  */
-import { ENODEV, type KgpuBackend } from "./backend.ts";
+import { ENODEV, type KgpuBackend, type KgpuFrame } from "./backend.ts";
 
 export function createNullBackend(): KgpuBackend {
+  let taken: KgpuFrame | null = null;
   return {
     getError: () => 0,
     releaseBindings: () => {},
@@ -82,5 +83,20 @@ export function createNullBackend(): KgpuBackend {
     zeroBo: () => 0,
     textureFromBo: () => -ENODEV,
     renderbufferFromBo: () => -ENODEV,
+    // The presenter runs here too (G13, review M1): it draws nothing, but
+    // a present is a frame, with no bitmap, so the frame path (skips,
+    // relay, sink, acknowledgements) runs on Node as in browsers.
+    scanoutUpload: () => 0,
+    cursorUpload: () => 0,
+    gammaUpload: () => 0,
+    present: (frame) => {
+      taken = { bitmap: null, width: frame.display[0], height: frame.display[1] };
+      return 1;
+    },
+    takeFrame: () => {
+      const frame = taken;
+      taken = null;
+      return frame;
+    },
   };
 }

@@ -239,6 +239,8 @@
 extern crate alloc;
 
 pub mod backend;
+mod presenter;
+pub mod scanout;
 #[cfg(all(target_arch = "wasm32", feature = "standalone"))]
 pub mod wasm;
 
@@ -1415,7 +1417,10 @@ struct Run {
 /// answers the `Vblank` completion that covers them (Task 8a).
 /// 8: `ge_clock`, whether the shell's vblank clock must run (Task 8a
 /// review M4).
-pub const GE_INTERFACE_VERSION: u32 = 8;
+/// 9: the presenter (Task 8b): `ge_vblank` takes the display size and
+/// whether the sink is ready; imports `scanout_upload`, `cursor_upload`,
+/// `gamma_upload` and `present`.
+pub const GE_INTERFACE_VERSION: u32 = 9;
 
 /// The one CRTC display records name (the kernel's `dri::kms::CRTC_ID`).
 pub const DISPLAY_CRTC: u32 = 1;
@@ -1563,6 +1568,8 @@ pub struct Executor<B: Backend> {
     /// zero on fault clears (slice 5 Task 7) before another reader can see
     /// what a faulted run wrote. Cleared when a run ends.
     run_write_bos: Vec<u32>,
+    /// When the presenter draws, and what it uploaded (Task 8b).
+    presenter: presenter::Presenter,
     /// Each context fault's `run_write_bos`, for tests.
     #[cfg(test)]
     pub(crate) faulted_write_bos: Vec<(u32, Vec<u32>)>,
@@ -1591,6 +1598,7 @@ impl<B: Backend> Executor<B> {
             device_bytes: 0,
             window_depth: BTreeMap::new(),
             run_write_bos: Vec::new(),
+            presenter: presenter::Presenter { dirty: false, gamma_dirty: false, display: [0, 0], frames: 0 },
             #[cfg(test)]
             faulted_write_bos: Vec::new(),
         }
@@ -1678,9 +1686,13 @@ impl<B: Backend> Executor<B> {
     /// apply the display records received since the last one, in ring
     /// order, to the device CRTC, and answer the `Vblank` completion that
     /// covers them, with the highest display sequence applied (0 before
-    /// the first record). The kernel latches flips from it. Task 8b draws
-    /// the frame here.
-    pub fn vblank(&mut self, time_us: u64) -> Completion {
+    /// the first record). The kernel latches flips from it.
+    ///
+    /// Then the presenter (Task 8b, `presenter.rs`) draws a frame if the
+    /// screen changed and the sink is ready (`sink_ready`: the shell's
+    /// last frame was acknowledged), at `display` (w, h; 0 means the mode's
+    /// size, the display size `KgpuHost` reported otherwise).
+    pub fn vblank(&mut self, time_us: u64, display: [u32; 2], sink_ready: bool) -> Completion {
         for pending in core::mem::take(&mut self.display_pending) {
             self.display_applied = pending.seq;
             match pending.op {
@@ -1688,15 +1700,25 @@ impl<B: Backend> Executor<B> {
                     self.display.scanout = pending.source;
                     self.display.src = src;
                     self.display.mode = mode;
+                    self.presenter.dirty = true;
                 }
-                DisplayOp::Dark { .. } => self.display.scanout = None,
-                DisplayOp::Gamma { lut, .. } => self.display.gamma = lut.map(|lut| lut.to_vec()),
+                DisplayOp::Dark { .. } => {
+                    self.display.scanout = None;
+                    self.presenter.dirty = true;
+                }
+                DisplayOp::Gamma { lut, .. } => {
+                    self.display.gamma = lut.map(|lut| lut.to_vec());
+                    self.presenter.dirty = true;
+                    self.presenter.gamma_dirty = true;
+                }
                 DisplayOp::Cursor { width, height, x, y, hot_x, hot_y, .. } => {
                     self.display.cursor = pending.source.map(|image| Cursor { image, width, height, x, y, hot_x, hot_y });
+                    self.presenter.dirty = true;
                 }
                 DisplayOp::Clock { on, .. } => self.display.clock = on,
             }
         }
+        self.present_frame(display, sink_ready);
         Completion {
             kind: CompletionKind::Vblank,
             context: DISPLAY_CRTC,
@@ -1715,6 +1737,11 @@ impl<B: Backend> Executor<B> {
     /// per frame.
     pub fn clock_wanted(&self) -> bool {
         self.display.clock || !self.display_pending.is_empty()
+    }
+
+    /// Frames the presenter has drawn (Task 8b).
+    pub fn frames_presented(&self) -> u64 {
+        self.presenter.frames
     }
 
     /// The bytes every live context's tables are accounted at (Ruling F9).
@@ -1782,6 +1809,13 @@ impl<B: Backend> Executor<B> {
     fn end_run(&mut self) {
         let Some(run) = self.run else { return };
         let status = self.check();
+        // What the run wrote may be on screen (Task 8b); a faulted run's
+        // writes are zeroed, which changes them too.
+        if !self.run_write_bos.is_empty() {
+            let written = core::mem::take(&mut self.run_write_bos);
+            self.note_display_writes(&written);
+            self.run_write_bos = written;
+        }
         if status != 0 {
             self.refusal_diag(status);
         }

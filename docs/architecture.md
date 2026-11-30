@@ -8170,8 +8170,9 @@ storage the executor holds, not a texture of the kernel worker's
   init, before any process runs. `kmsAttachCanvas` and
   `kmsAttachBitmapRelay` throw "a kgpu display machine presents through
   gpuDisplay" there, at the embedder and again in the kernel worker. The
-  display port carries nothing until slice 5 Task 8b. Every other machine
-  keeps the old GPU tier until slice 8.
+  display port carries the presenter's frames
+  ([The presenter and the display sink](#the-presenter-and-the-display-sink)).
+  Every other machine keeps the old GPU tier until slice 8.
 - **Old-stack GL is refused there.** `GLIO_CREATE_CONTEXT` answers
   `ENODEV` before asking the host, and writes `kandelo: old-stack GL is
   not served on a kgpu display machine (pid <p>)` to the kernel log once
@@ -8422,8 +8423,8 @@ into and samples.
 
 Slice 5 Task 8a (rulings G1, G6, G8 and G13) moves a kgpu display
 machine's KMS effects into the kgpu ring. The presenter that draws them
-is Task 8b; until it lands nothing is shown, and no host presenter ever
-sees a kgpu BO.
+is Task 8b ([below](#the-presenter-and-the-display-sink)); no host
+presenter ever sees a kgpu BO.
 
 - **Records, not imports.** On a display machine the commit engine's
   apply step (`dri/atomic.rs`, `HostEffects::publish_display`) queues a
@@ -8509,7 +8510,7 @@ sees a kgpu BO.
   count, last frame interval, master pid, scanning:
   `kernel_kms_crtc_scanning`) after each kgpu or down-mode vblank, and
   retries the callers the vblank released (`kernel_kms_take_vblank_wake`).
-  Slots 0 to 4 and 7 belong to the presenter (Task 8b).
+  Slots 0 to 4 and 7 belong to the presenter (Task 8b, below).
 - **Tests.** Kernel (`dri/kgpu/display_tests.rs`):
   `display_machine_queues_scanout_not_host_import`,
   `flip_record_follows_render_submit_in_ring`,
@@ -8527,6 +8528,89 @@ sees a kgpu BO.
   `kms_dumb_flips_at_the_gpu_workers_vblanks` (`programs/kgpu-kms-dumb.c`),
   `flip_completes_while_device_down` and
   `vblank_scheduler_skips_raf_on_webkit`.
+
+### The presenter and the display sink
+
+Slice 5 Task 8b (rulings G2 and G13, review I7) draws the display in the
+GPU worker. Rust decides every frame; the shell performs WebGL, canvas
+and `ImageBitmap` effects only.
+
+- **When a frame is drawn** (`crates/gpu-executor/src/presenter.rs`). At
+  each vblank, after applying the display records, the executor draws a
+  frame if the screen changed: a scanout, dark, cursor or gamma record, a
+  different display size, or a context run that wrote the BO the plane
+  or the cursor shows (`run_write_bos`). A CPU plane or cursor counts as
+  changed at every vblank, since its bytes are guest memory that changes
+  without a record (the kernel worker's presenter also reads the whole
+  plane each vblank). WHY not every vblank for a kgpu scanout: a frame
+  costs a draw, a `transferToImageBitmap` and two `postMessage` hops
+  (Open decision 3), and an unchanged one shows nothing new.
+- **One device run.** The uploads and the draw are one device run (G4):
+  every context run before it has ended with its check, so nothing a
+  refused call taints reaches the frame, and a refusal inside it faults
+  the device, never a context. `ge_vblank` then answers the device fault.
+- **CPU planes never pass through executor memory (review I7).** The
+  executor passes the plane BO's extents; the shell copies the scanout
+  rectangle's rows straight from the group backing into a staging buffer
+  it reuses, and uploads them as `crate::scanout` decides for the fourcc:
+  the four 32-bit RGB orders as `RGBA8UI`, `RGB565` as `R16UI`, `R8` as
+  `R8`, `GR88` as `RG8`, the four 2101010 orders as `R32UI` and the two
+  16161616F formats as `RGBA16F` from `HALF_FLOAT`. One fragment shader
+  unpacks each in integer arithmetic exactly as
+  `host/src/dri/scanout-format.ts` does (10-bit and half-float channels
+  reduced to 8 bits), blends the cursor as premultiplied source-over
+  (`round(src + dst * (255 - a) / 255)`, `kms-gamma.ts`
+  `compositeKmsCursor`), then applies the gamma LUT from a 256x3 `R16UI`
+  texture as `drm_color_lut_extract` to 8 bits does. A kgpu cursor (a
+  GL-rendered GBM cursor, Task 8a review C1) is sampled from its BO.
+- **The display.** The frame is the GPU worker's canvas's default
+  framebuffer, resized to the display size `setKmsDisplaySize` reported
+  (forwarded by `KgpuHost` as `display-size`), else the mode's size. The
+  mode is letterboxed into it with its aspect (`backend::letterbox`,
+  computed in Rust), black around it, each pixel mapped nearest; every
+  pixel of the display is drawn. The frame is taken with
+  `transferToImageBitmap()` in the same call.
+- **Nothing else touches the default framebuffer.** Between runs GL holds
+  an incomplete sentinel framebuffer object, never the default one
+  (`webgl2-backend.ts`). A guest bind WebGL refuses keeps the sentinel,
+  so the run's later clears, draws, reads and copies fail with
+  `INVALID_FRAMEBUFFER_OPERATION`, which the run's check reports, and
+  touch nothing; deleting a bound framebuffer binds the sentinel again.
+  Only `present` binds null, and binds the sentinel before it returns.
+  Each present overwrites every pixel and takes the frame at once, so
+  nothing persists from one frame to the next.
+- **Relay and backpressure.** The shell posts `{type: "frame", sequence,
+  bitmap}` on the session port (bitmap transferred; null over the null
+  backend). `KgpuHost` relays it to `gpuDisplay.port` and the sink's
+  acknowledgement back, writes stats slots 0 to 4 and 7 (frames, last
+  time, width, height, draw µs, presenter 4) and drops a failed session's
+  frames. The shell tells the executor whether the last frame was
+  acknowledged, and the executor draws none until it is: frames are
+  skipped, never queued, and vblanks go on (review focus 4). A machine
+  with no display port acknowledges each frame at once.
+- **The sink.** `attachKgpuDisplaySink(canvas, port)`
+  (`host/src/kgpu/display-sink.ts`) shows each frame newer than the last
+  with a `bitmaprenderer` context and acknowledges it; a stale one is
+  closed unseen.
+- **Node and the null backend (G13).** The null backend draws nothing
+  but counts a present as a frame with no bitmap, so the whole frame
+  path runs on Node. A WebGL 2 factory with no presentable canvas (the
+  test double) answers no frame.
+- **Tests.** Executor: `presenter_redraws_only_on_change_for_kgpu_bo`,
+  `sink_not_ready_keeps_the_change_for_later`,
+  `scanout_decode_for_every_addfb2_format`,
+  `cpu_scanout_never_copies_into_executor_memory`,
+  `gamma_lut_upload_on_change_only`, `cursor_composited_with_hotspot`,
+  `presenter_draws_after_the_context_run_is_checked`,
+  `present_failure_faults_device`, `letterbox_keeps_the_mode_aspect`.
+  Node: `refused_bind_never_reaches_the_display` (the WebGL 2 double),
+  and in `kgpu-display.test.ts` `sink_backpressure_skips_frames`,
+  `acknowledged_frames_keep_coming` and `hidden_page_keeps_vblank_rate`.
+  Browser (`apps/browser-demos/test/kgpu-kms.spec.ts`, Firefox, WebKit
+  and Chromium): the dumb buffer's colors with gamma and the cursor,
+  exactly, flips at 60 Hz, and the format matrix
+  (`kgpu-kms-dumb --formats`) against `scanoutRgba`. Frame pacing and
+  relay cost: `docs/measurements/2026-11-30-kgpu-present.md`.
 
 ### Error checks once per context run
 
@@ -9438,12 +9522,9 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   ([Error checks once per context run](#error-checks-once-per-context-run)),
   so a refusal's diagnostic names the run's seqno and command range, not
   the call. `GpuWorkerInit.checkEachCall` narrows it to the call, at the
-  old cost of one synchronous `getError` per call. Until BOs land (slice 5
-  Tasks 6 and 7) nothing checks before a write into a listed BO, and the
-  1x1 canvas's default framebuffer, which every context's refused
-  framebuffer bind falls back to, is not cleared; no output of a faulted
-  run reaches a guest through it (its readbacks are dropped), but the
-  presenter will draw there (Task 8b).
+  old cost of one synchronous `getError` per call. (A refused framebuffer
+  bind no longer falls back to the default framebuffer: see the sentinel
+  in [The presenter and the display sink](#the-presenter-and-the-display-sink).)
 - **The submission throttle's cost is unmeasured.** A flush that finds
   eight submitted streams, or more than 16 MiB of upload staging, held
   makes one blocking `kgpu wait` for the oldest to retire (ruling F15).
@@ -9603,12 +9684,14 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   as its own 64x64 texture, where Linux would reinterpret the bytes.
   Only the importer's own view is affected; isolation holds. Closing it
   needs a dma-buf geometry query, an ABI change.
-- **A display machine presents nothing yet.** Its KMS effects reach the
-  GPU worker as display records and its flips complete at the worker's
-  vblanks (slice 5 Task 8a), but until Task 8b no frame is drawn: the
-  kernel worker's presenters are refused there and the executor's
-  presenter does not exist yet. A CPU scanout whose BO has no memory-group
-  storage names no buffer and will scan out black.
+- **A CPU scanout without group storage is black.** A display machine's
+  CPU scanout whose BO has no memory-group storage names no buffer, so
+  the presenter shows black for it.
+- **A live GPU worker needs a memory-group program.** The worker needs
+  the machine's memory-group backing, so a display machine running only
+  ordinary modules (the `dri-kms-*` tests with
+  `KANDELO_TEST_KGPU_DISPLAY=1`) keeps its device down and completes
+  flips from the down-mode timer, presenting nothing.
 
 ## Signal Subsystem
 

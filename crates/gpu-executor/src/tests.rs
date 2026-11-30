@@ -4270,13 +4270,14 @@ fn display_records_apply_in_ring_order() {
     assert_eq!(exec.handle_record(&display_record(2, DisplayOp::Gamma { crtc: 1, lut: None }, &[]), &[]), None);
     assert_eq!(exec.handle_record(&display_record(3, kgpu_scanout(1), &[4]), &[]), None);
     assert_eq!(exec.display().scanout, None, "nothing applies before the vblank");
-    exec.vblank(1234);
+    exec.vblank(1234, [0, 0], true);
     assert_eq!(exec.display().scanout, Some(crate::Scanout::Kgpu(4)), "the later scanout wins");
     assert_eq!(exec.display().gamma, None);
     assert_eq!(exec.handle_record(&display_record(4, DisplayOp::Dark { crtc: 1 }, &[]), &[]), None);
-    exec.vblank(1250);
+    exec.vblank(1250, [0, 0], true);
     assert_eq!(exec.display().scanout, None);
-    assert!(exec.backend().calls[before..].is_empty(), "no backend work until the presenter (Task 8b)");
+    assert!(exec.backend().calls[before..].iter().all(|c| matches!(c, Call::Present(_) | Call::GammaUpload { .. })),
+        "the presenter's frames are the only backend work (Task 8b)");
     assert!(!exec.device_faulted());
 }
 
@@ -4290,7 +4291,7 @@ fn kgpu_cursor_applies_without_fault() {
     let mut exec = recording();
     with_bos(&mut exec, &[5]);
     assert_eq!(exec.handle_record(&display_record(1, cursor, &[5]), &[]), None);
-    exec.vblank(100);
+    exec.vblank(100, [0, 0], true);
     assert!(!exec.device_faulted());
     let applied = exec.display().cursor.clone().expect("a cursor");
     assert_eq!(applied.image, crate::Scanout::Kgpu(5));
@@ -4314,12 +4315,12 @@ fn clock_runs_while_told_or_a_record_waits() {
     assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[3]), &[]), None);
     assert!(exec.clock_wanted(), "a record waits");
     assert_eq!(exec.handle_record(&display_record(2, DisplayOp::Clock { crtc: 1, on: true }, &[]), &[]), None);
-    exec.vblank(100);
+    exec.vblank(100, [0, 0], true);
     assert!(exec.clock_wanted(), "told on");
     assert_eq!(exec.handle_record(&display_record(3, DisplayOp::Dark { crtc: 1 }, &[]), &[]), None);
     assert_eq!(exec.handle_record(&display_record(4, DisplayOp::Clock { crtc: 1, on: false }, &[]), &[]), None);
     assert!(exec.clock_wanted(), "the records still wait");
-    exec.vblank(116);
+    exec.vblank(116, [0, 0], true);
     assert!(!exec.clock_wanted());
     assert!(!exec.device_faulted());
 }
@@ -4330,12 +4331,12 @@ fn vblank_reports_highest_applied_seq() {
     with_bos(&mut exec, &[3]);
     let vblank = |seqno: u64, time_us: u64| Completion { kind: CompletionKind::Vblank, context: 1, seqno, status: 0, aux: 0, time_us };
     // No record yet: applied 0.
-    assert_eq!(exec.vblank(100), vblank(0, 100));
+    assert_eq!(exec.vblank(100, [0, 0], true), vblank(0, 100));
     for seq in 1..=3 {
         assert_eq!(exec.handle_record(&display_record(seq, kgpu_scanout(1), &[3]), &[]), None);
     }
-    assert_eq!(exec.vblank(116), vblank(3, 116));
-    assert_eq!(exec.vblank(133), vblank(3, 133), "nothing new: the same seq again");
+    assert_eq!(exec.vblank(116, [0, 0], true), vblank(3, 116));
+    assert_eq!(exec.vblank(133, [0, 0], true), vblank(3, 133), "nothing new: the same seq again");
     // A record the kernel could not have sent (out of order, a BO it does
     // not hold, another CRTC) faults the device.
     for (record, why) in [
@@ -4350,4 +4351,289 @@ fn vblank_reports_highest_applied_seq() {
         assert_eq!(exec.handle_record(&record, &[]), None, "{why}");
         assert!(exec.device_faulted(), "{why}");
     }
+}
+
+
+// --- The presenter (slice 5 Task 8b) ---
+
+/// A display record of `op` naming one CPU BO's READ `extents`.
+fn display_record_cpu(seq: u64, op: wasm_posix_shared::kgpu::DisplayOp, extents: &[Extent]) -> Vec<u8> {
+    let mut payload = [0u8; wasm_posix_shared::kgpu::DISPLAY_OP_MAX_SIZE];
+    let len = op.encode(&mut payload);
+    let specs = [BufferSpec { access: KGPU_ACCESS_READ, bo: 9, extents }];
+    let mut out = vec![0u8; 1 << 16];
+    let n = encode_submission(&mut out, &SubmissionHeader { kind: SubmissionKind::Display, context: 0, seqno: seq },
+        &[], &specs, &payload[..len]).unwrap();
+    out.truncate(n);
+    out
+}
+
+fn cpu_scanout(fourcc: u32, w: u32, h: u32) -> wasm_posix_shared::kgpu::DisplayOp {
+    wasm_posix_shared::kgpu::DisplayOp::Scanout {
+        crtc: 1,
+        source: wasm_posix_shared::kgpu::ScanoutSource::Cpu { buffer: 0, fourcc, pitch: w * 4, offset: 0 },
+        src: [0, 0, w, h],
+        mode: [w, h],
+    }
+}
+
+fn presents(exec: &Executor<RecordingBackend>) -> Vec<crate::backend::Present> {
+    exec.backend().calls.iter().filter_map(|c| match c { Call::Present(p) => Some(*p), _ => None }).collect()
+}
+
+#[test]
+fn presenter_redraws_only_on_change_for_kgpu_bo() {
+    // A still kgpu scanout presents once; a run that writes the BO it
+    // shows, a flip, or a new display size presents again; a run that
+    // writes another BO does not.
+    use crate::backend::{Present, PresentSource};
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    with_bos(&mut exec, &[3, 4, 5]);
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[4]), &[]), None);
+    exec.vblank(100, [0, 0], true);
+    let first = Present { source: PresentSource::Kgpu(4), src: [0, 0, 4, 4], mode: [4, 4], cursor: None, gamma: false,
+        display: [4, 4], viewport: [0, 0, 4, 4] };
+    assert_eq!(presents(&exec), vec![first]);
+    for t in 0..3 {
+        exec.vblank(116 + t, [0, 0], true);
+    }
+    assert_eq!(presents(&exec).len(), 1, "nothing changed");
+    // A window frame drawn into BO 5: not on screen.
+    let s = window_clear(1, 2);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 5)]), &s), vec![]);
+    exec.flush();
+    exec.vblank(200, [0, 0], true);
+    assert_eq!(presents(&exec).len(), 1, "another BO's rendering");
+    // Into BO 4, the scanout: present again.
+    let s = window_clear(2, 2);
+    assert_eq!(handle(&mut exec, &submit_listing(2, 11, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s), vec![]);
+    exec.flush();
+    exec.vblank(216, [0, 0], true);
+    assert_eq!(presents(&exec).len(), 2, "the scanout's BO was rendered");
+    // A flip (to BO 5) and a display size change each present once.
+    assert_eq!(exec.handle_record(&display_record(2, kgpu_scanout(1), &[5]), &[]), None);
+    exec.vblank(233, [0, 0], true);
+    exec.vblank(250, [0, 0], true);
+    exec.vblank(266, [8, 6], true);
+    exec.vblank(283, [8, 6], true);
+    let all = presents(&exec);
+    assert_eq!(all.len(), 4);
+    assert_eq!(all[2].source, PresentSource::Kgpu(5));
+    assert_eq!((all[3].display, all[3].viewport), ([8, 6], [1, 0, 6, 6]), "pillarboxed");
+    assert_eq!(exec.frames_presented(), 4);
+    assert!(!exec.device_faulted());
+}
+
+#[test]
+fn sink_not_ready_keeps_the_change_for_later() {
+    // Review focus 4: with the last frame unacknowledged nothing is
+    // drawn, and the change presents at the first vblank the sink is
+    // ready, once.
+    let mut exec = recording();
+    with_bos(&mut exec, &[4]);
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[4]), &[]), None);
+    for t in 0..3 {
+        exec.vblank(100 + t, [0, 0], false);
+    }
+    assert!(presents(&exec).is_empty());
+    exec.vblank(200, [0, 0], true);
+    exec.vblank(216, [0, 0], true);
+    assert_eq!(presents(&exec).len(), 1);
+}
+
+#[test]
+fn scanout_decode_for_every_addfb2_format() {
+    // Review I7: each primary-plane fourcc has an upload and an unpack
+    // variant, and the variant's reference conversion is
+    // `scanout-format.ts`'s `scanoutRgba` (spot values below).
+    use crate::scanout::{ScanoutDecode as D, fourcc, reduce10, reduce_half, shader};
+    const RGBA8UI: u32 = 0x8d7c;
+    const R16UI: u32 = 0x8234;
+    const R32UI: u32 = 0x8236;
+    const R8: u32 = 0x8229;
+    const RG8: u32 = 0x822b;
+    const RGBA16F: u32 = 0x881a;
+    let table = [
+        (fourcc::XRGB8888, RGBA8UI, 4, shader::BGRX8), (fourcc::ARGB8888, RGBA8UI, 4, shader::BGRX8),
+        (fourcc::XBGR8888, RGBA8UI, 4, shader::RGBX8), (fourcc::ABGR8888, RGBA8UI, 4, shader::RGBX8),
+        (fourcc::RGB565, R16UI, 2, shader::RGB565), (fourcc::R8, R8, 1, shader::UNORM), (fourcc::GR88, RG8, 2, shader::UNORM),
+        (fourcc::XRGB2101010, R32UI, 4, shader::BGR10), (fourcc::ARGB2101010, R32UI, 4, shader::BGR10),
+        (fourcc::XBGR2101010, R32UI, 4, shader::RGB10), (fourcc::ABGR2101010, R32UI, 4, shader::RGB10),
+        (fourcc::XBGR16161616F, RGBA16F, 8, shader::HALF), (fourcc::ABGR16161616F, RGBA16F, 8, shader::HALF),
+    ];
+    assert_eq!(table.len(), D::ALL.len());
+    for (code, internal, bpp, variant) in table {
+        let d = D::from_fourcc(code).unwrap();
+        assert_eq!(d.fourcc(), code);
+        assert_eq!((d.upload().internal_format, d.bytes_per_pixel(), d.shader()), (internal, bpp, variant), "{code:#x}");
+    }
+    assert_eq!(D::from_fourcc(0x3231_5559), None, "YUYV is not a primary-plane format");
+    // Reference values: XRGB bytes B,G,R; RGB565 bit replication; R8 and
+    // GR88 lacking channels 0; 10-bit rounding; halfs clamped, NaN 0.
+    assert_eq!(D::Xrgb8888.rgb(&[1, 2, 3, 4]), [3, 2, 1]);
+    assert_eq!(D::Abgr8888.rgb(&[1, 2, 3, 4]), [1, 2, 3]);
+    assert_eq!(D::Rgb565.rgb(&0xf81fu16.to_le_bytes()), [255, 0, 255]);
+    assert_eq!(D::Rgb565.rgb(&0x0400u16.to_le_bytes()), [0, 130, 0]);
+    assert_eq!(D::R8.rgb(&[77]), [77, 0, 0]);
+    assert_eq!(D::Gr88.rgb(&[5, 6]), [5, 6, 0]);
+    assert_eq!((reduce10(0), reduce10(1023), reduce10(512), reduce10(2)), (0, 255, 128, 0));
+    let word = (1023u32 << 20) | (512 << 10) | 2;
+    assert_eq!(D::Xrgb2101010.rgb(&word.to_le_bytes()), [255, 128, 0]);
+    assert_eq!(D::Xbgr2101010.rgb(&word.to_le_bytes()), [0, 128, 255]);
+    assert_eq!((reduce_half(0x3c00), reduce_half(0x3800), reduce_half(0xbc00), reduce_half(0x7e00), reduce_half(0x7c00)),
+        (255, 128, 0, 0, 255));
+}
+
+#[test]
+fn cpu_scanout_never_copies_into_executor_memory() {
+    // Review I7: a 3840x2160 CPU plane reaches the backend as the BO's
+    // extents, and the executor's heap grows by far less than the plane.
+    use crate::backend::PresentSource;
+    let extents: Vec<Extent> = (0..507u64).map(|i| ext(0x10_0000 + i * 0x2_0000, 0x1_0000)).collect();
+    let mut exec = recording();
+    let record = display_record_cpu(1, cpu_scanout(0x3432_5258, 3840, 2160), &extents);
+    let before = counting::allocated();
+    assert_eq!(exec.handle_record(&record, &[]), None);
+    exec.vblank(100, [0, 0], true);
+    let grown = counting::allocated().saturating_sub(before);
+    assert!(grown < 64 * 1024, "the executor grew by {grown} bytes");
+    let calls = &exec.backend().calls;
+    let upload = calls.iter().find_map(|c| match c { Call::ScanoutUpload { extents, rect, pitch, .. } => Some((extents.len(), *rect, *pitch)), _ => None });
+    assert_eq!(upload, Some((507, [0, 0, 3840, 2160], 3840 * 4)));
+    assert_eq!(presents(&exec)[0].source, PresentSource::Cpu(crate::scanout::ScanoutDecode::Xrgb8888));
+    // A CPU plane presents every vblank (its bytes change without a record).
+    exec.vblank(116, [0, 0], true);
+    assert_eq!(presents(&exec).len(), 2);
+}
+
+/// The bytes the current thread holds allocated (net), for
+/// `cpu_scanout_never_copies_into_executor_memory`.
+mod counting {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    struct Counting;
+
+    std::thread_local! {
+        static NET: Cell<isize> = const { Cell::new(0) };
+    }
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let _ = NET.try_with(|n| n.set(n.get() + layout.size() as isize));
+            unsafe { System.alloc(layout) }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            let _ = NET.try_with(|n| n.set(n.get() - layout.size() as isize));
+            unsafe { System.dealloc(ptr, layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new: usize) -> *mut u8 {
+            let _ = NET.try_with(|n| n.set(n.get() + new as isize - layout.size() as isize));
+            unsafe { System.realloc(ptr, layout, new) }
+        }
+    }
+
+    #[global_allocator]
+    static GLOBAL: Counting = Counting;
+
+    pub fn allocated() -> usize {
+        NET.with(|n| n.get().max(0) as usize)
+    }
+}
+
+#[test]
+fn gamma_lut_upload_on_change_only() {
+    use wasm_posix_shared::kgpu::DisplayOp;
+    let mut exec = recording();
+    with_bos(&mut exec, &[4]);
+    let mut lut = [0u16; 768];
+    for (i, v) in lut.iter_mut().enumerate() {
+        *v = (i as u16).wrapping_mul(311);
+    }
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[4]), &[]), None);
+    assert_eq!(exec.handle_record(&display_record(2, DisplayOp::Gamma { crtc: 1, lut: Some(lut) }, &[]), &[]), None);
+    exec.vblank(100, [0, 0], true);
+    // A cursor move re-presents, without uploading the LUT again.
+    assert_eq!(exec.handle_record(&display_record(3, DisplayOp::Cursor { crtc: 1, buffer: u32::MAX, width: 0,
+        height: 0, x: 1, y: 1, hot_x: 0, hot_y: 0 }, &[]), &[]), None);
+    exec.vblank(116, [0, 0], true);
+    assert_eq!(exec.handle_record(&display_record(4, DisplayOp::Gamma { crtc: 1, lut: None }, &[]), &[]), None);
+    exec.vblank(133, [0, 0], true);
+    let uploads: Vec<_> = exec.backend().calls.iter().filter_map(|c| match c { Call::GammaUpload { lut } => Some(lut.clone()), _ => None }).collect();
+    assert_eq!(uploads, vec![Some(lut.to_vec()), None]);
+    let gammas: Vec<bool> = presents(&exec).iter().map(|p| p.gamma).collect();
+    assert_eq!(gammas, vec![true, true, false]);
+}
+
+#[test]
+fn cursor_composited_with_hotspot() {
+    // The cursor is composited at its DRM position, which is the image's
+    // origin; the hotspot is a hint to virtualized displays and does not
+    // move it (cursor-plane.ts). A CPU cursor is uploaded from its
+    // extents; a kgpu cursor (Task 8a review C1) is sampled from its BO.
+    use crate::backend::{CursorImage, PresentCursor};
+    use wasm_posix_shared::kgpu::DisplayOp;
+    let cursor = DisplayOp::Cursor { crtc: 1, buffer: 0, width: 64, height: 64, x: 10, y: 20, hot_x: 5, hot_y: 7 };
+    let mut exec = recording();
+    with_bos(&mut exec, &[4, 6]);
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[4]), &[]), None);
+    let extents = [ext(0x8000, 64 * 64 * 4)];
+    assert_eq!(exec.handle_record(&display_record_cpu(2, cursor, &extents), &[]), None);
+    exec.vblank(100, [0, 0], true);
+    assert_eq!(presents(&exec)[0].cursor, Some(PresentCursor { image: CursorImage::Cpu, x: 10, y: 20, w: 64, h: 64 }));
+    assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::CursorUpload { width: 64, height: 64, extents } if extents.len() == 1)));
+    assert_eq!(exec.handle_record(&display_record(3, cursor, &[6]), &[]), None);
+    exec.vblank(116, [0, 0], true);
+    assert_eq!(presents(&exec)[1].cursor, Some(PresentCursor { image: CursorImage::Kgpu(6), x: 10, y: 20, w: 64, h: 64 }));
+}
+
+#[test]
+fn presenter_draws_after_the_context_run_is_checked() {
+    // G4, review focus 1: the presenter's device run comes after the
+    // previous context run's check (released and posted), and is checked
+    // itself after its draw.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[4]);
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[4]), &[]), None);
+    let a = first_clear(1);
+    handle(&mut exec, &submit(1, 10, a.len(), &[]), &a);
+    exec.vblank(100, [0, 0], true);
+    let b = exec.backend();
+    let at = b.calls.iter().position(|c| matches!(c, Call::Present(_))).unwrap();
+    assert!(b.checks.contains(&at), "context run checked before the present");
+    assert!(b.releases.contains(&at));
+    assert!(b.checked.iter().any(|&(n, ok)| n == at && ok));
+    assert_eq!(b.checks.last(), Some(&(at + 1)), "device run checked after it");
+}
+
+#[test]
+fn present_failure_faults_device() {
+    // Review I1: a refused present, or a present whose device run fails
+    // its check, faults the device, never a context.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[4]);
+    exec.backend_mut().present_result = Err(-(wasm_posix_shared::Errno::ENOMEM as i32));
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[4]), &[]), None);
+    exec.vblank(100, [0, 0], true);
+    assert!(exec.device_faulted());
+
+    let mut exec = recording();
+    with_bos(&mut exec, &[4]);
+    exec.backend_mut().raise_on = Some(|c| matches!(c, Call::Present(_)).then_some(0x0505));
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[4]), &[]), None);
+    exec.vblank(100, [0, 0], true);
+    assert!(exec.device_faulted());
+}
+
+#[test]
+fn letterbox_keeps_the_mode_aspect() {
+    use crate::backend::letterbox;
+    assert_eq!(letterbox([640, 480], [640, 480]), [0, 0, 640, 480]);
+    assert_eq!(letterbox([640, 480], [1280, 960]), [0, 0, 1280, 960]);
+    assert_eq!(letterbox([640, 480], [1000, 480]), [180, 0, 640, 480], "pillarbox");
+    assert_eq!(letterbox([1920, 1080], [1000, 1000]), [0, 218, 1000, 563], "letterbox");
 }

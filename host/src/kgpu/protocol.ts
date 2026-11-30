@@ -78,8 +78,11 @@ export interface GpuWorkerInit {
    * `WEBGL_lose_context.loseContext()` once it has handled `n` records,
    * so a spec can show a real renderer loss, reset and restart.
    * `stopVblanks` keeps the display's vblank clock stopped, so a test can
-   * hold a commit (and its out-fence) pending. */
-  testHooks?: { loseContextAfter?: number; stopVblanks?: boolean };
+   * hold a commit (and its out-fence) pending. `stalledFrames` gives the
+   * worker a `requestAnimationFrame` that never calls back, as a hidden
+   * page's is (Task 8b, review M1), so the clock's absent-frame timer
+   * must keep vblanks at the mode's rate. */
+  testHooks?: { loseContextAfter?: number; stopVblanks?: boolean; stalledFrames?: boolean };
 }
 
 export type GpuWorkerReport =
@@ -120,4 +123,44 @@ export interface KgpuReadback {
    * dropped or a reordered readback faults the session instead of letting
    * a completion's `aux` count the wrong bytes (Task 2 review M1). */
   ordinal: number;
+}
+
+/**
+ * The presenter's frames (Rust GPU slice 5 Task 8b, ruling G2), on the
+ * session port. The GPU worker posts each frame its executor drew, with
+ * `bitmap` transferred (`transferToImageBitmap()` of its canvas, or null
+ * over the null backend); `KgpuHost` relays it to the embedder's
+ * `gpuDisplay.port`, where `attachKgpuDisplaySink` shows it and
+ * acknowledges it, and relays the acknowledgement back. The executor
+ * draws no new frame while one is unacknowledged, so frames are skipped,
+ * never queued (review focus 4).
+ *
+ * WHY a relay through the kernel worker rather than the page's canvas
+ * transferred into the GPU worker: the display must outlive a GPU worker
+ * (reset and restart, ruling G6), and the kernel worker can drop a failed
+ * session's frames (G5) (Open decision 3).
+ */
+export const KGPU_FRAME = "frame" as const;
+export const KGPU_FRAME_ACK = "frame-ack" as const;
+/** `KgpuHost` -> GPU worker: the display's size in device pixels, from
+ * `setKmsDisplaySize` (0 x 0 until one is reported: the mode's size). */
+export const KGPU_DISPLAY_SIZE = "display-size" as const;
+
+export interface KgpuFrameMessage {
+  type: typeof KGPU_FRAME;
+  /** This session's frame count (mod 2^32); the acknowledgement names it. */
+  sequence: number;
+  bitmap: ImageBitmap | null;
+  width: number;
+  height: number;
+  /** How long the vblank's executor call took, composing included, µs. */
+  drawUs: number;
+  /** When the frame was taken, as `performance.timeOrigin + now()` ms, so
+   * the sink can measure the relay (Open decision 3). */
+  capturedAt: number;
+}
+
+export interface KgpuFrameAck {
+  type: typeof KGPU_FRAME_ACK;
+  sequence: number;
 }

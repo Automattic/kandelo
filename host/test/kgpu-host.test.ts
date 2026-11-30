@@ -1165,7 +1165,11 @@ describe('kgpu run checks', () => {
     expect(bound.elements).toHaveLength(2);
     expect(bound.elements[1]).toBeNull();
     expect(bound.textures).toEqual([]);
-    expect([bound.drawFramebuffer, bound.readFramebuffer, bound.renderbuffer, bound.activeUnit]).toEqual([null, null, null, 0]);
+    // The framebuffer binding is the backend's incomplete sentinel, never
+    // the default framebuffer the presenter draws into (Task 8b).
+    expect(bound.drawFramebuffer).toEqual({ color: null, depth: null, stencil: null, deleted: false });
+    expect(bound.readFramebuffer).toBe(bound.drawFramebuffer);
+    expect([bound.renderbuffer, bound.activeUnit]).toEqual([null, 0]);
     w.close();
   }, 120_000);
 

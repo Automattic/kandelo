@@ -234,6 +234,8 @@ export interface InitMessage {
     gpuTestHooks?: { loseContextAfter?: number };
     /** `BrowserKernelOptions.gpuDisplay` was given: a kgpu display machine. */
     gpuDisplay?: boolean;
+    /** Its `port` (transferred): where the presenter's frames go (Task 8b). */
+    gpuDisplayPort?: MessagePort;
     maxWorkers: number;
     maxMemoryPages: number;
     /** Ceiling for the kernel's own wasm address space, in 64 KiB pages. */

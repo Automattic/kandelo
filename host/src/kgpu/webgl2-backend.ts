@@ -66,6 +66,7 @@
 import {
   DRAW_FLAGS, EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOTSUP, EPROTO, INITIAL_DRAW_STATE, type KgpuBackend,
   type KgpuDrawState, encodeDrawState,
+  type KgpuFrame,
 } from "./backend.ts";
 
 // WebGL 2 enumerants (the WebGL 2 specification's values), named here so the
@@ -125,6 +126,16 @@ const GL = {
   SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
   SYNC_STATUS: 0x9114,
   SIGNALED: 0x9119,
+  RGBA8UI: 0x8d7c,
+  RGBA_INTEGER: 0x8d99,
+  RED_INTEGER: 0x8d94,
+  R16UI: 0x8234,
+  UNSIGNED_SHORT: 0x1403,
+  TEXTURE_MAG_FILTER: 0x2800,
+  TEXTURE_WRAP_S: 0x2802,
+  TEXTURE_WRAP_T: 0x2803,
+  CLAMP_TO_EDGE: 0x812f,
+  TRIANGLES: 0x0004,
 } as const;
 
 /** The subset of `WebGL2RenderingContext` the backend uses. */
@@ -381,6 +392,9 @@ export function createOffscreenWebgl2(): KgpuWebgl2Context | null {
 export interface Webgl2BackendOptions {
   /** `GpuWorkerInit.checkEachCall`. */
   checkEachCall?: boolean;
+  /** A display machine's worker (`GpuWorkerInit.display`): the present
+   * program starts compiling at once, not at the first frame. */
+  display?: boolean;
 }
 
 export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: () => void,
@@ -404,6 +418,18 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     onLost?.();
   });
   const isLost = () => lost || gl.isContextLost();
+  /** The framebuffer GL holds whenever no kgpu target is bound: an object
+   * with no attachments, so incomplete (Task 8b, the Task 3 concern).
+   * WHY not null: null is the default framebuffer, which the presenter
+   * draws each frame into, and all kgpu contexts share it. A bind WebGL
+   * refuses leaves the previous binding, so if that were null a refused
+   * guest bind would let the run draw into, or read back, the display.
+   * With this bound instead, any clear, draw, read or copy the run makes
+   * after a refused bind fails with INVALID_FRAMEBUFFER_OPERATION, which
+   * the run's check reports, and touches nothing. Only `present` binds
+   * null, and binds this again before it returns. */
+  const sentinel = gl.createFramebuffer();
+  gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
   /** The executor's fences: id -> WebGLSync. */
   const fences = new Map<number, unknown>();
   /** Each kgpu BO's storage (slice 5 ruling G9), by kernel BO id: a
@@ -429,8 +455,8 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   const held = {
     program: null as unknown,
     vertexArray: null as unknown,
-    drawFramebuffer: null as unknown,
-    readFramebuffer: null as unknown,
+    drawFramebuffer: sentinel as unknown,
+    readFramebuffer: sentinel as unknown,
     renderbuffer: null as unknown,
     buffers: new Map<number, unknown>(),
     /** Each vertex array object's ELEMENT_ARRAY_BUFFER binding. */
@@ -518,9 +544,14 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     for (const [key, t] of held.textures) if (t === texture) held.textures.delete(key);
   };
   const deleteFramebuffer = (framebuffer: unknown) => {
+    // Deleting a bound framebuffer binds the default one (ES 3.0.6
+    // §4.4.1): bind the sentinel again instead.
+    const bound = held.drawFramebuffer === framebuffer || held.readFramebuffer === framebuffer;
     gl.deleteFramebuffer(framebuffer);
-    if (held.drawFramebuffer === framebuffer) held.drawFramebuffer = null;
-    if (held.readFramebuffer === framebuffer) held.readFramebuffer = null;
+    if (bound) {
+      gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
+      held.drawFramebuffer = held.readFramebuffer = sentinel;
+    }
   };
   const deleteRenderbuffer = (renderbuffer: unknown) => {
     gl.deleteRenderbuffer(renderbuffer);
@@ -726,6 +757,185 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   };
   /** GL error flags `checkEachCall` read after a call, oldest first, which
    * `getError` answers before asking GL again. */
+  // --- The presenter (slice 5 Task 8b) ---------------------------------
+  //
+  // One frame: the primary plane, the cursor and the gamma LUT composed by
+  // one fragment shader into the default framebuffer, the display, every
+  // pixel of it, then taken with `transferToImageBitmap` in the same call,
+  // so nothing a frame drew survives into the next (a new drawing buffer
+  // replaces the taken one) and nothing else ever draws there (the
+  // sentinel above). The executor decided every argument: what is shown,
+  // the unpack variant, the viewport. The shader holds the conversions to
+  // `host/src/dri/scanout-format.ts`, `kms-gamma.ts` and `cursor-plane.ts`
+  // bit for bit, in integer arithmetic.
+  const PRESENT_VERTEX = `#version 300 es
+void main() {
+  vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+}`;
+  const PRESENT_FRAGMENT = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp usampler2D;
+precision highp sampler2D;
+uniform usampler2D uPlaneU;
+uniform sampler2D uPlaneF;
+uniform usampler2D uCursorU;
+uniform sampler2D uCursorF;
+uniform usampler2D uLut;
+// 0 black, else crate::scanout::shader (1 BGRX8 ... 8 a kgpu BO).
+uniform int uSource;
+uniform ivec4 uSrc;
+uniform ivec2 uMode;
+uniform ivec4 uViewport;
+uniform int uDisplayHeight;
+uniform int uCursor;
+uniform ivec4 uCursorRect;
+uniform int uGamma;
+out vec4 fragColor;
+uint reduce10(uint v) { return (v * 510u + 1023u) / 2046u; }
+uint reduceHalf(float x) { return isnan(x) ? 0u : uint(floor(clamp(x, 0.0, 1.0) * 255.0 + 0.5)); }
+uint unorm8(float x) { return uint(floor(x * 255.0 + 0.5)); }
+uvec3 plane(ivec2 t) {
+  if (uSource == 1) { uvec4 b = texelFetch(uPlaneU, t, 0); return uvec3(b.b, b.g, b.r); }
+  if (uSource == 2) { return texelFetch(uPlaneU, t, 0).rgb; }
+  if (uSource == 3) {
+    uint w = texelFetch(uPlaneU, t, 0).r;
+    uint r = w >> 11u, g = (w >> 5u) & 63u, b = w & 31u;
+    return uvec3((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
+  }
+  if (uSource == 4) { vec4 f = texelFetch(uPlaneF, t, 0); return uvec3(unorm8(f.r), unorm8(f.g), 0u); }
+  if (uSource == 5 || uSource == 6) {
+    uint w = texelFetch(uPlaneU, t, 0).r;
+    uint low = reduce10(w & 1023u), mid = reduce10((w >> 10u) & 1023u), high = reduce10((w >> 20u) & 1023u);
+    return uSource == 5 ? uvec3(high, mid, low) : uvec3(low, mid, high);
+  }
+  if (uSource == 7) { vec4 f = texelFetch(uPlaneF, t, 0); return uvec3(reduceHalf(f.r), reduceHalf(f.g), reduceHalf(f.b)); }
+  vec4 f = texelFetch(uPlaneF, t, 0);
+  return uvec3(unorm8(f.r), unorm8(f.g), unorm8(f.b));
+}
+uint lut(uint v, int channel) { return min(255u, (texelFetch(uLut, ivec2(int(v), channel), 0).r + 128u) >> 8u); }
+void main() {
+  int x = int(gl_FragCoord.x), y = uDisplayHeight - 1 - int(gl_FragCoord.y);
+  if (x < uViewport.x || y < uViewport.y || x >= uViewport.x + uViewport.z || y >= uViewport.y + uViewport.w) {
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+  // Display pixel -> mode pixel -> plane texel, each nearest.
+  int mx = ((x - uViewport.x) * uMode.x * 2 + uMode.x) / (uViewport.z * 2);
+  int my = ((y - uViewport.y) * uMode.y * 2 + uMode.y) / (uViewport.w * 2);
+  uvec3 c = uvec3(0u);
+  if (uSource != 0) {
+    c = plane(ivec2(uSrc.x + (mx * uSrc.z * 2 + uSrc.z) / (uMode.x * 2), uSrc.y + (my * uSrc.w * 2 + uSrc.w) / (uMode.y * 2)));
+  }
+  if (uCursor != 0) {
+    ivec2 p = ivec2(mx, my) - uCursorRect.xy;
+    if (p.x >= 0 && p.y >= 0 && p.x < uCursorRect.z && p.y < uCursorRect.w) {
+      uvec4 s;
+      if (uCursor == 1) { uvec4 b = texelFetch(uCursorU, p, 0); s = uvec4(b.b, b.g, b.r, b.a); }
+      else { vec4 f = texelFetch(uCursorF, p, 0); s = uvec4(unorm8(f.r), unorm8(f.g), unorm8(f.b), unorm8(f.a)); }
+      // round(src + dst * (255 - a) / 255), premultiplied source-over.
+      c = min(uvec3(255u), (2u * (s.rgb * 255u + c * (255u - s.a)) + 255u) / 510u);
+    }
+  }
+  if (uGamma != 0) c = uvec3(lut(c.r, 0), lut(c.g, 1), lut(c.b, 2));
+  fragColor = vec4(vec3(c) / 255.0, 1.0);
+}`;
+  interface Presenter {
+    program: unknown;
+    vertexArray: unknown;
+    sampler: unknown;
+    uniforms: Map<string, unknown>;
+    /** Units 0-4: plane (integer), plane (float), cursor (integer),
+     * cursor (float), LUT. Each holds a 1x1 texture of its kind until a
+     * real one is uploaded, so every sampler the shader declares is
+     * complete. */
+    plane: unknown;
+    planeKind: "u" | "f";
+    /** The plane texture's storage (`internal:width:height`), so a plane
+     * of the same shape is re-specified in place each vblank. */
+    planeShape: string;
+    cursor: unknown;
+    cursorShape: string;
+    lut: unknown;
+    dummyU: unknown;
+    dummyF: unknown;
+  }
+  let presenter: Presenter | null = null;
+  let taken: KgpuFrame | null = null;
+  let warnedNoCanvas = false;
+  const presentCanvas = canvas as unknown as {
+    width: number; height: number; transferToImageBitmap?: () => ImageBitmap;
+  } | null;
+  const ownTexture = (internalFormat: number, format: number, type: number, width: number, height: number,
+    pixels: ArrayBufferView | null): unknown => {
+    const texture = gl.createTexture();
+    if (!texture) return null;
+    gl.bindTexture(GL.TEXTURE_2D, texture);
+    gl.texImage2D(GL.TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, pixels);
+    gl.bindTexture(GL.TEXTURE_2D, null);
+    return texture;
+  };
+  /** The present program's compile and link, issued without asking for
+   * their status, so the driver can finish them in the background before
+   * the first frame asks (WHY: a first frame that compiles stalled the
+   * GPU worker's vblanks by about 400 ms in Chromium). */
+  let compiling: { vertex: unknown; fragment: unknown; program: unknown } | null = null;
+  const beginPresenterCompile = () => {
+    if (compiling) return compiling;
+    const vertex = gl.createShader(GL.VERTEX_SHADER), fragment = gl.createShader(GL.FRAGMENT_SHADER);
+    const program = gl.createProgram();
+    if (!vertex || !fragment || !program) return null;
+    for (const [shader, source] of [[vertex, PRESENT_VERTEX], [fragment, PRESENT_FRAGMENT]] as const) {
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    compiling = { vertex, fragment, program };
+    return compiling;
+  };
+  const ensurePresenter = (): Presenter | number => {
+    if (presenter) return presenter;
+    const begun = beginPresenterCompile();
+    if (!begun) return -ENOMEM;
+    const { vertex, fragment, program } = begun;
+    for (const shader of [vertex, fragment]) {
+      if (!gl.getShaderParameter(shader, GL.COMPILE_STATUS)) {
+        console.error(`kgpu: the present shader did not compile: ${gl.getShaderInfoLog(shader)}`);
+        return -EIO;
+      }
+    }
+    gl.deleteShader(vertex);
+    gl.deleteShader(fragment);
+    if (!gl.getProgramParameter(program, GL.LINK_STATUS)) {
+      console.error(`kgpu: the present program did not link: ${gl.getProgramInfoLog(program)}`);
+      return -EIO;
+    }
+    const uniforms = new Map<string, unknown>();
+    for (const name of ["uPlaneU", "uPlaneF", "uCursorU", "uCursorF", "uLut", "uSource", "uSrc", "uMode",
+      "uViewport", "uDisplayHeight", "uCursor", "uCursorRect", "uGamma"]) {
+      uniforms.set(name, gl.getUniformLocation(program, name));
+    }
+    const sampler = gl.createSampler();
+    const vertexArray = gl.createVertexArray();
+    const dummyU = ownTexture(GL.RGBA8UI, GL.RGBA_INTEGER, GL.UNSIGNED_BYTE, 1, 1, new Uint8Array(4));
+    const dummyF = ownTexture(GL.RGBA8, GL.RGBA, GL.UNSIGNED_BYTE, 1, 1, new Uint8Array(4));
+    if (!sampler || !vertexArray || !dummyU || !dummyF) return -ENOMEM;
+    for (const [pname, value] of [[GL.TEXTURE_MIN_FILTER, GL.NEAREST], [GL.TEXTURE_MAG_FILTER, GL.NEAREST],
+      [GL.TEXTURE_WRAP_S, GL.CLAMP_TO_EDGE], [GL.TEXTURE_WRAP_T, GL.CLAMP_TO_EDGE]]) {
+      gl.samplerParameteri(sampler, pname, value);
+    }
+    presenter = { program, vertexArray, sampler, uniforms, plane: dummyU, planeKind: "u", planeShape: "", cursor: dummyU,
+      cursorShape: "", lut: dummyU, dummyU, dummyF };
+    return presenter;
+  };
+  /** Replace one of the presenter's own textures (never a context's). */
+  const replace = (old: unknown, next: unknown, p: Presenter) => {
+    if (old !== p.dummyU && old !== p.dummyF && old !== next) gl.deleteTexture(old);
+    return next;
+  };
+  if (options.display === true && !isLost()) beginPresenterCompile();
   const flags: number[] = [];
   const backend: KgpuBackend = {
     getError() {
@@ -760,9 +970,10 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
       if (units || held.activeUnit !== 0) gl.activeTexture(GL.TEXTURE0);
       for (const [unit, sampler] of held.samplers) if (sampler !== null) gl.bindSampler(unit, null);
       held.samplers.clear();
-      if (held.drawFramebuffer !== null || held.readFramebuffer !== null) gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+      if (held.drawFramebuffer !== sentinel || held.readFramebuffer !== sentinel) gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
       if (held.renderbuffer !== null) gl.bindRenderbuffer(GL.RENDERBUFFER, null);
-      held.program = held.vertexArray = held.drawFramebuffer = held.readFramebuffer = held.renderbuffer = null;
+      held.program = held.vertexArray = held.renderbuffer = null;
+      held.drawFramebuffer = held.readFramebuffer = sentinel;
       held.elements.delete(null);
       if (uploadVertexArray) held.elements.delete(uploadVertexArray);
       held.buffers.clear();
@@ -991,7 +1202,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
         result = -ENOTSUP;
       }
       gl.framebufferTexture2D(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, null, 0);
-      bindFramebuffer(GL.FRAMEBUFFER, null);
+      bindFramebuffer(GL.FRAMEBUFFER, sentinel);
       return result;
     },
     textureParam(context, name, pname, value) {
@@ -1438,7 +1649,7 @@ ${fragment}`);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(GL.COLOR_BUFFER_BIT);
       gl.framebufferTexture2D(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, null, 0);
-      bindFramebuffer(GL.FRAMEBUFFER, null);
+      bindFramebuffer(GL.FRAMEBUFFER, sentinel);
       return 0;
     },
     textureFromBo(context, name, bo) {
@@ -1462,6 +1673,128 @@ ${fragment}`);
       state.renderbufferSiblings.set(name, bo);
       return 0;
     },
+    scanoutUpload(pixels, internalFormat, format, type, width, height) {
+      if (isLost()) return -EIO;
+      const p = ensurePresenter();
+      if (typeof p === "number") return p;
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      const shape = `${internalFormat}:${width}:${height}`;
+      if (shape === p.planeShape) {
+        gl.bindTexture(GL.TEXTURE_2D, p.plane);
+        gl.texSubImage2D(GL.TEXTURE_2D, 0, 0, 0, width, height, format, type, pixels);
+        gl.bindTexture(GL.TEXTURE_2D, null);
+        return 0;
+      }
+      const texture = ownTexture(internalFormat, format, type, width, height, pixels);
+      if (!texture) return -ENOMEM;
+      p.plane = replace(p.plane, texture, p);
+      p.planeShape = shape;
+      p.planeKind = format === GL.RED_INTEGER || format === GL.RGBA_INTEGER ? "u" : "f";
+      return 0;
+    },
+    cursorUpload(pixels, width, height) {
+      if (isLost()) return -EIO;
+      const p = ensurePresenter();
+      if (typeof p === "number") return p;
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      const shape = `${width}:${height}`;
+      if (shape === p.cursorShape) {
+        gl.bindTexture(GL.TEXTURE_2D, p.cursor);
+        gl.texSubImage2D(GL.TEXTURE_2D, 0, 0, 0, width, height, GL.RGBA_INTEGER, GL.UNSIGNED_BYTE, pixels);
+        gl.bindTexture(GL.TEXTURE_2D, null);
+        return 0;
+      }
+      const texture = ownTexture(GL.RGBA8UI, GL.RGBA_INTEGER, GL.UNSIGNED_BYTE, width, height, pixels);
+      if (!texture) return -ENOMEM;
+      p.cursor = replace(p.cursor, texture, p);
+      p.cursorShape = shape;
+      return 0;
+    },
+    gammaUpload(lut) {
+      if (isLost()) return -EIO;
+      const p = ensurePresenter();
+      if (typeof p === "number") return p;
+      if (lut === null) {
+        p.lut = replace(p.lut, p.dummyU, p);
+        return 0;
+      }
+      if (lut.length !== 768) return -EINVAL;
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      const texture = ownTexture(GL.R16UI, GL.RED_INTEGER, GL.UNSIGNED_SHORT, 256, 3, lut);
+      if (!texture) return -ENOMEM;
+      p.lut = replace(p.lut, texture, p);
+      return 0;
+    },
+    present(frame) {
+      if (isLost()) return -EIO;
+      if (!presentCanvas || typeof presentCanvas.transferToImageBitmap !== "function") {
+        // A renderer with nothing to show on (a Node embedder's test
+        // double): no frame, said once.
+        if (!warnedNoCanvas) console.error("kgpu: the renderer has no canvas to present on");
+        warnedNoCanvas = true;
+        return 0;
+      }
+      const p = ensurePresenter();
+      if (typeof p === "number") return p;
+      const kgpuTexture = (bo: number) => bos.get(bo)?.texture;
+      const plane = frame.source === 1 ? kgpuTexture(frame.sourceArg) : p.plane;
+      const cursor = frame.cursor === 2 ? kgpuTexture(frame.cursorBo) : p.cursor;
+      if (plane === undefined || cursor === undefined) return -ENOENT;
+      const [width, height] = frame.display;
+      if (presentCanvas.width !== width) presentCanvas.width = width;
+      if (presentCanvas.height !== height) presentCanvas.height = height;
+      // A clean slate: no context's binding survives into the frame, and
+      // the frame's bindings are released after it.
+      backend.releaseBindings();
+      held.fixed = null;
+      gl.bindFramebuffer(GL.FRAMEBUFFER, null);
+      gl.viewport(0, 0, width, height);
+      for (const cap of [GL.SCISSOR_TEST, GL.BLEND, GL.DEPTH_TEST, GL.STENCIL_TEST, GL.CULL_FACE, GL.DITHER,
+        GL.SAMPLE_ALPHA_TO_COVERAGE, GL.SAMPLE_COVERAGE, GL.POLYGON_OFFSET_FILL]) gl.disable(cap);
+      gl.colorMask(true, true, true, true);
+      gl.useProgram(p.program);
+      gl.bindVertexArray(p.vertexArray);
+      const units: [string, unknown][] = [
+        ["uPlaneU", frame.source !== 1 && p.planeKind === "u" ? plane : p.dummyU],
+        ["uPlaneF", frame.source === 1 || p.planeKind === "f" ? plane : p.dummyF],
+        ["uCursorU", frame.cursor === 1 ? cursor : p.dummyU],
+        ["uCursorF", frame.cursor === 2 ? cursor : p.dummyF],
+        ["uLut", frame.gamma ? p.lut : p.dummyU],
+      ];
+      units.forEach(([name, texture], unit) => {
+        gl.activeTexture(GL.TEXTURE0 + unit);
+        gl.bindTexture(GL.TEXTURE_2D, texture);
+        gl.bindSampler(unit, p.sampler);
+        gl.uniform1iv(p.uniforms.get(name), Int32Array.of(unit));
+      });
+      const source = frame.source === 0 ? 0 : frame.source === 1 ? 8 : frame.sourceArg;
+      gl.uniform1iv(p.uniforms.get("uSource"), Int32Array.of(source));
+      gl.uniform4iv(p.uniforms.get("uSrc"), Int32Array.from(frame.src));
+      gl.uniform2iv(p.uniforms.get("uMode"), Int32Array.from(frame.mode.map(v => Math.max(v, 1))));
+      gl.uniform4iv(p.uniforms.get("uViewport"), Int32Array.from(frame.viewport));
+      gl.uniform1iv(p.uniforms.get("uDisplayHeight"), Int32Array.of(height));
+      gl.uniform1iv(p.uniforms.get("uCursor"), Int32Array.of(frame.cursor));
+      gl.uniform4iv(p.uniforms.get("uCursorRect"), Int32Array.from(frame.cursorRect));
+      gl.uniform1iv(p.uniforms.get("uGamma"), Int32Array.of(frame.gamma ? 1 : 0));
+      gl.drawArrays(GL.TRIANGLES, 0, 3);
+      // Taken in the same call: the default framebuffer starts the next
+      // frame as a fresh drawing buffer, and holds nothing in between.
+      taken = { bitmap: presentCanvas.transferToImageBitmap(), width, height };
+      for (let unit = 4; unit >= 0; unit--) {
+        gl.activeTexture(GL.TEXTURE0 + unit);
+        gl.bindTexture(GL.TEXTURE_2D, null);
+        gl.bindSampler(unit, null);
+      }
+      gl.useProgram(null);
+      gl.bindVertexArray(null);
+      gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
+      return 1;
+    },
+    takeFrame() {
+      const frame = taken;
+      taken = null;
+      return frame;
+    },
     getParameter(pname, index) {
       const value = gl.getParameter(pname);
       if (typeof value === "number" || typeof value === "boolean") return index === 0 ? Number(value) : NaN;
@@ -1477,7 +1810,8 @@ ${fragment}`);
     // kept for the executor's next drain, and a status-returning call
     // answers -EPROTO, so the executor checks the run there and its
     // diagnostic names this call (crates/gpu-executor `fail`).
-    const exempt = new Set(["getError", "releaseBindings", "forgetState", "isLost", "getParameter", "fenceStatus", "fenceDelete"]);
+    const exempt = new Set(["getError", "releaseBindings", "forgetState", "isLost", "getParameter", "fenceStatus", "fenceDelete",
+      "takeFrame"]);
     const calls = backend as unknown as Record<string, (...args: unknown[]) => unknown>;
     for (const name of Object.keys(calls)) {
       if (exempt.has(name)) continue;

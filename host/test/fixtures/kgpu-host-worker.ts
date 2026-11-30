@@ -96,10 +96,26 @@ async function execute() {
   const exits = new Map<number, (code: number) => void>();
   // The Node kernel worker's own configuration, with the factory standing
   // in for the embedder's and the GPU worker wrapped for holding.
-  const kgpu = { ...nodeKgpuConfig(renderer === 'webgl2' ? workerData.webgl2Factory : undefined, display), createWorker: createGpuWorker,
+  // `workerData.sink` (slice 5 Task 8b): the display port's far end
+  // counts the frames relayed to it, and acknowledges each ('ack') or none
+  // ('never-ack'); without it the machine has no display port.
+  const sinkFrames: { sequence: number; width: number; bitmap: boolean }[] = [];
+  let displayPort: MessagePort | undefined;
+  if (workerData.sink === 'ack' || workerData.sink === 'never-ack') {
+    const channel = new MessageChannel();
+    displayPort = channel.port1 as unknown as MessagePort;
+    channel.port2.on('message', (m: { sequence: number; width: number; bitmap: unknown }) => {
+      sinkFrames.push({ sequence: m.sequence, width: m.width, bitmap: m.bitmap !== null });
+      if (workerData.sink === 'ack') channel.port2.postMessage({ type: 'frame-ack', sequence: m.sequence });
+    });
+    channel.port2.unref();
+  }
+  const kgpu = { ...nodeKgpuConfig(renderer === 'webgl2' ? workerData.webgl2Factory : undefined, display, displayPort),
+    createWorker: createGpuWorker,
     // `run-display-novblank`: the GPU worker sends no vblanks, so a flip
     // and its out-fence stay pending (slice 5 Task 7 review M6).
-    ...(scenario === 'run-display-novblank' ? { testHooks: { stopVblanks: true } } : {}) };
+    ...(scenario === 'run-display-novblank' ? { testHooks: { stopVblanks: true } }
+      : workerData.testHooks ? { testHooks: workerData.testHooks } : {}) };
   const kernel = new CentralizedKernelWorker({
     maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
   }, new NodePlatformIO(), {
@@ -179,6 +195,7 @@ async function execute() {
     // A program that forks prints from each process; the launched one
     // first, then its children in pid order.
     result.outputs = [...stdout.entries()].sort(([a], [b]) => a - b).map(([, text]) => text);
+    result.sinkFrames = sinkFrames;
   } else if (scenario === 'run-crash') {
     // The program's first readback pins its buffer and parks in the wait;
     // the held GPU worker never answers it, and is then killed.

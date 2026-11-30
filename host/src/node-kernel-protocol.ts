@@ -151,6 +151,8 @@ export interface InitMessage {
     kgpuWebGL2Factory?: string;
     /** `NodeKernelHostOptions.kgpuDisplay` was given: a kgpu display machine. */
     kgpuDisplay?: boolean;
+    /** Its `port` (transferred), if any: where frames go (Task 8b). */
+    kgpuDisplayPort?: MessagePort;
     maxWorkers: number;
     maxPages?: number;
     kernelMaxPages?: number;

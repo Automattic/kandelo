@@ -611,6 +611,54 @@ describe("WebGL 2 backend", () => {
     expect(backend.createSurface(1, 2, 4, 4, 0, 0)).toBe(-EIO);
   });
 
+  it("refused_bind_never_reaches_the_display", () => {
+    // Task 8b (the Task 3 concern): the presenter draws into the default
+    // framebuffer, shared by every context, so nothing else may. Between
+    // runs GL holds an incomplete sentinel framebuffer, never the default
+    // one: a guest bind WebGL refuses (here, of a framebuffer deleted
+    // behind the backend's back) leaves the sentinel, so the run's clear,
+    // draw target and readPixels fail with INVALID_FRAMEBUFFER_OPERATION,
+    // which the run's check reports, and touch no presented frame.
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const gl = context.gl as any;
+    const made: unknown[] = [];
+    const create = gl.createFramebuffer.bind(gl);
+    gl.createFramebuffer = () => { const f = create(); made.push(f); return f; };
+    const binds: unknown[] = [];
+    const bind = gl.bindFramebuffer.bind(gl);
+    gl.bindFramebuffer = (target: number, f: unknown) => { binds.push(f); bind(target, f); };
+    const backend = createWebgl2Backend(context, () => {});
+    const sentinel = made[0];
+    expect(gl.bindings().drawFramebuffer).toBe(sentinel);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createSurface(1, 1, 4, 4, 0, 0)).toBe(0);
+    backend.bindSurface(1, 1);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    expect(backend.getError()).toBe(0);
+    backend.releaseBindings();
+    expect(gl.bindings().drawFramebuffer).toBe(sentinel);
+    // The surface's framebuffer goes away under the backend: binding it
+    // is refused (INVALID_OPERATION, the flag the run's check finds), and
+    // the sentinel stays bound, incomplete, so the clear and the read
+    // that follow reach no image.
+    gl.deleteFramebuffer(made[1]);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    expect(backend.getError()).toBe(0x0502);
+    expect(gl.bindings().drawFramebuffer).toBe(sentinel);
+    expect(gl.checkFramebufferStatus(0x8ca9)).not.toBe(0x8cd5);
+    const out = new Uint8Array(4 * 4 * 4);
+    // The binding cache still names the refused bind (the executor clears
+    // it after the failed check), so the read goes to the sentinel as it
+    // is: INVALID_FRAMEBUFFER_OPERATION, and nothing is read.
+    backend.readPixels(1, 0, 0, 4, 4, out);
+    expect(backend.getError()).toBe(0x0506);
+    expect(gl.bindings().readFramebuffer).toBe(sentinel);
+    expect(gl.checkFramebufferStatus(0x8ca8)).not.toBe(0x8cd5);
+    expect(out.every(b => b === 0)).toBe(true);
+    // Nothing but the presenter ever binds the default framebuffer.
+    expect(binds.includes(null)).toBe(false);
+  });
+
   it("bo_storage_is_zeroed_device_storage_left_unbound", () => {
     // Slice 5 ruling G9: an RGBA8 or RGB8 texture per kgpu BO, zeroed, in
     // no context's table, and never left bound for a context run.

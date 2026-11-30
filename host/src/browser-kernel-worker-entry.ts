@@ -1176,7 +1176,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       glAudit: parseGlAuditMode(msg.config.glAudit),
       // The kgpu GPU worker: a renderer only with an executor URL and
       // OffscreenCanvas (kgpu-browser.ts).
-      kgpu: browserKgpuConfig(msg.config.gpuExecutorUrl, msg.config.gpuTestHooks, msg.config.gpuDisplay === true),
+      kgpu: browserKgpuConfig(msg.config.gpuExecutorUrl, msg.config.gpuTestHooks, msg.config.gpuDisplay === true,
+        msg.config.gpuDisplayPort),
     },
     io,
     {
