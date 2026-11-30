@@ -135,6 +135,12 @@ pub(crate) struct ImagePlan<'a> {
     /// The texture the last `TextureOrphan` gave fresh storage, while only
     /// `TextureKeep`s of it follow.
     pub orphan: Option<u32>,
+    /// Indices of the `TextureFromImage` and `TextureFromBo` commands whose
+    /// texture was an image's source just before: if the sibling gets zero
+    /// storage (a dead image, a BO with no storage), the source must first
+    /// move to fresh storage, or the zeros would land in the image's
+    /// shared storage (Task 12 review M1).
+    pub sources: Vec<usize>,
 }
 
 /// The device side planning reads.
@@ -330,6 +336,9 @@ pub(crate) fn apply_image(
             if !found.texture_sibling_ok() {
                 return Err(EINVAL);
             }
+            if matches!(plan.role((fb::TEXTURE, texture)), Some(Role::Source(_))) {
+                ImagePlan::push(&mut plan.sources, index)?;
+            }
             plan.set_role((fb::TEXTURE, texture), Some(Role::Sibling(key)));
             ImagePlan::push(&mut plan.resolved, (index, key))?;
         }
@@ -371,7 +380,13 @@ pub(crate) fn apply_image(
                 plan.set_role((fb::TEXTURE, texture), None);
             }
         }
-        Command::TextureFromBo { texture, .. } | Command::TextureDestroy { texture } => {
+        Command::TextureFromBo { texture, .. } => {
+            if matches!(plan.role((fb::TEXTURE, texture)), Some(Role::Source(_))) {
+                ImagePlan::push(&mut plan.sources, index)?;
+            }
+            plan.set_role((fb::TEXTURE, texture), None);
+        }
+        Command::TextureDestroy { texture } => {
             plan.set_role((fb::TEXTURE, texture), None);
         }
         Command::RenderbufferStorage { renderbuffer, .. }

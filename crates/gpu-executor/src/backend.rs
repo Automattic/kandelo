@@ -510,7 +510,9 @@ pub trait Backend {
     fn renderbuffer_from_image(&mut self, context: u32, renderbuffer: u32, key: u32) -> Result<(), i32>;
     /// Image source `texture` of `context` gets fresh storage with its
     /// parameters; its old storage stays with the image and the siblings,
-    /// and is what each `texture_keep` that follows copies from.
+    /// and is what each `texture_keep` that follows copies from. Also
+    /// called, with no keeps, before a source is given zero storage as a
+    /// sibling of a dead image or of a BO with no storage.
     fn texture_orphan(&mut self, context: u32, texture: u32) -> Result<(), i32>;
     /// Copy image (`keep.face`, `keep.level`) of `keep.desc` into the
     /// storage `texture_orphan` just gave `keep.texture`, from its old one.

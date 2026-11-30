@@ -2986,6 +2986,12 @@ impl<B: Backend> Executor<B> {
                     match *self.bos.get(&bo).ok_or(EPROTO)? {
                         Bo { stored: true, .. } => self.backend.texture_from_bo(context, texture, bo).map_err(errno)?,
                         Bo { width, height, rgb_only, .. } => {
+                            // An image's source moves to fresh storage
+                            // first, so the zeros never reach the image's
+                            // shared storage (Task 12 review M1).
+                            if effects.sources.contains(&index) {
+                                self.backend.texture_orphan(context, texture).map_err(errno)?;
+                            }
                             let format = if rgb_only { tex::RGB } else { tex::RGBA };
                             let image = TextureImage {
                                 texture, face: tex::TEXTURE_2D, level: 0, internalformat: format,
@@ -3012,6 +3018,12 @@ impl<B: Backend> Executor<B> {
                     if image.stored {
                         self.backend.texture_from_image(context, texture, key).map_err(errno)?;
                     } else {
+                        // As for a BO with no storage: an image's source
+                        // moves to fresh storage before its zeros (Task 12
+                        // review M1).
+                        if effects.sources.contains(&index) {
+                            self.backend.texture_orphan(context, texture).map_err(errno)?;
+                        }
                         let (format, type_) = images::texture_pair(&image.desc).ok_or(EPROTO)?;
                         let zero = TextureImage {
                             texture, face: tex::TEXTURE_2D, level: 0, internalformat: format,
@@ -3370,6 +3382,8 @@ struct ImageEffects {
     taken: Vec<usize>,
     offers: Vec<images::Offer>,
     resolved: Vec<(usize, u32)>,
+    /// `images::ImagePlan::sources`.
+    sources: Vec<usize>,
 }
 
 /// Device image `key`, committed or made by the stream being run.
@@ -3413,6 +3427,7 @@ fn plan(
         offers: Vec::new(),
         resolved: Vec::new(),
         orphan: None,
+        sources: Vec::new(),
     };
     let mut surfaces = live.surfaces;
     let mut bo_plan = BoPlan {
@@ -3501,6 +3516,7 @@ fn plan(
             taken: image_plan.taken,
             offers: image_plan.offers,
             resolved: image_plan.resolved,
+            sources: image_plan.sources,
         },
     })
 }

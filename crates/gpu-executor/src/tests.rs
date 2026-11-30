@@ -5306,3 +5306,33 @@ fn export_to_a_context_that_is_not_live_succeeds_with_no_offer() {
     assert_eq!(run(&mut exec, 2, 4, &encode_for(2, &take)), retired(2, 4));
     assert!(!exec.backend().calls.contains(&Call::TextureFromImage { context: 2, texture: 9, key }));
 }
+
+#[test]
+fn dead_sibling_of_a_source_takes_fresh_storage_first() {
+    // Task 12 review M1: a texture that is an image's source becomes a
+    // sibling of a dead import (nothing was offered). Its zeros must not
+    // land in the image's shared storage: the source moves to fresh
+    // storage first (the backend's orphan), then gets the zeros.
+    let mut exec = two_contexts();
+    let mut s = texture_64(9, tex::TEXTURE_2D);
+    s.push(image_of_texture(7, 9, tex::TEXTURE_2D));
+    s.push(Command::ImageImport { image: 5, from: 1, source: 1, desc: RGBA8_64 });
+    s.push(Command::TextureFromImage { texture: 9, image: 5 });
+    assert_eq!(run(&mut exec, 2, 1, &encode_for(2, &s)), retired(2, 1));
+    let calls = &exec.backend().calls;
+    let orphan = calls.iter().position(|c| *c == Call::TextureOrphan { context: 2, texture: 9 }).expect("orphaned");
+    let zeros = calls
+        .iter()
+        .rposition(|c| matches!(c, Call::TextureImage { context: 2, image, .. } if image.texture == 9))
+        .expect("zero storage");
+    assert!(orphan < zeros, "{calls:?}");
+    // A texture that is no source gets its zeros with no orphan.
+    let mut exec = two_contexts();
+    let s = [
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::ImageImport { image: 5, from: 1, source: 1, desc: RGBA8_64 },
+        Command::TextureFromImage { texture: 9, image: 5 },
+    ];
+    assert_eq!(run(&mut exec, 2, 1, &encode_for(2, &s)), retired(2, 1));
+    assert!(!exec.backend().calls.iter().any(|c| matches!(c, Call::TextureOrphan { .. })));
+}
