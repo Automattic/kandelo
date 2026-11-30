@@ -186,14 +186,16 @@ pub trait WaylandNative {
     fn wl_drain_deferred(&mut self) -> bool {
         false
     }
-    /// The driver's frame-callback queue and `wl_surface` wrapper for the
-    /// `wl_egl_window` `window` of `display` (`wl_display_create_queue`,
-    /// `wl_proxy_create_wrapper`, `wl_proxy_set_queue`).
+    /// The driver's frame-callback queue for the `wl_egl_window` `window`
+    /// of `display` (`wl_display_create_queue`), with its `wl_surface`.
     fn wl_frames_create(&mut self, _display: usize, _window: usize) -> Result<WlFrames, i32> {
         Err(ENOSYS)
     }
-    /// Requests `wl_surface.frame` on the wrapper (`wl_proxy_marshal_flags`,
-    /// `wl_proxy_add_listener`): a callback token.
+    /// Requests `wl_surface.frame` through a wrapper of the surface set to
+    /// the queue, destroyed at once (`wl_proxy_create_wrapper`,
+    /// `wl_proxy_set_queue`, `wl_proxy_marshal_flags`,
+    /// `wl_proxy_wrapper_destroy`, `wl_proxy_add_listener`): a callback
+    /// token on the queue.
     fn wl_frame_request(&mut self, _frames: &WlFrames) -> Result<usize, i32> {
         Err(ENOSYS)
     }
@@ -205,7 +207,7 @@ pub trait WaylandNative {
     }
     /// Destroys a callback without waiting for it (`wl_proxy_destroy`).
     fn wl_frame_cancel(&mut self, _callback: usize) {}
-    /// Destroys the wrapper and the queue.
+    /// Destroys the queue.
     fn wl_frames_destroy(&mut self, _frames: WlFrames) {}
 }
 

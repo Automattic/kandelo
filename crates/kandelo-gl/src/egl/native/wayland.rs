@@ -25,7 +25,13 @@
 //! The frame callbacks of swap interval 1 use the driver's own queue per
 //! window: a wrapper of the window's `wl_surface` set to that queue
 //! requests `wl_surface.frame`, and the swap after it dispatches that queue
-//! until the callback is done, also without the driver lock.
+//! until the callback is done, also without the driver lock. The wrapper
+//! lives only for the request (Task 11 review M3): libwayland 1.26's
+//! `wl_event_queue_release` logs "destroyed while proxies still attached"
+//! for every proxy left on a non-default queue, and a fork child, which
+//! discards its inherited queue without the inherited display mutex, has
+//! no way to detach a wrapper first. Between requests only the callback is
+//! on the queue, and the child discards it before the queue.
 //!
 //! WHY wasm32 only for the imports: a native test binary cannot leave a
 //! weak function undefined on Mach-O, and native builds never meet
@@ -86,13 +92,14 @@ pub type WlEglRetirement = super::GbmRetirement;
 pub type WlSurfaceRetirement = super::GbmRetirement;
 
 /// The driver's frame-callback machinery for one window: its own event
-/// queue and a wrapper of the window's `wl_surface` set to that queue,
-/// with the `wl_display` they belong to.
+/// queue and the window's `wl_surface`, with the `wl_display` they belong
+/// to. Each frame request wraps the surface on the queue for the request
+/// alone (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WlFrames {
     pub display: usize,
     pub queue: usize,
-    pub wrapper: usize,
+    pub surface: usize,
 }
 
 /// `_wpk_egl_window_retarget`, which `wl_egl_window_resize` calls once it
@@ -359,8 +366,9 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
         // SAFETY: the parent's hold, callback token and queue, inherited
         // and taken once by the child's sweep. The hooks discard the proxy
         // and the queue without a request or the inherited display mutex.
-        // The surface wrapper is left: no hook discards a wrapper, and the
-        // proxy hook would treat it as the wl_surface it wraps.
+        // No surface wrapper is on the queue: each frame request destroys
+        // its own (module docs), so the queue's release finds no proxy
+        // still attached once the callback is discarded first.
         unsafe {
             if callback != 0 {
                 let cb = Callback::from_token(callback);
@@ -404,29 +412,34 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
             if queue.is_null() {
                 return Err(super::ENOMEM);
             }
-            let wrapper = hooks::wl_proxy_create_wrapper.unwrap()(surface);
-            if wrapper.is_null() {
-                hooks::wl_event_queue_destroy.unwrap()(queue);
-                return Err(super::ENOMEM);
-            }
-            hooks::wl_proxy_set_queue.unwrap()(wrapper, queue);
-            Ok(WlFrames { display, queue: queue as usize, wrapper: wrapper as usize })
+            Ok(WlFrames { display, queue: queue as usize, surface: surface as usize })
         }
     }
 
     fn wl_frame_request(&mut self, frames: &WlFrames) -> Result<usize, i32> {
         let done = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(core::sync::atomic::AtomicBool::new(false)));
         // SAFETY: `frames` came from `wl_frames_create`, so every hook is
-        // linked. The new callback takes the wrapper's queue.
+        // linked, and its surface is the live window's proxy. The new
+        // callback takes the wrapper's queue; the wrapper goes at once, so
+        // between requests nothing but callbacks is on the queue (module
+        // docs).
         let proxy = unsafe {
-            hooks::wl_proxy_marshal_flags.unwrap()(
-                frames.wrapper as *mut c_void,
+            let wrapper = hooks::wl_proxy_create_wrapper.unwrap()(frames.surface as *mut c_void);
+            if wrapper.is_null() {
+                drop(alloc::boxed::Box::from_raw(done));
+                return Err(super::ENOMEM);
+            }
+            hooks::wl_proxy_set_queue.unwrap()(wrapper, frames.queue as *mut c_void);
+            let proxy = hooks::wl_proxy_marshal_flags.unwrap()(
+                wrapper,
                 WL_SURFACE_FRAME,
                 hooks::wl_callback_interface,
                 1,
                 0,
                 core::ptr::null_mut::<c_void>(),
-            )
+            );
+            hooks::wl_proxy_wrapper_destroy.unwrap()(wrapper);
+            proxy
         };
         if proxy.is_null() {
             // SAFETY: never shared.
@@ -468,7 +481,6 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
     fn wl_frames_destroy(&mut self, frames: WlFrames) {
         // SAFETY: made by `wl_frames_create`; its callbacks are destroyed.
         unsafe {
-            hooks::wl_proxy_wrapper_destroy.unwrap()(frames.wrapper as *mut c_void);
             hooks::wl_event_queue_destroy.unwrap()(frames.queue as *mut c_void);
         }
     }

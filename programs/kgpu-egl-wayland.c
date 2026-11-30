@@ -20,6 +20,14 @@
  * first draw, it resizes the window to 128x128 and draws 10 frames of the
  * same gradient in green (`client size 128 128`), then prints `client ok`.
  *
+ * After its first swap the client forks once (Task 11 review M3). The
+ * child makes one EGL call, which releases what it inherited of the
+ * window: the pending frame callback and the driver's frame queue, then
+ * the leases. libwayland's queue release logs "destroyed while proxies
+ * still attached" for any proxy left on the queue, so the run's empty
+ * stderr shows nothing was; the client prints `client fork ok` when the
+ * child exits 0.
+ *
  * Each compositor frame also checks ruling F19 end to end (Task 9 review
  * M6, Task 10 review I2). Before drawing it waits, through a READ export of
  * the client buffer's implicit fences (DMA_BUF_IOCTL_EXPORT_SYNC_FILE),
@@ -166,6 +174,15 @@ static int client(long hold) {
     glUniform4f(hue, 0.0f, resized ? 1.0f : 0.0f, resized ? 0.0f : 1.0f, 1.0f);
     fullscreen();
     if (!eglSwapBuffers(dpy, egl)) return fail("eglSwapBuffers");
+    if (frame == 0) {
+      pid_t forked = fork();
+      if (forked < 0) return fail("client fork");
+      if (forked == 0) _exit(eglReleaseThread() ? 0 : 1);
+      int status = 0;
+      if (waitpid(forked, &status, 0) != forked || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        return fail("client fork child");
+      printf("client fork ok\n");
+    }
     if (frame == CLIENT_FRAMES) {
       EGLint w = 0, h = 0;
       eglQuerySurface(dpy, egl, EGL_WIDTH, &w);

@@ -56,8 +56,8 @@
 //! The Wayland `eglSwapBuffers`, in order: the throttle (G11); with
 //! interval 1, a wait for the previous present's frame callback; the frame
 //! reserved if no command did; the detach and submission; a
-//! `wl_surface.frame` request on the driver's wrapper of the window's
-//! surface, set to its own queue; then `_wpk_wlegl_finish(lease, 1)`,
+//! `wl_surface.frame` request through a wrapper of the window's surface,
+//! set to the driver's own queue for the request alone; then `_wpk_wlegl_finish(lease, 1)`,
 //! which attaches and commits. A failure is `EGL_BAD_SURFACE`, with
 //! `_wpk_wlegl_finish(lease, 0)`.
 //!
@@ -106,7 +106,7 @@ pub(crate) struct WlWindow {
     native: usize,
     /// Its lease's node in the process-global Wayland lease list.
     node: usize,
-    /// The driver's frame-callback queue and surface wrapper.
+    /// The driver's frame-callback queue and the window's surface.
     frames: native::WlFrames,
     /// The last present's frame callback, until a swap waits for it.
     callback: Option<usize>,

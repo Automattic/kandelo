@@ -162,6 +162,10 @@ describe('kgpu display machine', () => {
     expect(r.code, all + r.stderr).toBe(0);
     expect(all).toContain('client ok\n');
     expect(r.stdout).toContain('compositor ok\n');
+    // Task 11 review M3: a fork child of the client releases the window it
+    // inherited; libwayland would log any proxy left on the driver's frame
+    // queue, and stderr is checked empty below.
+    expect(all).toContain('client fork ok\n');
     // Interval 1: each swap waits for the previous frame's callback, sent
     // after its flip, so 30 swaps span at least 29 vblanks.
     const swaps = all.split('\n').find(line => line.startsWith('client swaps '))!.split(' ').map(Number);

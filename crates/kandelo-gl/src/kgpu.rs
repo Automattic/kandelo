@@ -1037,7 +1037,7 @@ mod fake {
 
         fn wl_frames_create(&mut self, display: usize, window: usize) -> Result<crate::egl::native::WlFrames, i32> {
             self.log.push(Call::WlFramesCreate { display, window });
-            Ok(crate::egl::native::WlFrames { display, queue: window + 1, wrapper: window + 2 })
+            Ok(crate::egl::native::WlFrames { display, queue: window + 1, surface: window + 2 })
         }
 
         fn wl_frame_request(&mut self, _frames: &crate::egl::native::WlFrames) -> Result<usize, i32> {
