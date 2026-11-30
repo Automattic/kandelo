@@ -206,3 +206,27 @@ fn image_target_errors() {
     assert_eq!(g.drv.create_image(&mut g.dev, DISPLAY, NO_HANDLE, 0x30B1, 0, &attribs), NO_HANDLE);
     assert_eq!(egl::eglGetError(), egl::EGL_BAD_PARAMETER);
 }
+
+#[test]
+fn queued_records_keep_a_released_sibling_listed() {
+    // Task 7 review I1: a record queued while a sibling lived (here a
+    // clear, standing for a draw that samples it) still names it when the
+    // texture is deleted before the flush, so the submission carrying it
+    // lists the BO; only a later one does not.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let fd = g.dev.add_dmabuf(7, false, false);
+    let image = create(&mut g, fd, ARGB8888);
+    let drm = g.drv.drm.fd().unwrap();
+    let handle = g.drv.image(image).unwrap().handle;
+    let name = texture(&mut g);
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    flush(&mut g);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    unsafe { delete_textures(&mut g, 1, &name) };
+    flush(&mut g);
+    let entry = (drm, handle, KGPU_ACCESS_READ | KGPU_ACCESS_WRITE | KGPU_ACCESS_BO);
+    assert_eq!(listed(&g), vec![entry]);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    assert_eq!(listed(&g), vec![]);
+}

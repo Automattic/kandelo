@@ -399,11 +399,14 @@ describe('kandelo-gl on the kgpu host', () => {
     // clears a GBM BO red through an EGLImage renderbuffer sibling, after
     // destroying the image (the sibling's own handle reference keeps the
     // BO, review I4), and passes the dma-buf to a forked child, which
-    // samples it as an EGLImage texture and reads red back.
+    // samples it as an EGLImage texture and reads red back. It then
+    // deletes the sibling with a draw sampling it still queued, which must
+    // still list the BO (Task 7 review I1).
     const r = await scenario('run-display', 'webgl2', { program: '/bin/kgpu-egl-image' });
     expect(r.code, JSON.stringify(r.outputs)).toBe(0);
     expect(r.outputs).toEqual(['kgpu-egl-image parent: image ok\n',
-      'kgpu-egl-image child: 255 0 0 255\nkgpu-egl-image child: image ok\n']);
+      'kgpu-egl-image child: 255 0 0 255\nkgpu-egl-image child: after delete 255 0 0 255\n'
+        + 'kgpu-egl-image child: image ok\n']);
     expect(r.pinnedAfter).toBe(0);
     expect(r.status.resets).toBe(0);
   }, 240_000);

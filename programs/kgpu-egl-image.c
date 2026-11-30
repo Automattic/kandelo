@@ -7,7 +7,9 @@
  * red through a framebuffer object and waits with glFinish. It then sends
  * the dma-buf's PRIME fd over a socketpair (SCM_RIGHTS) to a forked child,
  * which imports it as an EGLImage texture, draws it into a pbuffer and
- * reads back 255 0 0 255. Each prints "image ok". The parent destroys its
+ * reads back 255 0 0 255. The child then draws it again and deletes the
+ * texture before the draw is flushed, which must still read red (review
+ * I1). Each prints "image ok". The parent destroys its
  * image right after the renderbuffer becomes its sibling, so the
  * renderbuffer's own reference must keep the storage (review I4).
  *
@@ -155,6 +157,19 @@ static int child(int sock) {
   GLenum error = glGetError();
   if (error != GL_NO_ERROR) return fail("child", "draw", error);
   printf("kgpu-egl-image child: %u %u %u %u\n", px[0], px[1], px[2], px[3]);
+  if (px[0] != 255 || px[1] != 0 || px[2] != 0 || px[3] != 255) return 1;
+  /* A draw that samples the sibling is still queued when the texture is
+   * deleted: the submission that carries it must still list the BO, or
+   * the executor refuses the draw (slice 5 Task 7 review I1). */
+  glClear(GL_COLOR_BUFFER_BIT);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glDeleteTextures(1, &texture);
+  glFinish();
+  error = glGetError();
+  if (error != GL_NO_ERROR) return fail("child", "draw then delete", error);
+  px[0] = px[1] = px[2] = px[3] = 0;
+  glReadPixels(SIZE / 2, SIZE / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+  printf("kgpu-egl-image child: after delete %u %u %u %u\n", px[0], px[1], px[2], px[3]);
   if (px[0] != 255 || px[1] != 0 || px[2] != 0 || px[3] != 255) return 1;
   eglDestroyImageKHR(dpy, image);
   printf("kgpu-egl-image child: image ok\n");
