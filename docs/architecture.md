@@ -8572,11 +8572,16 @@ and `ImageBitmap` effects only.
   `transferToImageBitmap()` in the same call.
 - **Nothing else touches the default framebuffer.** Between runs GL holds
   an incomplete sentinel framebuffer object, never the default one
-  (`webgl2-backend.ts`). A guest bind WebGL refuses keeps the sentinel,
-  so the run's later clears, draws, reads and copies fail with
+  (`webgl2-backend.ts`). A guest framebuffer bind WebGL refuses binds
+  the sentinel, and the binding cache records it, so the run's later
+  clears, draws, reads and copies fail with
   `INVALID_FRAMEBUFFER_OPERATION`, which the run's check reports, and
-  touch nothing; deleting a bound framebuffer binds the sentinel again.
-  Only `present` binds null, and binds the sentinel before it returns.
+  touch nothing. An attach after a refused bind is skipped, so the
+  sentinel never gains an image. Deleting any framebuffer binds the
+  sentinel again, since WebGL binds the default one when a bound
+  framebuffer is deleted, and a failed check replaces the sentinel with
+  a fresh one. Only `present` binds null, and binds the sentinel before
+  it returns.
   Each present overwrites every pixel and takes the frame at once, so
   nothing persists from one frame to the next.
 - **Relay and backpressure.** The shell posts `{type: "frame", sequence,

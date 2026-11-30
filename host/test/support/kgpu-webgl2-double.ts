@@ -887,6 +887,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       }
     },
     getParameter(name: number): unknown {
+      // The framebuffer bindings, answered from state as WebGL does.
+      if (name === 0x8ca6) return drawFramebuffer;
+      if (name === 0x8caa) return readFramebuffer;
       const value = LIMITS[name];
       if (value === undefined) { fail(INVALID_ENUM); return null; }
       if (typeof value === 'number') return value;

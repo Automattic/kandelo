@@ -75,6 +75,8 @@ const GL = {
   FRAMEBUFFER: 0x8d40,
   READ_FRAMEBUFFER: 0x8ca8,
   DRAW_FRAMEBUFFER: 0x8ca9,
+  DRAW_FRAMEBUFFER_BINDING: 0x8ca6,
+  READ_FRAMEBUFFER_BINDING: 0x8caa,
   COLOR_BUFFER_BIT: 0x4000,
   NEAREST: 0x2600,
   RENDERBUFFER: 0x8d41,
@@ -427,8 +429,16 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
    * With this bound instead, any clear, draw, read or copy the run makes
    * after a refused bind fails with INVALID_FRAMEBUFFER_OPERATION, which
    * the run's check reports, and touches nothing. Only `present` binds
-   * null, and binds this again before it returns. */
-  const sentinel = gl.createFramebuffer();
+   * null, and binds this again before it returns.
+   *
+   * The sentinel stays incomplete only while nothing attaches to it, and
+   * stays bound only while `held` matches GL (Task 8b review I1). So a
+   * refused framebuffer bind binds the sentinel and records it
+   * (`bindFramebuffer`), an attach after a refused bind is skipped,
+   * deleting any framebuffer binds the sentinel again, and a failed check
+   * replaces the sentinel (`forgetState`), so no attachment a refused
+   * call made can reach another context's run. */
+  let sentinel = gl.createFramebuffer();
   gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
   /** The executor's fences: id -> WebGLSync. */
   const fences = new Map<number, unknown>();
@@ -488,12 +498,27 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     gl.bindVertexArray(vertexArray);
     held.vertexArray = vertexArray;
   };
-  const bindFramebuffer = (target: number, framebuffer: unknown) => {
+  /** Bind `framebuffer` at `target`, and answer whether GL holds it.
+   * WebGL refuses a bind (INVALID_OPERATION, left for the run's check)
+   * and keeps the previous binding, which could be the run's other
+   * framebuffer, so `held` would name a binding GL never made and later
+   * calls would skip their bind and reach that one (Task 8b review I1).
+   * A refused bind therefore binds the sentinel and records it. The
+   * binding is read back from GL to tell: WebGL answers a framebuffer
+   * binding from its own state, with no renderer round trip, and binds
+   * happen only when the target changes. */
+  const bindFramebuffer = (target: number, framebuffer: unknown): boolean => {
     const draw = target !== GL.READ_FRAMEBUFFER, read = target !== GL.DRAW_FRAMEBUFFER;
-    if ((!draw || held.drawFramebuffer === framebuffer) && (!read || held.readFramebuffer === framebuffer)) return;
+    if ((!draw || held.drawFramebuffer === framebuffer) && (!read || held.readFramebuffer === framebuffer)) return true;
     gl.bindFramebuffer(target, framebuffer);
-    if (draw) held.drawFramebuffer = framebuffer;
-    if (read) held.readFramebuffer = framebuffer;
+    const bound = framebuffer === sentinel
+      || ((!draw || gl.getParameter(GL.DRAW_FRAMEBUFFER_BINDING) === framebuffer)
+        && (!read || gl.getParameter(GL.READ_FRAMEBUFFER_BINDING) === framebuffer));
+    const now = bound ? framebuffer : sentinel;
+    if (!bound) gl.bindFramebuffer(target, sentinel);
+    if (draw) held.drawFramebuffer = now;
+    if (read) held.readFramebuffer = now;
+    return bound;
   };
   const bindRenderbuffer = (renderbuffer: unknown) => {
     if (held.renderbuffer === renderbuffer) return;
@@ -545,13 +570,12 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   };
   const deleteFramebuffer = (framebuffer: unknown) => {
     // Deleting a bound framebuffer binds the default one (ES 3.0.6
-    // §4.4.1): bind the sentinel again instead.
-    const bound = held.drawFramebuffer === framebuffer || held.readFramebuffer === framebuffer;
+    // §4.4.1): bind the sentinel again instead. Always, not only where
+    // `held` names it: GL may hold a framebuffer `held` does not name
+    // (Task 8b review I1), and one bind per deletion costs little.
     gl.deleteFramebuffer(framebuffer);
-    if (bound) {
-      gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
-      held.drawFramebuffer = held.readFramebuffer = sentinel;
-    }
+    gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
+    held.drawFramebuffer = held.readFramebuffer = sentinel;
   };
   const deleteRenderbuffer = (renderbuffer: unknown) => {
     gl.deleteRenderbuffer(renderbuffer);
@@ -986,6 +1010,21 @@ void main() {
       // took, so the next draw applies all of it again.
       held.fixed = null;
       held.current.fill(NaN);
+      // A fresh sentinel (Task 8b review I1): whatever a refused call of
+      // the run attached to the old one goes with it, so the sentinel the
+      // next run meets is incomplete. The new one is bound before the old
+      // is deleted, so GL never holds the default framebuffer.
+      const fresh = gl.createFramebuffer();
+      if (fresh) {
+        gl.bindFramebuffer(GL.FRAMEBUFFER, fresh);
+        gl.deleteFramebuffer(sentinel);
+        sentinel = fresh;
+      } else {
+        // No new object (a lost renderer): bind the old one again, which
+        // a lost context makes inert anyway.
+        gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
+      }
+      held.drawFramebuffer = held.readFramebuffer = sentinel;
     },
     createContext(context) {
       if (contexts.has(context)) return -EEXIST;
@@ -1183,7 +1222,7 @@ void main() {
       if (!texture || !target(context)) return -ENOENT;
       blitTarget ??= gl.createFramebuffer();
       if (!blitTarget) return -ENOMEM;
-      bindFramebuffer(GL.DRAW_FRAMEBUFFER, blitTarget);
+      if (!bindFramebuffer(GL.DRAW_FRAMEBUFFER, blitTarget)) return 0;
       gl.framebufferTexture2D(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, face, texture.texture, level);
       let result: number;
       if (gl.checkFramebufferStatus(GL.DRAW_FRAMEBUFFER) === GL.FRAMEBUFFER_COMPLETE) {
@@ -1507,7 +1546,9 @@ ${fragment}`);
       const state = contexts.get(context);
       const fbo = state?.framebuffers.get(name);
       if (!state || !fbo) return -ENOENT;
-      bindFramebuffer(GL.FRAMEBUFFER, fbo.framebuffer);
+      // A refused bind leaves the sentinel bound: attaching then would make
+      // it complete (Task 8b review I1). The bind's error faults the run.
+      if (!bindFramebuffer(GL.FRAMEBUFFER, fbo.framebuffer)) return 0;
       const siblingBo = kind === GL.RENDERBUFFER ? state.renderbufferSiblings.get(object) : undefined;
       if (siblingBo !== undefined) {
         // A renderbuffer sibling is the BO's texture, attached as one.
@@ -1627,7 +1668,8 @@ ${fragment}`);
       const surface = contexts.get(context)?.surfaces.get(name);
       const storage = bos.get(bo);
       if (!surface?.window || !storage) return -ENOENT;
-      bindFramebuffer(GL.FRAMEBUFFER, surface.framebuffer);
+      // Never attach to the sentinel after a refused bind (review I1).
+      if (!bindFramebuffer(GL.FRAMEBUFFER, surface.framebuffer)) return 0;
       // Rendering goes straight into the frame's BO (ruling G9): no copy.
       gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, storage.texture, 0);
       surface.window.color = bo;
@@ -1639,7 +1681,7 @@ ${fragment}`);
       if (isLost()) return -EIO;
       zeroTarget ??= gl.createFramebuffer();
       if (!zeroTarget) return -ENOMEM;
-      bindFramebuffer(GL.DRAW_FRAMEBUFFER, zeroTarget);
+      if (!bindFramebuffer(GL.DRAW_FRAMEBUFFER, zeroTarget)) return 0;
       gl.framebufferTexture2D(GL.DRAW_FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, storage.texture, 0);
       // Every channel, whatever any context's masks and scissor are; each
       // context's draws and clears apply their own again.

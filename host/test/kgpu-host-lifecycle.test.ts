@@ -647,16 +647,120 @@ describe("WebGL 2 backend", () => {
     expect(gl.bindings().drawFramebuffer).toBe(sentinel);
     expect(gl.checkFramebufferStatus(0x8ca9)).not.toBe(0x8cd5);
     const out = new Uint8Array(4 * 4 * 4);
-    // The binding cache still names the refused bind (the executor clears
-    // it after the failed check), so the read goes to the sentinel as it
-    // is: INVALID_FRAMEBUFFER_OPERATION, and nothing is read.
+    // The refused bind left the binding cache naming the sentinel GL holds
+    // (Task 8b review I1), so the read tries the surface again, is refused
+    // again (INVALID_OPERATION, the flag GL keeps first), and reads from
+    // the sentinel, which fails too: nothing is read.
     backend.readPixels(1, 0, 0, 4, 4, out);
-    expect(backend.getError()).toBe(0x0506);
+    expect(backend.getError()).toBe(0x0502);
     expect(gl.bindings().readFramebuffer).toBe(sentinel);
     expect(gl.checkFramebufferStatus(0x8ca8)).not.toBe(0x8cd5);
     expect(out.every(b => b === 0)).toBe(true);
     // Nothing but the presenter ever binds the default framebuffer.
     expect(binds.includes(null)).toBe(false);
+  });
+
+  /** The double, with every framebuffer it makes recorded, and every call
+   * that draws, clears, reads or attaches checked: GL's binding for it must
+   * never be the default framebuffer (null), which only `present` binds. */
+  function sentinelDouble() {
+    const context = createWebGL2Context() as Parameters<typeof createWebgl2Backend>[0];
+    const gl = context.gl as any;
+    const made: any[] = [];
+    const create = gl.createFramebuffer.bind(gl);
+    gl.createFramebuffer = () => { const f = create(); made.push(f); return f; };
+    const reachedDefault: string[] = [];
+    for (const name of ["clear", "drawArrays", "drawElements", "readPixels", "copyTexImage2D", "copyTexSubImage2D",
+      "framebufferTexture2D", "framebufferRenderbuffer", "blitFramebuffer"]) {
+      const call = gl[name].bind(gl);
+      gl[name] = (...args: unknown[]) => {
+        const { drawFramebuffer, readFramebuffer } = gl.bindings();
+        if (drawFramebuffer === null || readFramebuffer === null) reachedDefault.push(name);
+        return call(...args);
+      };
+    }
+    return { context, gl, made, reachedDefault };
+  }
+  const COLOR_ATTACHMENT0 = 0x8ce0, TEXTURE = 0x1702;
+
+  it("refused_bind_attach_carries_no_image_across_contexts", () => {
+    // Task 8b review I1 (a): context 1 binds a framebuffer WebGL refuses,
+    // then attaches its texture. Attached to the sentinel, the texture
+    // would make it complete, and context 2's own refused bind would then
+    // clear it and read it back. The attach is skipped, a failed check
+    // replaces the sentinel, and context 2's clear and read reach nothing.
+    const { context, gl, made, reachedDefault } = sentinelDouble();
+    const backend = createWebgl2Backend(context, () => {});
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createContext(2)).toBe(0);
+    expect(backend.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    const texels = new Uint8Array(4 * 4 * 4).fill(0x11);
+    expect(backend.textureImage(1, 5, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, texels)).toBe(0);
+    expect(backend.createFramebuffer(1, 7)).toBe(0);
+    gl.deleteFramebuffer(made.at(-1));
+    backend.bindFramebuffer(1, 7);
+    expect(backend.framebufferAttach(1, 7, COLOR_ATTACHMENT0, TEXTURE, 5, TEXTURE_2D, 0)).toBe(0);
+    expect(backend.getError()).toBe(0x0502);
+    expect(backend.getError()).toBe(0);
+    // Context 1's check failed: the executor faults it and forgets state,
+    // and the next run starts with every binding released.
+    backend.forgetState();
+    backend.releaseBindings();
+    const sentinel = gl.bindings().drawFramebuffer;
+    expect(sentinel.color).toBe(null);
+    expect(gl.checkFramebufferStatus(0x8ca9)).not.toBe(0x8cd5);
+    expect(backend.createSurface(2, 1, 4, 4, 0, 0)).toBe(0);
+    expect(backend.createFramebuffer(2, 9)).toBe(0);
+    gl.deleteFramebuffer(made.at(-1));
+    backend.bindFramebuffer(2, 9);
+    backend.clearColor(2, 1, 0, 0, 1);
+    expect(backend.clear(2, 0x4000)).toBe(0);
+    expect(backend.getError()).toBe(0x0502);
+    const out = new Uint8Array(4 * 4 * 4);
+    backend.readPixels(2, 0, 0, 4, 4, out);
+    expect(backend.getError()).toBe(0x0502);
+    expect(out.every(b => b === 0)).toBe(true);
+    expect(gl.bindings().drawFramebuffer.color).toBe(null);
+    // Context 1's texture is as it was, read through a framebuffer of its
+    // own (the backend's tables outlive the executor's fault).
+    expect(backend.createFramebuffer(1, 8)).toBe(0);
+    backend.bindFramebuffer(1, 8);
+    expect(backend.framebufferAttach(1, 8, COLOR_ATTACHMENT0, TEXTURE, 5, TEXTURE_2D, 0)).toBe(0);
+    backend.readPixels(1, 0, 0, 4, 4, out);
+    expect(backend.getError()).toBe(0);
+    expect(out.every(b => b === 0x11)).toBe(true);
+    expect(reachedDefault).toEqual([]);
+  });
+
+  it("deleting_the_bound_fbo_after_a_refused_bind_keeps_the_default_framebuffer_unreachable", () => {
+    // Task 8b review I1 (b): the run's own framebuffer X is bound when a
+    // bind of Y is refused; deleting X makes WebGL bind the default
+    // framebuffer, so the run's next clear must not skip its bind and
+    // reach the display's drawing buffer.
+    const { context, gl, made, reachedDefault } = sentinelDouble();
+    const backend = createWebgl2Backend(context, () => {});
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    expect(backend.textureImage(1, 5, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, null)).toBe(0);
+    expect(backend.createFramebuffer(1, 7)).toBe(0);
+    backend.bindFramebuffer(1, 7);
+    expect(backend.framebufferAttach(1, 7, COLOR_ATTACHMENT0, TEXTURE, 5, TEXTURE_2D, 0)).toBe(0);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    expect(backend.getError()).toBe(0);
+    expect(backend.createFramebuffer(1, 8)).toBe(0);
+    gl.deleteFramebuffer(made.at(-1));
+    backend.bindFramebuffer(1, 8);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    expect(backend.getError()).toBe(0x0502);
+    backend.destroyFramebuffer(1, 7);
+    expect(gl.bindings().drawFramebuffer).not.toBe(null);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    const out = new Uint8Array(4 * 4 * 4);
+    backend.readPixels(1, 0, 0, 4, 4, out);
+    backend.getError();
+    expect(gl.bindings().drawFramebuffer).not.toBe(null);
+    expect(gl.bindings().readFramebuffer).not.toBe(null);
+    expect(reachedDefault).toEqual([]);
   });
 
   it("bo_storage_is_zeroed_device_storage_left_unbound", () => {
