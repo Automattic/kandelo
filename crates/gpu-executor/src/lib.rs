@@ -1625,11 +1625,16 @@ impl<B: Backend> Executor<B> {
         if op.crtc() != DISPLAY_CRTC {
             return fault(self, "names a CRTC the device does not have");
         }
+        // The kind a buffer entry must have: a scanout says it; a cursor
+        // may be either (a GBM cursor rendered with GL is a kgpu BO, as
+        // wlroots makes one), so its entry's `KGPU_ACCESS_BO` decides
+        // (Task 8a review C1).
         let buffer = match op {
-            DisplayOp::Scanout { source: ScanoutSource::Kgpu { buffer }, .. } => Some((buffer, true)),
-            DisplayOp::Scanout { source: ScanoutSource::Cpu { buffer, .. }, .. } | DisplayOp::Cursor { buffer, .. } => {
-                (buffer != DISPLAY_BUFFER_NONE).then_some((buffer, false))
+            DisplayOp::Scanout { source: ScanoutSource::Kgpu { buffer }, .. } => Some((buffer, Some(true))),
+            DisplayOp::Scanout { source: ScanoutSource::Cpu { buffer, .. }, .. } => {
+                (buffer != DISPLAY_BUFFER_NONE).then_some((buffer, Some(false)))
             }
+            DisplayOp::Cursor { buffer, .. } => (buffer != DISPLAY_BUFFER_NONE).then_some((buffer, None)),
             _ => None,
         };
         let source = match buffer {
@@ -1642,7 +1647,7 @@ impl<B: Backend> Executor<B> {
             Some((index, kgpu)) if view.buffer_count() == 1 && index == 0 => {
                 let entry = view.buffer(0).expect("one buffer");
                 let is_bo = entry.access & KGPU_ACCESS_BO != 0;
-                if entry.access & KGPU_ACCESS_READ == 0 || is_bo != kgpu {
+                if entry.access & KGPU_ACCESS_READ == 0 || kgpu.is_some_and(|kgpu| is_bo != kgpu) {
                     return fault(self, "its buffer is not a READ entry of its kind");
                 }
                 if is_bo {

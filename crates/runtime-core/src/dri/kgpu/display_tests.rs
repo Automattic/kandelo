@@ -409,3 +409,68 @@ fn submit_parked_on_out_fence_completes_while_device_down() {
     assert!(out_fence.is_signaled());
     assert_eq!(submit_v2(&mut d.f, context, &entry).0, Err(Errno::EIO));
 }
+
+impl<H: HostIO> Display<H> {
+    /// A 64x64 ARGB8888 kgpu BO on card0, set as the cursor with
+    /// `DRM_IOCTL_MODE_CURSOR` (Task 8a review C1): (GEM handle, BO).
+    fn gpu_cursor(&mut self) -> (u32, BoId) {
+        let created = self.kms(DRM_IOCTL_WPK_CREATE_GPU_BO,
+            WpkDrmGpuBoCreate { width: 64, height: 64, format: DRM_FORMAT_ARGB8888, usage: 5 }).unwrap();
+        let handle = created.format;
+        self.kms(DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor {
+            flags: DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID,
+            width: 64, height: 64, handle, x: 7, y: 9 }).unwrap();
+        let card = self.card;
+        let proc = self.proc();
+        let index = proc.fd_table.get(card).unwrap().ofd_ref.0;
+        let bo = *proc.ofd_table.get(index).unwrap().dri().unwrap().gem.borrow().handles.get(&handle).unwrap();
+        (handle, bo)
+    }
+}
+
+#[test]
+fn kgpu_cursor_queues_bo_entry_held_until_replaced() {
+    // Task 8a review C1: a GL-rendered (kgpu) cursor BO is a legitimate
+    // cursor. Its record lists the BO READ, as a kgpu entry, and the BO
+    // stays held until a record replacing it has been applied.
+    let (_r, _g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    d.ring();
+    d.vblank(1).unwrap();
+    let (handle, bo) = d.gpu_cursor();
+    let cursors = d.displays();
+    assert_eq!(cursors.len(), 1, "{cursors:?}");
+    let (seq, op, buffers) = cursors[0].clone();
+    assert!(matches!(op, DisplayOp::Cursor { buffer: 0, width: 64, height: 64, x: 7, y: 9, .. }), "{op:?}");
+    assert_eq!(buffers, vec![(BO_READ, bo)]);
+    d.vblank(seq).unwrap();
+    // Hide it and drop the handle: only the display hold keeps the BO.
+    d.kms(DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor {
+        flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
+    let card = d.card;
+    gem_close_kms(&mut d, card, handle);
+    assert_eq!(d.refcount(bo), Some(1));
+    let hide = d.displays();
+    assert!(matches!(hide[0].1, DisplayOp::Cursor { buffer: abi::DISPLAY_BUFFER_NONE, .. }), "{hide:?}");
+    d.vblank(hide[0].0).unwrap();
+    assert_eq!(d.refcount(bo), None);
+    d.assert_no_host_presenter();
+}
+
+#[test]
+fn restart_replays_a_kgpu_cursor() {
+    // Task 8a review C1: the replay of a kgpu cursor lists it as a kgpu
+    // BO entry, so the replacement executor accepts it.
+    let (_r, _g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    let (_, cursor_bo) = d.gpu_cursor();
+    d.ring();
+    assert!(d.f.table.kgpu_reset(1) >= 0);
+    d.f.table.kgpu_set_renderer(true);
+    let ring = d.ring();
+    let cursor = ring.iter().find(|r| matches!(r.2, Some(DisplayOp::Cursor { .. }))).expect("a replayed cursor");
+    assert!(matches!(cursor.2, Some(DisplayOp::Cursor { buffer: 0, .. })), "{cursor:?}");
+    assert_eq!(cursor.3, vec![(BO_READ, cursor_bo)]);
+}

@@ -4281,6 +4281,28 @@ fn display_records_apply_in_ring_order() {
 }
 
 #[test]
+fn kgpu_cursor_applies_without_fault() {
+    // Task 8a review C1: a cursor may be a kgpu BO (a GL-rendered GBM
+    // cursor); its entry's KGPU_ACCESS_BO decides the kind. A BO entry
+    // must still name a BO the device holds.
+    use wasm_posix_shared::kgpu::DisplayOp;
+    let cursor = DisplayOp::Cursor { crtc: 1, buffer: 0, width: 64, height: 64, x: 10, y: 20, hot_x: 2, hot_y: 3 };
+    let mut exec = recording();
+    with_bos(&mut exec, &[5]);
+    assert_eq!(exec.handle_record(&display_record(1, cursor, &[5]), &[]), None);
+    exec.vblank(100);
+    assert!(!exec.device_faulted());
+    let applied = exec.display().cursor.clone().expect("a cursor");
+    assert_eq!(applied.image, crate::Scanout::Kgpu(5));
+    assert_eq!((applied.x, applied.y, applied.hot_x, applied.hot_y), (10, 20, 2, 3));
+
+    let mut exec = recording();
+    with_bos(&mut exec, &[5]);
+    assert_eq!(exec.handle_record(&display_record(1, cursor, &[6]), &[]), None);
+    assert!(exec.device_faulted(), "a BO entry naming a BO the device does not hold");
+}
+
+#[test]
 fn vblank_reports_highest_applied_seq() {
     let mut exec = recording();
     with_bos(&mut exec, &[3]);
