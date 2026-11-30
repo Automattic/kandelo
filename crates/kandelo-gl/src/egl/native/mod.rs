@@ -46,10 +46,10 @@ pub mod gbm;
 pub mod wayland;
 
 pub use gbm::{GbmFrame, GbmRetirement};
-pub use wayland::{WlEglFrame, WlFrames};
+pub use wayland::{WlEglFrame, WlEglRetirement, WlFrames};
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, Ordering};
 
 /// `EINVAL`, `EBUSY`, `ENOSYS` and `ENOMEM`, as positive errnos (what the
 /// hooks leave in `errno`).
@@ -150,11 +150,14 @@ pub trait WaylandNative {
     fn wlegl_finish(&mut self, _lease: usize, _present: bool) -> bool {
         false
     }
-    /// `_wpk_wlegl_release`: drops the lease.
-    fn wlegl_release(&mut self, _lease: usize) {}
-    /// `_wpk_wlegl_release_inherited`: a fork child drops a lease its
-    /// parent held.
-    fn wlegl_release_inherited(&mut self, _lease: usize) {}
+    /// `_wpk_wlegl_release_pending` (`libc/glue/wayland-retirement.h`):
+    /// drops the lease in `capsule.live`, clearing it in the same critical
+    /// section as the reference it drops, and finishes any continuation
+    /// in `retired`; both clear once it is complete. `capsule` is a node
+    /// of the process-global list, so a fork child that inherits it in any
+    /// state can call this again without dropping the reference twice
+    /// (Task 10 review M4).
+    fn wlegl_release_pending(&mut self, _capsule: *mut WlEglRetirement) {}
     /// `_wpk_wlegl_drain_deferred` then `_wpk_wl_log_drain_deferred`, with
     /// no driver lock held. True if libwayland-egl asks for another pass.
     fn wl_drain_deferred(&mut self) -> bool {
@@ -321,13 +324,19 @@ fn release_marked(dev: &mut impl Native) {
         if node.state.compare_exchange(RELEASE, RELEASING, Ordering::AcqRel, Ordering::Acquire).is_err() {
             continue;
         }
-        let lease = node.lease.swap(0, Ordering::AcqRel);
-        if node.inherited.swap(false, Ordering::AcqRel) {
-            dev.wlegl_release_inherited(lease);
+        // libwayland-egl clears `live` in the critical section that drops
+        // the reference, so a fork at any point here leaves the child a
+        // capsule that says whether the reference is gone (review M4).
+        let capsule = node.capsule.get();
+        dev.wlegl_release_pending(capsule);
+        // SAFETY: the node is leaked and this sweep owns it.
+        let c = unsafe { *capsule };
+        if c.live.is_null() && c.retired.is_null() {
+            node.state.store(FREE, Ordering::Release);
         } else {
-            dev.wlegl_release(lease);
+            node.state.store(RELEASE, Ordering::Release);
+            capsules().pending.store(true, Ordering::Release);
         }
-        node.state.store(FREE, Ordering::Release);
     }
 }
 
@@ -356,22 +365,24 @@ pub(crate) fn adopt_inherited() {
     }
     for node in wl_nodes() {
         if matches!(node.state.load(Ordering::Acquire), HELD | RELEASE | RELEASING) {
-            node.inherited.store(true, Ordering::Release);
             node.state.store(RELEASE, Ordering::Release);
             capsules().pending.store(true, Ordering::Release);
         }
     }
 }
 
-/// One Wayland lease of the process-global list, in the same states as a
-/// capsule. Nodes are leaked, never freed.
+/// One Wayland lease of the process-global list, in a retirement capsule
+/// (`struct wpk_wlegl_retirement`), in the same states as a GBM capsule.
+/// Nodes are leaked, never freed, so a capsule stays reachable.
 struct WlNode {
-    lease: AtomicUsize,
+    capsule: UnsafeCell<WlEglRetirement>,
     state: AtomicU8,
-    /// Marked by a fork child: released with `_wpk_wlegl_release_inherited`.
-    inherited: AtomicBool,
     next: AtomicPtr<WlNode>,
 }
+
+// SAFETY: a node's capsule is written only by the actor that moved its
+// state to HELD or RELEASING, as for `Node`.
+unsafe impl Sync for WlNode {}
 
 /// The Wayland lease list, the retarget epoch and the drain request.
 /// Process-global in the library; per test thread in the tests.
@@ -422,21 +433,22 @@ pub(crate) fn wl_lease_claim(lease: usize) -> usize {
         Some(node) => node,
         None => {
             let node: &'static WlNode = alloc::boxed::Box::leak(alloc::boxed::Box::new(WlNode {
-                lease: AtomicUsize::new(0),
+                capsule: UnsafeCell::new(WlEglRetirement::EMPTY),
                 state: AtomicU8::new(HELD),
-                inherited: AtomicBool::new(false),
                 next: AtomicPtr::new(wl().head.load(Ordering::Acquire)),
             }));
             wl().head.store(node as *const WlNode as *mut WlNode, Ordering::Release);
             node
         }
     };
-    node.lease.store(lease, Ordering::Release);
+    // SAFETY: the node was free (both fields clear) and this call moved it
+    // to HELD.
+    unsafe { *node.capsule.get() = WlEglRetirement { live: lease as *mut _, retired: core::ptr::null_mut() } };
     node as *const WlNode as usize
 }
 
-/// Marks the lease in `node` for release (`_wpk_wlegl_release`) by the
-/// next sweep, outside the lock. Calls nothing.
+/// Marks the lease in `node` for release (`_wpk_wlegl_release_pending`)
+/// by the next sweep, outside the lock. Calls nothing.
 pub(crate) fn wl_lease_request_release(node: usize) {
     // SAFETY: `node` came from `wl_lease_claim`; nodes are leaked.
     let node = unsafe { &*(node as *const WlNode) };
@@ -445,10 +457,23 @@ pub(crate) fn wl_lease_request_release(node: usize) {
     }
 }
 
+/// A fork that lands in a sweep right after `_wpk_wlegl_release_pending`
+/// returned, for tests: the parent's call completes, but the node keeps
+/// the state the child copies (RELEASING), as a fork before the sweep's
+/// next store would leave it.
+#[cfg(test)]
+pub(crate) fn wl_release_then_fork_for_test(dev: &mut impl Native) {
+    let node = wl_nodes().find(|n| n.state.compare_exchange(RELEASE, RELEASING, Ordering::AcqRel, Ordering::Acquire).is_ok());
+    let node = node.expect("a lease marked for release");
+    dev.wlegl_release_pending(node.capsule.get());
+    note_fork_child();
+}
+
 /// The leases in the list, for tests.
 #[cfg(test)]
 pub(crate) fn wl_leases_for_test() -> alloc::vec::Vec<usize> {
-    wl_nodes().filter(|n| n.state.load(Ordering::Acquire) != FREE).map(|n| n.lease.load(Ordering::Acquire)).collect()
+    // SAFETY: tests read the capsules of their own thread's list.
+    wl_nodes().filter(|n| n.state.load(Ordering::Acquire) != FREE).map(|n| unsafe { (*n.capsule.get()).live as usize }).collect()
 }
 
 /// libwayland-egl resized a window (`_wpk_egl_window_retarget`).

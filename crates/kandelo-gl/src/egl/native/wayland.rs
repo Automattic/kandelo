@@ -75,6 +75,12 @@ const _: () = {
     assert!(core::mem::offset_of!(WlEglFrame, bo_owner) == 20);
 };
 
+/// `struct wpk_wlegl_retirement` (`libc/glue/wayland-retirement.h`): the
+/// lease being released (`live`) and the window it retired (`retired`).
+/// Two pointers, as `GbmRetirement`; it must stay globally reachable until
+/// both clear (`native::WlNode`).
+pub type WlEglRetirement = super::GbmRetirement;
+
 /// The driver's frame-callback machinery for one window: its own event
 /// queue and a wrapper of the window's `wl_surface` set to that queue,
 /// with the `wl_display` they belong to.
@@ -127,9 +133,7 @@ mod hooks {
         #[linkage = "extern_weak"]
         pub static _wpk_wlegl_finish: Option<unsafe extern "C" fn(*mut c_void, c_int) -> c_int>;
         #[linkage = "extern_weak"]
-        pub static _wpk_wlegl_release: Option<unsafe extern "C" fn(*mut c_void)>;
-        #[linkage = "extern_weak"]
-        pub static _wpk_wlegl_release_inherited: Option<unsafe extern "C" fn(*mut c_void)>;
+        pub static _wpk_wlegl_release_pending: Option<unsafe extern "C" fn(*mut super::WlEglRetirement) -> c_int>;
         #[linkage = "extern_weak"]
         pub static _wpk_wlegl_drain_deferred: Option<unsafe extern "C" fn() -> c_int>;
         #[linkage = "extern_weak"]
@@ -239,8 +243,7 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
                 && hooks::_wpk_wlegl_prepare.is_some()
                 && hooks::_wpk_wlegl_prepare_present.is_some()
                 && hooks::_wpk_wlegl_finish.is_some()
-                && hooks::_wpk_wlegl_release.is_some()
-                && hooks::_wpk_wlegl_release_inherited.is_some()
+                && hooks::_wpk_wlegl_release_pending.is_some()
                 && hooks::_wpk_wlegl_drain_deferred.is_some()
                 && hooks::_wpk_wl_log_drain_deferred.is_some()
                 && hooks::wl_display_create_queue.is_some()
@@ -302,17 +305,12 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
         }
     }
 
-    fn wlegl_release(&mut self, lease: usize) {
-        if let Some(hook) = unsafe { hooks::_wpk_wlegl_release } {
-            // SAFETY: the lease the acquire gave, released once.
-            unsafe { hook(lease as *mut c_void) };
-        }
-    }
-
-    fn wlegl_release_inherited(&mut self, lease: usize) {
-        if let Some(hook) = unsafe { hooks::_wpk_wlegl_release_inherited } {
-            // SAFETY: a lease the parent held at the fork, released once.
-            unsafe { hook(lease as *mut c_void) };
+    fn wlegl_release_pending(&mut self, capsule: *mut WlEglRetirement) {
+        if let Some(hook) = unsafe { hooks::_wpk_wlegl_release_pending } {
+            // SAFETY: `capsule` is a leaked node of the process-global
+            // list, owned by the calling sweep. The result is read from
+            // the capsule's fields, as the header requires.
+            unsafe { hook(capsule) };
         }
     }
 

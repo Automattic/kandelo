@@ -545,14 +545,14 @@ fn destroy_releases_the_lease_outside_the_lock() {
     assert_eq!(native::wl_leases_for_test(), [WL_WINDOW]);
     assert_eq!(gles::call(&mut l, |d, dev| d.destroy_surface(dev, dpy, s)), T);
     // Still current: nothing is released until the release.
-    assert!(!l.wl_calls().iter().any(|c| matches!(c, Call::WlRelease { .. })));
+    assert!(!l.wl_calls().iter().any(|c| matches!(c, Call::WlReleasePending { .. })));
     assert_eq!(gles::call(&mut l, |d, dev| d.make_current(dev, dpy, NO_HANDLE, NO_HANDLE, NO_HANDLE)), T);
     let calls = l.wl_calls();
     // The pending callback and the queue go under the lock; the lease
     // after it.
     let cancel = calls.iter().position(|c| matches!(c, Call::WlFrameCancel { callback: 1 })).unwrap();
     let destroy = calls.iter().position(|c| *c == Call::WlFramesDestroy).unwrap();
-    let release = calls.iter().position(|c| *c == Call::WlRelease { lease: WL_WINDOW }).unwrap();
+    let release = calls.iter().position(|c| *c == Call::WlReleasePending { lease: WL_WINDOW }).unwrap();
     assert!(cancel < destroy && destroy < release);
     assert!(native::wl_leases_for_test().is_empty());
     assert_eq!(l.fake().refs, 0);
@@ -566,11 +566,35 @@ fn fork_child_releases_inherited_wayland_lease() {
     assert_eq!(l.wl_calls().len(), before, "the handler calls nothing");
     native::adopt_inherited();
     native::release_requested(&mut l.dev);
-    // Released as inherited, once; the parent's queue is not touched.
-    assert_eq!(l.wl_calls()[before..], [Call::WlReleaseInherited { lease: WL_WINDOW }]);
+    // Released once through its capsule; the parent's queue is not
+    // touched.
+    assert_eq!(l.wl_calls()[before..], [Call::WlReleasePending { lease: WL_WINDOW }]);
+    assert_eq!(l.fake().refs, 0);
     native::adopt_inherited();
     native::release_requested(&mut l.dev);
     assert_eq!(l.wl_calls().len(), before + 1);
+}
+
+#[test]
+fn fork_mid_release_drops_the_reference_once() {
+    // Task 10 review M4: a fork that lands in the parent's sweep just
+    // after the release returned. The child's capsule shows the reference
+    // already gone (libwayland-egl clears `live` with it), so the child's
+    // sweep drops nothing and frees the node; before, the lease was taken
+    // out of the node before the call, and a fork before it leaked the
+    // child's reference.
+    let (mut l, dpy, _, s) = L::current();
+    assert_eq!(gles::call(&mut l, |d, dev| d.make_current(dev, dpy, NO_HANDLE, NO_HANDLE, NO_HANDLE)), T);
+    let before = l.wl_calls().len();
+    assert_eq!(l.drv.destroy_surface(&mut l.dev, dpy, s), T);
+    native::wl_release_then_fork_for_test(&mut l.dev);
+    assert_eq!(l.fake().refs, 0);
+    native::adopt_inherited();
+    native::release_requested(&mut l.dev);
+    let releases: Vec<Call> = l.wl_calls()[before..].iter().filter(|c| matches!(c, Call::WlReleasePending { .. })).cloned().collect();
+    assert_eq!(releases, [Call::WlReleasePending { lease: WL_WINDOW }, Call::WlReleasePending { lease: 0 }]);
+    assert_eq!(l.fake().refs, 0);
+    assert!(native::wl_leases_for_test().is_empty());
 }
 
 #[test]

@@ -561,8 +561,9 @@ mod fake {
         WlPreparePresent { lease: usize, locked: bool },
         WlDispatchRelease { lease: usize },
         WlFinish { lease: usize, present: bool },
-        WlRelease { lease: usize },
-        WlReleaseInherited { lease: usize },
+        /// `_wpk_wlegl_release_pending`, with the capsule's `live` lease
+        /// at the call (0 once released).
+        WlReleasePending { lease: usize },
         WlDrain { locked: bool },
         WlFramesCreate { display: usize, window: usize },
         WlFrameRequest { callback: usize },
@@ -967,17 +968,15 @@ mod fake {
             }
         }
 
-        fn wlegl_release(&mut self, lease: usize) {
-            self.log.push(Call::WlRelease { lease });
+        fn wlegl_release_pending(&mut self, capsule: *mut crate::egl::native::WlEglRetirement) {
+            // SAFETY: the driver passes a leaked node's capsule.
+            let c = unsafe { &mut *capsule };
+            let lease = c.live as usize;
+            self.log.push(Call::WlReleasePending { lease });
+            // As libwayland-egl: the reference and `live` go together.
             if let Some(w) = self.wl.windows.get_mut(&lease) {
                 w.refs -= 1;
-            }
-        }
-
-        fn wlegl_release_inherited(&mut self, lease: usize) {
-            self.log.push(Call::WlReleaseInherited { lease });
-            if let Some(w) = self.wl.windows.get_mut(&lease) {
-                w.refs -= 1;
+                c.live = core::ptr::null_mut();
             }
         }
 
