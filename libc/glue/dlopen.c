@@ -304,7 +304,10 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
         int found = __kandelo_loader_find_executable_symbol(name, &address, &kind, &definition);
         if (found == 0)
             found = find_side_global_symbol(name, &address, &kind, &definition, &provider);
-        if (found == 0 && binding_kind != KANDELO_LOADER_BIND_DIRECT) {
+        /* The local scope starts at the side module itself. wasm-ld can
+         * emit an import alongside a definition of an interposable symbol.
+         * Direct and GOT bindings must choose the same provider. */
+        if (found == 0) {
             found = __kandelo_loader_find_symbol(module->index, module->index_size,
                                                 name, &address, &kind, &definition);
             if (found == 1) provider = module;

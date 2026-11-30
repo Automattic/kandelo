@@ -52,6 +52,19 @@
 +def kandelo_fork_for_plugins: F<"kandelo-fork-for-plugins">,
 +  HelpText<"Retain fork support when the executable uses named module loading">;
 +
+--- a/lld/wasm/SyntheticSections.cpp
++++ b/lld/wasm/SyntheticSections.cpp
+@@ -661,1 +661,8 @@
+-    writeUleb128(os, sym->getFunctionIndex(), "function index");
++    // Interposable definitions can have both an import index and a
++    // definition index. A canonical slot is the address of the definition.
++    // Relocations requiring preemption already read the resolved GOT entry.
++    uint32_t functionIndex = sym->getFunctionIndex();
++    if (ctx.arg.kandeloSideDynsym)
++      if (auto *definition = dyn_cast<DefinedFunction>(sym))
++        functionIndex = definition->getExportedFunctionIndex();
++    writeUleb128(os, functionIndex, "function index");
+
 --- a/lld/wasm/Writer.cpp
 +++ b/lld/wasm/Writer.cpp
 @@ -28,0 +29 @@
@@ -97,7 +110,7 @@
 +    error("input defines the reserved kandelo_dynsym segment");
 +    return;
 +  }
-@@ -1073,0 +1111,92 @@
+@@ -1073,0 +1111,96 @@
 +  uint64_t byteSize = 16;
 +  DefinedFunction *cMainWithArgs = nullptr;
 +  bool hasMainName = false;
@@ -112,7 +125,11 @@
 +    StringRef exportName = sym->getName();
 +    if (function)
 +      exportName = function->function->getExportName().value_or(exportName);
-+    if (exportName == "_start" || exportName.starts_with("__wasm_") ||
++    // A file-backed compiler runtime definition (for example Wasm SjLj)
++    // can be a normal side-module import. Keep host entry points and
++    // private platform hooks out of the guest namespace.
++    if (exportName == "_start" || exportName == "__wasm_thread_init" ||
++        exportName.starts_with("__wasm_posix_") ||
 +        exportName.starts_with("__kandelo_") ||
 +        exportName.starts_with("wpk_fork_") ||
 +        exportName.starts_with("_wpk_fork_"))
@@ -190,8 +207,8 @@
 +  }
 +}
 +
-@@ -1094,0 +1224,2 @@
+@@ -1094,0 +1228,2 @@
 +  reserveKandeloDynsym();
 +
-@@ -1859,0 +1991 @@
+@@ -1859,0 +1995 @@
 +  writeKandeloDynsym();

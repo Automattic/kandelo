@@ -59,7 +59,20 @@ it.skipIf(process.env.KANDELO_PROCESS_DYNSYM_PROTOTYPE !== "1").each([
     });
 
     const path = "/lib/dynsym-fixture.so";
-    const execPrograms = new Map([[path, join(fixtureDir, side)]]);
+    const sidePath = join(fixtureDir, side);
+    const sideModule = new WebAssembly.Module(readFileSync(sidePath));
+    for (const name of ["__wasm_setjmp", "plugin_default_binding", "plugin_preempted_binding"]) {
+      expect(WebAssembly.Module.imports(sideModule)).toContainEqual({
+        module: "env", name, kind: "function",
+      });
+    }
+    for (const name of ["plugin_default_binding", "plugin_preempted_binding"]) {
+      expect(WebAssembly.Module.imports(sideModule)).toContainEqual({
+        module: "GOT.func", name, kind: "global",
+      });
+      expect(WebAssembly.Module.exports(sideModule)).toContainEqual({ name, kind: "function" });
+    }
+    const execPrograms = new Map([[path, sidePath]]);
     if (needed) execPrograms.set("/lib/dynsym-dependency.so", join(fixtureDir, "dynsym-dependency.so"));
     const result = await runCentralizedProgram({
       programPath,

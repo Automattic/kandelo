@@ -8,6 +8,10 @@
 __attribute__((visibility("default"), noinline))
 int process_value(void) { return 42; }
 
+#ifndef PROCESS_DYNSYM_LOOKUP_ONLY
+int plugin_preempted_binding(void) { return 13; }
+#endif
+
 __attribute__((visibility("default"), noinline))
 pid_t process_fork(void)
 {
@@ -68,10 +72,15 @@ int main(int argc, char **argv)
         int (*(*plugin_address)(void))(int) = dlsym(side, "plugin_address");
         value_fn (*plugin_import_address)(void) = dlsym(side, "plugin_import_address");
         int *(*plugin_data_address)(void) = dlsym(side, "plugin_data_address");
+        value_fn plugin_setjmp = dlsym(side, "plugin_setjmp");
+        value_fn (*plugin_default_address)(void) = dlsym(side, "plugin_default_address");
+        value_fn plugin_default_binding = dlsym(side, "plugin_default_binding");
         if (!plugin_value || !plugin_fork || !plugin_address ||
-            !plugin_import_address || !plugin_data_address ||
+            !plugin_import_address || !plugin_data_address || !plugin_setjmp ||
+            !plugin_default_address || !plugin_default_binding ||
             plugin_address() != plugin_value || plugin_value(1) != 43 ||
-            plugin_import_address() != value || plugin_data_address() != &process_data)
+            plugin_import_address() != value || plugin_data_address() != &process_data ||
+            plugin_setjmp() != 17 || plugin_default_address() != plugin_default_binding)
             return 15;
         if (dlsym(main, "plugin_value") || !dlerror())
             return 16;

@@ -20,7 +20,8 @@ if [[ -n "${KANDELO_PROTOTYPE_WASM_LD:-}" ]]; then
 fi
 "$cc" -O2 -rdynamic -DPROCESS_DYNSYM_LOOKUP_ONLY host/test/fixtures/process-dynsym.c -o "$out/process-dynsym.linked.wasm"
 "$cc" -O2 -fPIC -shared -Ilibc/glue host/test/fixtures/process-dynsym-side.c -o "$out/process-dynsym-side.linked.so"
-"$cc" -O2 -rdynamic host/test/fixtures/process-dynsym.c -o "$out/process-dynsym-mapped.linked.wasm"
+"$cc" -O2 -rdynamic -Wl,--export=__wasm_setjmp,--export=__wasm_setjmp_test,--export=__wasm_longjmp \
+    host/test/fixtures/process-dynsym.c -o "$out/process-dynsym-mapped.linked.wasm"
 "$cc" -O2 -fPIC -shared -Ilibc/glue \
     host/test/fixtures/process-dynsym-dependency.c -o "$out/dynsym-needed/dynsym-dependency.so"
 "$cc" -O2 -fPIC -shared -Ilibc/glue \

@@ -32,6 +32,7 @@ import {
   requireLongjmpTag,
   type DylinkForkActivationOwner,
   type DylinkForkState,
+  type GuestLocalFunctionBinding,
   type LoadedSharedLibrary,
 } from "./dylink";
 import {
@@ -1882,7 +1883,9 @@ export function buildDlopenImports(
         const [symtab, duplicate] = WebAssembly.Module.customSections(compiled, "kandelo.dynsym.v1");
         if (!symtab) return -ERRNO.ENOEXEC;
         if (duplicate) return -ERRNO.EINVAL;
-        const imports = WebAssembly.Module.imports(compiled);
+        // Decode the same ordered descriptors used during attachment, even
+        // on engines that cannot reflect all supported Wasm reference types.
+        const imports = readWasmImportDescriptors(bytes.buffer);
         const rows = guestBindingImports(imports).map(({ name, kind }) => ({
           name: encoder.encode(name),
           kind: metadata.weakImports.has(name) ? kind | LOADER_BIND_WEAK : kind,
@@ -2075,6 +2078,7 @@ export function buildDlopenImports(
         const range = guestRange(readGuestWord(record, 0), names.length * 3 * ptrWidth, "guest binding vector");
         const view = processDataView(memory, range.offset, range.length);
         const functions = new Map<string, Function>();
+        const localFunctions = new Map<string, GuestLocalFunctionBinding>();
         const globals = new Map<string, { address: number; relative: boolean }>();
         const providers = new Set<string>();
         names.forEach(({ name, kind }, index) => {
@@ -2105,7 +2109,7 @@ export function buildDlopenImports(
             return;
           }
           const memoryLength = processMemoryByteLength(memory);
-          if (!address || !nameAddress || nameAddress >= memoryLength)
+          if ((!relative && !address) || !nameAddress || nameAddress >= memoryLength)
             throw new Error(`guest mapping import ${name} has an invalid binding`);
           const nameBuffer = readProcessBytes(
             memory, nameAddress, Math.min(4096, memoryLength - nameAddress),
@@ -2114,6 +2118,14 @@ export function buildDlopenImports(
           if (end <= 0)
             throw new Error(`guest mapping import ${name} has no provider export name`);
           const exportName = decoder.decode(nameBuffer.slice(0, end));
+          if (relative) {
+            const prior = localFunctions.get(name);
+            if (functions.has(name) || (prior &&
+                (prior.address !== address || prior.exportName !== exportName)))
+              throw new Error(`guest mapping import ${name} has inconsistent bindings`);
+            localFunctions.set(name, { address, exportName });
+            return;
+          }
           const target = exports?.[exportName];
           // Fork reconstructs dependencies first and applies the table overlay
           // later. Use the already-attached provider's fresh engine reference.
@@ -2121,11 +2133,11 @@ export function buildDlopenImports(
               (address >= tableLength(table) || getTableEntry(table, address) !== target)))
             throw new Error(`guest mapping import ${name} has no callable provider`);
           const prior = functions.get(name);
-          if (prior && prior !== target)
+          if (localFunctions.has(name) || (prior && prior !== target))
             throw new Error(`guest mapping import ${name} has inconsistent bindings`);
           functions.set(name, target);
         });
-        return { functions, globals, providers };
+        return { functions, localFunctions, globals, providers };
       },
       programExtensionImports: extensionImports,
       withModuleInstantiation: <T>(operation: () => T): T => {

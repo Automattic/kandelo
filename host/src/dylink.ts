@@ -793,8 +793,14 @@ export interface DylinkForkReconcileOptions {
 /**
  * Options for loading a shared library.
  */
+export interface GuestLocalFunctionBinding {
+  readonly exportName: string;
+  readonly address: number;
+}
+
 export interface GuestModuleBindings {
   readonly functions: ReadonlyMap<string, Function>;
+  readonly localFunctions: ReadonlyMap<string, GuestLocalFunctionBinding>;
   readonly globals: ReadonlyMap<string, { address: number; relative: boolean }>;
   readonly providers: ReadonlySet<string>;
 }
@@ -1865,6 +1871,25 @@ function* instantiateSharedLibrarySteps(
     };
 
     let instance: WebAssembly.Instance | null = null;
+    // An interposable definition may satisfy an import on its own instance.
+    // The engine requires a callable during instantiation, before exports
+    // exist. Bind a fresh closure on every replay for each validated
+    // guest-selected definition.
+    const selfFunction = (exportName: string) => (...args: unknown[]) => {
+      const fn = instance?.exports[exportName];
+      if (typeof fn !== "function") {
+        throw new Error(`${name}: self import env.${exportName} is unavailable`);
+      }
+      return fn(...args);
+    };
+    const guestLocalFunctions = new Map<string, Function>();
+    for (const [importName, binding] of guestBindings?.localFunctions ?? []) {
+      if (!definedFunctionExports.has(binding.exportName) ||
+          binding.address >= metadata.tableSize) {
+        throw new Error(`${name}: invalid local definition for env.${importName}`);
+      }
+      guestLocalFunctions.set(importName, selfFunction(binding.exportName));
+    }
     const routeFunctionImport = (
       moduleName: string,
       importName: string,
@@ -1929,7 +1954,7 @@ function* instantiateSharedLibrarySteps(
                 // activation imports fail before the side module executes.
                 value = undefined;
               } else if (guestBindings) {
-                value = guestBindings.functions.get(prop);
+                value = guestBindings.functions.get(prop) ?? guestLocalFunctions.get(prop);
               } else {
                 const resolved = scopedSymbol(
                   options,
@@ -1940,13 +1965,7 @@ function* instantiateSharedLibrarySteps(
                   recordProvider(resolved.owner);
                   value = resolved.value;
                 } else if (selfFunctionImports.has(prop)) {
-                  value = (...args: unknown[]) => {
-                    const fn = instance?.exports[prop];
-                    if (typeof fn !== "function") {
-                      throw new Error(`${name}: self import env.${prop} is unavailable`);
-                    }
-                    return (fn as Function)(...args);
-                  };
+                  value = selfFunction(prop);
                 }
               }
           }
@@ -1964,7 +1983,7 @@ function* instantiateSharedLibrarySteps(
             hasCompleteForkInstrumentation
             && (prop === "fork" || prop.startsWith("__wpk_fork_"))
           ) return false;
-          if (guestBindings) return guestBindings.functions.has(prop);
+          if (guestBindings) return guestBindings.functions.has(prop) || guestLocalFunctions.has(prop);
           return scopedSymbol(options, dependencyScope, prop) !== undefined
             || selfFunctionImports.has(prop);
         },
@@ -2054,6 +2073,16 @@ function* instantiateSharedLibrarySteps(
         forkState: initializationForkState(),
         invoke: bootstrap as () => void,
       };
+    }
+
+    // Fork instrumentation makes the element segment passive and bootstrap
+    // initializes it. Replay obtains its table entries from the fork overlay.
+    if (!replay) {
+      for (const [importName, { address, exportName }] of guestBindings?.localFunctions ?? []) {
+        if (getTableEntry(options.table, tableBase + address) !== instance.exports[exportName]) {
+          throw new Error(`${name}: wrong table slot for local definition of env.${importName}`);
+        }
+      }
     }
 
     // A threaded wasm-ld side module initializes its mutable __tls_base from

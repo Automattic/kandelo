@@ -335,6 +335,10 @@ the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
   and its selected providers in batches. The adapter instantiates the
   module, installs its table entries and records the engine mappings to
   attach after fork. Fork inherits the guest's handles and bindings.
+  Exported compiler runtime functions can satisfy module imports, including
+  the helpers used by Wasm setjmp and longjmp. Imports search the executable
+  and global modules first, then the importing module and its dependencies.
+  Direct function imports and GOT function pointers use the same binding order.
   `dylink.0` carries dependencies for side modules. Cyclic dependencies
   and side TLS exports remain unsupported by this loader.
 
