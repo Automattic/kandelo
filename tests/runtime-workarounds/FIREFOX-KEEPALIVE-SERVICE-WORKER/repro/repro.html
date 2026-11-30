@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Service worker preference writes</title>
+<pre id="result"></pre>
+<script type="module">
+  function report(verdict, details) {
+    window.__reproVerdict = { verdict, details };
+    document.querySelector("#result").textContent = JSON.stringify(window.__reproVerdict, null, 2);
+  }
+
+  async function writePreference(keepalive) {
+    const response = await fetch("./preferences.txt", {
+      method: "POST",
+      body: "theme=dark",
+      keepalive,
+    });
+    return { status: response.status, body: await response.text() };
+  }
+
+  try {
+    await navigator.serviceWorker.register("./worker.js");
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      await new Promise(resolve => navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }));
+    }
+    const ordinary = await writePreference(false);
+    const keepalive = await writePreference(true);
+    const workerReceipt = "worker:theme=dark";
+    const details = JSON.stringify({ ordinary, keepalive });
+    if (ordinary.body !== workerReceipt) report("inconclusive", details);
+    else if (keepalive.body === workerReceipt) report("not-reproduced", details);
+    else report("reproduced", details);
+  } catch (error) {
+    report("inconclusive", String(error));
+  }
+</script>

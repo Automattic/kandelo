@@ -4182,7 +4182,7 @@
   color: var(--k-text-faint);
 }
 .kcredits a {
-  color: var(--k-accent);
+  color: var(--k-accent-ink);
   text-decoration: none;
 }
 .kcredits a:hover {

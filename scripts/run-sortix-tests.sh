@@ -143,7 +143,7 @@ CFLAGS_BASE=(
 # this must cross that boundary. Unexported it would not merely be missing: the
 # command substitution would expand to nothing and `udp` would silently lose a
 # suppression it genuinely needs, which looks like a getifaddrs regression.
-export -f suite_capability_cflags
+export -f suite_capability_cflags sortix_runtime_link_flags
 
 # The SDK driver contributes the whole executable link line: syscall
 # glue, compiler-rt shims, crt1.o, libc.a, and every `-Wl,` flag. `-ldl`
@@ -163,30 +163,6 @@ instrument_wasm() {
     local wasm="$1"
     "$FORK_INSTRUMENT" "$wasm" -o "$wasm" && abi_contract_stamp "$wasm"
 }
-
-# Each side fixture follows the fork contract selected by its executable.
-build_runtime_side_module() (
-    local src="$1"
-    local wasm="$2"
-    if ! grep -q '#ifdef SHARED' "$src"; then
-        return 0
-    fi
-
-    local so="${wasm%.wasm}.so"
-    rm -f "$so"
-    if "$WASM32_CC" -fPIC -O2 -DSHARED "$src" -shared -o "$so"; then
-        source "$REPO_ROOT/scripts/wasm-artifact-guards.sh"
-        local fork_status=0
-        wasm_imports_kernel_fork "$wasm" || fork_status=$?
-        case "$fork_status" in
-            0) instrument_wasm "$so" && return 0 ;;
-            1) abi_contract_stamp "$so" && return 0 ;;
-        esac
-    fi
-
-    rm -f "$wasm" "$so"
-    return 1
-)
 
 # The per-test budget in seconds. It is forwarded to examples/run-example.ts
 # as TIMEOUT (its own guest watchdog, 30 s by default, which exits 124 like
@@ -398,11 +374,10 @@ build_runtime_test() {
     esac
 
     "$WASM32_CC" "${cflags[@]}" \
-        "$src" "${LINK_FLAGS[@]}" \
-        -o "$wasm" 2>/tmp/sortix-build-err-$$.txt
-    instrument_wasm "$wasm"
-
-    build_runtime_side_module "$src" "$wasm"
+        "$src" "${LINK_FLAGS[@]}" $(sortix_runtime_link_flags "$suite" "$test_name") \
+        -o "$wasm" 2>/tmp/sortix-build-err-$$.txt || return 1
+    instrument_wasm "$wasm" || { rm -f "$wasm"; return 1; }
+    conformance_build_shared_fixture "$src" "$wasm"
 }
 
 build_basic()   { build_runtime_test basic "$1"; }
@@ -1017,7 +992,7 @@ run_suite() {
         export WASM32_CC FORK_INSTRUMENT
         export CFLAGS_BASE_STR="${CFLAGS_BASE[*]}"
         export LINK_FLAGS_STR="${LINK_FLAGS[*]}"
-        export -f instrument_wasm build_runtime_side_module
+        export -f instrument_wasm conformance_build_shared_fixture
 
         _build_runtime_wrapper() {
             local suite="$1"
@@ -1042,10 +1017,10 @@ run_suite() {
             esac
             # shellcheck disable=SC2086
             "$WASM32_CC" "${cflags[@]}" \
-                "$src" $LINK_FLAGS_STR \
+                "$src" $LINK_FLAGS_STR $(sortix_runtime_link_flags "$suite" "$test_name") \
                 -o "$wasm" 2>/dev/null || return 1
-            instrument_wasm "$wasm" || return 1
-            build_runtime_side_module "$src" "$wasm"
+            instrument_wasm "$wasm" || { rm -f "$wasm"; return 1; }
+            conformance_build_shared_fixture "$src" "$wasm"
         }
         export -f _build_runtime_wrapper
 

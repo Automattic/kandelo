@@ -116,6 +116,9 @@ describe("labwc — real decorated floating sessions", () => {
         // The standard modifier+drag binding moves a floating decorated
         // window without forwarding the drag button to its client.
         key(125, 1); // Super_L
+        // libinput reads the keyboard and pointer separately. Wait for the
+        // compositor to dispatch the modifier before pressing the pointer.
+        await expect.poll(output, { timeout: 30_000 }).toContain("GOT_KEY key=125 state=1");
         await button(1);
         move(170, 170);
         move(450, 330);

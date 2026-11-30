@@ -10,8 +10,6 @@ const appUrl = (path: string): string => {
   return baseUrl ? new URL(path, baseUrl).href : path;
 };
 
-const bar = "[role=progressbar]";
-
 test("the boot screen shows image progress during a real boot @slow", async ({
   browserName,
   context,
@@ -36,22 +34,26 @@ test("the boot screen shows image progress during a real boot @slow", async ({
 
   await page.goto(appUrl("/?demo=shell"), { waitUntil: "domcontentloaded" });
 
-  const progressBar = page.locator(bar);
+  const progressBar = page.getByRole("status").getByRole("progressbar", {
+    name: /^Downloading .* image$/,
+  });
   await expect(progressBar).toBeVisible({ timeout: 60_000 });
-  await expect(progressBar).toHaveAttribute("aria-label", /image/i);
 
   // A real percentage, and a bar with real dimensions rather than a
   // zero-height div that only looks present to a DOM query.
-  const box = await progressBar.boundingBox();
-  expect(box?.width ?? 0).toBeGreaterThan(0);
-  expect(box?.height ?? 0).toBeGreaterThan(0);
-  const valueNow = Number(await progressBar.getAttribute("aria-valuenow"));
-  expect(valueNow).toBeGreaterThanOrEqual(0);
-  expect(valueNow).toBeLessThanOrEqual(100);
+  const { width, height, percentage } = await progressBar.evaluate(element => {
+    const { width, height } = element.getBoundingClientRect();
+    return { width, height, percentage: element.getAttribute("aria-valuenow") };
+  });
+  expect(width).toBeGreaterThan(0);
+  expect(height).toBeGreaterThan(0);
+  expect(percentage).not.toBeNull();
+  expect(Number(percentage)).toBeGreaterThanOrEqual(0);
+  expect(Number(percentage)).toBeLessThanOrEqual(100);
 
   // And it clears once the machine is up.
   await expect(page.locator(".xterm-rows").first()).toBeVisible({
     timeout: 240_000,
   });
-  await expect(progressBar).toHaveCount(0);
+  await expect(page.locator("[role=progressbar]")).toHaveCount(0);
 });

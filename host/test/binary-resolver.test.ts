@@ -611,6 +611,63 @@ describe("program package source freshness boundary", () => {
     expect(() => resolveProgramOriginalWasmArtifact(fixture.relPath, fixture.name, executable, root)).toThrow(/read-only/);
   });
 
+  it("resolves an original through the generation that supplied the executable", () => {
+    const repo = makeTempRepo();
+    process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT = repo;
+    const fixture = createScalarOutputFixture("disabled");
+    const originalWasm = "originals/input.wasm";
+    const manifestPath = join(fixturePackageDirectory(fixture.name), "package.toml");
+    writeFileSync(manifestPath, `${readFileSync(manifestPath, "utf8")}\noriginal_wasm = "${originalWasm}"\n`);
+    const members: FixtureProjectionMember[] = [{
+      kind: "output",
+      sourceArtifact: fixture.sourceArtifact,
+      mirrorPath: basename(fixture.relPath),
+      outputName: basename(fixture.relPath, ".wasm"),
+      forkInstrumentation: "disabled",
+      originalWasm,
+    }];
+    writeFixturePackageProjection(fixture.name, members);
+
+    const root = writeSourceOnlyProjectionWithKernel(join(repo, "local-binaries/source-only-v1"));
+    const cacheKey = "6".repeat(64);
+    const originalRelPath = `programs/wasm32/.originals/${fixture.name}/${cacheKey}/${originalWasm}`;
+    const legacyRelPath = originalRelPath.replace(cacheKey, fixtureCacheKey(fixture.name));
+    const projected = fixtureRegistryPackages[fixture.name] as { manifestSha256: string };
+    const manifestSha256 = projected.manifestSha256;
+    const authorityPath = join(root, ".kandelo/source-only-program-projection-v1.json");
+    const authority = JSON.parse(readFileSync(authorityPath, "utf8"));
+    authority.projection.identities[fixture.name] = { manifestSha256,
+      cacheKeys: { wasm32: cacheKey, wasm64: "7".repeat(64) } };
+    authority.projection.packages[fixture.name] = { ...projected, cacheKeys: { wasm32: cacheKey } };
+
+    const artifacts = [
+      [originalRelPath, originalWasm, Buffer.from("\0asm\x01\0\0\0")],
+      [fixture.relPath, fixture.sourceArtifact, executableWasmWithAbi(ABI_VERSION)],
+    ] as const;
+    const materialized = artifacts.map(([mirrorPath, sourceArtifact, bytes]) => {
+      const path = writeCandidate(root, mirrorPath, bytes);
+      chmodSync(path, 0o444);
+      return { mirrorPath, sourceArtifact, mode: 0o444, size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex") };
+    });
+    authority.nodes.push({
+      node: { kind: "package", name: fixture.name, targetArch: "wasm32" },
+      manifestSha256, cacheKeySha256: cacheKey, cacheReceiptSha256: "8".repeat(64),
+      members: materialized,
+    });
+    authority.nodes.sort((left: { node: { name: string } }, right: { node: { name: string } }) =>
+      left.node.name < right.node.name ? -1 : 1
+    );
+    writeFileSync(authorityPath, JSON.stringify(authority));
+
+    const paths = [fixture.relPath, originalRelPath];
+    expect(programOutputClosureRelPaths(fixture.relPath)).toEqual(paths);
+    expect(tryResolveBinaries(paths)).toEqual(paths.map(path => join(root, path)));
+    expect(tryResolveBinarySet(paths)).toEqual(paths.map(path => join(root, path)));
+    expect(resolveLazyAssetPath(`kandelo-lazy:${originalRelPath}`)).toBe(join(root, originalRelPath));
+    expect(() => resolveBinary(legacyRelPath)).toThrow(/association changed/);
+  });
+
   it("rejects a direct dependency whose projected package closure is incomplete", () => {
     const fixture = createMultiOutputFixture();
     const canonicalRoot = fixtureCanonicalRoot(fixture.name);

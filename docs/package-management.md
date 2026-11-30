@@ -1635,7 +1635,10 @@ companion generations below the reserved
 `programs/<arch>/.originals/<package>/<cache-key>/` namespace. Originals are
 associated data, not executable/runtime members that change scalar layout.
 Companions become durable before executable activation and are never replaced
-with different content at the same generation path. The `less` recipe is the
+with different content at the same generation path. The default Node resolver
+uses the executable's selected tier to identify the companion. When it selects
+the local SourceOnly projection, the companion path and receipt use that
+projection's cache key. The `less` recipe is the
 first SourceOnly producer to enable retention. Shell image builders resolve
 the exact associated original from the selected package, validate its binding
 in Rust and register a read-only digest-bound lazy file rather than embedding
@@ -1705,8 +1708,10 @@ Archive recipes read primary version, URL, and SHA-256 identity with
 `package.toml` using Python 3.11+'s TOML parser, rejects a conflicting resolver
 tuple, and supplies the same metadata for standalone builds. It does not
 export standalone identity into child recipes. Scripts must not maintain
-fallback copies of these fields. NetSurf library wrappers use the shared
-NetSurf driver for this check; output-only wrappers delegate compilation.
+fallback copies of these fields. Man-page recipes that stage upstream source
+call `kandelo_man_pages_stage_source`, which loads the same manifest before
+staging. NetSurf library wrappers use the shared NetSurf driver for this
+check. Output-only wrappers delegate compilation.
 
 The formerly legacy primary download paths now consume resolver-verified
 source and caller-owned work roots. `kandelo_package_stage_primary_source`

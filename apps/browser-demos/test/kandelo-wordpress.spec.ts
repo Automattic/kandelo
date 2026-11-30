@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "../playwright-test";
+import { test as persistentTest } from "./support/persistent-page";
 import {
   gotoInPreview,
   gotoMachineOrSkip,
@@ -97,7 +98,7 @@ async function loginToWpAdmin(page: Page) {
   return { frame, appPrefix };
 }
 
-test("@slow Kandelo WordPress/MariaDB mysqli transport benchmark returns", async ({
+persistentTest("@slow Kandelo WordPress/MariaDB mysqli transport benchmark returns", async ({
   page,
 }) => {
   test.setTimeout(240_000);
@@ -161,7 +162,7 @@ test("@slow Kandelo WordPress/MariaDB mysqli transport benchmark returns", async
   // bind address), then restore both assertions.
 });
 
-test("@slow Kandelo WordPress/MariaDB preinstalled site logs into wp-admin", async ({
+persistentTest("@slow Kandelo WordPress/MariaDB preinstalled site logs into wp-admin", async ({
   page,
 }) => {
   test.setTimeout(420_000);
@@ -248,7 +249,7 @@ test("@slow Kandelo WordPress login survives a service worker restart", async ({
   await expect(frame.locator("#loginform")).toHaveCount(0);
 });
 
-test("@slow Kandelo WordPress site editor loads assets through the bridge (no blob-iframe 404s)", async ({
+persistentTest("@slow Kandelo WordPress site editor loads assets through the bridge (no blob-iframe 404s)", async ({
   page,
 }) => {
   test.setTimeout(420_000);
@@ -295,7 +296,7 @@ test("@slow Kandelo WordPress site editor loads assets through the bridge (no bl
   expect(badAssets, `escaped/404 asset requests:\n${badAssets.join("\n")}`).toEqual([]);
 });
 
-test("@slow Kandelo WordPress auth cookie is retained for every cookie path", async ({
+persistentTest("@slow Kandelo WordPress auth cookie is retained for every cookie path", async ({
   page,
 }) => {
   test.setTimeout(420_000);

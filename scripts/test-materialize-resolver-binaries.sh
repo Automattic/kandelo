@@ -21,7 +21,7 @@ dash_generation="$external/programs/dash-0.5.12-rev0-wasm32-$cache_key"
 sed_generation="$external/programs/sed-4.9-rev0-wasm32-$cache_key"
 mkdir -p \
   "$dash_generation/bin" "$dash_generation/share/dash" \
-  "$sed_generation/bin" "$binaries/programs/wasm32"
+  "$sed_generation/bin" "$binaries/programs/wasm32/sed"
 printf 'dash artifact\n' >"$dash_generation/bin/dash.wasm"
 printf 'dash supporting data\n' >"$dash_generation/share/dash/runtime.txt"
 printf 'sed artifact\n' >"$sed_generation/bin/sed.wasm"
@@ -32,21 +32,21 @@ chmod 0600 \
 ln -s "$dash_generation/bin/dash.wasm" \
   "$binaries/programs/wasm32/dash.wasm"
 ln -s "$sed_generation/bin/sed.wasm" \
-  "$binaries/programs/wasm32/sed.wasm"
+  "$binaries/programs/wasm32/sed/sed.wasm"
 
 bash "$REPO_ROOT/scripts/materialize-resolver-binaries.sh" \
   "$binaries" "$external"
 portable_cache="$(cd "$TMPDIR/source/.ci-test-binary-cache" && pwd -P)"
-for program in dash sed; do
-  artifact="$binaries/programs/wasm32/$program.wasm"
+for member in dash.wasm sed/sed.wasm; do
+  artifact="$binaries/programs/wasm32/$member"
   [ -L "$artifact" ] && [ -f "$artifact" ] ||
-    fail "$program did not retain a portable generation link"
+    fail "$member did not retain a portable generation link"
   case "$(readlink "$artifact")" in
-    /*) fail "$program retained an absolute cache link" ;;
+    /*) fail "$member retained an absolute cache link" ;;
   esac
   case "$(realpath "$artifact")" in
     "$portable_cache"/programs/*) ;;
-    *) fail "$program does not resolve inside the transported cache" ;;
+    *) fail "$member does not resolve inside the transported cache" ;;
   esac
 done
 [ "$(file_mode "$binaries")" = "555" ] ||

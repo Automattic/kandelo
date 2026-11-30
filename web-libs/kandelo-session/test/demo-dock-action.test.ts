@@ -10,6 +10,7 @@ import {
   followShellOutput,
   dockActionProgress,
   runDemoDockAction,
+  shellCommandEchoed,
   shellPromptReturned,
   type DockActionPhase,
 } from "../src/demo-dock-action";
@@ -227,6 +228,15 @@ describe("dock action progress", () => {
     expect(shellPromptReturned("kandelo$ ")).toBe(false);
     expect(shellPromptReturned("\x1b[?2004hkandelo$ ")).toBe(false);
     expect(shellPromptReturned("ndelo$ /usr/bin/play\r\nkandelo$ ")).toBe(true);
+  });
+
+  it("waits for the replacement command echo before trusting a new prompt", () => {
+    const command = "/usr/bin/scummvm-play mystery-house";
+    const delayedPrompt = "\r\n\x1b[?2004hmaker@localhost:~$ ";
+    expect(shellPromptReturned(delayedPrompt)).toBe(true);
+    expect(shellCommandEchoed(delayedPrompt, command)).toBe(false);
+    expect(shellCommandEchoed(delayedPrompt + command, command)).toBe(false);
+    expect(shellCommandEchoed(delayedPrompt + command + "\r\n", command)).toBe(true);
   });
 
   it("does not mistake curl's progress bar for a root prompt", () => {

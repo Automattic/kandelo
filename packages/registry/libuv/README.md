@@ -39,10 +39,16 @@ and frees it before calling the original void callback. Creation failure
 frees the pair in the caller. This is a C callback-signature portability
 fix, not an engine or kernel workaround.
 
-Filesystem event watching uses upstream's no-fsevents.c: initialization
-returns UV_ENOSYS. Process-title get/set also return UV_ENOSYS rather than
-upstream no-proctitle.c's successful no-ops. No title/argument storage is
-allocated. These are explicit gaps, not implemented functionality.
+The Kandelo filesystem event backend opens the optional guest device
+`/dev/kandelo/fs-events`. It binds a readable target descriptor and consumes
+kernel events through the portable poll backend. Without the device,
+`uv_fs_event_init` returns `UV_ENOSYS`. Recursive watching through this
+libuv backend returns `UV_ENOTSUP`. A stopped watcher releases its device,
+target descriptor and poll registration. The package control checks for
+the device independently and exercises the corresponding contract.
+
+Process-title get/set return `UV_ENOSYS`. Kandelo has no title/argument
+storage for these operations.
 
 Revision 5 also selects the complete unchanged upstream `procfs-exepath.c`.
 `uv_exepath` reads the guest kernel's actual `/proc/self/exe`, including its
@@ -62,14 +68,11 @@ unknown value, zero. `uv_get_available_memory` follows the free-memory result.
 `uv_resident_set_memory` returns `UV_ENOSYS` without changing its output; a null
 output pointer returns `UV_EINVAL`. The original Node RSS/memoryUsage functions
 therefore retain their error path rather than receive a fabricated measurement.
-Process and thread `uv_getrusage` queries likewise return `UV_ENOSYS` without
-writing their output, instead of forwarding the kernel's simulated zero records.
-The Kandelo guard retains every original statement of the upstream query body
-for other platforms. These errors remain implementation gaps in resource
-accounting; no process CPU/memory measurements are claimed.
-No kernel/libc semantics, ABI, resource limits or host memory service are changed.
-The current `getrusage`, `sysinfo` and procfs RSS placeholders cannot provide
-these measurements, and mapped ranges or file-cache pages are not substitutes.
+`uv_getrusage` forwards process queries to the guest kernel, which currently
+returns `UV_ENOSYS` without writing the output. `uv_getrusage_thread` returns
+`UV_ENOSYS` because Kandelo lacks a thread accounting selector. Both functions
+return `UV_EINVAL` for a null output pointer. Mapped ranges and file-cache pages
+do not provide CPU time or residency measurements.
 See the [libuv memory contract](https://github.com/libuv/libuv/blob/v1.52.1/docs/src/misc.rst)
 and the startup batch's source/runtime evidence distinction.
 

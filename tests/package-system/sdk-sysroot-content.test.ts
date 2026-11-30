@@ -40,6 +40,7 @@ const MUSL_RECEIPT_FILES = [
   "lib/crti.o",
   "lib/crtn.o",
   "lib/libc.a",
+  "lib/libkandelo-mprotect.a",
   "lib/libkandelo-ucontext-unsupported.a",
 ];
 // The rest of the declared SDK sysroot: musl files outside the receipt and

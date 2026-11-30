@@ -687,7 +687,7 @@ for src in "$REPO_ROOT/programs/"*.c; do
     # (sysroot/lib/libdrm.a, libgbm.a). EGL/GLES2 stubs are picked up
     # by build_program's header-based auto-detection.
     case "$(basename "$src")" in
-        login.c|sudo-lite.c|persistence-overwrite.c|persistence-boot-counter.c|persistence-mapping-memory.c|persistence-aggregate-pressure.c|http-retirement-server.c|exec-memory-refusal.c|exec-memory-refusal-small.c|exec-memory-refusal-large.c)
+        login.c|sudo-lite.c|kifs-v3-guest.c|kifs-capacity.c|persistence-overwrite.c|persistence-boot-counter.c|persistence-mapping-memory.c|persistence-aggregate-pressure.c|http-retirement-server.c|exec-memory-refusal.c|exec-memory-refusal-small.c|exec-memory-refusal-large.c)
             # Keep runtime-only test programs outside the ordinary resolver mirror.
             build_program "$src" "$TEST_FIXTURE_DIR/wasm32"
             ;;
@@ -963,6 +963,11 @@ for src in "$REPO_ROOT/programs/"*.c; do
             ;;
     esac
 done
+
+# These probes serve both host and browser suites. The browser build must
+# produce its own test fixtures on a clean checkout.
+build_program "$REPO_ROOT/host/test/fixtures/kms-cursor.c" "$TEST_FIXTURE_DIR/wasm32"
+build_program "$REPO_ROOT/host/test/fixtures/fork-memory-clone.c" "$TEST_FIXTURE_DIR/wasm32"
 
 # libinput smoke — real libinput 1.25.0. Dedicated compile/link (not
 # build_program): it needs the real <libinput.h> from the resolved prefix,

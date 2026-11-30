@@ -3371,6 +3371,9 @@ fn render_ts_module() -> String {
         "export const HOST_ADAPTER_VERSION = {} as const;\n",
         shared::abi::HOST_ADAPTER_VERSION
     ));
+    out.push_str("export const WASM_INDIRECT_CALL_TRAPS = ");
+    out.push_str(&wasm_indirect_call_traps().to_string());
+    out.push_str(" as const;\n");
     out.push_str(&format!("export const PROCESS_MEMORY_ACCESS_READ = {} as const;\nexport const PROCESS_MEMORY_ACCESS_WRITE = {} as const;\n",
         shared::ProcessMemoryAccess::Read as u32, shared::ProcessMemoryAccess::Write as u32));
     out.push_str("export const MEMORY_GROUP_PROTOCOL = ");
@@ -4001,6 +4004,15 @@ fixedSize: {}, maxCallerSize: {} }},\n",
          export const EXTENSION_REQUEST_KLOG_V1 = {} as const;\n\n",
         shared::extension_requests::KLOG_V1
     ));
+    out.push_str(&format!(
+        "export const RECORD_COMPLETION_EXIT = {} as const;\n",
+        shared::abi::RECORD_COMPLETION_EXIT
+    ));
+    out.push_str("export const KIFS_STAT_CERTIFICATE = {\n");
+    for (name, value) in shared::stat_cache_wire::FIELDS {
+        out.push_str(&format!("  {name}: {value},\n"));
+    }
+    out.push_str("} as const;\n\n");
     out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = {} as const;\n\n",
         shared::extension_requests::MEMORY_GROUP_GROW_V1));
     out.push_str("export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {\n");
@@ -4880,6 +4892,12 @@ fn declared_snapshot_sections() -> Sections {
     // Kernel-host surface: no program marshals them, so they stay out of the
     // program digest (see `shared::extension_requests`).
     s.add(KernelHost, "extension_requests", extension_requests());
+    s.add(KernelHost, "record_completion_wire", json!({
+        "exit_signal_base": shared::abi::RECORD_COMPLETION_EXIT,
+    }));
+    s.add(KernelHost, "kifs_stat_certificate_wire", json!(
+        shared::stat_cache_wire::FIELDS.iter().copied().collect::<BTreeMap<_, _>>()
+    ));
     s.add(Program, "ioctl_request_contracts", ioctl_request_contracts());
     s.add(Program, "ioctl_request_families", ioctl_request_families());
     s.add(Program, "channel_status_codes", channel_status_codes());
@@ -7211,6 +7229,14 @@ fn memory_group_contract() -> Value {
     })
 }
 
+fn wasm_indirect_call_traps() -> Value {
+    use shared::abi::WasmIndirectCallTrap;
+    json!({
+        "signatureMismatch": WasmIndirectCallTrap::SignatureMismatch as u32,
+        "nullOrSignatureMismatch": WasmIndirectCallTrap::NullOrSignatureMismatch as u32,
+    })
+}
+
 fn host_adapter() -> Value {
     let manifest = shared::abi::HOST_ADAPTER_MANIFEST;
 
@@ -7268,6 +7294,7 @@ fn host_adapter() -> Value {
 
     let mut m: JsonMap = BTreeMap::new();
     m.insert("version".into(), json!(shared::abi::HOST_ADAPTER_VERSION));
+    m.insert("wasm_indirect_call_traps".into(), wasm_indirect_call_traps());
     m.insert("process_memory_access".into(), json!({ "read": shared::ProcessMemoryAccess::Read as u32, "write": shared::ProcessMemoryAccess::Write as u32 }));
     m.insert(
         "manifest".into(),
