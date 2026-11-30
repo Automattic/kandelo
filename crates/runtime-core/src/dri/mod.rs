@@ -211,7 +211,18 @@ pub fn drain_pending_flips_for_process(proc: &mut crate::process::Process, seq: 
 /// from `kernel_vblank_elapsed` on each tick of the host's present pump, so
 /// `drmModePageFlip → poll → drmHandleEvent` and `drmWaitVBlank` both run
 /// at the real refresh cadence on every host.
+///
+/// On a kgpu display machine these host vblanks are the down mode's timer
+/// (slice 5 Task 8a): they count only while the kgpu device is down.
+/// Otherwise the GPU worker's vblanks (`retire_kgpu_vblank`) are the
+/// clock, and a timer tick (one that raced the restart, between the
+/// replay and the host stopping its timer) is ignored, so it can neither
+/// complete a flip whose record the executor has not applied nor count a
+/// vblank twice (Task 8a review M1). The kernel decides, not the host.
 pub fn retire_vblank(host: &mut dyn crate::process::HostIO, tv_sec: u32, tv_usec: u32) -> u64 {
+    if !host_vblank_counts() {
+        return vblank_count();
+    }
     // The table visitor lends one process at a time. Tick and latch once
     // before visiting it; doing either inside the callback would advance
     // scanout once per process rather than once per host refresh.
@@ -232,6 +243,9 @@ pub fn retire_vblank_over<'a>(
     tv_sec: u32,
     tv_usec: u32,
 ) -> u64 {
+    if !host_vblank_counts() {
+        return vblank_count();
+    }
     let (seq, completed) = begin_vblank(host, tv_sec, tv_usec);
     let mut wake = completed;
     for proc in procs {
@@ -241,6 +255,12 @@ pub fn retire_vblank_over<'a>(
         VBLANK_WAKE.store(true, Ordering::Relaxed);
     }
     seq
+}
+
+/// Whether a host (kernel-worker) vblank counts: always, except on a kgpu
+/// display machine whose device is up (see [`retire_vblank`]).
+fn host_vblank_counts() -> bool {
+    !kgpu::display_attached() || kgpu::device_down()
 }
 
 fn begin_vblank(host: &mut dyn crate::process::HostIO, tv_sec: u32, tv_usec: u32) -> (u64, bool) {

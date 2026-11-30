@@ -474,3 +474,30 @@ fn restart_replays_a_kgpu_cursor() {
     assert!(matches!(cursor.2, Some(DisplayOp::Cursor { buffer: 0, .. })), "{cursor:?}");
     assert_eq!(cursor.3, vec![(BO_READ, cursor_bo)]);
 }
+
+#[test]
+fn host_vblank_counts_only_while_device_down() {
+    // Task 8a review M1: on a display machine the kernel worker's timer
+    // vblanks are the down mode's clock only. One that arrives while the
+    // device is up (a tick racing the restart) completes nothing and does
+    // not count; the kernel decides, whatever the host's timer does.
+    let (_r, _g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    d.ring();
+    d.vblank(1).unwrap();
+    d.flip(fb).unwrap();
+    let before = crate::dri::vblank_count();
+    let pid = d.f.pid;
+    let proc = d.f.table.get_mut(pid).unwrap();
+    assert_eq!(crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0), before);
+    assert_eq!(crate::dri::vblank_count(), before, "not counted");
+    assert!(kms::flip_pending(), "not completed before its record is applied");
+    assert_eq!(d.flip_events(), 0);
+    // Down: the timer is the clock.
+    assert!(d.f.table.kgpu_reset(1) >= 0);
+    let proc = d.f.table.get_mut(pid).unwrap();
+    assert_eq!(crate::dri::retire_vblank_over(&mut d.m, [proc], 116, 0), before + 1);
+    assert!(!kms::flip_pending());
+    assert_eq!(d.flip_events(), 1);
+}

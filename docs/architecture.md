@@ -8470,7 +8470,12 @@ sees a kgpu BO.
   `VblankClock`, which calls `kernel_vblank_elapsed` and presents
   nothing; it completes every pending commit, since no executor exists
   to apply records, so flips, events, out-fences and `WAIT_VBLANK` keep
-  completing. `onUp` stops it once a worker serves again. The device
+  completing. `onUp` stops it once a worker serves again. The kernel,
+  not the host's timer, decides whether such a tick counts: on a display
+  machine `retire_vblank` ignores a host vblank unless the device is down
+  (`kgpu::device_down`), so a tick that races the restart (after the
+  replay is queued, before `onUp`) can neither complete a flip whose
+  record the executor has not applied nor count a vblank twice. The device
   queues no display record while down, and the restart replay sends the
   live BOs and then the current scanout (or dark), color stage and
   cursor before any new work.
