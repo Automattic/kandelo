@@ -717,6 +717,10 @@ mod fake {
         /// A front the next prepare_present returns from another
         /// allocation (fd, handle), as after a resize the driver missed.
         pub stray: Option<(i32, u32)>,
+        /// How many of the next presenting finishes fail without a commit,
+        /// as `_wpk_wlegl_finish(lease, 1)` returns 0 when locking or
+        /// wrapping the front, or the present itself, fails.
+        pub fail_presents: u32,
     }
 
     impl FakeWlWindow {
@@ -939,6 +943,11 @@ mod fake {
             self.log.push(Call::WlFinish { lease, present });
             let Some(w) = self.wl.windows.get_mut(&lease).filter(|w| w.active) else { return false };
             w.active = false;
+            if present && w.fail_presents > 0 {
+                w.fail_presents -= 1;
+                w.pending = None;
+                return false;
+            }
             match (w.pending.take(), present) {
                 (Some(front), true) => {
                     w.busy.push(front);

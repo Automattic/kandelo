@@ -561,7 +561,17 @@ impl Driver {
                         )),
                     }
                 }
-                dev.wlegl_finish(lease, submitted)
+                let presented = dev.wlegl_finish(lease, submitted);
+                // A present that did not commit leaves the frame request
+                // pending server state no later commit of this frame
+                // applies, so waiting for its `done` at the next swap would
+                // block forever (Task 10 review I1). It is cancelled;
+                // events for a destroyed proxy are dropped, so this is safe
+                // even if a commit did go out.
+                if !presented && let Some(callback) = wl.callback.take() {
+                    dev.wl_frame_cancel(callback);
+                }
+                presented
             }
         };
         w.frame = None;

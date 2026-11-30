@@ -228,6 +228,27 @@ fn swap_order_frame_wait_submit_frame_request_finish() {
 }
 
 #[test]
+fn failed_present_cancels_its_frame_request() {
+    // Task 10 review I1: a finish that does not commit leaves the frame
+    // request pending server state no commit applies, so the next swap
+    // must not wait for its `done`.
+    let (mut l, dpy, _, s) = L::current();
+    l.dev.wl.windows.get_mut(&WL_WINDOW).unwrap().fail_presents = 1;
+    gles::clear(&mut l, GL_COLOR_BUFFER_BIT);
+    assert_eq!(l.swap(dpy, s), F);
+    assert_eq!(thread::get_error(), EGL_BAD_SURFACE);
+    assert!(l.wl_calls().contains(&Call::WlFrameCancel { callback: 1 }));
+    assert!(l.dev.wl.callbacks.is_empty());
+    gles::clear(&mut l, GL_COLOR_BUFFER_BIT);
+    let mark = l.dev.log().len();
+    assert_eq!(l.swap(dpy, s), T);
+    let log = &l.dev.log()[mark..];
+    assert!(!log.iter().any(|c| matches!(c, Call::WlFrameWait { .. })), "{log:?}");
+    assert!(log.contains(&Call::WlFinish { lease: WL_WINDOW, present: true }));
+    assert_eq!(l.fake().commits.len(), 1);
+}
+
+#[test]
 fn swap_reserves_a_frame_no_command_did() {
     let (mut l, dpy, _, s) = L::current();
     assert_eq!(l.swap(dpy, s), T);
