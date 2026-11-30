@@ -21,12 +21,16 @@
  * same gradient in green (`client size 128 128`), then prints `client ok`.
  *
  * Each compositor frame also checks ruling F19 end to end (Task 9 review
- * M6): right after the draw that samples the client's buffer is flushed,
- * a READ export of the buffer's implicit fences (DMA_BUF_IOCTL_EXPORT_SYNC_
- * FILE) is already signaled, since the compositor only reads it; a WRITE
- * export, which waits for readers too, may still be pending. It prints
- * `compositor frames <n> <sizes>`, `compositor fences <read-signaled>/<n>
- * <write-pending>` and `compositor ok`.
+ * M6, Task 10 review I2). Before drawing it waits, through a READ export of
+ * the client buffer's implicit fences (DMA_BUF_IOCTL_EXPORT_SYNC_FILE),
+ * for the client's render of it, as a compositor that honors implicit sync
+ * does. Right after the draw that samples the buffer is flushed, a second
+ * READ export must be signaled at once, since the compositor only reads
+ * it; a WRITE export, which waits for readers too, is pending while the
+ * compositor's draw has not retired, which shows the READ check ran with
+ * that draw in flight. It prints `compositor frames <n> <sizes>`,
+ * `compositor fences <read-signaled>/<n> <write-pending>` and
+ * `compositor ok`.
  *
  * `--hold MS`: the client prints `client hold 256` after its 30th swap and
  * `client hold 128` after its last, and waits MS milliseconds after each,
@@ -236,9 +240,12 @@ static void params_add(struct wl_client *c, struct wl_resource *r, int32_t fd, u
                        uint32_t stride, uint32_t hi, uint32_t lo) {
   (void)c, (void)hi, (void)lo;
   struct params *p = wl_resource_get_user_data(r);
+  /* zwp_linux_buffer_params_v1 errors: plane_idx (1) for a plane this
+   * single-plane format does not have, plane_set (2) for a plane added
+   * twice. */
   if (plane != 0 || p->fd >= 0) {
     close(fd);
-    wl_resource_post_error(r, 0, "one plane only");
+    wl_resource_post_error(r, plane != 0 ? 1 : 2, plane != 0 ? "one plane only" : "plane 0 already set");
     return;
   }
   p->fd = fd;
@@ -372,12 +379,12 @@ static int wait_flip(int fd, int *done) {
 }
 
 /* Whether the export of `buffer`'s implicit fences for `flags` is
- * signaled now. */
-static int export_signaled(int buffer, uint32_t flags) {
+ * signaled within `timeout_ms` (0: now); -1 if the export fails. */
+static int export_signaled(int buffer, uint32_t flags, int timeout_ms) {
   struct dma_buf_export_sync_file e = {.flags = flags, .fd = -1};
   if (ioctl(buffer, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &e) != 0) return -1;
   struct pollfd p = {.fd = e.fd, .events = POLLIN};
-  int ready = poll(&p, 1, 0) == 1;
+  int ready = poll(&p, 1, timeout_ms) == 1;
   close(e.fd);
   return ready;
 }
@@ -456,13 +463,17 @@ static int compositor(int server_fd, pid_t child) {
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
+    /* The client's render of this buffer may not have retired yet: its
+     * swap does not wait for it. Wait for it, so the check below sees only
+     * what the compositor itself queued. */
+    if (export_signaled(b->fd, DMA_BUF_SYNC_READ, 5000) != 1) return fail("the client's render fence");
     glBindTexture(GL_TEXTURE_2D, b->texture);
     fullscreen();
     glFlush();
     /* F19 end to end: the compositor's submission reads the client's
      * buffer, so a read of it waits for nothing the compositor queued. */
-    reads_signaled += export_signaled(b->fd, DMA_BUF_SYNC_READ) == 1;
-    writes_pending += export_signaled(b->fd, DMA_BUF_SYNC_WRITE) == 0;
+    reads_signaled += export_signaled(b->fd, DMA_BUF_SYNC_READ, 0) == 1;
+    writes_pending += export_signaled(b->fd, DMA_BUF_SYNC_WRITE, 0) == 0;
     if (b->width == 256) big++;
     if (b->width == 128) small++;
     if (!eglSwapBuffers(dpy, surface)) return fail("eglSwapBuffers");

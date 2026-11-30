@@ -28,13 +28,16 @@ function grouped(source: URL, linkArgs: string[] = []): Uint8Array {
   } finally { fixture.cleanup(); }
 }
 
-/** A resolved package's install prefix (`xtask build-deps`), resolving it
- * first: a cache hit once scripts/build-programs.sh has run. */
-function packagePrefix(name: string): string {
-  const target = execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)![1]!;
-  const xtask = ['run', '-p', 'xtask', '--target', target, '--quiet', '--', 'build-deps'];
-  execFileSync('cargo', [...xtask, 'resolve', name], { cwd: root, stdio: 'pipe' });
-  return execFileSync('cargo', [...xtask, 'path', name], { cwd: root, encoding: 'utf8' }).trim();
+/** A program scripts/build-programs.sh built (`programs/wasm32/<name>`),
+ * converted to a memory-group module. The EGL programs link several
+ * archives and packages; using the one build keeps a single link recipe
+ * (Task 10 review M9), and a test hook never builds packages. */
+function groupedBuilt(name: string): Uint8Array {
+  const program = resolveBinary(`programs/wasm32/${name}`);
+  const out = join(directory, `${name}.grouped.wasm`);
+  execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+    [program, '-o', out], { stdio: 'pipe' });
+  return new Uint8Array(readFileSync(out));
 }
 
 beforeAll(async () => {
@@ -48,22 +51,10 @@ beforeAll(async () => {
     fs.writeFile('/bin/kgpu-kms-dumb', grouped(new URL('../../programs/kgpu-kms-dumb.c', import.meta.url)), 0o755);
     fs.writeFile('/bin/kgpu-park-signal', grouped(new URL('./fixtures/kgpu-park-signal.c', import.meta.url),
       [`-I${join(root, 'crates/kgpu-stream/include')}`]), 0o755);
-    // EGL on GBM (slice 5 Task 9): the Rust driver, then libgbm and
-    // libdrm, as scripts/build-programs.sh links it.
-    const sysroot = join(root, 'sysroot');
-    fs.writeFile('/bin/kgpu-egl-gbm', grouped(new URL('../../programs/kgpu-egl-gbm.c', import.meta.url), [
-      `-I${join(sysroot, 'include/libdrm')}`, `-I${join(sysroot, 'include/drm')}`,
-      join(root, 'local-binaries/libkandelo_gl.a'), join(sysroot, 'lib/libgbm.a'), join(sysroot, 'lib/libdrm.a'),
-    ]), 0o755);
-    // EGL on Wayland (slice 5 Task 10): the Rust driver, then the Wayland
-    // libraries, libgbm and libdrm, as scripts/build-programs.sh links it.
-    const wayland = packagePrefix('libwayland'), ffi = packagePrefix('libffi');
-    fs.writeFile('/bin/kgpu-egl-wayland', grouped(new URL('../../programs/kgpu-egl-wayland.c', import.meta.url), [
-      `-I${join(sysroot, 'include/libdrm')}`, `-I${join(sysroot, 'include/drm')}`, `-I${join(wayland, 'include')}`,
-      join(root, 'local-binaries/libkandelo_gl.a'), join(wayland, 'lib/libwayland-server.a'),
-      join(wayland, 'lib/libwayland-client.a'), join(wayland, 'lib/libwayland-egl.a'), join(ffi, 'lib/libffi.a'),
-      join(sysroot, 'lib/libgbm.a'), join(sysroot, 'lib/libdrm.a'),
-    ]), 0o755);
+    // EGL on GBM (slice 5 Task 9) and on Wayland (Task 10), as
+    // scripts/build-programs.sh linked them.
+    fs.writeFile('/bin/kgpu-egl-gbm', groupedBuilt('kgpu-egl-gbm.wasm'), 0o755);
+    fs.writeFile('/bin/kgpu-egl-wayland', groupedBuilt('kgpu-egl-wayland.wasm'), 0o755);
     writeFileSync(image, await fs.saveImage());
   } finally { fs.reset(); }
 }, 300_000);
@@ -186,11 +177,16 @@ describe('kgpu display machine', () => {
     expect(Number(big!.split('x')[0]), frames).toBeGreaterThanOrEqual(29);
     expect(Number(small!.split('x')[0]), frames).toBeGreaterThanOrEqual(1);
     // Task 9 review M6, ruling F19 end to end: the compositor lists the
-    // client's buffer READ, so a read of it never waits for the
-    // compositor's own queued draw.
-    const [read, of] = r.stdout.split('\n').find((line: string) => line.startsWith('compositor fences '))!
-      .split(' ')[2]!.split('/').map(Number);
+    // client's buffer READ, so once the client's render has retired (the
+    // program waits for it before drawing), a read of the buffer never
+    // waits for the compositor's own queued draw. Task 10 review I2: the
+    // WRITE export, which waits for the compositor's read, must have been
+    // pending at least once, else every READ check could have run after
+    // the compositor's draw retired and proved nothing.
+    const fences = r.stdout.split('\n').find((line: string) => line.startsWith('compositor fences '))!.split(' ');
+    const [read, of] = fences[2]!.split('/').map(Number);
     expect(read, r.stdout).toBe(of);
+    expect(Number(fences[3]), r.stdout).toBeGreaterThan(0);
     expect(r.status.resets).toBe(0);
     expect(r.stderr).toBe('');
   }, 240_000);
