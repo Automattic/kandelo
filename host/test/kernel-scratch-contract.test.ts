@@ -2157,6 +2157,11 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "kernel-control",
     why: "This exact non-pointer ioctl branch passes a scalar command argument with zero buffer length; pointer ioctl requests use the scratch lease branch above.",
   },
+  {
+    key: "host/src/kernel.ts::WasmPosixKernel.#bindDeferredTransferSize::kernel-export-direct-use::address()",
+    disposition: "kernel-read",
+    why: "This exact no-argument export returns the address of the kernel's static deferred-transfer size word. The wrapper checks the fixed eight-byte range, keeps the pointer private to the current instance, and copies only that word before calling the deferred reader. No address, view, or write authority crosses the provider boundary.",
+  },
   // Rootfs/tmpfs boot path. `#maybeLoadKernelRootfs` stages host-authored
   // trusted boot config (the NUL-separated foreign mount prefixes) into a
   // kernel-owned scratch region that the kernel's own `kernel_alloc_scratch`
