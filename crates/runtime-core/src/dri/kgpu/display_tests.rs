@@ -298,8 +298,11 @@ fn gamma_record_carries_lut() {
 fn scanout_holds_bo_until_replacement_applied() {
     // Review focus 5: the BO a display record scans out stays alive until
     // a later record that stops scanning it out has been applied, across
-    // RMFB, GEM_CLOSE and process exit; its BoDestroy follows that record.
-    for how in ["rmfb", "gem_close", "exit"] {
+    // RMFB, GEM_CLOSE and closing the card; its BoDestroy follows that
+    // record. (Process exit releases the card through the same OFD close;
+    // removing a grouped process needs the memory-group protocol, which
+    // this fixture does not drive, so exit itself is not run here.)
+    for how in ["rmfb", "gem_close", "close"] {
         let (_r, _g, mut d) = machine();
         let (a, a_handle, a_bo) = d.gpu_fb(640, 480);
         let (b, _, _) = d.gpu_fb(640, 480);
@@ -313,17 +316,15 @@ fn scanout_holds_bo_until_replacement_applied() {
         match how {
             "rmfb" => {
                 d.kms(DRM_IOCTL_MODE_RMFB, a).unwrap();
-                let card = d.card;
-                gem_close_kms(&mut d, card, a_handle);
+                gem_close_kms(&mut d, a_handle);
             }
             "gem_close" => {
-                let card = d.card;
-                gem_close_kms(&mut d, card, a_handle);
+                gem_close_kms(&mut d, a_handle);
                 d.kms(DRM_IOCTL_MODE_RMFB, a).unwrap();
             }
             _ => {
-                // The process's DRM files go: the card closes with every
-                // framebuffer and handle (B goes dark, too).
+                // The card closes with every framebuffer and handle (B
+                // goes dark, too).
                 let card = d.card;
                 let pid = d.f.pid;
                 let proc = d.f.table.get_mut(pid).unwrap();
@@ -344,8 +345,7 @@ fn scanout_holds_bo_until_replacement_applied() {
 }
 
 /// `GEM_CLOSE` of `handle` on card0, through the KMS host.
-fn gem_close_kms<H: HostIO>(d: &mut Display<H>, card: i32, handle: u32) {
-    let _ = card;
+fn gem_close_kms<H: HostIO>(d: &mut Display<H>, handle: u32) {
     d.kms(DRM_IOCTL_GEM_CLOSE, [handle, 0u32]).unwrap();
 }
 
@@ -454,8 +454,7 @@ fn kgpu_cursor_queues_bo_entry_held_until_replaced() {
     // Hide it and drop the handle: only the display hold keeps the BO.
     d.kms(DRM_IOCTL_MODE_CURSOR, WpkDrmModeCursor {
         flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
-    let card = d.card;
-    gem_close_kms(&mut d, card, handle);
+    gem_close_kms(&mut d, handle);
     assert_eq!(d.refcount(bo), Some(1));
     let hide = d.displays();
     assert!(matches!(hide[0].1, DisplayOp::Cursor { buffer: abi::DISPLAY_BUFFER_NONE, .. }), "{hide:?}");
@@ -585,3 +584,47 @@ fn vblank_clock_follows_crtc_and_pending_commits() {
     assert_eq!(clocks(&mut d), vec![false]);
 }
 
+#[test]
+fn applied_scanout_removed_is_held_until_dark_applied() {
+    // Task 8a review M5: RMFB of the framebuffer the executor shows now
+    // (no flip pending) turns the CRTC dark; the BO stays held until the
+    // executor has applied that Dark, and only then is it destroyed.
+    let (_r, _g, mut d) = machine();
+    let (a, a_handle, a_bo) = d.gpu_fb(640, 480);
+    d.modeset(a);
+    d.ring();
+    d.vblank(display_seq()).unwrap();
+    d.kms(DRM_IOCTL_MODE_RMFB, a).unwrap();
+    gem_close_kms(&mut d, a_handle);
+    assert_eq!(d.refcount(a_bo), Some(1), "only the display hold");
+    let dark = d.displays();
+    assert_eq!(dark.iter().map(|(_, op, _)| *op).collect::<Vec<_>>(), vec![DisplayOp::Dark { crtc: kms::CRTC_ID }]);
+    assert!(!d.ring().iter().any(|(kind, ..)| *kind == SubmissionKind::BoDestroy));
+    d.vblank(display_seq()).unwrap();
+    assert_eq!(d.refcount(a_bo), None);
+    assert!(d.ring().iter().any(|(kind, ..)| *kind == SubmissionKind::BoDestroy));
+}
+
+#[test]
+fn flip_pending_at_reset_completes_from_timer() {
+    // Task 8a review M5 (review focus 3, "mid-flip"): a flip whose record
+    // the executor received but never applied is pending when the GPU
+    // worker dies; the timer vblank of the down mode completes it and
+    // sends its event.
+    let (_r, _g, mut d) = machine();
+    let (a, _, _) = d.gpu_fb(640, 480);
+    let (b, _, _) = d.gpu_fb(640, 480);
+    d.modeset(a);
+    d.ring();
+    d.vblank(display_seq()).unwrap();
+    d.flip(b).unwrap();
+    d.ring();
+    assert!(kms::flip_pending(), "drained, not applied");
+    assert!(d.f.table.kgpu_reset(1) >= 0);
+    assert!(kms::flip_pending());
+    let pid = d.f.pid;
+    let proc = d.f.table.get_mut(pid).unwrap();
+    crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0);
+    assert!(!kms::flip_pending());
+    assert_eq!(d.flip_events(), 1);
+}
