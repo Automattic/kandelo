@@ -141,9 +141,12 @@ static int scene(int height) {
   return 0;
 }
 
-/* Task 8b review M6: a GPU-rendered kgpu BO as the cursor. */
+/* Task 8b review M6: a GPU-rendered kgpu BO as the cursor. Rendering
+ * only: libgbm's gbm_bo_create keeps SCANOUT (and CURSOR) CPU-facing,
+ * which gives a dumb buffer, and a CPU buffer cannot be a kgpu EGLImage
+ * (ruling G10). KMS takes any BO of the device as the cursor. */
 static int cursor(int fd, struct gbm_device *gbm, EGLDisplay dpy, uint32_t crtc) {
-  struct gbm_bo *bo = gbm_bo_create(gbm, CURSOR, CURSOR, GBM_FORMAT_ARGB8888, GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
+  struct gbm_bo *bo = gbm_bo_create(gbm, CURSOR, CURSOR, GBM_FORMAT_ARGB8888, GBM_BO_USE_RENDERING);
   if (!bo) return fail("gbm_bo_create");
   int prime = gbm_bo_get_fd(bo);
   if (prime < 0) return fail("gbm_bo_get_fd");
