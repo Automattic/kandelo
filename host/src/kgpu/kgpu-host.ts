@@ -448,10 +448,15 @@ export class KgpuHost {
       // only; the kernel decides, and treats a call well past the time it
       // asked for as a host stall.
       this.#pump().then(() => retryKernelEntryResult(() => this.#options.kernel.watchdog())).then(answer => {
-        if (this.#session !== s || s.failing || this.#watchdogTimer !== null) return;
-        // The kernel log names the submission and the timeout.
-        if (answer === 0) this.#fail(s, "kgpu: GPU hang: the oldest forwarded submission made no progress (see the kernel log)");
-        else if (answer > 0) this.#armWatchdog(s, answer);
+        if (this.#session !== s || s.failing) return;
+        // A hang is reported once per reset (Task 7 review I2), so it is
+        // acted on even when the pump above re-armed the timer: that timer
+        // would only meet the kernel's -1. The kernel log names the
+        // submission and the timeout.
+        if (answer === 0) {
+          this.#disarmWatchdog();
+          this.#fail(s, "kgpu: GPU hang: the oldest forwarded submission made no progress (see the kernel log)");
+        } else if (answer > 0 && this.#watchdogTimer === null) this.#armWatchdog(s, answer);
       }, error => this.#fail(s, `kgpu watchdog failed: ${String(error)}`));
     }, delay);
   }

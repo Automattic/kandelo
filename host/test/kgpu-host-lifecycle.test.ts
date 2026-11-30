@@ -203,6 +203,30 @@ describe("KgpuHost lifecycle", () => {
     expect(diagnostics).toContain("kgpu: GPU hang: the oldest forwarded submission made no progress (see the kernel log)");
   });
 
+  it("acts on a hang even when its own pump re-armed the watchdog (Task 7 review I2)", async () => {
+    // The watchdog's pre-pump drains a new submission, which arms the
+    // timer again, and then the kernel answers "hung". A hang is reported
+    // once per reset, so the re-armed timer would only meet -1: the host
+    // must fail the session now.
+    const { host, calls, workers, diagnostics } = harness(undefined, {
+      drained: [submitRecord(1, 5n, [[KGPU_ACCESS_WRITE, [[0x100, 8]]]]), new Uint8Array(0),
+        submitRecord(1, 6n, [[KGPU_ACCESS_WRITE, [[0x200, 8]]]])],
+      watchdogAnswers: [0],
+    });
+    host.onKick();
+    await settle();
+    for (let i = 0; i < 20 && !calls.includes("watchdog"); i++) await new Promise(r => setTimeout(r, 5));
+    // The second submission was drained by the watchdog's own pump.
+    expect(calls.filter(call => call === "drain").length).toBeGreaterThanOrEqual(3);
+    await settle();
+    expect(diagnostics).toContain("kgpu: GPU hang: the oldest forwarded submission made no progress (see the kernel log)");
+    expect(workers[0]!.terminations).toBe(1);
+    workers[0]!.gone();
+    await settle();
+    expect(calls.filter(call => call === "reset")).toHaveLength(1);
+    expect(calls.filter(call => call === "watchdog")).toHaveLength(1);
+  });
+
   it("pumps completions before asking the watchdog (Task 6 review I1)", async () => {
     // A retirement the GPU worker wrote while this thread was stalled sits
     // in the ring with no doorbell. The kernel must have it before it
