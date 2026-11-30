@@ -42,12 +42,13 @@ function buildSharedLib(
   source: string,
   name: string,
   compiler = "wasm32posix-cc",
+  extraArgs: string[] = [],
 ): string {
   const srcPath = join(BUILD_DIR, `${name}.c`);
   const soPath = join(BUILD_DIR, `${name}.so`);
   writeFileSync(srcPath, source);
   execFileSync(compiler,
-    ["-shared", "-fPIC", "-O2", srcPath, "-o", soPath],
+    ["-shared", "-fPIC", "-O2", ...extraArgs, srcPath, "-o", soPath],
     { stdio: "pipe" });
   execFileSync(join(REPO_ROOT, "scripts/run-wasm-fork-instrument.sh"),
     ["--entry", "env.fork", soPath, "-o", soPath], { cwd: REPO_ROOT, stdio: "pipe" });
@@ -212,6 +213,58 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
       expect(result.stderr).toBe("");
     },
   );
+
+  it("binds a side module's own function and data through GOT imports", { timeout: 30_000 }, async () => {
+    const soPath = buildSharedLib(
+      `
+      int got_local_value = 6;
+      int got_local_function(int input) { return input + 1; }
+      int call_own_got(int input) {
+        int (*volatile function)(int) = got_local_function;
+        int *volatile data = &got_local_value;
+        return function(input) + *data;
+      }
+      `,
+      "libselfgot",
+      "wasm32posix-cc",
+      ["-fvisibility=default", "-Wl,--no-export-dynamic", "-Wl,--export=call_own_got"],
+    );
+    const sideModule = new WebAssembly.Module(new Uint8Array(readFileSync(soPath)));
+    expect(WebAssembly.Module.imports(sideModule)).toEqual(expect.arrayContaining([
+      { module: "GOT.func", name: "got_local_function", kind: "global" },
+      { module: "GOT.mem", name: "got_local_value", kind: "global" },
+    ]));
+
+    const wasmPath = buildMainProgram(
+      `
+      #include <dlfcn.h>
+      #include <stdio.h>
+
+      int main(int argc, char **argv) {
+        void *lib = dlopen(argv[1], RTLD_LOCAL | RTLD_NOW);
+        if (!lib) {
+          fprintf(stderr, "%s\\n", dlerror());
+          return 1;
+        }
+        int (*call)(int) = (int (*)(int))dlsym(lib, "call_own_got");
+        if (!call) return 2;
+        printf("got=%d\\n", call(35));
+        return dlclose(lib);
+      }
+      `,
+      "test-dlopen-self-got",
+    );
+    const result = await runCentralizedProgram({
+      programPath: wasmPath,
+      argv: ["test-dlopen-self-got", LIBRARY_PATH],
+      useDefaultRootfs: false,
+      execPrograms: new Map([[LIBRARY_PATH, soPath]]),
+      timeout: 10_000,
+    });
+    expect(result.exitCode, `stdout=${result.stdout}\nstderr=${result.stderr}`).toBe(0);
+    expect(result.stdout).toBe("got=42\n");
+    expect(result.stderr).toBe("");
+  });
 
   it("reports dlerror for missing library", async () => {
     const wasmPath = buildMainProgram(

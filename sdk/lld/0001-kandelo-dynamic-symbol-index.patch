@@ -207,8 +207,14 @@
 +  }
 +}
 +
-@@ -1094,0 +1228,2 @@
-+  reserveKandeloDynsym();
+@@ -1094,0 +1228,3 @@
++  if (!ctx.arg.kandeloSideDynsym)
++    reserveKandeloDynsym();
 +
-@@ -1859,0 +1995 @@
+@@ -1859,0 +1996,6 @@
++  // Relocation scanning exports definitions that back GOT imports. The
++  // side-module index must include them so the loader can use them as
++  // providers after searching the executable and global scope.
++  if (ctx.arg.kandeloSideDynsym)
++    reserveKandeloDynsym();
 +  writeKandeloDynsym();
