@@ -33,7 +33,7 @@ const implemented = new Set<string>(EXTENSION_IMPORTS.keys());
 
 /** Artifact policy for the explicitly selected shared-memory backend. */
 export const GROUPED_WORKER_EXTENSIONS: ReadonlySet<string> = new Set([
-  STACK_MODULE, KLOG_MODULE, STAT_CACHE_MODULE, MEMORY_GROUP_MODULE, MEMORY_GROUP_GROWTH_MODULE,
+  ...implemented, MEMORY_GROUP_MODULE, MEMORY_GROUP_GROWTH_MODULE,
 ]);
 
 /** Whether an import names an extension function, from any module. */
