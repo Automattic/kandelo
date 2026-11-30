@@ -78,6 +78,7 @@ const GL = {
   RGB565: 0x8d62,
   TEXTURE_BASE_LEVEL: 0x813c,
   TEXTURE_MAX_LEVEL: 0x813d,
+  TEXTURE_MAX_LOD: 0x813b,
   FRAMEBUFFER: 0x8d40,
   READ_FRAMEBUFFER: 0x8ca8,
   DRAW_FRAMEBUFFER: 0x8ca9,
@@ -299,6 +300,7 @@ export interface KgpuGl {
   deleteSampler(sampler: unknown): void;
   bindSampler(unit: number, sampler: unknown): void;
   samplerParameteri(sampler: unknown, pname: number, value: number): void;
+  samplerParameterf(sampler: unknown, pname: number, value: number): void;
 }
 
 /** Each GLES 2.0 uniform type (kgpu_stream::uni::TYPES): the WebGL 2 call
@@ -2083,6 +2085,16 @@ ${fragment}`);
       if (!sampler) return -ENOMEM;
       // Its parameters so far carry over, as for a BO's sibling (G9).
       for (const [pname, value] of texture.params) gl.samplerParameteri(sampler, pname, value);
+      // The sibling's texture is the image's level 0 alone; the shared
+      // texture may have other levels (the source's mipmaps). A level of
+      // detail clamped to 0 keeps a mipmapping filter on level 0 (Task 12
+      // review M2). ES would find such a sibling mipmap incomplete and
+      // sample (0, 0, 0, 1) unless the image is 1x1; WebGL 2 has no
+      // per-sampler base or maximum level to make it so, so a sibling of a
+      // source with a complete mipmap chain samples level 0 instead
+      // (Known gaps). Over a source with level 0 alone, WebGL finds the
+      // texture incomplete just as ES does.
+      gl.samplerParameterf(sampler, GL.TEXTURE_MAX_LOD, 0);
       releaseTexture(texture);
       image.shared.refs += 1;
       texture.texture = image.shared.object;

@@ -8,9 +8,10 @@ import { describe, expect, it } from 'vitest';
 import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
-const RGBA4 = 0x8056, DEPTH_COMPONENT16 = 0x81a5;
-/** `ImageCreate`'s renderbuffer kind (`kgpu_stream::img`). */
-const RENDERBUFFER = 2;
+const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, RGBA4 = 0x8056, DEPTH_COMPONENT16 = 0x81a5;
+const TEXTURE_MAX_LOD = 0x813b;
+/** `ImageCreate`'s kinds (`kgpu_stream::img`). */
+const TEXTURE = 1, RENDERBUFFER = 2;
 
 /** A backend over a double whose texture and renderbuffer objects are
  * counted: each created object, and how often each was deleted. */
@@ -32,6 +33,13 @@ function counted() {
     return created.slice(before);
   };
   return { backend, gl, created, deleted: (object: unknown) => deletes.get(object) ?? 0, during };
+}
+
+/** Texture `name` of `context`, 2D, with a 4x4 RGBA level 0: its object. */
+function texture4(t: ReturnType<typeof counted>, context: number, name: number): unknown {
+  const [object] = t.during(() => t.backend.createTexture(context, name, TEXTURE_2D));
+  expect(t.backend.textureImage(context, name, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, null)).toBe(0);
+  return object;
 }
 
 describe('kgpu WebGL 2 backend: EGLImage storage', () => {
@@ -66,5 +74,27 @@ describe('kgpu WebGL 2 backend: EGLImage storage', () => {
     b.imageDestroy(102);
     b.destroyContext(1); b.destroyContext(2); b.boDestroy(50);
     for (const object of t.created) expect(t.deleted(object)).toBe(1);
+  });
+
+  it('a_texture_sibling_samples_level_0_alone', () => {
+    // Task 12 review M2: the image's storage may be a texture with other
+    // levels (its source's mipmaps); a texture sibling's sampler clamps
+    // the level of detail to 0, so a mipmapping filter never reaches them.
+    const t = counted(), b = t.backend;
+    const gl = t.gl;
+    const lods: [unknown, number, number][] = [];
+    const set = gl.samplerParameterf!.bind(gl);
+    gl.samplerParameterf = (sampler: unknown, pname: unknown, value: unknown) => {
+      lods.push([sampler, pname as number, value as number]);
+      set(sampler, pname, value);
+    };
+    b.createContext(1);
+    texture4(t, 1, 3);
+    expect(b.imageCreate(1, 100, TEXTURE, 3, TEXTURE_2D, 0, 4, 4, RGBA, UNSIGNED_BYTE)).toBe(0);
+    expect(b.createTexture(1, 9, TEXTURE_2D)).toBe(0);
+    expect(b.textureFromImage(1, 9, 100)).toBe(0);
+    expect(lods).toHaveLength(1);
+    expect(lods[0]!.slice(1)).toEqual([TEXTURE_MAX_LOD, 0]);
+    expect((lods[0]![0] as { params: Map<number, number> }).params.get(TEXTURE_MAX_LOD)).toBe(0);
   });
 });

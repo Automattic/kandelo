@@ -92,6 +92,8 @@ const PIXEL_FORMATS: Record<string, number> = {
   [`${RGBA}/${US_5551}`]: 2, [`${RGB}/${US_565}`]: 2, [`${LUMINANCE_ALPHA}/${UNSIGNED_BYTE}`]: 2,
   [`${LUMINANCE}/${UNSIGNED_BYTE}`]: 1, [`${ALPHA}/${UNSIGNED_BYTE}`]: 1,
 };
+/** Sampler level-of-detail clamps (ES 3.0 Table 3.24), floats. */
+const TEXTURE_MIN_LOD = 0x813a, TEXTURE_MAX_LOD = 0x813b;
 const PARAM_VALUES: Record<number, number[]> = {
   0x2801: [0x2600, 0x2601, 0x2700, 0x2701, 0x2702, 0x2703], // MIN_FILTER
   0x2800: [0x2600, 0x2601], // MAG_FILTER
@@ -828,6 +830,12 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
     samplerParameteri(sampler: DoubleSampler | null, pname: number, value: number) {
       if (!sampler || sampler.deleted) return fail(INVALID_OPERATION);
       if (!PARAM_VALUES[pname]?.includes(value)) return fail(INVALID_ENUM);
+      sampler.params.set(pname, value);
+    },
+    /** Only the level-of-detail clamps, which take any value. */
+    samplerParameterf(sampler: DoubleSampler | null, pname: number, value: number) {
+      if (!sampler || sampler.deleted) return fail(INVALID_OPERATION);
+      if (pname !== TEXTURE_MIN_LOD && pname !== TEXTURE_MAX_LOD) return fail(INVALID_ENUM);
       sampler.params.set(pname, value);
     },
     texParameteri(target: number, pname: number, value: number) {
