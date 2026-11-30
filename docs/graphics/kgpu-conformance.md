@@ -24,6 +24,26 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 5 Task 7: the flip uniform and BO listing on pbuffers
+
+Run 2026-11-29 on Playwright headless Firefox 155.0, `--stack kgpu`, with
+Slice 4b Task 7's 25-case chunks (`KANDELO_CTS_CHUNK_SIZE=25`), at
+`6bc97b745c`. Every emitted program now declares the flip uniform and the
+driver reports 254 and 222 uniform vectors (ruling G9); no pbuffer is
+flipped, so every status must equal Slice 4b Task 7's. GPU executor
+`d6a9e919…`, `libkandelo_gl.a` `fa91d175…` (1,836,364 B), sha256
+prefixes.
+
+- `functional.fbo` chunks `#015` to `#028`, which hold every
+  `functional.fbo.render` case: 336 cases, 181 Pass and 155
+  NotSupported, 0 Fail.
+- `functional.shaders` chunks `#000`, `#001` and `#046`, which hold
+  `builtin_variable.fragcoord_w`, `fragcoord_xyz`, `frontfacing`,
+  `pointcoord` and the seven `fragdata` cases: 75 Pass.
+- All 411 statuses equal Slice 4b Task 7's Firefox results.
+
+Summaries: `.context/s5t7/deqp-ff-fbo/`, `.context/s5t7/deqp-ff-shaders/`.
+
 ### Slice 5 Task 3: one error check per context run
 
 Run 2026-11-29 on Playwright headless Firefox 155.0, `--stack kgpu`, with
