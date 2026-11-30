@@ -90,12 +90,16 @@ pub struct Texture {
     /// 19, `glEGLImageTargetTexture2DOES`): a sibling of no BO, which holds
     /// no handle reference.
     gl_sibling: bool,
-    /// One of its images, (face index, level), is the source of the
-    /// GL-object EGLImage of that handle (`egl::image`), until it is
-    /// re-specified (orphaned) or deleted. Destroying the image leaves the
-    /// mark: siblings may still share the storage (Task 12 review I1).
-    pub(crate) source_of: Option<(usize, usize, usize)>,
+    /// The images that are sources of GL-object EGLImages (`egl::image`),
+    /// one bit per level for each face. EGL 1.5 §3.9.1's resource is the
+    /// (face, level) image, so each has its own mark (Task 12 review M3).
+    /// A mark lasts until the texture is re-specified there (orphaned) or
+    /// deleted; destroying the image leaves it, since siblings may still
+    /// share the storage (Task 12 review I1).
+    sources: [u16; 6],
 }
+
+const _: () = assert!(LEVELS <= 16, "a source mark holds one bit per level");
 
 const INITIAL_PARAMS: [GLenum; 4] = [tex::PARAMS[0].1, tex::PARAMS[1].1, tex::PARAMS[2].1, tex::PARAMS[3].1];
 
@@ -103,7 +107,7 @@ impl Texture {
     pub fn new(target: GLenum) -> Self {
         Self {
             target, images: [[None; LEVELS]; 6], params: INITIAL_PARAMS, exec: None, sent: INITIAL_PARAMS, sibling: None,
-            gl_sibling: false, source_of: None,
+            gl_sibling: false, sources: [0; 6],
         }
     }
 
@@ -120,7 +124,7 @@ impl Texture {
         self.images = [[None; LEVELS]; 6];
         self.images[0][0] = Some(level0);
         self.gl_sibling = true;
-        self.source_of = None;
+        self.sources = [0; 6];
         self.sibling.take()
     }
 
@@ -140,12 +144,26 @@ impl Texture {
         }
     }
 
+    /// Image (`face`, `level`) is the source of a GL-object EGLImage.
+    pub(crate) fn is_source(&self, face: usize, level: usize) -> bool {
+        self.sources[face] & (1 << level) != 0
+    }
+
+    /// Marks image (`face`, `level`) as an EGLImage's source.
+    pub(crate) fn mark_source(&mut self, face: usize, level: usize) {
+        self.sources[face] |= 1 << level;
+    }
+
     /// If this texture is an image's source: the commands that orphan it
     /// (stream version 19), giving it fresh executor storage and copying
     /// back each of its images with an area but `skip`, so only the image's
-    /// level leaves it. It is no longer the source.
+    /// level leaves it. It is no longer any image's source: WebGL 2 keeps
+    /// one storage per texture, so the images of its other faces or levels
+    /// keep the old storage and the texture keeps copies of them (Known
+    /// gaps).
     fn orphan_source(&mut self, skip: Option<(usize, usize)>) -> Vec<Command> {
-        let (Some(_), Some(exec)) = (self.source_of.take(), self.exec) else { return Vec::new() };
+        let marked = core::mem::take(&mut self.sources) != [0; 6];
+        let (true, Some(exec)) = (marked, self.exec) else { return Vec::new() };
         let mut out = alloc::vec![Command::TextureOrphan { texture: exec }];
         for face in 0..self.faces() {
             for (level, image) in self.images[face].iter().enumerate() {
@@ -169,10 +187,7 @@ impl Texture {
     /// sibling relation (the executor gives it fresh storage itself).
     fn respecify(&mut self, face: usize, level: usize) -> Vec<Command> {
         self.gl_sibling = false;
-        match self.source_of {
-            Some((_, f, l)) if (f, l) == (face, level) => self.orphan_source(Some((face, level))),
-            _ => Vec::new(),
-        }
+        if self.is_source(face, level) { self.orphan_source(Some((face, level))) } else { Vec::new() }
     }
 
     /// The BO handle this texture is a sibling of, if it is one.
@@ -194,7 +209,7 @@ impl Texture {
         self.images = [[None; LEVELS]; 6];
         self.images[0][0] = Some(level0);
         self.gl_sibling = false;
-        self.source_of = None;
+        self.sources = [0; 6];
         self.sibling.replace(handle)
     }
 

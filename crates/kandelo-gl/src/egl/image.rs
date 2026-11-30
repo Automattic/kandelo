@@ -293,7 +293,9 @@ impl Driver {
             };
             let texture = c.gl.texture_mut(name).filter(|t| t.target == object_target).ok_or(EGL_BAD_PARAMETER)?;
             let l = gl_image_level(texture, face, level)?;
-            if texture.is_sibling() || texture.source_of.is_some() {
+            // Each (face, level) image is its own resource (EGL 1.5
+            // §3.9.1): another face or level may make an image of its own.
+            if texture.is_sibling() || texture.is_source(face, level as usize) {
                 return Err(EGL_BAD_ACCESS);
             }
             let exec = texture.exec().ok_or(EGL_BAD_PARAMETER)?;
@@ -311,7 +313,7 @@ impl Driver {
             c.gl.renderbuffer_mut(name).expect("checked").source_of = Some(handle);
         } else {
             let face_index = if target == EGL_GL_TEXTURE_2D { 0 } else { (target - EGL_GL_TEXTURE_CUBE_MAP_POSITIVE_X) as usize };
-            c.gl.texture_mut(name).expect("checked").source_of = Some((handle, face_index, level as usize));
+            c.gl.texture_mut(name).expect("checked").mark_source(face_index, level as usize);
         }
         let image = c.image_names.take();
         let create = kgpu_stream::ImageCreate { image, kind, object, face, level, desc };

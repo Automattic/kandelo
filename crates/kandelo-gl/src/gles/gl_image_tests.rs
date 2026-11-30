@@ -120,10 +120,13 @@ fn each_target_and_error() {
     refused(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &[0x3333, 0], egl::EGL_BAD_PARAMETER);
     refused(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &[EGL_GL_TEXTURE_ZOFFSET as EGLAttrib, 0], egl::EGL_BAD_MATCH);
     refused(&mut g, ctx, EGL_GL_RENDERBUFFER, color, &level(0), egl::EGL_BAD_MATCH);
-    // Every target succeeds once; another image of the same source is
-    // refused, since the source of a live image is an EGLImage sibling.
+    // Every target succeeds once; another image of the same (face, level)
+    // is refused, since an image's source is an EGLImage sibling. Another
+    // face is a resource of its own (Task 12 review M3).
     assert_ne!(create(&mut g, ctx, CUBE_PX + 5, cube, &[]), NO_HANDLE);
     refused(&mut g, ctx, CUBE_PX + 5, cube, &[], egl::EGL_BAD_ACCESS);
+    assert_ne!(create(&mut g, ctx, CUBE_PX + 4, cube, &[]), NO_HANDLE);
+    refused(&mut g, ctx, CUBE_PX + 4, cube, &[], egl::EGL_BAD_ACCESS);
     assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &[PRESERVED, 1]), NO_HANDLE);
     refused(&mut g, ctx, EGL_GL_TEXTURE_2D, flat, &[], egl::EGL_BAD_ACCESS);
     for rb in [color, depth, stencil] {
@@ -440,4 +443,41 @@ fn a_moved_color_renderbuffer_is_not_imaged_again_after_destroy() {
     renderbuffer_storage(&mut g, GL_RENDERBUFFER, GL_RGBA4, 32, 32);
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     assert_ne!(create(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[]), NO_HANDLE);
+}
+
+#[test]
+fn each_level_of_a_texture_is_its_own_source() {
+    // Task 12 review M3: EGL 1.5 §3.9.1's resource is the (face, level)
+    // image, so two levels of one complete texture each make an image,
+    // and only the same image again is EGL_BAD_ACCESS. Re-specifying one
+    // marked image orphans the texture, which keeps copies of the others
+    // and is then no image's source.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, kgpu) = current(&mut g);
+    let full = texture(&mut g, GL_TEXTURE_2D, GL_NEAREST_MIPMAP_LINEAR);
+    generate_mipmap_target(&mut g, GL_TEXTURE_2D);
+    let level = |l| [EGL_GL_TEXTURE_LEVEL as EGLAttrib, l];
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, full, &level(0)), NO_HANDLE);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, full, &level(2)), NO_HANDLE);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, full, &level(0), egl::EGL_BAD_ACCESS);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, full, &level(2), egl::EGL_BAD_ACCESS);
+    flush(&mut g);
+    assert_eq!(commands_of(&g, kgpu).iter().filter(|c| matches!(c, Command::ImageCreate(_))).count(), 2);
+    // Re-specifying an unmarked level changes nothing of either image.
+    let before = commands_of(&g, kgpu).len();
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 1, GL_RGBA as GLint, 32, 32, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    flush(&mut g);
+    assert!(!commands_of(&g, kgpu)[before..].iter().any(|c| matches!(c, Command::TextureOrphan { .. })));
+    // Re-specifying level 2 orphans: every other level is kept.
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 2, GL_RGBA as GLint, 16, 16, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    flush(&mut g);
+    let commands = commands_of(&g, kgpu)[before..].to_vec();
+    let at = commands.iter().position(|c| matches!(c, Command::TextureOrphan { .. })).expect("orphaned");
+    let kept: Vec<i32> = commands[at..].iter().filter_map(|c| match c {
+        Command::TextureKeep(k) => Some(k.level),
+        _ => None,
+    }).collect();
+    assert_eq!(kept, vec![0, 1, 3, 4, 5, 6]);
+    // No longer a source anywhere: level 0 may make a new image.
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, full, &level(0)), NO_HANDLE);
 }
