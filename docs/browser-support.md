@@ -825,6 +825,34 @@ wired to xterm.js by `apps/browser-demos/lib/terminal-links.ts`:
   serialized presentation, and multi-writer/compositor ownership remain
   follow-up work.
 
+### kgpu display (`gpuDisplay`)
+
+A machine built with `BrowserKernelOptions.gpuDisplay = { port }` (which
+needs `gpuExecutorUrl`) is a kgpu display machine (Rust GPU slice 5): its
+GPU buffers are kgpu BOs, and KMS scanout, gamma, the cursor and the vblank
+clock belong to the GPU worker's executor. The display is the default
+framebuffer of the GPU worker's own WebGL 2 canvas. Each presented frame
+is `transferToImageBitmap()`'d and posted to the kernel worker, which
+relays it to `gpuDisplay.port`; on the page,
+`attachKgpuDisplaySink(canvas, port)` (`host/src/kgpu/display-sink.ts`)
+shows it with a `bitmaprenderer` context and acknowledges it. At most one
+frame is unacknowledged; later ones are skipped, not queued. Why a relay
+and not the page canvas transferred into the GPU worker: such a canvas
+dies with its worker, and the display must survive a GPU-worker restart.
+On such a machine `attachKmsCanvas` and `kmsAttachBitmapRelay` throw, and
+old-stack GL is refused. Every other machine keeps the kernel worker's
+presenters. The choice is per machine until slice 8 makes every machine a
+display machine ([architecture](architecture.md#the-presenter-and-the-display-sink)).
+
+Engines: the relay, the presenter's formats and pacing were measured on
+Firefox 155, WebKit 26.6 and Chromium 153 in Playwright
+([present measurements](measurements/2026-11-30-kgpu-present.md)). EGL
+windows on GBM and Wayland present through it on
+Playwright headless Firefox 155, WebKit 26.6 and Chromium 153
+(`kgpu-egl-gbm.spec.ts`, `kgpu-egl-wayland.spec.ts`, and dEQP-EGL on a GBM
+display; [conformance](graphics/kgpu-conformance.md)). Native
+Safari and iOS are unverified.
+
 ### Mouse input (`/dev/input/mice`)
 - Demo pages attach `mousemove` / `mousedown` / `mouseup` listeners to the canvas and call `BrowserKernel.injectMouseEvent(dx, dy, buttons)`. The main thread posts a `mouse_inject` message to the kernel worker, which calls the kernel's `kernel_inject_mouse_event` export. The kernel encodes a 3-byte PS/2 frame and queues it on a global ring; user processes drain the queue via `read("/dev/input/mice", …)`.
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). Without pointer lock, `clientX/Y` deltas clamp at the canvas edges and feel sluggish for first-person controls. Press `Esc` to release the lock.

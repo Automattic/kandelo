@@ -7735,7 +7735,7 @@ described under
 | Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
 | Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
 | Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 18`) |
+| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 20`) |
 | Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
 | GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and posting each readback on the session port; it never writes guest memory |
 | `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle, moving records between the kernel and the rings, and writing each readback at the extents of the record it forwarded before delivering the completion that covers it |
@@ -8310,6 +8310,43 @@ storage the executor holds, not a texture of the kernel worker's
 Slice 5 Task 7 (rulings G4, G9, G10) makes kgpu BOs things a stream draws
 into and samples.
 
+- **Stream version 19 (Task 12): EGLImages of GL objects.** Each
+  context names images in a table of its own (`gpu-executor/src/images.rs`).
+  `ImageCreate` makes a texture's image (a 2D level or a cube face's) or a
+  renderbuffer the storage of a device image the executor keys itself; a
+  color renderbuffer's storage moves into a texture of its format (its
+  pixels blitted once), so texture siblings can share it.
+  `TextureFromImage` (a 2D level 0 or a moved renderbuffer only: WebGL 2
+  has no texture views) and `RenderbufferFromImage` (a renderable format)
+  make siblings; the backend keeps the WebGL object while the image, its
+  source or any sibling holds it. The executor does not know which
+  process owns a context, so an image reaches another context only by an
+  `ImageExport` naming that context, issued in a context holding it, and
+  the matching `ImageImport` (from, to, image): the kernel accepts each
+  half only from its context's owner, so no process can alias another's
+  image without that process's export. The guest driver exports only
+  between contexts of its own process; through raw streams, two owners
+  that both consent may alias across processes.
+  Offers are purged when either end goes and capped per offerer; an
+  import with no offer is a dead image whose siblings get zero storage,
+  faulting nothing; an export to a context that is lost or destroyed
+  records no offer and succeeds, so it never faults the exporter (Task 12
+  review I2). `TextureOrphan` and the `TextureKeep`s after it move
+  a re-specified source to fresh storage with its other images copied
+  (a blit, or for luminance and alpha a draw through RGBA8); a source
+  given zero storage as a sibling of a dead image, or of a BO with no
+  storage, is orphaned first, so the zeros never reach the image (review
+  M1). The guest driver marks each (face, level) image that is a source
+  on its own and keeps the mark after `eglDestroyImage`, until the
+  texture is re-specified there or deleted: under KHR_image_base the
+  source stays an EGLImage sibling while siblings share its storage, so a
+  new image of it is `EGL_BAD_ACCESS` and re-specifying it orphans it
+  (review I1, M3). A texture sibling's sampler clamps `TEXTURE_MAX_LOD`
+  to 0, so it samples only the image's level 0 of a shared mipmapped
+  texture (review M2), and a renderbuffer whose storage is now an
+  image's or a BO's lets go of its own WebGL renderbuffer (review M4).
+  Nothing is listed (no BO), and zero on fault does not cover these
+  images.
 - **Stream version 18 (Task 9).** `SurfaceCreate`'s byte 14 is the
   color format (RGBA8 or RGB8, the RGB8 EGL configs' pbuffers); the
   record flag `COPY_FLIP_Y` on `TextureCopy` and `TextureCopySub` copies
@@ -8405,8 +8442,8 @@ into and samples.
   process-global list. A release runs without the driver lock, at the
   end of the entry that let the window go, since retiring a ring runs
   the program's `gbm_bo_destroy` user-data callbacks, which may call EGL;
-  a release libgbm cannot finish yet stays marked, and each later entry
-  retries it. A fork child's first EGL or GL entry releases the ones it
+  a release libgbm cannot finish yet stays marked, and each later EGL
+  entry (a swap, a make-current) retries it; GL entries do not. A fork child's first EGL or GL entry releases the ones it
   inherited the same way. Pinned by `egl::window_tests`, `links_without_libgbm`,
   `gbm_frame_layout_matches_c`, `egl_gbm_window_frames_flip_through_kms`
   (Node) and `kgpu-egl-gbm.spec.ts` (three engines).
@@ -8432,8 +8469,9 @@ into and samples.
   before each draw, clear, read or copy, and the swap reserves and waits
   before it takes the lock. `eglSwapBuffers` throttles, waits for the
   previous frame callback (interval 1), reserves a frame if none,
-  detaches and submits, requests `wl_surface.frame` on the driver's
-  wrapper of the window's surface, then `_wpk_wlegl_finish(lease, 1)`
+  detaches and submits, requests `wl_surface.frame` through a wrapper of
+  the window's surface set to the driver's queue for that request alone,
+  then `_wpk_wlegl_finish(lease, 1)`
   attaches and commits; a failure is `EGL_BAD_SURFACE`. A resize between
   frames calls the driver's `_wpk_egl_window_retarget`, which advances a
   process-wide epoch; the window's next use reads its idle back again and,
@@ -8448,8 +8486,14 @@ into and samples.
   `live` with the reference it drops, so a fork child that inherits a
   node in any state releases it again without dropping a reference twice.
   The child first discards the inherited frame callback and queue with
-  `_wpk_wl_proxy_discard_inherited` and `_wpk_wl_queue_discard_inherited`;
-  the surface wrapper stays leaked, since no hook discards a wrapper.
+  `_wpk_wl_proxy_discard_inherited` and `_wpk_wl_queue_discard_inherited`.
+  No surface wrapper is on that queue: each frame request destroys its
+  own at once, since libwayland 1.26's `wl_event_queue_release` logs
+  every proxy still attached to a non-default queue and the child cannot
+  detach one without the inherited display mutex (Task 11 review M3). A
+  release a hook refuses for good (`WPK_WL_RETIRE_ERROR`: no such lease
+  or hold, or no reference left) writes one diagnostic and is never
+  retried; its reference leaks (Task 11 review M5).
   Pinned by `egl::wayland_tests`,
   `links_without_libwayland`, `wlegl_frame_layout_matches_c`,
   `egl_wayland_client_presents_through_a_compositor` (Node) and
@@ -8485,7 +8529,12 @@ into and samples.
   offset 0, LINEAR or no modifier, and `ARGB8888`, `ABGR8888`, `XRGB8888`
   or `XBGR8888` (checked with `WPK_CHECK_BO_FORMAT`); a dma-buf of a
   CPU-tier BO (one `MODE_MAP_DUMB` accepts) is `EGL_BAD_MATCH` with one
-  diagnostic (G10); any other target is `EGL_BAD_PARAMETER`. The driver
+  diagnostic (G10). `EGL_GL_TEXTURE_2D`, the six cube faces and
+  `EGL_GL_RENDERBUFFER` (EGL 1.5 core; `EGL_KHR_gl_texture_2D_image`,
+  `_cubemap_image` and `_renderbuffer_image` listed) take a GL context of
+  the display and `EGL_GL_TEXTURE_LEVEL`, with EGL 1.5 §3.9.1's errors
+  (Task 12); the image is never BO-backed and cannot leave the process.
+  Any other target is `EGL_BAD_PARAMETER`. The driver
   opens its own `/dev/dri/renderD128` once per process and imports there
   (`drm::Handles`, review I4), so the caller may close its fd at once.
   Handles are refcounted: the image holds one reference and each sibling
@@ -8824,25 +8873,76 @@ instead of the old-stack `libEGL.a`/`libGLESv2.a`. It is not in the sysroot:
 `-lEGL`, `-lGLESv2`, `egl.pc` and `glesv2.pc` still name the old stack
 until slice 8. The library allocates with the program's musl `malloc`, and
 a panic writes `kandelo-gl: panic: <message>` and calls `abort()`. Its only
-host import is `kandelo.kgpu.v1.__kandelo_kgpu_v1`
-(`host/test/kgpu-gl-link.test.ts` checks the linked program's imports).
+host import is `kandelo.kgpu.v2.__kandelo_kgpu_v2` (since slice 5 Task 4;
+`host/test/kgpu-gl-link.test.ts` checks the linked program's imports). The
+kernel still serves `kandelo.kgpu.v1` for older programs until slice 8.
 
 All EGL and GL state lives in the process and is validated there. The
-driver calls kgpu only to create and destroy contexts, submit and wait.
+driver calls kgpu to create and destroy contexts, submit, wait, ask a lost
+context's status and export a submission's fence as a `sync_file`.
 Queries (`glGet*`, `glGetError`, `glGetString`, `eglQuery*`,
-`eglGetConfigAttrib`) and state setters make no kgpu call. Only
-`glReadPixels`, `glFinish`, `eglInitialize`'s device probe and the
-submission throttle wait; `glFlush` and `eglSwapBuffers` submit without
-waiting. A flush that finds eight or more unretired streams held throttles:
-the call waits for the oldest to retire before it returns (see command
-buffers below). One spin lock guards the shared state, and no thread holds it
-across a blocking wait; a zero-timeout poll never parks, so it may run under
-the lock.
+`eglGetConfigAttrib`) and state setters make no kgpu call. A call waits
+only where the GPU must answer or a bound requires it:
+- `glReadPixels`, `glFinish`, `eglClientWaitSync` (for its timeout; a zero
+  timeout only polls) and `eglInitialize`'s device probe wait for their
+  answer.
+- The submission throttle (ruling F15, command buffers below): a flush
+  that finds eight streams, or more than 16 MiB of staging, held arms a
+  wait on the newest held submission whose retirement brings both back
+  under the limits, and the entry point makes it before returning. It
+  takes only the throttle of its own thread's current context, so a
+  throttle armed by another context's flush waits for that context's own
+  next call.
+- The swap throttle (ruling G11): `eglSwapBuffers` on a GBM or Wayland
+  window first waits for the swap two before it.
+- On a Wayland window, the swap at interval 1 waits for the previous
+  frame callback, and reserving a free front (`_wpk_wlegl_prepare_present`)
+  dispatches until the compositor releases one. On a GBM window a frame
+  with no free slot is not waited for: its draws are skipped and the swap
+  is `EGL_BAD_ALLOC`.
 
-**EGL.** There is one display, the surfaceless platform: both
-`eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY,
-NULL)` and `eglGetDisplay(EGL_DEFAULT_DISPLAY)` return it. `eglInitialize`
-probes the device: it creates one kgpu context, waits for an empty
+`glFlush`, `eglWaitClient` and a pbuffer's `eglSwapBuffers` submit and wait
+for nothing but the submission throttle.
+
+One spin lock guards the shared state, and each of those waits runs with
+it released: the throttle and sync waits after the entry's locked
+section, the swap throttle, frame callback and front reservation before
+the swap takes it, and window releases after it (`gles::call`). A
+zero-timeout poll never parks, so it may run under the lock.
+
+One wait still happens under the lock: the kgpu submit itself. A v2
+submit parks in the kernel until a foreign implicit fence of a BO it
+lists signals (ruling G8: one ring order does not satisfy, such as the
+KMS out-fence of a BO on screen) or until the outbox has room (Ruling
+R13), and while it parks the process's other threads spin at the lock.
+The submit stays under the lock because a submission takes its sequence
+number, and its place in its context's order, in the locked section that
+queued it: `glFinish`, fence syncs, `glReadPixels` and the throttle read
+the sequence number right after the flush, and another thread may flush
+the same context (`gl_image_in` flushes an image's exporter), so issuing
+outside the lock could reorder one context's submissions. A non-blocking
+submit the driver could retry without the lock needs a kgpu ABI flag,
+which waits for slice 8's ABI batch. The park does not deadlock the
+process: what ends it needs no thread of the process to take the lock.
+The GPU worker drains the outbox, the kernel restarts a lost device, and
+kgpu fences of any process's submissions are ring-ordered, so no submit
+parks on them. A foreign fence signals from its own source: a KMS
+out-fence at the vblank after a flip already queued, a software timeline
+when its timeline advances, a host GL fence when the host's work ends.
+None of these needs a GL call. A caught signal ends the park with
+`EINTR`, and the driver runs the handler and re-issues the submit. The
+driver lists no frame KMS shows for writing, since a swap detaches it.
+A program could still hang this way only by making the event that
+signals the fence wait for one of its own threads' GL calls: rendering
+into a dma-buf image of a BO it still scans out, say, and leaving the
+flip that releases it to a thread that first draws the next frame.
+
+**EGL.** There are three kinds of display. The surfaceless platform's:
+both `eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
+EGL_DEFAULT_DISPLAY, NULL)` and `eglGetDisplay(EGL_DEFAULT_DISPLAY)` return
+it. One GBM display per live `gbm_device` and one Wayland display per live
+`wl_display` (slice 5 Tasks 9 and 10; see EGL on GBM and EGL on Wayland
+above). Each display's `eglInitialize` probes the device: it creates one kgpu context, waits for an empty
 submission on it, and destroys it. `-ENODEV` (no renderer) and
 `-EOPNOTSUPP` (outside a memory group) from the create leave the display
 uninitialized with `EGL_NOT_INITIALIZED` and no diagnostic. A failed wait
@@ -8850,16 +8950,26 @@ leaves it uninitialized with one diagnostic: the executor refuses every
 context of a renderer below the driver's limits, and the kernel reports
 that loss to the wait as `-EIO` (`kandelo-gl: eglInitialize: GPU context
 lost`). The client
-extensions are `EGL_EXT_client_extensions EGL_MESA_platform_surfaceless`
-and the display extensions `EGL_KHR_surfaceless_context
-EGL_KHR_no_config_context`. There are three configs, all RGBA8 with
-pbuffer surfaces, the ES2 renderable type and conformance, and depth and
-stencil sizes 0/0 (ID 1), 24/0 (ID 2) and 24/8 (ID 3); a pbuffer's
-executor surface has its config's depth and stencil buffers.
+extensions are `EGL_EXT_client_extensions EGL_MESA_platform_surfaceless
+EGL_KHR_platform_gbm EGL_MESA_platform_gbm EGL_KHR_platform_wayland
+EGL_EXT_platform_wayland`, served by the core `eglGetPlatformDisplay` and
+`eglCreatePlatformWindowSurface`. The display extensions
+(`egl/display.rs`) are surfaceless and no-config contexts, create-context
+robustness, the three sync extensions (`EGL_KHR_fence_sync`,
+`EGL_KHR_wait_sync`, `EGL_ANDROID_native_fence_sync`), `EGL_KHR_image_base`,
+dma-buf import with modifiers, and the three GL-object image extensions.
+Every config has the ES2 renderable type and conformance, in three depth
+and stencil pairs, 0/0, 24/0 and 24/8, and a surface's executor storage
+has its config's depth and stencil buffers. The surfaceless display has
+three, IDs 1-3, RGBA8 with pbuffer surfaces only. A GBM display has six:
+IDs 1-3 ARGB8888 and 4-6 XRGB8888 (alpha 0), each making windows and
+pbuffers. A Wayland display has six too, but only the alpha-less 4-6
+make windows (XBGR8888); 1-3 make pbuffers only. Only the surfaceless
+configs have `EGL_SWAP_BEHAVIOR_PRESERVED_BIT` (ruling G11).
 `eglChooseConfig` applies the EGL 1.5 Table 3.4 defaults, which are a
-window surface and an ES 1 renderable, so a program must ask for
-`EGL_SURFACE_TYPE, EGL_PBUFFER_BIT` and `EGL_RENDERABLE_TYPE,
-EGL_OPENGL_ES2_BIT` to get one; the smallest depth and stencil sort first. Pbuffers follow §3.5.2: the size defaults to
+window surface and an ES 1 renderable, so on the surfaceless display a
+program must ask for `EGL_SURFACE_TYPE, EGL_PBUFFER_BIT` and
+`EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT` to get one; the smallest depth and stencil sort first. Pbuffers follow §3.5.2: the size defaults to
 0x0, which is valid and is backed by 1x1 executor storage, and a size over
 4096 is `EGL_BAD_ALLOC` unless `EGL_LARGEST_PBUFFER` clamps it. A pbuffer's
 executor surface is created in the kgpu context it is first made current
@@ -8867,22 +8977,24 @@ with. Contexts are ES 2.0. The error, the bound API and the current context
 are per thread (§3.12). Destroying a current context or surface, or
 terminating the display, defers deletion until it is no longer current
 (§3.7.3, §3.2). `eglSwapBuffers` on a pbuffer submits the queued commands
-and has no other effect (§3.10.1). `eglWaitClient` submits without waiting,
-since the surfaceless platform has no native rendering to order against.
+and has no other effect (§3.10.1). `eglWaitClient` submits without waiting:
+the driver's native rendering is the kgpu ring itself, which orders it.
 `eglWaitGL` is `eglWaitClient`, and `eglWaitNative(EGL_CORE_NATIVE_ENGINE)`
 returns `EGL_TRUE` without a flush.
 
 Every EGL 1.4 function is defined, plus EGL 1.5's `eglGetPlatformDisplay`.
 The surfaceless platform has no native windows or pixmaps
-(EGL_MESA_platform_surfaceless), so `eglCreateWindowSurface` is always
-`EGL_BAD_NATIVE_WINDOW`, and `eglCreatePixmapSurface` and `eglCopyBuffers`
+(EGL_MESA_platform_surfaceless), so `eglCreateWindowSurface` on it is
+`EGL_BAD_NATIVE_WINDOW`; GBM and Wayland displays make windows (above).
+No display has pixmaps, so `eglCreatePixmapSurface` and `eglCopyBuffers`
 are `EGL_BAD_NATIVE_PIXMAP`. `eglCreatePbufferFromClientBuffer` is
 `EGL_BAD_PARAMETER`, since no client buffer type is supported. The config
 binds to no texture, so `eglBindTexImage` and `eglReleaseTexImage` are
 `EGL_BAD_MATCH` (§3.6). `eglSurfaceAttrib` sets `EGL_MIPMAP_LEVEL` (no
 effect without a texture), `EGL_MULTISAMPLE_RESOLVE_DEFAULT` and either
-swap behavior: every config has `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`, since a
-pbuffer swap changes nothing. The configs lack the box-resolve bit, so
+swap behavior where the config allows it: the surfaceless configs have
+`EGL_SWAP_BEHAVIOR_PRESERVED_BIT`, since a pbuffer swap changes nothing,
+and the GBM and Wayland configs lack it (ruling G11). The configs lack the box-resolve bit, so
 `EGL_MULTISAMPLE_RESOLVE_BOX` is `EGL_BAD_MATCH` (§3.5.6).
 
 **GLES2.** Every function in `gl2.h` is defined, so a program that links
@@ -9348,7 +9460,12 @@ framebuffer objects, program names and location bitsets) are accounted
 against one ceiling across all contexts, `PERSISTENT_CEILING` (8 MiB). A
 stream whose tables would pass it faults only its own context, with
 `ENOMEM`, before anything runs; the guest driver cannot predict that and
-reports a lost context. Each stream's own work (its commands, interface
+reports a lost context. The device-wide table of GL-object EGLImages and
+the offers between contexts (stream version 19) are outside this
+footprint: only each context's image table entries count. Each is bounded
+by the per-context caps instead, `img::MAX_IMAGES` (256) names and
+`img::MAX_OFFERS` (64) outstanding offers per context (slice 5 Task 12
+review M5). Each stream's own work (its commands, interface
 copies, the copy-on-write clones of one context's tables while it is
 planned, a staged uniform run, a sub-copy's chunks) is bounded per stream
 and kept within the memory the ceiling leaves free: those allocations,
@@ -9551,8 +9668,21 @@ copies a stream out of guest memory when it drains the submission, not at
 the submit, so the driver keeps every submitted stream's bytes unchanged
 until it knows the submission retired, and starts the next stream in other
 memory. A successful wait retires its submission and every earlier one on
-the context. A flush that finds eight or more streams, or more than 16 MiB of
-upload staging copies, held is a submission throttle (ruling F15), as a
+the context. Upload staging copies are held the same way, packed into a
+staging arena (slice review S1, stream version 20): chunks of at most
+64 KiB, each one READ entry of the submission's buffer table, and each
+upload record names its chunk's entry and its byte offset there. A copy
+of 64 KiB or more is a chunk of its own; `ProgramCreate`'s sources keep
+an entry each. With an entry per copy, a draw from client arrays (its
+vertices and its indices) took two of the table's 64 entries, so such a
+frame submitted every 32 draws. A stream also holds at most
+`kgpu_stream::MAX_RECORDS` (16,384) records, which the executor enforces
+(`EPROTO`): it decodes a whole stream, at 128 bytes a record, before
+running it, in 16 MiB of memory (`host/src/kgpu/protocol.ts`), and a
+1 MiB stream of small records would plan in up to 11 MiB. A record that
+would pass either bound first submits what is queued. A flush that finds eight or more streams,
+or more than 16 MiB of upload staging copies, held is a submission
+throttle (ruling F15), as a
 native driver's is: once the call has released the lock, it makes one
 blocking `kgpu wait` on the newest held submission whose retirement brings
 both back under the limits, then releases what retired. Every surface kind
@@ -9642,7 +9772,8 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   in [The presenter and the display sink](#the-presenter-and-the-display-sink).)
 - **The submission throttle's cost is unmeasured.** A flush that finds
   eight submitted streams, or more than 16 MiB of upload staging, held
-  makes one blocking `kgpu wait` for the oldest to retire (ruling F15).
+  makes one blocking `kgpu wait` for the newest held submission whose
+  retirement brings both back under the limits (ruling F15).
   That bounds in-flight work per context, but no benchmark has measured
   what the wait costs a submit-heavy program.
 - **WebKit clears after a long history.** Through slice 4b Task 6c, seven
@@ -9708,13 +9839,57 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   creates exhaust them. The 16 MiB executor ceiling is
   budgeted, but no production caller checks the machine's declared
   reservation against it.
-- **Evidence not yet gathered.** `./run.sh test browser-memory` has not
-  run against kgpu. It was waived for slices 1 to 3 (Ruling R20), because
-  no shipped image opens the device; slice 3 added GPU-worker objects with
-  lifetimes of their own (textures, buffers, renderbuffers, framebuffers,
-  the blit framebuffer), so it is due when slice 6 moves the demos. In the browser, pins are checked only after each
+- **Evidence not yet gathered.** `./run.sh test browser-memory` was
+  waived for slices 1 to 3 (Ruling R20), because no shipped image opens
+  the device. Slice 5 adds the GPU worker's display canvas, restart and
+  the relay, which are device lifecycle, so it ran in slice 5 Task 11:
+  at `a0715638ef` all its vitest suites passed, and 15 of its 18
+  Playwright tests. `kandelo-memory-switch` failed on all three engines.
+  WordPress MariaDB failed to boot with `ENOMEM: exportImageLength`. The
+  browser composer exports the image through a 30 MiB I/O budget, and the
+  WordPress image outgrew it before this branch's merge base, so the
+  failure already happens there. A Node reproduction without slice 5 code
+  confirms it. Develop's `4b69740302` raises that budget.
+  [PENDING: the rerun after merging develop.] Its suite
+  (`scripts/check-browser-memory.sh`) opens no kgpu device, since no
+  shipped image does, so it shows that slice 5 left the existing machines'
+  memory behavior intact; the kgpu specs check the same boundary with
+  `installBrowserMemoryBoundaryProbe`. Slice 6 moves the demos. In the
+  browser, pins are checked only after each
   exit, not while work is held; Node covers the held case. Native Safari
   and iOS are unverified.
+- **kgpu display is a per-machine choice until slice 8 (ruling G1).**
+  Only a machine built with `gpuDisplay` (browser) or `kgpuDisplay`
+  (Node) makes kgpu BOs and presents through the GPU worker; every other
+  machine keeps the old GPU tier and the kernel worker's presenters, and
+  EGL windows on kandelo-gl work only on the former. Slice 8 makes every
+  machine a display machine and deletes the choice.
+- **CPU-tier dma-buf EGLImages are `EGL_BAD_MATCH` (ruling G10).**
+  `eglCreateImage` from a dma-buf without device storage (a dumb buffer,
+  a CPU GBM BO) fails with one diagnostic naming the boundary. Slice 7
+  adds them if a target program needs them (Open decision 5).
+- **`glFinish` and retirement hold pins to completion (Open decision
+  6).** A submission's pins and the driver's held streams and staging
+  are released when the GPU has finished it, not when it was issued.
+  The swap throttle and the submission throttle bound how much a program
+  holds. In slice 5's dEQP-GLES2 run, the Chromium performance chunks
+that lost their WebGL context in Slice 4b, and WebKit's `stress.draw`
+after `performance.texture`, ran with no context loss. dEQP's
+`flush_finish` cases warned on Firefox and Chromium in that run (WebKit
+already did in Slice 4b) that the wait does not grow with the work. The
+likely mechanism is the buffer table, not the stream size: each staging
+copy took a table entry, so client-array draws submitted every 32 draws,
+and past the throttle's count each submit waited for the GPU while dEQP
+was still issuing. With the staging arena and the record bound (slice
+review S1), all five cases pass on Firefox and Chromium, and WebKit keeps
+one warning, `finish`, whose wait now grows with the work but under
+dEQP's threshold
+([conformance](graphics/kgpu-conformance.md)).
+- **No preserved swaps on windows (ruling G11).** Each window frame
+  renders into another BO, so `EGL_SWAP_BEHAVIOR` is
+  `EGL_BUFFER_DESTROYED`, no GBM or Wayland config has
+  `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`, and asking for
+  `EGL_BUFFER_PRESERVED` is `EGL_BAD_MATCH`. Pbuffers keep the bit.
 - **A Wayland resize mid-frame is dropped (Open decision 7).**
   libwayland-egl refuses `wl_egl_window_resize` while a frame's front is
   reserved, which with direct rendering is from the frame's first draw to
@@ -9753,8 +9928,10 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   `EGL_BAD_MATCH`, with a diagnostic naming the limit, and so is making it
   current after that context was destroyed, because its contents cannot
   be moved. Each kgpu context holds at most 64 such surfaces; the 65th is
-  `EGL_BAD_ALLOC`. Slice 3 (share groups) or slice 5 (surfaces as kernel
-  buffers) lifts this.
+  `EGL_BAD_ALLOC`. Slice 5 made window frames kernel BOs, which any
+  context may render into, but pbuffers stay per-context storage; share
+  groups (`EGL_BAD_MATCH` above) and pbuffers as kernel BOs are later
+  work.
 - **Thread exit.** A thread that exits with a context current never
   releases it, so other threads get `EGL_BAD_ACCESS` for it, as if
   `eglReleaseThread` had not run.
@@ -9776,26 +9953,13 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   group storage) has no test of its own yet (Task 6 review M5): it needs a
   group shared mapping staged and installed, and no kgpu op writes CPU BOs
   (G10).
-- **No flipped copies yet.** `glCopyTexImage2D` and
-  `glCopyTexSubImage2D` from a window surface read storage rows unflipped
-  until `COPY_FLIP_Y` (stream version 18) comes with EGL window surfaces
-  in slice 5 Task 9; no window surface exists before then.
-- **Siblings are listed in every submission.** A context lists the BO of
-  every live EGLImage sibling, READ and WRITE, in each submission, not
-  only those its commands use: a WRITE listing makes each submission the
-  BO's exclusive writer for implicit fencing, which can only delay other
-  users, never reorder them.
 - **Image sizes come from the attributes.** `eglCreateImage` models the
   sibling at the dma-buf's `EGL_WIDTH` and `EGL_HEIGHT`; the executor uses
   the BO's own size, so attributes that disagree with the BO give a
   sibling whose modeled and real sizes differ.
-- **Foreign fences on BOs.** The submit-time park of ruling G8 is tested
-  natively with a software timeline's fence; its display-machine half,
-  a KMS out-fence completing while the device is down, comes with
-  Task 8a.
 - **The watchdog watches submissions only.** A GPU worker that hangs
-  with no submission in flight (only display work, Task 8a) is not yet
-  detected; display records join the watchdog when they exist. The
+  with no submission in flight, only display records, is not detected:
+  display records are not watched. The
   watchdog's host timer is a `setTimeout`, which a hidden browser tab
   may slow. Two rules keep a slow or stalled host from looking like a
   hung GPU (Task 6 review I1): the host pumps the completion ring into

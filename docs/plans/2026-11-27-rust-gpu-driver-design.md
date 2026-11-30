@@ -455,6 +455,47 @@ reviewed series.
    refuse where native drivers only warn.
 5. **Presentation and KMS** in the GPU worker; fences from completions;
    EGL on GBM and Wayland (moved from slice 2).
+   *As built (2026-11-30):* the plan is
+   `docs/plans/2026-11-29-rust-gpu-slice5-plan.md` (rulings G0–G13); the
+   current behavior is `docs/architecture.md` "Kernel GPU execution
+   (kgpu)". In three parts that merge together:
+   - **5a.** A submission retires when the GPU has finished it: one WebGL
+     fence per pump batch, except batches that end in a synchronous
+     readback (G3, F13), with the driver's held streams throttled on the
+     newest held submission whose retirement brings both limits back
+     under (F15). The WebGL 2 backend checks errors once per context run,
+     binds null at every context switch and holds a run's readbacks until
+     its check passes (G4, F14). The GPU worker never writes guest memory:
+     readbacks are transferred buffers `KgpuHost` writes (G5, R21/R22).
+     Loss, reset status and kernel-decided restart replay device state to
+     a new executor; the driver exposes `GL_EXT_robustness` and
+     `EGL_EXT_create_context_robustness` (G6). The guest interface is
+     `kandelo.kgpu.v2`, with v1 served beside it until slice 8 (G7).
+   - **5b.** kgpu fences, `sync_file` export and EGL fence, wait and
+     native-fence syncs (G8). A submission parked on another source's fence
+     is interruptible (F18); a hang watchdog resets the device (F17).
+   - **5c.** kgpu BOs in the kernel and the executor (G9), with zero on
+     fault and EGLImage siblings; KMS display records in the ring, the
+     executor's presenter and the page's display sink through the kernel
+     worker's relay (G1, G2, G13); EGL window surfaces on GBM and Wayland
+     through the unchanged libgbm and libwayland-egl hooks (G11, G12),
+     rendered directly and y-flipped into each frame's BO, with submissions
+     listing only the BOs their commands touch (F19).
+
+   Deviations from the plan, each accepted by the controller: window
+   surfaces render directly into frame BOs instead of private window
+   storage (maintainer decision 2026-11-30); EGLImage siblings are not
+   flipped (Open decision 8); a caught signal ends a parked kgpu submit
+   with `EINTR` and the driver re-issues it, rather than an `SA_RESTART`
+   kernel restart; a non-kgpu GBM frame loses the context rather than
+   answering `EGL_BAD_ALLOC`; Wayland windows take only alpha-less
+   configs; one EGL surface per `wl_egl_window`. The kandelo-cc freshness
+   stamp (F16) and the v2 errno list additions wait for slice 8's world
+   rebuild. Validation: dEQP-EGL gives 552 Pass, 10 Fail (all boundaries)
+   and 1,098 NotSupported on Firefox, WebKit and Chromium. dEQP-GLES2 has
+   no new Fail against Slice 4b on any engine. Both are in
+   [kgpu conformance](../graphics/kgpu-conformance.md). browser-memory: see
+   the architecture's slice 5 notes.
 6. **Programs into the group:** demos and conformance runner.
 7. **Bring-up** of Sway+Foot, ScummVM, Freeciv, SDL2 and modeset in Firefox,
    then WebKit (including group defects found there), then Chromium.

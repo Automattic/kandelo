@@ -1,11 +1,12 @@
 # kgpu dEQP conformance record
 
-What upstream dEQP-GLES2 reports for the Rust GL driver (`crates/kandelo-gl`)
-on the kgpu stack. The executable is the
+What upstream dEQP-GLES2 and dEQP-EGL report for the Rust GL driver
+(`crates/kandelo-gl`) on the kgpu stack. The executables are the
 [`graphics-cts-kgpu`](../../packages/registry/graphics-cts-kgpu/README.md)
 package: the pinned VK-GL-CTS revision `a119e62de3bb38dae67f05abee8acd011e0c729c`,
-linked to `libkandelo_gl.a`, on a surfaceless/pbuffer platform, run in a
-trusted memory group with the kgpu GPU worker. The case inventory and its
+linked to `libkandelo_gl.a`, run in a trusted memory group with the kgpu
+GPU worker. GLES2 runs on the surfaceless/pbuffer display; EGL (since
+slice 5 Task 11) runs on the GBM display of a kgpu display machine. The case inventory and its
 accounting are the same as the legacy stack's
 ([conformance consumers](conformance-testing.md)). Only results listed here
 were run; nothing is inferred for an engine or family that is not listed.
@@ -14,15 +15,226 @@ Each run is one command per family and engine:
 
 ```sh
 scripts/dev-shell.sh bash scripts/run-graphics-cts.sh gles2 <engine> <family> --stack kgpu
+scripts/dev-shell.sh bash scripts/run-graphics-cts.sh egl <engine> <family> --stack kgpu
 ```
 
-The runner passes upstream's `--deqp-surface-type=pbuffer
+For GLES2 the runner passes upstream's `--deqp-surface-type=pbuffer
 --deqp-gl-config-name=rgba8888d24s8ms0` (a 512x512 RGBA8888 pbuffer with
-depth 24 and stencil 8). A crash is attributed to the open case and the
+depth 24 and stencil 8). For EGL it passes `--deqp-egl-display-type=gbm
+--deqp-egl-window-type=gbm --deqp-visibility=hidden`, and boots the
+machine with `gpuDisplay` so a GBM surface's frames are kgpu BOs. A crash is attributed to the open case and the
 chunk resumes after it in a fresh kernel, up to `KANDELO_CTS_MAX_ATTEMPTS`
 attempts (default 8).
 
 ## Current results
+
+### Slice 5 Task 11: dEQP-EGL, and dEQP-GLES2 after the slice
+
+Run 2026-11-30 on Playwright headless Firefox 155.0, WebKit 26.6 and
+Chromium 153.0.8010.12, in that order, one engine at a time.
+
+**dEQP-EGL, `--stack kgpu`, GBM display.** Families run: `info`,
+`functional.client_extensions`, `get_proc_address`, `choose_config`,
+`query_config`, `create_context`, `query_context`, `create_surface`,
+`query_surface`, `surfaceless_context`, `swap_buffers`, `preserve_swap`,
+`resize`, `color_clears`, `render`, `fence_sync`, `reusable_sync`,
+`image`, `robustness.create_context`, `robustness.negative_context`,
+`negative_api`, `multithread` and `thread_cleanup`. Task 11 ran them at
+`e4cbb1e7bc`, with `functional.fence_sync` rerun at that build. Task 12
+then reran `image` on all three engines, and every family but
+`reset_context` on Firefox, at `a0715638ef`. The table takes the `image`
+row from Task 12 and the rest from Task 11, and the statuses match case
+for case on all three engines. P is Pass, F Fail and NS NotSupported.
+
+The 10 Fails are all boundaries:
+- 9 hit the pbuffer first-context limit (Known gaps, "No sharing"):
+  `color_clears` and `render` `multi_context`/`multi_thread` `*_pbuffer`
+  (4 + 4), and `thread_cleanup.multi_context_single_surface`. Each fails
+  with `EGL_BAD_MATCH` at `eglMakeCurrent` or at the image comparison
+  after it. Their window variants pass, or are NotSupported for want of
+  a config.
+- `create_context.no_config` needs a no-config ES 3 context, and the
+  driver is ES 2.0 only.
+
+The QualityWarning is `get_proc_address.core.gles`: GLES 1 names resolve,
+because they are the ES 2.0 functions of the same name.
+
+| Family | Cases | Firefox P / F / NS | WebKit P / F / NS | Chromium P / F / NS |
+|---|---:|---|---|---|
+| `choose_config` | 67 | 62 / 0 / 5 | 62 / 0 / 5 | 62 / 0 / 5 |
+| `client_extensions` | 3 | 3 / 0 / 0 | 3 / 0 / 0 | 3 / 0 / 0 |
+| `color_clears` | 384 | 8 / 4 / 372 | 8 / 4 / 372 | 8 / 4 / 372 |
+| `create_context` | 22 | 6 / 1 / 15 | 6 / 1 / 15 | 6 / 1 / 15 |
+| `create_surface` | 147 | 18 / 0 / 129 | 18 / 0 / 129 | 18 / 0 / 129 |
+| `fence_sync` | 28 | 27 / 0 / 1 | 27 / 0 / 1 | 27 / 0 / 1 |
+| `get_proc_address` | 209 | 208 / 0 / 0 (1 QualityWarning) | 208 / 0 / 0 (1 QualityWarning) | 208 / 0 / 0 (1 QualityWarning) |
+| `image` | 226 | 77 / 0 / 149 | 77 / 0 / 149 | 77 / 0 / 149 |
+| `multithread` | 24 | 12 / 0 / 12 | 12 / 0 / 12 | 12 / 0 / 12 |
+| `negative_api` | 26 | 25 / 0 / 1 | 25 / 0 / 1 | 25 / 0 / 1 |
+| `preserve_swap` | 30 | 12 / 0 / 18 | 12 / 0 / 18 | 12 / 0 / 18 |
+| `query_config` | 32 | 31 / 0 / 1 | 31 / 0 / 1 | 31 / 0 / 1 |
+| `query_context` | 65 | 17 / 0 / 48 | 17 / 0 / 48 | 17 / 0 / 48 |
+| `query_surface` | 126 | 24 / 0 / 102 | 24 / 0 / 102 | 24 / 0 / 102 |
+| `render` | 128 | 8 / 4 / 116 | 8 / 4 / 116 | 8 / 4 / 116 |
+| `resize` | 12 | 0 / 0 / 12 | 0 / 0 / 12 | 0 / 0 / 12 |
+| `reusable_sync` | 23 | 0 / 0 / 23 | 0 / 0 / 23 | 0 / 0 / 23 |
+| `robustness.create_context` | 3 | 0 / 0 / 3 | 0 / 0 / 3 | 0 / 0 / 3 |
+| `robustness.negative_context` | 3 | 0 / 0 / 3 | 0 / 0 / 3 | 0 / 0 / 3 |
+| `surfaceless_context` | 21 | 6 / 0 / 15 | 6 / 0 / 15 | 6 / 0 / 15 |
+| `swap_buffers` | 21 | 0 / 0 / 21 | 0 / 0 / 21 | 0 / 0 / 21 |
+| `thread_cleanup` | 4 | 3 / 1 / 0 | 3 / 1 / 0 | 3 / 1 / 0 |
+| `info` | 5 | 5 / 0 / 0 | 5 / 0 / 0 | 5 / 0 / 0 |
+| `robustness.reset_context` | 52 | 0 / 0 / 52 | 0 / 0 / 52 | 0 / 0 / 52 |
+| **Total** | 1,661 | 552 / 10 / 1,098 (1 QW) | 552 / 10 / 1,098 (1 QW) | 552 / 10 / 1,098 (1 QW) |
+
+Expected NotSupported, each with dEQP's reason:
+- `preserve_swap` window cases: no window config has
+  `EGL_SWAP_BEHAVIOR_PRESERVED_BIT` (ruling G11); its pbuffer cases run.
+- `resize`: a GBM surface has a fixed size, so the platform claims no
+  `CAPABILITY_SET_SURFACE_SIZE`.
+- `reusable_sync`: `EGL_KHR_reusable_sync` is not exposed.
+- `image` cases dEQP itself skips: the Android native buffer sources
+  ("Not Android platform"), and `*_read_pixels` of RGB8 and RGBA8
+  sources ("Image format not allowed for glReadPixels", 28), which dEQP
+  reads back only from RGBA4, RGB5_A1 and RGB565.
+- `image.{create,render_multiple_contexts}.gles2_cubemap_*_texture` (24):
+  WebGL 2 cannot sample a cube face as a 2D texture, so
+  `glEGLImageTargetTexture2DOES` answers `GL_INVALID_OPERATION` and dEQP
+  reports "Creating texture2D from EGLImage type not supported" (Known
+  gaps). Their `_read_pixels` twins are among the 28 above.
+- The rest are configs the driver does not offer (RGB565, RGBA4444,
+  RGB5_A1, and ES 1, ES 3 or VG mixes), reported as "No compatible
+  configs found". `swap_buffers` window cases read the screen, and
+  `create_surface`'s 6 `eglCreatePlatformWindowSurfaceEXT` cases need
+  `EGL_EXT_platform_base`.
+
+Task 11's triage of the QPA logs confirmed each reason.
+
+**Slice 5 Task 12: EGLImages of GL objects.** The `image` group rerun on
+Firefox 155.0, WebKit 26.6 and Chromium 153.0.8010.12 after Task 12
+(stream version 19): Pass 77, NotSupported 149, Fail 0 of 226, the same
+case for case on all three. Against Task 11, the 126 Fails are 74 Pass
+and 52 NotSupported (the reasons above), and
+`api.image_target_gles2_{tex2d,renderbuffer}`, NotSupported until the
+display listed `EGL_KHR_gl_texture_2D_image`, pass. A rerun of every
+family above but `reset_context` on Firefox changed only those 128
+`image` cases: Pass 552, Fail 10, NotSupported 1,046, QualityWarning 1.
+Evidence: `.context/s5t12/egl-<engine>-image`,
+`.context/s5t12/egl-firefox-main`. `kgpu-gl-image.spec.ts` (a texture
+image sampled in a second context, written there through a renderbuffer
+sibling and read back through a sibling in the first, and an RGBA4
+renderbuffer image sampled as a texture) reads exact bytes on all three.
+
+**`functional.robustness.reset_context`, last and alone per engine,** in a
+fresh browser profile: all 52 cases were NotSupported on all three engines,
+"No matching EGL config found". dEQP-EGL's robustness cases choose an
+`EGL_OPENGL_ES3_BIT` window config, and the driver is ES 2.0 only. No
+reset was provoked, so whether the host GPU recovers was not observed.
+
+**Not run, and why.**
+- `sharing`: `eglCreateContext` with a share context is `EGL_BAD_MATCH`
+  (Known gaps, "No sharing"); its 1,272 cases would all report that one
+  boundary.
+- `buffer_age`, `partial_update`, `negative_partial_update`,
+  `swap_buffers_with_damage`: the driver exposes neither
+  `EGL_EXT_buffer_age` nor `EGL_KHR_partial_update`.
+- `wide_color`, `hdr_metadata`: no wide-color or HDR config or
+  colorspace.
+- `get_frame_timestamps`, `mutable_render_buffer`: neither
+  `EGL_ANDROID_get_frame_timestamps` nor `EGL_KHR_mutable_render_buffer`
+  is exposed.
+- `native_color_mapping`, `native_coord_mapping`: they read the screen
+  (`CAPABILITY_READ_SCREEN_PIXELS`) or native pixmaps, which a GBM
+  surface does not have.
+
+`info.extensions` at `a0715638ef` lists
+`EGL_ANDROID_native_fence_sync`, `EGL_EXT_create_context_robustness`,
+`EGL_EXT_image_dma_buf_import(_modifiers)`, `EGL_KHR_fence_sync`,
+`EGL_KHR_gl_{renderbuffer,texture_2D,texture_cubemap}_image`,
+`EGL_KHR_image_base`, `EGL_KHR_no_config_context`,
+`EGL_KHR_surfaceless_context` and `EGL_KHR_wait_sync`, and none of the
+extensions named above.
+
+**dEQP-GLES2 `all` after slice 5.** This was run 2026-11-30 at
+`e4cbb1e7bc`, Firefox, then WebKit, then Chromium, with Slice 4b Task 7's
+selection and 25-case chunks: every group except `performance` whole, plus
+`performance`'s five `#000` chunks. It covers 18,155 cases per engine, and
+every chunk exited 0. The table gives Pass / Fail / NotSupported / Crash:
+
+| Engine | Slice 5 | Slice 4b Task 7 |
+|---|---|---|
+| Firefox | 17,560 / 42 / 548 / 0 (3 CW, 2 QW) | 17,562 / 42 / 549 / 0 (2 QW) |
+| WebKit | 17,578 / 23 / 548 / 0 (3 CW, 2 QW, 1 Timeout) | 17,556 / 44 / 549 / 0 (4 CW, 2 QW) |
+| Chromium | 17,579 / 23 / 548 / 0 (3 CW, 2 QW) | 17,581 / 23 / 549 / 0 (2 QW) |
+
+Every status that changed from Slice 4b Task 7:
+- **`capability.extensions.other.GL_EXT_robustness`: NotSupported to Pass
+  on all three engines.** The driver now exposes the extension (Task 4).
+- **WebKit `stress.draw`: 21 Fail and 1 CompatibilityWarning to 22
+  Pass**, in the full run.
+- **WebKit `rasterization.limits.points`: Fail to Pass.**
+- **WebKit
+  `performance.api.draw_call_batching.buffer_draw_elements.100_draws.1_attribute.1_dynamic_10_triangles`:
+  Pass to Timeout** ("case deadline expired"). This is a timing case, and
+  it is the chunk's only non-Pass. It was not rerun.
+- **`functional.flush_finish.{finish,finish_wait,flush}`: Pass to
+  CompatibilityWarning on Firefox and Chromium**, with "Suspicious
+  performance behavior". WebKit had the same three warnings in Slice 4b.
+  - On every engine, dEQP's logs show that neither the `glFinish` wait nor
+    the read after `glFlush` grows with the number of draws. The normalized
+    coefficients are within ±0.02 of zero, where dEQP expects more than 0.5.
+    So the work is absorbed while the draws are issued, not in the call
+    that waits for it.
+  - The likely cause on Firefox and Chromium, from the code and the
+    Chromium log: each draw stages its client vertices and indices, and
+    each staging copy took one of the 64 entries of a submission's buffer
+    table, so the driver submitted every 32 draws. Since slice 5 a
+    submission retires when the GPU finishes it, so past the throttle's
+    eight submissions (ruling F15) each of those submits waited for the
+    GPU while dEQP was still issuing draws. Chromium's calibration jumps
+    between 32 draws (3.4 ms) and 64 (16.7 ms), where the first such
+    submit comes, and its `glFinish` waits stay at 7 to 58 ms from 239 to
+    4,803 draws. In Slice 4b, submissions retired when they were issued.
+    WebKit's warnings predate the throttle.
+  - **Rerun after slice review S1** (stream version 20, 2026-11-30):
+    a submission's staging copies share one table entry per 64 KiB, and
+    a stream holds at most 16,384 records. `functional.flush_finish#000`, one
+    engine at a time: all five cases Pass on Firefox and Chromium (each
+    had 3 CompatibilityWarning), and WebKit has 4 Pass and 1
+    CompatibilityWarning (`finish`, normalized wait coefficient 0.42
+    where dEQP expects more than 0.5; its `glFinish` wait now grows
+    from 7 ms to 778 ms across 983 to 9,770 draws). The `finish`
+    normalized wait coefficients are 0.96 on Firefox and 1.42 on
+    Chromium. A first rerun with the arena alone lost the context with
+    `ENOMEM` on all three engines: a 1 MiB stream of client-array draws
+    (about 37,000 records) plans in more than the executor's 16 MiB (a
+    native measurement: 128 bytes a decoded record, in a vector that
+    doubles); with the record bound no engine lost its context.
+    Evidence: `.context/s5slice/ff-<engine>` and `ff-<engine>-arena-only`.
+  - These cases are a performance heuristic, not a conformance failure.
+    `glFinish` still returns only after the work completes (ES 2.0.25
+    §5.1).
+
+**F13 set.**
+- **Chromium** `performance.blend#000` and `performance.texture#000`:
+  13 and 25 Pass in the performance run.
+  - Neither chunk reported a page or console error.
+  - The chunks after `blend#000` ran in the same browser with no loss. In
+    Slice 4b the loss came 150 s after `blend#000`'s last case.
+  - `texture#000` was the run's last chunk, and the browser closed about
+    a minute after its last case. A loss as late as Slice 4b's (300 s)
+    would not have been observed.
+  - Retirement now waits for the GPU to finish, so the backlog that Slice
+    4b blamed for the loss is bounded: the throttle holds about eight
+    submissions per context in flight (ruling F15). One submission can
+    still carry up to 1 MiB of stream, tens of thousands of buffer-object
+    draws.
+- **WebKit** `performance.texture#000`, then `stress.draw` in the same
+  browser: 25 and 22 Pass, with no context loss.
+
+Summaries: `.context/s5t11/gles2-<engine>-{all,perf}/`,
+`.context/s5t11/gles2-webkit-f13/`, family table
+`.context/s5t11/gles2-table.md`.
 
 ### Slice 5 Task 7: the flip uniform and BO listing on pbuffers
 
@@ -953,14 +1165,16 @@ These are open limits of the stack or of this record, not results.
 - **Stream retention is bounded by a submission throttle.** The driver
   keeps each submitted stream and upload staging copy until it retires. A
   flush that finds eight streams, or more than 16 MiB of staging, held
-  waits for the oldest to retire (ruling F15);
+  waits for the newest held submission whose retirement brings both back
+  under the limits (ruling F15);
   a context that is kept but never flushed again holds up to seven
   (`RECLAIM_AT - 1`) until a wait, a flush or its destroy. A context
   destroyed with unretired work is not leaked: it waits on the driver's
   retiring list until its work retires, then is freed and destroyed
   (ruling S13, [architecture](../architecture.md), command buffers).
 - **The throttle's cost is unmeasured.** Past eight held streams each
-  flush makes one blocking `kgpu wait` for the oldest. It has not been
+  flush makes one blocking `kgpu wait`, on the newest held submission
+  whose retirement brings both limits back under. It has not been
   benchmarked, so no performance claim is made.
 - **`./run.sh test browser-memory` is waived** for slice 3 (Ruling R20):
   no shipped image opens the kgpu device yet. Slice 3 added GPU-worker
@@ -1026,12 +1240,53 @@ These are open limits of the stack or of this record, not results.
   throttles each context to about eight submissions in flight (ruling
   F15), so the measured rate follows the GPU: `performance.blend` reports
   6 to 10 GPix/s on Chromium (Slice 5 Task 2, above). That is the rate of
-  a queue eight submissions deep behind WebGL, not of a native driver, and
-  only `performance.blend` on Chromium has been rerun.
+  a queue eight submissions deep behind WebGL, not of a native driver.
+  Slice 5 Task 11 reran `performance`'s five `#000` chunks on all three
+  engines.
 - **A WebGL context loss resets the device.** Since slice 5 Task 4 the
   kernel restarts it, at most three times in 60 s. Whether the later cases
-  of a dEQP chunk that met a loss recover has not been run; dEQP-EGL
-  robustness runs in slice 5 Task 11.
+  of a dEQP chunk that met a loss recover has not been run. dEQP-EGL's
+  `robustness.reset_context` ran in slice 5 Task 11, but all 52 cases were
+  NotSupported (they need an ES 3 window config), so no reset was
+  provoked.
+- **EGLImages of GL objects alias only what WebGL 2 can share (slice 5
+  Task 12).** An image is the GPU worker's own object: a 2D texture's
+  level, a cube map's face, or a renderbuffer; a color renderbuffer's
+  storage moves into a texture of its format when the image is made.
+  WebGL 2 has no texture views, so `glEGLImageTargetTexture2DOES` of a
+  cube face, of a level above 0, or of a depth or stencil renderbuffer is
+  `GL_INVALID_OPERATION`, as is `glEGLImageTargetRenderbufferStorageOES`
+  of a luminance or alpha image (renderable at no attachment); each says
+  why once per process. Renderbuffer siblings of cube faces and other
+  levels work.
+- **A GL-object EGLImage dies with the last context that holds it.**
+  The executor names images per context (the export and import
+  handshake that keeps processes apart), so once every context whose
+  table holds an image is destroyed or lost, its storage is gone. If the
+  driver already knows every holder is lost, a later sibling is
+  `GL_INVALID_OPERATION` with a diagnostic. If the executor lost the
+  exporting context first, the driver still exports from it, the import
+  makes a dead image, and the new sibling gets zero storage with no GL
+  error. Siblings that already exist keep their storage.
+- **A faulted run's writes into a GL-object image are not zeroed.** Such
+  an image has no BO, and no process reaches it without its owner's
+  export (the guest driver exports only within its own process), so zero
+  on fault (ruling G4) leaves it as the run left it.
+- **A texture sibling of a mipmapped GL-object image source samples level
+  0.** The sibling shares the source's WebGL texture, with its own sampler
+  clamped to level of detail 0. ES gives the sibling the image's level 0
+  alone, which a mipmapping filter finds incomplete (sampling (0, 0, 0, 1))
+  unless the image is 1x1; WebGL 2 has no per-sampler base or maximum
+  level, so while the source has a complete mip chain the sibling samples
+  level 0 instead (slice 5 Task 12 review M2). Over a source with level 0
+  alone, WebGL finds it incomplete just as ES does.
+- **Re-specifying one image of a texture with several images moves the
+  whole texture.** Each (face, level) of a texture may be the source of an
+  image of its own, but WebGL 2 keeps one storage per texture: re-specifying
+  one source image moves the texture to fresh storage with copies of its
+  other images, so the texture stops sharing those other images' storage
+  (their siblings keep it) and is no image's source after (slice 5 Task 12
+  review M3).
 - **Seamless cube filtering.** WebGL 2 filters cube maps across face
   edges (ES 3.0.6 §3.8.9.1) and cannot turn it off; GLES 2.0 filters each
   face alone. `LINEAR` cube sampling near a face edge differs (slice 4b
