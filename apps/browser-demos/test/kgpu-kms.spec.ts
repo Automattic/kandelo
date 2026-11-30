@@ -190,7 +190,8 @@ test('format_matrix_matches_scanout_format', async ({ page }, info) => {
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     const result = await run(page, ['--formats'], 'format ',
-        (w, h) => [[0, 0], [1, 0], [7, 3], [w - 1, 0], [w >> 1, h >> 1], [0, h - 1], [w - 1, h - 1], [333 % w, 211 % h]]);
+        (w, h) => [[0, 0], [1, 0], [7, 3], [w - 1, 0], [w >> 1, h >> 1], [0, h - 1], [w - 1, h - 1], [333 % w, 211 % h],
+            ...Array.from({ length: 8 }, (_, i) => [16 + i, 3] as [number, number])]);
     writeFileSync(info.outputPath('result.json'),
         JSON.stringify({ engine: info.project.name, result, pageErrors, consoleErrors }, null, 2) + '\n');
     expect(result.code, result.stdout + result.stderr).toBe(0);
@@ -199,7 +200,16 @@ test('format_matrix_matches_scanout_format', async ({ page }, info) => {
     // The reference conversion: host/src/dri/scanout-format.ts, the
     // kernel worker's presenters' own, of the bytes the program wrote.
     const { scanoutFormat, scanoutRgba } = await import('../../../host/src/dri/scanout-format');
-    const patternByte = (x: number, y: number, k: number) => (x * 7 + y * 13 + k * 29 + (x >> 3) * (y >> 3)) & 0xff;
+    // programs/kgpu-kms-dumb.c pattern_byte, with its patch of special
+    // half floats at (16, 0) (Task 8b review M5): NaN, infinities, zeros,
+    // negatives, subnormals and values past 1, sampled at (16..23, 3).
+    const specialHalfs = [
+        [0x7e00, 0x7c00, 0xfc00], [0x8000, 0xbc00, 0x0001], [0x7bff, 0x3c00, 0x3800], [0xfe00, 0x7fff, 0x03ff],
+        [0x3bff, 0x0400, 0x7c01], [0x0000, 0xffff, 0x3c01], [0x1800, 0x2c00, 0x3400], [0x3a00, 0x3b00, 0x3bfe],
+    ];
+    const patternByte = (x: number, y: number, k: number) => x >= 16 && x < 24 && y < 8
+        ? (specialHalfs[x - 16]![(k >> 1) % 3]! >> (8 * (k & 1))) & 0xff
+        : (x * 7 + y * 13 + k * 29 + (x >> 3) * (y >> 3)) & 0xff;
     for (const sample of result.samples) {
         const fourcc = Number(sample.line.split(' ')[1]);
         const { bytesPerPixel } = scanoutFormat(fourcc);

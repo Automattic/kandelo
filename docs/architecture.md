@@ -8557,12 +8557,15 @@ and `ImageBitmap` effects only.
   it reuses, and uploads them as `crate::scanout` decides for the fourcc:
   the four 32-bit RGB orders as `RGBA8UI`, `RGB565` as `R16UI`, `R8` as
   `R8`, `GR88` as `RG8`, the four 2101010 orders as `R32UI` and the two
-  16161616F formats as `RGBA16F` from `HALF_FLOAT`. One fragment shader
-  unpacks each in integer arithmetic exactly as
-  `host/src/dri/scanout-format.ts` does (10-bit and half-float channels
-  reduced to 8 bits), blends the cursor as premultiplied source-over
-  (`round(src + dst * (255 - a) / 255)`, `kms-gamma.ts`
-  `compositeKmsCursor`), then applies the gamma LUT from a 256x3 `R16UI`
+  16161616F formats as their bits in `RGBA16UI`. One fragment shader
+  unpacks each exactly as `host/src/dri/scanout-format.ts` does: integer
+  formats, 10-bit channels and half floats in integer arithmetic (a half
+  is decoded from its bits, so NaN shows as 0 without relying on `isnan`
+  or on a float texture keeping NaN and Inf; `reduce_half_bits` is checked
+  against the float reference for all 65,536 halfs), and `R8` and `RG8`
+  from unorm texels. Every channel is reduced to 8 bits. It blends the
+  cursor as premultiplied source-over (`round(src + dst * (255 - a) /
+  255)`, `kms-gamma.ts` `compositeKmsCursor`), then applies the gamma LUT from a 256x3 `R16UI`
   texture as `drm_color_lut_extract` to 8 bits does. A kgpu cursor (a
   GL-rendered GBM cursor, Task 8a review C1) is sampled from its BO.
 - **The display.** The frame is the GPU worker's canvas's default

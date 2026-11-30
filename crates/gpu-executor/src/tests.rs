@@ -4454,14 +4454,14 @@ fn scanout_decode_for_every_addfb2_format() {
     const R32UI: u32 = 0x8236;
     const R8: u32 = 0x8229;
     const RG8: u32 = 0x822b;
-    const RGBA16F: u32 = 0x881a;
+    const RGBA16UI: u32 = 0x8d76;
     let table = [
         (fourcc::XRGB8888, RGBA8UI, 4, shader::BGRX8), (fourcc::ARGB8888, RGBA8UI, 4, shader::BGRX8),
         (fourcc::XBGR8888, RGBA8UI, 4, shader::RGBX8), (fourcc::ABGR8888, RGBA8UI, 4, shader::RGBX8),
         (fourcc::RGB565, R16UI, 2, shader::RGB565), (fourcc::R8, R8, 1, shader::UNORM), (fourcc::GR88, RG8, 2, shader::UNORM),
         (fourcc::XRGB2101010, R32UI, 4, shader::BGR10), (fourcc::ARGB2101010, R32UI, 4, shader::BGR10),
         (fourcc::XBGR2101010, R32UI, 4, shader::RGB10), (fourcc::ABGR2101010, R32UI, 4, shader::RGB10),
-        (fourcc::XBGR16161616F, RGBA16F, 8, shader::HALF), (fourcc::ABGR16161616F, RGBA16F, 8, shader::HALF),
+        (fourcc::XBGR16161616F, RGBA16UI, 8, shader::HALF), (fourcc::ABGR16161616F, RGBA16UI, 8, shader::HALF),
     ];
     assert_eq!(table.len(), D::ALL.len());
     for (code, internal, bpp, variant) in table {
@@ -4484,6 +4484,19 @@ fn scanout_decode_for_every_addfb2_format() {
     assert_eq!(D::Xbgr2101010.rgb(&word.to_le_bytes()), [0, 128, 255]);
     assert_eq!((reduce_half(0x3c00), reduce_half(0x3800), reduce_half(0xbc00), reduce_half(0x7e00), reduce_half(0x7c00)),
         (255, 128, 0, 0, 255));
+    assert!(D::Xbgr16161616f.integer(), "halfs are read as their bits");
+}
+
+#[test]
+fn reduce_half_bits_matches_reduce_half() {
+    // Task 8b review M5: the present shader's integer decode of a half
+    // (reduce_half_bits, which the shader mirrors) equals the float
+    // reference for every bit pattern: NaNs, infinities, both zeros,
+    // subnormals and values past 1.
+    use crate::scanout::{reduce_half, reduce_half_bits};
+    for bits in 0..=u16::MAX {
+        assert_eq!(reduce_half_bits(bits), reduce_half(bits), "{bits:#06x}");
+    }
 }
 
 #[test]

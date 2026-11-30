@@ -13,7 +13,8 @@
 //! the kernel worker's presenters do: every presenter shows 8 bits per
 //! channel, a 10-bit channel is `round(v * 255 / 1023)` (`reduce10`), a
 //! half float is clamped to [0, 1], NaN as 0, and `floor(x * 255 + 0.5)`
-//! (`reduceHalf`), RGB565 expands by bit replication, and R8 and GR88 show
+//! (`reduceHalf`, computed from the half's bits in integer arithmetic,
+//! `reduce_half_bits`), RGB565 expands by bit replication, and R8 and GR88 show
 //! the channels they lack as 0. The scanout is opaque: alpha is ignored.
 
 /// One scanout format's upload and unpack, chosen by the executor.
@@ -39,7 +40,11 @@ pub enum ScanoutDecode {
     Xbgr2101010,
     Abgr2101010,
     /// `XBGR16161616F` and `ABGR16161616F`: four little-endian halfs R, G,
-    /// B, X/A, as `RGBA16F` from `HALF_FLOAT`.
+    /// B, X/A, as their bits in `RGBA16UI` (Task 8b review M5). WHY not
+    /// `RGBA16F`: a shader cannot rely on NaN there (GLSL ES 3.00 §4.5.1
+    /// lets `isnan` always be false, and ES 3.0 need not keep NaN or Inf
+    /// through a float texture), so a NaN channel could show as 255 where
+    /// `reduceHalf` gives 0. The bits decode exactly in integers.
     Xbgr16161616f,
     Abgr16161616f,
 }
@@ -68,7 +73,8 @@ pub mod shader {
     pub const BGR10: u32 = 5;
     /// An `R32UI` word with red in bits 0-9.
     pub const RGB10: u32 = 6;
-    /// An `RGBA16F` texel of halfs, reduced to 8 bits.
+    /// An `RGBA16UI` texel of half-float bits, reduced to 8 bits
+    /// (`reduce_half_bits`).
     pub const HALF: u32 = 7;
     /// A kgpu BO: an `RGBA8` or `RGB8` texture sampled as unorm (its
     /// storage has no byte layout, ruling G9).
@@ -85,12 +91,10 @@ const R8: u32 = 0x8229;
 const RED: u32 = 0x1903;
 const RG8: u32 = 0x822b;
 const RG: u32 = 0x8227;
-const RGBA16F: u32 = 0x881a;
-const RGBA: u32 = 0x1908;
+const RGBA16UI: u32 = 0x8d76;
 const UNSIGNED_BYTE: u32 = 0x1401;
 const UNSIGNED_SHORT: u32 = 0x1403;
 const UNSIGNED_INT: u32 = 0x1405;
-const HALF_FLOAT: u32 = 0x140b;
 
 /// DRM fourccs (`drm_fourcc.h`).
 pub mod fourcc {
@@ -174,7 +178,7 @@ impl ScanoutDecode {
             Self::Xrgb2101010 | Self::Argb2101010 | Self::Xbgr2101010 | Self::Abgr2101010 => {
                 (R32UI, RED_INTEGER, UNSIGNED_INT)
             }
-            Self::Xbgr16161616f | Self::Abgr16161616f => (RGBA16F, RGBA, HALF_FLOAT),
+            Self::Xbgr16161616f | Self::Abgr16161616f => (RGBA16UI, RGBA_INTEGER, UNSIGNED_SHORT),
         };
         Upload { internal_format, format, type_ }
     }
@@ -194,7 +198,10 @@ impl ScanoutDecode {
 
     /// Whether the variant reads an integer texture (`usampler2D`).
     pub fn integer(self) -> bool {
-        matches!(self.shader(), shader::BGRX8 | shader::RGBX8 | shader::RGB565 | shader::BGR10 | shader::RGB10)
+        matches!(
+            self.shader(),
+            shader::BGRX8 | shader::RGBX8 | shader::RGB565 | shader::BGR10 | shader::RGB10 | shader::HALF
+        )
     }
 
     /// The 8-bit RGB the present shader shows for one pixel's `bytes` (the
@@ -218,7 +225,7 @@ impl ScanoutDecode {
             }
             _ => {
                 let half = |c: usize| u16::from_le_bytes([bytes[c * 2], bytes[c * 2 + 1]]);
-                [reduce_half(half(0)), reduce_half(half(1)), reduce_half(half(2))]
+                [reduce_half_bits(half(0)), reduce_half_bits(half(1)), reduce_half_bits(half(2))]
             }
         }
     }
@@ -250,6 +257,28 @@ pub fn reduce_half(bits: u16) -> u8 {
     // floor(x * 255 + 0.5) for x in [0, 1]: the sum is non-negative, so a
     // truncating cast is the floor.
     (clamped * 255.0 + 0.5) as u8
+}
+
+/// `reduce_half` in integer arithmetic on the half's bits, as the present
+/// shader computes it (Task 8b review M5): negative values and NaN give 0,
+/// +Inf and values from 1.0 give 255, and otherwise the value is
+/// `M * 2^-k` exactly (M the significand with its implicit bit, k = 24
+/// for a subnormal, else 25 - exponent), so `floor(x * 255 + 0.5)` is
+/// `(M * 510 + 2^k) >> (k + 1)`, which stays below 2^25.
+/// `reduce_half_bits_matches_reduce_half` checks all 65,536 halfs.
+pub fn reduce_half_bits(bits: u16) -> u8 {
+    let (exponent, mantissa) = (u32::from((bits >> 10) & 31), u32::from(bits & 1023));
+    if bits & 0x8000 != 0 {
+        return 0;
+    }
+    if exponent == 31 {
+        return if mantissa != 0 { 0 } else { 255 };
+    }
+    if exponent >= 15 {
+        return 255;
+    }
+    let (m, k) = if exponent == 0 { (mantissa, 24) } else { (mantissa | 1024, 25 - exponent) };
+    ((m * 510 + (1 << k)) >> (k + 1)) as u8
 }
 
 /// 2^`e` for the small exponents a half has, exactly (no `std` here).

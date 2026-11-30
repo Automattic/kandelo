@@ -818,7 +818,16 @@ uniform ivec4 uCursorRect;
 uniform int uGamma;
 out vec4 fragColor;
 uint reduce10(uint v) { return (v * 510u + 1023u) / 2046u; }
-uint reduceHalf(float x) { return isnan(x) ? 0u : uint(floor(clamp(x, 0.0, 1.0) * 255.0 + 0.5)); }
+// A half float's bits to 8 bits, in integers (crates/gpu-executor
+// scanout.rs reduce_half_bits, Task 8b review M5): no NaN or Inf has to
+// survive a float texture or isnan, which GLSL ES 3.00 lets be false.
+uint reduceHalf(uint h) {
+  uint e = (h >> 10u) & 31u, m = h & 1023u;
+  if ((h & 0x8000u) != 0u || (e == 31u && m != 0u)) return 0u;
+  if (e >= 15u) return 255u;
+  uint k = e == 0u ? 24u : 25u - e;
+  return ((e == 0u ? m : (m | 1024u)) * 510u + (1u << k)) >> (k + 1u);
+}
 uint unorm8(float x) { return uint(floor(x * 255.0 + 0.5)); }
 uvec3 plane(ivec2 t) {
   if (uSource == 1) { uvec4 b = texelFetch(uPlaneU, t, 0); return uvec3(b.b, b.g, b.r); }
@@ -834,7 +843,7 @@ uvec3 plane(ivec2 t) {
     uint low = reduce10(w & 1023u), mid = reduce10((w >> 10u) & 1023u), high = reduce10((w >> 20u) & 1023u);
     return uSource == 5 ? uvec3(high, mid, low) : uvec3(low, mid, high);
   }
-  if (uSource == 7) { vec4 f = texelFetch(uPlaneF, t, 0); return uvec3(reduceHalf(f.r), reduceHalf(f.g), reduceHalf(f.b)); }
+  if (uSource == 7) { uvec4 h = texelFetch(uPlaneU, t, 0); return uvec3(reduceHalf(h.r), reduceHalf(h.g), reduceHalf(h.b)); }
   vec4 f = texelFetch(uPlaneF, t, 0);
   return uvec3(unorm8(f.r), unorm8(f.g), unorm8(f.b));
 }

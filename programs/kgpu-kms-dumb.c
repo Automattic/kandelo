@@ -160,9 +160,20 @@ static int framebuffer(int fd, uint32_t width, uint32_t height, uint32_t handle,
   return framebuffer_of(fd, width, height, DRM_FORMAT_XRGB8888, handle, pitch, fb_id);
 }
 
+/* Half floats a scanout must reduce exactly (Task 8b review M5): NaNs,
+ * infinities, both zeros, negatives, subnormals, values past 1 and 1. */
+static const uint16_t special_halfs[8][3] = {
+  { 0x7e00, 0x7c00, 0xfc00 }, { 0x8000, 0xbc00, 0x0001 }, { 0x7bff, 0x3c00, 0x3800 },
+  { 0xfe00, 0x7fff, 0x03ff }, { 0x3bff, 0x0400, 0x7c01 }, { 0x0000, 0xffff, 0x3c01 },
+  { 0x1800, 0x2c00, 0x3400 }, { 0x3a00, 0x3b00, 0x3bfe },
+};
+
 /* Byte `k` of pixel (`x`, `y`) of a format matrix buffer; the spec computes
- * the same bytes and converts them as scanout-format.ts does. */
+ * the same bytes and converts them as scanout-format.ts does. The 8x8
+ * patch at (16, 0) holds `special_halfs`, one triple per column, in every
+ * format (for the half formats, channels R, G, B and alpha as R). */
 static uint8_t pattern_byte(uint32_t x, uint32_t y, uint32_t k) {
+  if (x >= 16 && x < 24 && y < 8) return (uint8_t)(special_halfs[x - 16][(k / 2) % 3] >> (8 * (k & 1)));
   return (uint8_t)(x * 7u + y * 13u + k * 29u + (x >> 3) * (y >> 3));
 }
 
