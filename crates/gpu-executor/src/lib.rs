@@ -557,12 +557,31 @@ fn apply_bo(
                 plan.bo_surfaces.to_mut().remove(&surface);
             }
         }
+        // Binding a BO-backed target makes GL render into its color BO
+        // until another bind succeeds, whatever the model says later (Task
+        // 7 review I3: a refused bind leaves it bound), so the bind is a
+        // write of the run and needs WRITE.
         Command::SurfaceBind { surface } => {
             if let Some(&BoSurface { anchor, color }) = plan.bo_surfaces.get(&surface) {
                 listed(view, anchor, false)?;
                 if let Some(color) = color {
-                    listed(view, color, false)?;
+                    listed(view, color, true)?;
+                    plan.wrote(color)?;
                 }
+            }
+        }
+        Command::FramebufferBind { framebuffer } => {
+            let (color, anchor) = if framebuffer == 0 {
+                target_bos(surfaces, framebuffers, plan).unwrap_or((None, None))
+            } else {
+                (framebuffer_color_bo(framebuffers, plan, framebuffer), None)
+            };
+            if let Some(anchor) = anchor {
+                listed(view, anchor, false)?;
+            }
+            if let Some(color) = color {
+                listed(view, color, true)?;
+                plan.wrote(color)?;
             }
         }
         Command::TextureFromBo { texture, buffer } => {
@@ -640,14 +659,18 @@ fn apply_bo(
                 }
             }
         }
+        // Attaching binds the framebuffer in GL (the backend attaches
+        // through its own bind), so its color BO, the one attached now
+        // included, is a write of the run (review I3), as for a bind.
         Command::FramebufferAttach(a) => {
             let sibling = match a.kind {
                 fb::TEXTURE => texture_sibling(plan, a.name),
                 fb::RENDERBUFFER => plan.siblings.renderbuffers.get(&a.name).copied(),
                 _ => None,
             };
-            if let Some(bo) = sibling {
-                listed(view, bo, false)?;
+            for bo in sibling.into_iter().chain(framebuffer_color_bo(framebuffers, plan, a.framebuffer)) {
+                listed(view, bo, true)?;
+                plan.wrote(bo)?;
             }
         }
         Command::Clear { .. } | Command::Draw { .. } | Command::DrawIndexed { .. } => {
@@ -937,7 +960,7 @@ fn sibling_bo(plan: &BoPlan<'_>, (kind, name): (u32, u32)) -> Option<u32> {
 /// `object` is attached again after the change, as `detach_everywhere`
 /// detaches before a destroy, and the executor's model and GL agree on
 /// what each framebuffer renders into. Attaching binds the framebuffer in
-/// GL, so a sibling attached again is a write of the run.
+/// GL, so a sibling attached again is a write of the run (review I3).
 /// Only a sibling relation changes the platform object: re-specifying a
 /// plain texture or renderbuffer keeps it.
 fn reattach_everywhere(

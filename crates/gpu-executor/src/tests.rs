@@ -3966,11 +3966,12 @@ fn faulted_run_bo_writes_zeroed() {
     exec.backend_mut().guest = vec![0u8; 0x4000];
     // The read is the run's branch check: the refused clear fails it there.
     assert_eq!(exec.handle_record(&out, &s), Some(completion(CompletionKind::ContextLost, 1, 10, EPROTO)));
-    // In the order the stream wrote them: the upload, then the clear.
-    assert_eq!(exec.faulted_write_bos, vec![(1, vec![5, 4])]);
+    // In the order the stream wrote them: the window bind (GL renders
+    // into its frame from then on, Task 7 review I3), then the upload.
+    assert_eq!(exec.faulted_write_bos, vec![(1, vec![4, 5])]);
     let calls = &exec.backend().calls;
     let zeroed: Vec<_> = calls.iter().enumerate().filter_map(|(i, c)| match *c { Call::ZeroBo { bo } => Some((i, bo)), _ => None }).collect();
-    assert_eq!(zeroed.iter().map(|&(_, bo)| bo).collect::<Vec<_>>(), vec![5, 4]);
+    assert_eq!(zeroed.iter().map(|&(_, bo)| bo).collect::<Vec<_>>(), vec![4, 5]);
     let destroyed = calls.iter().position(|c| matches!(c, Call::DestroyContext { context: 1 })).unwrap();
     assert!(zeroed.iter().all(|&(i, _)| i < destroyed), "zeroed before the fault is reported");
     // The readback was dropped (its run failed), and the zeroing was a
@@ -3999,7 +4000,7 @@ fn zero_failure_faults_device() {
     assert!(exec.backend().diags.iter().any(|d| d.contains("zeroing")), "{:?}", exec.backend().diags);
 }
 
-// --- Task 7 review C1: framebuffers follow a sibling's storage ---
+// --- Task 7 review C1/I3: framebuffers follow a sibling's storage ---
 
 const FRAMEBUFFER: u32 = 11;
 const RB_SIBLING: u32 = 12;
@@ -4093,4 +4094,53 @@ fn texture_from_bo_on_attached_texture_reattaches_and_writes() {
     assert!(calls[from..].contains(&color_attach(fb::TEXTURE, SIBLING)), "{calls:?}");
     let (_, done) = sibling_calls(&commands, KGPU_ACCESS_READ);
     assert_eq!(done, vec![completion(CompletionKind::ContextLost, 1, 10, EACCES)]);
+}
+
+#[test]
+fn bound_sibling_framebuffer_is_written_whatever_the_model_targets() {
+    // I3: attaching a sibling binds its framebuffer in GL. If a later
+    // bind is refused, GL still holds that framebuffer, so draws the
+    // stream model attributes to the pbuffer write the BO: it must be in
+    // the run's writes, and zeroed when the run faults.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3]);
+    exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+    let s = encode_for(1, &[
+        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceBind { surface: 1 },
+        Command::TextureCreate { texture: SIBLING, target: tex::TEXTURE_2D },
+        Command::TextureFromBo { texture: SIBLING, buffer: 1 },
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::TEXTURE, SIBLING, tex::TEXTURE_2D),
+        Command::Clear { mask: CLEAR_COLOR_BIT },
+    ]);
+    handle(&mut exec, &submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 3)]), &s);
+    end_pump(&mut exec);
+    assert_eq!(exec.faulted_write_bos, vec![(1, vec![3])]);
+    assert!(exec.backend().calls.contains(&Call::ZeroBo { bo: 3 }));
+    // Binding a framebuffer whose color is a sibling needs WRITE too.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3]);
+    let setup = encode_for(1, &[
+        Command::TextureCreate { texture: SIBLING, target: tex::TEXTURE_2D },
+        Command::TextureFromBo { texture: SIBLING, buffer: 1 },
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::TEXTURE, SIBLING, tex::TEXTURE_2D),
+    ]);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &setup, &[(KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 3)]), &setup), vec![]);
+    let bind = encode_for(1, &[Command::FramebufferBind { framebuffer: FRAMEBUFFER }]);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 11, &bind, &[(KGPU_ACCESS_READ, 3)]), &bind),
+        vec![completion(CompletionKind::ContextLost, 1, 11, EACCES)]);
+    // So a READ-listed sibling can never be left bound in GL: attaching
+    // one is refused at planning, before GL attaches (and binds) anything.
+    let (calls, done) = sibling_calls(&[
+        Command::TextureCreate { texture: SIBLING, target: tex::TEXTURE_2D },
+        Command::TextureFromBo { texture: SIBLING, buffer: 1 },
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::TEXTURE, SIBLING, tex::TEXTURE_2D),
+    ], KGPU_ACCESS_READ);
+    assert_eq!(done, vec![completion(CompletionKind::ContextLost, 1, 10, EACCES)]);
+    assert!(!calls.iter().any(|c| matches!(c, Call::FramebufferAttach { .. })));
 }

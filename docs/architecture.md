@@ -8317,6 +8317,12 @@ into and samples.
   sibling attached (WRITE), reading or copying from one, binding,
   attaching, sampling (any unit's 2D texture at a draw) or setting the
   parameters of a sibling, and uploading or copying into one (WRITE).
+  Binding a BO-backed target (a window, or a framebuffer object with a
+  sibling at its color point) and attaching into a framebuffer object
+  need WRITE for its color BO and count as writes of the run, which zero
+  on fault clears (Task 7 review I3): GL renders into that BO until
+  another bind succeeds, so after a refused later bind the BO is the real
+  target whatever the model says.
   After a sibling relation changes, the framebuffers that hold the object
   are attached again (above), so the BO a command reaches through GL is
   always one the model names, and the kernel holds every BO a command can
