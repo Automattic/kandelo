@@ -185,6 +185,21 @@ describe('kandelo-gl link', () => {
       [`-I${join(root, 'libc/glue')}`]).cleanup();
   });
 
+  it('links_without_libwayland', () => {
+    // Slice 5 Task 10, ruling G12: libwayland-egl's and libwayland-client's
+    // hooks and client calls, and wl_callback_interface, are extern_weak
+    // too, so the same surfaceless program links with none of them
+    // defined and imports none of them.
+    expect(importNames(linked).filter(name => /\.(_wpk_wl|wl_)/.test(name))).toEqual([]);
+  });
+
+  it('wlegl_frame_layout_matches_c', () => {
+    // Review M5: the driver's mirror of wpk_wlegl_frame (no format or
+    // pitch, unlike wpk_gbm_frame) and the wl_egl_window field it reads.
+    compileSdkFixture(new URL('./fixtures/kgpu-wlegl-frame-layout.c', import.meta.url),
+      [`-I${join(root, 'libc/glue')}`]).cleanup();
+  });
+
   it('adds no import beyond an ordinary program and the kgpu extension', () => {
     expect(WebAssembly.validate(linked)).toBe(true);
     // The conversion replaces env.memory with the memory group's memory;

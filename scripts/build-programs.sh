@@ -733,6 +733,20 @@ for src in "$REPO_ROOT/programs/"*.c; do
             build_program "$src" "$OUT_DIR_32" "$KANDELO_GL_ARCHIVE" \
                 "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a"
             ;;
+        kgpu-egl-wayland.c)
+            # Slice 5 Task 10: the Rust driver, then the Wayland libraries
+            # as wl_smoke links them (both archives, libffi after), with
+            # libwayland-egl from the libwayland resolved above (the
+            # sysroot gets a copy only for the GTK smoke), then libgbm and
+            # libdrm; never the old-stack libEGL.a/libGLESv2.a.
+            : "${LIBWL_PREFIX:?kgpu-egl-wayland needs the libwayland block above}"
+            build_program "$src" "$OUT_DIR_32" "$KANDELO_GL_ARCHIVE" \
+                "$SYSROOT/lib/libwayland-server.a" \
+                "$SYSROOT/lib/libwayland-client.a" \
+                "$LIBWL_PREFIX/lib/libwayland-egl.a" \
+                "$SYSROOT/lib/libffi.a" \
+                "$SYSROOT/lib/libgbm.a" "$SYSROOT/lib/libdrm.a"
+            ;;
         kgpu-gl-*.c|kgpu-egl-*.c)
             # The Rust driver alone supplies EGL and GLES (the Khronos
             # headers come from the sysroot). build_program skips the

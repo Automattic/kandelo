@@ -28,6 +28,15 @@ function grouped(source: URL, linkArgs: string[] = []): Uint8Array {
   } finally { fixture.cleanup(); }
 }
 
+/** A resolved package's install prefix (`xtask build-deps`), resolving it
+ * first: a cache hit once scripts/build-programs.sh has run. */
+function packagePrefix(name: string): string {
+  const target = execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)![1]!;
+  const xtask = ['run', '-p', 'xtask', '--target', target, '--quiet', '--', 'build-deps'];
+  execFileSync('cargo', [...xtask, 'resolve', name], { cwd: root, stdio: 'pipe' });
+  return execFileSync('cargo', [...xtask, 'path', name], { cwd: root, encoding: 'utf8' }).trim();
+}
+
 beforeAll(async () => {
   assertFreshGpuExecutor(root);
   mkdirSync(join(root, '.scratch'), { recursive: true });
@@ -45,6 +54,15 @@ beforeAll(async () => {
     fs.writeFile('/bin/kgpu-egl-gbm', grouped(new URL('../../programs/kgpu-egl-gbm.c', import.meta.url), [
       `-I${join(sysroot, 'include/libdrm')}`, `-I${join(sysroot, 'include/drm')}`,
       join(root, 'local-binaries/libkandelo_gl.a'), join(sysroot, 'lib/libgbm.a'), join(sysroot, 'lib/libdrm.a'),
+    ]), 0o755);
+    // EGL on Wayland (slice 5 Task 10): the Rust driver, then the Wayland
+    // libraries, libgbm and libdrm, as scripts/build-programs.sh links it.
+    const wayland = packagePrefix('libwayland'), ffi = packagePrefix('libffi');
+    fs.writeFile('/bin/kgpu-egl-wayland', grouped(new URL('../../programs/kgpu-egl-wayland.c', import.meta.url), [
+      `-I${join(sysroot, 'include/libdrm')}`, `-I${join(sysroot, 'include/drm')}`, `-I${join(wayland, 'include')}`,
+      join(root, 'local-binaries/libkandelo_gl.a'), join(wayland, 'lib/libwayland-server.a'),
+      join(wayland, 'lib/libwayland-client.a'), join(wayland, 'lib/libwayland-egl.a'), join(ffi, 'lib/libffi.a'),
+      join(sysroot, 'lib/libgbm.a'), join(sysroot, 'lib/libdrm.a'),
     ]), 0o755);
     writeFileSync(image, await fs.saveImage());
   } finally { fs.reset(); }
@@ -138,6 +156,41 @@ describe('kgpu display machine', () => {
     const [flips] = lines(r.stdout, 'flips');
     expect(flips![0]).toBe(60);
     expect(lines(r.stdout, 'pixel')).toHaveLength(1);
+    expect(r.status.resets).toBe(0);
+    expect(r.stderr).toBe('');
+  }, 240_000);
+
+  it('egl_wayland_client_presents_through_a_compositor', async () => {
+    // Slice 5 Task 10: a Wayland client renders 30 frames into its
+    // wl_egl_window's fronts, then 10 after a resize to 128x128; the
+    // compositor (the fork parent) samples each committed buffer through
+    // an EGLImage and page-flips its own GBM frame, then sends the frame
+    // callback and the release. The browser spec checks the pixels.
+    const r = await scenario('run-display', { program: '/bin/kgpu-egl-wayland' }, 'webgl2');
+    const all = (r.outputs as string[]).join('');
+    expect(r.code, all + r.stderr).toBe(0);
+    expect(all).toContain('client ok\n');
+    expect(r.stdout).toContain('compositor ok\n');
+    // Interval 1: each swap waits for the previous frame's callback, sent
+    // after its flip, so 30 swaps span at least 29 vblanks.
+    const swaps = all.split('\n').find(line => line.startsWith('client swaps '))!.split(' ').map(Number);
+    expect(swaps[2]).toBe(30);
+    expect(swaps[3], all).toBeGreaterThanOrEqual(400);
+    // The resize between frames reached EGL (a new anchor and size).
+    expect(all).toContain('client size 128 128\n');
+    const frames = r.stdout.split('\n').find((line: string) => line.startsWith('compositor frames '))!;
+    const [, , total, big, small] = frames.split(' ');
+    expect(Number(total)).toBeGreaterThanOrEqual(30);
+    // Every 256x256 commit is drawn (interval 1 keeps one in flight), and
+    // the 128x128 ones arrive after the resize.
+    expect(Number(big!.split('x')[0]), frames).toBeGreaterThanOrEqual(29);
+    expect(Number(small!.split('x')[0]), frames).toBeGreaterThanOrEqual(1);
+    // Task 9 review M6, ruling F19 end to end: the compositor lists the
+    // client's buffer READ, so a read of it never waits for the
+    // compositor's own queued draw.
+    const [read, of] = r.stdout.split('\n').find((line: string) => line.startsWith('compositor fences '))!
+      .split(' ')[2]!.split('/').map(Number);
+    expect(read, r.stdout).toBe(of);
     expect(r.status.resets).toBe(0);
     expect(r.stderr).toBe('');
   }, 240_000);
