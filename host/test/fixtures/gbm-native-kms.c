@@ -75,11 +75,13 @@ int main(void) {
     const EGLint cfg[] = {EGL_SURFACE_TYPE,EGL_WINDOW_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_NONE};
     const EGLint attrs[] = {EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
     EGLConfig configs[4]; config = NULL;
-    CHECK(eglChooseConfig(display,cfg,configs,4,&count) && count == 2);
+    /* Multisample configs can follow the two single-sample GBM visuals. */
+    CHECK(eglChooseConfig(display,cfg,configs,4,&count) && count >= 2 && count <= 4);
     for (EGLint i = 0; i < count; ++i) {
-        EGLint visual = 0;
+        EGLint visual = 0, samples = 0;
         CHECK(eglGetConfigAttrib(display,configs[i],EGL_NATIVE_VISUAL_ID,&visual));
-        if ((uint32_t)visual == KANDELO_GBM_WINDOW_FORMAT) config = configs[i];
+        CHECK(eglGetConfigAttrib(display,configs[i],EGL_SAMPLES,&samples));
+        if (samples == 0 && (uint32_t)visual == KANDELO_GBM_WINDOW_FORMAT) config = configs[i];
     }
     CHECK(config != NULL);
     EGLContext context = eglCreateContext(display,config,EGL_NO_CONTEXT,attrs); CHECK(context);

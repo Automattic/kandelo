@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { openSync } from "fontkit";
+import { browserTerminalFontsModuleSpecifier } from "../browser-module-contract.mjs";
 
 const require = createRequire(import.meta.url);
 const baseFont = "@fontsource-variable/noto-sans-mono/files/noto-sans-mono-latin-wght-normal.woff2";
@@ -117,10 +118,10 @@ export function terminalFontAssets() {
       if (config.command === "serve") devBase = config.base;
     },
     resolveId(id) {
-      if (id === "virtual:kandelo-terminal-fonts") return "\0" + id;
+      if (id === browserTerminalFontsModuleSpecifier) return "\0" + id;
     },
     load(id) {
-      if (id !== "\0virtual:kandelo-terminal-fonts") return;
+      if (id !== "\0" + browserTerminalFontsModuleSpecifier) return;
       catalog ??= terminalFontCatalog();
       const { subsets, spans } = catalog;
       const used = new Set(spans.filter((_, index) => index % 3 === 2));

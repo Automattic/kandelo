@@ -18,6 +18,11 @@ test("offline program compatibility owns a production fixture instead of borrowi
   }).some(pattern => pattern.test(spec)), false);
 });
 
+test("offline program policy is collected only by its production fixture", () => {
+  const spec = "/checkout/apps/browser-demos/test/program-policy.spec.ts";
+  assert.equal(playwrightTestIgnoreForEnvironment({}).some(pattern => pattern.test(spec)), true);
+});
+
 test("assembled-site proof runs only with its sealed site root", () => {
   const ordinaryIgnore = playwrightTestIgnoreForEnvironment({});
   assert.equal(

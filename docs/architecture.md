@@ -127,8 +127,11 @@ execution admission reserves its receipt. Grouped-parent `posix_spawn` also
 validates the pending child and parent group; it preserves the committed
 executable identity. The full app has not yet wired shared-mode configuration. Cancellation before decoding validates only the exact stopped
 identity and publishes the receiving realm's own terminal fence without
-constructing a guest instance. A stop racing a retirement-marker read cannot
-authorize a read from revoked grouped storage.
+constructing a guest instance. If shutdown cancels a prepared fork before the
+execution envelope has been sent, the host sends the cancellation over the
+initialization channel. The worker acknowledges retirement without receiving
+guest memory. A stop racing a retirement-marker read cannot authorize a read
+from revoked grouped storage.
 
 The desktop-first implementation also admits whole fixed-size tmpfs shared
 objects and immutable read leases on ephemeral rootfs files. Exact owned EGL
@@ -3942,7 +3945,8 @@ The compactor's ordinary failure backoff does not delay a demand request.
 
 After successful activation, the worker retries the original operation. This
 also covers namespace mutations such as create and rename; their path bytes
-are retained while waiting. Regular-file `O_NONBLOCK` does not bypass storage
+are retained while waiting, including operations sent as opaque records by
+existing binaries. Regular-file `O_NONBLOCK` does not bypass storage
 maintenance. An actual compaction failure completes current waiters with its
 storage errno (`ENOSPC` for quota, `ENOMEM` for admission, otherwise `EIO`),
 without caching that failure for future calls. Existing logical capacity

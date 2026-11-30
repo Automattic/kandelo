@@ -68,14 +68,11 @@ unknown value, zero. `uv_get_available_memory` follows the free-memory result.
 `uv_resident_set_memory` returns `UV_ENOSYS` without changing its output; a null
 output pointer returns `UV_EINVAL`. The original Node RSS/memoryUsage functions
 therefore retain their error path rather than receive a fabricated measurement.
-Process and thread `uv_getrusage` queries likewise return `UV_ENOSYS` without
-writing their output, instead of forwarding the kernel's simulated zero records.
-The Kandelo guard retains every original statement of the upstream query body
-for other platforms. These errors remain implementation gaps in resource
-accounting; no process CPU/memory measurements are claimed.
-No kernel/libc semantics, ABI, resource limits or host memory service are changed.
-The current `getrusage`, `sysinfo` and procfs RSS placeholders cannot provide
-these measurements, and mapped ranges or file-cache pages are not substitutes.
+`uv_getrusage` forwards process queries to the guest kernel, which currently
+returns `UV_ENOSYS` without writing the output. `uv_getrusage_thread` returns
+`UV_ENOSYS` because Kandelo lacks a thread accounting selector. Both functions
+return `UV_EINVAL` for a null output pointer. Mapped ranges and file-cache pages
+do not provide CPU time or residency measurements.
 See the [libuv memory contract](https://github.com/libuv/libuv/blob/v1.52.1/docs/src/misc.rst)
 and the startup batch's source/runtime evidence distinction.
 

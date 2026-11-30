@@ -155,9 +155,11 @@ test("a computer on another network joins through both NATs with STUN only", asy
   await running(host);
   await host.getByRole("button", { name: "Network session: not connected", exact: true }).click();
   await host.getByLabel("Session name").fill("Across town");
-  await host.getByRole("button", { name: "Create session", exact: true }).click();
+  await host.getByRole("button", { name: "Start network session", exact: true }).click({ timeout: 30_000 });
   await expect(host.getByRole("button", { name: "Network session: connected", exact: true })).toBeAttached({ timeout: 60_000 });
-  const link = (await host.locator("[data-network-link]").getAttribute("data-network-link"))!;
+  const invite = host.locator("[data-network-link]");
+  await expect(invite).toHaveAttribute("data-network-link", /network=/, { timeout: 60_000 });
+  const link = (await invite.getAttribute("data-network-link"))!;
   expect(new URL(link).origin).toBe(origin);
 
   await joiner.goto(link, { waitUntil: "domcontentloaded" });

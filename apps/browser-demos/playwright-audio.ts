@@ -8,6 +8,16 @@ export const SILENT_AUDIO_INIT_SCRIPT = String.raw`(() => {
   const key = Symbol.for("kandelo.playwright.silent-audio");
   if (globalThis[key]) return;
   const RealtimeContext = AudioContext;
+  // Keep the browser's real render clock while avoiding a dependency on the
+  // machine's physical output. Engines without the silent sink still use
+  // the muted destination below.
+  if ("setSinkId" in RealtimeContext.prototype) {
+    globalThis.AudioContext = class extends RealtimeContext {
+      constructor(options) {
+        super({ ...options, sinkId: { type: "none" } });
+      }
+    };
+  }
   const Destination = AudioDestinationNode;
   const nativeConnect = AudioNode.prototype.connect;
   const nativeDisconnect = AudioNode.prototype.disconnect;

@@ -1,8 +1,8 @@
 id = "JSC-TERMINATE-ATOMICS-WAIT-LEAK"
 kind = "bug"
-status = "confirmed"
+status = "fixed-upstream"
 runtimes = ["bun", "webkit"]
-summary = "terminate() leaves a worker blocked in an atomic wait still waiting, its thread and memory unreleased: reproduces on Bun 1.3.3; reproduced on WebKit build 2311, not on 2359"
+summary = "Terminating a worker blocked in an atomic wait leaked on Bun 1.3.3 and WebKit build 2311; no leak reproduced on Bun 1.4.4 or WebKit build 2359"
 reports = "human-only"
 
 # The same probe twice: a script for JavaScript hosts and a page for
@@ -30,6 +30,15 @@ version = "1.3.3"
 os = "macos"
 reproduced = true
 date = 2026-10-22
+source = "suite"
+released = true
+
+[[observed]]
+runtime = "bun"
+version = "1.4.4"
+os = "macos"
+reproduced = false
+date = 2026-11-26
 source = "suite"
 released = true
 

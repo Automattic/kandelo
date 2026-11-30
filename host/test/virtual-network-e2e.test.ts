@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import * as net from "node:net";
-import { resolveBinary, tryResolveBinary } from "../src/binary-resolver";
+import { resolveBinary, tryResolveBinary, withProgramIndexFreshness } from "../src/binary-resolver";
 import { LocalVirtualNetwork } from "../src/networking/virtual-network";
 import { NodePlatformIO } from "../src/platform/node";
 import type { PlatformIO } from "../src/types";
-import { runCentralizedProgram } from "./centralized-test-helper";
+import { runCentralizedProgram, type RunProgramOptions } from "./centralized-test-helper";
 
 
 // This file hands each guest a 10s budget via runCentralizedProgram's
@@ -15,11 +16,20 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 // still fails the test with its own stdout/stderr diagnostics.
 vi.setConfig({ testTimeout: 30_000 });
 
-const udpServerPath = tryResolveBinary("programs/virtual-udp-echo-server.wasm");
-const udpClientPath = tryResolveBinary("programs/virtual-udp-echo-client.wasm");
-const tcpServerPath = tryResolveBinary("programs/virtual-tcp-echo-server.wasm");
-const tcpClientPath = tryResolveBinary("programs/virtual-tcp-echo-client.wasm");
-const ncPath = tryResolveBinary("programs/netcat/nc.wasm");
+// Select all runtime inputs once, before any of the two-guest socket budgets start.
+const { kernelWasmBytes, udpServerPath, udpClientPath, tcpServerPath, tcpClientPath, ncPath } =
+  withProgramIndexFreshness(() => ({
+    kernelWasmBytes: readFileSync(resolveBinary("kernel.wasm")),
+    udpServerPath: tryResolveBinary("programs/virtual-udp-echo-server.wasm"),
+    udpClientPath: tryResolveBinary("programs/virtual-udp-echo-client.wasm"),
+    tcpServerPath: tryResolveBinary("programs/virtual-tcp-echo-server.wasm"),
+    tcpClientPath: tryResolveBinary("programs/virtual-tcp-echo-client.wasm"),
+    ncPath: tryResolveBinary("programs/netcat/nc.wasm"),
+  }));
+
+function runNetworkProgram(options: RunProgramOptions): ReturnType<typeof runCentralizedProgram> {
+  return runCentralizedProgram({ ...options, kernelWasmBytes });
+}
 
 function machineIO(network: LocalVirtualNetwork, id: string, address: [number, number, number, number]): PlatformIO {
   const io = new NodePlatformIO() as NodePlatformIO & PlatformIO;
@@ -224,15 +234,15 @@ describe.skipIf(!udpServerPath || !udpClientPath)("virtual network guest socket 
 
     const serverBound = whenServerBound(serverIO, "udp", port);
 
-    const serverRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/virtual-udp-echo-server.wasm"),
+    const serverRun = runNetworkProgram({
+      programPath: udpServerPath!,
       argv: ["virtual-udp-echo-server", String(port)],
       io: serverIO,
       timeout: 10_000,
     });
     await Promise.race([serverBound, serverRun]);
-    const clientRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/virtual-udp-echo-client.wasm"),
+    const clientRun = runNetworkProgram({
+      programPath: udpClientPath!,
       argv: ["virtual-udp-echo-client", "10.88.0.2", String(port), "ping"],
       io: clientIO,
       timeout: 10_000,
@@ -263,8 +273,8 @@ describe.skipIf(!tcpServerPath || !tcpClientPath)("virtual network TCP guest soc
 
     const serverBound = whenServerBound(serverIO, "tcp", port);
 
-    const serverRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/virtual-tcp-echo-server.wasm"),
+    const serverRun = runNetworkProgram({
+      programPath: tcpServerPath!,
       argv: [
         "virtual-tcp-echo-server",
         String(port),
@@ -275,8 +285,8 @@ describe.skipIf(!tcpServerPath || !tcpClientPath)("virtual network TCP guest soc
       timeout: 10_000,
     });
     await Promise.race([serverBound, serverRun]);
-    const clientRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/virtual-tcp-echo-client.wasm"),
+    const clientRun = runNetworkProgram({
+      programPath: tcpClientPath!,
       argv: [
         "virtual-tcp-echo-client",
         "10.88.0.2",
@@ -307,8 +317,8 @@ describe.skipIf(!tcpServerPath)("Node TCP guest socket integration", () => {
   it("keeps a fork-inherited accepted socket alive after the parent exits", async () => {
     const port = await unusedTcpPort();
     const bulkBytes = 2 * 1024 * 1024;
-    const serverRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/virtual-tcp-echo-server.wasm"),
+    const serverRun = runNetworkProgram({
+      programPath: tcpServerPath!,
       argv: ["virtual-tcp-echo-server", String(port), "fork-bulk", String(bulkBytes)],
       io: new NodePlatformIO(),
       timeout: 10_000,
@@ -332,8 +342,8 @@ describe.skipIf(!tcpServerPath)("Node TCP guest socket integration", () => {
 
   it("wakes a blocked accepted read on a zero-byte peer FIN", async () => {
     const port = await unusedTcpPort();
-    const serverRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/virtual-tcp-echo-server.wasm"),
+    const serverRun = runNetworkProgram({
+      programPath: tcpServerPath!,
       argv: ["virtual-tcp-echo-server", String(port)],
       io: new NodePlatformIO(),
       timeout: 10_000,
@@ -355,8 +365,8 @@ describe.skipIf(!tcpServerPath)("Node TCP guest socket integration", () => {
   it("drains native data queued before FIN after guest SHUT_WR", async () => {
     const port = await unusedTcpPort();
     const postFinBytes = 128 * 1024 + 123;
-    const serverRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/virtual-tcp-echo-server.wasm"),
+    const serverRun = runNetworkProgram({
+      programPath: tcpServerPath!,
       argv: [
         "virtual-tcp-echo-server",
         String(port),
@@ -382,8 +392,8 @@ describe.skipIf(!tcpServerPath)("Node TCP guest socket integration", () => {
   it("flushes a queued accepted reply after the guest closes and exits", async () => {
     const port = await unusedTcpPort();
     const bulkBytes = 2 * 1024 * 1024;
-    const serverRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/virtual-tcp-echo-server.wasm"),
+    const serverRun = runNetworkProgram({
+      programPath: tcpServerPath!,
       argv: ["virtual-tcp-echo-server", String(port), "bulk", String(bulkBytes)],
       io: new NodePlatformIO(),
       timeout: 10_000,
@@ -420,8 +430,8 @@ describe.skipIf(!ncPath)("virtual network nc integration", () => {
 
     const serverBound = whenServerBound(serverIO, "tcp", port);
 
-    const serverRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/netcat/nc.wasm"),
+    const serverRun = runNetworkProgram({
+      programPath: ncPath!,
       // No -w: in listen mode GNU netcat's -w only bounds the wait for the
       // client, and the client's own launch can take longer than any short
       // bound on a loaded machine. The guest timeout below bounds a client
@@ -432,8 +442,8 @@ describe.skipIf(!ncPath)("virtual network nc integration", () => {
       timeout: 10_000,
     });
     await Promise.race([serverBound, serverRun]);
-    const clientRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/netcat/nc.wasm"),
+    const clientRun = runNetworkProgram({
+      programPath: ncPath!,
       argv: ["nc", "-n", "-c", "10.88.0.2", String(port)],
       io: clientIO,
       stdin: "from-nc\n",
@@ -461,8 +471,8 @@ describe.skipIf(!ncPath)("virtual network nc integration", () => {
 
     const serverBound = whenServerBound(serverIO, "udp", port);
 
-    const serverRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/netcat/nc.wasm"),
+    const serverRun = runNetworkProgram({
+      programPath: ncPath!,
       // No -w: in listen mode GNU netcat's -w only bounds the wait for the
       // client, and the client's own launch can take longer than any short
       // bound on a loaded machine. The guest timeout below bounds a client
@@ -473,8 +483,8 @@ describe.skipIf(!ncPath)("virtual network nc integration", () => {
       timeout: 10_000,
     });
     await Promise.race([serverBound, serverRun]);
-    const clientRun = runCentralizedProgram({
-      programPath: resolveBinary("programs/netcat/nc.wasm"),
+    const clientRun = runNetworkProgram({
+      programPath: ncPath!,
       argv: ["nc", "-n", "-u", "-c", "10.88.0.2", String(port)],
       io: clientIO,
       stdin: "from-nc-udp\n",

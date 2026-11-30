@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test as baseTest } from "../playwright-test";
+import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
 import { startDeferredByteServer, type DeferredByteServer } from "../../../host/test/fixtures/deferred-byte-server";
@@ -17,7 +18,7 @@ const repoRoot = resolve(import.meta.dirname, "../../..");
 const kernelPath = tryResolveBinary("kernel.wasm");
 const bashPath = tryResolveBinary("programs/wasm32/bash/bash.wasm");
 const coreutilsPath = tryResolveBinary("programs/wasm32/coreutils/coreutils.wasm");
-const mappingPath = tryResolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm");
+const mappingPath = buildProgramsFixture("test-fixtures/wasm32/persistence-overwrite.wasm");
 const script = readFileSync(join(repoRoot, "host/test/fixtures/persistent-inode-capacity.sh"), "utf8");
 
 const test = baseTest.extend<{
@@ -762,8 +763,9 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
 });
 
 test("OPFS file-size and inode capacities survive unlink, strict reboot, and checkpoint", async ({ page, baseURL, deferredServer }) => {
-  test.skip(kernelPath === null || bashPath === null || coreutilsPath === null || mappingPath === null,
+  test.skip(kernelPath === null || bashPath === null || coreutilsPath === null,
     "ABI-matched kernel, Bash, and coreutils artifacts are required");
+  requireBuiltFixtures([mappingPath]);
   test.setTimeout(180_000);
   const filesystem = KandeloImageFs.create();
   filesystem.setImageCapacity(8 * 1024 * 1024);
@@ -775,7 +777,7 @@ test("OPFS file-size and inode capacities survive unlink, strict reboot, and che
   filesystem.mkdir("/bin", 0o755);
   filesystem.writeFile("/bin/bash", readFileSync(bashPath!), 0o755);
   filesystem.writeFile("/bin/coreutils", readFileSync(coreutilsPath!), 0o755);
-  filesystem.writeFile("/bin/persistence-overwrite", readFileSync(mappingPath!), 0o755);
+  filesystem.writeFile("/bin/persistence-overwrite", readFileSync(mappingPath), 0o755);
   for (const command of ["df", "tail", "rm", "rmdir", "sync", "mkdir", "ln", "mkfifo", "dd", "stat", "truncate"]) {
     filesystem.symlink("/bin/coreutils", "/bin/" + command);
   }
@@ -843,7 +845,6 @@ test("OPFS file-size and inode capacities survive unlink, strict reboot, and che
     contentType: "application/json",
   });
   expect(result.memory).toHaveLength(4);
-  expect(deferredServer.requests()).toBe(3);
   for (const entry of result.memory) {
     expect(entry.pages, entry.phase).toBeGreaterThan(0);
     expect(entry.pages, entry.phase).toBeLessThanOrEqual(1024);
@@ -853,6 +854,7 @@ test("OPFS file-size and inode capacities survive unlink, strict reboot, and che
     { phase: "recover", code: 0, output: expect.stringContaining("INODE_CAPACITY_RECOVERED") },
     { phase: "checkpoint", code: 0, output: expect.stringContaining("INODE_CAPACITY_CHECKPOINTED") },
   ]);
+  expect(deferredServer.requests()).toBe(3);
 });
 
 test("OPFS deferred byte storage reclaims terminated owners and preserves live stores", async ({ page, baseURL }) => {

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BrowserProcessMemoryFactory } from "../src/browser-process-memory-factory";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { readThreadTlsRequirements } from "../src/thread-allocator";
 
 class AllocationWorker {
   static instances: AllocationWorker[] = [];
@@ -329,11 +330,11 @@ function rejectedAllocation(error: unknown): () => Promise<unknown> {
   const code = ts.transpileModule(declaration.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
-  const invoke = new Function("processMemoryAllocator", "extractHeapBase", "computeProcessMemoryLayout",
+  const invoke = new Function("processMemoryAllocator", "extractHeapBase", "readThreadTlsRequirements", "computeProcessMemoryLayout",
     "maxPages", "defaultThreadSlots", "processMemoryAllocationDiagnostics", "isProcessMemoryCreatorAdmissionClosed", "formatError",
     code + "\nreturn createFreshProcessMemory;")(
       { acquireWhenAvailable: () => Promise.reject(error) },
-      () => 65536, () => ({ initialPages: 1, maximumPages: 4 }), 4, 1,
+      () => 65536, readThreadTlsRequirements, () => ({ initialPages: 1, maximumPages: 4 }), 4, 1,
       () => ({ operation: "controlled allocation" }), isProcessMemoryCreatorAdmissionClosed,
       (reason: unknown) => reason instanceof Error ? reason.message : String(reason),
     );

@@ -4,6 +4,7 @@ import { createGroupedWorkerCancellation } from './grouped-worker-initialization
 import { assertInitialExecutionBackend, type ExecutionBackend } from './execution-backend';
 import { sharedMemoryProgramPath, memoryGroupSourceDigest } from './shared-memory-program';
 import { KmsBitmapRelay } from './dri/kms-bitmap-relay';
+import { confirmLossAfterCaptureError, readRestoredKmsPixels, useChromiumKmsBitmapRecovery } from "./dri/kms-bitmap-recovery";
 import { GROUPED_WORKER_EXTENSIONS } from "./program-extensions";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import type { WorkerHandle } from "./worker-adapter";
@@ -1244,6 +1245,34 @@ const WRITE_LIKE_SYSCALLS = new Set<number>([
 ]);
 
 /**
+ * Persistent namespace mutations also arrive as records from existing
+ * program binaries. Keep that wire valid and replay its detached bytes
+ * if the kernel needs a journal checkpoint.
+ */
+export const RECORD_COMPACTION_SYSCALLS: ReadonlySet<number> = new Set([
+  ABI_SYSCALLS.Mkdir,
+  ABI_SYSCALLS.Rmdir,
+  ABI_SYSCALLS.Unlink,
+  ABI_SYSCALLS.Rename,
+  ABI_SYSCALLS.Link,
+  ABI_SYSCALLS.Symlink,
+  ABI_SYSCALLS.Chmod,
+  ABI_SYSCALLS.Chown,
+  ABI_SYSCALLS.Unlinkat,
+  ABI_SYSCALLS.Mkdirat,
+  ABI_SYSCALLS.Renameat,
+  ABI_SYSCALLS.Fchmodat,
+  ABI_SYSCALLS.Fchownat,
+  ABI_SYSCALLS.Linkat,
+  ABI_SYSCALLS.Symlinkat,
+  ABI_SYSCALLS.Utimensat,
+  ABI_SYSCALLS.Mknod,
+  ABI_SYSCALLS.Mknodat,
+  ABI_SYSCALLS.Renameat2,
+  ABI_SYSCALLS.Fchmodat2,
+]);
+
+/**
  * Generic-channel data transfers whose complete request must survive a host
  * EAGAIN park. Vector/message transfers have dedicated snapshot kinds below.
  */
@@ -1261,31 +1290,11 @@ export const GENERIC_BLOCKING_SNAPSHOT_SYSCALLS = new Set<number>([
   ABI_SYSCALLS.Connect,
   ABI_SYSCALLS.Poll,
   ABI_SYSCALLS.Openat,
-  // Persistent namespace mutations can wait for a journal checkpoint too.
-  ABI_SYSCALLS.Mkdir,
-  ABI_SYSCALLS.Rmdir,
-  ABI_SYSCALLS.Unlink,
-  ABI_SYSCALLS.Rename,
-  ABI_SYSCALLS.Link,
-  ABI_SYSCALLS.Symlink,
-  ABI_SYSCALLS.Chmod,
-  ABI_SYSCALLS.Chown,
+  ...RECORD_COMPACTION_SYSCALLS,
   ABI_SYSCALLS.Truncate,
   ABI_SYSCALLS.Ftruncate,
   ABI_SYSCALLS.Fchmod,
   ABI_SYSCALLS.Fchown,
-  ABI_SYSCALLS.Unlinkat,
-  ABI_SYSCALLS.Mkdirat,
-  ABI_SYSCALLS.Renameat,
-  ABI_SYSCALLS.Fchmodat,
-  ABI_SYSCALLS.Fchownat,
-  ABI_SYSCALLS.Linkat,
-  ABI_SYSCALLS.Symlinkat,
-  ABI_SYSCALLS.Utimensat,
-  ABI_SYSCALLS.Mknod,
-  ABI_SYSCALLS.Mknodat,
-  ABI_SYSCALLS.Renameat2,
-  ABI_SYSCALLS.Fchmodat2,
   ABI_SYSCALLS.Fallocate,
   ABI_SYSCALLS.Ppoll,
   ABI_SYSCALLS.MqTimedsend,
@@ -2445,7 +2454,19 @@ interface SelectBlockingRetrySnapshot
   readonly retryToken: bigint;
 }
 
-type BlockingRetrySnapshot = GenericBlockingRetrySnapshot | SelectBlockingRetrySnapshot | GuestIoBlockingRetrySnapshot;
+interface RecordCompactionRetrySnapshot extends FrozenCancellationPointIdentity {
+  readonly kind: "record-compaction";
+  readonly syscallNr: number;
+  readonly origArgs: number[];
+  readonly record: Uint8Array;
+  readonly retryToken: 0n;
+}
+
+type BlockingRetrySnapshot =
+  | GenericBlockingRetrySnapshot
+  | SelectBlockingRetrySnapshot
+  | GuestIoBlockingRetrySnapshot
+  | RecordCompactionRetrySnapshot;
 
 interface BlockingRetryWakeTargets {
   readonly readPipeIndex?: number;
@@ -3913,6 +3934,7 @@ export class CentralizedKernelWorker {
    *  cache so the next tick rebuilds program, texture and a full
    *  repaint via the fresh presenter's never-presented sentinels. */
   private kmsContextLossHooked = new WeakSet<OffscreenCanvas>();
+  private kmsRestoredCanvases = new WeakSet<OffscreenCanvas>();
   /** Embedder-reported display size (device pixels) per CRTC, fed by
    *  `setKmsDisplaySize`. The webgl2-scanout presenter sizes the canvas
    *  drawing buffer to this and lets the GPU scale the framebuffer
@@ -8729,7 +8751,11 @@ export class CentralizedKernelWorker {
             });
           },
         }, this.#requireMainScratchRegion(), this.#kernelInstance!));
-      } catch (error) { if (error instanceof RangeError) result = -ENOMEM; else throw error; }
+      } catch (error) {
+        this.#rethrowKernelEntryFatal(error);
+        if (error instanceof RangeError) result = -ENOMEM;
+        else throw error;
+      }
       return undefined;
     });
     return result;
@@ -9278,6 +9304,7 @@ export class CentralizedKernelWorker {
         this.#preparedGroupExecReservations.add(state);
         if (reply.effect === MEMORY_GROUP_PROTOCOL.driver.effects.complete) backend = this.#finishGroupedExecPreparation(state, reply, entry);
       } catch (error) {
+        this.#rethrowKernelEntryFatal(error);
         if (!(error instanceof PreparedExecTargetError)) throw error;
         refusal = error;
       }
@@ -9544,6 +9571,7 @@ export class CentralizedKernelWorker {
             this.#memoryGroupProtocolError('Unknown exec platform effect');
         }
       } catch (cause) {
+        this.#rethrowKernelEntryFatal(cause);
         const retained = await retryKernelEntryResult(() => this.#execControlCall(state, commands.platformFailed, issued));
         if (retained.effect !== effects.containFailure) this.#memoryGroupProtocolError('Kernel lost failed exec custody');
         return this.containMemoryGroupExecFailure(cause);
@@ -15980,7 +16008,7 @@ export class CentralizedKernelWorker {
         channel,
         syscallNr,
         origArgs,
-        processMem,
+        this.#captureChannelRecord(channel, processMem),
         logging ? logEntry : "",
         entry,
       );
@@ -17949,6 +17977,26 @@ export class CentralizedKernelWorker {
     }
   }
 
+  #captureChannelRecord(channel: ChannelInfo, processMem: CapturedProcessRead): Uint8Array {
+    const recordStart = channel.channelOffset + CH_DATA;
+    // Read the header once and use its detached length to bound the copy.
+    // Preserve that header even if the guest changes the region during the
+    // copy; the kernel validates the captured record.
+    const recordHeader = processMem.readBytes(recordStart, RECORD_HEADER_BYTES);
+    const declaredLength = new DataView(
+      recordHeader.buffer,
+      recordHeader.byteOffset,
+      RECORD_HEADER_BYTES,
+    ).getUint32(RECORD_LEN_OFFSET, true);
+    const recordLength = Math.min(
+      Math.max(declaredLength, RECORD_HEADER_BYTES),
+      RECORD_INLINE_BUDGET,
+    );
+    const record = processMem.readBytes(recordStart, recordLength);
+    record.set(recordHeader, 0);
+    return record;
+  }
+
   /**
    * Phase 2 opaque-record blind transport (Option A).
    *
@@ -17963,41 +18011,19 @@ export class CentralizedKernelWorker {
    *
    * There are NO plannedScratchWrites and NO plannedChannelScratchArgs: the
    * record carries every pointer span, so the host performs zero per-syscall
-   * marshalling. Only non-blocking, purely-marshalling syscalls reach here
-   * (every host-involved or blocking syscall is RAW), so the descriptor-path
-   * post-processing (mmap growth, shared-mapping flush, blocking retry, …) does
-   * not apply; the sole shared tail is signal delivery + channel completion.
+   * marshalling. Namespace mutations can wait for journal compaction and
+   * then replay the exact record. The other record-eligible calls complete
+   * after signal delivery.
    */
   #handleRecordSyscall(
     channel: ChannelInfo,
     syscallNr: number,
     origArgs: number[],
-    processMem: CapturedProcessRead,
+    recordIn: Uint8Array,
     logEntry: string,
     entry: KernelWorkerEntryContext,
   ): void {
-    const recordStart = channel.channelOffset + CH_DATA;
-    // Read-once snapshot of the guest-authored record. The record frames
-    // itself: its header states its total length, and that is all the host
-    // reads inside it. Copying the whole 64 KiB data region each way instead
-    // made every record syscall pay four 64 KiB copies (a clock_gettime went
-    // from ~25 to ~40 us). The header is snapshotted first and copied from
-    // that snapshot, so the length the kernel reads is the length copied even
-    // if the guest rewrites its channel meanwhile. An out-of-range length is
-    // clamped only to bound the copy; the kernel refuses the record.
-    const recordHeader = processMem.readBytes(recordStart, RECORD_HEADER_BYTES);
-    const declaredLength = new DataView(
-      recordHeader.buffer,
-      recordHeader.byteOffset,
-      RECORD_HEADER_BYTES,
-    ).getUint32(RECORD_LEN_OFFSET, true);
-    const recordLength = Math.min(
-      Math.max(declaredLength, RECORD_HEADER_BYTES),
-      RECORD_INLINE_BUDGET,
-    );
-    const recordIn = processMem.readBytes(recordStart, recordLength);
-    recordIn.set(recordHeader, 0);
-
+    const recordLength = recordIn.byteLength;
     let rawRetVal = -1n;
     let errVal = EIO;
     let recordOut: Uint8Array | null = null;
@@ -18099,21 +18125,39 @@ export class CentralizedKernelWorker {
       return;
     }
 
+    const compactionRequested = errVal === EAGAIN
+      && RECORD_COMPACTION_SYSCALLS.has(syscallNr)
+      && this.#takeRootfsCompactionRequest(entry);
+    // The combined export has already dequeued the caught signal.
+    const deliveredSignal = combined ? completion : this.#dequeueSignalForDelivery(channel, entry);
+    if (compactionRequested) {
+      if (deliveredSignal > 0) {
+        errVal = EINTR_ERRNO;
+      } else {
+        const cancellation = this.#cancellationPointIdentity(channel);
+        if (!this.interruptPendingCancellationBeforeRegistration(channel, syscallNr, cancellation, entry)) {
+          this.blockingRetrySnapshots.set(channel, {
+            ...cancellation,
+            kind: "record-compaction",
+            syscallNr,
+            origArgs,
+            record: recordIn,
+            retryToken: 0n,
+          });
+          this.#waitForRootfsCompaction(channel, syscallNr, origArgs, entry);
+        }
+        return;
+      }
+    }
+
     if (recordOut !== null) {
-      // Re-fetch the process view: a coherence sync inside the kernel entry
-      // could have replaced Memory.buffer. Record-eligible syscalls never grow
-      // process memory, but this stays correct if that ever changes.
-      writeProcessBytes(channel.source, recordStart, recordOut);
+      writeProcessBytes(channel.source, channel.channelOffset + CH_DATA, recordOut);
     }
 
     const { publicationRetVal, errVal: normErr } =
       this.normalizeKernelSyscallResult(channel, syscallNr, rawRetVal, errVal);
 
-    // Deliver any pending caught signal into the process channel exactly as the
-    // descriptor path does; the guest invokes the handler after waking.
-    if (!combined) {
-      this.#dequeueSignalForDelivery(channel, entry);
-    } else if (deliver) {
+    if (deliver) {
       const signalArea = new Uint8Array(
         channel.memory.buffer, channel.channelOffset + CH_SIG_BASE, CH_SIG_AREA_SIZE,
       );
@@ -21345,7 +21389,7 @@ export class CentralizedKernelWorker {
    */
   #rememberBlockingRetrySnapshot(
     channel: ChannelInfo,
-    snapshot: BlockingRetrySnapshot,
+    snapshot: Exclude<BlockingRetrySnapshot, RecordCompactionRetrySnapshot>,
     entry: KernelWorkerEntryContext,
   ): boolean {
     const existing = this.blockingRetrySnapshots.get(channel);
@@ -21535,6 +21579,9 @@ export class CentralizedKernelWorker {
         return;
       case "guest-io":
         this.#handleGuestIo(channel, snapshot.request, entry, snapshot);
+        return;
+      case "record-compaction":
+        this.#handleRecordSyscall(channel, snapshot.syscallNr, snapshot.origArgs, snapshot.record, "", entry);
         return;
       case "select":
         if (snapshot.syscallNr === SYS_PSELECT6) {
@@ -23341,6 +23388,7 @@ export class CentralizedKernelWorker {
         pending.cancel = undefined;
       }
     } catch (error) {
+      this.#rethrowKernelEntryFatal(error);
       if (!(error instanceof GroupMemoryStorageRefusal) || pending.operation !== undefined) throw error;
       this.#completeForkWithinKernelEntry(pending.channel, pending.args, -1, error.errno, entry);
       this.#completeGroupForkDriverTransport(pending, undefined, entry); return;
@@ -23581,6 +23629,7 @@ export class CentralizedKernelWorker {
         pending.cancel = undefined;
       }
     } catch (error) {
+      this.#rethrowKernelEntryFatal(error);
       if (!(error instanceof GroupMemoryStorageRefusal) || pending.operation !== undefined) throw error;
       // Refused admission retained no Rust driver or transaction.
       this.#completeGroupDriverTransport(pending, { effect: protocol.effects.complete, flags: protocol.flags.deliver,
@@ -35369,9 +35418,12 @@ export class CentralizedKernelWorker {
     this.kmsBitmapRelays.delete(crtc_id);
     this.kmsBitmapCursorCanvases.delete(crtc_id);
     if (opts?.bitmapPort) {
+      // [RUNTIME-WORKAROUND: CHROMIUM-WEBGL-SNAPSHOT-RECOVERY] Keep ordinary
+      // bitmap capture until this particular scanout canvas is restored.
+      const capture = useChromiumKmsBitmapRecovery() ? this.restoredKmsCapture(canvas) : undefined;
       this.kmsBitmapRelays.set(crtc_id, new KmsBitmapRelay(opts.bitmapPort, error => {
         this.callbacks.onHostDiagnostic?.({pid: 0, source: 'kms-bitmap-relay', message: error.message + (error.cause === undefined ? '' : ': ' + String(error.cause))});
-      }));
+      }, capture));
       if (opts.cursorCanvas) this.kmsBitmapCursorCanvases.set(crtc_id, opts.cursorCanvas);
     }
     const statsView = statsSab === undefined
@@ -36091,6 +36143,9 @@ export class CentralizedKernelWorker {
       }
     });
     canvas.addEventListener("webglcontextrestored", () => {
+      // [RUNTIME-WORKAROUND: CHROMIUM-WEBGL-SNAPSHOT-RECOVERY] Native canvas
+      // snapshots can lose the restored framebuffer even as drawing resumes.
+      this.kmsRestoredCanvases.add(canvas);
       for (const [id, c] of this.kmsCanvases) {
         if (c !== canvas) continue;
         console.warn(
@@ -36099,6 +36154,29 @@ export class CentralizedKernelWorker {
         this.kmsGlPresenters.delete(id);
       }
     });
+  }
+
+  // [RUNTIME-WORKAROUND: CHROMIUM-WEBGL-SNAPSHOT-RECOVERY] The bounded
+  // relay owns one capture at a time, so reuse one device-sized image for it.
+  private restoredKmsCapture(canvas: OffscreenCanvas): (source: OffscreenCanvas) => Promise<ImageBitmap | null> | null {
+    let image: ImageData | undefined;
+    return source => {
+      if (source !== canvas || !this.kmsRestoredCanvases.has(source)) return createImageBitmap(source);
+      const gl = getCanvasWebGl2Context(source);
+      if (!gl || gl.isContextLost() || gl.drawingBufferWidth === 0 || gl.drawingBufferHeight === 0) return null;
+      if (image?.width !== source.width || image.height !== source.height) {
+        image = new ImageData(source.width, source.height);
+      }
+      const currentImage = image;
+      try {
+        const captured = getKernelGraphicsAccess(this.#kernel).withGraphicsState(gl, () => readRestoredKmsPixels(gl, currentImage));
+        if (!captured) return null;
+      } catch (error) {
+        return gl.isContextLost() ? null : confirmLossAfterCaptureError(source, gl, error);
+      }
+      // WebGL rows start at the lower edge, whereas ImageData starts at the top.
+      return createImageBitmap(currentImage, { imageOrientation: "flipY" });
+    };
   }
 
   private releaseKmsPresenter(crtcId: number): void {

@@ -466,6 +466,8 @@ has_programs() {
     has_resolvable programs/fbtest.wasm &&
     [ -f "$REPO_ROOT/examples/pthread_channel_reuse_test.wasm" ] &&
     [ -f "$REPO_ROOT/examples/wait_lifecycle_test.wasm" ] &&
+    [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/kms-cursor.wasm" ] &&
+    [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm" ] &&
     has_browser_memory64_example_fixtures &&
     [ -f "$REPO_ROOT/benchmarks/wasm/pipe-throughput.wasm" ] &&
     [ -f "$REPO_ROOT/benchmarks/wasm/file-throughput.wasm" ] &&
@@ -3054,20 +3056,23 @@ cmd_test() {
                     failed=1
                 fi
                 ;;
-            browser)
+            browser|browser-all)
+                build_programs
                 step "Running browser E2E tests"
                 cd "$REPO_ROOT/apps/browser-demos"
                 [ -d node_modules ] || npm install
-                if ! npx playwright test --grep-invert "@slow"; then
+                local browser_args=()
+                if [ "$suite" = "browser" ]; then
+                    browser_args+=(--grep-invert "@slow")
+                fi
+                if ! npx playwright test "${browser_args[@]}"; then
                     failed=1
                 fi
-                cd "$REPO_ROOT"
-                ;;
-            browser-all)
-                step "Running ALL browser E2E tests (including @slow)"
-                cd "$REPO_ROOT/apps/browser-demos"
-                [ -d node_modules ] || npm install
-                if ! npx playwright test; then
+                step "Running offline program policy against the bundled worker"
+                local policy_wasm_build="$REPO_ROOT/crates/program-policy/build-wasm.sh"
+                if ! bash "$policy_wasm_build" --verify-fresh && ! bash "$policy_wasm_build"; then
+                    failed=1
+                elif ! npx playwright test --config playwright-program-policy.config.ts; then
                     failed=1
                 fi
                 cd "$REPO_ROOT"

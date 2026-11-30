@@ -137,6 +137,13 @@ fi
 # Ensure TEST_NGINX_BINARY is set
 export TEST_NGINX_BINARY="$NGINX_WRAPPER"
 
+# The guest owns /tmp. Keep upstream's native case directories beneath a
+# separate path that the wrapper can mount without replacing guest scratch.
+mkdir -p "$REPO_ROOT/.scratch"
+case_tmp="$(mktemp -d "$REPO_ROOT/.scratch/nginx-tests.XXXXXX")"
+export TMPDIR="$case_tmp" KANDELO_NGINX_TEST_CASES="$case_tmp"
+trap 'rmdir "$case_tmp" 2>/dev/null || true' EXIT
+
 # --- Build test list ---
 TESTS=""
 if [ "$RUN_ALL" -eq 1 ]; then
@@ -249,6 +256,7 @@ for test_name in $TESTS; do
       XFAIL=$((XFAIL + 1))
     else
       echo "FAIL  $test_name"
+      printf '%s\n' "$OUTPUT" >&2
       FAIL=$((FAIL + 1))
       FAIL_LIST="$FAIL_LIST $test_name"
     fi

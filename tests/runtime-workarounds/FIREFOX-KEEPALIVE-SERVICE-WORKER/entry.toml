@@ -1,0 +1,28 @@
+id = "FIREFOX-KEEPALIVE-SERVICE-WORKER"
+kind = "bug"
+status = "confirmed"
+runtimes = ["firefox"]
+summary = "A same-origin keepalive fetch misses the controlling service worker"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["firefox"]
+self_judging = true
+attempts = 2
+min_reproduced = 2
+timeout_seconds = 25
+
+[[observed]]
+runtime = "firefox"
+version = "155.0"
+os = "macos"
+reproduced = true
+date = 2026-11-28
+source = "suite"
+released = false
+
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Describes preference writes and the Firefox compatibility path."
