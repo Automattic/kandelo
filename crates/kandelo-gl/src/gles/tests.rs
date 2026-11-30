@@ -1059,6 +1059,38 @@ fn a_failed_staging_allocation_reclaims_once_then_is_out_of_memory() {
 
 #[test]
 fn stream_auto_flushes_before_1mib() {
+    // Records of 96 bytes (inline uniform uploads) reach KGPU_MAX_STREAM
+    // before MAX_RECORDS records: the stream is submitted only when full.
+    let mut cmds = CommandBuffer::new(7);
+    let mut dev = FakeDevice::new();
+    const UPLOADS: usize = 12_000;
+    let upload = Command::UniformData(kgpu_stream::UniformData {
+        program: 1, location: 0, count: 1, type_: kgpu_stream::uni::FLOAT, src: kgpu_stream::uni::INLINE,
+        data: [0; 16], src_offset: 0,
+    });
+    for _ in 0..UPLOADS {
+        cmds.record(&mut dev, upload).unwrap();
+    }
+    cmds.flush(&mut dev).unwrap();
+    let streams: Vec<&Vec<Command>> = dev
+        .log()
+        .iter()
+        .filter_map(|c| match c {
+            Call::Submit { commands, .. } => Some(commands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(streams.len(), 2);
+    let record = RECORD_HEADER_SIZE + kgpu_stream::UNIFORM_DATA_PAYLOAD_SIZE as usize;
+    let first = STREAM_HEADER_SIZE + streams[0].len() * record;
+    assert!(first <= KGPU_MAX_STREAM as usize, "{first}");
+    assert!(first + record > KGPU_MAX_STREAM as usize, "it flushed only when full: {first}");
+    assert_eq!(streams[0].len() + streams[1].len(), UPLOADS, "no record lost at the boundary");
+}
+
+#[test]
+fn clears_auto_flush_at_max_records() {
+    // Twelve-byte records reach MAX_RECORDS first (stream version 20).
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     const CLEARS: usize = 100_000;
     for _ in 0..CLEARS {
@@ -1066,7 +1098,8 @@ fn stream_auto_flushes_before_1mib() {
     }
     flush(&mut g);
     let submits = g.submits();
-    assert_eq!(submits.len(), 2);
+    assert!(submits.iter().all(|(c, _)| c.len() <= kgpu_stream::MAX_RECORDS as usize));
+    assert_eq!(submits[0].0.len(), kgpu_stream::MAX_RECORDS as usize, "it flushed only when full");
     let size = |commands: &[Command]| {
         STREAM_HEADER_SIZE
             + commands
@@ -1083,9 +1116,7 @@ fn stream_auto_flushes_before_1mib() {
                 })
                 .sum::<usize>()
     };
-    let first = size(&submits[0].0);
-    assert!(first <= KGPU_MAX_STREAM as usize, "{first}");
-    assert!(first + RECORD_HEADER_SIZE + 4 > KGPU_MAX_STREAM as usize, "it flushed only when full: {first}");
+    assert!(submits.iter().all(|(c, _)| size(c) <= KGPU_MAX_STREAM as usize));
     let clears = submits.iter().flat_map(|(c, _)| c).filter(|c| matches!(c, Command::Clear { .. })).count();
     assert_eq!(clears, CLEARS, "no record lost at the boundary");
     assert!(!g.dev.log().iter().any(is_context_wait));
@@ -1105,7 +1136,7 @@ fn a_failed_auto_flush_loses_the_context() {
     clear(&mut g, GL_COLOR_BUFFER_BIT);
     finish(&mut g);
     assert_eq!(g.dev.calls(), calls);
-    assert!(n > 80_000);
+    assert!(n > kgpu_stream::MAX_RECORDS as usize - 16, "{n}");
     assert_eq!(diags(), ["kandelo-gl: glClear: GPU context lost\n"]);
 }
 
@@ -2408,4 +2439,27 @@ fn robust_context_attributes() {
         assert_eq!(g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, &attribs), NO_HANDLE);
         assert_eq!(egl::thread::get_error(), egl::EGL_BAD_ATTRIBUTE);
     }
+}
+
+#[test]
+fn a_stream_holds_at_most_max_records_records() {
+    // Stream version 20 (slice review S1): the executor plans a whole
+    // stream at 128 bytes a record in 16 MiB of memory, so a stream holds
+    // at most MAX_RECORDS records; the next one goes in a new submission.
+    let mut cmds = CommandBuffer::new(7);
+    let mut dev = FakeDevice::new();
+    let max = kgpu_stream::MAX_RECORDS as usize;
+    for _ in 0..max + 1 {
+        cmds.record(&mut dev, Command::Clear { mask: 0x4000 }).unwrap();
+    }
+    cmds.flush(&mut dev).unwrap();
+    let counts: Vec<usize> = dev
+        .log()
+        .iter()
+        .filter_map(|c| match c {
+            Call::Submit { commands, .. } => Some(commands.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(counts, [max, 1]);
 }

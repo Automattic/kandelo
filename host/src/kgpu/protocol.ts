@@ -24,12 +24,16 @@ export const GPU_WORKER_INIT = "kandelo.kgpu.worker-init.v1" as const;
  * so the ceiling is spent whether or not it is used. Slice 1's steady state
  * is the worker's three reusable buffers -- one outbox-sized record (256
  * KiB), one maximal stream (1 MiB) and one poll's completions (2 KiB) --
- * plus the executor's per-call plan of a maximal stream (at most 87,381 of
- * the smallest, 12-byte, records, decoded to 24 bytes each: about 2 MiB)
- * and per-context
- * state for at most 256 contexts. That is under 4 MiB at worst, so 16 MiB
- * leaves 4x headroom for allocator fragmentation while keeping one GPU
- * worker's charge small.
+ * plus the executor's per-call plan of a maximal stream and per-context
+ * state for at most 256 contexts. A plan decodes each record to a 128-byte
+ * `Command`, so stream version 20 bounds a stream to
+ * `kgpu_stream::MAX_RECORDS` (16,384) records: a 2 MiB plan, 3 MiB while
+ * its vector last grows, as slice 1 assumed. Before that bound a 1 MiB
+ * stream of small records planned in up to 11 MiB and exhausted this
+ * memory (found when the driver's staging arena, slice review S1, let
+ * client-array draws fill whole streams). The persistent tables are
+ * bounded separately (`PERSISTENT_CEILING` in the executor). 16 MiB keeps
+ * one GPU worker's charge small.
  */
 export const GPU_EXECUTOR_INITIAL_PAGES = 32;
 export const GPU_EXECUTOR_MAX_PAGES = 256;

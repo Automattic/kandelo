@@ -6081,6 +6081,7 @@ fn render_kgpu_stream_header() -> String {
     for (name, value) in [
         ("KGPU_STREAM_VERSION", KGPU_STREAM_VERSION as u32),
         ("KGPU_STREAM_MAGIC", KGPU_STREAM_MAGIC),
+        ("KGPU_STREAM_MAX_RECORDS", MAX_RECORDS),
     ] {
         out.push_str(&format!("#define {name} (0x{value:x}u)\n"));
     }

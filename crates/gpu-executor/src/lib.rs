@@ -3471,7 +3471,14 @@ fn plan(
         return Err(EPROTO);
     }
     let mut commands = Vec::new();
+    let mut records: u32 = 0;
     for item in decoded.records {
+        // Stream version 20: the plan of a stream is bounded by its record
+        // count (`kgpu_stream::MAX_RECORDS`), so it fits executor memory.
+        records += 1;
+        if records > kgpu_stream::MAX_RECORDS {
+            return Err(EPROTO);
+        }
         // `decode` refuses every record flag but `COPY_FLIP_Y` on the two
         // copies (stream version 18), which the command carries.
         let command = item.map_err(|_| EPROTO)?;

@@ -5,8 +5,9 @@
 //! grows as records are queued and is submitted whole. Records are encoded
 //! as they are queued, by `kgpu_stream::Encoder` (the wire format's single
 //! definition), so a flush only finalizes the stream header and submits.
-//! A record that would push the stream past `KGPU_MAX_STREAM` first submits
-//! what is queued, so no stream the kernel would refuse is ever built.
+//! A record that would push the stream past `KGPU_MAX_STREAM`, or past
+//! `kgpu_stream::MAX_RECORDS` records, first submits what is queued, so no
+//! stream the kernel or the executor would refuse is ever built.
 //!
 //! A submitted stream is read later, not at the submit: the kernel pins its
 //! frames and queues it, and the GPU worker copies its bytes out of guest
@@ -121,6 +122,8 @@ pub struct CommandBuffer {
     /// The stream header's space, then every queued record; empty when no
     /// record is queued.
     bytes: Vec<u8>,
+    /// How many records `bytes` holds (at most `kgpu_stream::MAX_RECORDS`).
+    records: u32,
     /// The guest ranges the queued records reference, by index.
     buffers: Vec<Buffer>,
     /// The sequence number of the last successful submission.
@@ -159,6 +162,7 @@ impl CommandBuffer {
         Self {
             kgpu,
             bytes: Vec::new(),
+            records: 0,
             buffers: Vec::new(),
             staging: Vec::new(),
             open: None,
@@ -385,6 +389,7 @@ impl CommandBuffer {
             self.bytes.resize(STREAM_HEADER_SIZE, 0);
         }
         self.bytes.extend_from_slice(record);
+        self.records += 1;
         Ok(())
     }
 
@@ -511,11 +516,11 @@ impl CommandBuffer {
         Ok(())
     }
 
-    /// Submits what is queued if `len` more record bytes would push the
-    /// stream past `KGPU_MAX_STREAM`.
+    /// Submits what is queued if one more record of `len` bytes would push
+    /// the stream past `KGPU_MAX_STREAM` or past `MAX_RECORDS` records.
     fn make_room(&mut self, dev: &mut impl Device, len: usize) -> Result<(), i32> {
         let queued = if self.bytes.is_empty() { STREAM_HEADER_SIZE } else { self.bytes.len() };
-        if queued + len > KGPU_MAX_STREAM as usize {
+        if queued + len > KGPU_MAX_STREAM as usize || self.records >= kgpu_stream::MAX_RECORDS {
             self.flush(dev)?;
         }
         Ok(())
@@ -529,6 +534,7 @@ impl CommandBuffer {
             return Ok(None);
         }
         self.interface_bytes = 0;
+        self.records = 0;
         let record_bytes = (self.bytes.len() - STREAM_HEADER_SIZE) as u32;
         Encoder::new(&mut self.bytes[..STREAM_HEADER_SIZE], self.kgpu)
             .finish()
@@ -580,6 +586,7 @@ impl CommandBuffer {
     /// Drops the queued records without submitting them.
     pub fn discard(&mut self) {
         self.interface_bytes = 0;
+        self.records = 0;
         self.bytes.clear();
         self.buffers.clear();
         self.staging.clear();

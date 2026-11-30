@@ -26,7 +26,11 @@
 //! carry every staging copy of a submission, and a draw from client
 //! arrays no longer spends two of the table's `KGPU_MAX_BUFFERS` entries.
 //! The offset of a record with no source (`buf::NO_SOURCE`,
-//! `tex::NO_BUFFER`, `uni::INLINE`) is 0. Version 19 streams are refused.
+//! `tex::NO_BUFFER`, `uni::INLINE`) is 0. A stream holds at most
+//! `MAX_RECORDS` records, so the executor's plan of a maximal stream fits
+//! its memory (each decoded `Command` is 128 bytes); with one entry per
+//! submission a stream of small records can reach that count before
+//! `KGPU_MAX_STREAM`. Version 19 streams are refused.
 //!
 //! Version 19 adds EGLImages of GL objects (Rust GPU slice 5 Task 12).
 //! Each context has an image table of nonzero names it chooses, as for
@@ -244,6 +248,15 @@ pub const TEXTURE_ORPHAN_PAYLOAD_SIZE: u32 = 4;
 pub const TEXTURE_KEEP_PAYLOAD_SIZE: u32 = 28;
 /// The largest payload of any op (`DrawState`).
 pub const MAX_PAYLOAD_SIZE: u32 = DRAW_STATE_PAYLOAD_SIZE;
+
+/// The most records one stream holds (stream version 20). The executor
+/// decodes a whole stream before running it, at `size_of::<Command>()`
+/// (128) bytes a record, and its memory is 16 MiB
+/// (`host/src/kgpu/protocol.ts`): a maximal stream of the smallest,
+/// 12-byte, records would be 87,381 of them, an 11 MiB plan. 16,384
+/// records plan in 2 MiB. The executor refuses a stream with more
+/// (`EPROTO`); the guest driver submits before queuing one more.
+pub const MAX_RECORDS: u32 = 16384;
 const _: () = assert!(UNIFORM_DATA_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 const _: () = assert!(SET_STATE_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 const _: () = assert!(TEXTURE_COPY_SUB_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);

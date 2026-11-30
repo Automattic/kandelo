@@ -1661,6 +1661,27 @@ fn uploads_read_their_source_at_its_offset_in_the_entry() {
 }
 
 #[test]
+fn a_stream_of_more_than_max_records_faults_before_running() {
+    // Stream version 20 (slice review S1): the plan of a stream must fit
+    // executor memory, so a stream holds at most MAX_RECORDS records.
+    let records = |n: u32| {
+        let mut out = vec![0u8; STREAM_HEADER_SIZE + n as usize * (RECORD_HEADER_SIZE + 16)];
+        let mut e = Encoder::new(&mut out, 7);
+        for _ in 0..n {
+            e.command(&Command::ClearColor { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }).unwrap();
+        }
+        let len = e.finish().unwrap();
+        out.truncate(len);
+        out
+    };
+    let max = kgpu_stream::MAX_RECORDS;
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run_with(&mut exec, 1, &records(max), &[]), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(run_with(&mut exec, 2, &records(max + 1), &[]), completion(CompletionKind::ContextLost, 7, 2, EPROTO));
+}
+
+#[test]
 fn buffer_sub_data_out_of_range_faults() {
     let src = [ext(0x3000, 64)];
     let outcome = |offset: u32, size: u32| {
@@ -2135,11 +2156,18 @@ fn renderbuffer_and_framebuffer_tables_are_bounded() {
         // the context.
         assert_eq!(exec.backend().calls[calls..], [Call::DestroyContext { context: 7 }]);
     }
-    // In one stream too, before any of it runs.
-    assert_faults_before_running(
-        &many_creates(MAX_RENDERBUFFERS_PER_CONTEXT as u32 + 1, |renderbuffer| Command::RenderbufferCreate { renderbuffer }),
-        ENOSPC,
-    );
+    // In one stream too, before any of it runs. A stream holds at most
+    // MAX_RECORDS (16,384) records (stream version 20), so the table is
+    // filled but one first, then one stream makes two.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let first = many_creates(MAX_RENDERBUFFERS_PER_CONTEXT as u32 - 1, |renderbuffer| Command::RenderbufferCreate { renderbuffer });
+    assert_eq!(run(&mut exec, 7, 1, &first), completion(CompletionKind::Retired, 7, 1, 0));
+    let calls = exec.backend().calls.len();
+    let last = MAX_RENDERBUFFERS_PER_CONTEXT as u32;
+    let two = encode(&[Command::RenderbufferCreate { renderbuffer: last }, Command::RenderbufferCreate { renderbuffer: last + 1 }]);
+    assert_eq!(run(&mut exec, 7, 2, &two), completion(CompletionKind::ContextLost, 7, 2, ENOSPC));
+    assert_eq!(exec.backend().calls[calls..], [Call::DestroyContext { context: 7 }]);
 }
 
 // ---------------------------------------------------------------------
