@@ -67,7 +67,8 @@
 //!   bytes the shell copied match the record's stream extents in length.
 //! - The stream header decodes, its `reserved` field is zero, its
 //!   `record_bytes` covers the whole stream, and its `context` is the
-//!   record's context. Every record decodes and carries zero `flags`, so a v1
+//!   record's context. Every record decodes, and its `flags` are zero but
+//!   for `COPY_FLIP_Y` on the two copies (stream version 18), so an
 //!   executor never silently misreads a future flag.
 //! - Dimensions are non-negative and clear masks name only known bits.
 //! - `ReadPixels.buffer` indexes a WRITE buffer of at least `w*h*4` bytes.
@@ -250,8 +251,8 @@ use alloc::vec::Vec;
 
 use backend::{Backend, ReadTarget, Twin};
 use kgpu_stream::{
-    CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, Op,
-    RECORD_HEADER_SIZE, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
+    CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM,
+    REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
     TextureImage, TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
@@ -338,9 +339,11 @@ impl Surfaces {
                 height,
                 depth_bits,
                 stencil_bits,
+                format,
             } => {
                 let dim = 1..=MAX_SURFACE_DIM;
                 if surface == 0
+                    || !matches!(format, kgpu_stream::SURFACE_RGBA8 | kgpu_stream::SURFACE_RGB8)
                     || !dim.contains(&width)
                     || !dim.contains(&height)
                     || !SURFACE_DEPTH_STENCIL.contains(&(depth_bits, stencil_bits))
@@ -564,6 +567,13 @@ fn apply_bo(
         }
         Command::SurfaceColor { surface, buffer } => {
             let Some(&BoSurface { anchor, .. }) = plan.bo_surfaces.get(&surface) else { return Err(EINVAL) };
+            // Stream version 18: the detach a swap ends with (ruling F19).
+            // The window then names no BO, so no later bind of it writes
+            // the frame the display shows.
+            if buffer == kgpu_stream::SURFACE_COLOR_NONE {
+                plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: None });
+                return Ok(());
+            }
             let (bo, access) = entry_bo(view, buffer)?;
             if access & KGPU_ACCESS_WRITE == 0 {
                 return Err(EACCES);
@@ -1420,7 +1430,10 @@ struct Run {
 /// 9: the presenter (Task 8b): `ge_vblank` takes the display size and
 /// whether the sink is ready; imports `scanout_upload`, `cursor_upload`,
 /// `gamma_upload` and `present`.
-pub const GE_INTERFACE_VERSION: u32 = 9;
+/// 10: stream version 18 (Task 9): `create_surface` takes whether the
+/// surface is RGB8, `texture_blit_sub` whether the copy is flipped, and
+/// `surface_color` takes `SURFACE_COLOR_NONE` to detach.
+pub const GE_INTERFACE_VERSION: u32 = 10;
 
 /// The one CRTC display records name (the kernel's `dri::kms::CRTC_ID`).
 pub const DISPLAY_CRTC: u32 = 1;
@@ -2136,6 +2149,12 @@ impl<B: Backend> Executor<B> {
             return self.bo_record(&view, stream);
         }
         if header.kind == SubmissionKind::Display {
+            // A display record is where a frame is handed to the display
+            // (a page flip of the BO a swap just rendered, ruling F19): the
+            // run that rendered it ends here, with its check, so a later
+            // stream of the same context that faults zeroes only what it
+            // wrote itself, never a frame already handed over.
+            self.end_run();
             self.display_record(&view, stream);
             return None;
         }
@@ -2631,9 +2650,11 @@ impl<B: Backend> Executor<B> {
                     height,
                     depth_bits,
                     stencil_bits,
+                    format,
                 } => self
                     .backend
-                    .create_surface(context, surface, width, height, depth_bits, stencil_bits)
+                    .create_surface(context, surface, width, height, depth_bits, stencil_bits,
+                        format == kgpu_stream::SURFACE_RGB8)
                     .map_err(errno)?,
                 Command::SetState(block) => self.set_state(context, &block),
                 Command::SurfaceDestroy { surface } => {
@@ -2668,6 +2689,7 @@ impl<B: Backend> Executor<B> {
                         .texture_sub_image(context, &t, &dst)
                         .map_err(errno)?;
                 }
+                Command::TextureCopy(t) if t.flip_y => self.copy_flipped(context, &t)?,
                 Command::TextureCopy(t) => {
                     self.backend.texture_copy(context, &t).map_err(errno)?
                 }
@@ -2806,7 +2828,11 @@ impl<B: Backend> Executor<B> {
                         .map_err(errno)?;
                 }
                 Command::SurfaceColor { surface, buffer } => {
-                    let bo = view.buffer(buffer).ok_or(EPROTO)?.bo;
+                    let bo = if buffer == kgpu_stream::SURFACE_COLOR_NONE {
+                        None
+                    } else {
+                        Some(view.buffer(buffer).ok_or(EPROTO)?.bo)
+                    };
                     self.backend.surface_color(context, surface, bo).map_err(errno)?;
                 }
                 // A sibling of a BO with no storage reads zeros (Task 7
@@ -2910,7 +2936,10 @@ impl<B: Backend> Executor<B> {
     /// A sub-copy: one platform copy when no component changes size, else
     /// a blit or a copy through executor memory (module docs).
     fn copy_sub(&mut self, context: u32, t: &TextureCopySub) -> Result<(), i32> {
-        if !tex::copy_converts((t.source_format, t.source_type), (t.format, t.type_)) {
+        // A flipped copy (stream version 18) is never WebGL's copy, which
+        // cannot reverse rows: a blit with reversed destination y for RGB
+        // and RGBA images, else rows reversed through executor memory.
+        if !t.flip_y && !tex::copy_converts((t.source_format, t.source_type), (t.format, t.type_)) {
             return self.backend.texture_copy_sub(context, t).map_err(errno);
         }
         if matches!(t.format, tex::RGB | tex::RGBA) {
@@ -2928,9 +2957,29 @@ impl<B: Backend> Executor<B> {
         self.copy_sub_through_memory(context, t)
     }
 
+    /// `glCopyTexImage2D` from a window surface (`COPY_FLIP_Y`, stream
+    /// version 18, ruling G9): the image is specified empty, then filled by
+    /// a flipped sub-copy of the whole rectangle. The source is read as
+    /// RGBA8 in either path, so its pair is given as RGBA.
+    fn copy_flipped(&mut self, context: u32, t: &kgpu_stream::TextureCopy) -> Result<(), i32> {
+        let image = TextureImage {
+            texture: t.texture, face: t.face, level: t.level, internalformat: t.internalformat,
+            width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
+            buffer: tex::NO_BUFFER,
+        };
+        self.backend.texture_image(context, &image, None).map_err(errno)?;
+        self.copy_sub(context, &TextureCopySub {
+            texture: t.texture, face: t.face, level: t.level, xoffset: 0, yoffset: 0, x: t.x, y: t.y,
+            width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
+            source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE, flip_y: true,
+        })
+    }
+
     /// Reads the copy's source rows as RGBA8 into executor memory, converts
     /// them to the image's pair and uploads them, `COPY_CHUNK_BYTES` of
-    /// RGBA8 at a time. Rows run bottom to top, as GL reads and uploads.
+    /// RGBA8 at a time. Rows run bottom to top, as GL reads and uploads;
+    /// a flipped copy's chunk of source rows `[row, row + n)` lands at
+    /// destination rows `[height - row - n, height - row)` in reverse.
     fn copy_sub_through_memory(&mut self, context: u32, t: &TextureCopySub) -> Result<(), i32> {
         let bpp = tex::bytes_per_pixel(t.format, t.type_).ok_or(EINVAL)? as usize;
         let (width, height) = (t.width as usize, t.height as usize);
@@ -2958,6 +3007,17 @@ impl<B: Backend> Executor<B> {
             for (px, o) in src.chunks_exact(4).zip(dst.chunks_exact_mut(bpp)) {
                 tex::pack_rgba8(&[px[0], px[1], px[2], px[3]], t.format, t.type_, o);
             }
+            let yoffset = if t.flip_y {
+                // Reverse the chunk's rows in place, then place it.
+                let line = width * bpp;
+                for r in 0..rows / 2 {
+                    let (top, bottom) = dst.split_at_mut((rows - 1 - r) * line);
+                    top[r * line..(r + 1) * line].swap_with_slice(&mut bottom[..line]);
+                }
+                t.yoffset + (height - row - rows) as i32
+            } else {
+                yoffset
+            };
             let sub = TextureSubImage {
                 texture: t.texture,
                 face: t.face,
@@ -3094,54 +3154,6 @@ fn pixel_bytes(w: i32, h: i32) -> Result<u64, i32> {
     Ok(w as u64 * h as u64 * 4)
 }
 
-fn command_op(command: &Command) -> Op {
-    match command {
-        Command::Viewport { .. } => Op::Viewport,
-        Command::ClearColor { .. } => Op::ClearColor,
-        Command::Clear { .. } => Op::Clear,
-        Command::ReadPixels { .. } => Op::ReadPixels,
-        Command::SurfaceCreate { .. } => Op::SurfaceCreate,
-        Command::SurfaceDestroy { .. } => Op::SurfaceDestroy,
-        Command::SurfaceBind { .. } => Op::SurfaceBind,
-        Command::SetState(_) => Op::SetState,
-        Command::TextureCreate { .. } => Op::TextureCreate,
-        Command::TextureDestroy { .. } => Op::TextureDestroy,
-        Command::TextureImage(_) => Op::TextureImage,
-        Command::TextureSubImage(_) => Op::TextureSubImage,
-        Command::TextureCopy(_) => Op::TextureCopy,
-        Command::TextureCopySub(_) => Op::TextureCopySub,
-        Command::TextureParam { .. } => Op::TextureParam,
-        Command::GenerateMipmap { .. } => Op::GenerateMipmap,
-        Command::BufferCreate { .. } => Op::BufferCreate,
-        Command::BufferDestroy { .. } => Op::BufferDestroy,
-        Command::BufferData { .. } => Op::BufferData,
-        Command::BufferSubData { .. } => Op::BufferSubData,
-        Command::RenderbufferCreate { .. } => Op::RenderbufferCreate,
-        Command::RenderbufferDestroy { .. } => Op::RenderbufferDestroy,
-        Command::RenderbufferStorage { .. } => Op::RenderbufferStorage,
-        Command::FramebufferCreate { .. } => Op::FramebufferCreate,
-        Command::FramebufferDestroy { .. } => Op::FramebufferDestroy,
-        Command::FramebufferAttach(_) => Op::FramebufferAttach,
-        Command::FramebufferBind { .. } => Op::FramebufferBind,
-        Command::AttribPointer(_) => Op::AttribPointer,
-        Command::AttribEnable { .. } => Op::AttribEnable,
-        Command::AttribCurrent { .. } => Op::AttribCurrent,
-        Command::BufferRead { .. } => Op::BufferRead,
-        Command::ProgramCreate(_) => Op::ProgramCreate,
-        Command::ProgramDestroy { .. } => Op::ProgramDestroy,
-        Command::ProgramUse { .. } => Op::ProgramUse,
-        Command::UniformData(_) => Op::UniformData,
-        Command::DrawState(_) => Op::DrawState,
-        Command::TextureBind { .. } => Op::TextureBind,
-        Command::Draw { .. } => Op::Draw,
-        Command::DrawIndexed { .. } => Op::DrawIndexed,
-        Command::SurfaceBo { .. } => Op::SurfaceBo,
-        Command::SurfaceColor { .. } => Op::SurfaceColor,
-        Command::TextureFromBo { .. } => Op::TextureFromBo,
-        Command::RenderbufferFromBo { .. } => Op::RenderbufferFromBo,
-    }
-}
-
 /// The planned commands, the surface table they leave, and each other
 /// table if they change it.
 struct Planned {
@@ -3209,12 +3221,10 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live, bos: &BTreeMap<u3
         return Err(EPROTO);
     }
     let mut commands = Vec::new();
-    let mut at = STREAM_HEADER_SIZE;
     for item in decoded.records {
+        // `decode` refuses every record flag but `COPY_FLIP_Y` on the two
+        // copies (stream version 18), which the command carries.
         let command = item.map_err(|_| EPROTO)?;
-        if le_u16(stream, at + 2) != Some(0) {
-            return Err(EPROTO);
-        }
         check(view, &command)?;
         surfaces.apply(&command, framebuffers.bound != 0)?;
         apply_texture(&mut textures, &command)?;
@@ -3232,7 +3242,6 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live, bos: &BTreeMap<u3
                 reattach_everywhere(&framebuffers, object, after, view, &mut bo_plan, &mut commands)?;
             }
         }
-        at += RECORD_HEADER_SIZE + command_op(&command).payload_size() as usize;
     }
     Ok(Planned {
         commands,

@@ -65,6 +65,7 @@
  */
 import {
   DRAW_FLAGS, EEXIST, EINVAL, EIO, ENOENT, ENOMEM, ENOTSUP, EPROTO, INITIAL_DRAW_STATE, type KgpuBackend,
+  SURFACE_COLOR_NONE,
   type KgpuDrawState, encodeDrawState,
   type KgpuFrame,
 } from "./backend.ts";
@@ -1063,7 +1064,7 @@ void main() {
         gl.deleteProgram(program);
       }
     },
-    createSurface(context, name, width, height, depthBits, stencilBits) {
+    createSurface(context, name, width, height, depthBits, stencilBits, rgb) {
       const state = contexts.get(context);
       if (!state) return -ENOENT;
       if (state.surfaces.has(name)) return -EEXIST;
@@ -1079,7 +1080,8 @@ void main() {
         return -ENOMEM;
       }
       bindRenderbuffer(renderbuffer);
-      gl.renderbufferStorage(GL.RENDERBUFFER, GL.RGBA8, width, height);
+      // An RGB8 config's pbuffer (stream version 18) reads alpha 1.
+      gl.renderbufferStorage(GL.RENDERBUFFER, rgb ? GL.RGB8 : GL.RGBA8, width, height);
       bindFramebuffer(GL.FRAMEBUFFER, framebuffer);
       gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, renderbuffer);
       if (depth) {
@@ -1226,7 +1228,7 @@ void main() {
       gl.copyTexSubImage2D(face, level, xoffset, yoffset, x, y, width, height);
       return 0;
     },
-    textureBlitSub(context, name, face, level, xoffset, yoffset, x, y, width, height) {
+    textureBlitSub(context, name, face, level, xoffset, yoffset, x, y, width, height, flipY) {
       const texture = contexts.get(context)?.textures.get(name);
       if (!texture || !target(context)) return -ENOENT;
       blitTarget ??= gl.createFramebuffer();
@@ -1240,7 +1242,11 @@ void main() {
         // context's own scissor again.
         held.fixed = null;
         gl.disable(GL.SCISSOR_TEST);
-        gl.blitFramebuffer(x, y, x + width, y + height, xoffset, yoffset, xoffset + width, yoffset + height,
+        // A flipped copy (a window surface's source, stored top row
+        // first; ruling G9) lands with its rows reversed: destination y
+        // runs from the top of the rectangle down.
+        const [dy0, dy1] = flipY ? [yoffset + height, yoffset] : [yoffset, yoffset + height];
+        gl.blitFramebuffer(x, y, x + width, y + height, xoffset, dy0, xoffset + width, dy1,
           GL.COLOR_BUFFER_BIT, GL.NEAREST);
         result = 0;
       } else {
@@ -1675,13 +1681,17 @@ ${fragment}`);
     },
     surfaceColor(context, name, bo) {
       const surface = contexts.get(context)?.surfaces.get(name);
-      const storage = bos.get(bo);
-      if (!surface?.window || !storage) return -ENOENT;
+      // SURFACE_COLOR_NONE (stream version 18): detach the frame a swap
+      // handed over, so the window's framebuffer holds no BO the display
+      // shows (ruling F19).
+      const detach = bo === SURFACE_COLOR_NONE;
+      const storage = detach ? undefined : bos.get(bo);
+      if (!surface?.window || (!detach && !storage)) return -ENOENT;
       // Never attach to the sentinel after a refused bind (review I1).
       if (!bindFramebuffer(GL.FRAMEBUFFER, surface.framebuffer)) return 0;
       // Rendering goes straight into the frame's BO (ruling G9): no copy.
-      gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, storage.texture, 0);
-      surface.window.color = bo;
+      gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, storage?.texture ?? null, 0);
+      surface.window.color = detach ? null : bo;
       return 0;
     },
     zeroBo(bo) {

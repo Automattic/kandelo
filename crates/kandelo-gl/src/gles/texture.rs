@@ -520,6 +520,9 @@ pub fn copy_tex_image_2d(
         let mut commands = Vec::new();
         let exec = texture.ensure_exec(names, &mut commands);
         commands.extend(sync);
+        // From a window surface the rectangle is at storage y, copied with
+        // its rows reversed (COPY_FLIP_Y, ruling G9).
+        let (flip_y, storage_y) = (c.gl.flip_height().is_some(), c.gl.storage_y(y, height));
         if feedback {
             // The texels a copy from itself would give are undefined
             // (§4.4.4): the image is re-specified without contents.
@@ -541,9 +544,10 @@ pub fn copy_tex_image_2d(
                 level,
                 internalformat,
                 x,
-                y,
+                y: storage_y,
                 width,
                 height,
+                flip_y,
             }));
         }
         push_all(c, dev, CALL, commands);
@@ -602,13 +606,15 @@ pub fn copy_tex_sub_image_2d(
             xoffset: (i64::from(xoffset) + x0 - i64::from(x)) as i32,
             yoffset: (i64::from(yoffset) + y0 - i64::from(y)) as i32,
             x: x0 as i32,
-            y: y0 as i32,
+            // From a window surface: at storage y, rows reversed (G9).
+            y: c.gl.storage_y(y0 as i32, (y1 - y0) as i32),
             width: (x1 - x0) as i32,
             height: (y1 - y0) as i32,
             format: image.format,
             type_: image.type_,
             source_format: source.0,
             source_type: source.1,
+            flip_y: c.gl.flip_height().is_some(),
         }));
         push_all(c, dev, CALL, commands);
         Ok(())

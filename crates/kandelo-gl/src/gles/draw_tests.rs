@@ -1788,3 +1788,50 @@ fn flip_read_pixels_rows() {
     let firsts: Vec<u8> = out.chunks_exact(4).map(|p| p[0]).collect();
     assert_eq!(firsts, [4, 5, 6, 7, 0, 1, 2, 3]);
 }
+
+#[test]
+fn flip_copy_tex_image_rows() {
+    // glCopyTexImage2D from a window (slice 5 Task 9, ruling G9): the
+    // rectangle at storage y, H - (y + h), with COPY_FLIP_Y, which the
+    // executor copies with its rows reversed (crates/gpu-executor
+    // `flip_copy_tex_image_rows`).
+    let mut g = window();
+    let mut texture = 0;
+    unsafe { texture::gen_textures(&mut g, 1, &mut texture) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, texture)).unwrap();
+    texture::copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 1, 2, 4, 3, 0);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let copies: Vec<Command> = g.submits().iter().flat_map(|(c, _)| c.clone())
+        .filter(|c| matches!(c, Command::TextureCopy(_))).collect();
+    assert!(matches!(copies.last(), Some(Command::TextureCopy(t)) if (t.x, t.y, t.width, t.height, t.flip_y) == (1, 3, 4, 3, true)),
+        "{copies:?}");
+    // From a framebuffer object: GL's y, unflipped.
+    let (mut g, _) = Gl::current_pbuffer(16, 8);
+    let mut texture = 0;
+    unsafe { texture::gen_textures(&mut g, 1, &mut texture) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, texture)).unwrap();
+    texture::copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 1, 2, 4, 3, 0);
+    flush(&mut g);
+    let copies: Vec<Command> = g.submits().iter().flat_map(|(c, _)| c.clone())
+        .filter(|c| matches!(c, Command::TextureCopy(_))).collect();
+    assert!(matches!(copies.last(), Some(Command::TextureCopy(t)) if (t.y, t.flip_y) == (2, false)), "{copies:?}");
+}
+
+#[test]
+fn flip_copy_tex_sub_image_rows() {
+    // glCopyTexSubImage2D from a window: the clipped rectangle at storage
+    // y with COPY_FLIP_Y; the destination offset stays GL's.
+    let mut g = window();
+    let mut texture = 0;
+    unsafe { texture::gen_textures(&mut g, 1, &mut texture) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, texture)).unwrap();
+    unsafe { texture::tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    texture::copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 1, 1, 0, 5, 2, 2);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let copies: Vec<Command> = g.submits().iter().flat_map(|(c, _)| c.clone())
+        .filter(|c| matches!(c, Command::TextureCopySub(_))).collect();
+    assert!(matches!(copies.last(), Some(Command::TextureCopySub(t))
+        if (t.xoffset, t.yoffset, t.x, t.y, t.width, t.height, t.flip_y) == (1, 1, 0, 1, 2, 2, true)), "{copies:?}");
+}

@@ -73,6 +73,11 @@ impl Surface {
         config::by_id(self.config_id).expect("a surface's config exists").depth_stencil()
     }
 
+    /// Its config's color storage (`SurfaceCreate`'s format).
+    pub(crate) fn surface_format(&self) -> u8 {
+        config::by_id(self.config_id).expect("a surface's config exists").surface_format()
+    }
+
     fn query(&self, attribute: EGLint) -> Result<EGLint> {
         Ok(match attribute {
             EGL_CONFIG_ID => self.config_id,

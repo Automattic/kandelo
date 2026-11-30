@@ -844,8 +844,7 @@ fn sub_copies_carry_both_pairs_and_clip_to_the_source() {
         [kgpu_stream::TextureCopySub {
             texture: exec, face: GL_TEXTURE_2D, level: 0, xoffset: 3, yoffset: 3, x: 0, y: 1, width: 4, height: 1,
             format: GL_LUMINANCE_ALPHA, type_: GL_UNSIGNED_BYTE, source_format: GL_RGBA,
-            source_type: GL_UNSIGNED_SHORT_4_4_4_4,
-        }]
+            source_type: GL_UNSIGNED_SHORT_4_4_4_4, flip_y: false }]
     );
     unsafe { delete_framebuffers(&mut g, 1, &f) };
 }

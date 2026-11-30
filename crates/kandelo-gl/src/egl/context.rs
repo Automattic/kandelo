@@ -513,7 +513,7 @@ impl Driver {
                     if self.contexts[&context].storage_count >= MAX_SURFACES_PER_CONTEXT {
                         return Err(EGL_BAD_ALLOC);
                     }
-                    create = Some((s.name(), s.storage_size(), s.depth_stencil()));
+                    create = Some((s.name(), s.storage_size(), s.depth_stencil(), s.surface_format()));
                 }
             }
         }
@@ -539,8 +539,8 @@ impl Driver {
         });
         let name = if draw == NO_HANDLE { 0 } else { self.surfaces[&draw].name() };
         let c = self.contexts.get_mut(&context).expect("live");
-        if let Some((name, (width, height), (depth_bits, stencil_bits))) = create {
-            let command = Command::SurfaceCreate { surface: name, width, height, depth_bits, stencil_bits };
+        if let Some((name, (width, height), (depth_bits, stencil_bits), format)) = create {
+            let command = Command::SurfaceCreate { surface: name, width, height, depth_bits, stencil_bits, format };
             c.push(dev, "eglMakeCurrent", command);
             c.storage_count += 1;
         }

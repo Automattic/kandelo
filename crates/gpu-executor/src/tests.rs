@@ -13,6 +13,7 @@
 
 use super::*;
 use crate::backend::{Call, NullBackend, ReadTarget, RecordingBackend, Twin};
+use kgpu_stream::RECORD_HEADER_SIZE;
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Encoder, MAX_SURFACE_DIM, StateBlock,
 };
@@ -108,7 +109,7 @@ const SURFACE: u32 = 1;
 /// first stream a context submits.
 fn clear_and_read(context: u32) -> Vec<u8> {
     stream(context, |e| {
-        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.viewport(0, 0, 4, 4).unwrap();
         e.clear_color(0.2, 0.4, 0.6, 1.0).unwrap();
@@ -134,7 +135,7 @@ fn clear_and_read_calls(context: u32, dst: ReadTarget) -> Vec<Call> {
             width: 4,
             height: 4,
             depth_bits: 0,
-            stencil_bits: 0,
+            stencil_bits: 0, rgb: false,
         },
         Call::BindSurface {
             context,
@@ -314,7 +315,7 @@ fn readpixels_into_read_only_buffer_faults() {
     let mut exec = recording();
     create(&mut exec, 7);
     let neg = stream(7, |e| {
-        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.read_pixels(0, 0, -1, -1, 0).unwrap();
     });
@@ -475,7 +476,7 @@ fn failed_surface_allocation_faults_with_its_errno() {
                 height: 4,
                 depth_bits: 0,
                 stencil_bits: 0
-            },
+            , rgb: false },
             Call::DestroyContext { context: 7 },
         ]
     );
@@ -664,8 +665,8 @@ fn surface_create_bind_clear_read() {
         vec![Call::CreateContext { context: 7 }]
     );
     let s = stream(7, |e| {
-        e.surface_create(3, 16, 8, 0, 0).unwrap();
-        e.surface_create(4, MAX_SURFACE_DIM, 1, 0, 0).unwrap();
+        e.surface_create(3, 16, 8, 0, 0, 0).unwrap();
+        e.surface_create(4, MAX_SURFACE_DIM, 1, 0, 0, 0).unwrap();
         e.surface_bind(3).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
         e.read_pixels(0, 0, 16, 1, 0).unwrap();
@@ -694,7 +695,7 @@ fn surface_create_bind_clear_read() {
                 height: 8,
                 depth_bits: 0,
                 stencil_bits: 0
-            },
+            , rgb: false },
             Call::CreateSurface {
                 context: 7,
                 surface: 4,
@@ -702,7 +703,7 @@ fn surface_create_bind_clear_read() {
                 height: 1,
                 depth_bits: 0,
                 stencil_bits: 0
-            },
+            , rgb: false },
             Call::BindSurface {
                 context: 7,
                 surface: 3
@@ -747,7 +748,7 @@ fn clear_without_bound_surface_faults() {
     // Created but not bound.
     assert_faults_before_running(
         &stream(7, |e| {
-            e.surface_create(1, 4, 4, 0, 0).unwrap();
+            e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
             e.clear(CLEAR_COLOR_BIT).unwrap();
         }),
         EINVAL,
@@ -755,7 +756,7 @@ fn clear_without_bound_surface_faults() {
     // Bound, then unbound with name 0.
     assert_faults_before_running(
         &stream(7, |e| {
-            e.surface_create(1, 4, 4, 0, 0).unwrap();
+            e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
             e.surface_bind(1).unwrap();
             e.surface_bind(0).unwrap();
             e.read_pixels(0, 0, 4, 4, 0).unwrap();
@@ -776,8 +777,8 @@ fn duplicate_surface_name_faults() {
     // Within one stream.
     assert_faults_before_running(
         &stream(7, |e| {
-            e.surface_create(2, 4, 4, 0, 0).unwrap();
-            e.surface_create(2, 8, 8, 0, 0).unwrap();
+            e.surface_create(2, 4, 4, 0, 0, 0).unwrap();
+            e.surface_create(2, 8, 8, 0, 0, 0).unwrap();
         }),
         EEXIST,
     );
@@ -788,7 +789,7 @@ fn duplicate_surface_name_faults() {
         run(&mut exec, 7, 1, &clear_and_read(7)).kind,
         CompletionKind::Retired
     );
-    let again = stream(7, |e| e.surface_create(SURFACE, 4, 4, 0, 0).unwrap());
+    let again = stream(7, |e| e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap());
     assert_eq!(
         run(&mut exec, 7, 2, &again),
         completion(CompletionKind::ContextLost, 7, 2, EEXIST)
@@ -822,7 +823,7 @@ fn surface_dim_above_max_faults() {
     ] {
         let mut exec = recording();
         create(&mut exec, 7);
-        let s = stream(7, |e| e.surface_create(1, w, h, 0, 0).unwrap());
+        let s = stream(7, |e| e.surface_create(1, w, h, 0, 0, 0).unwrap());
         assert_eq!(
             run(&mut exec, 7, 1, &s),
             completion(CompletionKind::ContextLost, 7, 1, EINVAL),
@@ -835,7 +836,7 @@ fn surface_dim_above_max_faults() {
 #[test]
 fn surface_zero_name_faults() {
     assert_faults_before_running(
-        &stream(7, |e| e.surface_create(0, 4, 4, 0, 0).unwrap()),
+        &stream(7, |e| e.surface_create(0, 4, 4, 0, 0, 0).unwrap()),
         EINVAL,
     );
     // 0 is "no surface" to bind, never a name to destroy.
@@ -846,7 +847,7 @@ fn surface_zero_name_faults() {
     // Destroyed names are gone.
     assert_faults_before_running(
         &stream(7, |e| {
-            e.surface_create(9, 4, 4, 0, 0).unwrap();
+            e.surface_create(9, 4, 4, 0, 0, 0).unwrap();
             e.surface_destroy(9).unwrap();
             e.surface_bind(9).unwrap();
         }),
@@ -874,7 +875,7 @@ fn destroy_bound_surface_unbinds() {
     let mut exec = recording();
     create(&mut exec, 7);
     let s = stream(7, |e| {
-        e.surface_create(1, 4, 4, 0, 0).unwrap();
+        e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(1).unwrap();
         e.surface_destroy(1).unwrap();
     });
@@ -892,7 +893,7 @@ fn destroy_bound_surface_unbinds() {
                 height: 4,
                 depth_bits: 0,
                 stencil_bits: 0
-            },
+            , rgb: false },
             Call::BindSurface {
                 context: 7,
                 surface: 1
@@ -917,8 +918,8 @@ fn destroy_bound_surface_unbinds() {
     let mut exec = recording();
     create(&mut exec, 7);
     let s = stream(7, |e| {
-        e.surface_create(1, 4, 4, 0, 0).unwrap();
-        e.surface_create(2, 4, 4, 0, 0).unwrap();
+        e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
+        e.surface_create(2, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(1).unwrap();
         e.surface_destroy(2).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
@@ -931,8 +932,8 @@ fn destroy_context_releases_surfaces() {
     let mut exec = recording();
     create(&mut exec, 7);
     let s = stream(7, |e| {
-        e.surface_create(1, 4, 4, 0, 0).unwrap();
-        e.surface_create(2, 8, 8, 0, 0).unwrap();
+        e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
+        e.surface_create(2, 8, 8, 0, 0, 0).unwrap();
         e.surface_bind(2).unwrap();
     });
     assert_eq!(run(&mut exec, 7, 1, &s).kind, CompletionKind::Retired);
@@ -984,18 +985,18 @@ fn sixty_fifth_surface_faults() {
     create(&mut exec, 7);
     let fill = stream(7, |e| {
         for name in 1..=MAX_SURFACES_PER_CONTEXT as u32 {
-            e.surface_create(name, 1, 1, 0, 0).unwrap();
+            e.surface_create(name, 1, 1, 0, 0, 0).unwrap();
         }
     });
     assert_eq!(run(&mut exec, 7, 1, &fill).kind, CompletionKind::Retired);
     // Destroying one makes room for one more.
     let swap = stream(7, |e| {
         e.surface_destroy(1).unwrap();
-        e.surface_create(1000, 1, 1, 0, 0).unwrap();
+        e.surface_create(1000, 1, 1, 0, 0, 0).unwrap();
     });
     assert_eq!(run(&mut exec, 7, 2, &swap).kind, CompletionKind::Retired);
     let before = exec.backend().calls.len();
-    let over = stream(7, |e| e.surface_create(1001, 1, 1, 0, 0).unwrap());
+    let over = stream(7, |e| e.surface_create(1001, 1, 1, 0, 0, 0).unwrap());
     assert_eq!(
         run(&mut exec, 7, 3, &over),
         completion(CompletionKind::ContextLost, 7, 3, ENOSPC)
@@ -1008,7 +1009,7 @@ fn sixty_fifth_surface_faults() {
     create(&mut exec, 8);
     let fill8 = stream(8, |e| {
         for name in 1..=MAX_SURFACES_PER_CONTEXT as u32 {
-            e.surface_create(name, 1, 1, 0, 0).unwrap();
+            e.surface_create(name, 1, 1, 0, 0, 0).unwrap();
         }
     });
     assert_eq!(run(&mut exec, 8, 4, &fill8).kind, CompletionKind::Retired);
@@ -1026,7 +1027,7 @@ fn scissor_limits_clear() {
         ..StateBlock::default()
     };
     let s = stream(7, |e| {
-        e.surface_create(1, 4, 4, 0, 0).unwrap();
+        e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(1).unwrap();
         e.set_state(&state).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
@@ -1105,8 +1106,8 @@ fn depth_clear_reads_back_via_stencil_free_path() {
     let mut exec = recording();
     create(&mut exec, 7);
     let s = stream(7, |e| {
-        e.surface_create(1, 4, 4, 24, 0).unwrap();
-        e.surface_create(2, 4, 4, 24, 8).unwrap();
+        e.surface_create(1, 4, 4, 24, 0, 0).unwrap();
+        e.surface_create(2, 4, 4, 24, 8, 0).unwrap();
         e.surface_bind(1).unwrap();
         e.set_state(&StateBlock {
             depth_mask: Some(true),
@@ -1135,7 +1136,7 @@ fn depth_clear_reads_back_via_stencil_free_path() {
                 height: 4,
                 depth_bits: 24,
                 stencil_bits: 0
-            },
+            , rgb: false },
             Call::CreateSurface {
                 context: 7,
                 surface: 2,
@@ -1143,7 +1144,7 @@ fn depth_clear_reads_back_via_stencil_free_path() {
                 height: 4,
                 depth_bits: 24,
                 stencil_bits: 8
-            },
+            , rgb: false },
             Call::BindSurface {
                 context: 7,
                 surface: 1
@@ -1177,7 +1178,7 @@ fn depth_clear_reads_back_via_stencil_free_path() {
     // Only the three configs' depth and stencil sizes exist.
     for (depth, stencil) in [(16, 0), (0, 8), (24, 24), (32, 8)] {
         let bad = stream(7, |e| {
-            e.surface_create(1, 4, 4, depth, stencil).unwrap();
+            e.surface_create(1, 4, 4, depth, stencil, 0).unwrap();
         });
         assert_faults_before_running(&bad, EINVAL);
     }
@@ -1240,12 +1241,15 @@ fn limits_are_checked_once_per_renderer() {
 fn reserved_payload_bytes_fault_with_eproto() {
     // A record whose layout reserves a byte the producer set decodes to no
     // command: the stream is malformed, so the context faults with EPROTO
-    // before anything runs. The two `SurfaceCreate` bytes after the bit
-    // counts, and a `SetState` value byte of a field that is not present.
+    // before anything runs. The `SurfaceCreate` byte after the format
+    // (stream version 18), and a `SetState` value byte of a field that is
+    // not present. A format other than RGBA8 or RGB8 is EINVAL.
     let payload = STREAM_HEADER_SIZE + RECORD_HEADER_SIZE;
-    let mut surface = stream(7, |e| e.surface_create(1, 4, 4, 0, 0).unwrap());
-    surface[payload + 14] = 1;
+    let mut surface = stream(7, |e| e.surface_create(1, 4, 4, 0, 0, 0).unwrap());
+    surface[payload + 15] = 1;
     assert_faults_before_running(&surface, EPROTO);
+    let unknown_format = stream(7, |e| e.surface_create(1, 4, 4, 0, 0, 2).unwrap());
+    assert_faults_before_running(&unknown_format, EINVAL);
     let mut state = stream(7, |e| {
         e.set_state(&StateBlock {
             dither: Some(true),
@@ -1413,6 +1417,7 @@ fn texture_names_follow_the_context_table() {
                 y: 0,
                 width: 1,
                 height: 1,
+                flip_y: false,
             })
             .unwrap();
         }),
@@ -1456,7 +1461,7 @@ fn texture_regions_and_copies_past_the_limits_fault() {
     let src = [ext(0x3000, 1 << 20)];
     let outcome = |last: &dyn Fn(&mut Encoder<'_>)| {
         let s = stream(7, |e| {
-            e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+            e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
             e.surface_bind(SURFACE).unwrap();
             e.texture_create(1, tex::TEXTURE_2D).unwrap();
             e.texture_create(2, tex::TEXTURE_CUBE_MAP).unwrap();
@@ -1473,11 +1478,11 @@ fn texture_regions_and_copies_past_the_limits_fault() {
     };
     let copy = |face, level, width, height| TextureCopy {
         texture: if face == tex::TEXTURE_2D { 1 } else { 2 }, face, level, internalformat: tex::RGBA, x: 0, y: 0,
-        width, height,
+        width, height, flip_y: false,
     };
     let copy_sub = |level, xoffset, yoffset, width, height| TextureCopySub {
         texture: 1, face: tex::TEXTURE_2D, level, xoffset, yoffset, x: 0, y: 0, width, height, format: tex::RGBA,
-        type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE,
+        type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE, flip_y: false,
     };
     let pairs = |format, type_, source_format, source_type| TextureCopySub {
         format, type_, source_format, source_type, ..copy_sub(0, 0, 0, 1, 1)
@@ -1854,7 +1859,7 @@ fn a_refused_framebuffer_clear_faults_its_stream() {
 /// `type_` on a 64x64 surface, then sub-copies `copy` into it.
 fn copy_sub_stream(format: u32, type_: u32, w: i32, h: i32, copy: TextureCopySub) -> Vec<u8> {
     stream(7, |e| {
-        e.surface_create(SURFACE, 64, 64, 0, 0).unwrap();
+        e.surface_create(SURFACE, 64, 64, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.texture_create(1, tex::TEXTURE_2D).unwrap();
         e.texture_image(&image_of(1, format, type_, w, h)).unwrap();
@@ -1872,7 +1877,7 @@ fn image_of(texture: u32, format: u32, type_: u32, width: i32, height: i32) -> T
 fn sub_copy(format: u32, type_: u32, source: (u32, u32), width: i32, height: i32) -> TextureCopySub {
     TextureCopySub {
         texture: 1, face: tex::TEXTURE_2D, level: 0, xoffset: 1, yoffset: 2, x: 3, y: 4, width, height, format, type_,
-        source_format: source.0, source_type: source.1,
+        source_format: source.0, source_type: source.1, flip_y: false,
     }
 }
 
@@ -2762,7 +2767,7 @@ fn draw_ready() -> Executor<RecordingBackend> {
     create(&mut exec, 7);
     let memory = program_memory(&mut exec, &[(0, "_kpos")], &[(0, "_ks", uni::SAMPLER_2D)]);
     let commands = [
-        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: 0 },
         Command::SurfaceBind { surface: 1 },
         create_program(5, 1, 1),
         Command::ProgramUse { program: 5 },
@@ -2882,7 +2887,7 @@ fn draw_records_follow_webgl() {
 /// Create, bind and clear a 4x4 surface: GPU work with no readback.
 fn setup_clear(context: u32) -> Vec<u8> {
     stream(context, |e| {
-        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
     })
@@ -3101,7 +3106,7 @@ fn draw_after_readback_still_fences() {
     let mut exec = recording();
     create(&mut exec, 1);
     let s = stream(1, |e| {
-        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.read_pixels(0, 0, 4, 4, 0).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
@@ -3216,7 +3221,7 @@ fn reads_name_their_entry_and_length_not_its_extents() {
     let mut exec = recording();
     create(&mut exec, 7);
     let s = encode(&[
-        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: 0 },
         Command::SurfaceBind { surface: 1 },
         Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, buffer: 1 },
         Command::BufferCreate { buffer: 4 },
@@ -3248,7 +3253,7 @@ const ENOMEM: i32 = -12;
 /// no read (a read is checked at once): commands 0..3.
 fn first_clear(context: u32) -> Vec<u8> {
     stream(context, |e| {
-        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.viewport(0, 0, 4, 4).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
@@ -3411,7 +3416,7 @@ fn check_each_call_same_outcome() {
         exec.backend_mut().raise_on = Some(refuse_clears_of_1);
         exec.backend_mut().check_each_call = each;
         let a = stream(1, |e| {
-            e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+            e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
             e.surface_bind(SURFACE).unwrap();
             e.viewport(0, 0, 4, 4).unwrap();
             e.clear(CLEAR_COLOR_BIT).unwrap();
@@ -3473,7 +3478,7 @@ fn readbacks_dropped_on_failed_check() {
     exec.backend_mut().raise_on = Some(refuse_clears_of_1);
     let checked = exec.backend().checked.len();
     let a = stream(1, |e| {
-        e.surface_create(SURFACE, 4, 4, 0, 0).unwrap();
+        e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.viewport(0, 0, 4, 4).unwrap();
         e.read_pixels(0, 0, 4, 4, 0).unwrap();
@@ -3760,7 +3765,7 @@ fn surface_color_renders_into_listed_bo() {
     let calls: Vec<_> = exec.backend().calls.iter().filter(|c| !matches!(c, Call::BoCreate { .. } | Call::CreateContext { .. })).cloned().collect();
     assert_eq!(&calls[..3], &[
         Call::SurfaceBo { context: 1, surface: WINDOW, anchor: 3, width: 4, height: 4, rgb_only: false, depth_bits: 24, stencil_bits: 8 },
-        Call::SurfaceColor { context: 1, surface: WINDOW, bo: 4 },
+        Call::SurfaceColor { context: 1, surface: WINDOW, bo: Some(4) },
         Call::BindSurface { context: 1, surface: WINDOW },
     ]);
     assert!(calls.iter().any(|c| matches!(c, Call::Clear { context: 1, .. })));
@@ -3897,7 +3902,7 @@ fn depth_shared_across_frame_bos_by_anchor() {
     let calls = &exec.backend().calls;
     assert_eq!(calls.iter().filter(|c| matches!(c, Call::SurfaceBo { anchor: 3, .. })).count(), 1);
     let colors: Vec<_> = calls.iter().filter_map(|c| match *c { Call::SurfaceColor { bo, .. } => Some(bo), _ => None }).collect();
-    assert_eq!(colors, vec![4, 5, 6]);
+    assert_eq!(colors, vec![Some(4), Some(5), Some(6)]);
 }
 
 #[test]
@@ -4108,7 +4113,7 @@ fn bound_sibling_framebuffer_is_written_whatever_the_model_targets() {
     with_bos(&mut exec, &[3]);
     exec.backend_mut().raise_on = Some(refuse_clears_of_1);
     let s = encode_for(1, &[
-        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: 0 },
         Command::SurfaceBind { surface: 1 },
         Command::TextureCreate { texture: SIBLING, target: tex::TEXTURE_2D },
         Command::TextureFromBo { texture: SIBLING, buffer: 1 },
@@ -4676,3 +4681,129 @@ fn letterbox_keeps_the_mode_aspect() {
     assert_eq!(letterbox([640, 480], [1000, 480]), [180, 0, 640, 480], "pillarbox");
     assert_eq!(letterbox([1920, 1080], [1000, 1000]), [0, 218, 1000, 563], "letterbox");
 }
+
+// --- Stream version 18 (slice 5 Task 9) ---
+
+#[test]
+fn rgb8_pbuffer_surface_has_rgb8_storage() {
+    // An RGB8 EGL config's pbuffer: SurfaceCreate's format byte reaches
+    // the backend, which allocates RGB8 storage (alpha reads 1).
+    let mut exec = recording();
+    create(&mut exec, 1);
+    let s = stream(1, |e| {
+        e.surface_create(1, 4, 4, 24, 0, kgpu_stream::SURFACE_RGB8).unwrap();
+        e.surface_create(2, 4, 4, 0, 0, kgpu_stream::SURFACE_RGBA8).unwrap();
+    });
+    assert_eq!(run(&mut exec, 1, 1, &s), completion(CompletionKind::Retired, 1, 1, 0));
+    let rgb: Vec<_> = exec.backend().calls.iter().filter_map(|c| match *c {
+        Call::CreateSurface { surface, rgb, .. } => Some((surface, rgb)),
+        _ => None,
+    }).collect();
+    assert_eq!(rgb, vec![(1, true), (2, false)]);
+}
+
+/// Source pixel (x, y) of the flip tests: its row in red, its column in
+/// green.
+fn row_pixel(x: i32, y: i32) -> [u8; 4] {
+    [y as u8, x as u8, 0, 255]
+}
+
+#[test]
+fn flip_copy_tex_image_rows() {
+    // glCopyTexImage2D from a window (COPY_FLIP_Y): the image is specified
+    // empty, then a flipped blit fills it with destination y reversed.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    let s = stream(1, |e| {
+        e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
+        e.surface_bind(1).unwrap();
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.texture_copy(&TextureCopy {
+            texture: 5, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, x: 0, y: 1, width: 4, height: 2,
+            flip_y: true,
+        }).unwrap();
+    });
+    assert_eq!(run(&mut exec, 1, 1, &s), completion(CompletionKind::Retired, 1, 1, 0));
+    let calls = &exec.backend().calls;
+    assert!(calls.iter().all(|c| !matches!(c, Call::TextureCopy { .. })), "WebGL's copy cannot flip");
+    let image = calls.iter().find_map(|c| match c { Call::TextureImage { image, .. } => Some(*image), _ => None });
+    assert_eq!(image.map(|i| (i.width, i.height, i.internalformat, i.buffer)), Some((4, 2, tex::RGBA, tex::NO_BUFFER)));
+    let blit = calls.iter().find_map(|c| match c { Call::TextureBlitSub { copy, .. } => Some(*copy), _ => None }).unwrap();
+    assert_eq!((blit.x, blit.y, blit.width, blit.height, blit.xoffset, blit.yoffset, blit.flip_y), (0, 1, 4, 2, 0, 0, true));
+}
+
+#[test]
+fn flip_copy_tex_sub_image_rows() {
+    // glCopyTexSubImage2D from a window into a LUMINANCE image: no blit
+    // target, so the rows go through executor memory, reversed: source
+    // row y + r lands at destination row yoffset + (height - 1 - r).
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().read_pixel = row_pixel;
+    let copy = TextureCopySub {
+        texture: 5, face: tex::TEXTURE_2D, level: 0, xoffset: 0, yoffset: 1, x: 0, y: 0, width: 2, height: 3,
+        format: tex::LUMINANCE, type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE,
+        flip_y: true,
+    };
+    let s = stream(1, |e| {
+        e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
+        e.surface_bind(1).unwrap();
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.texture_image(&image(5, tex::TEXTURE_2D, 4, 4, tex::NO_BUFFER)).unwrap();
+        e.texture_copy_sub(&copy).unwrap();
+    });
+    assert_eq!(run(&mut exec, 1, 1, &s), completion(CompletionKind::Retired, 1, 1, 0));
+    let calls = &exec.backend().calls;
+    assert!(calls.iter().all(|c| !matches!(c, Call::TextureCopySub { .. })), "WebGL's copy cannot flip");
+    let uploads: Vec<_> = calls.iter().filter_map(|c| match c {
+        Call::TextureSubImageBytes { image, src, .. } => Some((image.y, image.height, src.clone())),
+        _ => None,
+    }).collect();
+    // LUMINANCE keeps red: the source row number. Rows 0, 1, 2 land at
+    // destination rows 3, 2, 1.
+    assert_eq!(uploads, vec![(1, 3, vec![2, 2, 1, 1, 0, 0])]);
+}
+
+#[test]
+fn faulted_run_after_swap_leaves_scanned_front_intact() {
+    // Ruling F19, Task 8a review M2: a swap's stream ends by detaching the
+    // frame it hands over (SurfaceColor NONE), so a later run that binds
+    // the window and faults zeroes nothing the display shows.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4]);
+    let frame = stream(1, |e| {
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0 }).unwrap();
+        e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 2 }).unwrap();
+        e.surface_bind(WINDOW).unwrap();
+        e.viewport(0, 0, 4, 4).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+        e.command(&Command::SurfaceColor { surface: WINDOW, buffer: kgpu_stream::SURFACE_COLOR_NONE }).unwrap();
+    });
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &frame, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &frame),
+        vec![]);
+    assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::SurfaceColor { surface: WINDOW, bo: None, .. })));
+    // The page flip that hands the frame to the display ends the run.
+    let flip = display_record(1, wasm_posix_shared::kgpu::DisplayOp::Clock { crtc: 1, on: true }, &[]);
+    assert_eq!(exec.handle_record(&flip, &[]), None);
+    // The next run lists only the anchor, binds the window, and faults.
+    exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+    let next = stream(1, |e| {
+        e.surface_bind(0).unwrap();
+        e.surface_bind(WINDOW).unwrap();
+        e.surface_create(2, 4, 4, 0, 0, 0).unwrap();
+        e.surface_bind(2).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    });
+    let before = exec.backend().calls.len();
+    handle(&mut exec, &submit_listing(1, 11, &next, &[(KGPU_ACCESS_READ, 3)]), &next);
+    // The run's check (here, the flush's) finds the refusal and faults
+    // the context, which releases it.
+    exec.flush();
+    let calls = &exec.backend().calls[before..];
+    assert!(calls.iter().any(|c| matches!(c, Call::Clear { context: 1, .. })), "{calls:?}");
+    assert!(calls.iter().any(|c| matches!(c, Call::DestroyContext { context: 1 })), "the run faulted: {calls:?}");
+    assert!(exec.backend().calls[before..].iter().all(|c| !matches!(c, Call::ZeroBo { bo: 4 })),
+        "the handed-over front is never zeroed");
+}
+

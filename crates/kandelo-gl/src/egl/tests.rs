@@ -518,11 +518,11 @@ fn first_bind_gives_the_surface_size_once() {
     assert_eq!(e.release(), T);
     let (n, n2) = (e.drv.surface(s).unwrap().name(), e.drv.surface(s2).unwrap().name());
     assert_eq!(e.submits(), [vec![
-        Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0, format: 0 },
         Command::SurfaceBind { surface: n },
         // The executor's viewport starts at 0,0,0,0 (plan ruling S6).
         Command::Viewport { x: 0, y: 0, w: 16, h: 8 },
-        Command::SurfaceCreate { surface: n2, width: 3, height: 2, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceCreate { surface: n2, width: 3, height: 2, depth_bits: 0, stencil_bits: 0, format: 0 },
         Command::SurfaceBind { surface: n2 },
     ]]);
 }
@@ -598,7 +598,7 @@ fn destroy_current_surface_deferred() {
     assert!(e.submits().is_empty(), "nothing is destroyed while current");
     assert_eq!(e.release(), T);
     assert_eq!(e.submits(), [vec![
-        Command::SurfaceCreate { surface: name, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceCreate { surface: name, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: 0 },
         Command::SurfaceBind { surface: name },
         Command::Viewport { x: 0, y: 0, w: 4, h: 4 },
         Command::SurfaceDestroy { surface: name },
@@ -673,7 +673,7 @@ fn swap_pbuffer_submits_without_wait() {
     let name = e.drv.surface(s).unwrap().name();
     assert_eq!(e.drv.swap_buffers(&mut e.dev, DISPLAY, s), T);
     assert_eq!(e.submits(), [vec![
-        Command::SurfaceCreate { surface: name, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
+        Command::SurfaceCreate { surface: name, width: 16, height: 8, depth_bits: 0, stencil_bits: 0, format: 0 },
         Command::SurfaceBind { surface: name },
         Command::Viewport { x: 0, y: 0, w: 16, h: 8 },
     ]]);

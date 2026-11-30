@@ -299,8 +299,7 @@ fn texture_streams_are_lowered_and_lazy() {
         Command::TextureParam { texture: 1, pname: tex::TEXTURE_WRAP_T, value: tex::MIRRORED_REPEAT },
         Command::TextureCopySub(kgpu_stream::TextureCopySub {
             texture: 1, face: tex::TEXTURE_2D, level: 0, xoffset: 1, yoffset: 0, x: 2, y: 3, width: 1, height: 1,
-            format: tex::RGB, type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE,
-        }),
+            format: tex::RGB, type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE, flip_y: false }),
         Command::GenerateMipmap { texture: 1 },
     ]);
     // A copy of the surface into a cube face, and a deletion.
@@ -315,8 +314,7 @@ fn texture_streams_are_lowered_and_lazy() {
         Command::TextureCreate { texture: 2, target: tex::TEXTURE_CUBE_MAP },
         Command::TextureCopy(TextureCopy {
             texture: 2, face: GL_TEXTURE_CUBE_MAP_NEGATIVE_Y, level: 0, internalformat: tex::LUMINANCE, x: 1, y: 1, width: 2,
-            height: 2,
-        }),
+            height: 2, flip_y: false }),
         Command::TextureDestroy { texture: 2 },
     ]);
 }

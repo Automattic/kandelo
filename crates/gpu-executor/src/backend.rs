@@ -200,8 +200,8 @@ pub trait Backend {
     /// Release the context and every surface it still holds. Called once
     /// per context the backend accepted, on destroy or on a fault.
     fn destroy_context(&mut self, context: u32);
-    /// Allocate a `width`x`height` RGBA8 surface named `surface` in the
-    /// context, with a depth buffer of `depth_bits` and a stencil buffer of
+    /// Allocate a `width`x`height` RGBA8 surface (RGB8 if `rgb`, stream
+    /// version 18) named `surface` in the context, with a depth buffer of `depth_bits` and a stencil buffer of
     /// `stencil_bits` (0 = none). The executor has checked the name is
     /// nonzero and free, both dimensions are in `1..=MAX_SURFACE_DIM` and
     /// the bit counts are one of `kgpu_stream::SURFACE_DEPTH_STENCIL`.
@@ -214,6 +214,7 @@ pub trait Backend {
         height: u32,
         depth_bits: u8,
         stencil_bits: u8,
+        rgb: bool,
     ) -> Result<(), i32>;
     /// Release one surface. If it is bound, the context has none bound.
     fn destroy_surface(&mut self, context: u32, surface: u32);
@@ -285,7 +286,9 @@ pub trait Backend {
     /// scissor, mask or dither applied. `Err(ENOTSUP)` means the platform
     /// cannot make that image a blit target, and nothing was written; the
     /// executor then copies through its memory. Any other failure is a
-    /// negative errno.
+    /// negative errno. With `copy.flip_y` (stream version 18) the
+    /// rectangle's rows land reversed: the blit's destination y runs from
+    /// `yoffset + height` down to `yoffset`.
     fn texture_blit_sub(&mut self, context: u32, copy: &TextureCopySub) -> Result<(), i32>;
     /// Read `w*h` RGBA8 pixels of the bound target into `out` (exactly
     /// `w*h*4` bytes of executor memory, rows bottom to top). Pixels outside
@@ -470,8 +473,10 @@ pub trait Backend {
     fn surface_bo(&mut self, context: u32, surface: u32, anchor_bo: u32, width: u32, height: u32,
         rgb_only: bool, depth_bits: u8, stencil_bits: u8) -> Result<(), i32>;
     /// Window surface `surface`'s color buffer becomes BO `bo`'s storage:
-    /// draws, clears and reads with it bound go straight to the BO.
-    fn surface_color(&mut self, context: u32, surface: u32, bo: u32) -> Result<(), i32>;
+    /// draws, clears and reads with it bound go straight to the BO. `None`
+    /// detaches it (stream version 18): after a swap the window holds no
+    /// BO the display shows.
+    fn surface_color(&mut self, context: u32, surface: u32, bo: Option<u32>) -> Result<(), i32>;
     /// Zero BO `bo`, which a faulted run wrote (ruling G4): every channel,
     /// whatever write masks or scissor any context set.
     fn zero_bo(&mut self, bo: u32) -> Result<(), i32>;
@@ -515,7 +520,7 @@ impl Backend for NullBackend {
         Err(ENODEV)
     }
     fn destroy_context(&mut self, _: u32) {}
-    fn create_surface(&mut self, _: u32, _: u32, _: u32, _: u32, _: u8, _: u8) -> Result<(), i32> {
+    fn create_surface(&mut self, _: u32, _: u32, _: u32, _: u32, _: u8, _: u8, _: bool) -> Result<(), i32> {
         // Unreachable through the executor, as for `read_pixels`.
         Err(ENODEV)
     }
@@ -662,7 +667,7 @@ impl Backend for NullBackend {
     fn surface_bo(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: bool, _: u8, _: u8) -> Result<(), i32> {
         Err(-(Errno::ENODEV as i32))
     }
-    fn surface_color(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
+    fn surface_color(&mut self, _: u32, _: u32, _: Option<u32>) -> Result<(), i32> {
         Err(-(Errno::ENODEV as i32))
     }
     fn zero_bo(&mut self, _: u32) -> Result<(), i32> {
@@ -707,6 +712,7 @@ pub enum Call {
         height: u32,
         depth_bits: u8,
         stencil_bits: u8,
+        rgb: bool,
     },
     DestroySurface {
         context: u32,
@@ -979,7 +985,7 @@ pub enum Call {
     SurfaceColor {
         context: u32,
         surface: u32,
-        bo: u32,
+        bo: Option<u32>,
     },
     ZeroBo {
         bo: u32,
@@ -1160,6 +1166,7 @@ impl Backend for RecordingBackend {
         height: u32,
         depth_bits: u8,
         stencil_bits: u8,
+        rgb: bool,
     ) -> Result<(), i32> {
         self.record(Call::CreateSurface {
             context,
@@ -1168,6 +1175,7 @@ impl Backend for RecordingBackend {
             height,
             depth_bits,
             stencil_bits,
+            rgb,
         })?;
         self.create_surface_result
     }
@@ -1414,7 +1422,7 @@ impl Backend for RecordingBackend {
         depth_bits: u8, stencil_bits: u8) -> Result<(), i32> {
         self.record(Call::SurfaceBo { context, surface, anchor, width, height, rgb_only, depth_bits, stencil_bits })
     }
-    fn surface_color(&mut self, context: u32, surface: u32, bo: u32) -> Result<(), i32> {
+    fn surface_color(&mut self, context: u32, surface: u32, bo: Option<u32>) -> Result<(), i32> {
         self.record(Call::SurfaceColor { context, surface, bo })
     }
     fn zero_bo(&mut self, bo: u32) -> Result<(), i32> {

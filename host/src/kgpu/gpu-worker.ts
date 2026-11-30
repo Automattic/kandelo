@@ -108,7 +108,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 9;
+const GE_INTERFACE_VERSION = 10;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -288,8 +288,9 @@ export class GpuShell {
     return {
       create_context: (context: number) => b.createContext(context >>> 0),
       destroy_context: (context: number) => b.destroyContext(context >>> 0),
-      create_surface: (context: number, surface: number, width: number, height: number, depth: number, stencil: number) =>
-        b.createSurface(context >>> 0, surface >>> 0, width >>> 0, height >>> 0, depth >>> 0, stencil >>> 0),
+      create_surface: (context: number, surface: number, width: number, height: number, depth: number, stencil: number,
+        rgb: number) =>
+        b.createSurface(context >>> 0, surface >>> 0, width >>> 0, height >>> 0, depth >>> 0, stencil >>> 0, rgb !== 0),
       destroy_surface: (context: number, surface: number) => b.destroySurface(context >>> 0, surface >>> 0),
       bind_surface: (context: number, surface: number) => b.bindSurface(context >>> 0, surface >>> 0),
       viewport: (context: number, x: number, y: number, w: number, h: number) => b.viewport(context >>> 0, x, y, w, h),
@@ -335,8 +336,9 @@ export class GpuShell {
         yoffset: number, x: number, y: number, width: number, height: number) =>
         b.textureCopySub(context >>> 0, texture >>> 0, face >>> 0, level, xoffset, yoffset, x, y, width, height),
       texture_blit_sub: (context: number, texture: number, face: number, level: number, xoffset: number,
-        yoffset: number, x: number, y: number, width: number, height: number) =>
-        b.textureBlitSub(context >>> 0, texture >>> 0, face >>> 0, level, xoffset, yoffset, x, y, width, height),
+        yoffset: number, x: number, y: number, width: number, height: number, flipY: number) =>
+        b.textureBlitSub(context >>> 0, texture >>> 0, face >>> 0, level, xoffset, yoffset, x, y, width, height,
+          flipY !== 0),
       read_rgba8: (context: number, x: number, y: number, w: number, h: number, ptr: number, len: number) =>
         this.#readIntoExecutor(context >>> 0, x, y, w, h, ptr >>> 0, len >>> 0),
       texture_sub_image_bytes: (context: number, texture: number, face: number, level: number, x: number, y: number,

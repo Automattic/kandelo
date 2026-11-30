@@ -182,7 +182,7 @@ fn clear_and_read_encodes_exact_stream() {
     let buffer = Buffer::memory(pixels.as_ptr() as usize as u64, 512, crate::kgpu::KGPU_ACCESS_WRITE);
     assert_eq!(g.submits(), [(
         vec![
-            Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
+            Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0, format: 0 },
             Command::SurfaceBind { surface: n },
             Command::Viewport { x: 0, y: 0, w: 16, h: 8 },
             Command::ClearColor { r: 0.2, g: 0.4, b: 0.6, a: 1.0 },
@@ -366,7 +366,7 @@ fn state_set_surfaceless_is_encoded_at_bind() {
     let name = g.drv.surface(s).unwrap().name();
     assert_eq!(g.submits(), [(
         vec![
-            Command::SurfaceCreate { surface: name, width: 4, height: 4, depth_bits: 0, stencil_bits: 0 },
+            Command::SurfaceCreate { surface: name, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: 0 },
             Command::SurfaceBind { surface: name },
             Command::Viewport { x: 1, y: 1, w: 2, h: 2 },
             Command::ClearColor { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
@@ -1934,7 +1934,7 @@ fn scissored_masked_clear_encodes_state() {
     let mask = Command::Clear { mask: 0x4000 };
     assert_eq!(g.submits(), [(
         vec![
-            Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
+            Command::SurfaceCreate { surface: n, width: 16, height: 8, depth_bits: 0, stencil_bits: 0, format: 0 },
             Command::SurfaceBind { surface: n },
             Command::Viewport { x: 0, y: 0, w: 16, h: 8 },
             Command::SetState(kgpu_stream::StateBlock {
@@ -1984,8 +1984,7 @@ fn depth_stencil_surfaces_report_their_bits() {
             width: 4,
             height: 2,
             depth_bits: depth as u8,
-            stencil_bits: stencil as u8
-        });
+            stencil_bits: stencil as u8, format: 0 });
         assert_eq!(commands.last(), Some(&Command::Clear { mask: 0x500 }));
     }
 }

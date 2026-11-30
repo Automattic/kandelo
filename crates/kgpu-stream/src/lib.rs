@@ -18,6 +18,19 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 18 completes window surfaces (Rust GPU slice 5 Task 9).
+//! `SurfaceCreate` carries a color format in its byte 14, formerly
+//! reserved: `SURFACE_RGBA8` (0) or `SURFACE_RGB8` (1), so pbuffers of the
+//! RGB8 EGL configs have RGB8 storage (alpha reads 1); any other value is
+//! refused. `TextureCopy` and `TextureCopySub` may carry the record flag
+//! `COPY_FLIP_Y`: the source is a window surface, stored top row first, so
+//! the rectangle is copied with its rows reversed. Every other record's
+//! flags, and every other flag, must be 0. `SurfaceColor` with buffer
+//! `SURFACE_COLOR_NONE` detaches the window's color buffer: after a swap
+//! hands a frame's BO over, the driver detaches it in the same stream, so
+//! no later bind of the window names the BO the display shows (ruling
+//! F19). Version 17 streams are refused.
+//!
 //! Version 17 adds kgpu BO surfaces and EGLImage siblings (Rust GPU slice
 //! 5 ruling G9). Each names a BO by its index in the submission's buffer
 //! table, which must be a BO entry (`KGPU_ACCESS_BO`): `SurfaceBo` makes a
@@ -133,7 +146,18 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 17;
+pub const KGPU_STREAM_VERSION: u16 = 18;
+
+/// `SurfaceCreate`'s color formats (stream version 18).
+pub const SURFACE_RGBA8: u8 = 0;
+pub const SURFACE_RGB8: u8 = 1;
+/// `TextureCopy`'s and `TextureCopySub`'s record flag: copy the rows of
+/// the source rectangle reversed (a window surface's, stored top row
+/// first; stream version 18).
+pub const COPY_FLIP_Y: u16 = 1;
+/// `SurfaceColor`'s buffer index that detaches the window's color buffer
+/// (stream version 18).
+pub const SURFACE_COLOR_NONE: u32 = u32::MAX;
 /// "KKGU" read as little-endian bytes.
 pub const KGPU_STREAM_MAGIC: u32 = 0x5547_4B4B;
 pub const STREAM_HEADER_SIZE: usize = 16;
@@ -1361,7 +1385,8 @@ pub enum Command {
     ClearColor { r: f32, g: f32, b: f32, a: f32 },
     Clear { mask: u32 },
     ReadPixels { x: i32, y: i32, w: i32, h: i32, buffer: u32 },
-    SurfaceCreate { surface: u32, width: u32, height: u32, depth_bits: u8, stencil_bits: u8 },
+    /// `format` is `SURFACE_RGBA8` or `SURFACE_RGB8` (byte 14).
+    SurfaceCreate { surface: u32, width: u32, height: u32, depth_bits: u8, stencil_bits: u8, format: u8 },
     SurfaceDestroy { surface: u32 },
     SurfaceBind { surface: u32 },
     SetState(StateBlock),
@@ -1607,6 +1632,8 @@ pub struct TextureCopy {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    /// The record flag `COPY_FLIP_Y`, not a payload word.
+    pub flip_y: bool,
 }
 
 /// `TextureCopySub`'s payload: thirteen words in this order. `format` and
@@ -1630,6 +1657,8 @@ pub struct TextureCopySub {
     pub type_: u32,
     pub source_format: u32,
     pub source_type: u32,
+    /// The record flag `COPY_FLIP_Y`, not a payload word.
+    pub flip_y: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1662,6 +1691,10 @@ impl<'a> Encoder<'a> {
     }
 
     fn record(&mut self, op: Op, payload: &[u8]) -> Result<(), StreamError> {
+        self.record_flags(op, 0, payload)
+    }
+
+    fn record_flags(&mut self, op: Op, flags: u16, payload: &[u8]) -> Result<(), StreamError> {
         if self.overflowed {
             return Err(StreamError::Overflow);
         }
@@ -1677,7 +1710,7 @@ impl<'a> Encoder<'a> {
         }
         let p = self.pos;
         self.out[p..p + 2].copy_from_slice(&(op as u16).to_le_bytes());
-        self.out[p + 2..p + 4].copy_from_slice(&0u16.to_le_bytes());
+        self.out[p + 2..p + 4].copy_from_slice(&flags.to_le_bytes());
         self.out[p + 4..p + 8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
         self.out[p + 8..end].copy_from_slice(payload);
         self.pos = end;
@@ -1730,6 +1763,7 @@ impl<'a> Encoder<'a> {
         height: u32,
         depth_bits: u8,
         stencil_bits: u8,
+        format: u8,
     ) -> Result<(), StreamError> {
         let mut b = [0u8; 16];
         b[0..4].copy_from_slice(&surface.to_le_bytes());
@@ -1737,6 +1771,7 @@ impl<'a> Encoder<'a> {
         b[8..12].copy_from_slice(&height.to_le_bytes());
         b[12] = depth_bits;
         b[13] = stencil_bits;
+        b[14] = format;
         self.record(Op::SurfaceCreate, &b)
     }
 
@@ -1746,12 +1781,16 @@ impl<'a> Encoder<'a> {
 
     /// A record whose payload is `words`, little-endian.
     fn words(&mut self, op: Op, words: &[u32]) -> Result<(), StreamError> {
+        self.words_flags(op, 0, words)
+    }
+
+    fn words_flags(&mut self, op: Op, flags: u16, words: &[u32]) -> Result<(), StreamError> {
         let mut b = [0u8; MAX_PAYLOAD_SIZE as usize];
         let len = words.len() * 4;
         for (i, w) in words.iter().enumerate() {
             b[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
         }
-        self.record(op, &b[..len])
+        self.record_flags(op, flags, &b[..len])
     }
 
     pub fn texture_create(&mut self, texture: u32, target: u32) -> Result<(), StreamError> {
@@ -1783,7 +1822,7 @@ impl<'a> Encoder<'a> {
             t.texture, t.face, t.level as u32, t.internalformat, t.x as u32, t.y as u32, t.width as u32,
             t.height as u32,
         ];
-        self.words(Op::TextureCopy, &w)
+        self.words_flags(Op::TextureCopy, if t.flip_y { COPY_FLIP_Y } else { 0 }, &w)
     }
 
     pub fn texture_copy_sub(&mut self, t: &TextureCopySub) -> Result<(), StreamError> {
@@ -1791,7 +1830,7 @@ impl<'a> Encoder<'a> {
             t.texture, t.face, t.level as u32, t.xoffset as u32, t.yoffset as u32, t.x as u32, t.y as u32,
             t.width as u32, t.height as u32, t.format, t.type_, t.source_format, t.source_type,
         ];
-        self.words(Op::TextureCopySub, &w)
+        self.words_flags(Op::TextureCopySub, if t.flip_y { COPY_FLIP_Y } else { 0 }, &w)
     }
 
     pub fn texture_param(&mut self, texture: u32, pname: u32, value: u32) -> Result<(), StreamError> {
@@ -1809,8 +1848,8 @@ impl<'a> Encoder<'a> {
             Command::ClearColor { r, g, b, a } => self.clear_color(r, g, b, a),
             Command::Clear { mask } => self.clear(mask),
             Command::ReadPixels { x, y, w, h, buffer } => self.read_pixels(x, y, w, h, buffer),
-            Command::SurfaceCreate { surface, width, height, depth_bits, stencil_bits } => {
-                self.surface_create(surface, width, height, depth_bits, stencil_bits)
+            Command::SurfaceCreate { surface, width, height, depth_bits, stencil_bits, format } => {
+                self.surface_create(surface, width, height, depth_bits, stencil_bits, format)
             }
             Command::SurfaceDestroy { surface } => self.surface_destroy(surface),
             Command::SurfaceBind { surface } => self.surface_bind(surface),
@@ -1981,6 +2020,7 @@ impl<'a> RecordIter<'a> {
             return Err(StreamError::Truncated);
         }
         let op = u16::from_le_bytes([b[0], b[1]]);
+        let flags = u16::from_le_bytes([b[2], b[3]]);
         let len = u32_at(b, 4);
         if len % 4 != 0 {
             return Err(StreamError::Misaligned);
@@ -1996,6 +2036,12 @@ impl<'a> RecordIter<'a> {
             return Err(StreamError::BadLength { op, len });
         }
         let p = &b[RECORD_HEADER_SIZE..total];
+        // Version 18: only the copies take a flag, and only COPY_FLIP_Y.
+        let allowed = if matches!(known, Op::TextureCopy | Op::TextureCopySub) { COPY_FLIP_Y } else { 0 };
+        if flags & !allowed != 0 {
+            return Err(StreamError::BadField { op });
+        }
+        let flip_y = flags & COPY_FLIP_Y != 0;
         let cmd = match known {
             Op::Viewport => Command::Viewport {
                 x: i32_at(p, 0),
@@ -2018,15 +2064,17 @@ impl<'a> RecordIter<'a> {
                 buffer: u32_at(p, 16),
             },
             Op::SurfaceCreate => {
-                if p[14] != 0 || p[15] != 0 {
+                if p[15] != 0 {
                     return Err(StreamError::BadField { op });
                 }
+                // The format byte is checked by the executor (EINVAL).
                 Command::SurfaceCreate {
                     surface: u32_at(p, 0),
                     width: u32_at(p, 4),
                     height: u32_at(p, 8),
                     depth_bits: p[12],
                     stencil_bits: p[13],
+                    format: p[14],
                 }
             }
             Op::SurfaceDestroy => Command::SurfaceDestroy { surface: u32_at(p, 0) },
@@ -2066,6 +2114,7 @@ impl<'a> RecordIter<'a> {
                 y: i32_at(p, 20),
                 width: i32_at(p, 24),
                 height: i32_at(p, 28),
+                flip_y,
             }),
             Op::TextureCopySub => Command::TextureCopySub(TextureCopySub {
                 texture: u32_at(p, 0),
@@ -2081,6 +2130,7 @@ impl<'a> RecordIter<'a> {
                 type_: u32_at(p, 40),
                 source_format: u32_at(p, 44),
                 source_type: u32_at(p, 48),
+                flip_y,
             }),
             Op::TextureParam => {
                 Command::TextureParam { texture: u32_at(p, 0), pname: u32_at(p, 4), value: u32_at(p, 8) }
@@ -2291,7 +2341,7 @@ mod tests {
     fn surface_ops_round_trip() {
         let mut buf = [0u8; 256];
         let mut e = Encoder::new(&mut buf, 3);
-        e.surface_create(5, 16, 8, 0, 0).unwrap();
+        e.surface_create(5, 16, 8, 0, 0, SURFACE_RGBA8).unwrap();
         e.surface_bind(5).unwrap();
         e.surface_bind(0).unwrap();
         e.surface_destroy(5).unwrap();
@@ -2302,7 +2352,7 @@ mod tests {
         assert_eq!(
             cmds,
             vec![
-                Command::SurfaceCreate { surface: 5, width: 16, height: 8, depth_bits: 0, stencil_bits: 0 },
+                Command::SurfaceCreate { surface: 5, width: 16, height: 8, depth_bits: 0, stencil_bits: 0, format: 0 },
                 Command::SurfaceBind { surface: 5 },
                 Command::SurfaceBind { surface: 0 },
                 Command::SurfaceDestroy { surface: 5 },
@@ -2325,14 +2375,18 @@ mod tests {
     fn surface_create_carries_depth_and_stencil_bits() {
         let mut buf = [0u8; 64];
         let mut e = Encoder::new(&mut buf, 3);
-        e.surface_create(5, 16, 8, 24, 8).unwrap();
+        e.surface_create(5, 16, 8, 24, 8, SURFACE_RGB8).unwrap();
         let n = e.finish().unwrap();
         assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 16);
         let cmds: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
-        assert_eq!(cmds, vec![Command::SurfaceCreate { surface: 5, width: 16, height: 8, depth_bits: 24, stencil_bits: 8 }]);
-        // The two bytes after the bit counts are reserved and must be zero.
+        assert_eq!(
+            cmds,
+            vec![Command::SurfaceCreate { surface: 5, width: 16, height: 8, depth_bits: 24, stencil_bits: 8, format: SURFACE_RGB8 }]
+        );
+        // Byte 14 is the format (version 18); byte 15 is reserved and must
+        // be zero.
         let mut bad = buf[..n].to_vec();
-        bad[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 14] = 1;
+        bad[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 15] = 1;
         let r: Vec<_> = decode(&bad).unwrap().records.collect();
         assert_eq!(r, vec![Err(StreamError::BadField { op: Op::SurfaceCreate as u16 })]);
     }
@@ -2430,12 +2484,12 @@ mod tests {
         };
         let copy = TextureCopy {
             texture: 4, face: tex::TEXTURE_2D, level: 2, internalformat: tex::LUMINANCE, x: -1, y: -2, width: 5,
-            height: 6,
+            height: 6, flip_y: false,
         };
         let copy_sub = TextureCopySub {
             texture: 4, face: tex::TEXTURE_2D, level: 0, xoffset: 1, yoffset: 1, x: 7, y: 8, width: 2, height: 2,
             format: tex::LUMINANCE_ALPHA, type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA,
-            source_type: tex::UNSIGNED_SHORT_4_4_4_4,
+            source_type: tex::UNSIGNED_SHORT_4_4_4_4, flip_y: true,
         };
         let commands = [
             Command::TextureCreate { texture: 3, target: tex::TEXTURE_CUBE_MAP },
@@ -2988,7 +3042,46 @@ mod tests {
         let mut v16 = buf[..n].to_vec();
         v16[4..6].copy_from_slice(&16u16.to_le_bytes());
         assert_eq!(decode(&v16).err(), Some(StreamError::BadVersion));
-        assert_eq!(KGPU_STREAM_VERSION, 17);
+    }
+
+    #[test]
+    fn rejects_version_17_stream() {
+        // v18 adds the SurfaceCreate format, COPY_FLIP_Y and the
+        // SurfaceColor detach, which a v17 executor did not know.
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v17 = buf[..n].to_vec();
+        v17[4..6].copy_from_slice(&17u16.to_le_bytes());
+        assert_eq!(decode(&v17).err(), Some(StreamError::BadVersion));
+        assert_eq!(KGPU_STREAM_VERSION, 18);
+    }
+
+    #[test]
+    fn record_flags_only_copy_flip_y_on_copies() {
+        // Version 18: COPY_FLIP_Y round-trips on the two copies; any other
+        // flag, or any flag on another op, is refused.
+        let copy = TextureCopy {
+            texture: 4, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, x: 0, y: 0, width: 2,
+            height: 2, flip_y: true,
+        };
+        let mut buf = [0u8; 128];
+        let mut e = Encoder::new(&mut buf, 9);
+        e.command(&Command::TextureCopy(copy)).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+        let n = e.finish().unwrap();
+        let decoded: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(decoded[0], Command::TextureCopy(copy));
+        let flags_at = STREAM_HEADER_SIZE + 2;
+        assert_eq!(u16::from_le_bytes([buf[flags_at], buf[flags_at + 1]]), COPY_FLIP_Y);
+        let mut other_flag = buf[..n].to_vec();
+        other_flag[flags_at] = 2;
+        let r: Vec<_> = decode(&other_flag).unwrap().records.collect();
+        assert_eq!(r[0], Err(StreamError::BadField { op: Op::TextureCopy as u16 }));
+        let clear_flags = STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + TEXTURE_COPY_PAYLOAD_SIZE as usize + 2;
+        let mut flagged_clear = buf[..n].to_vec();
+        flagged_clear[clear_flags] = 1;
+        let r: Vec<_> = decode(&flagged_clear).unwrap().records.collect();
+        assert_eq!(r[1], Err(StreamError::BadField { op: Op::Clear as u16 }));
     }
 
     #[test]

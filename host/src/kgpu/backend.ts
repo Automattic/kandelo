@@ -20,10 +20,12 @@ export interface KgpuBackend {
   createContext(context: number): number;
   /** Release a context and every surface it still holds. */
   destroyContext(context: number): void;
-  /** Allocate a `width`x`height` RGBA8 surface named `surface` (nonzero,
-   * unique within its context) in the context, with `depthBits` of depth
-   * and `stencilBits` of stencil buffer: 0/0, 24/0 or 24/8. */
-  createSurface(context: number, surface: number, width: number, height: number, depthBits: number, stencilBits: number): number;
+  /** Allocate a `width`x`height` RGBA8 surface (RGB8 if `rgb`, stream
+   * version 18) named `surface` (nonzero, unique within its context) in
+   * the context, with `depthBits` of depth and `stencilBits` of stencil
+   * buffer: 0/0, 24/0 or 24/8. */
+  createSurface(context: number, surface: number, width: number, height: number, depthBits: number, stencilBits: number,
+    rgb: boolean): number;
   /** Release one surface; if it was bound, none is bound. */
   destroySurface(context: number, surface: number): void;
   /** Make `surface` the target of later clears and reads; 0 = none. */
@@ -75,7 +77,7 @@ export interface KgpuBackend {
    * cannot be a blit target and nothing was written; the executor then
    * copies through its own memory (`readPixels`, `textureSubImage`). */
   textureBlitSub(context: number, texture: number, face: number, level: number, xoffset: number, yoffset: number,
-    x: number, y: number, width: number, height: number): number;
+    x: number, y: number, width: number, height: number, flipY: boolean): number;
   /** Set MIN_FILTER, MAG_FILTER, WRAP_S or WRAP_T to a legal value. */
   textureParam(context: number, texture: number, pname: number, value: number): number;
   generateMipmap(context: number, texture: number): number;
@@ -217,7 +219,9 @@ export interface KgpuBackend {
    * that key. */
   surfaceBo(context: number, surface: number, anchor: number, width: number, height: number, rgbOnly: boolean,
     depthBits: number, stencilBits: number): number;
-  /** The window surface's color buffer becomes BO `bo`'s texture. */
+  /** The window surface's color buffer becomes BO `bo`'s texture, or
+   * nothing for `bo` = `SURFACE_COLOR_NONE` (stream version 18: after a
+   * swap, the window holds no BO the display shows). */
   surfaceColor(context: number, surface: number, bo: number): number;
   /** Zero BO `bo` (zero on fault, ruling G4): every channel, with every
    * write mask on and no scissor, restoring what GL held after. */
@@ -349,3 +353,6 @@ export const { ENODEV, EIO, EEXIST, ENOENT, EINVAL, EFAULT, ENOMEM, EPROTO } = E
 /** The executor's ENOTSUP, which Linux and the generated ABI spell
  * EOPNOTSUPP (95). */
 export const ENOTSUP = ERRNO.EOPNOTSUPP;
+/** `surfaceColor`'s detach (kgpu_stream::SURFACE_COLOR_NONE, stream
+ * version 18). */
+export const SURFACE_COLOR_NONE = 0xffff_ffff;

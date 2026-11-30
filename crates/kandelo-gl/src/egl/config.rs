@@ -42,6 +42,12 @@ impl Config {
     pub fn depth_stencil(&self) -> (u8, u8) {
         (self.value(EGL_DEPTH_SIZE) as u8, self.value(EGL_STENCIL_SIZE) as u8)
     }
+
+    /// The color storage its pbuffers have (`SurfaceCreate`'s format,
+    /// stream version 18): RGB8 for a config without alpha.
+    pub fn surface_format(&self) -> u8 {
+        if self.value(EGL_ALPHA_SIZE) == 0 { kgpu_stream::SURFACE_RGB8 } else { kgpu_stream::SURFACE_RGBA8 }
+    }
 }
 
 /// An RGBA8888 pbuffer ES 2.0 config with `depth` and `stencil` bits; its

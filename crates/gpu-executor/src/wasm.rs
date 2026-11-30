@@ -53,6 +53,7 @@ unsafe extern "C" {
         height: u32,
         depth_bits: u32,
         stencil_bits: u32,
+        rgb: u32,
     ) -> i32;
     #[link_name = "destroy_surface"]
     fn import_destroy_surface(context: u32, surface: u32);
@@ -167,6 +168,7 @@ unsafe extern "C" {
         y: i32,
         width: i32,
         height: i32,
+        flip_y: u32,
     ) -> i32;
     /// Reads into `[ptr, ptr+len)` of executor memory.
     #[link_name = "read_rgba8"]
@@ -343,9 +345,10 @@ impl Backend for ImportBackend {
         height: u32,
         depth_bits: u8,
         stencil_bits: u8,
+        rgb: bool,
     ) -> Result<(), i32> {
         let (depth, stencil) = (u32::from(depth_bits), u32::from(stencil_bits));
-        match unsafe { import_create_surface(context, surface, width, height, depth, stencil) } {
+        match unsafe { import_create_surface(context, surface, width, height, depth, stencil, u32::from(rgb)) } {
             0 => Ok(()),
             status => Err(status),
         }
@@ -481,6 +484,7 @@ impl Backend for ImportBackend {
         status(unsafe {
             import_texture_blit_sub(
                 context, t.texture, t.face, t.level, t.xoffset, t.yoffset, t.x, t.y, t.width, t.height,
+                u32::from(t.flip_y),
             )
         })
     }
@@ -660,8 +664,9 @@ impl Backend for ImportBackend {
                 u32::from(stencil_bits))
         })
     }
-    fn surface_color(&mut self, context: u32, surface: u32, bo: u32) -> Result<(), i32> {
-        status(unsafe { import_surface_color(context, surface, bo) })
+    fn surface_color(&mut self, context: u32, surface: u32, bo: Option<u32>) -> Result<(), i32> {
+        // The import names a detach by SURFACE_COLOR_NONE, as the stream does.
+        status(unsafe { import_surface_color(context, surface, bo.unwrap_or(kgpu_stream::SURFACE_COLOR_NONE)) })
     }
     fn zero_bo(&mut self, bo: u32) -> Result<(), i32> {
         status(unsafe { import_zero_bo(bo) })
