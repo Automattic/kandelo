@@ -8301,15 +8301,26 @@ into and samples.
   the relation, a re-specified sibling being a fresh object (OES_EGL_image's
   orphaning). `GenerateMipmap` on a sibling is `EINVAL`, since its levels
   would live in the BO's shared texture.
+- **Framebuffers follow storage (Task 7 review C1).** A sibling relation
+  that begins or ends changes the platform object behind a texture or
+  renderbuffer, while GL's framebuffer attachments name platform objects.
+  So after any command that changes it (`TextureFromBo`,
+  `RenderbufferFromBo`, or re-specifying a sibling), the executor emits a
+  `FramebufferAttach` at every framebuffer point that names the object,
+  as it emits detaches before a destroy, and GL renders into exactly what
+  the executor's model says. Re-specifying a plain object keeps its
+  platform object and attaches nothing again.
 - **Listing (G9).** Every command that touches a BO-backed object needs
   that BO in its submission's table, checked at planning before anything
   runs, else `EACCES` faults the context: binding a window (its anchor and
   color), drawing or clearing into one or into a framebuffer object with a
   sibling attached (WRITE), reading or copying from one, binding,
   attaching, sampling (any unit's 2D texture at a draw) or setting the
-  parameters of a sibling, and uploading or copying into one (WRITE). So
-  the kernel holds every BO a command can reach for as long as the
-  command can run (review focus 5).
+  parameters of a sibling, and uploading or copying into one (WRITE).
+  After a sibling relation changes, the framebuffers that hold the object
+  are attached again (above), so the BO a command reaches through GL is
+  always one the model names, and the kernel holds every BO a command can
+  reach for as long as the command can run (review focus 5).
 - **Zero on fault (G4, review C1).** Planning also finds the BOs each
   stream writes, once per stream, so a draw into a listed BO costs what any
   other draw does: the crossing bench's `pairsListedBo` variant measured

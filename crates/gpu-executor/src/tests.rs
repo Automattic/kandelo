@@ -3998,3 +3998,99 @@ fn zero_failure_faults_device() {
     assert!(exec.device_faulted());
     assert!(exec.backend().diags.iter().any(|d| d.contains("zeroing")), "{:?}", exec.backend().diags);
 }
+
+// --- Task 7 review C1: framebuffers follow a sibling's storage ---
+
+const FRAMEBUFFER: u32 = 11;
+const RB_SIBLING: u32 = 12;
+
+/// The attach of the color point of `FRAMEBUFFER` to `name` of `kind`.
+fn color_attach(kind: u32, name: u32) -> Call {
+    let target = if kind == fb::TEXTURE { tex::TEXTURE_2D } else { fb::RENDERBUFFER };
+    Call::FramebufferAttach { context: 1, attach: kgpu_stream::FramebufferAttach {
+        framebuffer: FRAMEBUFFER, attachment: fb::COLOR_ATTACHMENT0, kind, name, target, level: 0 } }
+}
+
+/// The calls a stream of `commands` made, with BO entry 1 naming BO 3
+/// at `access`, after the device setup.
+fn sibling_calls(commands: &[Command], access: u32) -> (Vec<Call>, Vec<Completion>) {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3]);
+    let before = exec.backend().calls.len();
+    let s = encode_for(1, commands);
+    let done = handle(&mut exec, &submit_listing(1, 10, &s, &[(access, 3)]), &s);
+    (exec.backend().calls[before..].to_vec(), done)
+}
+
+fn plain_image(texture: u32) -> Command {
+    Command::TextureImage(kgpu_stream::TextureImage {
+        texture, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA, width: 1, height: 1,
+        format: tex::RGBA, type_: tex::UNSIGNED_BYTE, buffer: tex::NO_BUFFER,
+    })
+}
+
+#[test]
+fn respecified_sibling_is_reattached_where_attached() {
+    // C1: re-specifying an attached sibling gives it storage of its own
+    // (orphaning), so every framebuffer point that names it is attached
+    // again, after the re-specification, from the executor: GL would
+    // otherwise keep the BO's texture attached there.
+    let rw = KGPU_ACCESS_READ | KGPU_ACCESS_WRITE;
+    let (calls, done) = sibling_calls(&[
+        Command::TextureCreate { texture: SIBLING, target: tex::TEXTURE_2D },
+        Command::TextureFromBo { texture: SIBLING, buffer: 1 },
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::TEXTURE, SIBLING, tex::TEXTURE_2D),
+        plain_image(SIBLING),
+    ], rw);
+    assert_eq!(done, vec![]);
+    let image = calls.iter().position(|c| matches!(c, Call::TextureImage { .. })).unwrap();
+    let attaches: Vec<usize> = calls.iter().enumerate().filter(|(_, c)| **c == color_attach(fb::TEXTURE, SIBLING)).map(|(i, _)| i).collect();
+    assert_eq!(attaches.len(), 2, "{calls:?}");
+    assert!(attaches[1] > image, "re-attached after the re-specification");
+    // A renderbuffer sibling re-specified by storage, likewise.
+    let (calls, done) = sibling_calls(&[
+        rb_create(RB_SIBLING),
+        Command::RenderbufferFromBo { renderbuffer: RB_SIBLING, buffer: 1 },
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, RB_SIBLING, fb::RENDERBUFFER),
+        rb_storage(RB_SIBLING, fb::RGBA8, 4, 4),
+    ], rw);
+    assert_eq!(done, vec![]);
+    let storage = calls.iter().position(|c| matches!(c, Call::RenderbufferStorage { .. })).unwrap();
+    let attaches: Vec<usize> = calls.iter().enumerate().filter(|(_, c)| **c == color_attach(fb::RENDERBUFFER, RB_SIBLING)).map(|(i, _)| i).collect();
+    assert_eq!(attaches.len(), 2, "{calls:?}");
+    assert!(attaches[1] > storage);
+    // A texture that never was a sibling keeps its WebGL object across a
+    // re-specification: nothing is attached again.
+    let (calls, _) = sibling_calls(&[
+        Command::TextureCreate { texture: SIBLING, target: tex::TEXTURE_2D },
+        plain_image(SIBLING),
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::TEXTURE, SIBLING, tex::TEXTURE_2D),
+        plain_image(SIBLING),
+    ], rw);
+    assert_eq!(calls.iter().filter(|c| **c == color_attach(fb::TEXTURE, SIBLING)).count(), 1);
+}
+
+#[test]
+fn texture_from_bo_on_attached_texture_reattaches_and_writes() {
+    // C1, the reverse case: an attached texture made a sibling renders
+    // into the BO from then on, so it is attached again after
+    // `TextureFromBo`; GL binds the framebuffer to attach, so the BO is a
+    // write of the run and needs WRITE.
+    let commands = [
+        Command::TextureCreate { texture: SIBLING, target: tex::TEXTURE_2D },
+        plain_image(SIBLING),
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::TEXTURE, SIBLING, tex::TEXTURE_2D),
+        Command::TextureFromBo { texture: SIBLING, buffer: 1 },
+    ];
+    let (calls, done) = sibling_calls(&commands, KGPU_ACCESS_READ | KGPU_ACCESS_WRITE);
+    assert_eq!(done, vec![]);
+    let from = calls.iter().position(|c| matches!(c, Call::TextureFromBo { .. })).unwrap();
+    assert!(calls[from..].contains(&color_attach(fb::TEXTURE, SIBLING)), "{calls:?}");
+    let (_, done) = sibling_calls(&commands, KGPU_ACCESS_READ);
+    assert_eq!(done, vec![completion(CompletionKind::ContextLost, 1, 10, EACCES)]);
+}

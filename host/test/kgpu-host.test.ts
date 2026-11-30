@@ -1025,6 +1025,62 @@ describe('kgpu run checks', () => {
   }, 120_000);
 
   const ELEMENT_ARRAY_BUFFER = 0x8893, UNSIGNED_SHORT = 0x1403, RGBA4 = 0x8056, NO_SOURCE = 0xffff_ffff;
+  /** B samples a sibling of BO `bo` (listed READ at entry 6) and reads
+   * its surface back: the BO's contents as B sees them. */
+  async function sampledByB(w: Awaited<ReturnType<typeof shellOverDouble>>, B: number, bo: number) {
+    const S = 9;
+    const seq = w.submit(B, [
+      [9, [S, TEXTURE_2D]], [OP_TEXTURE_FROM_BO, [S, 6]], [15, [S, MIN_FILTER, NEAREST]], [37, [0, TEXTURE_2D, S]],
+      ...w.drawAndRead,
+    ], [[KGPU_ACCESS_READ, bo]]);
+    const done = await w.pump();
+    expect(done.filter(c => c[1] === B)).toEqual([[KGPU_COMPLETION_RETIRED, B, seq, 0, w.posted.length]]);
+    return [...w.posted.at(-1).bytes];
+  }
+
+  it('respecified_sibling_no_longer_renders_into_its_bo', async () => {
+    // Task 7 review C1: A attaches a sibling of BO 5 to framebuffer F,
+    // then re-specifies it, which gives it storage of its own. A's clear
+    // of F lands in that storage: the BO is unchanged.
+    const w = await shellOverDouble();
+    const A = 1, B = 2, S = 9, F = 7;
+    w.boCreate(5, 4, 4);
+    w.create(A); w.create(B);
+    w.submit(A, w.setup(A, 0x11));
+    w.submit(B, w.setup(B, 0xa5));
+    await w.pump();
+    const aSeq = w.submit(A, [
+      [9, [S, TEXTURE_2D]], [OP_TEXTURE_FROM_BO, [S, 6]],
+      [OP_FRAMEBUFFER_CREATE, [F]], [OP_FRAMEBUFFER_ATTACH, [F, COLOR_ATTACHMENT0, TEXTURE, S, TEXTURE_2D, 0]],
+      [11, [S, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, NO_SOURCE]],
+      [OP_FRAMEBUFFER_BIND, [F]], [OP_CLEAR_COLOR, [f32(1), f32(0), f32(0), f32(1)]], [OP_CLEAR, [COLOR_BIT]],
+    ], [[KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 5]]);
+    expect((await w.pump()).filter(c => c[1] === A)).toEqual([[KGPU_COMPLETION_RETIRED, A, aSeq, 0, 0]]);
+    expect(await sampledByB(w, B, 5)).toEqual(new Array(64).fill(0));
+    w.close();
+  }, 120_000);
+
+  it('texture_from_bo_on_an_attached_texture_renders_into_the_bo', async () => {
+    // Task 7 review C1, the reverse case: an attached texture made a
+    // sibling of BO 5 renders into the BO, not into its old storage.
+    const w = await shellOverDouble();
+    const A = 1, B = 2, S = 9, F = 7;
+    w.boCreate(5, 4, 4);
+    w.create(A); w.create(B);
+    w.submit(A, w.setup(A, 0x11));
+    w.submit(B, w.setup(B, 0xa5));
+    await w.pump();
+    const aSeq = w.submit(A, [
+      [9, [S, TEXTURE_2D]], [11, [S, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, NO_SOURCE]],
+      [OP_FRAMEBUFFER_CREATE, [F]], [OP_FRAMEBUFFER_ATTACH, [F, COLOR_ATTACHMENT0, TEXTURE, S, TEXTURE_2D, 0]],
+      [OP_TEXTURE_FROM_BO, [S, 6]],
+      [OP_FRAMEBUFFER_BIND, [F]], [OP_CLEAR_COLOR, [f32(1), f32(0), f32(0), f32(1)]], [OP_CLEAR, [COLOR_BIT]],
+    ], [[KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 5]]);
+    expect((await w.pump()).filter(c => c[1] === A)).toEqual([[KGPU_COMPLETION_RETIRED, A, aSeq, 0, 0]]);
+    expect(await sampledByB(w, B, 5)).toEqual(new Array(16).fill([255, 0, 0, 255]).flat());
+    w.close();
+  }, 120_000);
+
 
   it('refused_element_bind_leaks_nothing', async () => {
     // Task 3 review I1: element twins are stored through one upload vertex

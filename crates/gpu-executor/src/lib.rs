@@ -507,12 +507,7 @@ fn target_bos(
     plan: &BoPlan<'_>,
 ) -> Result<(Option<u32>, Option<u32>), i32> {
     if framebuffers.bound != 0 {
-        let color = match framebuffers.objects.get(&framebuffers.bound).and_then(|points| points[0]) {
-            Some((fb::TEXTURE, name)) => plan.siblings.textures.get(&name).copied(),
-            Some((fb::RENDERBUFFER, name)) => plan.siblings.renderbuffers.get(&name).copied(),
-            _ => None,
-        };
-        return Ok((color, None));
+        return Ok((framebuffer_color_bo(framebuffers, plan, framebuffers.bound), None));
     }
     match plan.bo_surfaces.get(&surfaces.bound) {
         Some(BoSurface { color: None, .. }) => Err(EINVAL),
@@ -913,6 +908,78 @@ fn detach_everywhere(framebuffers: &mut Cow<'_, Framebuffers>, kind: u32, name: 
         }));
     }
     Ok(())
+}
+
+/// The texture or renderbuffer whose storage `command` may replace, as
+/// (`fb::TEXTURE` or `fb::RENDERBUFFER`, name): a (re-)specification, or
+/// making it an EGLImage sibling.
+fn storage_object(command: &Command) -> Option<(u32, u32)> {
+    match *command {
+        Command::TextureImage(TextureImage { texture, .. })
+        | Command::TextureCopy(kgpu_stream::TextureCopy { texture, .. })
+        | Command::TextureFromBo { texture, .. } => Some((fb::TEXTURE, texture)),
+        Command::RenderbufferStorage { renderbuffer, .. } | Command::RenderbufferFromBo { renderbuffer, .. } => {
+            Some((fb::RENDERBUFFER, renderbuffer))
+        }
+        _ => None,
+    }
+}
+
+/// The BO `object` is a sibling of, as the plan leaves it.
+fn sibling_bo(plan: &BoPlan<'_>, (kind, name): (u32, u32)) -> Option<u32> {
+    if kind == fb::TEXTURE { plan.siblings.textures.get(&name) } else { plan.siblings.renderbuffers.get(&name) }.copied()
+}
+
+/// `object`'s storage object changed (Task 7 review C1): it became a
+/// sibling of `bo`, or an orphaned one with storage of its own, so the
+/// platform object behind it is another one. GL's framebuffer attachments
+/// name the platform object, so every framebuffer point that holds
+/// `object` is attached again after the change, as `detach_everywhere`
+/// detaches before a destroy, and the executor's model and GL agree on
+/// what each framebuffer renders into. Attaching binds the framebuffer in
+/// GL, so a sibling attached again is a write of the run.
+/// Only a sibling relation changes the platform object: re-specifying a
+/// plain texture or renderbuffer keeps it.
+fn reattach_everywhere(
+    framebuffers: &Framebuffers,
+    (kind, name): (u32, u32),
+    bo: Option<u32>,
+    view: &SubmissionView<'_>,
+    plan: &mut BoPlan<'_>,
+    out: &mut Vec<Command>,
+) -> Result<(), i32> {
+    let target = if kind == fb::TEXTURE { tex::TEXTURE_2D } else { fb::RENDERBUFFER };
+    for (&framebuffer, points) in &framebuffers.objects {
+        for (i, attached) in points.iter().enumerate() {
+            if *attached != Some((kind, name)) {
+                continue;
+            }
+            if let Some(bo) = bo {
+                listed(view, bo, true)?;
+                plan.wrote(bo)?;
+            }
+            out.try_reserve(1).map_err(|_| ENOMEM)?;
+            out.push(Command::FramebufferAttach(kgpu_stream::FramebufferAttach {
+                framebuffer,
+                attachment: fb::ATTACHMENTS[i],
+                kind,
+                name,
+                target,
+                level: 0,
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// The color BO of framebuffer object `framebuffer`, if a sibling is
+/// attached at its color point.
+fn framebuffer_color_bo(framebuffers: &Framebuffers, plan: &BoPlan<'_>, framebuffer: u32) -> Option<u32> {
+    match framebuffers.objects.get(&framebuffer).and_then(|points| points[0]) {
+        Some((fb::TEXTURE, name)) => plan.siblings.textures.get(&name).copied(),
+        Some((fb::RENDERBUFFER, name)) => plan.siblings.renderbuffers.get(&name).copied(),
+        _ => None,
+    }
 }
 
 /// Check one renderbuffer or framebuffer command against the tables and
@@ -2797,9 +2864,17 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live, bos: &BTreeMap<u3
         apply_buffer(&mut buffers, &command)?;
         apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, &mut commands)?;
         apply_program(&mut programs, view, &command, &mut interface_bytes)?;
+        let storage = storage_object(&command);
+        let before = storage.map(|object| sibling_bo(&bo_plan, object));
         apply_bo(&mut bo_plan, view, &command, bos, &surfaces, &textures, &renderbuffers, &framebuffers)?;
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
+        if let (Some(object), Some(before)) = (storage, before) {
+            let after = sibling_bo(&bo_plan, object);
+            if after != before {
+                reattach_everywhere(&framebuffers, object, after, view, &mut bo_plan, &mut commands)?;
+            }
+        }
         at += RECORD_HEADER_SIZE + command_op(&command).payload_size() as usize;
     }
     Ok(Planned {
