@@ -979,8 +979,8 @@ describe("WebGL 2 backend", () => {
     const backend = createWebgl2Backend(context);
     expect(backend.createContext(1)).toBe(0);
     expect(backend.createSurface(1, 1, 2, 2, 0, 0, false)).toBe(0);
-    expect(backend.createSurface(1, 2, 2, 2, 24, 0)).toBe(0);
-    expect(backend.createSurface(1, 3, 2, 2, 24, 8)).toBe(0);
+    expect(backend.createSurface(1, 2, 2, 2, 24, 0, false)).toBe(0);
+    expect(backend.createSurface(1, 3, 2, 2, 24, 8, false)).toBe(0);
     // RGBA8 for each, then DEPTH_COMPONENT24 and DEPTH24_STENCIL8.
     expect(storage.map(s => s.format)).toEqual([RGBA8, RGBA8, DEPTH_COMPONENT24, RGBA8, DEPTH24_STENCIL8]);
     backend.bindSurface(1, 3);
@@ -998,7 +998,7 @@ describe("WebGL 2 backend", () => {
     backend.clear(1, 0x100);
     expect(Array.from(depthStencil.depth!)).toEqual([0.25, 0.25, 0.25, 0.25]);
     // The executor never asks for another size, but the backend refuses one.
-    expect(backend.createSurface(1, 4, 2, 2, 16, 0)).toBe(-EINVAL);
+    expect(backend.createSurface(1, 4, 2, 2, 16, 0, false)).toBe(-EINVAL);
   });
 
   it("answers the renderer's parameters, one component at a time", () => {
@@ -1553,7 +1553,7 @@ describe("WebGL 2 backend", () => {
     const quad = bytes([-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1], "f");
     for (const [c, color] of [[1, [1, 0, 0, 1]], [2, [0, 0, 1, 1]]] as const) {
       expect(backend.createContext(c)).toBe(0);
-      expect(backend.createSurface(c, 1, 4, 4, 0, 0)).toBe(0);
+      expect(backend.createSurface(c, 1, 4, 4, 0, 0, false)).toBe(0);
       backend.bindSurface(c, 1);
       backend.viewport(c, 0, 0, 4, 4);
       expect(backend.createProgram(c, 5, PASS_VS, UNIFORM_FS, [[0, "_ka_pos"]], [[0, "_ku_color"]])).toBe(0);
@@ -1732,7 +1732,7 @@ describe("WebGL 2 backend", () => {
     const backend = createWebgl2Backend(context);
     expect(backend.createContext(1)).toBe(0);
     expect(backend.createContext(2)).toBe(0);
-    for (const name of [1, 2, 3]) expect(backend.createSurface(1, name, 1, 1, 0, 0)).toBe(0);
+    for (const name of [1, 2, 3]) expect(backend.createSurface(1, name, 1, 1, 0, 0, false)).toBe(0);
     expect(backend.createSurface(2, 1, 1, 1, 0, 0, false)).toBe(0);
     backend.bindSurface(2, 1);
     backend.destroyContext(1);

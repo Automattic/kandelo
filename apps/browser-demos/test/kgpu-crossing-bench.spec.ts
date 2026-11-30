@@ -135,8 +135,8 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                 kgpu_backend: {
                     create_context: (ctx: number) => backend.createContext(ctx >>> 0),
                     destroy_context: (ctx: number) => backend.destroyContext(ctx >>> 0),
-                    create_surface: (ctx: number, sf: number, w: number, h: number, d: number, st: number) =>
-                        backend.createSurface(ctx >>> 0, sf >>> 0, w >>> 0, h >>> 0, d >>> 0, st >>> 0),
+                    create_surface: (ctx: number, sf: number, w: number, h: number, d: number, st: number, rgb: number) =>
+                        backend.createSurface(ctx >>> 0, sf >>> 0, w >>> 0, h >>> 0, d >>> 0, st >>> 0, rgb !== 0),
                     destroy_surface: (ctx: number, sf: number) => backend.destroySurface(ctx >>> 0, sf >>> 0),
                     bind_surface: (ctx: number, sf: number) => backend.bindSurface(ctx >>> 0, sf >>> 0),
                     viewport: (ctx: number, x: number, y: number, w: number, h: number) => backend.viewport(ctx >>> 0, x, y, w, h),
