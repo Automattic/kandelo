@@ -1937,10 +1937,11 @@ impl ProcessTable {
     /// interface (R11): the kernel's check is authoritative whatever the
     /// import prechecked.
     ///
-    /// An op that would park its caller on the host's blocking retry
+    /// A v2 op that would park its caller on the host's blocking retry
     /// (`EAGAIN`: a submission waiting for another source's fence, ruling
     /// G8, or for outbox room, R13) answers `EINTR` instead while a caught
-    /// signal is pending for the caller (`interrupt_host_park`).
+    /// signal is pending for the caller (`interrupt_host_park`). A v1 op
+    /// keeps its park.
     pub fn kgpu_request(
         &mut self,
         host: &mut dyn HostIO,
@@ -1956,7 +1957,14 @@ impl ProcessTable {
         let was_empty = self.kgpu_parts().0.queue.is_empty();
         let result = self.kgpu_dispatch(host, pid, tid, interface, op, arg);
         self.kgpu_kick_if_filled(&*host, was_empty);
-        self.interrupt_host_park(pid, tid, result)
+        match interface {
+            KgpuInterface::V2 => self.interrupt_host_park(pid, tid, result),
+            // v1 stays as it shipped (ruling G7, Task 8b review M1): it
+            // parks only for outbox room, its callers treat any negative
+            // answer as failure and run no signal checkpoint, and its
+            // errno list has no EINTR. So its park is never interrupted.
+            KgpuInterface::V1 => result,
+        }
     }
 
     /// Decide, in the kernel, whether a caught signal ends a kgpu call the
@@ -3057,6 +3065,30 @@ mod tests {
         );
         // A caught signal while the host waits to retry is the host's EINTR,
         // with nothing to undo in the kernel.
+    }
+
+    #[test]
+    fn v1_outbox_park_ignores_a_caught_signal() {
+        // Task 8b review M1 (ruling G7): defect D1's interruption is v2's.
+        // v1 parks only for outbox room, and keeps that park while a caught
+        // signal is pending, as it did before v2 existed.
+        use crate::signal::{SignalAction, SignalHandler};
+        use wasm_posix_shared::signal::SIGUSR1;
+        let mut f = grouped();
+        let context = f.create();
+        fill_outbox(&mut f, context);
+        let pid = f.pid;
+        let proc = f.table.get_mut(pid).unwrap();
+        proc.signals
+            .set_action(SIGUSR1, SignalAction { handler: SignalHandler::Handler(1), ..SignalAction::default() })
+            .unwrap();
+        proc.raise_signal(SIGUSR1);
+        assert!(crate::wait_park::signal_targets_task(f.table.get(pid).unwrap(), pid));
+        assert_eq!(
+            f.submit(context, abi::KGPU_MAX_BUFFERS).0,
+            Err(Errno::EAGAIN),
+            "v1 keeps its park"
+        );
     }
 
     #[test]

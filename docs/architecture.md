@@ -8243,9 +8243,11 @@ storage the executor holds, not a texture of the kernel worker's
   outbox and every other submission go on. The wait is interruptible
   (Task 6 review I2, ruled 2026-11-30), as a Linux driver's CPU wait on a
   reservation is (`dma_resv_wait_timeout(intr=true)`, ending the ioctl
-  with `-ERESTARTSYS`). The kernel decides it: every kgpu op that would
-  answer `EAGAIN` answers `EINTR` instead while a caught signal is
-  pending for the caller, with the targeting kernel-owned parks use
+  with `-ERESTARTSYS`). The kernel decides it: every `kandelo.kgpu.v2`
+  op that would answer `EAGAIN` answers `EINTR` instead while a caught
+  signal is pending for the caller (v1, which parks only for outbox room
+  and whose callers run no signal checkpoint, keeps its park unchanged,
+  ruling G7), with the targeting kernel-owned parks use
   (`ProcessTable::interrupt_host_park`, `wait_park::signal_targets_task`).
   WHY not the host's retry, which ends an ordinary syscall's park once it
   dequeues a handler: the kgpu import is completed by the process
