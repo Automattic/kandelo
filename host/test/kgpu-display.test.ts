@@ -18,8 +18,8 @@ const root = resolve(import.meta.dirname, '../..');
 let directory: string, image: string;
 
 /** Build `source` the normal way and convert it to a memory-group module. */
-function grouped(source: URL): Uint8Array {
-  const fixture = compileSdkFixture(source, [], { forkInstrument: true });
+function grouped(source: URL, linkArgs: string[] = []): Uint8Array {
+  const fixture = compileSdkFixture(source, linkArgs, { forkInstrument: true });
   try {
     const out = fixture.programPath + '.grouped.wasm';
     execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
@@ -37,6 +37,8 @@ beforeAll(async () => {
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-kms-dumb', grouped(new URL('../../programs/kgpu-kms-dumb.c', import.meta.url)), 0o755);
+    fs.writeFile('/bin/kgpu-park-signal', grouped(new URL('./fixtures/kgpu-park-signal.c', import.meta.url),
+      [`-I${join(root, 'crates/kgpu-stream/include')}`]), 0o755);
     writeFileSync(image, await fs.saveImage());
   } finally { fs.reset(); }
 }, 300_000);
@@ -44,12 +46,15 @@ afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true
 
 /** One scenario of `fixtures/kgpu-host-worker.ts` on a display machine
  * with no renderer (ruling G13). */
-async function scenario(name: string, extra: Record<string, unknown> = {}): Promise<any> {
+async function scenario(name: string, extra: Record<string, unknown> = {}, renderer: 'webgl2' | 'null' = 'null'): Promise<any> {
   const registration = new URL('../node_modules/tsx/dist/esm/api/index.mjs', import.meta.url).href;
   const entry = new URL('./fixtures/kgpu-host-worker.ts', import.meta.url).href;
   const worker = new Worker(`import{register}from ${JSON.stringify(registration)};register();await import(${JSON.stringify(entry)});`, {
     eval: true,
-    workerData: { scenario: name, renderer: 'null', image, program: '/bin/kgpu-kms-dumb', kernel: resolveBinary('kernel.wasm'), ...extra },
+    workerData: {
+      scenario: name, renderer, image, program: '/bin/kgpu-kms-dumb', kernel: resolveBinary('kernel.wasm'),
+      webgl2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href, ...extra,
+    },
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -111,6 +116,37 @@ describe('kgpu display machine', () => {
     expect(r.flipsWhenDown).toBeLessThan(240);
     expect(r.status.resets).toBe(4);
     expect(r.status.state).toBe('down');
+  }, 240_000);
+});
+
+describe('a submission parked on a KMS out-fence', () => {
+  // Task 7 review M6 (rulings F18 and G8): the park is interruptible, and
+  // nothing commits before it. The GPU worker sends no vblanks here, so
+  // the flip's out-fence, the BO's writer, stays pending.
+  //
+  // KNOWN DEFECT (found by these tests, 2026-11-30): a caught signal never
+  // reaches a task parked in a kgpu submit. The handler does not run, the
+  // call stays parked (no EINTR without SA_RESTART), and only SIGKILL ends
+  // it. The kernel side is tested natively
+  // (`interrupted_submit_park_commits_nothing_and_reexecutes_once`); the
+  // host's blocking retry of the kgpu extension request is what fails.
+  // `it.fails` keeps the suite truthful: these turn red once it is fixed,
+  // and the marker comes off then.
+  it.fails('parked_submit_without_sa_restart_answers_eintr', async () => {
+    const r = await scenario('run-display-novblank', { program: '/bin/kgpu-park-signal', args: ['eintr'] }, 'webgl2');
+    // (Today the program never returns, and the fixture's 60 s exit wait
+    // throws.)
+    expect(r.outputs[0], JSON.stringify(r)).toBe('parking\nhandler\nsubmit -4\n');
+    expect(r.code).toBe(0);
+  }, 240_000);
+
+  it.fails('parked_submit_with_sa_restart_reparks_until_sigkill', async () => {
+    const r = await scenario('run-display-novblank', { program: '/bin/kgpu-park-signal', args: ['restart'] }, 'webgl2');
+    // The handler ran and the call was re-executed rather than answered:
+    // it parked again, until SIGKILL ended the process.
+    expect(r.outputs[0], JSON.stringify(r)).toBe('parking\nhandler\n');
+    expect(r.code, JSON.stringify(r)).not.toBe(0);
+    expect(r.code, JSON.stringify(r)).not.toBe(1);
   }, 240_000);
 });
 

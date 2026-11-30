@@ -26,7 +26,7 @@ const { scenario, renderer } = workerData as { scenario: string; renderer: 'webg
 const program: string = workerData.program ?? '/bin/kgpu-host';
 const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie', 'robust-crash', 'bo-crash'].includes(scenario);
 /** Scenarios on a kgpu display machine (Rust GPU slice 5 ruling G1). */
-const display = ['bo-crash', 'display-attach', 'run-display', 'display-down'].includes(scenario);
+const display = ['bo-crash', 'display-attach', 'run-display', 'display-down', 'run-display-novblank'].includes(scenario);
 /** The `display-down` scenario (slice 5 Task 8a) kills every GPU worker
  * the kernel starts, so it keeps each one. */
 const workers: WorkerHandle[] = [];
@@ -96,7 +96,10 @@ async function execute() {
   const exits = new Map<number, (code: number) => void>();
   // The Node kernel worker's own configuration, with the factory standing
   // in for the embedder's and the GPU worker wrapped for holding.
-  const kgpu = { ...nodeKgpuConfig(renderer === 'webgl2' ? workerData.webgl2Factory : undefined, display), createWorker: createGpuWorker };
+  const kgpu = { ...nodeKgpuConfig(renderer === 'webgl2' ? workerData.webgl2Factory : undefined, display), createWorker: createGpuWorker,
+    // `run-display-novblank`: the GPU worker sends no vblanks, so a flip
+    // and its out-fence stay pending (slice 5 Task 7 review M6).
+    ...(scenario === 'run-display-novblank' ? { testHooks: { stopVblanks: true } } : {}) };
   const kernel = new CentralizedKernelWorker({
     maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024, kgpu,
   }, new NodePlatformIO(), {
@@ -169,8 +172,8 @@ async function execute() {
 
   note(scenario);
   const result: Record<string, unknown> = {};
-  if (scenario === 'run' || scenario === 'run-display') {
-    const p = await launch();
+  if (scenario === 'run' || scenario === 'run-display' || scenario === 'run-display-novblank') {
+    const p = await launch(...(workerData.args ?? []));
     result.code = await within(p.exited, 60_000, 'exit');
     result.stdout = p.out();
     // A program that forks prints from each process; the launched one
