@@ -29,5 +29,11 @@ describe("dri kms page-flip → vblank event round-trip", () => {
       expect(parseInt(m![4], 10)).toBeGreaterThanOrEqual(1);
       expect(parseInt(m![5], 10)).toBe(1);
     },
+    // WHY 30 s: booting the Node kernel worker (NodeKernelHost.init) takes
+    // about 6 s on a development machine, past vitest's 5 s default, while
+    // the program's flip round trip takes about 0.1 s (measured
+    // 2026-11-30). The sibling worker-thread KMS tests (dri-kms-cursor,
+    // dri-kms-modes) have carried 30 s and longer for the same boot.
+    30_000,
   );
 });
