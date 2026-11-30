@@ -97,4 +97,66 @@ describe('kgpu WebGL 2 backend: EGLImage storage', () => {
     expect(lods[0]!.slice(1)).toEqual([TEXTURE_MAX_LOD, 0]);
     expect((lods[0]![0] as { params: Map<number, number> }).params.get(TEXTURE_MAX_LOD)).toBe(0);
   });
+
+  it('each_shared_object_is_deleted_exactly_once', () => {
+    // Task 12 review I3: the image, its source and each sibling hold the
+    // shared WebGL object; whichever lets go last deletes it, once, across
+    // every way a holder goes.
+    const t = counted(), b = t.backend;
+    b.createContext(1); b.createContext(2);
+    // Source deleted, image destroyed, one sibling orphaned, the last
+    // sibling destroyed.
+    const t3 = texture4(t, 1, 3);
+    expect(b.imageCreate(1, 100, TEXTURE, 3, TEXTURE_2D, 0, 4, 4, RGBA, UNSIGNED_BYTE)).toBe(0);
+    const [own9] = t.during(() => b.createTexture(2, 9, TEXTURE_2D));
+    expect(b.textureFromImage(2, 9, 100)).toBe(0);
+    expect(t.deleted(own9)).toBe(1);
+    expect(b.createTexture(2, 10, TEXTURE_2D)).toBe(0);
+    expect(b.textureFromImage(2, 10, 100)).toBe(0);
+    b.destroyTexture(1, 3);
+    b.imageDestroy(100);
+    const [fresh9] = t.during(() => b.textureImage(2, 9, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, null));
+    expect(fresh9).toBeDefined();
+    expect(t.deleted(t3)).toBe(0);
+    b.destroyTexture(2, 10);
+    expect(t.deleted(t3)).toBe(1);
+    // A source orphaned with a level kept: its old storage stays with the
+    // image and the sibling until the run ends and both let go.
+    const t4 = texture4(t, 1, 4);
+    expect(b.textureImage(1, 4, TEXTURE_2D, 1, RGBA, 2, 2, RGBA, UNSIGNED_BYTE, null)).toBe(0);
+    expect(b.imageCreate(1, 101, TEXTURE, 4, TEXTURE_2D, 0, 4, 4, RGBA, UNSIGNED_BYTE)).toBe(0);
+    expect(b.createTexture(2, 11, TEXTURE_2D)).toBe(0);
+    expect(b.textureFromImage(2, 11, 101)).toBe(0);
+    const [fresh4] = t.during(() => b.textureOrphan(1, 4));
+    expect(b.textureKeep(1, 4, TEXTURE_2D, 1, 2, 2, RGBA, UNSIGNED_BYTE)).toBe(0);
+    b.releaseBindings();
+    b.imageDestroy(101);
+    expect(t.deleted(t4)).toBe(0);
+    b.destroyTexture(2, 11);
+    expect(t.deleted(t4)).toBe(1);
+    expect(t.deleted(fresh4)).toBe(0);
+    // A color renderbuffer's image: moved into a texture that the image,
+    // the renderbuffer and a sibling in the other context share.
+    expect(b.createRenderbuffer(1, 5)).toBe(0);
+    expect(b.renderbufferStorage(1, 5, RGBA4, 4, 4)).toBe(0);
+    const [moved] = t.during(() => b.imageCreate(1, 102, RENDERBUFFER, 5, 0, 0, 4, 4, RGBA4, 0));
+    expect(b.createTexture(2, 12, TEXTURE_2D)).toBe(0);
+    expect(b.textureFromImage(2, 12, 102)).toBe(0);
+    b.imageDestroy(102);
+    b.destroyRenderbuffer(1, 5);
+    expect(t.deleted(moved)).toBe(0);
+    // Context destroyed: a source and a sibling in another context.
+    const t20 = texture4(t, 1, 20);
+    expect(b.imageCreate(1, 104, TEXTURE, 20, TEXTURE_2D, 0, 4, 4, RGBA, UNSIGNED_BYTE)).toBe(0);
+    expect(b.createTexture(2, 21, TEXTURE_2D)).toBe(0);
+    expect(b.textureFromImage(2, 21, 104)).toBe(0);
+    b.destroyContext(1);
+    b.imageDestroy(104);
+    expect(t.deleted(t20)).toBe(0);
+    b.destroyContext(2);
+    expect(t.deleted(t20)).toBe(1);
+    expect(t.deleted(moved)).toBe(1);
+    // Every texture and renderbuffer made, once each.
+    for (const object of t.created) expect(t.deleted(object)).toBe(1);
+  });
 });

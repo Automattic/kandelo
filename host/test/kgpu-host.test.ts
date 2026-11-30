@@ -1173,6 +1173,40 @@ describe('kgpu run checks', () => {
     w.close();
   }, 120_000);
 
+  it('gl_image_attach_after_refused_bind_leaves_sentinel_incomplete', async () => {
+    // Task 12 review I3 (review focus F14): A attaches a renderbuffer
+    // sibling of a GL-object image of its texture to framebuffer F, and
+    // the attach's bind of F is refused. The attach must not land in the
+    // sentinel the refused bind left bound: the sentinel stays incomplete,
+    // A's clear writes nothing anywhere, and B's next run is correct.
+    const w = await shellOverDouble();
+    const A = 1, B = 2, T = 3, R = 4, F = 7;
+    const OP_RENDERBUFFER_CREATE = 21, OP_IMAGE_CREATE = 44, OP_RENDERBUFFER_FROM_IMAGE = 49, RENDERBUFFER = 0x8d41;
+    w.create(A); w.create(B);
+    w.submit(A, w.setup(A, 0x11));
+    w.submit(B, w.setup(B, 0xa5));
+    await w.pump();
+    const sentinel = { color: null, depth: null, stencil: null, deleted: false };
+    expect(w.double.gl.bindings().drawFramebuffer).toEqual(sentinel);
+    w.double.gl.refuseNext('bindFramebuffer');
+    const aSeq = w.submit(A, [
+      [9, [T, TEXTURE_2D]], [11, [T, TEXTURE_2D, 0, RGBA, 4, 4, RGBA, UNSIGNED_BYTE, NO_SOURCE]],
+      [OP_IMAGE_CREATE, [1, 1, T, TEXTURE_2D, 0, 4, 4, RGBA, UNSIGNED_BYTE]],
+      [OP_RENDERBUFFER_CREATE, [R]], [OP_RENDERBUFFER_FROM_IMAGE, [R, 1]],
+      [OP_FRAMEBUFFER_CREATE, [F]], [OP_FRAMEBUFFER_ATTACH, [F, COLOR_ATTACHMENT0, RENDERBUFFER, R, RENDERBUFFER, 0]],
+      [OP_FRAMEBUFFER_BIND, [F]], [OP_CLEAR_COLOR, [f32(1), f32(0), f32(0), f32(1)]], [OP_CLEAR, [COLOR_BIT]],
+    ]);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_CONTEXT_LOST, A, aSeq, -EPROTO, 0]]);
+    expect(w.double.gl.bindings().drawFramebuffer).toEqual(sentinel);
+    expect(w.double.gl.bindings().readFramebuffer).toEqual(sentinel);
+    // B draws its own texel into its surface and reads it back.
+    const bSeq = w.submit(B, w.drawAndRead);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_RETIRED, B, bSeq, 0, 1]]);
+    expect([...w.posted.at(-1).bytes]).toEqual(new Array(64).fill(0xa5));
+    expect(w.double.gl.bindings().drawFramebuffer).toEqual(sentinel);
+    w.close();
+  }, 120_000);
+
   it('readbacks_dropped_on_failed_check', async () => {
     const w = await shellOverDouble();
     w.create(1);
