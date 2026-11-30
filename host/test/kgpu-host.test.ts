@@ -1060,9 +1060,10 @@ describe('kgpu run checks', () => {
 
   const ELEMENT_ARRAY_BUFFER = 0x8893, UNSIGNED_SHORT = 0x1403, RGBA4 = 0x8056, NO_SOURCE = 0xffff_ffff;
   /** B samples a sibling of BO `bo` (listed READ at entry 6) and reads
-   * its surface back: the BO's contents as B sees them. */
+   * its surface back: the BO's contents as B sees them. The sibling is
+   * texture 20 + bo, a name no other step uses. */
   async function sampledByB(w: Awaited<ReturnType<typeof shellOverDouble>>, B: number, bo: number) {
-    const S = 9;
+    const S = 20 + bo;
     const seq = w.submit(B, [
       [9, [S, TEXTURE_2D]], [OP_TEXTURE_FROM_BO, [S, 6]], [15, [S, MIN_FILTER, NEAREST]], [37, [0, TEXTURE_2D, S]],
       ...w.drawAndRead,
