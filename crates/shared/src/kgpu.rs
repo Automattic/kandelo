@@ -245,6 +245,32 @@ impl BoDestroyPayload {
     }
 }
 
+/// The device storage every live kgpu bo may take together, machine-wide,
+/// at 4 bytes a pixel: 256 MiB. A request past it is `ENOMEM`, as a
+/// Linux driver answers when VRAM and GTT are exhausted.
+///
+/// WHY this value: it is four bos of the largest size the executor
+/// accepts (`runtime_core::dri::bo::KGPU_BO_MAX_DIM` squared, 64 MiB each), which covers a 4K
+/// display's three scanout buffers (about 32 MiB each) with room for a
+/// compositor's client windows, while staying well inside the WebGL
+/// texture memory a browser grants one context. Device storage is WebGL
+/// texture memory, not executor or Wasm memory (architecture.md, kgpu
+/// "Memory"), so the executor's own memory ceilings do not bound it: the
+/// kernel must, so that one process cannot make the renderer refuse an
+/// allocation, which would fault the device for every process.
+pub const KGPU_BO_BUDGET_BYTES: u64 = 256 << 20;
+
+/// What a kgpu bo counts against `KGPU_BO_BUDGET_BYTES`: 4 bytes a pixel,
+/// rounded up to a 4 KiB page as a Linux BO is. The rounding also bounds
+/// how many bos can live (65,536), and so the executor's device table
+/// (`PERSISTENT_CEILING` accounts each entry; Task 6 review M3). The
+/// executor counts a window's depth and stencil storage at the same rate
+/// against the same budget (Task 7 review M5).
+pub const fn kgpu_accounted_bytes(width: u32, height: u32) -> u64 {
+    let bytes = width as u64 * height as u64 * 4;
+    (bytes + 4095) & !4095
+}
+
 /// A `DisplayOp` buffer index that names no buffer: a cursor plane that is
 /// hidden, or a CPU scanout whose BO has no memory-group storage the GPU
 /// worker could read (it scans out black).

@@ -8346,7 +8346,12 @@ into and samples.
   scissor.
 - **The WebGL 2 backend.** A window surface is a framebuffer with the
   frame BO's texture at `COLOR_ATTACHMENT0` and the anchor's depth and
-  stencil renderbuffer, freed with the anchor. A texture sibling samples
+  stencil renderbuffer, freed with the anchor. That depth and stencil
+  storage is device storage like a BO's: the executor counts it at the
+  BO rate (4 bytes a pixel, page-rounded) against the same 256 MiB
+  budget, with its table entry against the persistent ceiling, and a
+  stream that would pass either faults ENOMEM before it runs; a later
+  BO past what is left gets no storage (Task 7 review M5). A texture sibling samples
   the BO's texture through a sampler object of its own, which holds that
   texture's parameters, so two contexts' siblings of one BO keep their own
   filters; `releaseBindings` unbinds samplers too. A renderbuffer sibling

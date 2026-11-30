@@ -4179,3 +4179,57 @@ fn storage_less_bo_reads_zero_and_faults_only_writers() {
     let s = encode_for(1, &[Command::TextureParam { texture: SIBLING, pname: tex::TEXTURE_MIN_FILTER, value: tex::LINEAR }]);
     assert_eq!(handle(&mut exec, &submit_listing(1, 12, &s, &[(KGPU_ACCESS_READ, 3)]), &s), vec![]);
 }
+
+#[test]
+fn window_depth_counts_against_device_budget_and_ceiling() {
+    // Task 7 review M5: a window's depth and stencil storage is device
+    // storage like a BO's, at the same rate, against the same budget.
+    // Four 4096x4096 BOs spend it (64 MiB each), so a window over two of
+    // them has no room for its depth: the context faults ENOMEM, and no
+    // depth storage is made.
+    let max = kgpu_stream::MAX_SURFACE_DIM;
+    let mut exec = recording();
+    create(&mut exec, 1);
+    for bo in [3, 4, 5, 6] {
+        assert_eq!(exec.handle_record(&bo_create(bo, max, max, ARGB8888), &[]), Some(retired(0, 0)));
+    }
+    let s = window_clear(1, 2);
+    let before = exec.backend().calls.len();
+    assert_eq!(exec.handle_record(&submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s),
+        Some(completion(CompletionKind::ContextLost, 1, 10, ENOMEM)));
+    assert!(!exec.backend().calls[before..].iter().any(|c| matches!(c, Call::SurfaceBo { .. })));
+    // With one BO fewer the depth fits, and then a fourth BO does not:
+    // it is kept without storage, as a renderer refusal leaves it.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    for bo in [3, 4, 5] {
+        assert_eq!(exec.handle_record(&bo_create(bo, max, max, ARGB8888), &[]), Some(retired(0, 0)));
+    }
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s), vec![]);
+    let persistent = exec.persistent_bytes();
+    assert_eq!(exec.handle_record(&bo_create(6, max, max, ARGB8888), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.bos().get(&6).map(|bo| bo.stored), Some(false));
+    // The anchor's destroy frees the depth storage with it: its entry
+    // leaves the persistent count, and the budget has room again.
+    assert_eq!(exec.handle_record(&bo_destroy(6), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.handle_record(&bo_destroy(3), &[]), Some(retired(0, 0)));
+    assert!(exec.persistent_bytes() < persistent - TABLE_ENTRY_BYTES, "depth entry released");
+    assert_eq!(exec.handle_record(&bo_create(7, max, max, ARGB8888), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.handle_record(&bo_create(8, max, max, ARGB8888), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.bos().get(&8).map(|bo| bo.stored), Some(true));
+    // At the persistent ceiling the depth storage is refused too: one
+    // byte short of what the run leaves with it, which is its entry more
+    // than the context's tables need.
+    let fresh = || {
+        let mut exec = recording();
+        create(&mut exec, 1);
+        with_bos(&mut exec, &[3, 4]);
+        exec
+    };
+    let mut ok = fresh();
+    assert_eq!(handle(&mut ok, &submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s), vec![]);
+    let mut exec = fresh();
+    exec.set_ceiling(ok.persistent_bytes() - 1);
+    assert_eq!(exec.handle_record(&submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s),
+        Some(completion(CompletionKind::ContextLost, 1, 10, ENOMEM)));
+}

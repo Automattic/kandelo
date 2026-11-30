@@ -242,7 +242,7 @@ use kgpu_stream::{
     TextureImage, TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::kgpu::{
+use wasm_posix_shared::kgpu::{KGPU_BO_BUDGET_BYTES, kgpu_accounted_bytes, 
     BoCreatePayload, BoDestroyPayload, Completion, CompletionKind, Extent, KGPU_ACCESS_BO, KGPU_ACCESS_READ,
     KGPU_ACCESS_WRITE, KGPU_MAX_STREAM, SubmissionHeader, SubmissionKind, SubmissionView, decode_submission,
     kgpu_bo_rgb_only,
@@ -460,6 +460,9 @@ struct BoPlan<'a> {
     siblings: Cow<'a, Siblings>,
     units: Units,
     writes: Vec<u32>,
+    /// The windows' depth and stencil storage the stream makes: (anchor
+    /// BO, depth bits, stencil bits), each once (Task 7 review M5).
+    depth: Vec<(u32, u32, u32)>,
 }
 
 impl BoPlan<'_> {
@@ -538,6 +541,13 @@ fn apply_bo(
                 return Err(EACCES);
             }
             plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor: bo, color: None });
+            if let Command::SurfaceBo { depth_bits, stencil_bits, .. } = *command {
+                let key = (bo, u32::from(depth_bits), u32::from(stencil_bits));
+                if (key.1 | key.2) != 0 && !plan.depth.contains(&key) {
+                    plan.depth.try_reserve(1).map_err(|_| ENOMEM)?;
+                    plan.depth.push(key);
+                }
+            }
         }
         Command::SurfaceColor { surface, buffer } => {
             let Some(&BoSurface { anchor, .. }) = plan.bo_surfaces.get(&surface) else { return Err(EINVAL) };
@@ -1472,6 +1482,13 @@ pub struct Executor<B: Backend> {
     ceiling: usize,
     /// Every kgpu BO the kernel has created and not destroyed (ruling G9).
     bos: BTreeMap<u32, Bo>,
+    /// The device storage the stored BOs and the windows' depth and
+    /// stencil buffers take, at `kgpu_accounted_bytes` (Task 7 review M5).
+    device_bytes: u64,
+    /// The windows' depth and stencil storage the backend holds, by (anchor
+    /// BO, depth bits, stencil bits), each at its accounted bytes; freed
+    /// with the anchor.
+    window_depth: BTreeMap<(u32, u32, u32), u64>,
     /// The BOs the current run's submissions list WRITE (ruling G4): what
     /// zero on fault clears (slice 5 Task 7) before another reader can see
     /// what a faulted run wrote. Cleared when a run ends.
@@ -1497,6 +1514,8 @@ impl<B: Backend> Executor<B> {
             persistent: 0,
             ceiling: PERSISTENT_CEILING,
             bos: BTreeMap::new(),
+            device_bytes: 0,
+            window_depth: BTreeMap::new(),
             run_write_bos: Vec::new(),
             #[cfg(test)]
             faulted_write_bos: Vec::new(),
@@ -1745,6 +1764,9 @@ impl<B: Backend> Executor<B> {
                     match stored {
                         Ok(stored) => {
                             self.persistent += BO_ENTRY_BYTES;
+                            if stored {
+                                self.device_bytes += kgpu_accounted_bytes(p.width, p.height);
+                            }
                             self.bos.insert(p.bo, Bo { width: p.width, height: p.height, rgb_only, stored });
                             Ok(())
                         }
@@ -1764,6 +1786,16 @@ impl<B: Backend> Executor<B> {
                 Some(p) if well_formed && self.bos.contains_key(&p.bo) => {
                     let bo = self.bos.remove(&p.bo).expect("checked above");
                     self.persistent -= BO_ENTRY_BYTES;
+                    if bo.stored {
+                        self.device_bytes -= kgpu_accounted_bytes(bo.width, bo.height);
+                    }
+                    // A window's depth and stencil go with its anchor.
+                    let freed: Vec<(u32, u32, u32)> =
+                        self.window_depth.range((p.bo, 0, 0)..=(p.bo, u32::MAX, u32::MAX)).map(|(k, _)| *k).collect();
+                    for key in freed {
+                        self.device_bytes -= self.window_depth.remove(&key).expect("listed");
+                        self.persistent -= BO_ENTRY_BYTES;
+                    }
                     if bo.stored {
                         self.device_run(|exec| {
                             exec.issued();
@@ -1795,6 +1827,13 @@ impl<B: Backend> Executor<B> {
     fn bo_storage(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool) -> Result<bool, i32> {
         if self.persistent + BO_ENTRY_BYTES > self.ceiling {
             self.backend.diag(&alloc::format!("kgpu: BO {bo} has no storage: the device table is full"));
+            return Ok(false);
+        }
+        // The kernel bounds the BOs to the budget; windows' depth storage
+        // shares it (Task 7 review M5), so a BO past what is left gets
+        // none, as a renderer refusal for memory would leave it.
+        if self.device_bytes + kgpu_accounted_bytes(width, height) > KGPU_BO_BUDGET_BYTES {
+            self.backend.diag(&alloc::format!("kgpu: BO {bo} has no storage: the device storage budget is spent"));
             return Ok(false);
         }
         self.begin(RunOwner::Device, 0);
@@ -2150,7 +2189,7 @@ impl<B: Backend> Executor<B> {
         };
         let Planned {
             commands, surfaces, textures, buffers, renderbuffers, framebuffers, programs, bo_surfaces, siblings, units,
-            writes,
+            writes, depth,
         } = match planned {
             Ok(planned) => planned,
             Err(status) => return self.fail(h.context, h.seqno, status),
@@ -2202,9 +2241,37 @@ impl<B: Backend> Executor<B> {
             }
             _ => (0, 0),
         };
-        if self.persistent - old + new > self.ceiling {
+        // A window's depth and stencil storage, made once per (anchor,
+        // bits), is device storage like a BO's (Task 7 review M5): it counts
+        // against the device storage budget at the same rate, and its
+        // device-table entry against the persistent ceiling, and a stream
+        // that would pass either faults ENOMEM before it runs. It is freed
+        // with its anchor.
+        let mut depth_new: Vec<((u32, u32, u32), u64)> = Vec::new();
+        for key in depth {
+            if !self.window_depth.contains_key(&key) {
+                let Some(info) = self.bos.get(&key.0) else { return self.fail(h.context, h.seqno, EPROTO) };
+                if depth_new.try_reserve(1).is_err() {
+                    return self.fail(h.context, h.seqno, ENOMEM);
+                }
+                depth_new.push((key, kgpu_accounted_bytes(info.width, info.height)));
+            }
+        }
+        let depth_bytes: u64 = depth_new.iter().map(|(_, bytes)| bytes).sum();
+        let depth_entries = depth_new.len() * BO_ENTRY_BYTES;
+        if self.device_bytes + depth_bytes > KGPU_BO_BUDGET_BYTES {
+            self.backend.diag(&alloc::format!(
+                "kgpu: context {} seqno {}: a window's depth and stencil storage is past the device storage budget",
+                h.context, h.seqno
+            ));
             return self.fail(h.context, h.seqno, ENOMEM);
         }
+        if self.persistent - old + new + depth_entries > self.ceiling {
+            return self.fail(h.context, h.seqno, ENOMEM);
+        }
+        self.device_bytes += depth_bytes;
+        self.persistent += depth_entries;
+        self.window_depth.extend(depth_new);
         // A BO the renderer refused storage for (`Bo::stored`, Task 7
         // review M2): rendering or uploading into it faults the writing
         // context with ENOMEM, the owner's problem, before anything runs.
@@ -2863,6 +2930,8 @@ struct Planned {
     units: Units,
     /// The BOs the stream's commands write (zero on fault, ruling G4).
     writes: Vec<u32>,
+    /// The window depth and stencil storage it makes (`BoPlan::depth`).
+    depth: Vec<(u32, u32, u32)>,
 }
 
 /// The table a `Cow` holds if it was changed.
@@ -2883,6 +2952,7 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live, bos: &BTreeMap<u3
         siblings: Cow::Borrowed(&live.siblings),
         units: live.units,
         writes: Vec::new(),
+        depth: Vec::new(),
     };
     let mut textures = Cow::Borrowed(&live.textures);
     let mut buffers = Cow::Borrowed(&live.buffers);
@@ -2949,6 +3019,7 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live, bos: &BTreeMap<u3
         siblings: changed(bo_plan.siblings),
         units: bo_plan.units,
         writes: bo_plan.writes,
+        depth: bo_plan.depth,
     })
 }
 
