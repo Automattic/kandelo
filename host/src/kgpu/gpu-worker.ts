@@ -58,8 +58,10 @@ import {
   KGPU_RECORD_FIELDS,
   KGPU_SUBMISSION_CONTEXT_CREATE,
   KGPU_SUBMISSION_CONTEXT_DESTROY,
+  KGPU_SUBMISSION_DISPLAY,
   KGPU_SUBMISSION_SUBMIT,
 } from "../generated/abi.ts";
+import { VblankClock, vblankFrameScheduler, type VblankFrameScope } from "../dri/vblank-clock.ts";
 import { EFAULT, EINVAL, ENOMEM, decodeDrawState, type KgpuBackend } from "./backend.ts";
 import { createNullBackend } from "./null-backend.ts";
 
@@ -98,7 +100,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 6;
+const GE_INTERFACE_VERSION = 7;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -114,6 +116,7 @@ interface ExecutorExports {
   ge_flush(): number;
   ge_poll(outPtr: number, cap: number): number;
   ge_pending(): number;
+  ge_vblank(timeUs: bigint, outPtr: number, cap: number): number;
 }
 
 function validInit(message: unknown): message is GpuWorkerInit {
@@ -123,6 +126,7 @@ function validInit(message: unknown): message is GpuWorkerInit {
     && m.submissions instanceof SharedArrayBuffer && m.completions instanceof SharedArrayBuffer
     && !!m.port && typeof (m.port as MessagePort).postMessage === "function"
     && (m.renderer === "webgl2" || m.renderer === "null")
+    && (m.display === undefined || typeof m.display === "boolean")
     && (m.executorBytes instanceof ArrayBuffer || typeof m.executorUrl === "string");
 }
 
@@ -175,6 +179,7 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
     report({ type: GPU_WORKER_READY });
     // Records forwarded before the worker was listening are already queued.
     shell.pump();
+    if (init.display === true && init.testHooks?.stopVblanks !== true) shell.startVblanks();
   } catch (error) {
     fail(error);
   }
@@ -214,6 +219,8 @@ export class GpuShell {
   #pollTimer: ReturnType<typeof setTimeout> | null = null;
   /** The renderer is gone (a lost WebGL context). */
   #rendererLost = false;
+  /** The display's vblank clock (a kgpu display machine, Task 8a). */
+  #vblankClock: VblankClock | null = null;
   /** Specs only (`GpuWorkerInit.testHooks`): records left before the
    * worker loses its WebGL context on purpose, and how. */
   #loseAfter = -1;
@@ -581,6 +588,7 @@ export class GpuShell {
   #failRendererLost(): void {
     if (this.#failed) return;
     this.#failed = true;
+    this.stopVblanks();
     this.fail(new Error(RENDERER_LOST));
   }
 
@@ -589,6 +597,57 @@ export class GpuShell {
   loseContextAfter(records: number, lose: () => void): void {
     this.#loseAfter = records;
     this.#loseContext = lose;
+  }
+
+  /** Run the display's vblank clock (Task 8a): display frames where they
+   * follow the display (`vblankFrameScheduler`), else, and whenever frames
+   * stop (a hidden page), the timer at the mode's 60 Hz. Each vblank asks
+   * the executor to apply the display records received since the last one
+   * and pushes its `Vblank` completion, stamped on the kernel worker's
+   * clock. On Node and over the null backend the same clock runs over its
+   * timer (ruling G13). */
+  startVblanks(): void {
+    if (this.#vblankClock) return;
+    const scope = globalThis as VblankFrameScope;
+    const frames = vblankFrameScheduler(scope);
+    const clock = new VblankClock({
+      now: () => performance.now(),
+      setTimer: (callback, delayMs) => {
+        const timer = setTimeout(callback, delayMs);
+        (timer as { unref?: () => void }).unref?.();
+        return timer;
+      },
+      clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+      ...(frames ? {
+        requestFrame: (callback: (time: number) => void) => frames.requestFrame.call(scope, callback),
+        cancelFrame: (handle: unknown) => frames.cancelFrame.call(scope, handle as number),
+      } : {}),
+    }, timeMs => this.#enter(() => this.#vblank(timeMs)));
+    this.#vblankClock = clock;
+    clock.start();
+  }
+
+  /** Stop the vblank clock: the worker failed, or is being retired. */
+  stopVblanks(): void {
+    this.#vblankClock?.stop();
+    this.#vblankClock = null;
+  }
+
+  /** One vblank at `timeMs` of this worker's clock: the executor's
+   * `Vblank` (inside the one executor guard, review M4), then whatever
+   * fences have signaled, and a doorbell if the kernel worker must look. */
+  #vblank(timeMs: number): void {
+    const exports = this.#exports!;
+    // The kernel worker's `performance.now()` timeline, in microseconds.
+    const origin = this.init.kernelTimeOrigin ?? performance.timeOrigin;
+    const timeUs = BigInt(Math.max(0, Math.round((performance.timeOrigin + timeMs - origin) * 1000)));
+    const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
+    const written = exports.ge_vblank(timeUs, this.#out, cap);
+    if (written >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
+    if (written !== KGPU_COMPLETION_SIZE) throw new Error(`ge_vblank answered ${written}, expected one completion`);
+    this.#emit(new Uint8Array(this.memory.buffer, this.#out, written).slice());
+    this.#poll();
+    if (this.#completions.wakeConsumer()) this.init.port.postMessage(null);
   }
 
   /** Doorbell, and the poll timer: move every record and completion that
@@ -612,6 +671,7 @@ export class GpuShell {
       // state can no longer be trusted, so stop and let KgpuHost terminate
       // this worker and reset the kernel device.
       this.#failed = true;
+      this.stopVblanks();
       this.fail(error);
     } finally {
       this.#pumping = false;
@@ -715,8 +775,9 @@ export class GpuShell {
     const written = exports.ge_handle(this.#record, record.byteLength, this.#stream, streamLength, this.#out, cap);
     if (written >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
     // Every completion the record decided, the record's own last; a
-    // submit that ran may answer none (interface 4: never dropped).
-    const own = kind === KGPU_SUBMISSION_SUBMIT ? 0 : KGPU_COMPLETION_SIZE;
+    // submit that ran may answer none (interface 4: never dropped), and a
+    // display record answers none: the next vblank covers it (interface 7).
+    const own = kind === KGPU_SUBMISSION_SUBMIT || kind === KGPU_SUBMISSION_DISPLAY ? 0 : KGPU_COMPLETION_SIZE;
     if (written < own || written > cap || written % KGPU_COMPLETION_SIZE !== 0) {
       throw new Error(`ge_handle answered ${written}, expected whole completions`);
     }

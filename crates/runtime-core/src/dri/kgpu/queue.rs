@@ -29,6 +29,8 @@ pub struct Record {
     pub context: u32,
     /// The sequence number of a submit record; `None` for control records.
     pub submit: Option<u64>,
+    /// The display sequence of a display record (slice 5 Task 8a).
+    pub display: Option<u64>,
 }
 
 pub struct Outbox {
@@ -85,6 +87,12 @@ impl Outbox {
             .iter()
             .chain(self.backlog.iter())
             .any(|r| r.context == context && r.submit.is_some_and(|s| s <= seqno))
+    }
+
+    /// Whether a display record at or below display sequence `seq` has not
+    /// been drained yet: the executor cannot have applied it.
+    pub fn holds_display_through(&self, seq: u64) -> bool {
+        self.ready.iter().chain(self.backlog.iter()).any(|r| r.display.is_some_and(|s| s <= seq))
     }
 
     /// Copy whole records from the front of the outbox into `out`, then
@@ -150,6 +158,7 @@ mod tests {
             bytes: vec![fill; len],
             context: 1,
             submit,
+            display: None,
         }
     }
 

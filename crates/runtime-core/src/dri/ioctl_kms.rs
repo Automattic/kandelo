@@ -1236,8 +1236,13 @@ fn kms_add_framebuffer_target(
         id
     };
     crate::dri::with_registry(|r| r.incref(bo_id));
-    let rc = host.kms_addfb(pid, fb_id, bo_id, req.width, req.height, req.pixel_format,
-        req.pitches[0], req.offsets[0]);
+    // A kgpu display machine scans out through display records (Rust GPU
+    // slice 5 Task 8a): its host presenter is never told of a framebuffer.
+    let rc = if crate::dri::kgpu::display_attached() {
+        0
+    } else {
+        host.kms_addfb(pid, fb_id, bo_id, req.width, req.height, req.pixel_format, req.pitches[0], req.offsets[0])
+    };
     if rc < 0 {
         kms::unregister_framebuffer(fb_id);
         if let Ok(kms) = kms_state_mut(proc, ofd_idx) {

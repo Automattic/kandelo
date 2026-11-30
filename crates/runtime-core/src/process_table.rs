@@ -746,6 +746,12 @@ impl ProcessTable {
     ) -> (&mut crate::dri::kgpu::KgpuDevice, &mut crate::memory_group::MemoryGroups) {
         (&mut self.kgpu, &mut self.memory_groups)
     }
+    /// Visit every process: a kgpu vblank retires each one's flips, events
+    /// and waits (`dri::retire_kgpu_vblank`), as `with_processes` does for
+    /// the host's own vblank, from inside a table entry.
+    pub(crate) fn for_each_process_mut(&mut self, visit: impl FnMut(&mut Process)) {
+        self.processes.for_each_mut(visit);
+    }
     /// `kgpu_parts`, with process `pid` to resolve the descriptors a
     /// submission names its BOs by.
     pub(crate) fn kgpu_parts_for(

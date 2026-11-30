@@ -40,6 +40,7 @@ import {
 } from "./constants";
 import { MAX_KERNEL_IO_BUDGET_BYTES, MAX_REPORTABLE_TRANSFER_BYTES } from "./generated/abi";
 import { GPU_EXECUTOR_MAX_PAGES } from "./kgpu/protocol";
+import { isJavaScriptCoreUserAgent } from "./user-agent";
 
 /**
  * The kgpu executor memory's declared ceiling, in bytes: one per running GPU
@@ -236,20 +237,8 @@ export function runtimeMemoryProfileSignals(
   };
 }
 
-/**
- * Whether a browser user agent names a WebKit browser, whose engine is
- * JavaScriptCore on every platform it ships.
- *
- * Chromium and Firefox both advertise "Safari"; only the absence of their own
- * tokens identifies real WebKit. Engine-specific host behavior keys on this
- * one check so every JavaScriptCore boundary follows the same detection.
- */
-export function isJavaScriptCoreUserAgent(
-  userAgent: string | undefined,
-): userAgent is string {
-  return userAgent !== undefined && /Safari/.test(userAgent) &&
-    !/Chrome|Chromium|Android|Firefox/.test(userAgent);
-}
+// One definition of the WebKit check, shared with the vblank clock.
+export { isJavaScriptCoreUserAgent };
 
 /**
  * Choose the memory profile for the running host.

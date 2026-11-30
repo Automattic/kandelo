@@ -821,6 +821,28 @@ pub extern "C" fn ge_poll(out_ptr: u32, cap: u32) -> i32 {
     out.len() as i32
 }
 
+/// One vblank of the shell's clock at `time_us` (`Executor::vblank`,
+/// slice 5 Task 8a): write its `Vblank` completion to `out_ptr` (`cap`
+/// bytes, at least one completion). Returns the bytes written, `-EFAULT`
+/// if the range is not inside a live allocation, or `GE_DEVICE_FAULT`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_vblank(time_us: u64, out_ptr: u32, cap: u32) -> i32 {
+    if cap < COMPLETION_SIZE as u32 || !inside_allocation(out_ptr, cap) {
+        return EFAULT;
+    }
+    let executor = unsafe { &mut *EXECUTOR.0.get() };
+    if executor.device_faulted() {
+        return DEVICE_FAULT;
+    }
+    let done = executor.vblank(time_us);
+    // SAFETY: `inside_allocation` proved `cap` bytes at `out_ptr`.
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, COMPLETION_SIZE) };
+    match encode_completion(out, &done) {
+        Ok(len) => len as i32,
+        Err(_) => EFAULT,
+    }
+}
+
 /// Whether the shell must poll again (`Executor::pending`).
 #[unsafe(no_mangle)]
 pub extern "C" fn ge_pending() -> u32 {

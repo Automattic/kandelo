@@ -4788,6 +4788,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_kgpu_executor_ready",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
       "name": "kernel_kgpu_reset",
       "signature": "() -> (i32)"
     },
@@ -4815,6 +4820,11 @@
       "kind": "func",
       "name": "kernel_kms_commit_count",
       "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_kms_crtc_scanning",
+      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",

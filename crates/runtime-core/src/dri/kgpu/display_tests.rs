@@ -1,0 +1,411 @@
+// KMS display records in the kgpu ring (Rust GPU slice 5 Task 8a, rulings
+// G1, G6 and G8): on a kgpu display machine the commit engine queues
+// `DisplayOp`s where it otherwise calls the `host_kms_*` imports, flips
+// latch at the vblank that reports their record applied, scanouts hold
+// their BOs until a replacement has been applied (review focus 5), and
+// while the device is down timer vblanks complete every commit (review
+// focus 3, M6).
+//
+// Included inside `bo_tests` (`mod display_tests`), for its fixture and
+// helpers; the KMS side runs through the `syscalls` tests' mock host,
+// which records every `host_kms_*` call.
+
+use super::*;
+use crate::dri::kms;
+use crate::syscalls::tests::{MockHostIO, kms_ioctl, kms_master_card0, kms_modeset};
+use wasm_posix_shared::kgpu::{DisplayOp, ScanoutSource};
+
+/// The display machine, its kgpu fixture, and a KMS master on card0 of the
+/// fixture's process through a host that records the KMS imports.
+struct Display<H: HostIO> {
+    f: Fixture<H>,
+    m: MockHostIO,
+    card: i32,
+    _master: std::sync::MutexGuard<'static, ()>,
+}
+
+fn machine() -> (std::sync::MutexGuard<'static, ()>, DisplayGuard, Display<impl HostIO>) {
+    let master = crate::dri::master::lock_for_test();
+    kms::reset_for_test();
+    let (registry, guard) = display();
+    let mut f = grouped();
+    let mut m = MockHostIO::new();
+    m.cursor_supported = true;
+    let card = kms_master_card0(f.table.get_mut(f.pid).unwrap(), &mut m);
+    (registry, guard, Display { f, m, card, _master: master })
+}
+
+impl<H: HostIO> Display<H> {
+    fn proc(&mut self) -> &mut Process {
+        self.f.table.get_mut(self.f.pid).unwrap()
+    }
+
+    fn kms<T: Copy>(&mut self, request: u32, value: T) -> Result<T, Errno> {
+        let card = self.card;
+        let pid = self.f.pid;
+        let proc = self.f.table.get_mut(pid).unwrap();
+        kms_ioctl(proc, &mut self.m, card, request, value)
+    }
+
+    /// A `width` x `height` kgpu BO on card0 and a framebuffer of it:
+    /// (fb, GEM handle, BO).
+    fn gpu_fb(&mut self, width: u32, height: u32) -> (u32, u32, BoId) {
+        let created = self.kms(DRM_IOCTL_WPK_CREATE_GPU_BO,
+            WpkDrmGpuBoCreate { width, height, format: DRM_FORMAT_XRGB8888, usage: 5 }).unwrap();
+        let mut request = WpkDrmModeFbCmd2 { width, height, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
+        request.handles[0] = created.format;
+        request.pitches[0] = created.usage;
+        let fb = self.kms(DRM_IOCTL_MODE_ADDFB2, request).unwrap().fb_id;
+        let card = self.card;
+        let proc = self.proc();
+        let index = proc.fd_table.get(card).unwrap().ofd_ref.0;
+        let bo = *proc.ofd_table.get(index).unwrap().dri().unwrap().gem.borrow().handles.get(&created.format).unwrap();
+        (fb, created.format, bo)
+    }
+
+    fn modeset(&mut self, fb: u32) {
+        let request = kms_modeset(&mut self.m, fb);
+        self.kms(DRM_IOCTL_MODE_SETCRTC, request).unwrap();
+    }
+
+    fn flip(&mut self, fb: u32) -> Result<(), Errno> {
+        self.kms(DRM_IOCTL_MODE_PAGE_FLIP, WpkDrmModeCrtcPageFlip {
+            crtc_id: kms::CRTC_ID, fb_id: fb, flags: DRM_MODE_PAGE_FLIP_EVENT, reserved: 0, user_data: 0x77,
+        }).map(drop)
+    }
+
+    /// The device's next entry, then every record it queued: (seqno,
+    /// payload, buffers as (access, bo)) of each display record, in ring
+    /// order, with other kinds as seqno 0 and no payload.
+    fn ring(&mut self) -> Vec<(SubmissionKind, u64, Option<DisplayOp>, Vec<(u32, u32)>)> {
+        self.f.table.kgpu_settle(&self.f.host);
+        let bytes = self.f.drain();
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let view = decode_submission(&bytes[at..]).unwrap();
+            let buffers = (0..view.buffer_count()).map(|i| view.buffer(i).map(|b| (b.access, b.bo)).unwrap()).collect();
+            let op = (view.header.kind == SubmissionKind::Display).then(|| DisplayOp::decode(view.payload()).unwrap());
+            out.push((view.header.kind, view.header.seqno, op, buffers));
+            at += view.encoded_len;
+        }
+        out
+    }
+
+    fn displays(&mut self) -> Vec<(u64, DisplayOp, Vec<(u32, u32)>)> {
+        self.ring().into_iter().filter_map(|(_, seqno, op, buffers)| op.map(|op| (seqno, op, buffers))).collect()
+    }
+
+    /// The executor's `Vblank` completion, reporting `applied`.
+    fn vblank(&mut self, applied: u64) -> Result<(), Errno> {
+        let mut bytes = [0u8; abi::COMPLETION_SIZE];
+        encode_completion(&mut bytes, &Completion {
+            kind: CompletionKind::Vblank, context: kms::CRTC_ID, seqno: applied, status: 0, aux: 0, time_us: 0,
+        }).unwrap();
+        let result = self.f.table.kgpu_complete(&mut self.f.host, &bytes);
+        self.f.table.kgpu_settle(&self.f.host);
+        result
+    }
+
+    /// Flip-complete events queued on card0.
+    fn flip_events(&mut self) -> usize {
+        let card = self.card;
+        let proc = self.proc();
+        let index = proc.fd_table.get(card).unwrap().ofd_ref.0;
+        let kms = proc.ofd_table.get(index).unwrap().kms().unwrap();
+        let ring: Vec<u8> = kms.event_ring.iter().copied().collect();
+        ring.chunks_exact(32).filter(|e| u32::from_le_bytes(e[0..4].try_into().unwrap()) == DRM_EVENT_FLIP_COMPLETE).count()
+    }
+
+    /// No `host_kms_*` presenter call was made (ruling G1, and the Task 8a
+    /// brief: no host presenter ever sees a kgpu BO).
+    fn assert_no_host_presenter(&self) {
+        assert!(self.m.kms_set_fb_calls.is_empty(), "{:?}", self.m.kms_set_fb_calls);
+        assert!(self.m.kms_addfb_offsets.is_empty(), "{:?}", self.m.kms_addfb_offsets);
+        assert!(self.m.kms_gamma_calls.is_empty());
+        assert!(self.m.cursor_calls.is_empty(), "{:?}", self.m.cursor_calls);
+    }
+
+    fn refcount(&self, bo: BoId) -> Option<u32> {
+        crate::dri::with_registry(|r| r.get(bo).map(|b| b.refcount))
+    }
+}
+
+fn scanout(buffer: u32) -> DisplayOp {
+    DisplayOp::Scanout { crtc: kms::CRTC_ID, source: ScanoutSource::Kgpu { buffer }, src: [0, 0, 640, 480], mode: [640, 480] }
+}
+
+const BO_READ: u32 = abi::KGPU_ACCESS_BO | abi::KGPU_ACCESS_READ;
+
+#[test]
+fn display_machine_queues_scanout_not_host_import() {
+    let (_r, _g, mut d) = machine();
+    let (fb, _, bo) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    let displays = d.displays();
+    assert_eq!(displays, vec![(1, scanout(0), vec![(BO_READ, bo)])], "one scanout record, listing its BO");
+    d.flip(fb).unwrap();
+    assert_eq!(d.displays(), vec![(2, scanout(0), vec![(BO_READ, bo)])]);
+    d.assert_no_host_presenter();
+}
+
+#[test]
+fn flip_record_follows_render_submit_in_ring() {
+    // A display record goes into the one outbox after every submission
+    // committed before its commit applied (G8): a flip never overtakes
+    // the rendering it shows.
+    let (_r, _g, mut d) = machine();
+    let (fb, handle, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    let context = d.f.create();
+    d.ring();
+    let card = d.card;
+    let (result, _) = submit_v2(&mut d.f, context, &[bo_entry(abi::KGPU_ACCESS_WRITE, card, handle)]);
+    assert_eq!(result, Ok(ParkOutcome::Done(0)));
+    d.flip(fb).unwrap();
+    let kinds: Vec<_> = d.ring().into_iter().map(|(kind, ..)| kind).collect();
+    assert_eq!(kinds, vec![SubmissionKind::Submit, SubmissionKind::Display]);
+}
+
+#[test]
+fn flip_completes_at_vblank_applying_its_seq() {
+    let (_r, _g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    d.ring();
+    d.flip(fb).unwrap();
+    let seq = d.displays()[0].0;
+    assert!(kms::flip_pending());
+    // A vblank that has applied only the modeset's record leaves the flip
+    // pending; the one that applies its record completes it.
+    let before = crate::dri::vblank_count();
+    d.vblank(seq - 1).unwrap();
+    assert!(kms::flip_pending());
+    assert_eq!(d.flip_events(), 0);
+    d.vblank(seq).unwrap();
+    assert!(!kms::flip_pending());
+    assert_eq!(d.flip_events(), 1);
+    // Every vblank ticks the counter, as retire_vblank does.
+    assert_eq!(crate::dri::vblank_count(), before + 2);
+    // A vblank reporting a record never queued is malformed.
+    assert_eq!(d.vblank(seq + 1), Err(Errno::EINVAL));
+}
+
+#[test]
+fn vblank_for_an_undrained_record_is_refused() {
+    // A vblank claiming a record the host has not even drained cannot be
+    // the executor's: it is malformed.
+    let (_r, _g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    let modeset = d.displays()[0].0;
+    d.flip(fb).unwrap();
+    d.f.table.kgpu_settle(&d.f.host);
+    // Queued, not drained: the host cannot have applied it.
+    assert_eq!(d.vblank(modeset + 1), Err(Errno::EINVAL));
+}
+
+#[test]
+fn vblank_behind_backlog_delays_flip() {
+    // The GPU worker's vblank reports the highest record it has applied;
+    // a flip whose record is still behind its backlog stays pending.
+    let (_r, _g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    let modeset = d.displays()[0].0;
+    d.flip(fb).unwrap();
+    let flip = d.displays()[0].0;
+    for _ in 0..3 {
+        d.vblank(modeset).unwrap();
+        assert!(kms::flip_pending(), "the executor has not applied the flip yet");
+    }
+    d.vblank(flip).unwrap();
+    assert!(!kms::flip_pending());
+}
+
+#[test]
+fn kgpu_writer_fence_does_not_delay_latch() {
+    // A flip of a BO a pending kgpu submission writes: its implicit
+    // writer is ring-ordered for display records (G8), so the commit
+    // queues its record at once, behind the submission, and the next
+    // vblank that applies it completes it, whether or not the GPU has
+    // retired the rendering.
+    let (_r, _g, mut d) = machine();
+    let (fb, handle, bo) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    let context = d.f.create();
+    d.ring();
+    let card = d.card;
+    assert_eq!(submit_v2(&mut d.f, context, &[bo_entry(abi::KGPU_ACCESS_WRITE, card, handle)]).0, Ok(ParkOutcome::Done(0)));
+    assert!(fences_of(bo, false).iter().any(|f| !f.is_signaled()), "the rendering is pending");
+    d.flip(fb).unwrap();
+    let ring = d.ring();
+    assert_eq!(ring.iter().map(|r| r.0).collect::<Vec<_>>(), vec![SubmissionKind::Submit, SubmissionKind::Display]);
+    d.vblank(ring[1].1).unwrap();
+    assert!(!kms::flip_pending());
+    assert_eq!(d.flip_events(), 1);
+}
+
+#[test]
+fn dark_crtc_queues_dark() {
+    let (_r, _g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    d.ring();
+    // SETCRTC with no framebuffer turns the CRTC off.
+    let mut off = kms_modeset(&mut d.m, 0);
+    off.mode_valid = 0;
+    off.count_connectors = 0;
+    d.kms(DRM_IOCTL_MODE_SETCRTC, off).unwrap();
+    assert_eq!(d.displays().into_iter().map(|(_, op, b)| (op, b)).collect::<Vec<_>>(),
+        vec![(DisplayOp::Dark { crtc: kms::CRTC_ID }, vec![])]);
+    // So does removing the framebuffer it scans out.
+    d.modeset(fb);
+    d.ring();
+    d.kms(DRM_IOCTL_MODE_RMFB, fb).unwrap();
+    assert_eq!(d.displays().into_iter().map(|(_, op, _)| op).collect::<Vec<_>>(), vec![DisplayOp::Dark { crtc: kms::CRTC_ID }]);
+    d.assert_no_host_presenter();
+}
+
+#[test]
+fn gamma_record_carries_lut() {
+    let (_r, _g, mut d) = machine();
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    d.ring();
+    // DRM_IOCTL_MODE_SETGAMMA: three 256-entry channels in the caller's
+    // memory.
+    let base = 0x4000usize;
+    let mut lut = [0u16; 768];
+    for (i, v) in lut.iter_mut().enumerate() {
+        *v = (i as u16).wrapping_mul(97);
+    }
+    for (i, v) in lut.iter().enumerate() {
+        d.m.proc_memory[base + i * 2..base + i * 2 + 2].copy_from_slice(&v.to_le_bytes());
+    }
+    let channel = |c: usize| (base + c * 512) as u32;
+    d.kms(DRM_IOCTL_MODE_SETGAMMA, [kms::CRTC_ID, 256, channel(0), 0, channel(1), 0, channel(2), 0]).unwrap();
+    let ops: Vec<_> = d.displays().into_iter().map(|(_, op, _)| op).collect();
+    assert_eq!(ops, vec![DisplayOp::Gamma { crtc: kms::CRTC_ID, lut: Some(lut) }]);
+    d.assert_no_host_presenter();
+}
+
+#[test]
+fn scanout_holds_bo_until_replacement_applied() {
+    // Review focus 5: the BO a display record scans out stays alive until
+    // a later record that stops scanning it out has been applied, across
+    // RMFB, GEM_CLOSE and process exit; its BoDestroy follows that record.
+    for how in ["rmfb", "gem_close", "exit"] {
+        let (_r, _g, mut d) = machine();
+        let (a, a_handle, a_bo) = d.gpu_fb(640, 480);
+        let (b, _, _) = d.gpu_fb(640, 480);
+        d.modeset(a);
+        d.ring();
+        let applied_a = 1;
+        d.vblank(applied_a).unwrap();
+        // Flip to B; A's record is replaced but not yet applied.
+        d.flip(b).unwrap();
+        let flip = d.displays()[0].0;
+        match how {
+            "rmfb" => {
+                d.kms(DRM_IOCTL_MODE_RMFB, a).unwrap();
+                let card = d.card;
+                gem_close_kms(&mut d, card, a_handle);
+            }
+            "gem_close" => {
+                let card = d.card;
+                gem_close_kms(&mut d, card, a_handle);
+                d.kms(DRM_IOCTL_MODE_RMFB, a).unwrap();
+            }
+            _ => {
+                // The process's DRM files go: the card closes with every
+                // framebuffer and handle (B goes dark, too).
+                let card = d.card;
+                let pid = d.f.pid;
+                let proc = d.f.table.get_mut(pid).unwrap();
+                crate::syscalls::sys_close(proc, &mut d.m, card).unwrap();
+            }
+        }
+        // Only the display device's hold keeps A now.
+        assert_eq!(d.refcount(a_bo), Some(1), "{how}");
+        let ring = d.ring();
+        assert!(!ring.iter().any(|(kind, ..)| *kind == SubmissionKind::BoDestroy), "{how}: not before the replacement applied");
+        // The vblank that applies the flip releases it; its BoDestroy
+        // follows in the ring.
+        d.vblank(flip).unwrap();
+        assert_eq!(d.refcount(a_bo), None, "{how}");
+        let ring = d.ring();
+        assert!(ring.iter().any(|(kind, _, _, _)| *kind == SubmissionKind::BoDestroy), "{how}: {ring:?}");
+    }
+}
+
+/// `GEM_CLOSE` of `handle` on card0, through the KMS host.
+fn gem_close_kms<H: HostIO>(d: &mut Display<H>, card: i32, handle: u32) {
+    let _ = card;
+    d.kms(DRM_IOCTL_GEM_CLOSE, [handle, 0u32]).unwrap();
+}
+
+#[test]
+fn restart_replays_display_state() {
+    // Review focus 3: after a reset, the replacement executor gets the
+    // live BOs (zeroed) and then the current scanout, gamma and cursor,
+    // before any new work; while the device is down nothing is queued.
+    let (_r, _g, mut d) = machine();
+    let (fb, _, bo) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    d.ring();
+    let reset = d.f.table.kgpu_reset(1);
+    assert!(reset >= 0);
+    // Down: a flip queues nothing, and completes at the timer's vblank.
+    d.flip(fb).unwrap();
+    assert!(d.ring().is_empty());
+    let pid = d.f.pid;
+    let proc = d.f.table.get_mut(pid).unwrap();
+    crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0);
+    assert!(!kms::flip_pending());
+    assert_eq!(d.flip_events(), 1);
+    d.f.table.kgpu_set_renderer(true);
+    let ring = d.ring();
+    let kinds: Vec<_> = ring.iter().map(|r| r.0).collect();
+    assert_eq!(kinds, vec![SubmissionKind::BoCreate, SubmissionKind::Display, SubmissionKind::Display, SubmissionKind::Display],
+        "{ring:?}");
+    assert_eq!(ring[1].2, Some(scanout(0)));
+    assert_eq!(ring[1].3, vec![(BO_READ, bo)]);
+    assert_eq!(ring[2].2, Some(DisplayOp::Gamma { crtc: kms::CRTC_ID, lut: None }));
+    assert!(matches!(ring[3].2, Some(DisplayOp::Cursor { buffer: abi::DISPLAY_BUFFER_NONE, .. })));
+    d.assert_no_host_presenter();
+}
+
+#[test]
+fn submit_parked_on_out_fence_completes_while_device_down() {
+    // Review M6: a submission whose BO carries a KMS out-fence as its
+    // writer parks; the device goes down, and the timer vblank completes
+    // the commit and its out-fence; the re-executed submission then
+    // answers (EIO: the reset lost its context) and never hangs.
+    let (_r, _g, mut d) = machine();
+    let (fb, handle, bo) = d.gpu_fb(640, 480);
+    d.modeset(fb);
+    let context = d.f.create();
+    d.ring();
+    d.flip(fb).unwrap();
+    let out_fence = kms::dev().commit_fences.out_fence.clone();
+    let out_fence = out_fence.unwrap_or_else(|| {
+        // A legacy flip has no OUT_FENCE_PTR; give the pending commit the
+        // out-fence an atomic commit would have, as the atomic ioctl does.
+        let fence = kms::dev().crtc_fences
+            .get_or_insert_with(|| crate::dri::fence::CrtcFences::new(kms::CRTC_ID, 0))
+            .create("kandelo-kms");
+        kms::dev().commit_fences.out_fence = Some(fence.clone());
+        fence
+    });
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&out_fence, crate::dri::fence::Usage::Write));
+    let card = d.card;
+    let entry = [bo_entry(abi::KGPU_ACCESS_READ, card, handle)];
+    assert_eq!(submit_v2(&mut d.f, context, &entry).0, Err(Errno::EAGAIN), "parked on the out-fence");
+    d.f.table.kgpu_reset(1);
+    let pid = d.f.pid;
+    let proc = d.f.table.get_mut(pid).unwrap();
+    crate::dri::retire_vblank_over(&mut d.m, [proc], 100, 0);
+    assert!(out_fence.is_signaled());
+    assert_eq!(submit_v2(&mut d.f, context, &entry).0, Err(Errno::EIO));
+}

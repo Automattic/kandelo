@@ -3381,7 +3381,18 @@ pub fn apply_dri_release_effect(pid: i32, effect: DriReleaseEffect, host: &mut (
         DriReleaseEffect::DestroyBo(bo) if crate::dri::with_registry(|r| r.take_kgpu_release(bo)) =>
             wasm_posix_shared::dri_cleanup_status::COMPLETE,
         DriReleaseEffect::DestroyBo(bo) => host.gbm_bo_destroy(pid, bo),
+        // A kgpu display machine's host presenter holds no framebuffer
+        // (Rust GPU slice 5 Task 8a): its scanout BOs are held by the
+        // display records that name them.
+        DriReleaseEffect::RemoveFramebuffer(_) if crate::dri::kgpu::display_attached() =>
+            wasm_posix_shared::dri_cleanup_status::COMPLETE,
         DriReleaseEffect::RemoveFramebuffer(fb) => host.kms_rmfb(pid, fb),
+        DriReleaseEffect::HideCursor { fb_id } if crate::dri::kgpu::display_attached() => {
+            if fb_id != 0 && kms::cursor_plane().is_some_and(|state| state.fb_id == 0) {
+                crate::dri::atomic::note_hidden_cursor();
+            }
+            wasm_posix_shared::dri_cleanup_status::COMPLETE
+        }
         DriReleaseEffect::HideCursor { fb_id } => {
             // Cleanup can be delivered after another image was installed.
             // Hide only a plane that is still disabled. The cursor record is
@@ -24484,7 +24495,7 @@ pub fn sys_memfd_create(proc: &mut Process, name: &[u8], flags: u32) -> Result<i
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod epoll_semantics {
         include!("epoll_tests.rs");
     }
@@ -25955,7 +25966,7 @@ mod tests {
     }
 
     /// Mock host I/O for testing.
-    struct MockHostIO {
+    pub(crate) struct MockHostIO {
         /// Every directory this double was asked to open, in order.
         opendir_paths: Vec<Vec<u8>>,
         next_handle: i64,
@@ -26022,15 +26033,15 @@ mod tests {
         gl_create_context_attrs: Vec<Vec<u8>>,
         gl_bind_sessions: Vec<u32>,
         proc_write_calls: Vec<(i32, u64, Vec<u8>)>,
-        cursor_supported: bool,
-        cursor_calls: Vec<(u32, u32, u32, u32, i32, i32, i32, i32)>,
+        pub(crate) cursor_supported: bool,
+        pub(crate) cursor_calls: Vec<(u32, u32, u32, u32, i32, i32, i32, i32)>,
         cursor_transport: crate::dri::cursor::CursorTransport,
         cursor_records: Vec<[u32; 10]>,
         /// Simulated guest linear memory for `proc_read_bytes` /
         /// `proc_write_bytes`. Without it every cross-memory call fails with
         /// the trait's `-ENOSYS` default, which would make a test that means
         /// to prove "this address is REJECTED" pass for the wrong reason.
-        proc_memory: Vec<u8>,
+        pub(crate) proc_memory: Vec<u8>,
         proc_read_denied: Option<core::ops::Range<u64>>,
         proc_write_denied: Option<core::ops::Range<u64>>,
         /// Real process-memory imports allow byte zero; null meaning belongs
@@ -26103,10 +26114,10 @@ mod tests {
         base_blobs: std::collections::HashMap<u64, Vec<u8>>,
         /// Recorded `(pid, crtc_id, fb_id)` for every `kms_set_fb` call so
         /// SETCRTC/PAGE_FLIP scanout latching can be asserted against.
-        kms_set_fb_calls: Vec<(i32, u32, u32)>,
+        pub(crate) kms_set_fb_calls: Vec<(i32, u32, u32)>,
         kms_set_fb_viewports: Vec<[u32; 4]>,
-        kms_gamma_calls: Vec<(u32, Option<Vec<u16>>)>,
-        kms_addfb_offsets: Vec<(u32, u32)>,
+        pub(crate) kms_gamma_calls: Vec<(u32, Option<Vec<u16>>)>,
+        pub(crate) kms_addfb_offsets: Vec<(u32, u32)>,
         /// Recorded `(pid, ctx_id, bo_id, gl_target)` for every
         /// `gl_bind_foreign_texture` call.
         gl_bind_foreign_texture_calls: Vec<(i32, u32, u32, u32)>,
@@ -26159,7 +26170,7 @@ mod tests {
             Some(offset)
         }
 
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             // A host with a filesystem publishes its directory anchors before
             // the kernel can reach it, exactly as a real host does at boot
             // through `kernel_rootfs_set_foreign_mount_roots`. This mock serves
@@ -55761,7 +55772,7 @@ impl HostIO for RelSymlinkMock {
         }
     }
 
-    fn kms_ioctl<T: Copy>(
+    pub(crate) fn kms_ioctl<T: Copy>(
         proc: &mut Process,
         host: &mut MockHostIO,
         fd: i32,
@@ -55774,7 +55785,7 @@ impl HostIO for RelSymlinkMock {
         Ok(unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const T) })
     }
 
-    fn kms_master_card0(proc: &mut Process, host: &mut MockHostIO) -> i32 {
+    pub(crate) fn kms_master_card0(proc: &mut Process, host: &mut MockHostIO) -> i32 {
         let fd = sys_open(proc, host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         let mut buf = [0u8; 16];
         sys_ioctl(proc, host, fd, wasm_posix_shared::dri::DRM_IOCTL_SET_MASTER, &mut buf).unwrap();
@@ -55783,7 +55794,7 @@ impl HostIO for RelSymlinkMock {
 
     const KMS_TEST_CONNECTORS_PTR: u32 = 0x1000;
 
-    fn kms_modeset(host: &mut MockHostIO, fb_id: u32) -> wasm_posix_shared::dri::WpkDrmModeGetCrtc {
+    pub(crate) fn kms_modeset(host: &mut MockHostIO, fb_id: u32) -> wasm_posix_shared::dri::WpkDrmModeGetCrtc {
         use crate::dri::kms;
         use wasm_posix_shared::dri::*;
         let at = KMS_TEST_CONNECTORS_PTR as usize;
@@ -55801,7 +55812,7 @@ impl HostIO for RelSymlinkMock {
 
     /// The connector's 640x480 mode (the mock host reports no preferred
     /// mode, so it comes first).
-    fn kms_test_mode() -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
+    pub(crate) fn kms_test_mode() -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
         let mode = crate::dri::modes::connector_modes(Default::default())[0];
         assert_eq!((mode.hdisplay, mode.vdisplay), (640, 480));
         mode

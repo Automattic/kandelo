@@ -345,12 +345,15 @@ fn restart_recreates_live_bos() {
     assert!(f.drain().is_empty());
     assert!(crate::dri::with_registry(|r| r.get(b).is_none()));
     // The replacement executor first gets every live BO, zeroed, in id
-    // order; the in-flight hold on `a` died with the dead executor.
+    // order, then the display state (Task 8a: here a dark CRTC, no LUT,
+    // no cursor); the in-flight hold on `a` died with the dead executor.
     f.table.kgpu_set_renderer(true);
-    assert_eq!(decoded(&f.drain()), vec![
+    let replay = decoded(&f.drain());
+    assert_eq!(replay[..2], [
         (SubmissionKind::BoCreate, create_payload(a, DRM_FORMAT_ARGB8888), vec![]),
         (SubmissionKind::BoCreate, create_payload(c, DRM_FORMAT_XRGB8888), vec![]),
     ]);
+    assert_eq!(kinds(&replay[2..]), vec![SubmissionKind::Display; 3]);
     assert_eq!(crate::dri::with_registry(|r| r.get(a).map(|bo| bo.refcount)), Some(1));
 }
 

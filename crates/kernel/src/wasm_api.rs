@@ -1399,7 +1399,10 @@ impl HostIO for WasmHostIO {
     }
 
     fn kms_cursor_supported(&mut self) -> bool {
-        CURSOR_TRANSPORT.lock().supported()
+        // A kgpu display machine's cursor plane is composed by the GPU
+        // worker's presenter from display records (Rust GPU slice 5 Task
+        // 8a), not by a host cursor transport.
+        CURSOR_TRANSPORT.lock().supported() || crate::dri::kgpu::display_attached()
     }
 
     fn kms_cursor(
@@ -16768,6 +16771,17 @@ pub extern "C" fn kernel_kgpu_set_renderer(available: u32) {
     table.kgpu_set_renderer(available != 0);
 }
 
+/// A GPU worker's executor is running, with or without a renderer (Rust
+/// GPU slice 5 Task 8a, ruling G13: a display machine on a host with no
+/// WebGL 2 runs one over its null backend for display). After a reset the
+/// kernel first queues the device state for it: the live BOs, then the
+/// current display state. `kernel_kgpu_set_renderer(1)` implies it.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kgpu_executor_ready() {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_executor_ready();
+}
+
 /// Whether this is a kgpu display machine (Rust GPU slice 5 ruling G1):
 /// `attached != 0` makes `DRM_IOCTL_WPK_CREATE_GPU_BO` allocate kgpu BOs,
 /// which the kgpu executor stores, and refuses old-stack GL contexts with
@@ -19334,6 +19348,14 @@ pub extern "C" fn kernel_kms_cursor_read(out_ptr: *mut u8, out_len: u32) -> i32 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kms_commit_count(crtc_id: u32) -> u64 {
     crate::dri::kms_commit_count(crtc_id)
+}
+
+/// Whether `crtc_id` scans out a framebuffer now (lit, with a primary
+/// plane): 1 or 0. A kgpu display machine's host has no presenter state
+/// to tell it (Rust GPU slice 5 Task 8a), so its stats read this.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_kms_crtc_scanning(crtc_id: u32) -> u32 {
+    u32::from(crtc_id == crate::dri::kms::CRTC_ID && crate::dri::atomic::presented_primary().0 != 0)
 }
 
 /// Microseconds between the two most recent successful page-flip

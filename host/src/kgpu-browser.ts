@@ -18,6 +18,11 @@ export function browserKgpuConfig(executorUrl: string | undefined,
   // Module Workers, like every Kandelo Worker (see BrowserWorkerAdapter).
   const createWorker = () => wrapBrowserWorker(new Worker(gpuWorkerUrl, { type: "module" }));
   const shown = display ? { display } : {};
-  if (executorUrl === undefined || typeof OffscreenCanvas !== "function") return { renderer: "null", createWorker, ...shown };
+  if (executorUrl === undefined) return { renderer: "null", createWorker, ...shown };
+  // A display machine without OffscreenCanvas still runs the executor for
+  // its display, over the null backend (ruling G13).
+  if (typeof OffscreenCanvas !== "function") {
+    return { renderer: "null", createWorker, ...(display ? { executor: { executorUrl } } : {}), ...shown };
+  }
   return { renderer: "webgl2", createWorker, executor: { executorUrl }, ...(testHooks ? { testHooks } : {}), ...shown };
 }

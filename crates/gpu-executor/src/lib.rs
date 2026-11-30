@@ -29,6 +29,17 @@
 //! renderer reports lost, or one it cannot make, faults every live context
 //! (and every destroyed one with work pending) with `EIO`.
 //!
+//! Display records (slice 5 Task 8a, kgpu display machines): the kernel
+//! queues each KMS effect (`DisplayOp`) in the same ring as GPU work, so a
+//! flip follows the rendering it shows. The executor answers none of them
+//! at once; it checks each against the device (its BO, its buffer entry,
+//! the display sequence, the CRTC: a record the kernel could not have sent
+//! faults the device) and keeps it until the shell's next vblank, which
+//! applies every record since the last to the device CRTC state
+//! (`Executor::display`) and answers one `Vblank` completion with the
+//! highest display sequence applied. The kernel latches flips from it.
+//! The presenter that draws the state is Task 8b.
+//!
 //! Error checks (slice 5 ruling G4): every context shares one platform GL
 //! context, so a refusal's error flag must be read before any other
 //! owner's work. The executor tracks the current run (the work of one
@@ -242,7 +253,7 @@ use kgpu_stream::{
     TextureImage, TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::kgpu::{KGPU_BO_BUDGET_BYTES, kgpu_accounted_bytes, 
+use wasm_posix_shared::kgpu::{DISPLAY_BUFFER_NONE, DisplayOp, KGPU_BO_BUDGET_BYTES, ScanoutSource, kgpu_accounted_bytes, 
     BoCreatePayload, BoDestroyPayload, Completion, CompletionKind, Extent, KGPU_ACCESS_BO, KGPU_ACCESS_READ,
     KGPU_ACCESS_WRITE, KGPU_MAX_STREAM, SubmissionHeader, SubmissionKind, SubmissionView, decode_submission,
     kgpu_bo_rgb_only,
@@ -1400,7 +1411,12 @@ struct Run {
 /// capacity (Task 3). 4: `ge_handle` writes every completion a record
 /// decided, up to its capacity, and answers `-EFAULT` rather than drop
 /// one (Task 3 review M7).
-pub const GE_INTERFACE_VERSION: u32 = 6;
+/// 7: display records answer nothing from `ge_handle`, and `ge_vblank`
+/// answers the `Vblank` completion that covers them (Task 8a).
+pub const GE_INTERFACE_VERSION: u32 = 7;
+
+/// The one CRTC display records name (the kernel's `dri::kms::CRTC_ID`).
+pub const DISPLAY_CRTC: u32 = 1;
 
 /// Encode `done` into `out`, whole completions from the start; the bytes
 /// written, or `None` (writing nothing) if they do not all fit: a dropped
@@ -1448,6 +1464,49 @@ pub struct Bo {
 /// about 3 MiB of the ceiling).
 const BO_ENTRY_BYTES: usize = TABLE_ENTRY_BYTES;
 
+/// A display source as the executor's device CRTC holds it (slice 5 Task
+/// 8a): a kgpu BO by name, or a CPU BO's bytes as the extents of the group
+/// backing the GPU worker reads (none: it shows black).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Scanout {
+    Kgpu(u32),
+    Cpu { fourcc: u32, pitch: u32, offset: u32, extents: Vec<Extent> },
+}
+
+/// The cursor plane as the device CRTC holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub image: Scanout,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub hot_x: i32,
+    pub hot_y: i32,
+}
+
+/// The device CRTC: what the display records applied so far say it shows
+/// (slice 5 Task 8a). The presenter (Task 8b) draws from it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Display {
+    /// What the primary plane scans out; `None` while the CRTC is dark.
+    pub scanout: Option<Scanout>,
+    /// The framebuffer viewport (x, y, w, h) and the mode (w, h).
+    pub src: [u32; 4],
+    pub mode: [u32; 2],
+    /// The color stage's LUT: 256 red entries, then green, then blue.
+    pub gamma: Option<Vec<u16>>,
+    pub cursor: Option<Cursor>,
+}
+
+/// One display record received and not yet applied: its op, with the
+/// source its buffer names resolved.
+struct PendingDisplay {
+    seq: u64,
+    op: DisplayOp,
+    source: Option<Scanout>,
+}
+
 pub struct Executor<B: Backend> {
     backend: B,
     contexts: BTreeMap<u32, State>,
@@ -1482,6 +1541,13 @@ pub struct Executor<B: Backend> {
     ceiling: usize,
     /// Every kgpu BO the kernel has created and not destroyed (ruling G9).
     bos: BTreeMap<u32, Bo>,
+    /// The device CRTC (Task 8a), the display records received since the
+    /// last vblank, the last display sequence received and the highest one
+    /// a vblank applied.
+    display: Display,
+    display_pending: Vec<PendingDisplay>,
+    display_seq: u64,
+    display_applied: u64,
     /// The device storage the stored BOs and the windows' depth and
     /// stencil buffers take, at `kgpu_accounted_bytes` (Task 7 review M5).
     device_bytes: u64,
@@ -1514,6 +1580,10 @@ impl<B: Backend> Executor<B> {
             persistent: 0,
             ceiling: PERSISTENT_CEILING,
             bos: BTreeMap::new(),
+            display: Display { scanout: None, src: [0; 4], mode: [0; 2], gamma: None, cursor: None },
+            display_pending: Vec::new(),
+            display_seq: 0,
+            display_applied: 0,
             device_bytes: 0,
             window_depth: BTreeMap::new(),
             run_write_bos: Vec::new(),
@@ -1525,6 +1595,106 @@ impl<B: Backend> Executor<B> {
     /// The device BO table (ruling G9).
     pub fn bos(&self) -> &BTreeMap<u32, Bo> {
         &self.bos
+    }
+
+    /// The device CRTC state the applied display records left (Task 8a).
+    pub fn display(&self) -> &Display {
+        &self.display
+    }
+
+    /// A display record (slice 5 Task 8a): kept, unanswered, until the
+    /// next vblank applies it (`vblank`, whose completion covers it). The
+    /// kernel sends one per KMS effect, in display-sequence order, naming
+    /// the CRTC and its buffer by its record's table: a kgpu BO the device
+    /// holds, or a CPU BO's READ extents. A record the kernel could not
+    /// have sent means the two sides disagree about the device, which
+    /// faults it.
+    fn display_record(&mut self, view: &SubmissionView<'_>, stream: &[u8]) {
+        let h = view.header;
+        let op = DisplayOp::decode(view.payload());
+        let fault = |exec: &mut Self, why: &str| {
+            exec.backend.diag(&alloc::format!("kgpu: display record {}: {why}", h.seqno));
+            exec.device_fault = true;
+        };
+        let Some(op) = op.filter(|_| h.context == 0 && stream.is_empty()) else {
+            return fault(self, "malformed");
+        };
+        if h.seqno <= self.display_seq {
+            return fault(self, "out of display-sequence order");
+        }
+        if op.crtc() != DISPLAY_CRTC {
+            return fault(self, "names a CRTC the device does not have");
+        }
+        let buffer = match op {
+            DisplayOp::Scanout { source: ScanoutSource::Kgpu { buffer }, .. } => Some((buffer, true)),
+            DisplayOp::Scanout { source: ScanoutSource::Cpu { buffer, .. }, .. } | DisplayOp::Cursor { buffer, .. } => {
+                (buffer != DISPLAY_BUFFER_NONE).then_some((buffer, false))
+            }
+            _ => None,
+        };
+        let source = match buffer {
+            None if view.buffer_count() == 0 => match op {
+                DisplayOp::Scanout { source: ScanoutSource::Cpu { fourcc, pitch, offset, .. }, .. } => {
+                    Some(Scanout::Cpu { fourcc, pitch, offset, extents: Vec::new() })
+                }
+                _ => None,
+            },
+            Some((index, kgpu)) if view.buffer_count() == 1 && index == 0 => {
+                let entry = view.buffer(0).expect("one buffer");
+                let is_bo = entry.access & KGPU_ACCESS_BO != 0;
+                if entry.access & KGPU_ACCESS_READ == 0 || is_bo != kgpu {
+                    return fault(self, "its buffer is not a READ entry of its kind");
+                }
+                if is_bo {
+                    if !self.bos.contains_key(&entry.bo) {
+                        return fault(self, "names a BO the device does not hold");
+                    }
+                    Some(Scanout::Kgpu(entry.bo))
+                } else {
+                    let extents: Vec<Extent> = (0..entry.extent_count()).filter_map(|i| entry.extent(i)).collect();
+                    let (fourcc, pitch, offset) = match op {
+                        DisplayOp::Scanout { source: ScanoutSource::Cpu { fourcc, pitch, offset, .. }, .. } => (fourcc, pitch, offset),
+                        _ => (0, 0, 0),
+                    };
+                    Some(Scanout::Cpu { fourcc, pitch, offset, extents })
+                }
+            }
+            _ => return fault(self, "its buffer table does not match its op"),
+        };
+        self.display_seq = h.seqno;
+        self.display_pending.push(PendingDisplay { seq: h.seqno, op, source });
+    }
+
+    /// One vblank of the GPU worker's clock at `time_us` (slice 5 Task 8a):
+    /// apply the display records received since the last one, in ring
+    /// order, to the device CRTC, and answer the `Vblank` completion that
+    /// covers them, with the highest display sequence applied (0 before
+    /// the first record). The kernel latches flips from it. Task 8b draws
+    /// the frame here.
+    pub fn vblank(&mut self, time_us: u64) -> Completion {
+        for pending in core::mem::take(&mut self.display_pending) {
+            self.display_applied = pending.seq;
+            match pending.op {
+                DisplayOp::Scanout { src, mode, .. } => {
+                    self.display.scanout = pending.source;
+                    self.display.src = src;
+                    self.display.mode = mode;
+                }
+                DisplayOp::Dark { .. } => self.display.scanout = None,
+                DisplayOp::Gamma { lut, .. } => self.display.gamma = lut.map(|lut| lut.to_vec()),
+                DisplayOp::Cursor { width, height, x, y, hot_x, hot_y, .. } => {
+                    self.display.cursor = pending.source.map(|image| Cursor { image, width, height, x, y, hot_x, hot_y });
+                }
+            }
+        }
+        Completion {
+            kind: CompletionKind::Vblank,
+            context: DISPLAY_CRTC,
+            seqno: self.display_applied,
+            status: 0,
+            aux: 0,
+            time_us,
+        }
     }
 
     /// The bytes every live context's tables are accounted at (Ruling F9).
@@ -1911,6 +2081,10 @@ impl<B: Backend> Executor<B> {
         if matches!(header.kind, SubmissionKind::BoCreate | SubmissionKind::BoDestroy) {
             return self.bo_record(&view, stream);
         }
+        if header.kind == SubmissionKind::Display {
+            self.display_record(&view, stream);
+            return None;
+        }
         self.begin(RunOwner::Context(header.context), header.seqno);
         if header.kind != SubmissionKind::Submit && !stream.is_empty() {
             return Some(self.fail(header.context, header.seqno, EPROTO));
@@ -1930,8 +2104,7 @@ impl<B: Backend> Executor<B> {
                 None
             }
             SubmissionKind::BoCreate | SubmissionKind::BoDestroy => unreachable!("handled above"),
-            // The protocol 2 kind whose executor side slice 5 Task 8a adds.
-            SubmissionKind::Display => Some(self.fail(header.context, header.seqno, EPROTO)),
+            SubmissionKind::Display => unreachable!("handled above"),
         }
     }
 

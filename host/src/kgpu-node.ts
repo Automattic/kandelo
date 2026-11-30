@@ -5,8 +5,10 @@
  * WHY a renderer only on request: Node has no WebGL 2, so a Node kernel has
  * no renderer -- guest context creation answers ENODEV -- unless the
  * embedder supplies a WebGL 2 factory module (`kgpuWebGL2Factory`), whose
- * `createWebGL2Context()` the GPU worker calls. Only then is the executor
- * module resolved and the renderer set.
+ * `createWebGL2Context()` the GPU worker calls. Only then is the renderer
+ * set. A kgpu display machine (`kgpuDisplay`) resolves the executor module
+ * either way: its GPU worker runs the display over the null backend
+ * without a renderer (Rust GPU slice 5 ruling G13).
  */
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -27,7 +29,12 @@ export function createNodeGpuWorker(): WorkerHandle {
 
 export function nodeKgpuConfig(webgl2Factory: string | undefined, display = false): KgpuHostConfig {
   const shown = display ? { display } : {};
-  if (webgl2Factory === undefined) return { renderer: "null", createWorker: createNodeGpuWorker, ...shown };
+  if (webgl2Factory === undefined && !display) return { renderer: "null", createWorker: createNodeGpuWorker };
+  // A display machine runs the executor even without a renderer, over the
+  // null backend, for its display records and vblank clock (ruling G13).
   const executorBytes = Uint8Array.from(readFileSync(resolveBinary("kandelo_gpu_executor32.wasm"))).buffer;
+  if (webgl2Factory === undefined) {
+    return { renderer: "null", createWorker: createNodeGpuWorker, executor: { executorBytes }, ...shown };
+  }
   return { renderer: "webgl2", createWorker: createNodeGpuWorker, executor: { executorBytes }, webgl2Factory, ...shown };
 }

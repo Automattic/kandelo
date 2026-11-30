@@ -86,8 +86,7 @@ import {
 } from "./kernel";
 import { resolveIoctlContract } from "./ioctl-contract";
 import { connectorModeSize } from "./dri/kms-registry";
-import { VblankClock } from "./dri/vblank-clock";
-import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
+import { VblankClock, vblankFrameScheduler, type VblankFrameScope } from "./dri/vblank-clock";
 import { getCanvasWebGl2Context } from "./webgl/canvas-context";
 import { ABSOLUTE_POINTER_EXTENT } from "./input/input-source.js";
 import {
@@ -3919,8 +3918,11 @@ export class CentralizedKernelWorker {
         reset: () => this.resetKgpu(),
         watchdog: () => this.watchdogKgpu(),
         setRenderer: available => this.setKgpuRenderer(available),
+        executorReady: () => this.kgpuExecutorReady(),
       },
       onDiagnostic: message => this.callbacks.onHostDiagnostic?.({ pid: 0, source: "kgpu", message }),
+      onDown: () => this.#startKgpuDownVblanks(),
+      onUp: () => this.#stopKgpuDownVblanks(),
     });
     this.#schedulerReceiver = globalThis;
     this.#scheduleImmediate = setImmediate;
@@ -3930,26 +3932,11 @@ export class CentralizedKernelWorker {
     this.#cancelTimeout = clearTimeout;
     this.#scheduleInterval = setInterval;
     this.#cancelInterval = clearInterval;
-    const frameScope = globalThis as {
-      requestAnimationFrame?: (callback: FrameRequestCallback) => number;
-      cancelAnimationFrame?: (handle: number) => void;
-    };
-    // WHY not on WebKit: its worker animation frames come from a 15 ms timer
-    // (WebCore's WorkerAnimationController) stamped with the callback time,
-    // not from the display, as the HTML standard leaves the cadence to the
-    // browser. Decimated to 60 Hz they still landed at random display phases
-    // and gave more doubled display frames than the timer (measured on the
-    // labwc desktop in Playwright WebKit), so WebKit keeps the timer.
-    const userAgent = (globalThis as { navigator?: { userAgent?: string } })
-      .navigator?.userAgent;
-    this.#scheduleFrame = typeof frameScope.requestAnimationFrame === "function"
-      && typeof frameScope.cancelAnimationFrame === "function"
-      && !isJavaScriptCoreUserAgent(userAgent)
-      ? frameScope.requestAnimationFrame
-      : undefined;
-    this.#cancelFrame = this.#scheduleFrame === undefined
-      ? undefined
-      : frameScope.cancelAnimationFrame;
+    // Display frames drive the vblank clock where they follow the display
+    // (vblankFrameScheduler: not on WebKit, not without a display).
+    const frames = vblankFrameScheduler(globalThis as VblankFrameScope);
+    this.#scheduleFrame = frames?.requestFrame;
+    this.#cancelFrame = frames?.cancelFrame;
     this.#performanceReceiver = performance;
     this.#performanceNow = performance.now;
     this.#promiseReceiver = Promise;
@@ -9630,6 +9617,90 @@ export class CentralizedKernelWorker {
     });
   }
 
+  /** A display-only GPU worker's executor is running
+   * (`kernel_kgpu_executor_ready`, ruling G13). */
+  kgpuExecutorReady(): void {
+    this.#runImmediateKernelEntry("kgpu executor ready", entry => {
+      const ready = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_executor_ready as (() => void) | undefined;
+      if (typeof ready !== "function") throw new Error("kernel has no kernel_kgpu_executor_ready export");
+      ready();
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+  }
+
+  /** The kgpu display machine's down-mode clock (Task 8a). */
+  #kgpuDownClock: VblankClock | null = null;
+
+  /** While a display machine's kgpu device is down or resetting, the
+   * kernel worker's own timer drives vblanks, with no presentation
+   * (ruling G6): `kernel_vblank_elapsed` completes every pending commit,
+   * since no executor exists to apply its display records, so flips,
+   * events, out-fences and `WAIT_VBLANK` keep completing. Timer only: no
+   * display frames, since nothing is shown. */
+  #startKgpuDownVblanks(): void {
+    if (this.#kgpuDownClock || this.config.kgpu?.display !== true) return;
+    const clock: VblankClock = new VblankClock({
+      now: () => kernelEntryIntrinsicApply(this.#performanceNow, this.#performanceReceiver, []) as number,
+      setTimer: (callback, delayMs) => {
+        const timer = kernelEntryIntrinsicApply(this.#scheduleTimeout, this.#schedulerReceiver,
+          [callback, delayMs]) as ReturnType<typeof setTimeout>;
+        (timer as { unref?: () => void }).unref?.();
+        return timer;
+      },
+      clearTimer: (timer) => {
+        kernelEntryIntrinsicApply(this.#cancelTimeout, this.#schedulerReceiver, [timer]);
+      },
+    }, () => {
+      this.#runScheduledListenerRoot("kgpu down vblank", () => {
+        if (this.#kgpuDownClock !== clock) { clock.stop(); return; }
+        if (this.#kernelFatalError !== null || !this.#initialized || this.#kernelInstance === null) {
+          clock.stop();
+          this.#kgpuDownClock = null;
+          return;
+        }
+        this.#runOrDeferKernelEntry("kgpu down vblank", entry => {
+          if (this.#kgpuDownClock !== clock) return undefined;
+          (entry.instance.exports.kernel_vblank_elapsed as (elapsedUs: number) => number)(0);
+          this.#afterDisplayVblank(entry);
+          return undefined;
+        });
+      });
+    });
+    this.#kgpuDownClock = clock;
+    clock.start();
+  }
+
+  #stopKgpuDownVblanks(): void {
+    this.#kgpuDownClock?.stop();
+    this.#kgpuDownClock = null;
+  }
+
+  /** After a display machine's vblank (the GPU worker's or the down-mode
+   * clock's), in the same kernel entry: retry the callers it may have
+   * released, and write stats slots 5, 6, 8 and 9 (commit count, last
+   * frame interval, master pid, scanning) from the kernel. Slots 0-4 and
+   * 7 belong to the GPU worker's presenter (Task 8b). */
+  #afterDisplayVblank(entry: KernelWorkerEntryContext): void {
+    const exports = entry.instance.exports;
+    if ((exports.kernel_kms_take_vblank_wake as (() => number) | undefined)?.() === 1) {
+      this.scheduleWakeBlockedRetries(entry);
+    }
+    if (this.kmsStatsViews.size === 0) return;
+    const commitCount = exports.kernel_kms_commit_count as ((id: number) => bigint) | undefined;
+    const lastFrameUs = exports.kernel_kms_last_frame_us as ((id: number) => bigint) | undefined;
+    const scanning = exports.kernel_kms_crtc_scanning as ((id: number) => number) | undefined;
+    const ownerPid = this.#kernel.kms.getMasterPid() ?? 0;
+    for (const [crtcId, stats] of this.kmsStatsViews) {
+      if (stats.length >= 7) {
+        Atomics.store(stats, 5, Number((commitCount?.(crtcId) ?? 0n) & 0x7fffffffn));
+        Atomics.store(stats, 6, Number((lastFrameUs?.(crtcId) ?? 0n) & 0x7fffffffn));
+      }
+      if (stats.length > 8) Atomics.store(stats, 8, ownerPid);
+      if (stats.length > 9) Atomics.store(stats, 9, scanning?.(crtcId) ? 1 : 0);
+    }
+  }
+
   setKgpuRenderer(available: boolean): void {
     this.#runImmediateKernelEntry("set kgpu renderer", entry => {
       const set = this.#kernelInstanceForEntry(entry).exports.kernel_kgpu_set_renderer as
@@ -9679,6 +9750,8 @@ export class CentralizedKernelWorker {
           [lease.exportPointer(0, records.byteLength), records.byteLength]);
       });
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      // A display machine's vblanks arrive as completions (Task 8a).
+      if (this.config.kgpu?.display === true) this.#afterDisplayVblank(entry);
       return undefined;
     });
     return status;
@@ -35322,6 +35395,10 @@ export class CentralizedKernelWorker {
   }
 
   private startVblankPump(): void {
+    // A kgpu display machine has no kernel-worker presenter and no vblank
+    // pump here: its GPU worker's clock drives vblanks, and while that
+    // device is down the down-mode clock does (Rust GPU slice 5 Task 8a).
+    if (this.config.kgpu?.display === true) return;
     if (
       this.vblankClock
       || !this.#initialized

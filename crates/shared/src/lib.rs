@@ -2430,8 +2430,13 @@ pub mod abi {
     ///    ms, or -1 to stay down; the `kernel_kgpu_watchdog` export (the
     ///    GPU hang watchdog, ruling F17); the `kernel_kgpu_set_display` export
     ///    (kgpu display machines, kgpu BOs), and BO records whose payloads
-    ///    are `kgpu::BoCreatePayload` and `kgpu::BoDestroyPayload` (Rust
-    ///    GPU slice 5, one bump for parts 5a-5c).
+    ///    are `kgpu::BoCreatePayload` and `kgpu::BoDestroyPayload`; display
+    ///    records whose payloads are `kgpu::DisplayOp`, whose seqno is the
+    ///    kernel's display sequence, and which `Vblank` completions (CRTC,
+    ///    highest applied sequence, age in `time_us`) answer, on a display
+    ///    machine instead of the `host_kms_*` presenter imports; and the
+    ///    `kernel_kgpu_executor_ready` and `kernel_kms_crtc_scanning`
+    ///    exports (Rust GPU slice 5, one bump for parts 5a-5c).
     pub const HOST_ADAPTER_VERSION: u32 = 43;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.

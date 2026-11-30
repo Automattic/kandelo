@@ -18,7 +18,7 @@ test "$#" = 0
 # 2 MiB initial, 256 MiB maximum: room for a maximal record and stream plus
 # per-context state, while bounding what one worker can reserve.
 export RUSTFLAGS="-C target-feature=+bulk-memory -Zunstable-options -C panic=immediate-abort -C opt-level=z -C link-arg=--no-entry -C link-arg=--import-memory -C link-arg=--export-memory -C link-arg=--initial-memory=2097152 -C link-arg=--max-memory=268435456"
-for name in ge_version ge_interface ge_alloc ge_free ge_handle ge_flush ge_poll ge_pending; do
+for name in ge_version ge_interface ge_alloc ge_free ge_handle ge_flush ge_poll ge_pending ge_vblank; do
     RUSTFLAGS="$RUSTFLAGS -C link-arg=--export=$name"
 done
 cargo build --release -p kandelo-gpu-executor --bin kandelo-gpu-executor-module \
@@ -67,7 +67,7 @@ for (const name of ["env.memory", ...Object.keys(backend).map((n) => `kgpu_backe
 // wasm-ld always exports the two layout globals; nothing else may appear.
 const exportNames = WebAssembly.Module.exports(module).map((e) => e.name)
   .filter((n) => n !== "__data_end" && n !== "__heap_base").sort();
-const expected = ["ge_alloc", "ge_flush", "ge_free", "ge_handle", "ge_interface", "ge_pending", "ge_poll", "ge_version", "memory"];
+const expected = ["ge_alloc", "ge_flush", "ge_free", "ge_handle", "ge_interface", "ge_pending", "ge_poll", "ge_vblank", "ge_version", "memory"];
 if (JSON.stringify(exportNames) !== JSON.stringify(expected)) {
   throw new Error(`Executor module exports ${exportNames.join(",")}, expected ${expected.join(",")}`);
 }

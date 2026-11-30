@@ -65,11 +65,21 @@ export interface GpuWorkerInit {
    * refusal's diagnostic names the call. Which context faults, and with
    * which errno, does not change. */
   checkEachCall?: boolean;
+  /** A kgpu display machine (Rust GPU slice 5 ruling G1, Task 8a): the
+   * worker runs the display's vblank clock and answers each vblank with
+   * the executor's `Vblank` completion, with or without a renderer
+   * (`renderer: "null"` on a host with no WebGL 2, ruling G13). */
+  display?: boolean;
+  /** `performance.timeOrigin` of the kernel worker: a `Vblank`'s `time_us`
+   * is on the kernel worker's `performance.now()` timeline, in µs. */
+  kernelTimeOrigin?: number;
   /** Browser specs only (`apps/browser-demos/test/kgpu-reset.spec.ts`):
    * `loseContextAfter: n` loses the worker's WebGL context through
    * `WEBGL_lose_context.loseContext()` once it has handled `n` records,
-   * so a spec can show a real renderer loss, reset and restart. */
-  testHooks?: { loseContextAfter?: number };
+   * so a spec can show a real renderer loss, reset and restart.
+   * `stopVblanks` keeps the display's vblank clock stopped, so a test can
+   * hold a commit (and its out-fence) pending. */
+  testHooks?: { loseContextAfter?: number; stopVblanks?: boolean };
 }
 
 export type GpuWorkerReport =

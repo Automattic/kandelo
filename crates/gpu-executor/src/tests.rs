@@ -3117,19 +3117,19 @@ fn draw_after_readback_still_fences() {
 }
 
 #[test]
-fn unimplemented_v2_kinds_fault_eproto() {
-    for kind in [SubmissionKind::Display] {
-        let mut exec = recording();
-        create(&mut exec, 7);
-        let mut out = vec![0u8; 64];
-        let payload: &[u8] = &[0; 16];
-        let n = encode_submission(&mut out, &SubmissionHeader { kind, context: 7, seqno: 0 }, &[], &[], payload).unwrap();
-        assert_eq!(
-            exec.handle_record(&out[..n], &[]),
-            Some(completion(CompletionKind::ContextLost, 7, 0, EPROTO)),
-            "{kind:?}"
-        );
-    }
+fn malformed_display_record_faults_device() {
+    // Every protocol 2 kind is implemented once Task 8a lands: a display
+    // record naming a context, or with a payload that is no DisplayOp, is
+    // one the kernel could not have sent, so it faults the device (never
+    // the context) and answers nothing.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let mut out = vec![0u8; 64];
+    let payload: &[u8] = &[0; 16];
+    let n = encode_submission(&mut out, &SubmissionHeader { kind: SubmissionKind::Display, context: 7, seqno: 1 },
+        &[], &[], payload).unwrap();
+    assert_eq!(exec.handle_record(&out[..n], &[]), None);
+    assert!(exec.device_faulted());
 }
 
 // Review of Task 1, minor 2: the "ends in a read" rule follows the last
@@ -4232,4 +4232,78 @@ fn window_depth_counts_against_device_budget_and_ceiling() {
     exec.set_ceiling(ok.persistent_bytes() - 1);
     assert_eq!(exec.handle_record(&submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &s),
         Some(completion(CompletionKind::ContextLost, 1, 10, ENOMEM)));
+}
+
+// --- KMS display records (slice 5 Task 8a) ---
+
+/// A display record of `op` with display sequence `seq`, listing kgpu BOs
+/// `bos` READ.
+fn display_record(seq: u64, op: wasm_posix_shared::kgpu::DisplayOp, bos: &[u32]) -> Vec<u8> {
+    let mut payload = [0u8; wasm_posix_shared::kgpu::DISPLAY_OP_MAX_SIZE];
+    let len = op.encode(&mut payload);
+    let specs: Vec<BufferSpec<'_>> = bos.iter().map(|&bo| BufferSpec {
+        access: KGPU_ACCESS_READ | wasm_posix_shared::kgpu::KGPU_ACCESS_BO, bo, extents: &[],
+    }).collect();
+    let mut out = vec![0u8; 4096];
+    let n = encode_submission(&mut out, &SubmissionHeader { kind: SubmissionKind::Display, context: 0, seqno: seq },
+        &[], &specs, &payload[..len]).unwrap();
+    out.truncate(n);
+    out
+}
+
+fn kgpu_scanout(crtc: u32) -> wasm_posix_shared::kgpu::DisplayOp {
+    wasm_posix_shared::kgpu::DisplayOp::Scanout {
+        crtc, source: wasm_posix_shared::kgpu::ScanoutSource::Kgpu { buffer: 0 }, src: [0, 0, 4, 4], mode: [4, 4],
+    }
+}
+
+#[test]
+fn display_records_apply_in_ring_order() {
+    // A display record answers nothing at once: the executor keeps it,
+    // and the next vblank applies every record since the last one, in ring
+    // order, to its device CRTC state. Presenting is Task 8b.
+    use wasm_posix_shared::kgpu::DisplayOp;
+    let mut exec = recording();
+    with_bos(&mut exec, &[3, 4]);
+    let before = exec.backend().calls.len();
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[3]), &[]), None);
+    assert_eq!(exec.handle_record(&display_record(2, DisplayOp::Gamma { crtc: 1, lut: None }, &[]), &[]), None);
+    assert_eq!(exec.handle_record(&display_record(3, kgpu_scanout(1), &[4]), &[]), None);
+    assert_eq!(exec.display().scanout, None, "nothing applies before the vblank");
+    exec.vblank(1234);
+    assert_eq!(exec.display().scanout, Some(crate::Scanout::Kgpu(4)), "the later scanout wins");
+    assert_eq!(exec.display().gamma, None);
+    assert_eq!(exec.handle_record(&display_record(4, DisplayOp::Dark { crtc: 1 }, &[]), &[]), None);
+    exec.vblank(1250);
+    assert_eq!(exec.display().scanout, None);
+    assert!(exec.backend().calls[before..].is_empty(), "no backend work until the presenter (Task 8b)");
+    assert!(!exec.device_faulted());
+}
+
+#[test]
+fn vblank_reports_highest_applied_seq() {
+    let mut exec = recording();
+    with_bos(&mut exec, &[3]);
+    let vblank = |seqno: u64, time_us: u64| Completion { kind: CompletionKind::Vblank, context: 1, seqno, status: 0, aux: 0, time_us };
+    // No record yet: applied 0.
+    assert_eq!(exec.vblank(100), vblank(0, 100));
+    for seq in 1..=3 {
+        assert_eq!(exec.handle_record(&display_record(seq, kgpu_scanout(1), &[3]), &[]), None);
+    }
+    assert_eq!(exec.vblank(116), vblank(3, 116));
+    assert_eq!(exec.vblank(133), vblank(3, 133), "nothing new: the same seq again");
+    // A record the kernel could not have sent (out of order, a BO it does
+    // not hold, another CRTC) faults the device.
+    for (record, why) in [
+        (display_record(1, kgpu_scanout(1), &[3]), "seq not after the last"),
+        (display_record(4, kgpu_scanout(1), &[9]), "unknown BO"),
+        (display_record(4, kgpu_scanout(2), &[3]), "another CRTC"),
+        (display_record(4, kgpu_scanout(1), &[]), "scanout buffer not in the table"),
+    ] {
+        let mut exec = recording();
+        with_bos(&mut exec, &[3]);
+        assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[3]), &[]), None);
+        assert_eq!(exec.handle_record(&record, &[]), None, "{why}");
+        assert!(exec.device_faulted(), "{why}");
+    }
 }

@@ -46,7 +46,8 @@ import { ByteRing } from "../device-worker/ring";
 import { retryKernelEntryResult } from "../kernel-entry-retry";
 import type { WorkerHandle } from "../worker-adapter";
 import {
-  KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED, KGPU_COMPLETION_SIZE, KGPU_OUTBOX_CAPACITY, KGPU_RECORD_FIELDS,
+  KGPU_COMPLETION_CONTEXT_LOST, KGPU_COMPLETION_RETIRED, KGPU_COMPLETION_SIZE, KGPU_COMPLETION_VBLANK, KGPU_OUTBOX_CAPACITY,
+  KGPU_RECORD_FIELDS,
 } from "../generated/abi";
 import {
   GPU_WORKER_FAILED,
@@ -72,6 +73,10 @@ export interface KgpuKernelPort {
    * else the ms until it should be asked again. */
   watchdog(): number;
   setRenderer(available: boolean): void;
+  /** A GPU worker's executor runs with no renderer (a display machine
+   * without WebGL 2, ruling G13): `kernel_kgpu_executor_ready`, which
+   * replays the device state after a reset. */
+  executorReady(): void;
 }
 
 /** What an embedding host supplies (`KernelConfig.kgpu`). */
@@ -98,6 +103,13 @@ export interface KgpuHostOptions extends KgpuHostConfig {
   groupMemory: () => WebAssembly.Memory | null;
   kernel: KgpuKernelPort;
   onDiagnostic?: (message: string) => void;
+  /** A display machine's device went down (a failed worker, being reset
+   * or kept down) and came back up (a worker is serving again): the
+   * kernel worker runs its own timer vblanks, with no presentation, only
+   * in between (ruling G6, Task 8a), so flips, events and `WAIT_VBLANK`
+   * keep completing while no GPU worker exists. */
+  onDown?: () => void;
+  onUp?: () => void;
 }
 
 export interface KgpuHostStatus {
@@ -169,6 +181,19 @@ export class KgpuHost {
     return this.#options.renderer === "webgl2" && this.#options.executor !== undefined;
   }
 
+  /** Whether a GPU worker can run: to render, or, on a display machine,
+   * for display alone over the null backend (ruling G13). */
+  get #workerRunnable(): boolean {
+    return this.#options.executor !== undefined && (this.rendererAvailable || this.#options.display === true);
+  }
+
+  #setState(state: KgpuHostStatus["state"]): void {
+    const wasDown = this.#state === "down" || this.#state === "resetting";
+    this.#state = state;
+    const down = state === "down" || state === "resetting";
+    if (this.#options.display === true && down && !wasDown) this.#options.onDown?.();
+  }
+
   status(): KgpuHostStatus {
     return { state: this.#state, ...this.#stats };
   }
@@ -193,7 +218,7 @@ export class KgpuHost {
       clearTimeout(this.#restartTimer);
       this.#restartTimer = null;
     }
-    if (!this.rendererAvailable || this.#state === "closed") return;
+    if (!this.#workerRunnable || this.#state === "closed") return;
     await this.#resetting;
     if (this.#session) return this.#session.ready;
     this.#state = "idle";
@@ -204,9 +229,20 @@ export class KgpuHost {
     // the device reset: setting the renderer then would claim a worker
     // that is gone, and consume the kernel's replay. So each attempt
     // checks that this session is still the live one (Task 4 review M2).
+    // A display-only worker has no renderer to set; it still gets the
+    // device state (ruling G13).
     await retryKernelEntryResult(() => {
-      if (this.#session === session && !session.failing) this.#options.kernel.setRenderer(true);
+      if (this.#session !== session || session.failing) return;
+      if (this.rendererAvailable) this.#options.kernel.setRenderer(true);
+      else this.#options.kernel.executorReady();
     });
+    if (this.#isLive(session)) this.#options.onUp?.();
+  }
+
+  /** Whether `session` is still the one serving (TypeScript cannot see
+   * that an await may change the fields). */
+  #isLive(session: Session): boolean {
+    return this.#session === session && !session.failing;
   }
 
   /** Kernel teardown: stop the worker. No reset follows; the kernel itself
@@ -227,12 +263,12 @@ export class KgpuHost {
   #start(): Session | null {
     const memory = this.#options.groupMemory();
     const executor = this.#options.executor;
-    if (!memory || !executor || this.#options.renderer !== "webgl2") {
+    if (!memory || !executor || !this.#workerRunnable) {
       // Records are queued but nothing can run them: say so, and release
       // the device as a reset would. No worker exists, so none can still
       // touch a frame.
       this.#diagnostic(!memory ? "kgpu: no single memory-group backing for the GPU worker" : "kgpu: no renderer");
-      this.#state = "resetting";
+      this.#setState("resetting");
       this.#resetting = this.#reset();
       return null;
     }
@@ -275,6 +311,7 @@ export class KgpuHost {
       completions: session.completions.buffer,
       port: channel.port2,
       renderer: this.#options.renderer,
+      ...(this.#options.display === true ? { display: true, kernelTimeOrigin: performance.timeOrigin } : {}),
       ...(this.#options.webgl2Factory === undefined ? {} : { webgl2Factory: this.#options.webgl2Factory }),
       // Specs only: the hooks go to the first worker alone, so the worker
       // a restart starts shows the device recovered.
@@ -298,7 +335,7 @@ export class KgpuHost {
     if (this.#session !== session) return;
     this.#disarmWatchdog();
     this.#diagnostic(reason);
-    this.#state = "resetting";
+    this.#setState("resetting");
     this.#resetting = (async () => {
       try { await session.handle.terminate(); }
       catch (error) { this.#diagnostic(`GPU worker termination failed: ${String(error)}`); }
@@ -315,10 +352,10 @@ export class KgpuHost {
     } catch (error) {
       this.#diagnostic(`kgpu device reset failed: ${String(error)}`);
     }
-    if (this.#state === "resetting") this.#state = "down";
+    if (this.#state === "resetting") this.#setState("down");
     this.#resetting = null;
     // The kernel's restart policy (ruling G6); this host only obeys it.
-    if (this.#state !== "down" || !this.rendererAvailable) return;
+    if (this.#state !== "down" || !this.#workerRunnable) return;
     if (typeof delay !== "number" || delay < 0) {
       this.#diagnostic("kgpu: the device stays down (the kernel's restart limit was reached); restart() starts it");
       return;
@@ -385,6 +422,15 @@ export class KgpuHost {
       const view = new DataView(s.held.buffer);
       if (((view.getUint32(F.completion.aux, true) - s.received) | 0) > 0) break;
       this.#covered(s, view);
+      if (view.getUint32(F.completion.kind, true) === KGPU_COMPLETION_VBLANK) {
+        // A vblank's time reaches the kernel as its age now, on the kernel
+        // worker's clock, as the kernel worker's own vblank pump passes
+        // `kernel_vblank_elapsed` an age: the kernel stamps it against its
+        // own CLOCK_MONOTONIC (Task 8a).
+        const at = view.getBigUint64(F.completion.timeUs, true);
+        const now = BigInt(Math.max(0, Math.round(performance.now() * 1000)));
+        view.setBigUint64(F.completion.timeUs, now > at ? now - at : 0n, true);
+      }
       batch.push(s.held);
       s.held = null;
       if (batch.length * KGPU_COMPLETION_SIZE >= KGPU_OUTBOX_CAPACITY) break;

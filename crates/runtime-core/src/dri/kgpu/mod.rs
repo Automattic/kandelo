@@ -65,6 +65,22 @@
 //! them; resolves a submission's BO entries; and holds each listed BO
 //! until the submission retires, so its `BoDestroy` follows its last use
 //! in the ring (review focus 5).
+//!
+//! # Display (slice 5 Task 8a)
+//!
+//! On a kgpu display machine the KMS commit engine's effects are display
+//! records (`DisplayOp`) in this device's outbox, never the `host_kms_*`
+//! imports. The engine notes each (`note_display`) with the next display
+//! sequence, from 1, and the device queues it at its next entry, after
+//! every submission already committed, so a flip never overtakes the
+//! rendering it shows (G8). A record holds the kgpu BO it names until a
+//! later record replacing it on its plane has been applied (review focus
+//! 5): the GPU worker's `Vblank` completion reports the highest record it
+//! applied, which releases those holds and latches the pending commit
+//! (`dri::retire_kgpu_vblank`). While the device is down (a reset whose
+//! replay has not run) nothing is queued and the host's timer vblanks
+//! complete commits; the replay gives the new executor the live BOs and
+//! then the current scanout, color stage and cursor (G6).
 
 extern crate alloc;
 
@@ -196,6 +212,52 @@ struct DeviceBo {
     fourcc: u32,
 }
 
+/// Which part of the display a record sets: a later record of the same
+/// plane replaces it (Task 8a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisplayPlane {
+    Primary,
+    Cursor,
+    Gamma,
+}
+
+/// The BO a display record shows: a kgpu BO, by name (the note took a
+/// kernel reference on it), or a CPU BO, by the extents of its group
+/// storage when the record is queued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisplaySource {
+    Kgpu(BoId),
+    Cpu(BoId),
+}
+
+/// A display record noted by the commit engine, not yet queued.
+#[derive(Clone, Copy, Debug)]
+struct DisplayEvent {
+    seq: u64,
+    plane: DisplayPlane,
+    op: abi::DisplayOp,
+    source: Option<DisplaySource>,
+}
+
+/// What a queued display record keeps alive: its kgpu BO's kernel
+/// reference, or its CPU BO's storage, until `until`, the record that
+/// replaced it on its plane, has been applied (review focus 5).
+struct DisplayHold {
+    plane: DisplayPlane,
+    bo: Option<BoId>,
+    #[allow(dead_code)]
+    pages: Option<IoArc<SharedPages>>,
+    until: Option<u64>,
+}
+
+impl DisplayHold {
+    fn release(self) {
+        if let Some(bo) = self.bo {
+            crate::dri::with_registry(|registry| registry.release_device_hold(bo));
+        }
+    }
+}
+
 /// A change to the set of live kgpu BOs, noted where the device is not in
 /// hand (the DRM ioctl and the BO registry) and applied at its next entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +301,11 @@ pub struct KgpuDevice {
     /// fences a completion signals when the clock cannot be read, so a
     /// failed read never stamps 0 (Task 5 review M8).
     last_clock_ns: i64,
+    /// What the queued and applied display records keep alive (Task 8a).
+    display_holds: Vec<DisplayHold>,
+    /// The vblanks the last `complete` accepted, as (applied display
+    /// sequence, age in microseconds), for the process table to retire.
+    vblanks: Vec<(u64, u64)>,
 }
 
 impl Default for KgpuDevice {
@@ -263,6 +330,8 @@ impl KgpuDevice {
             hung: false,
             watch_due_ns: None,
             last_clock_ns: 0,
+            display_holds: Vec::new(),
+            vblanks: Vec::new(),
         }
     }
 
@@ -330,8 +399,19 @@ impl KgpuDevice {
     /// (`restart_replay`).
     pub fn set_renderer_available(&mut self, available: bool) {
         self.renderer_available = available;
-        if available && self.replay_pending {
+        if available {
+            self.executor_ready();
+        }
+    }
+
+    /// A GPU worker's executor is running, with or without a renderer (a
+    /// display machine on a host with no WebGL 2 runs one for display,
+    /// ruling G13): after a reset it first gets the device state
+    /// (`restart_replay`).
+    pub fn executor_ready(&mut self) {
+        if self.replay_pending {
             self.replay_pending = false;
+            with_shared(|shared| shared.down = false);
             self.restart_replay();
         }
     }
@@ -353,7 +433,10 @@ impl KgpuDevice {
             "only contexts of the dead executor exist before the restart"
         );
         // BOs created or released while the device was down change the set
-        // first, so the replay names exactly the live ones.
+        // first, so the replay names exactly the live ones; display records
+        // noted meanwhile are dropped, since the replay sends what is
+        // current.
+        self.drop_display_events();
         self.apply_bo_events();
         let live: Vec<(BoId, DeviceBo)> = self.bos.iter().map(|(bo, info)| (*bo, *info)).collect();
         for (bo, info) in live {
@@ -361,6 +444,95 @@ impl KgpuDevice {
             // the backlog. Out of memory leaves the BO unknown to the
             // executor, and a submission naming it faults the device.
             let _ = self.queue_bo_create(bo, info);
+        }
+        // Then the current display state (Task 8a): the scanout (or dark),
+        // the color stage and the cursor, after the BOs they name.
+        if display_attached() {
+            crate::dri::atomic::note_display_state();
+            self.apply_display_events();
+        }
+    }
+
+    /// Queue the display records noted since the last entry, in order;
+    /// while the device is down, drop them (and their holds) instead.
+    fn apply_display_events(&mut self) {
+        let events = with_shared(|shared| core::mem::take(&mut shared.display_events));
+        for event in events {
+            if self.replay_pending {
+                if let Some(DisplaySource::Kgpu(bo)) = event.source {
+                    crate::dri::with_registry(|registry| registry.release_device_hold(bo));
+                }
+                continue;
+            }
+            self.queue_display(event);
+        }
+    }
+
+    fn drop_display_events(&mut self) {
+        let replay = core::mem::replace(&mut self.replay_pending, true);
+        self.apply_display_events();
+        self.replay_pending = replay;
+    }
+
+    /// Queue one display record. It has no caller to send back, so it may
+    /// wait in the backlog, as cleanup records do; the commit engine's
+    /// pace (one commit per vblank at most) bounds how many there are. A
+    /// CPU BO whose storage the GPU worker cannot reach (no group storage)
+    /// is named by no buffer, and scans out black.
+    fn queue_display(&mut self, event: DisplayEvent) {
+        let mut op = event.op;
+        let mut extents: Vec<abi::Extent> = Vec::new();
+        let mut hold = DisplayHold { plane: event.plane, bo: None, pages: None, until: None };
+        let mut spec: Option<(u32, BoId)> = None;
+        match event.source {
+            Some(DisplaySource::Kgpu(bo)) => {
+                hold.bo = Some(bo);
+                spec = Some((abi::KGPU_ACCESS_BO | abi::KGPU_ACCESS_READ, bo));
+            }
+            Some(DisplaySource::Cpu(bo)) => {
+                let group = crate::dri::with_registry(|r| r.group_storage(bo).map(|s| s.group()));
+                match group.map(|group| bo_entry(bo, abi::KGPU_ACCESS_READ, group)) {
+                    Some(Ok(Entry::Cpu { extents: e, pages, .. })) => {
+                        extents = e;
+                        hold.pages = Some(pages);
+                        spec = Some((abi::KGPU_ACCESS_READ, bo));
+                    }
+                    _ => set_display_buffer(&mut op, abi::DISPLAY_BUFFER_NONE),
+                }
+            }
+            None => {}
+        }
+        let mut payload = [0u8; abi::DISPLAY_OP_MAX_SIZE];
+        let len = op.encode(&mut payload);
+        let specs: Vec<BufferSpec<'_>> = spec.into_iter().map(|(access, bo)| BufferSpec { access, bo, extents: &extents }).collect();
+        let size = abi::SUBMISSION_HEADER_SIZE
+            + specs.iter().map(|b| abi::BUFFER_HEADER_SIZE + b.extents.len() * abi::EXTENT_SIZE).sum::<usize>()
+            + len.next_multiple_of(4);
+        let mut bytes = alloc::vec![0u8; size];
+        let header = SubmissionHeader { kind: SubmissionKind::Display, context: 0, seqno: event.seq };
+        let written = abi::encode_submission(&mut bytes, &header, &[], &specs, &payload[..len])
+            .expect("fatal kgpu fault: a display record the kernel built does not encode");
+        bytes.truncate(written);
+        // The holds this record replaces end once it has been applied.
+        for held in self.display_holds.iter_mut().filter(|h| h.plane == event.plane && h.until.is_none()) {
+            held.until = Some(event.seq);
+        }
+        if hold.bo.is_some() || hold.pages.is_some() {
+            self.display_holds.push(hold);
+        }
+        self.queue.push(Record { bytes, context: 0, submit: None, display: Some(event.seq) });
+    }
+
+    /// The executor has applied every display record through `applied`:
+    /// release what the records it replaced held.
+    fn release_display_holds(&mut self, applied: u64) {
+        let mut at = 0;
+        while at < self.display_holds.len() {
+            if self.display_holds[at].until.is_some_and(|until| until <= applied) {
+                self.display_holds.swap_remove(at).release();
+            } else {
+                at += 1;
+            }
         }
     }
 
@@ -431,6 +603,7 @@ impl KgpuDevice {
             bytes,
             context: 0,
             submit: None,
+            display: None,
         });
         Ok(())
     }
@@ -496,7 +669,11 @@ impl KgpuDevice {
     ///   dropped and unpinned, and any later completion for the context is
     ///   ignored. Work retired before the loss still answers success.
     /// - `ContextReady` acknowledges a create and changes nothing (R4).
-    /// - `Vblank` is malformed until display records exist (Task 8a).
+    /// - `Vblank` (a display machine's, slice 5 Task 8a) releases what the
+    ///   display records it reports applied replaced, and is kept for the
+    ///   process table to latch the pending commit (`vblanks`). One for
+    ///   another CRTC, or claiming a record never queued or not drained
+    ///   yet, is malformed.
     ///
     /// A `Retired` arrives when the GPU has completed the work (protocol 2:
     /// the executor fences each batch), so a wait, and with it `glFinish`,
@@ -534,8 +711,10 @@ impl KgpuDevice {
                     self.lose(groups, record.context, true, record.status, now_ns)
                 }
                 CompletionKind::ContextReady => {}
-                // Refused by `parse_completions`.
-                CompletionKind::Vblank => {}
+                CompletionKind::Vblank => {
+                    self.release_display_holds(record.seqno);
+                    self.vblanks.push((record.seqno, record.time_us));
+                }
             }
         }
         Ok(())
@@ -559,6 +738,13 @@ impl KgpuDevice {
         self.queue = Outbox::new();
         self.renderer_available = false;
         self.replay_pending = true;
+        // Nothing is presented while the device is down: no record holds a
+        // BO, and the replay takes new holds for the current state.
+        for hold in core::mem::take(&mut self.display_holds) {
+            hold.release();
+        }
+        self.vblanks.clear();
+        with_shared(|shared| shared.down = true);
         self.hung = false;
         self.watch_due_ns = None;
         for id in self.contexts.ids() {
@@ -596,9 +782,15 @@ impl KgpuDevice {
             .map_err(|_| Errno::ENOMEM)?;
         for bytes in records.chunks_exact(abi::COMPLETION_SIZE) {
             let record = abi::decode_completion(bytes).map_err(|_| Errno::EINVAL)?;
-            if record.kind == CompletionKind::Vblank {
-                // No display record is ever queued yet (slice 5 Task 8a
-                // adds them), so a vblank answers nothing the kernel sent.
+            if record.kind == CompletionKind::Vblank
+                && (!display_attached()
+                    || record.context != crate::dri::kms::CRTC_ID
+                    || record.seqno > display_seq()
+                    || self.queue.holds_display_through(record.seqno))
+            {
+                // A vblank answers display records: only a display
+                // machine sends them, on its one CRTC, and the executor
+                // can report applied only records it was given.
                 return Err(Errno::EINVAL);
             }
             if record.kind == CompletionKind::Retired
@@ -770,6 +962,7 @@ impl KgpuDevice {
             bytes,
             context,
             submit: None,
+            display: None,
         });
         Ok(())
     }
@@ -1166,6 +1359,7 @@ impl KgpuDevice {
             bytes,
             context,
             submit: Some(seqno),
+            display: None,
         });
         debug_assert!(admitted, "room was checked in this entry");
         Ok(())
@@ -1400,6 +1594,12 @@ struct Shared {
     display: bool,
     bo_events: Vec<BoEvent>,
     gl_refused: Vec<u32>,
+    /// The last display sequence assigned (Task 8a), and the records
+    /// noted with it and not yet queued.
+    display_seq: u64,
+    display_events: Vec<DisplayEvent>,
+    /// The device is down: a reset whose replay has not run.
+    down: bool,
 }
 
 #[cfg(not(test))]
@@ -1414,6 +1614,9 @@ static SHARED: SharedGlobal = SharedGlobal(core::cell::UnsafeCell::new(Shared {
     display: false,
     bo_events: Vec::new(),
     gl_refused: Vec::new(),
+    display_seq: 0,
+    display_events: Vec::new(),
+    down: false,
 }));
 
 #[cfg(test)]
@@ -1422,6 +1625,9 @@ std::thread_local! {
         display: false,
         bo_events: Vec::new(),
         gl_refused: Vec::new(),
+        display_seq: 0,
+        display_events: Vec::new(),
+        down: false,
     }) };
 }
 
@@ -1439,6 +1645,43 @@ fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
 /// refused.
 pub fn display_attached() -> bool {
     with_shared(|shared| shared.display)
+}
+
+/// Note a display record for the device's next entry (Task 8a), with the
+/// next display sequence, which it returns. A kgpu BO it shows gets a
+/// kernel reference now, so nothing between the note and the queueing can
+/// end it.
+pub(crate) fn note_display(plane: DisplayPlane, op: abi::DisplayOp, source: Option<DisplaySource>) -> u64 {
+    if let Some(DisplaySource::Kgpu(bo)) = source {
+        assert!(crate::dri::with_registry(|r| r.incref(bo)).is_some(),
+            "fatal kgpu fault: a display record names BO {bo}, which is gone");
+    }
+    with_shared(|shared| {
+        shared.display_seq += 1;
+        let seq = shared.display_seq;
+        shared.display_events.push(DisplayEvent { seq, plane, op, source });
+        seq
+    })
+}
+
+/// The last display sequence assigned: what a commit whose effects were
+/// just noted waits to see applied.
+pub(crate) fn display_seq() -> u64 {
+    with_shared(|shared| shared.display_seq)
+}
+
+/// Whether the kgpu device is down (reset, not yet replayed).
+pub fn device_down() -> bool {
+    with_shared(|shared| shared.down)
+}
+
+/// Point a display op at buffer `buffer` of its record.
+fn set_display_buffer(op: &mut abi::DisplayOp, buffer: u32) {
+    match op {
+        abi::DisplayOp::Scanout { source: abi::ScanoutSource::Cpu { buffer: b, .. }, .. }
+        | abi::DisplayOp::Cursor { buffer: b, .. } => *b = buffer,
+        _ => {}
+    }
 }
 
 /// A kgpu BO was allocated (`WPK_CREATE_GPU_BO` on a display machine); the
@@ -1507,6 +1750,9 @@ impl DisplayGuard {
             shared.display = true;
             shared.bo_events.clear();
             shared.gl_refused.clear();
+            shared.display_seq = 0;
+            shared.display_events.clear();
+            shared.down = false;
         });
         DisplayGuard
     }
@@ -1519,6 +1765,9 @@ impl Drop for DisplayGuard {
             shared.display = false;
             shared.bo_events.clear();
             shared.gl_refused.clear();
+            shared.display_seq = 0;
+            shared.display_events.clear();
+            shared.down = false;
         });
     }
 }
@@ -1642,7 +1891,17 @@ impl ProcessTable {
         let (device, groups) = self.kgpu_parts();
         let now = device.completion_time(reading);
         let result = device.complete(groups, records, now);
-        // A retirement may have dropped a BO's last reference.
+        // Each vblank latches the pending commit and retires every
+        // process's flips, events and waits (Task 8a). Its time is its age
+        // when the host delivered it, before now.
+        let vblanks = core::mem::take(&mut self.kgpu_parts().0.vblanks);
+        let now_us = u64::try_from(now).unwrap_or(0) / 1000;
+        for (applied, age_us) in vblanks {
+            let (sec, usec) = crate::dri::vblank_time_elapsed(now_us, u32::try_from(age_us).unwrap_or(u32::MAX));
+            crate::dri::retire_kgpu_vblank(host, applied, sec, usec, |visit| self.for_each_process_mut(visit));
+        }
+        // A retirement may have dropped a BO's last reference, and a latch
+        // may have noted display records.
         self.kgpu_apply_bo_events();
         self.kgpu_kick_if_filled(&*host, was_empty);
         result
@@ -1693,8 +1952,17 @@ impl ProcessTable {
         delay
     }
 
+    /// Apply the BO changes, then the display records, noted since the
+    /// last entry: BO creations come before the records that show them.
     fn kgpu_apply_bo_events(&mut self) {
-        self.kgpu_parts().0.apply_bo_events();
+        let device = self.kgpu_parts().0;
+        device.apply_bo_events();
+        device.apply_display_events();
+    }
+
+    /// A GPU worker's executor is running (`KgpuDevice::executor_ready`).
+    pub fn kgpu_executor_ready(&mut self) {
+        self.kgpu_parts().0.executor_ready();
     }
 
     /// Whether the host can render (`KgpuDevice::set_renderer_available`).
@@ -1843,6 +2111,11 @@ mod tests {
     // `bo_tests.rs` uses this module's fixture.
     mod bo_tests {
         include!("bo_tests.rs");
+
+        // `display_tests.rs` uses `bo_tests`'s helpers too.
+        mod display_tests {
+            include!("display_tests.rs");
+        }
     }
 
     const PAGE: u32 = layout::PAGE_BYTES;

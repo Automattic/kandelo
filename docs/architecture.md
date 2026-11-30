@@ -8403,6 +8403,91 @@ into and samples.
   (`programs/kgpu-egl-image.c` on a display machine). Browser:
   `kgpu-egl-image.spec.ts` on Firefox, WebKit and Chromium.
 
+### KMS display records and vblanks
+
+Slice 5 Task 8a (rulings G1, G6, G8 and G13) moves a kgpu display
+machine's KMS effects into the kgpu ring. The presenter that draws them
+is Task 8b; until it lands nothing is shown, and no host presenter ever
+sees a kgpu BO.
+
+- **Records, not imports.** On a display machine the commit engine's
+  apply step (`dri/atomic.rs`, `HostEffects::publish_display`) queues a
+  `Display` record whose payload is a `kgpu::DisplayOp` where any other
+  machine calls `host_kms_set_fb`, `host_kms_set_gamma` and
+  `host_kms_cursor`: `Scanout` (a kgpu BO by its BO entry, or a CPU BO by
+  its group storage's READ extents, laid out as ADDFB2 gave it),
+  `Dark`, `Gamma` (256 entries or none) and `Cursor`. RMFB of the
+  scanned-out framebuffer and closing its file queue `Dark`, a delayed
+  cursor release a hidden cursor. `host_kms_addfb` and `host_kms_rmfb`
+  are never called, and the cursor plane exists whatever the host's
+  cursor transport (`kms_cursor_supported`). Each record's seqno is the
+  kernel's display sequence, from 1, assigned when the engine notes it
+  (`kgpu::note_display`).
+- **Ring order (G8).** The device queues the noted records at its next
+  entry (every kgpu entry, and the settle pass each syscall ends with),
+  after the BO changes noted with them and after every submission
+  committed before the commit applied, so a flip never overtakes the
+  rendering it shows. A plane's in-fence or implicit writer that is kgpu
+  work is therefore satisfied by ring order for display records
+  (`blocks_latch`); any other pending fence still holds the commit.
+- **Vblanks.** The GPU worker runs the display's `VblankClock` (display
+  frames where `vblankFrameScheduler` allows them, else its timer, and
+  always its timer on Node and over the null backend) and calls
+  `ge_vblank` at each, inside its one executor guard. The executor
+  applies the records received since the last vblank to its device CRTC
+  (`Executor::display`) and answers one `Vblank` completion with the
+  highest display sequence applied. Its `time_us` is on the kernel
+  worker's `performance.now()` timeline (`kernelTimeOrigin`), and
+  `KgpuHost` replaces it with the vblank's age when it delivers it, as
+  the kernel worker's own pump passes `kernel_vblank_elapsed` an age.
+  `dri::retire_kgpu_vblank` ticks the counter and retires flips, events
+  and `WAIT_VBLANK` as `retire_vblank` does, but completes the pending
+  commit only once its last record has been applied: a commit behind
+  the GPU worker's backlog stays pending. A vblank for another CRTC, or
+  claiming a record never queued or not yet drained, is malformed.
+- **BO lifetime (review focus 5).** A record holds the kgpu BO it shows
+  (a kernel reference taken when it is noted) or the CPU BO's storage,
+  until a later record of its plane has been applied. RMFB, `GEM_CLOSE`
+  and exit therefore never end a BO the display may still show, and its
+  `BoDestroy` follows the replacing record in the ring.
+- **Down mode (G6).** While a display machine's kgpu device is down or
+  resetting, `KgpuHost`'s `onDown` starts the kernel worker's own timer
+  `VblankClock`, which calls `kernel_vblank_elapsed` and presents
+  nothing; it completes every pending commit, since no executor exists
+  to apply records, so flips, events, out-fences and `WAIT_VBLANK` keep
+  completing. `onUp` stops it once a worker serves again. The device
+  queues no display record while down, and the restart replay sends the
+  live BOs and then the current scanout (or dark), color stage and
+  cursor before any new work.
+- **No renderer (G13).** A display machine on a host with no WebGL 2
+  still runs a GPU worker, over the null backend, for its records and
+  vblanks; it reports itself with `kernel_kgpu_executor_ready` instead
+  of setting the renderer, so context creation still answers `ENODEV`.
+  The worker starts at the first kick (the first record), once the
+  memory group it addresses exists.
+- **Stats.** The kernel worker writes stats slots 5, 6, 8 and 9 (commit
+  count, last frame interval, master pid, scanning:
+  `kernel_kms_crtc_scanning`) after each kgpu or down-mode vblank, and
+  retries the callers the vblank released (`kernel_kms_take_vblank_wake`).
+  Slots 0 to 4 and 7 belong to the presenter (Task 8b).
+- **Tests.** Kernel (`dri/kgpu/display_tests.rs`):
+  `display_machine_queues_scanout_not_host_import`,
+  `flip_record_follows_render_submit_in_ring`,
+  `flip_completes_at_vblank_applying_its_seq`,
+  `vblank_behind_backlog_delays_flip`,
+  `vblank_for_an_undrained_record_is_refused`,
+  `kgpu_writer_fence_does_not_delay_latch`, `dark_crtc_queues_dark`,
+  `gamma_record_carries_lut`, `scanout_holds_bo_until_replacement_applied`,
+  `restart_replays_display_state` and
+  `submit_parked_on_out_fence_completes_while_device_down`. Executor:
+  `display_records_apply_in_ring_order`,
+  `vblank_reports_highest_applied_seq`,
+  `malformed_display_record_faults_device`. Node
+  (`host/test/kgpu-display.test.ts`, null backend):
+  `kms_dumb_flips_at_the_gpu_workers_vblanks` (`programs/kgpu-kms-dumb.c`),
+  `flip_completes_while_device_down` and
+  `vblank_scheduler_skips_raf_on_webkit`.
+
 ### Error checks once per context run
 
 Every kgpu context shares the worker's one WebGL 2 context, so a GL error
@@ -9469,10 +9554,12 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   restarts the timeout instead. So a hang is detected late, never early;
   a host whose timers are always more than 2 s late (intensive background
   throttling) detects none.
-- **A display machine presents nothing yet.** Until slice 5 Tasks 8a and
-  8b a kgpu display machine refuses the kernel worker's presenters but has
-  no presenter of its own, and the GPU worker starts only with a
-  renderer.
+- **A display machine presents nothing yet.** Its KMS effects reach the
+  GPU worker as display records and its flips complete at the worker's
+  vblanks (slice 5 Task 8a), but until Task 8b no frame is drawn: the
+  kernel worker's presenters are refused there and the executor's
+  presenter does not exist yet. A CPU scanout whose BO has no memory-group
+  storage names no buffer and will scan out black.
 
 ## Signal Subsystem
 

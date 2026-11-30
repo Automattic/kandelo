@@ -251,7 +251,33 @@ fn begin_vblank(host: &mut dyn crate::process::HostIO, tv_sec: u32, tv_usec: u32
     // with this vblank's time, as drm_crtc_send_vblank_event signals
     // `e->base.fence`.
     let now_ns = i64::from(tv_sec) * 1_000_000_000 + i64::from(tv_usec) * 1000;
-    (seq, atomic::retire_pending_commit(host, now_ns))
+    (seq, atomic::retire_pending_commit(host, now_ns, None))
+}
+
+/// One vblank of a kgpu display machine's GPU worker (Rust GPU slice 5
+/// Task 8a): the executor has applied every display record through
+/// `applied`. It ticks the counter as [`retire_vblank`] does, and
+/// completes the pending commit only once its last record is among them
+/// (a commit still behind the GPU worker's backlog stays pending), then
+/// retires every process `each` visits. While the device is down the
+/// host timer's [`retire_vblank`] runs instead, completing every commit,
+/// since no executor exists to apply them.
+pub fn retire_kgpu_vblank(
+    host: &mut dyn crate::process::HostIO,
+    applied: u64,
+    tv_sec: u32,
+    tv_usec: u32,
+    each: impl FnOnce(&mut dyn FnMut(&mut crate::process::Process)),
+) -> u64 {
+    let seq = vblank_tick(tv_sec, tv_usec);
+    let now_ns = i64::from(tv_sec) * 1_000_000_000 + i64::from(tv_usec) * 1000;
+    let completed = atomic::retire_pending_commit(host, now_ns, Some(applied));
+    let mut wake = completed;
+    each(&mut |proc| wake |= retire_vblank_for_process(proc, seq, tv_sec, tv_usec, completed));
+    if wake {
+        VBLANK_WAKE.store(true, Ordering::Relaxed);
+    }
+    seq
 }
 
 /// A handler signal interrupts `tid`'s parked `WAIT_VBLANK` (the host

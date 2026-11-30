@@ -26,7 +26,10 @@ const { scenario, renderer } = workerData as { scenario: string; renderer: 'webg
 const program: string = workerData.program ?? '/bin/kgpu-host';
 const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie', 'robust-crash', 'bo-crash'].includes(scenario);
 /** Scenarios on a kgpu display machine (Rust GPU slice 5 ruling G1). */
-const display = ['bo-crash', 'display-attach', 'run-display'].includes(scenario);
+const display = ['bo-crash', 'display-attach', 'run-display', 'display-down'].includes(scenario);
+/** The `display-down` scenario (slice 5 Task 8a) kills every GPU worker
+ * the kernel starts, so it keeps each one. */
+const workers: WorkerHandle[] = [];
 /** Scenarios that show the device down after a reset hold the restarted
  * worker too: the kernel restarts the device 100 ms after a reset (ruling
  * G6), and the renderer is set only once that worker is ready, so holding
@@ -47,6 +50,7 @@ let held: { release(): void; kill(): Promise<number>; crash(): void } | undefine
 let heldRestart: { release(): void } | undefined;
 function createGpuWorker(): WorkerHandle {
   const real = createNodeGpuWorker();
+  workers.push(real);
   if (holdRestart && held && !heldRestart) {
     let queue: [unknown, Transferable[] | undefined][] | null = [];
     heldRestart = { release() { const q = queue!; queue = null; for (const [m, t] of q) real.postMessage(m, t); } };
@@ -297,6 +301,29 @@ async function execute() {
     result.firstRound = lines(p.pid, 'round')[0];
     await held!.kill();
     result.code = await within(p.exited, 60_000, 'exit after the restart');
+    result.stdout = p.out();
+  } else if (scenario === 'display-down') {
+    // Slice 5 Task 8a, review focus 3: kgpu-kms-dumb flips continuously;
+    // its GPU worker is killed four times, so the kernel's restart policy
+    // keeps the device down after the fourth (three resets in 60 s
+    // restart, ruling G6). Every pending flip must still complete, from
+    // the kernel worker's timer vblanks.
+    const p = await launch(String(workerData.flips ?? 240));
+    for (const deadline = Date.now() + 60_000; lines(p.pid, 'flip').length < 3;) {
+      if (fatal || p.done() || Date.now() > deadline) throw Error(`no flips: ${JSON.stringify(debug())}`);
+      await sleep(5);
+    }
+    for (let reset = 1; reset <= 4; reset++) {
+      await workers.at(-1)!.terminate();
+      for (const deadline = Date.now() + 30_000; (status()?.resets ?? 0) < reset
+        || (reset < 4 && (status()?.workersStarted ?? 0) < reset + 1);) {
+        if (fatal || Date.now() > deadline) throw Error(`reset ${reset} did not happen: ${JSON.stringify(debug())}`);
+        await sleep(5);
+      }
+      if (reset < 4) await sleep(150);
+    }
+    result.flipsWhenDown = lines(p.pid, 'flip').length;
+    result.code = await within(p.exited, 60_000, 'exit with the device down');
     result.stdout = p.out();
   } else if (scenario === 'display-attach') {
     // A kgpu display machine presents through the GPU worker, so the
