@@ -475,8 +475,9 @@ fn failed_surface_allocation_faults_with_its_errno() {
                 width: 4,
                 height: 4,
                 depth_bits: 0,
-                stencil_bits: 0
-            , rgb: false },
+                stencil_bits: 0,
+                rgb: false,
+            },
             Call::DestroyContext { context: 7 },
         ]
     );
@@ -694,16 +695,18 @@ fn surface_create_bind_clear_read() {
                 width: 16,
                 height: 8,
                 depth_bits: 0,
-                stencil_bits: 0
-            , rgb: false },
+                stencil_bits: 0,
+                rgb: false,
+            },
             Call::CreateSurface {
                 context: 7,
                 surface: 4,
                 width: MAX_SURFACE_DIM,
                 height: 1,
                 depth_bits: 0,
-                stencil_bits: 0
-            , rgb: false },
+                stencil_bits: 0,
+                rgb: false,
+            },
             Call::BindSurface {
                 context: 7,
                 surface: 3
@@ -892,8 +895,9 @@ fn destroy_bound_surface_unbinds() {
                 width: 4,
                 height: 4,
                 depth_bits: 0,
-                stencil_bits: 0
-            , rgb: false },
+                stencil_bits: 0,
+                rgb: false,
+            },
             Call::BindSurface {
                 context: 7,
                 surface: 1
@@ -1135,16 +1139,18 @@ fn depth_clear_reads_back_via_stencil_free_path() {
                 width: 4,
                 height: 4,
                 depth_bits: 24,
-                stencil_bits: 0
-            , rgb: false },
+                stencil_bits: 0,
+                rgb: false,
+            },
             Call::CreateSurface {
                 context: 7,
                 surface: 2,
                 width: 4,
                 height: 4,
                 depth_bits: 24,
-                stencil_bits: 8
-            , rgb: false },
+                stencil_bits: 8,
+                rgb: false,
+            },
             Call::BindSurface {
                 context: 7,
                 surface: 1
