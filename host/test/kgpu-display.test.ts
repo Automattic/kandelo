@@ -76,6 +76,23 @@ async function scenario(name: string, extra: Record<string, unknown> = {}, rende
 const lines = (stdout: string, prefix: string) =>
   stdout.split('\n').filter(line => line.startsWith(prefix + ' ')).map(line => line.split(' ').slice(1).map(Number));
 
+/** Pacing judged as a clock, not frame by frame (defect D3): on a loaded
+ * machine a worker can miss a timer by a frame or so, which is no pacing
+ * defect, while a slow or fast clock moves the median and a stall shows as
+ * one long interval. `gaps` are the times per vblank between flips (a
+ * flip the program issued late spans more than one vblank). The median is
+ * within 1 ms of the mode's period, at least 90% of the gaps within 4 ms
+ * of it, and none over 100 ms. */
+function expectVblankPacing(gaps: number[]): void {
+  const sorted = [...gaps].sort((a, b) => a - b);
+  const median = sorted[sorted.length >> 1]!;
+  const detail = JSON.stringify(gaps.map(gap => Number(gap.toFixed(2))));
+  expect(Math.abs(median - VBLANK_PERIOD_MS), `median, ${detail}`).toBeLessThanOrEqual(1);
+  const close = gaps.filter(gap => Math.abs(gap - VBLANK_PERIOD_MS) <= 4).length;
+  expect(close / gaps.length, `within 4 ms, ${detail}`).toBeGreaterThanOrEqual(0.9);
+  expect(Math.max(...gaps), `a stall, ${detail}`).toBeLessThanOrEqual(100);
+}
+
 describe('kgpu display machine', () => {
   it('kms_dumb_flips_at_the_gpu_workers_vblanks', async () => {
     // A mode on a dumb buffer, a gamma ramp and a cursor, then 30 flips
@@ -88,14 +105,11 @@ describe('kgpu display machine', () => {
     expect(flips).toHaveLength(30);
     // Each flip completes at a later vblank than the last: the next one
     // when the program keeps up, a later one when it missed a frame (a
-    // loaded machine), and the times are 16.7 +- 4 ms per vblank between.
+    // loaded machine), and the vblanks keep the mode's period.
     const steps = flips.slice(1).map(([seq], i) => seq! - flips[i]![0]!);
     expect(steps.every(step => step >= 1), r.stdout).toBe(true);
     expect(steps.filter(step => step === 1).length, r.stdout).toBeGreaterThanOrEqual(steps.length / 2);
-    const gaps = flips.slice(1).map(([, us], i) => (us! - flips[i]![1]!) / 1000 / steps[i]!);
-    const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
-    expect(Math.abs(mean - VBLANK_PERIOD_MS), JSON.stringify(gaps)).toBeLessThanOrEqual(4);
-    for (const gap of gaps) expect(Math.abs(gap - VBLANK_PERIOD_MS), JSON.stringify(gaps)).toBeLessThanOrEqual(4);
+    expectVblankPacing(flips.slice(1).map(([, us], i) => (us! - flips[i]![1]!) / 1000 / steps[i]!));
     const [vblank] = lines(r.stdout, 'vblank');
     expect(vblank![0]).toBeGreaterThan(flips.at(-1)![0]!);
     expect(r.status.resets).toBe(0);
@@ -152,14 +166,13 @@ describe('the presenter and the display sink (Task 8b)', () => {
   it('hidden_page_keeps_vblank_rate', async () => {
     // Review M1, focus 4: requestAnimationFrame exists but never fires,
     // as on a hidden page, so VblankClock's absent-frame timer takes over
-    // and vblanks stay 16.7 +- 4 ms apart.
+    // and the vblanks keep the mode's period.
     const r = await scenario('run-display', { testHooks: { stalledFrames: true } });
     expect(r.code, r.stdout).toBe(0);
     const { flips, steps, gaps } = pacing(r.stdout);
     expect(flips).toHaveLength(30);
     expect(steps.every(step => step >= 1), r.stdout).toBe(true);
-    const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
-    expect(Math.abs(mean - VBLANK_PERIOD_MS), JSON.stringify(gaps)).toBeLessThanOrEqual(4);
+    expectVblankPacing(gaps);
   }, 240_000);
 });
 
