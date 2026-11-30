@@ -8042,9 +8042,10 @@ The values are at or below what Firefox 155, WebKit 26.6 and Chromium 153
 report on the project's test machines: textures, cube maps, renderbuffers
 and viewports of 4096, 16 vertex attributes, 16 texture image units each
 for fragments and vertices and 32 combined, 256 vertex (the driver
-reports 255, keeping one for its depth uniform, ruling F11) and 224
-fragment uniform vectors (it reports 223, keeping one for its blend
-uniform, ruling F12), 15 varying vectors, 4 subpixel bits, points from 1 to 64
+reports 254, keeping one for its depth uniform, ruling F11, and one for
+its flip uniform, slice 5 ruling G9) and 224 fragment uniform vectors (it
+reports 222, keeping one for its blend uniform, ruling F12, and one for
+its flip uniform), 15 varying vectors, 4 subpixel bits, points from 1 to 64
 (Firefox on Apple GPUs reports 64, WebKit 511) and lines of width 1.
 
 **Readbacks travel through the kernel worker (ruling G5).** The GPU worker
@@ -8221,10 +8222,10 @@ storage the executor holds, not a texture of the kernel worker's
   entry with its `BoId` and no extents. A CPU BO with group storage in the
   caller's group becomes the extents of that storage (another group's is
   `EACCES`); one without group storage, and an old-tier GPU BO, are
-  `EINVAL`. Until slice 5 Task 7 adds stream ops that use BOs, the
-  executor only checks that each listed BO is in its device table (an
-  unknown one faults the device) and records, per run, the BOs listed
-  WRITE, which Task 7's zero on fault clears (`Executor::fault_run`).
+  `EINVAL`. The executor checks that each listed BO is in its device
+  table (an unknown one faults the device; one without storage faults the
+  submitting context with `ENOMEM`). Stream version 17's ops use them
+  ("Windows, EGLImages and zero on fault").
 - **Held until retired (review focus 5).** A submission takes a kernel
   reference to each kgpu BO it lists (`InFlight::bos`) and holds the
   storage of each CPU BO (so its frames are not swept), released only
@@ -8277,10 +8278,104 @@ storage the executor holds, not a texture of the kernel worker's
   `syscalls::tests::kgpu_tiers`, with mutation checks of the hold, the
   ring-order filter, the replay, the fence update and each converted tier
   site. Executor: `bo_create_destroy_device_table`,
-  `duplicate_bo_create_faults_device`, `bo_create_oom_faults_device_not_context`,
-  `faulted_run_records_its_listed_write_bos`. Node: `restart_replays_live_bos`
+  `duplicate_bo_create_faults_device`, `bo_create_oom_fails_only_its_users`,
+  `bo_create_out_of_range_is_a_protocol_violation`. Node: `restart_replays_live_bos`
   (a program keeps listing its BO across a killed GPU worker) and
   `attach_kms_canvas_throws_on_display_machine`.
+
+### Windows, EGLImages and zero on fault
+
+Slice 5 Task 7 (rulings G4, G9, G10) makes kgpu BOs things a stream draws
+into and samples.
+
+- **Stream version 17.** Each op names a BO by its index in the
+  submission's buffer table, which must be a BO entry. `SurfaceBo`
+  makes a window surface whose depth and stencil are device storage keyed
+  by (its anchor BO, the bits): the window's idle back buffer, listed
+  READ and never rendered to (a `SurfaceColor` naming it is `EINVAL`), so
+  one depth buffer serves every frame. `SurfaceColor` makes a listed WRITE
+  frame BO of the anchor's size its color buffer until the next one:
+  draws, clears and reads go straight to the BO, with nothing copied at
+  the swap. `TextureFromBo` and `RenderbufferFromBo` make an object an
+  EGLImage sibling of a listed BO; re-specifying or destroying it ends
+  the relation, a re-specified sibling being a fresh object (OES_EGL_image's
+  orphaning). `GenerateMipmap` on a sibling is `EINVAL`, since its levels
+  would live in the BO's shared texture.
+- **Listing (G9).** Every command that touches a BO-backed object needs
+  that BO in its submission's table, checked at planning before anything
+  runs, else `EACCES` faults the context: binding a window (its anchor and
+  color), drawing or clearing into one or into a framebuffer object with a
+  sibling attached (WRITE), reading or copying from one, binding,
+  attaching, sampling (any unit's 2D texture at a draw) or setting the
+  parameters of a sibling, and uploading or copying into one (WRITE). So
+  the kernel holds every BO a command can reach for as long as the
+  command can run (review focus 5).
+- **Zero on fault (G4, review C1).** Planning also finds the BOs each
+  stream writes, once per stream, so a draw into a listed BO costs what any
+  other draw does: the crossing bench's `pairsListedBo` variant measured
+  1,780, 1,136 and 727 ns per uniform+draw pair on Firefox, WebKit and
+  Chromium against 1,570, 1,098 and 706 for the same pairs into a pbuffer
+  in the same pages (ranges overlap; `.context/s5t7/bench`). When a run
+  fails its check, `Executor::fault_run` zeroes each of them in a device
+  run before the fault is reported, and so before any other record, the
+  presenter or a readback post can see them; a zeroing failure faults
+  the device. Contents after a fault are undefined, as after a Linux GPU
+  reset; zero is the value chosen. The WebGL 2 backend clears the BO's
+  texture through a scratch framebuffer with every write mask on and no
+  scissor.
+- **The WebGL 2 backend.** A window surface is a framebuffer with the
+  frame BO's texture at `COLOR_ATTACHMENT0` and the anchor's depth and
+  stencil renderbuffer, freed with the anchor. A texture sibling samples
+  the BO's texture through a sampler object of its own, which holds that
+  texture's parameters, so two contexts' siblings of one BO keep their own
+  filters; `releaseBindings` unbinds samplers too. A renderbuffer sibling
+  attaches the BO's texture with `framebufferTexture2D`.
+- **EGLImages in kandelo-gl.** `EGL_KHR_image_base`,
+  `EGL_EXT_image_dma_buf_import(_modifiers)` and `GL_OES_EGL_image` are
+  exposed. `eglCreateImage(EGL_LINUX_DMA_BUF_EXT)` takes one plane at
+  offset 0, LINEAR or no modifier, and `ARGB8888`, `ABGR8888`, `XRGB8888`
+  or `XBGR8888` (checked with `WPK_CHECK_BO_FORMAT`); a dma-buf of a
+  CPU-tier BO (one `MODE_MAP_DUMB` accepts) is `EGL_BAD_MATCH` with one
+  diagnostic (G10); any other target is `EGL_BAD_PARAMETER`. The driver
+  opens its own `/dev/dri/renderD128` once per process and imports there
+  (`drm::Handles`, review I4), so the caller may close its fd at once.
+  Handles are refcounted: the image holds one reference and each sibling
+  another, so `eglDestroyImage` right after `glEGLImageTargetTexture2DOES`
+  keeps the storage, a PRIME reimport shares one handle, and `GEM_CLOSE`
+  comes with the last release once no queued record can name the BO.
+  Every submission of a context lists the BO of each live sibling, READ
+  and WRITE, as an execbuffer lists the BOs its batch may use. The format
+  queries answer from the model.
+- **Y-flipped windows (G9).** A window surface's DRM buffer is stored top
+  row first, so while the default framebuffer is a window surface the
+  driver lowers every draw flipped: the emitter's `_gFlip`
+  (`kandelo_glsl::FLIP_UNIFORM`) is `(-1, H, 0, 0)`, else `(1, 0, 0, 0)`,
+  uploaded only when the orientation or height changes; the vertex
+  wrapper multiplies `gl_Position.y` by `_gFlip.x`; `gl_FragCoord.y` is
+  `_gFlip.y + _gFlip.x * y`; `dFdy(e)` is `_gFlip.x * dFdy(e)`;
+  `gl_PointCoord.t` is mirrored about the point's center; the viewport and
+  scissor box go at `H - (y + h)`; the front face is inverted, which keeps
+  culling and `gl_FrontFacing` as GL defines them; polygon offset is
+  unchanged; and `glReadPixels` reads at storage y, staged, reversing the
+  rows. Framebuffer objects, pbuffers and siblings are never flipped
+  (Open decision 8): a sibling samples storage row 0 at t = 0, as a
+  dma-buf texture does on Linux, which keeps render-to-texture and
+  sampling an identity (ES 2.0.25 §4.4.3). EGL window surfaces arrive with
+  slice 5 Tasks 9 and 10; until then no target is flipped.
+- **Evidence.** Stream: `bo_ops_round_trip`, `rejects_version_16_stream`,
+  `reported_uniform_vectors_254_222`. Executor:
+  `surface_color_renders_into_listed_bo`, `stream_using_unlisted_bo_faults_eacces`,
+  `sibling_sampler_params_per_context`, `draw_sampling_a_sibling_needs_its_bo_listed`,
+  `respecify_orphans_sibling`, `surface_color_size_mismatch_einval`,
+  `depth_shared_across_frame_bos_by_anchor`, `anchor_never_written`,
+  `faulted_run_bo_writes_zeroed`, `zero_failure_faults_device`. Driver:
+  `gles::image_tests` and the `flip_*` cases of `gles::draw_tests`;
+  emitter: `emit::tests::flip_*`, each validated by glslang, and the emit
+  oracle (1,795 programs). Node: `faulted_run_bo_writes_zeroed` over the
+  WebGL 2 double (another context's sampling and readback, and the BO's
+  texture, all zero) and `egl_image_shares_a_kgpu_bo_between_processes`
+  (`programs/kgpu-egl-image.c` on a display machine). Browser:
+  `kgpu-egl-image.spec.ts` on Firefox, WebKit and Chromium.
 
 ### Error checks once per context run
 
@@ -8697,10 +8792,11 @@ keep any program from reaching. Each executable keeps the values last
 uploaded, and `Context::flush_driver_uniforms`, after `flush_uniforms`,
 uploads each inline (`UniformData`, `GL_FLOAT_VEC4`) only when it
 differs, so a new executable's first draw uploads both once (WebGL starts
-them at zero). `_gDepth` takes one vertex uniform vector and `_gBlendSrc`
-one fragment uniform vector, so the driver reports
-`GL_MAX_VERTEX_UNIFORM_VECTORS` 255 and `GL_MAX_FRAGMENT_UNIFORM_VECTORS`
-223 (`kgpu_stream::limits`, which are also the linker's packing limits and
+them at zero). `_gDepth` takes one vertex uniform vector, `_gBlendSrc`
+one fragment uniform vector, and the flip uniform `_gFlip` (slice 5
+ruling G9, "Windows, EGLImages and zero on fault") one vector in each
+stage, so the driver reports `GL_MAX_VERTEX_UNIFORM_VECTORS` 254 and
+`GL_MAX_FRAGMENT_UNIFORM_VECTORS` 222 (`kgpu_stream::limits`, which are also the linker's packing limits and
 `gl_MaxVertexUniformVectors` and `gl_MaxFragmentUniformVectors`) and
 requires 256 and 224 of the renderer, WebGL 2's minimums
 (`RESERVED_VERTEX_UNIFORM_VECTORS`, `RESERVED_FRAGMENT_UNIFORM_VECTORS`).
@@ -9313,11 +9409,23 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   signaled": the wait continues until the condition holds, as Mesa's fence
   syncs do. Fence timestamps are the time the kernel learned of the
   retirement, not the GPU's completion time, which WebGL does not report.
-- **BOs are listed but not yet used.** Until slice 5 Task 7 adds stream
-  ops that draw into or sample a BO, a submission can list BOs (and so
-  hold them and carry their fences) but no command touches them, and zero
-  on fault has nothing to clear. The positive path of a CPU BO entry (one
-  with group storage) has no test of its own yet.
+- **CPU BO entries.** The positive path of a CPU BO entry (one with
+  group storage) has no test of its own yet (Task 6 review M5): it needs a
+  group shared mapping staged and installed, and no kgpu op writes CPU BOs
+  (G10).
+- **No flipped copies yet.** `glCopyTexImage2D` and
+  `glCopyTexSubImage2D` from a window surface read storage rows unflipped
+  until `COPY_FLIP_Y` (stream version 18) comes with EGL window surfaces
+  in slice 5 Task 9; no window surface exists before then.
+- **Siblings are listed in every submission.** A context lists the BO of
+  every live EGLImage sibling, READ and WRITE, in each submission, not
+  only those its commands use: a WRITE listing makes each submission the
+  BO's exclusive writer for implicit fencing, which can only delay other
+  users, never reorder them.
+- **Image sizes come from the attributes.** `eglCreateImage` models the
+  sibling at the dma-buf's `EGL_WIDTH` and `EGL_HEIGHT`; the executor uses
+  the BO's own size, so attributes that disagree with the BO give a
+  sibling whose modeled and real sizes differ.
 - **Foreign fences on BOs.** The submit-time park of ruling G8 is tested
   natively with a software timeline's fence; its display-machine half,
   a KMS out-fence completing while the device is down, comes with
