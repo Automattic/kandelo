@@ -129,14 +129,29 @@ impl Driver {
     /// `EGLint`s): a fence sync, or a native fence sync with or without
     /// an fd.
     pub fn create_sync(&mut self, dev: &mut impl Device, dpy: usize, kind: EGLenum, attribs: &[EGLAttrib]) -> usize {
-        let result = self.create_sync_inner(dev, dpy, kind, attribs);
+        let result = self.create_sync_inner(dev, dpy, kind, attribs, EGL_BAD_PARAMETER);
         thread::report(result, NO_HANDLE)
     }
 
-    fn create_sync_inner(&mut self, dev: &mut impl Device, dpy: usize, kind: EGLenum, attribs: &[EGLAttrib]) -> Result<usize> {
+    /// `eglCreateSyncKHR`: as `eglCreateSync`, except that an unsupported
+    /// `type` is `EGL_BAD_ATTRIBUTE`, as EGL_KHR_fence_sync says, where EGL
+    /// 1.5 §3.8.1 says `EGL_BAD_PARAMETER`.
+    pub fn create_sync_khr(&mut self, dev: &mut impl Device, dpy: usize, kind: EGLenum, attribs: &[EGLAttrib]) -> usize {
+        let result = self.create_sync_inner(dev, dpy, kind, attribs, EGL_BAD_ATTRIBUTE);
+        thread::report(result, NO_HANDLE)
+    }
+
+    fn create_sync_inner(
+        &mut self,
+        dev: &mut impl Device,
+        dpy: usize,
+        kind: EGLenum,
+        attribs: &[EGLAttrib],
+        bad_type: EGLint,
+    ) -> Result<usize> {
         self.initialized_display(dpy)?;
         if kind != EGL_SYNC_FENCE as EGLenum && kind != EGL_SYNC_NATIVE_FENCE_ANDROID as EGLenum {
-            return Err(EGL_BAD_PARAMETER);
+            return Err(bad_type);
         }
         let mut fd = EGL_NO_NATIVE_FENCE_FD_ANDROID;
         let mut i = 0;

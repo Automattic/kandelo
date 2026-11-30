@@ -459,7 +459,7 @@ pub unsafe extern "C" fn eglCreateSync(dpy: Handle, type_: EGLenum, attrib_list:
 pub unsafe extern "C" fn eglCreateSyncKHR(dpy: Handle, type_: EGLenum, attrib_list: *const EGLint) -> Handle {
     let attribs: Vec<EGLAttrib> =
         unsafe { self::attrib_list(attrib_list, EGL_NONE) }.iter().map(|&v| v as EGLAttrib).collect();
-    h(with_driver(|d, dev| d.create_sync(dev, dpy as usize, type_, &attribs)))
+    h(with_driver(|d, dev| d.create_sync_khr(dev, dpy as usize, type_, &attribs)))
 }
 
 #[unsafe(no_mangle)]

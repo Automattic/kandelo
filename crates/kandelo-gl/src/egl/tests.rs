@@ -1559,3 +1559,16 @@ fn get_sync_attrib_signaled_is_cached() {
     assert_eq!(e.drv.get_sync_attrib(&mut e.dev, DISPLAY, sync, EGL_SYNC_TYPE, Some(&mut v)), F);
     assert_eq!(error(), EGL_BAD_PARAMETER);
 }
+
+#[test]
+fn create_sync_unknown_type_error_follows_the_entry() {
+    // EGL 1.5 §3.8.1: eglCreateSync with an unsupported type is
+    // EGL_BAD_PARAMETER; EGL_KHR_fence_sync: eglCreateSyncKHR's is
+    // EGL_BAD_ATTRIBUTE (dEQP-EGL fence_sync.invalid.create_invalid_type).
+    let mut e = Egl::init();
+    e.current();
+    assert_eq!(e.drv.create_sync(&mut e.dev, DISPLAY, EGL_NONE as EGLenum, &[]), NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+    assert_eq!(e.drv.create_sync_khr(&mut e.dev, DISPLAY, EGL_NONE as EGLenum, &[]), NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_ATTRIBUTE);
+}
