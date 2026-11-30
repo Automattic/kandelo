@@ -109,12 +109,40 @@ unsafe extern "C" {
 }
 
 #[cfg(target_arch = "wasm32")]
+unsafe extern "C" {
+    /// libc's signal checkpoint (`libc/glue/channel_syscall.c`): one
+    /// ordinary channel request, whose completion runs a pending caught
+    /// handler through libc's trampoline.
+    fn __wasm_posix_signal_checkpoint();
+}
+
+#[cfg(target_arch = "wasm32")]
 const EINVAL: i32 = 22;
+
+/// One `kandelo.kgpu.v2` op, exactly as the import answers it, except
+/// that a caught signal that interrupted it has been delivered.
+///
+/// The import is completed by the process worker's JavaScript, not by
+/// libc's syscall trampoline, so a caught signal is left pending when the
+/// kernel ends a kgpu park with `-EINTR` (defect D1). Running libc's
+/// checkpoint here runs its handler before the caller sees `-EINTR`, as a
+/// Linux handler runs before an interrupted ioctl returns. Without it the
+/// handler would wait for the program's next libc call, and a re-issued
+/// kgpu call would meet the same pending signal and answer `-EINTR` again,
+/// forever.
+#[cfg(target_arch = "wasm32")]
+fn raw<T>(op: i32, arg: &mut T) -> i32 {
+    let r = unsafe { __kandelo_kgpu_v2(arg as *mut T as *mut u8, size_of::<T>() as i32, op) };
+    if r == EINTR {
+        unsafe { __wasm_posix_signal_checkpoint() };
+    }
+    r
+}
 
 #[cfg(target_arch = "wasm32")]
 fn call<T>(op: i32, arg: &mut T) -> Result<i32, i32> {
     retry_interrupted(|| {
-        let r = unsafe { __kandelo_kgpu_v2(arg as *mut T as *mut u8, size_of::<T>() as i32, op) };
+        let r = raw(op, arg);
         if r < 0 { Err(r) } else { Ok(r) }
     })
 }
@@ -203,7 +231,7 @@ impl Device for KgpuDevice {
     fn wait(&mut self, context: u32, seqno: u64, timeout_ns: i64) -> Result<(), i32> {
         wait_until_deadline(timeout_ns, fdio::now_ns, |timeout_ns| {
             let mut arg = KgpuWait { context, flags: 0, seqno, timeout_ns };
-            let r = unsafe { __kandelo_kgpu_v2(&mut arg as *mut KgpuWait as *mut u8, size_of::<KgpuWait>() as i32, KGPU2_OP_WAIT) };
+            let r = raw(KGPU2_OP_WAIT, &mut arg);
             if r < 0 { Err(r) } else { Ok(()) }
         })
     }
