@@ -159,8 +159,11 @@ pub trait WaylandNative {
     /// in `retired`; both clear once it is complete. `capsule` is a node
     /// of the process-global list, so a fork child that inherits it in any
     /// state can call this again without dropping the reference twice
-    /// (Task 10 review M4).
-    fn wlegl_release_pending(&mut self, _capsule: *mut WlEglRetirement) {}
+    /// (Task 10 review M4). Returns the hook's `enum wpk_wl_retire_result`
+    /// (`WL_RETIRE_ERROR` when it is not linked).
+    fn wlegl_release_pending(&mut self, _capsule: *mut WlEglRetirement) -> i32 {
+        WL_RETIRE_ERROR
+    }
     /// `_wpk_wl_surface_acquire`: a hold on the `wl_surface` of the
     /// `wl_egl_window` `window`, which the fork child's discard hooks
     /// need (Task 10 review M5).
@@ -168,8 +171,10 @@ pub trait WaylandNative {
         Err(ENOSYS)
     }
     /// `_wpk_wl_surface_release_pending`: drops the hold in `capsule.live`,
-    /// as `wlegl_release_pending` drops a lease.
-    fn wl_surface_release_pending(&mut self, _capsule: *mut WlSurfaceRetirement) {}
+    /// as `wlegl_release_pending` drops a lease, and returns its result.
+    fn wl_surface_release_pending(&mut self, _capsule: *mut WlSurfaceRetirement) -> i32 {
+        WL_RETIRE_ERROR
+    }
     /// In a fork child: discards the inherited frame callback `callback`
     /// (a token, or 0) and queue `queue` through
     /// `_wpk_wl_proxy_discard_inherited` and
@@ -221,6 +226,15 @@ const HELD: u8 = 1;
 const RELEASE: u8 = 2;
 /// A sweep is releasing it, with no lock held.
 const RELEASING: u8 = 3;
+/// A Wayland release failed for good (`WL_RETIRE_ERROR`): the node is
+/// never retried or reused (Task 11 review M5).
+const FAILED: u8 = 4;
+
+/// `WPK_WL_RETIRE_ERROR` of `enum wpk_wl_retire_result`
+/// (`libc/glue/wayland-retirement.h`): the hook found no such hold or
+/// lease, or no reference left to drop, and changed nothing, so a retry
+/// cannot succeed.
+pub(crate) const WL_RETIRE_ERROR: i32 = -1;
 
 // SAFETY: the capsule is written by the one actor that moved `state` to
 // `HELD` or `RELEASING` (or by libgbm under its own guard, through the
@@ -361,9 +375,22 @@ fn release_marked(dev: &mut impl Native) {
             dev.wl_discard_inherited(hold, callback, queue);
         }
         let surface = node.surface.get();
-        dev.wl_surface_release_pending(surface);
+        let held = dev.wl_surface_release_pending(surface);
         let capsule = node.capsule.get();
-        dev.wlegl_release_pending(capsule);
+        let leased = dev.wlegl_release_pending(capsule);
+        // A release the hook refused (no such hold or lease, or no
+        // reference left) changed nothing, and no retry can succeed: say
+        // so once and stop retrying the node, which is never reused, rather
+        // than retry it at every EGL entry with no word (Task 11 review
+        // M5). It should not happen; the node and its reference leak.
+        if held == WL_RETIRE_ERROR || leased == WL_RETIRE_ERROR {
+            crate::diag(format_args!(
+                "Wayland window release failed for good (WPK_WL_RETIRE_ERROR from the {}); its reference leaks",
+                if leased == WL_RETIRE_ERROR { "wl_egl_window lease" } else { "wl_surface hold" }
+            ));
+            node.state.store(FAILED, Ordering::Release);
+            continue;
+        }
         // SAFETY: as above.
         let (c, h) = unsafe { (*capsule, *surface) };
         if c.live.is_null() && c.retired.is_null() && h.live.is_null() && h.retired.is_null() {
@@ -418,6 +445,7 @@ struct WlNode {
     /// child, which discards them before it drops the hold.
     callback: AtomicUsize,
     queue: AtomicUsize,
+    /// As `Node::state`, or `FAILED`.
     state: AtomicU8,
     next: AtomicPtr<WlNode>,
 }
@@ -547,7 +575,7 @@ pub(crate) fn wl_fork_before_release_for_test() {
 #[cfg(test)]
 pub(crate) fn wl_leases_for_test() -> alloc::vec::Vec<usize> {
     // SAFETY: tests read the capsules of their own thread's list.
-    wl_nodes().filter(|n| n.state.load(Ordering::Acquire) != FREE).map(|n| unsafe { (*n.capsule.get()).live as usize }).collect()
+    wl_nodes().filter(|n| !matches!(n.state.load(Ordering::Acquire), FREE | FAILED)).map(|n| unsafe { (*n.capsule.get()).live as usize }).collect()
 }
 
 /// libwayland-egl resized a window (`_wpk_egl_window_retarget`).

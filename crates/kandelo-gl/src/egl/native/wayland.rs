@@ -323,12 +323,14 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
         }
     }
 
-    fn wlegl_release_pending(&mut self, capsule: *mut WlEglRetirement) {
-        if let Some(hook) = unsafe { hooks::_wpk_wlegl_release_pending } {
+    fn wlegl_release_pending(&mut self, capsule: *mut WlEglRetirement) -> i32 {
+        match unsafe { hooks::_wpk_wlegl_release_pending } {
             // SAFETY: `capsule` is a leaked node of the process-global
-            // list, owned by the calling sweep. The result is read from
-            // the capsule's fields, as the header requires.
-            unsafe { hook(capsule) };
+            // list, owned by the calling sweep. Completion is read from
+            // the capsule's fields, as the header requires; the result
+            // says only whether the hook refused it.
+            Some(hook) => unsafe { hook(capsule) },
+            None => super::WL_RETIRE_ERROR,
         }
     }
 
@@ -345,10 +347,11 @@ impl super::WaylandNative for crate::kgpu::KgpuDevice {
         if hold.is_null() { Err(hooks::errno()) } else { Ok(hold as usize) }
     }
 
-    fn wl_surface_release_pending(&mut self, capsule: *mut WlSurfaceRetirement) {
-        if let Some(hook) = unsafe { hooks::_wpk_wl_surface_release_pending } {
+    fn wl_surface_release_pending(&mut self, capsule: *mut WlSurfaceRetirement) -> i32 {
+        match unsafe { hooks::_wpk_wl_surface_release_pending } {
             // SAFETY: as `wlegl_release_pending`.
-            unsafe { hook(capsule) };
+            Some(hook) => unsafe { hook(capsule) },
+            None => super::WL_RETIRE_ERROR,
         }
     }
 

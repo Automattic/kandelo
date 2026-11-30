@@ -975,15 +975,24 @@ mod fake {
             }
         }
 
-        fn wlegl_release_pending(&mut self, capsule: *mut crate::egl::native::WlEglRetirement) {
+        fn wlegl_release_pending(&mut self, capsule: *mut crate::egl::native::WlEglRetirement) -> i32 {
             // SAFETY: the driver passes a leaked node's capsule.
             let c = unsafe { &mut *capsule };
             let lease = c.live as usize;
             self.log.push(Call::WlReleasePending { lease });
-            // As libwayland-egl: the reference and `live` go together.
-            if let Some(w) = self.wl.windows.get_mut(&lease) {
-                w.refs -= 1;
-                c.live = core::ptr::null_mut();
+            if lease == 0 {
+                return 1;
+            }
+            // As libwayland-egl: the reference and `live` go together, and
+            // a lease it does not hold, or one with no reference left, is
+            // an error that changes nothing.
+            match self.wl.windows.get_mut(&lease).filter(|w| w.refs > 0) {
+                Some(w) => {
+                    w.refs -= 1;
+                    c.live = core::ptr::null_mut();
+                    1
+                }
+                None => crate::egl::native::WL_RETIRE_ERROR,
             }
         }
 
@@ -994,14 +1003,21 @@ mod fake {
             Ok(window + 3)
         }
 
-        fn wl_surface_release_pending(&mut self, capsule: *mut crate::egl::native::WlSurfaceRetirement) {
+        fn wl_surface_release_pending(&mut self, capsule: *mut crate::egl::native::WlSurfaceRetirement) -> i32 {
             // SAFETY: the driver passes a leaked node's capsule.
             let c = unsafe { &mut *capsule };
             let hold = c.live as usize;
             self.log.push(Call::WlSurfaceRelease { hold });
-            if let Some(w) = self.wl.windows.get_mut(&hold.wrapping_sub(3)) {
-                w.holds -= 1;
-                c.live = core::ptr::null_mut();
+            if hold == 0 {
+                return 1;
+            }
+            match self.wl.windows.get_mut(&hold.wrapping_sub(3)).filter(|w| w.holds > 0) {
+                Some(w) => {
+                    w.holds -= 1;
+                    c.live = core::ptr::null_mut();
+                    1
+                }
+                None => crate::egl::native::WL_RETIRE_ERROR,
             }
         }
 

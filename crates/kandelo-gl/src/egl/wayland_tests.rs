@@ -652,6 +652,29 @@ fn fork_before_the_release_call_drops_the_child_reference_once() {
 }
 
 #[test]
+fn a_release_refused_for_good_is_said_once_and_not_retried() {
+    // Task 11 review M5: a release hook that answers WPK_WL_RETIRE_ERROR
+    // (the lease is not found, or holds no reference) changes nothing, so
+    // retrying it at every EGL entry could never succeed. The driver says
+    // so once and stops retrying the node.
+    let (mut l, dpy, _, s) = L::current();
+    assert_eq!(gles::call(&mut l, |d, dev| d.make_current(dev, dpy, NO_HANDLE, NO_HANDLE, NO_HANDLE)), T);
+    let before = (l.wl_calls().len(), diags().len());
+    // libwayland-egl lost the reference by some other path.
+    l.fake().refs = 0;
+    assert_eq!(l.drv.destroy_surface(&mut l.dev, dpy, s), T);
+    native::release_requested(&mut l.dev, true);
+    for _ in 0..3 {
+        assert_eq!(gles::call_egl(&mut l, |d, dev| d.make_current(dev, dpy, NO_HANDLE, NO_HANDLE, NO_HANDLE)), T);
+    }
+    let releases = l.wl_calls()[before.0..].iter().filter(|c| matches!(c, Call::WlReleasePending { .. })).count();
+    assert_eq!(releases, 1);
+    let said: Vec<String> = diags()[before.1..].iter().filter(|d| d.contains("WPK_WL_RETIRE_ERROR")).cloned().collect();
+    assert_eq!(said.len(), 1, "{:?}", diags());
+    assert!(native::wl_leases_for_test().is_empty());
+}
+
+#[test]
 fn client_next_frame_does_not_list_its_committed_front() {
     // Task 9 review M6, F19 on Wayland, the client's half: while a
     // compositor samples the client's committed front, the client renders
