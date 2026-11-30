@@ -55,7 +55,7 @@ function groupedImports() {
   const wait = vi.fn(() => { throw new Error("Unexpected grouped loader IPC"); });
   const support = buildDlopenImports(source, 4096, 128, () => table, () => sp, () => instance,
     4, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 100,
-    "copied", undefined, undefined, wait);
+    "copied", undefined, undefined, undefined, wait);
   return { source, wait, support, page };
 }
 
