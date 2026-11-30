@@ -542,8 +542,18 @@ impl Driver {
         // Every check passed; from here the call succeeds.
         if let Some(p) = previous {
             if p.context == context {
-                // Same context, another surface: the old one is released.
+                // Same context, another surface: the old one is released,
+                // and the context is flushed, as every eglMakeCurrent
+                // flushes the calling thread's current context (EGL 1.5
+                // §3.7.3). Without the flush, its draws into a window's
+                // reserved frame would stay queued while another context
+                // takes the window and swaps that frame to the display
+                // (Task 9 review I1). A lost context's flush fails; the
+                // switch still succeeds.
                 self.unbind_surface(p.context, p.surface);
+                if let Some(c) = self.contexts.get_mut(&p.context) {
+                    let _ = c.flush(dev, "eglMakeCurrent");
+                }
             } else {
                 self.release_current(dev, "eglMakeCurrent");
             }

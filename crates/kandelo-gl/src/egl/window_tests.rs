@@ -482,3 +482,42 @@ fn window_draws_list_only_through_the_alias() {
     }
     let _ = DEVICE_FD;
 }
+
+#[test]
+fn make_current_flushes_draws_before_another_context_swaps_the_frame() {
+    // Task 9 review I1, EGL 1.5 §3.7.3: thread 1's context A clears the
+    // window, reserving frame X, then switches A to a pbuffer. Thread 2's
+    // context B takes the window, draws and swaps X to the display. A's
+    // clear into X must reach the ring before that swap, or it would land
+    // in a front the display already shows.
+    use std::sync::Mutex;
+    let (mut w, dpy, a, s) = W::current();
+    let config = window::window_config(4);
+    let p = w.drv.create_pbuffer_surface(dpy, config, &[EGL_WIDTH, 4, EGL_HEIGHT, 2, EGL_NONE]);
+    assert_ne!(p, NO_HANDLE);
+    let b = w.context(dpy, config);
+    let ka = w.drv.contexts[&a].kgpu;
+    gles::clear(&mut w, GL_COLOR_BUFFER_BIT);
+    assert_eq!(w.drv.make_current(&mut w.dev, dpy, p, p, a), T);
+    let m = Mutex::new(w);
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut g = m.lock().unwrap();
+                let g = &mut *g;
+                assert_eq!(g.drv.make_current(&mut g.dev, dpy, s, s, b), T);
+                gles::clear(g, GL_COLOR_BUFFER_BIT);
+                assert_eq!(g.swap(dpy, s), T);
+            })
+            .join()
+            .unwrap();
+    });
+    let w = m.into_inner().unwrap();
+    let log = w.dev.log();
+    let a_clear = log.iter().position(|c| {
+        matches!(c, Call::Submit { context, commands, .. }
+            if *context == ka && commands.iter().any(|c| matches!(c, Command::Clear { .. })))
+    });
+    let finish = log.iter().position(|c| matches!(c, Call::GbmFinish { accepted: true, .. })).unwrap();
+    assert!(a_clear.is_some_and(|i| i < finish), "A's clear is submitted before the swap hands X over: {log:?}");
+}
