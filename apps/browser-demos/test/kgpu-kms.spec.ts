@@ -131,7 +131,10 @@ function pacing(frames: { at: number; relayMs: number; drawUs: number }[]) {
     const relay = frames.map(f => f.relayMs), draw = frames.map(f => f.drawUs / 1000);
     return {
         frames: frames.length,
-        intervalMs: { median: pct(intervals, 0.5), p95: pct(intervals, 0.95), max: Math.max(...intervals) },
+        intervalMs: {
+            mean: intervals.reduce((a, b) => a + b, 0) / intervals.length,
+            median: pct(intervals, 0.5), p95: pct(intervals, 0.95), max: Math.max(...intervals),
+        },
         relayMs: { median: pct(relay, 0.5), p95: pct(relay, 0.95), max: Math.max(...relay) },
         vblankCallMs: { median: pct(draw, 0.5), p95: pct(draw, 0.95) },
     };
@@ -217,14 +220,44 @@ test('present_pacing_against_the_kernel_worker_presenter', async ({ page }, info
     // guest sees pacing as its flip events; the sink also records frame
     // intervals and the relay's cost.
     test.setTimeout(120000);
+    const flips = (stdout: string) => stdout.split('\n').filter(line => line.startsWith('flip '))
+        .map(line => line.split(' ').slice(1, 3).map(Number) as [number, number]);
     const flipIntervals = (stdout: string) => {
-        const us = stdout.split('\n').filter(line => line.startsWith('flip ')).map(line => Number(line.split(' ')[2]));
+        const us = flips(stdout).map(([, t]) => t);
         return us.slice(1).map((t, i) => (t - us[i]!) / 1000);
+    };
+    // The vblank clock, from the flips' vblank sequence numbers and times
+    // after the first ten. `hz` counts every vblank the kernel saw, so a
+    // flip the program issued too late does not read as a slow clock.
+    // `periodHz` is the clock's own period: the mean time per vblank over
+    // the flip intervals shorter than 1.5 periods. Where the clock follows
+    // display frames (Firefox), a frame the worker never received is no
+    // vblank, by VblankClock's design, so a busy machine lowers `hz`
+    // without the clock running slow; `framesLost` counts those intervals.
+    // The rate is judged by `periodHz`, not by the median interval: where
+    // the clock runs on its timer (Chromium and WebKit; see the
+    // measurement note), whole-millisecond timer delays realize the 60 Hz
+    // schedule as 17, 17, 16 ms, whose median is 17 ms (58.8 Hz) while
+    // the rate is 60 Hz. Defect D2 was that misreading.
+    const vblankClock = (stdout: string) => {
+        const measured = flips(stdout).slice(10);
+        const [first, last] = [measured[0]!, measured.at(-1)!];
+        const perVblank = measured.slice(1).map(([seq, us], i) =>
+            (us - measured[i]![1]) / 1000 / (seq - measured[i]![0]));
+        const steady = perVblank.filter(ms => ms < 1.5 * 1000 / 60);
+        return {
+            hz: (last[0] - first[0]) / ((last[1] - first[1]) / 1e6),
+            periodHz: 1000 / (steady.reduce((a, b) => a + b, 0) / steady.length),
+            framesLost: perVblank.length - steady.length,
+        };
     };
     const stats = (values: number[]) => {
         const sorted = [...values].sort((a, b) => a - b);
         const at = (p: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]!;
-        return { n: values.length, median: at(0.5), p95: at(0.95), max: sorted.at(-1)!, over20: values.filter(v => v > 20).length };
+        return {
+            n: values.length, mean: values.reduce((a, b) => a + b, 0) / values.length,
+            median: at(0.5), p95: at(0.95), max: sorted.at(-1)!, over20: values.filter(v => v > 20).length,
+        };
     };
     const kgpu = await run(page, ['120'], 'never', () => []);
     const baseline = await run(page, ['120'], 'never', () => [], true);
@@ -235,6 +268,8 @@ test('present_pacing_against_the_kernel_worker_presenter', async ({ page }, info
     const measured = {
         engine: info.project.name,
         version: page.context().browser()?.version() ?? 'unknown',
+        kgpuVblank: vblankClock(kgpu.stdout),
+        kernelWorkerVblank: vblankClock(baseline.stdout),
         kgpuFlipMs: stats(flipIntervals(kgpu.stdout).slice(10)),
         kernelWorkerFlipMs: stats(flipIntervals(baseline.stdout).slice(10)),
         kgpuFirstFlipMs: flipIntervals(kgpu.stdout)[0],
@@ -244,4 +279,6 @@ test('present_pacing_against_the_kernel_worker_presenter', async ({ page }, info
     writeFileSync(info.outputPath('pacing.json'), JSON.stringify(measured, null, 2) + '\n');
     console.log(`kgpu-kms compare ${JSON.stringify(measured)}`);
     expect(measured.kgpuFlipMs.n).toBe(109);
+    // The GPU worker's vblank clock keeps the mode's 60 Hz on every engine.
+    expect(Math.abs(measured.kgpuVblank.periodHz - 60), JSON.stringify(measured)).toBeLessThanOrEqual(0.5);
 });

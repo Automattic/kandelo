@@ -71,23 +71,10 @@ Milliseconds; 109 flip intervals and 101-102 sink intervals per row.
 - **No frame was queued or lost to the relay.** The sink shows a frame
   per vblank at the vblank rate; the acknowledgement keeps at most one in
   flight (`sink_backpressure_skips_frames` on Node checks the skip).
-- **Guest pacing is as regular as the kernel worker's, but not at the
-  same rate on WebKit and Chromium.** On a display machine the flips are
-  very regular (p95 within 0.2 ms of the median, no interval over 20 ms
-  on any engine, where the kernel worker's presenter had one 33 ms
-  interval on Firefox and WebKit). But their median is 17.0 ms on WebKit
-  and Chromium, about 58.8 Hz, where the kernel worker's vblanks run at
-  16.67 ms; on Firefox both run at 16.66 ms. The sink's intervals show the
-  same 17 ms, so it is the GPU worker's vblank clock that runs slow, not
-  the guest's view of it and not the relay. The cause is not yet
-  established. Both workers run the same `VblankClock`; one candidate is
-  the clock's timer path, which restarts its schedule when a timer fires
-  more than half a period late, so timers that are always slightly late
-  lose the lateness they accumulated each time the schedule restarts.
-  This is a measurable difference against the kernel worker's presenter,
-  so by Open decision 3 it is reported for a decision before slice 7; it
-  belongs to the GPU worker's clock, which runs there whichever way
-  frames reach the page.
+- **The GPU worker's vblanks run at 60 Hz on every engine.** The
+  first version of this note read the median flip interval, 17.0 ms on
+  WebKit and Chromium, as a 58.8 Hz clock (defect D2). It was not: the
+  mean is 16.67 ms there too. See "The vblank rate" below.
 - **The first frame no longer stalls.** The present program now starts
   compiling when a display machine's GPU worker starts; before that
   change the first flip on Chromium took 420 ms (a compile in the first
@@ -96,3 +83,71 @@ Milliseconds; 109 flip intervals and 101-102 sink intervals per row.
 - **Per-vblank cost.** Composing a frame, including the 1.2 MB plane
   upload, takes 0.5-0.7 ms of the GPU worker's time on WebKit and
   Chromium, 2.2 ms on Firefox.
+
+## The vblank rate (defect D2, Rust GPU slice 5 Task 9)
+
+**What was seen.** The GPU worker's flips had a median interval of 17.0
+ms on WebKit and Chromium against the kernel worker's 16.67 ms, and the
+first version of this note reported that as a clock running at about
+58.8 Hz.
+
+**What the clock does.** A trace of the GPU worker's `VblankClock`
+(clock starts, whether it followed display frames, and every flip
+interval) showed the following, the same on each engine at load 5-12:
+
+- The clock starts once and is never restarted. So it is not the
+  candidate the first version named, a schedule restarted after a late
+  timer.
+- On Chromium and WebKit it runs from its timer:
+  - The GPU worker is a nested worker, started by the kernel worker.
+    Chromium exposes `requestAnimationFrame` there, but a call throws,
+    since a nested worker has no owner document.
+    `VblankClock` then falls back to its timer, as it is written to.
+  - On WebKit, `vblankFrameScheduler` keeps every worker on the timer.
+  - HTML timers take whole milliseconds, so the clock's cumulative
+    schedule comes out as intervals of 17, 17 and 16 ms, about 16.02,
+    17.02 and 17.02. That median is 17 ms, but the mean is 16.67 ms:
+    60.0 Hz.
+- On Firefox the GPU worker's `requestAnimationFrame` works, and the
+  clock follows display frames, as the kernel worker's does.
+- The kernel worker on Chromium follows display frames (it is started by
+  the page), hence its exact 16.67 ms. On WebKit it runs from the same
+  timer, and its intervals spread more (16.5 / 18.6 ms median / p95).
+
+So there was no clock defect, only a misread statistic. The spec now
+records the clock's rate from the vblank sequence numbers the flips carry
+and checks it:
+
+- `hz` counts every vblank the kernel saw over the run.
+- `periodHz` is the clock's own period: the mean time per vblank over
+  flip intervals shorter than 1.5 periods.
+- `framesLost` counts the intervals left out of `periodHz`.
+
+The spec asserts that the GPU worker's `periodHz` is 60 ± 0.5 Hz.
+
+Run 2026-11-30 on the same engines, at load average 12-14:
+
+| Engine | GPU worker clock | `hz` / `periodHz` / `framesLost`, GPU worker | Same, kernel worker | Flip interval mean / median / p95, GPU worker |
+|---|---|---|---|---|
+| Firefox 155.0 | display frames | 60.000 / 60.001 / 0 | 60.001 / 60.006 / 0 | 16.82 / 16.66 / 16.78 |
+| WebKit 26.6 | timer | 59.984 / 59.984 / 0 | 60.010 / 60.010 / 0 | 16.67 / 17.02 / 17.12 |
+| Chromium 153 | timer | 59.997 / 59.997 / 0 | 60.003 / 60.003 / 0 | 16.67 / 17.02 / 17.06 |
+
+A flip interval over 20 ms with no lost vblank, such as Firefox's one
+33 ms interval here, is a flip the program issued too late for the next
+vblank, not a slow clock.
+
+**A known load effect.** Where the clock follows display frames, a frame
+the worker never receives is not a vblank. VblankClock was designed that
+way, so a display slower than 60 Hz gives one vblank per frame it shows.
+Under heavy load that costs vblanks, on Firefox in either worker:
+
+- In one run at load 12, the GPU worker's per-vblank call had a p95 of
+  17.5 ms, against 2.8 ms in quieter runs. That run lost 15 of 109
+  frames, so `hz` was 59.07 while `periodHz` stayed at 60.
+- In another run, the kernel worker's clock fell to 56.1 Hz.
+
+Timer-driven clocks absorb a late timer in their cumulative schedule, so
+they lose no vblanks this way. This is a property of the shared clock's
+display-following mode, and is not specific to the GPU worker.
+
