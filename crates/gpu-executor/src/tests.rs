@@ -4849,3 +4849,399 @@ fn faulted_run_after_swap_leaves_scanned_front_intact() {
         "the handed-over front is never zeroed");
 }
 
+
+// EGLImages of GL objects (stream version 19, slice 5 Task 12).
+
+const RGBA8_64: kgpu_stream::ImageDesc =
+    kgpu_stream::ImageDesc { width: 64, height: 64, format: tex::RGBA, type_: tex::UNSIGNED_BYTE };
+
+/// A 64x64 RGBA texture `texture` of `target` with level 0 specified.
+fn texture_64(texture: u32, target: u32) -> Vec<Command> {
+    let faces: Vec<u32> = if target == tex::TEXTURE_2D {
+        vec![tex::TEXTURE_2D]
+    } else {
+        (tex::CUBE_MAP_POSITIVE_X..=tex::CUBE_MAP_NEGATIVE_Z).collect()
+    };
+    let mut out = vec![Command::TextureCreate { texture, target }];
+    for face in faces {
+        out.push(Command::TextureImage(kgpu_stream::TextureImage {
+            texture, face, level: 0, internalformat: tex::RGBA, width: 64, height: 64, format: tex::RGBA,
+            type_: tex::UNSIGNED_BYTE, buffer: tex::NO_BUFFER,
+        }));
+    }
+    out
+}
+
+fn image_of_texture(image: u32, texture: u32, face: u32) -> Command {
+    Command::ImageCreate(kgpu_stream::ImageCreate {
+        image, kind: kgpu_stream::img::TEXTURE, object: texture, face, level: 0, desc: RGBA8_64,
+    })
+}
+
+fn image_of_renderbuffer(image: u32, renderbuffer: u32, format: u32) -> Command {
+    Command::ImageCreate(kgpu_stream::ImageCreate {
+        image, kind: kgpu_stream::img::RENDERBUFFER, object: renderbuffer, face: 0, level: 0,
+        desc: kgpu_stream::ImageDesc { width: 64, height: 64, format, type_: 0 },
+    })
+}
+
+/// Contexts 1 and 2, live.
+fn two_contexts() -> Executor<RecordingBackend> {
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    exec
+}
+
+fn lost(context: u32, seqno: u64, status: i32) -> Completion {
+    completion(CompletionKind::ContextLost, context, seqno, status)
+}
+
+/// The device key of the first image context `context` made.
+fn first_key(exec: &Executor<RecordingBackend>, context: u32) -> u32 {
+    exec.backend()
+        .calls
+        .iter()
+        .find_map(|c| match *c {
+            Call::ImageCreate { context: c, key, .. } if c == context => Some(key),
+            _ => None,
+        })
+        .expect("an image")
+}
+
+#[test]
+fn gl_image_aliases_across_contexts_through_the_handshake() {
+    // Context 1 makes image 1 of its texture 3 and offers it to context 2;
+    // context 2 takes it as its image 5 and makes texture 9 a sibling: the
+    // backend shares the one storage (device key) in both.
+    let mut exec = two_contexts();
+    let mut c1 = texture_64(3, tex::TEXTURE_2D);
+    c1.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    c1.push(Command::ImageExport { image: 1, to: 2 });
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &c1)), retired(1, 1));
+    let key = first_key(&exec, 1);
+    let c2 = [
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::ImageImport { image: 5, from: 1, source: 1, desc: RGBA8_64 },
+        Command::TextureFromImage { texture: 9, image: 5 },
+        Command::RenderbufferCreate { renderbuffer: 4 },
+        Command::RenderbufferFromImage { renderbuffer: 4, image: 5 },
+    ];
+    assert_eq!(run(&mut exec, 2, 2, &encode_for(2, &c2)), retired(2, 2));
+    let calls = &exec.backend().calls;
+    assert!(calls.contains(&Call::TextureFromImage { context: 2, texture: 9, key }), "{calls:?}");
+    assert!(calls.contains(&Call::RenderbufferFromImage { context: 2, renderbuffer: 4, key }), "{calls:?}");
+    // The offer was taken: a second import of it has nothing to take.
+    let again = [
+        Command::TextureCreate { texture: 10, target: tex::TEXTURE_2D },
+        Command::ImageImport { image: 6, from: 1, source: 1, desc: RGBA8_64 },
+        Command::TextureFromImage { texture: 10, image: 6 },
+    ];
+    assert_eq!(run(&mut exec, 2, 3, &encode_for(2, &again)), retired(2, 3));
+    assert!(!exec.backend().calls.contains(&Call::TextureFromImage { context: 2, texture: 10, key }));
+}
+
+#[test]
+fn import_with_no_matching_offer_is_a_dead_image_and_faults_nothing() {
+    // The offer names (from, to, image) exactly: an offer to another
+    // context, or of another image, matches nothing. The importer's
+    // siblings then get zero storage of the recorded size and format.
+    let mut exec = two_contexts();
+    create(&mut exec, 3);
+    let mut c1 = texture_64(3, tex::TEXTURE_2D);
+    c1.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    c1.push(Command::ImageExport { image: 1, to: 3 });
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &c1)), retired(1, 1));
+    let c2 = [
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::ImageImport { image: 5, from: 1, source: 1, desc: RGBA8_64 },
+        Command::TextureFromImage { texture: 9, image: 5 },
+        Command::ImageImport { image: 6, from: 1, source: 2, desc: RGBA8_64 },
+    ];
+    assert_eq!(run(&mut exec, 2, 2, &encode_for(2, &c2)), retired(2, 2));
+    let calls = &exec.backend().calls;
+    assert!(!calls.iter().any(|c| matches!(c, Call::TextureFromImage { context: 2, .. })), "{calls:?}");
+    assert!(calls.iter().any(|c| matches!(c, Call::TextureImage { context: 2, image, .. }
+        if image.texture == 9 && image.width == 64 && image.buffer == tex::NO_BUFFER)), "{calls:?}");
+}
+
+#[test]
+fn export_names_another_live_context() {
+    let mut exec = two_contexts();
+    let mut base = texture_64(3, tex::TEXTURE_2D);
+    base.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    for (to, status) in [(1, EINVAL), (8, ENOENT)] {
+        let mut exec = two_contexts();
+        let mut s = base.clone();
+        s.push(Command::ImageExport { image: 1, to });
+        assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), lost(1, 1, status), "to {to}");
+    }
+    // An image the context does not name.
+    let s = [Command::ImageExport { image: 4, to: 2 }];
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), lost(1, 1, ENOENT));
+}
+
+#[test]
+fn offers_are_capped_per_offering_context() {
+    let mut exec = two_contexts();
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.extend((0..kgpu_stream::img::MAX_OFFERS).map(|_| Command::ImageExport { image: 1, to: 2 }));
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let more = [Command::ImageExport { image: 1, to: 2 }];
+    assert_eq!(run(&mut exec, 1, 2, &encode_for(1, &more)), lost(1, 2, ENOSPC));
+}
+
+#[test]
+fn offers_are_purged_when_either_end_goes() {
+    // The receiving context is destroyed and its id reused: the new
+    // context takes nothing. Then the offering context is destroyed: its
+    // offer goes, and with no name left the image lets go of its storage.
+    let mut exec = two_contexts();
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.push(Command::ImageExport { image: 1, to: 2 });
+    s.push(Command::ImageExport { image: 1, to: 2 });
+    s.push(Command::ImageRelease { image: 1 });
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let key = first_key(&exec, 1);
+    assert!(!exec.backend().calls.contains(&Call::ImageDestroy { key }), "the offers name it");
+    exec.answer(&control(SubmissionKind::ContextDestroy, 2), &[]);
+    assert!(exec.backend().calls.contains(&Call::ImageDestroy { key }), "no name left");
+    create(&mut exec, 2);
+    let take = [
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::ImageImport { image: 5, from: 1, source: 1, desc: RGBA8_64 },
+        Command::TextureFromImage { texture: 9, image: 5 },
+    ];
+    assert_eq!(run(&mut exec, 2, 2, &encode_for(2, &take)), retired(2, 2));
+    assert!(!exec.backend().calls.contains(&Call::TextureFromImage { context: 2, texture: 9, key }));
+    // The offerer's end.
+    let mut exec = two_contexts();
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.push(Command::ImageExport { image: 1, to: 2 });
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let key = first_key(&exec, 1);
+    exec.answer(&control(SubmissionKind::ContextDestroy, 1), &[]);
+    assert!(exec.backend().calls.contains(&Call::ImageDestroy { key }));
+    assert_eq!(run(&mut exec, 2, 2, &encode_for(2, &take)), retired(2, 2));
+    assert!(!exec.backend().calls.contains(&Call::TextureFromImage { context: 2, texture: 9, key }));
+}
+
+#[test]
+fn a_faulted_context_s_names_and_offers_go() {
+    let mut exec = two_contexts();
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.push(Command::ImageExport { image: 1, to: 2 });
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let key = first_key(&exec, 1);
+    let bad = [Command::TextureDestroy { texture: 77 }];
+    assert_eq!(run(&mut exec, 1, 2, &encode_for(1, &bad)), lost(1, 2, ENOENT));
+    assert!(exec.backend().calls.contains(&Call::ImageDestroy { key }));
+}
+
+#[test]
+fn releasing_the_last_name_destroys_the_image_once() {
+    let mut exec = two_contexts();
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let key = first_key(&exec, 1);
+    let release = [Command::ImageRelease { image: 1 }];
+    assert_eq!(run(&mut exec, 1, 2, &encode_for(1, &release)), retired(1, 2));
+    assert_eq!(exec.backend().calls.iter().filter(|c| **c == Call::ImageDestroy { key }).count(), 1);
+    assert_eq!(run(&mut exec, 1, 3, &encode_for(1, &release)), lost(1, 3, ENOENT));
+}
+
+#[test]
+fn image_names_follow_the_table_rules() {
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(0, 3, tex::TEXTURE_2D));
+    assert_faults_before_running(&encode_for(7, &s), EINVAL);
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    assert_faults_before_running(&encode_for(7, &s), EEXIST);
+    assert_faults_before_running(&encode_for(7, &[image_of_texture(1, 3, tex::TEXTURE_2D)]), ENOENT);
+    // A face of the wrong target, a level past the maximum, a pair that is
+    // not a texture's.
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::CUBE_MAP_POSITIVE_X));
+    assert_faults_before_running(&encode_for(7, &s), EINVAL);
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(Command::ImageCreate(kgpu_stream::ImageCreate {
+        image: 1, kind: kgpu_stream::img::TEXTURE, object: 3, face: tex::TEXTURE_2D, level: 0,
+        desc: kgpu_stream::ImageDesc { width: 64, height: 64, format: fb::RGBA4, type_: 0 },
+    }));
+    assert_faults_before_running(&encode_for(7, &s), EINVAL);
+    let mut s = vec![Command::RenderbufferCreate { renderbuffer: 4 }];
+    s.push(image_of_renderbuffer(1, 4, tex::RGBA));
+    assert_faults_before_running(&encode_for(7, &s), EINVAL);
+}
+
+#[test]
+fn texture_sibling_needs_a_2d_level_0_image() {
+    // WebGL 2 has no texture views: a cube face cannot be sampled as a 2D
+    // texture (Known gaps). A renderbuffer sibling of it can be.
+    let mut exec = two_contexts();
+    let mut s = texture_64(3, tex::TEXTURE_CUBE_MAP);
+    s.push(image_of_texture(1, 3, tex::CUBE_MAP_POSITIVE_X + 1));
+    s.push(Command::RenderbufferCreate { renderbuffer: 4 });
+    s.push(Command::RenderbufferFromImage { renderbuffer: 4, image: 1 });
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let tex2d = [
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::TextureFromImage { texture: 9, image: 1 },
+    ];
+    assert_eq!(run(&mut exec, 1, 2, &encode_for(1, &tex2d)), lost(1, 2, EINVAL));
+}
+
+#[test]
+fn luminance_image_has_no_renderbuffer_sibling() {
+    let mut exec = two_contexts();
+    let lum = kgpu_stream::ImageDesc { width: 8, height: 8, format: tex::LUMINANCE, type_: tex::UNSIGNED_BYTE };
+    let s = [
+        Command::TextureCreate { texture: 3, target: tex::TEXTURE_2D },
+        Command::TextureImage(kgpu_stream::TextureImage {
+            texture: 3, face: tex::TEXTURE_2D, level: 0, internalformat: tex::LUMINANCE, width: 8, height: 8,
+            format: tex::LUMINANCE, type_: tex::UNSIGNED_BYTE, buffer: tex::NO_BUFFER,
+        }),
+        Command::ImageCreate(kgpu_stream::ImageCreate {
+            image: 1, kind: kgpu_stream::img::TEXTURE, object: 3, face: tex::TEXTURE_2D, level: 0, desc: lum,
+        }),
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::TextureFromImage { texture: 9, image: 1 },
+        Command::RenderbufferCreate { renderbuffer: 4 },
+        Command::RenderbufferFromImage { renderbuffer: 4, image: 1 },
+    ];
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), lost(1, 1, EINVAL));
+    assert!(!exec.backend().calls.iter().any(|c| matches!(c, Call::ImageCreate { .. })), "planned, never run");
+}
+
+#[test]
+fn color_renderbuffer_image_moves_and_is_attached_again() {
+    // ImageCreate of an attached color renderbuffer moves its storage into
+    // a texture, so the framebuffer point naming it is attached again
+    // after the move; GL-object images list nothing.
+    let mut exec = two_contexts();
+    let s = [
+        Command::RenderbufferCreate { renderbuffer: RB_SIBLING },
+        Command::RenderbufferStorage { renderbuffer: RB_SIBLING, internalformat: fb::RGBA4, width: 64, height: 64 },
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, RB_SIBLING, fb::RENDERBUFFER),
+        image_of_renderbuffer(1, RB_SIBLING, fb::RGBA4),
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::TextureFromImage { texture: 9, image: 1 },
+    ];
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let calls = &exec.backend().calls;
+    let at = calls.iter().position(|c| matches!(c, Call::ImageCreate { .. })).unwrap();
+    let reattach = Call::FramebufferAttach { context: 1, attach: kgpu_stream::FramebufferAttach {
+        framebuffer: FRAMEBUFFER, attachment: fb::COLOR_ATTACHMENT0, kind: fb::RENDERBUFFER, name: RB_SIBLING,
+        target: fb::RENDERBUFFER, level: 0 } };
+    assert!(calls[at..].contains(&reattach), "{calls:?}");
+    assert!(calls.iter().any(|c| matches!(c, Call::TextureFromImage { texture: 9, .. })));
+    // A depth renderbuffer stays a renderbuffer: no texture sibling.
+    let mut exec = two_contexts();
+    let s = [
+        Command::RenderbufferCreate { renderbuffer: 4 },
+        Command::RenderbufferStorage { renderbuffer: 4, internalformat: fb::DEPTH_COMPONENT16, width: 64, height: 64 },
+        image_of_renderbuffer(1, 4, fb::DEPTH_COMPONENT16),
+        Command::RenderbufferCreate { renderbuffer: 5 },
+        Command::RenderbufferFromImage { renderbuffer: 5, image: 1 },
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::TextureFromImage { texture: 9, image: 1 },
+    ];
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), lost(1, 1, EINVAL));
+}
+
+#[test]
+fn orphan_applies_to_a_source_and_keeps_follow_it() {
+    let keep = |texture, face| Command::TextureKeep(kgpu_stream::TextureKeep {
+        texture, face, level: 0, desc: RGBA8_64,
+    });
+    // Not a source.
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(Command::TextureOrphan { texture: 3 });
+    assert_faults_before_running(&encode_for(7, &s), EINVAL);
+    // A keep with no orphan before it.
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(keep(3, tex::TEXTURE_2D));
+    assert_faults_before_running(&encode_for(7, &s), EINVAL);
+    // A cube source attached at a face: orphaning it attaches the face
+    // again (with its face target), then the other faces are kept.
+    let mut exec = two_contexts();
+    let face = tex::CUBE_MAP_POSITIVE_X + 2;
+    let mut s = texture_64(3, tex::TEXTURE_CUBE_MAP);
+    s.push(image_of_texture(1, 3, tex::CUBE_MAP_POSITIVE_X));
+    s.push(Command::FramebufferCreate { framebuffer: FRAMEBUFFER });
+    s.push(attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 3, face));
+    s.push(Command::TextureOrphan { texture: 3 });
+    s.extend((tex::CUBE_MAP_POSITIVE_X + 1..=tex::CUBE_MAP_NEGATIVE_Z).map(|f| keep(3, f)));
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let calls = &exec.backend().calls;
+    let at = calls.iter().position(|c| matches!(c, Call::TextureOrphan { context: 1, texture: 3 })).unwrap();
+    let reattach = Call::FramebufferAttach { context: 1, attach: kgpu_stream::FramebufferAttach {
+        framebuffer: FRAMEBUFFER, attachment: fb::COLOR_ATTACHMENT0, kind: fb::TEXTURE, name: 3, target: face,
+        level: 0 } };
+    assert_eq!(calls[at + 1], reattach, "{calls:?}");
+    assert_eq!(calls[at + 2..].iter().filter(|c| matches!(c, Call::TextureKeep { .. })).count(), 5);
+    // The orphaned texture is no longer a source.
+    let again = [Command::TextureOrphan { texture: 3 }];
+    assert_eq!(run(&mut exec, 1, 2, &encode_for(1, &again)), lost(1, 2, EINVAL));
+}
+
+#[test]
+fn image_sibling_cannot_generate_mipmaps_or_be_a_source() {
+    let mut exec = two_contexts();
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.push(Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D });
+    s.push(Command::TextureFromImage { texture: 9, image: 1 });
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let mip = [Command::GenerateMipmap { texture: 9 }];
+    assert_eq!(run(&mut exec, 1, 2, &encode_for(1, &mip)), lost(1, 2, EINVAL));
+    let mut exec = two_contexts();
+    s.push(image_of_texture(2, 9, tex::TEXTURE_2D));
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), lost(1, 1, EINVAL));
+    // A source may make another image, and generate its own mipmaps.
+    let mut exec = two_contexts();
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.push(image_of_texture(2, 3, tex::TEXTURE_2D));
+    s.push(Command::GenerateMipmap { texture: 3 });
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+}
+
+#[test]
+fn faulted_run_gl_image_sibling_not_zeroed() {
+    // Ruling G4 with GL-object images (Task 12, D5): a framebuffer whose
+    // color is a sibling of a GL-object image lists no BO, and a run that
+    // renders into it and faults zeroes nothing: the image has no BO, and
+    // only its own process can reach it.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+    let mut s = texture_64(3, tex::TEXTURE_2D);
+    s.push(image_of_texture(1, 3, tex::TEXTURE_2D));
+    s.extend([
+        Command::RenderbufferCreate { renderbuffer: 4 },
+        Command::RenderbufferFromImage { renderbuffer: 4, image: 1 },
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 4, fb::RENDERBUFFER),
+        Command::FramebufferBind { framebuffer: FRAMEBUFFER },
+        Command::Clear { mask: CLEAR_COLOR_BIT },
+    ]);
+    let s = encode_for(1, &s);
+    let done = handle(&mut exec, &submit(1, 10, s.len(), &[]), &s);
+    let mut done = done;
+    done.extend(end_pump(&mut exec));
+    assert!(done.iter().any(|d| d.kind == CompletionKind::ContextLost), "{done:?}");
+    assert!(!exec.backend().calls.iter().any(|c| matches!(c, Call::ZeroBo { .. })));
+    assert!(exec.faulted_write_bos.iter().all(|(_, bos)| bos.is_empty()), "{:?}", exec.faulted_write_bos);
+    // The faulted context's names went with it.
+    let key = first_key(&exec, 1);
+    assert!(exec.backend().calls.contains(&Call::ImageDestroy { key }));
+}

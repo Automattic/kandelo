@@ -240,6 +240,7 @@
 extern crate alloc;
 
 pub mod backend;
+mod images;
 mod presenter;
 pub mod scanout;
 #[cfg(all(target_arch = "wasm32", feature = "standalone"))]
@@ -432,7 +433,15 @@ impl Surfaces {
             | Command::DrawState(_)
             | Command::TextureBind { .. }
             | Command::TextureFromBo { .. }
-            | Command::RenderbufferFromBo { .. } => {}
+            | Command::RenderbufferFromBo { .. }
+            | Command::ImageCreate(_)
+            | Command::ImageRelease { .. }
+            | Command::ImageExport { .. }
+            | Command::ImageImport { .. }
+            | Command::TextureFromImage { .. }
+            | Command::RenderbufferFromImage { .. }
+            | Command::TextureOrphan { .. }
+            | Command::TextureKeep(_) => {}
         }
         Ok(())
     }
@@ -637,6 +646,7 @@ fn apply_bo(
         // re-specified sibling is a fresh object (OES_EGL_image's orphaning).
         Command::TextureImage(TextureImage { texture, .. })
         | Command::TextureCopy(kgpu_stream::TextureCopy { texture, .. })
+        | Command::TextureFromImage { texture, .. }
         | Command::TextureDestroy { texture } => {
             if let Command::TextureCopy(_) = command {
                 let (color, anchor) = target_bos(surfaces, framebuffers, plan)?;
@@ -653,7 +663,9 @@ fn apply_bo(
                 }
             }
         }
-        Command::RenderbufferStorage { renderbuffer, .. } | Command::RenderbufferDestroy { renderbuffer } => {
+        Command::RenderbufferStorage { renderbuffer, .. }
+        | Command::RenderbufferFromImage { renderbuffer, .. }
+        | Command::RenderbufferDestroy { renderbuffer } => {
             if plan.siblings.renderbuffers.contains_key(&renderbuffer) {
                 plan.siblings.to_mut().renderbuffers.remove(&renderbuffer);
             }
@@ -935,7 +947,10 @@ type Renderbuffers = alloc::collections::BTreeSet<u32>;
 
 /// What one attachment point of a framebuffer object holds: (kind, name),
 /// `fb::RENDERBUFFER` or `fb::TEXTURE`.
-type Attached = Option<(u32, u32)>;
+/// What one attachment point holds: (`fb::TEXTURE` or `fb::RENDERBUFFER`,
+/// name, attach target), the target a texture's face (2D or a cube face)
+/// so the point can be attached again after its storage changes.
+type Attached = Option<(u32, u32, u32)>;
 
 /// A context's framebuffer objects (name -> each of `fb::ATTACHMENTS`), and
 /// the bound one (0: the bound surface is the target).
@@ -951,7 +966,7 @@ fn detach_everywhere(framebuffers: &mut Cow<'_, Framebuffers>, kind: u32, name: 
     let holders: Vec<(u32, usize)> = framebuffers
         .objects
         .iter()
-        .flat_map(|(&f, points)| points.iter().enumerate().filter(|(_, a)| **a == Some((kind, name))).map(move |(i, _)| (f, i)))
+        .flat_map(|(&f, points)| points.iter().enumerate().filter(|(_, a)| matches!(a, Some((k, n, _)) if (*k, *n) == (kind, name))).map(move |(i, _)| (f, i)))
         .collect();
     for (framebuffer, i) in holders {
         framebuffers.to_mut().objects.get_mut(&framebuffer).expect("listed")[i] = None;
@@ -970,14 +985,21 @@ fn detach_everywhere(framebuffers: &mut Cow<'_, Framebuffers>, kind: u32, name: 
 
 /// The texture or renderbuffer whose storage `command` may replace, as
 /// (`fb::TEXTURE` or `fb::RENDERBUFFER`, name): a (re-)specification, or
-/// making it an EGLImage sibling.
+/// making it an EGLImage sibling, of a BO or of a GL-object image, or
+/// orphaning an image source.
 fn storage_object(command: &Command) -> Option<(u32, u32)> {
     match *command {
         Command::TextureImage(TextureImage { texture, .. })
         | Command::TextureCopy(kgpu_stream::TextureCopy { texture, .. })
-        | Command::TextureFromBo { texture, .. } => Some((fb::TEXTURE, texture)),
-        Command::RenderbufferStorage { renderbuffer, .. } | Command::RenderbufferFromBo { renderbuffer, .. } => {
-            Some((fb::RENDERBUFFER, renderbuffer))
+        | Command::TextureFromBo { texture, .. }
+        | Command::TextureFromImage { texture, .. }
+        | Command::TextureOrphan { texture } => Some((fb::TEXTURE, texture)),
+        Command::RenderbufferStorage { renderbuffer, .. }
+        | Command::RenderbufferFromBo { renderbuffer, .. }
+        | Command::RenderbufferFromImage { renderbuffer, .. } => Some((fb::RENDERBUFFER, renderbuffer)),
+        // A color renderbuffer's storage moves into a texture (Task 12).
+        Command::ImageCreate(kgpu_stream::ImageCreate { kind: kgpu_stream::img::RENDERBUFFER, object, .. }) => {
+            Some((fb::RENDERBUFFER, object))
         }
         _ => None,
     }
@@ -1006,10 +1028,10 @@ fn reattach_everywhere(
     plan: &mut BoPlan<'_>,
     out: &mut Vec<Command>,
 ) -> Result<(), i32> {
-    let target = if kind == fb::TEXTURE { tex::TEXTURE_2D } else { fb::RENDERBUFFER };
     for (&framebuffer, points) in &framebuffers.objects {
         for (i, attached) in points.iter().enumerate() {
-            if *attached != Some((kind, name)) {
+            let Some((k, n, target)) = *attached else { continue };
+            if (k, n) != (kind, name) {
                 continue;
             }
             if let Some(bo) = bo {
@@ -1034,8 +1056,8 @@ fn reattach_everywhere(
 /// attached at its color point.
 fn framebuffer_color_bo(framebuffers: &Framebuffers, plan: &BoPlan<'_>, framebuffer: u32) -> Option<u32> {
     match framebuffers.objects.get(&framebuffer).and_then(|points| points[0]) {
-        Some((fb::TEXTURE, name)) => plan.siblings.textures.get(&name).copied(),
-        Some((fb::RENDERBUFFER, name)) => plan.siblings.renderbuffers.get(&name).copied(),
+        Some((fb::TEXTURE, name, _)) => plan.siblings.textures.get(&name).copied(),
+        Some((fb::RENDERBUFFER, name, _)) => plan.siblings.renderbuffers.get(&name).copied(),
         _ => None,
     }
 }
@@ -1124,14 +1146,14 @@ fn apply_framebuffer(
                     if !renderbuffers.contains(&a.name) {
                         return Err(ENOENT);
                     }
-                    Some((fb::RENDERBUFFER, a.name))
+                    Some((fb::RENDERBUFFER, a.name, fb::RENDERBUFFER))
                 }
                 fb::TEXTURE => {
                     let target = texture_target(textures, a.name)?;
                     if tex::face_target(a.target) != Some(target) {
                         return Err(EINVAL);
                     }
-                    Some((fb::TEXTURE, a.name))
+                    Some((fb::TEXTURE, a.name, a.target))
                 }
                 _ => return Err(EINVAL),
             };
@@ -1235,6 +1257,9 @@ struct Live {
     bo_surfaces: BoSurfaces,
     siblings: Siblings,
     units: Units,
+    /// Its image table and what its objects are to images (stream
+    /// version 19, `images`).
+    images: images::ContextImages,
     /// The persistent bytes these tables are accounted at (Ruling F9).
     footprint: usize,
 }
@@ -1433,7 +1458,10 @@ struct Run {
 /// 10: stream version 18 (Task 9): `create_surface` takes whether the
 /// surface is RGB8, `texture_blit_sub` whether the copy is flipped, and
 /// `surface_color` takes `SURFACE_COLOR_NONE` to detach.
-pub const GE_INTERFACE_VERSION: u32 = 10;
+/// 11: stream version 19 (Task 12): `image_create`, `image_destroy`,
+/// `texture_from_image`, `renderbuffer_from_image`, `texture_orphan` and
+/// `texture_keep`, EGLImages of GL objects.
+pub const GE_INTERFACE_VERSION: u32 = 11;
 
 /// The one CRTC display records name (the kernel's `dri::kms::CRTC_ID`).
 pub const DISPLAY_CRTC: u32 = 1;
@@ -1587,6 +1615,11 @@ pub struct Executor<B: Backend> {
     handed_over: bool,
     /// When the presenter draws, and what it uploaded (Task 8b).
     presenter: presenter::Presenter,
+    /// The device images of GL objects by key (stream version 19,
+    /// `images`), the offers between contexts, and the next key to try.
+    gl_images: BTreeMap<u32, images::GlImage>,
+    offers: Vec<images::Offer>,
+    next_image_key: u32,
     /// Each context fault's `run_write_bos`, for tests.
     #[cfg(test)]
     pub(crate) faulted_write_bos: Vec<(u32, Vec<u32>)>,
@@ -1617,6 +1650,9 @@ impl<B: Backend> Executor<B> {
             run_write_bos: Vec::new(),
             handed_over: false,
             presenter: presenter::Presenter { dirty: false, gamma_dirty: false, display: [0, 0], frames: 0 },
+            gl_images: BTreeMap::new(),
+            offers: Vec::new(),
+            next_image_key: 1,
             #[cfg(test)]
             faulted_write_bos: Vec::new(),
         }
@@ -2364,6 +2400,7 @@ impl<B: Backend> Executor<B> {
                         bo_surfaces: BoSurfaces::new(),
                         siblings: Siblings::default(),
                         units: [0; draw::UNITS as usize],
+                        images: images::ContextImages::default(),
                         footprint: bytes,
                     }),
                 );
@@ -2415,6 +2452,7 @@ impl<B: Backend> Executor<B> {
                 self.persistent -= live.footprint;
                 self.issued();
                 self.backend.destroy_context(h.context);
+                self.drop_context_images(h.context, &live.images);
                 let status = self.check();
                 self.device_checked(status);
                 // The deletions bound shared objects (the upload vertex
@@ -2423,7 +2461,10 @@ impl<B: Backend> Executor<B> {
                 self.backend.release_bindings();
                 completion(CompletionKind::Retired, h, 0)
             }
-            Some(State::Lost) => completion(CompletionKind::Retired, h, 0),
+            Some(State::Lost) => {
+                self.drop_context_images(h.context, &images::ContextImages::default());
+                completion(CompletionKind::Retired, h, 0)
+            }
             None => completion(CompletionKind::ContextLost, h, ENOENT),
         }
     }
@@ -2448,11 +2489,16 @@ impl<B: Backend> Executor<B> {
             None => return completion(CompletionKind::ContextLost, h, ENOENT),
             Some(State::Lost) => return completion(CompletionKind::ContextLost, h, EIO),
             Some(State::Live(_)) if self.backend.is_lost() => Err(EIO),
-            Some(State::Live(live)) => plan(view, stream, live, &self.bos),
+            Some(State::Live(live)) => {
+                let contexts = &self.contexts;
+                let live_context = |c: u32| matches!(contexts.get(&c), Some(State::Live(_)));
+                let device = images::Device { images: &self.gl_images, offers: &self.offers, live: &live_context };
+                plan(view, stream, live, &self.bos, &device, self.next_image_key)
+            }
         };
         let Planned {
             commands, surfaces, textures, buffers, renderbuffers, framebuffers, programs, bo_surfaces, siblings, units,
-            writes, depth,
+            writes, depth, images, image_effects,
         } = match planned {
             Ok(planned) => planned,
             Err(status) => return self.fail(h.context, h.seqno, status),
@@ -2499,7 +2545,8 @@ impl<B: Backend> Executor<B> {
                 );
                 let bo_tables = TABLE_ENTRY_BYTES
                     * (bo_surfaces.as_ref().unwrap_or(&live.bo_surfaces).len()
-                        + siblings.as_ref().unwrap_or(&live.siblings).len());
+                        + siblings.as_ref().unwrap_or(&live.siblings).len()
+                        + images.as_ref().unwrap_or(&live.images).len());
                 (live.footprint, tables + bo_tables + locations.max(0) as usize)
             }
             _ => (0, 0),
@@ -2560,7 +2607,14 @@ impl<B: Backend> Executor<B> {
             Some(State::Live(live)) => core::mem::take(&mut live.stores),
             _ => Stores::new(),
         };
-        if let Err(status) = self.execute(view, &commands, &mut stores, &interfaces) {
+        if let Err(status) = self.execute(view, &commands, &mut stores, &interfaces, &image_effects) {
+            // The images this stream made storage for are let go: nothing
+            // names them once the context faults.
+            for &(key, image) in &image_effects.created {
+                if image.stored {
+                    self.backend.image_destroy(key);
+                }
+            }
             return self.fail(h.context, h.seqno, status);
         }
         if self.backend.is_lost() {
@@ -2592,6 +2646,9 @@ impl<B: Backend> Executor<B> {
             if let Some(siblings) = siblings {
                 live.siblings = siblings;
             }
+            if let Some(images) = images {
+                live.images = images;
+            }
             live.units = units;
             for (program, locations) in location_changes {
                 match locations {
@@ -2600,7 +2657,62 @@ impl<B: Backend> Executor<B> {
                 };
             }
         }
+        self.commit_images(image_effects);
         completion(CompletionKind::Retired, h, 0)
+    }
+
+    /// Apply a stream's device image effects once it has run: the images
+    /// it made, its reference changes, the offers it took and made; then
+    /// let go of every image nothing names any more.
+    fn commit_images(&mut self, effects: ImageEffects) {
+        self.next_image_key = effects.next_key;
+        self.gl_images.extend(effects.created);
+        for (key, delta) in effects.refs {
+            if let Some(image) = self.gl_images.get_mut(&key) {
+                image.refs = image.refs.saturating_add_signed(delta);
+            }
+        }
+        let mut taken = effects.taken;
+        taken.sort_unstable();
+        for i in taken.into_iter().rev() {
+            self.offers.remove(i);
+        }
+        self.offers.extend(effects.offers);
+        self.release_unnamed_images();
+    }
+
+    /// Let go of every device image no table or offer names (`images`).
+    fn release_unnamed_images(&mut self) {
+        let dead: Vec<(u32, bool)> =
+            self.gl_images.iter().filter(|(_, i)| i.refs == 0).map(|(&k, i)| (k, i.stored)).collect();
+        for (key, stored) in dead {
+            self.gl_images.remove(&key);
+            if stored {
+                self.issued();
+                self.backend.image_destroy(key);
+            }
+        }
+    }
+
+    /// A context's image table and every offer from or to it go: it was
+    /// destroyed or faulted (context ids are reused).
+    fn drop_context_images(&mut self, context: u32, table: &images::ContextImages) {
+        for key in table.names.values() {
+            if let Some(image) = self.gl_images.get_mut(key) {
+                image.refs = image.refs.saturating_sub(1);
+            }
+        }
+        let gl_images = &mut self.gl_images;
+        self.offers.retain(|o| {
+            let keep = o.from != context && o.to != context;
+            if !keep {
+                if let Some(image) = gl_images.get_mut(&o.key) {
+                    image.refs = image.refs.saturating_sub(1);
+                }
+            }
+            keep
+        });
+        self.release_unnamed_images();
     }
 
     /// Copies each `ProgramCreate`'s interface table into executor memory
@@ -2640,8 +2752,20 @@ impl<B: Backend> Executor<B> {
         commands: &[Command],
         stores: &mut Stores,
         interfaces: &[Vec<u8>],
+        effects: &ImageEffects,
     ) -> Result<(), i32> {
         let context = view.header.context;
+        // The key each image command names, in command order (`images`).
+        let mut resolved = effects.resolved.iter().peekable();
+        let mut key_at = |index: usize| -> Result<u32, i32> {
+            match resolved.peek() {
+                Some(&&(i, key)) if i == index => {
+                    resolved.next();
+                    Ok(key)
+                }
+                _ => Err(EPROTO),
+            }
+        };
         let mut dst: Vec<Extent> = Vec::new();
         let mut interfaces = interfaces.iter();
         for (index, command) in commands.iter().enumerate() {
@@ -2872,6 +2996,45 @@ impl<B: Backend> Executor<B> {
                         }
                     }
                 }
+                Command::ImageCreate(c) => {
+                    let key = key_at(index)?;
+                    self.backend.image_create(context, key, &c).map_err(errno)?;
+                }
+                // Table and offer changes: the executor's own, applied once
+                // the stream has run (`commit_images`).
+                Command::ImageRelease { .. } | Command::ImageExport { .. } | Command::ImageImport { .. } => {}
+                // A sibling of a dead image (an import nothing offered)
+                // gets zero storage of its recorded size and format, as a
+                // sibling of a BO with no storage does.
+                Command::TextureFromImage { texture, .. } => {
+                    let key = key_at(index)?;
+                    let image = lookup_image(&self.gl_images, effects, key)?;
+                    if image.stored {
+                        self.backend.texture_from_image(context, texture, key).map_err(errno)?;
+                    } else {
+                        let (format, type_) = images::texture_pair(&image.desc).ok_or(EPROTO)?;
+                        let zero = TextureImage {
+                            texture, face: tex::TEXTURE_2D, level: 0, internalformat: format,
+                            width: image.desc.width, height: image.desc.height, format, type_,
+                            buffer: tex::NO_BUFFER,
+                        };
+                        self.backend.texture_image(context, &zero, None).map_err(errno)?;
+                    }
+                }
+                Command::RenderbufferFromImage { renderbuffer, .. } => {
+                    let key = key_at(index)?;
+                    let image = lookup_image(&self.gl_images, effects, key)?;
+                    if image.stored {
+                        self.backend.renderbuffer_from_image(context, renderbuffer, key).map_err(errno)?;
+                    } else {
+                        let format = images::renderbuffer_format(&image.desc).ok_or(EPROTO)?;
+                        self.backend
+                            .renderbuffer_storage(context, renderbuffer, format, image.desc.width, image.desc.height)
+                            .map_err(errno)?;
+                    }
+                }
+                Command::TextureOrphan { texture } => self.backend.texture_orphan(context, texture).map_err(errno)?,
+                Command::TextureKeep(k) => self.backend.texture_keep(context, &k).map_err(errno)?,
                 Command::RenderbufferFromBo { renderbuffer, buffer } => {
                     let bo = view.buffer(buffer).ok_or(EPROTO)?.bo;
                     match *self.bos.get(&bo).ok_or(EPROTO)? {
@@ -3089,13 +3252,16 @@ impl<B: Backend> Executor<B> {
     fn fault(&mut self, context: u32, seqno: u64, status: i32) -> Completion {
         if let Some(state) = self.contexts.get_mut(&context) {
             let live = matches!(state, State::Live(_));
+            let mut table = images::ContextImages::default();
             if let State::Live(live) = state {
                 self.persistent -= live.footprint;
                 self.ends_in_read = false;
                 self.backend.destroy_context(context);
+                table = core::mem::take(&mut live.images);
             }
             *state = State::Lost;
             if live {
+                self.drop_context_images(context, &table);
                 // The deletion is the context's last work, after its run's
                 // check: a refusal in it belongs to no context.
                 let status = self.check();
@@ -3189,6 +3355,34 @@ struct Planned {
     writes: Vec<u32>,
     /// The window depth and stencil storage it makes (`BoPlan::depth`).
     depth: Vec<(u32, u32, u32)>,
+    /// The image table it leaves, if changed, and its device effects.
+    images: Option<images::ContextImages>,
+    image_effects: ImageEffects,
+}
+
+/// What a stream does to the device's images, applied once it has run
+/// (`images::ImagePlan`).
+#[derive(Default)]
+struct ImageEffects {
+    next_key: u32,
+    created: Vec<(u32, images::GlImage)>,
+    refs: Vec<(u32, i32)>,
+    taken: Vec<usize>,
+    offers: Vec<images::Offer>,
+    resolved: Vec<(usize, u32)>,
+}
+
+/// Device image `key`, committed or made by the stream being run.
+fn lookup_image(
+    gl_images: &BTreeMap<u32, images::GlImage>,
+    effects: &ImageEffects,
+    key: u32,
+) -> Result<images::GlImage, i32> {
+    gl_images
+        .get(&key)
+        .copied()
+        .or_else(|| effects.created.iter().find(|(k, _)| *k == key).map(|(_, i)| *i))
+        .ok_or(EPROTO)
 }
 
 /// The table a `Cow` holds if it was changed.
@@ -3202,7 +3396,24 @@ fn changed<T: Clone>(table: Cow<'_, T>) -> Option<T> {
 /// Decode and validate a whole stream into commands, or refuse it.
 /// `live` holds the context's tables before the stream; the tables the
 /// stream leaves are returned for the caller to keep once it has run.
-fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live, bos: &BTreeMap<u32, Bo>) -> Result<Planned, i32> {
+fn plan(
+    view: &SubmissionView<'_>,
+    stream: &[u8],
+    live: &Live,
+    bos: &BTreeMap<u32, Bo>,
+    device: &images::Device<'_>,
+    next_key: u32,
+) -> Result<Planned, i32> {
+    let mut image_plan = images::ImagePlan {
+        table: Cow::Borrowed(&live.images),
+        next_key,
+        created: Vec::new(),
+        refs: Vec::new(),
+        taken: Vec::new(),
+        offers: Vec::new(),
+        resolved: Vec::new(),
+        orphan: None,
+    };
     let mut surfaces = live.surfaces;
     let mut bo_plan = BoPlan {
         bo_surfaces: Cow::Borrowed(&live.bo_surfaces),
@@ -3250,14 +3461,22 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live, bos: &BTreeMap<u3
         apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, &mut commands)?;
         apply_program(&mut programs, view, &command, &mut interface_bytes)?;
         let storage = storage_object(&command);
-        let before = storage.map(|object| sibling_bo(&bo_plan, object));
+        let identity = |bo_plan: &BoPlan<'_>, image_plan: &images::ImagePlan<'_>, object| {
+            (sibling_bo(bo_plan, object), image_plan.role(object))
+        };
+        let before = storage.map(|object| identity(&bo_plan, &image_plan, object));
         apply_bo(&mut bo_plan, view, &command, bos, &surfaces, &textures, &renderbuffers, &framebuffers)?;
+        let bo_sibling = |object| sibling_bo(&bo_plan, object).is_some();
+        images::apply_image(
+            &mut image_plan, device, view.header.context, commands.len(), &command, &textures, &renderbuffers,
+            &bo_sibling,
+        )?;
         commands.try_reserve(1).map_err(|_| ENOMEM)?;
         commands.push(command);
         if let (Some(object), Some(before)) = (storage, before) {
-            let after = sibling_bo(&bo_plan, object);
+            let after = identity(&bo_plan, &image_plan, object);
             if after != before {
-                reattach_everywhere(&framebuffers, object, after, view, &mut bo_plan, &mut commands)?;
+                reattach_everywhere(&framebuffers, object, after.0, view, &mut bo_plan, &mut commands)?;
             }
         }
     }
@@ -3274,6 +3493,15 @@ fn plan(view: &SubmissionView<'_>, stream: &[u8], live: &Live, bos: &BTreeMap<u3
         units: bo_plan.units,
         writes: bo_plan.writes,
         depth: bo_plan.depth,
+        images: changed(image_plan.table),
+        image_effects: ImageEffects {
+            next_key: image_plan.next_key,
+            created: image_plan.created,
+            refs: image_plan.refs,
+            taken: image_plan.taken,
+            offers: image_plan.offers,
+            resolved: image_plan.resolved,
+        },
     })
 }
 
@@ -3307,7 +3535,15 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         | Command::SurfaceBo { .. }
         | Command::SurfaceColor { .. }
         | Command::TextureFromBo { .. }
-        | Command::RenderbufferFromBo { .. } => {}
+        | Command::RenderbufferFromBo { .. }
+        | Command::ImageCreate(_)
+        | Command::ImageRelease { .. }
+        | Command::ImageExport { .. }
+        | Command::ImageImport { .. }
+        | Command::TextureFromImage { .. }
+        | Command::RenderbufferFromImage { .. }
+        | Command::TextureOrphan { .. }
+        | Command::TextureKeep(_) => {}
         Command::BufferData { size, src, .. } => {
             if src != buf::NO_SOURCE {
                 source_holds(view, src, u64::from(size))?;

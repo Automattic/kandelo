@@ -52,6 +52,8 @@ const backend = {
   get_error: "function", release_bindings: "function", run_checked: "function", diag: "function",
   bo_create: "function", bo_destroy: "function", surface_bo: "function", surface_color: "function",
   zero_bo: "function", texture_from_bo: "function", renderbuffer_from_bo: "function",
+  image_create: "function", image_destroy: "function", texture_from_image: "function",
+  renderbuffer_from_image: "function", texture_orphan: "function", texture_keep: "function",
   scanout_upload: "function", cursor_upload: "function", gamma_upload: "function", present: "function",
 };
 const imports = WebAssembly.Module.imports(module);

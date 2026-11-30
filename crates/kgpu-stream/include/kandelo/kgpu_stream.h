@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x12u)
+#define KGPU_STREAM_VERSION (0x13u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_OP_VIEWPORT (1u)
 #define KGPU_OP_CLEAR_COLOR (2u)
@@ -52,6 +52,16 @@
 #define KGPU_OP_SURFACE_COLOR (41u)
 #define KGPU_OP_TEXTURE_FROM_BO (42u)
 #define KGPU_OP_RENDERBUFFER_FROM_BO (43u)
+#define KGPU_OP_IMAGE_CREATE (44u)
+#define KGPU_OP_IMAGE_RELEASE (45u)
+#define KGPU_OP_IMAGE_EXPORT (46u)
+#define KGPU_OP_IMAGE_IMPORT (47u)
+#define KGPU_OP_TEXTURE_FROM_IMAGE (48u)
+#define KGPU_OP_RENDERBUFFER_FROM_IMAGE (49u)
+#define KGPU_OP_TEXTURE_ORPHAN (50u)
+#define KGPU_OP_TEXTURE_KEEP (51u)
+#define KGPU_IMAGE_TEXTURE (1u)
+#define KGPU_IMAGE_RENDERBUFFER (2u)
 #define KGPU_DRAW_FLAG_BLEND (1u)
 #define KGPU_DRAW_FLAG_DEPTH_TEST (2u)
 #define KGPU_DRAW_FLAG_STENCIL_TEST (4u)
@@ -232,6 +242,14 @@ _Static_assert(sizeof(struct kgpu_surface_bo) == 12, "kgpu_surface_bo ABI size")
 _Static_assert(sizeof(struct kgpu_surface_color) == 8, "kgpu_surface_color ABI size");
 _Static_assert(sizeof(struct kgpu_texture_from_bo) == 8, "kgpu_texture_from_bo ABI size");
 _Static_assert(sizeof(struct kgpu_renderbuffer_from_bo) == 8, "kgpu_renderbuffer_from_bo ABI size");
+_Static_assert(sizeof(struct kgpu_image_create) == 36, "kgpu_image_create ABI size");
+_Static_assert(sizeof(struct kgpu_image_release) == 4, "kgpu_image_release ABI size");
+_Static_assert(sizeof(struct kgpu_image_export) == 8, "kgpu_image_export ABI size");
+_Static_assert(sizeof(struct kgpu_image_import) == 28, "kgpu_image_import ABI size");
+_Static_assert(sizeof(struct kgpu_texture_from_image) == 8, "kgpu_texture_from_image ABI size");
+_Static_assert(sizeof(struct kgpu_renderbuffer_from_image) == 8, "kgpu_renderbuffer_from_image ABI size");
+_Static_assert(sizeof(struct kgpu_texture_orphan) == 4, "kgpu_texture_orphan ABI size");
+_Static_assert(sizeof(struct kgpu_texture_keep) == 28, "kgpu_texture_keep ABI size");
 _Static_assert(sizeof(struct kgpu_set_state) == 40, "kgpu_set_state ABI size");
 _Static_assert(sizeof(struct kgpu_texture_create) == 8, "kgpu_texture_create ABI size");
 _Static_assert(sizeof(struct kgpu_texture_destroy) == 4, "kgpu_texture_destroy ABI size");

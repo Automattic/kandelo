@@ -19,7 +19,10 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use kgpu_stream::{AttribPointer, DrawState, FramebufferAttach, TextureCopy, TextureCopySub, TextureImage, TextureSubImage};
+use kgpu_stream::{
+    AttribPointer, DrawState, FramebufferAttach, ImageCreate, TextureCopy, TextureCopySub, TextureImage, TextureKeep,
+    TextureSubImage,
+};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::Extent;
 
@@ -486,6 +489,32 @@ pub trait Backend {
     fn texture_from_bo(&mut self, context: u32, texture: u32, bo: u32) -> Result<(), i32>;
     /// Renderbuffer `renderbuffer` of `context` becomes a sibling of `bo`.
     fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32>;
+    /// `context`'s object `image.object` makes the storage of device image
+    /// `key` (stream version 19; `image.image` is the context's name for
+    /// it, which the backend never needs): a texture's image of
+    /// `image.face` and `image.level`, or a renderbuffer. A color
+    /// renderbuffer's storage moves into a new texture of the same format,
+    /// its pixels copied, and the renderbuffer becomes that texture's
+    /// sibling; a depth or stencil one stays. The storage lives while the
+    /// image, its source or any sibling holds it.
+    fn image_create(&mut self, context: u32, key: u32, image: &ImageCreate) -> Result<(), i32>;
+    /// Device image `key` lets go of its storage: no table or offer names
+    /// it any more. Its source and siblings keep theirs.
+    fn image_destroy(&mut self, key: u32);
+    /// Texture `texture` of `context` (2D) becomes a sibling of image
+    /// `key`, a 2D level 0 or a moved renderbuffer: it shares the image's
+    /// texture, sampled with its own parameters (ruling G9).
+    fn texture_from_image(&mut self, context: u32, texture: u32, key: u32) -> Result<(), i32>;
+    /// Renderbuffer `renderbuffer` of `context` becomes a sibling of image
+    /// `key`: attaching it attaches the image's storage.
+    fn renderbuffer_from_image(&mut self, context: u32, renderbuffer: u32, key: u32) -> Result<(), i32>;
+    /// Image source `texture` of `context` gets fresh storage with its
+    /// parameters; its old storage stays with the image and the siblings,
+    /// and is what each `texture_keep` that follows copies from.
+    fn texture_orphan(&mut self, context: u32, texture: u32) -> Result<(), i32>;
+    /// Copy image (`keep.face`, `keep.level`) of `keep.desc` into the
+    /// storage `texture_orphan` just gave `keep.texture`, from its old one.
+    fn texture_keep(&mut self, context: u32, keep: &TextureKeep) -> Result<(), i32>;
     /// Upload a CPU scanout's `rect` (x, y, w, h, in pixels) straight from
     /// the group-backing extents `src` of its BO, whose plane starts at
     /// byte `offset` with rows `pitch` bytes apart, to the presenter's
@@ -677,6 +706,22 @@ impl Backend for NullBackend {
         Err(-(Errno::ENODEV as i32))
     }
     fn renderbuffer_from_bo(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
+    fn image_create(&mut self, _: u32, _: u32, _: &ImageCreate) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
+    fn image_destroy(&mut self, _: u32) {}
+    fn texture_from_image(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
+    fn renderbuffer_from_image(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
+    fn texture_orphan(&mut self, _: u32, _: u32) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
+    fn texture_keep(&mut self, _: u32, _: &TextureKeep) -> Result<(), i32> {
         Err(-(Errno::ENODEV as i32))
     }
     // The presenter runs over the null backend too (G13, review M1): it
@@ -1015,6 +1060,32 @@ pub enum Call {
         context: u32,
         renderbuffer: u32,
         bo: u32,
+    },
+    ImageCreate {
+        context: u32,
+        key: u32,
+        image: ImageCreate,
+    },
+    ImageDestroy {
+        key: u32,
+    },
+    TextureFromImage {
+        context: u32,
+        texture: u32,
+        key: u32,
+    },
+    RenderbufferFromImage {
+        context: u32,
+        renderbuffer: u32,
+        key: u32,
+    },
+    TextureOrphan {
+        context: u32,
+        texture: u32,
+    },
+    TextureKeep {
+        context: u32,
+        keep: TextureKeep,
     },
 }
 
@@ -1434,6 +1505,24 @@ impl Backend for RecordingBackend {
     }
     fn renderbuffer_from_bo(&mut self, context: u32, renderbuffer: u32, bo: u32) -> Result<(), i32> {
         self.record(Call::RenderbufferFromBo { context, renderbuffer, bo })
+    }
+    fn image_create(&mut self, context: u32, key: u32, image: &ImageCreate) -> Result<(), i32> {
+        self.record(Call::ImageCreate { context, key, image: *image })
+    }
+    fn image_destroy(&mut self, key: u32) {
+        let _ = self.record(Call::ImageDestroy { key });
+    }
+    fn texture_from_image(&mut self, context: u32, texture: u32, key: u32) -> Result<(), i32> {
+        self.record(Call::TextureFromImage { context, texture, key })
+    }
+    fn renderbuffer_from_image(&mut self, context: u32, renderbuffer: u32, key: u32) -> Result<(), i32> {
+        self.record(Call::RenderbufferFromImage { context, renderbuffer, key })
+    }
+    fn texture_orphan(&mut self, context: u32, texture: u32) -> Result<(), i32> {
+        self.record(Call::TextureOrphan { context, texture })
+    }
+    fn texture_keep(&mut self, context: u32, keep: &TextureKeep) -> Result<(), i32> {
+        self.record(Call::TextureKeep { context, keep: *keep })
     }
     fn scanout_upload(&mut self, src: &[Extent], decode: ScanoutDecode, rect: [u32; 4], pitch: u32, offset: u32)
         -> Result<(), i32> {

@@ -18,6 +18,18 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 19 adds EGLImages of GL objects (Rust GPU slice 5 Task 12).
+//! Each context has an image table of nonzero names it chooses, as for
+//! textures. `ImageCreate` makes a texture's image (a 2D level or a cube
+//! face's) or a renderbuffer the storage of a new image; `ImageRelease`
+//! drops a table entry; `ImageExport` offers an image to one other
+//! context, and `ImageImport` in that context takes the offer into its
+//! own table, so two contexts alias only when both of their owners ask;
+//! `TextureFromImage` and `RenderbufferFromImage` make an object a sibling
+//! of an image; `TextureOrphan` gives an image's source texture fresh
+//! storage, and each `TextureKeep` that follows copies one of its other
+//! images into it. Version 18 streams are refused.
+//!
 //! Version 18 completes window surfaces (Rust GPU slice 5 Task 9).
 //! `SurfaceCreate` carries a color format in its byte 14, formerly
 //! reserved: `SURFACE_RGBA8` (0) or `SURFACE_RGB8` (1), so pbuffers of the
@@ -146,7 +158,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 18;
+pub const KGPU_STREAM_VERSION: u16 = 19;
 
 /// `SurfaceCreate`'s color formats (stream version 18).
 pub const SURFACE_RGBA8: u8 = 0;
@@ -212,6 +224,14 @@ pub const SURFACE_BO_PAYLOAD_SIZE: u32 = 12;
 pub const SURFACE_COLOR_PAYLOAD_SIZE: u32 = 8;
 pub const TEXTURE_FROM_BO_PAYLOAD_SIZE: u32 = 8;
 pub const RENDERBUFFER_FROM_BO_PAYLOAD_SIZE: u32 = 8;
+pub const IMAGE_CREATE_PAYLOAD_SIZE: u32 = 36;
+pub const IMAGE_RELEASE_PAYLOAD_SIZE: u32 = 4;
+pub const IMAGE_EXPORT_PAYLOAD_SIZE: u32 = 8;
+pub const IMAGE_IMPORT_PAYLOAD_SIZE: u32 = 28;
+pub const TEXTURE_FROM_IMAGE_PAYLOAD_SIZE: u32 = 8;
+pub const RENDERBUFFER_FROM_IMAGE_PAYLOAD_SIZE: u32 = 8;
+pub const TEXTURE_ORPHAN_PAYLOAD_SIZE: u32 = 4;
+pub const TEXTURE_KEEP_PAYLOAD_SIZE: u32 = 28;
 /// The largest payload of any op (`DrawState`).
 pub const MAX_PAYLOAD_SIZE: u32 = DRAW_STATE_PAYLOAD_SIZE;
 const _: () = assert!(UNIFORM_DATA_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
@@ -1278,6 +1298,24 @@ pub enum Op {
     /// Make renderbuffer `renderbuffer` a sibling of the BO of entry
     /// `buffer`.
     RenderbufferFromBo = 43,
+    /// Make an object's image the storage of new image `image` (stream
+    /// version 19, `ImageCreate`).
+    ImageCreate = 44,
+    /// Drop image `image` from the context's table.
+    ImageRelease = 45,
+    /// Offer image `image` to context `to`.
+    ImageExport = 46,
+    /// Take context `from`'s offer of its image `source` as image `image`.
+    ImageImport = 47,
+    /// Make 2D texture `texture` a sibling of image `image`.
+    TextureFromImage = 48,
+    /// Make renderbuffer `renderbuffer` a sibling of image `image`.
+    RenderbufferFromImage = 49,
+    /// Give image source `texture` fresh storage with its parameters.
+    TextureOrphan = 50,
+    /// Copy one image of the texture `TextureOrphan` just gave fresh
+    /// storage from its old storage.
+    TextureKeep = 51,
 }
 
 impl Op {
@@ -1326,6 +1364,14 @@ impl Op {
             41 => Some(Op::SurfaceColor),
             42 => Some(Op::TextureFromBo),
             43 => Some(Op::RenderbufferFromBo),
+            44 => Some(Op::ImageCreate),
+            45 => Some(Op::ImageRelease),
+            46 => Some(Op::ImageExport),
+            47 => Some(Op::ImageImport),
+            48 => Some(Op::TextureFromImage),
+            49 => Some(Op::RenderbufferFromImage),
+            50 => Some(Op::TextureOrphan),
+            51 => Some(Op::TextureKeep),
             _ => None,
         }
     }
@@ -1375,6 +1421,14 @@ impl Op {
             Op::SurfaceColor => SURFACE_COLOR_PAYLOAD_SIZE,
             Op::TextureFromBo => TEXTURE_FROM_BO_PAYLOAD_SIZE,
             Op::RenderbufferFromBo => RENDERBUFFER_FROM_BO_PAYLOAD_SIZE,
+            Op::ImageCreate => IMAGE_CREATE_PAYLOAD_SIZE,
+            Op::ImageRelease => IMAGE_RELEASE_PAYLOAD_SIZE,
+            Op::ImageExport => IMAGE_EXPORT_PAYLOAD_SIZE,
+            Op::ImageImport => IMAGE_IMPORT_PAYLOAD_SIZE,
+            Op::TextureFromImage => TEXTURE_FROM_IMAGE_PAYLOAD_SIZE,
+            Op::RenderbufferFromImage => RENDERBUFFER_FROM_IMAGE_PAYLOAD_SIZE,
+            Op::TextureOrphan => TEXTURE_ORPHAN_PAYLOAD_SIZE,
+            Op::TextureKeep => TEXTURE_KEEP_PAYLOAD_SIZE,
         }
     }
 }
@@ -1438,6 +1492,71 @@ pub enum Command {
     TextureFromBo { texture: u32, buffer: u32 },
     /// Two words in this order.
     RenderbufferFromBo { renderbuffer: u32, buffer: u32 },
+    /// Nine words in field order.
+    ImageCreate(ImageCreate),
+    /// One word.
+    ImageRelease { image: u32 },
+    /// Two words in this order.
+    ImageExport { image: u32, to: u32 },
+    /// Seven words in this order.
+    ImageImport { image: u32, from: u32, source: u32, desc: ImageDesc },
+    /// Two words in this order.
+    TextureFromImage { texture: u32, image: u32 },
+    /// Two words in this order.
+    RenderbufferFromImage { renderbuffer: u32, image: u32 },
+    /// One word.
+    TextureOrphan { texture: u32 },
+    /// Seven words in field order.
+    TextureKeep(TextureKeep),
+}
+
+/// An image's storage as `ImageCreate` and `ImageImport` describe it: a
+/// texture image's `tex::PIXEL_FORMATS` pair, or a renderbuffer format of
+/// `fb::RENDERBUFFER_FORMATS` with `type_` 0, at `width` x `height`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageDesc {
+    pub width: i32,
+    pub height: i32,
+    pub format: u32,
+    pub type_: u32,
+}
+
+/// `ImageCreate`'s payload (stream version 19): `object`'s image becomes
+/// the storage of image `image`. `kind` is `img::TEXTURE`, with `face`
+/// `tex::TEXTURE_2D` or a cube face of the texture's target and `level`
+/// its mipmap level, or `img::RENDERBUFFER`, with `face` and `level` 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageCreate {
+    pub image: u32,
+    pub kind: u32,
+    pub object: u32,
+    pub face: u32,
+    pub level: i32,
+    pub desc: ImageDesc,
+}
+
+/// `TextureKeep`'s payload: copy image (`face`, `level`), of `desc`'s size
+/// and format, from the old storage `TextureOrphan` left `texture`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextureKeep {
+    pub texture: u32,
+    pub face: u32,
+    pub level: i32,
+    pub desc: ImageDesc,
+}
+
+/// EGLImages of GL objects (stream version 19).
+pub mod img {
+    /// `ImageCreate.kind`: a texture's image.
+    pub const TEXTURE: u32 = 1;
+    /// `ImageCreate.kind`: a renderbuffer.
+    pub const RENDERBUFFER: u32 = 2;
+    /// The most images one context's table holds.
+    pub const MAX_IMAGES: usize = 256;
+    /// The most offers one context may have outstanding (`ImageExport`
+    /// without the matching `ImageImport`): the offerer pays, so no
+    /// context can fill another's.
+    pub const MAX_OFFERS: usize = 64;
 }
 
 /// `DrawState`'s payload: `draw::STATE_WORDS` little-endian words in field
@@ -1910,6 +2029,27 @@ impl<'a> Encoder<'a> {
             }
             Command::SurfaceColor { surface, buffer } => self.words(Op::SurfaceColor, &[surface, buffer]),
             Command::TextureFromBo { texture, buffer } => self.words(Op::TextureFromBo, &[texture, buffer]),
+            Command::ImageCreate(c) => self.words(
+                Op::ImageCreate,
+                &[c.image, c.kind, c.object, c.face, c.level as u32, c.desc.width as u32, c.desc.height as u32,
+                  c.desc.format, c.desc.type_],
+            ),
+            Command::ImageRelease { image } => self.words(Op::ImageRelease, &[image]),
+            Command::ImageExport { image, to } => self.words(Op::ImageExport, &[image, to]),
+            Command::ImageImport { image, from, source, desc } => self.words(
+                Op::ImageImport,
+                &[image, from, source, desc.width as u32, desc.height as u32, desc.format, desc.type_],
+            ),
+            Command::TextureFromImage { texture, image } => self.words(Op::TextureFromImage, &[texture, image]),
+            Command::RenderbufferFromImage { renderbuffer, image } => {
+                self.words(Op::RenderbufferFromImage, &[renderbuffer, image])
+            }
+            Command::TextureOrphan { texture } => self.words(Op::TextureOrphan, &[texture]),
+            Command::TextureKeep(k) => self.words(
+                Op::TextureKeep,
+                &[k.texture, k.face, k.level as u32, k.desc.width as u32, k.desc.height as u32, k.desc.format,
+                  k.desc.type_],
+            ),
             Command::RenderbufferFromBo { renderbuffer, buffer } => {
                 self.words(Op::RenderbufferFromBo, &[renderbuffer, buffer])
             }
@@ -1958,6 +2098,10 @@ pub struct RecordIter<'a> {
 
 fn u32_at(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+/// An `ImageDesc` of four words at `i`.
+fn desc_at(b: &[u8], i: usize) -> ImageDesc {
+    ImageDesc { width: i32_at(b, i), height: i32_at(b, i + 4), format: u32_at(b, i + 8), type_: u32_at(b, i + 12) }
 }
 fn i32_at(b: &[u8], i: usize) -> i32 {
     u32_at(b, i) as i32
@@ -2238,6 +2382,33 @@ impl<'a> RecordIter<'a> {
             Op::SurfaceColor => Command::SurfaceColor { surface: u32_at(p, 0), buffer: u32_at(p, 4) },
             Op::TextureFromBo => Command::TextureFromBo { texture: u32_at(p, 0), buffer: u32_at(p, 4) },
             Op::RenderbufferFromBo => Command::RenderbufferFromBo { renderbuffer: u32_at(p, 0), buffer: u32_at(p, 4) },
+            Op::ImageCreate => Command::ImageCreate(ImageCreate {
+                image: u32_at(p, 0),
+                kind: u32_at(p, 4),
+                object: u32_at(p, 8),
+                face: u32_at(p, 12),
+                level: u32_at(p, 16) as i32,
+                desc: desc_at(p, 20),
+            }),
+            Op::ImageRelease => Command::ImageRelease { image: u32_at(p, 0) },
+            Op::ImageExport => Command::ImageExport { image: u32_at(p, 0), to: u32_at(p, 4) },
+            Op::ImageImport => Command::ImageImport {
+                image: u32_at(p, 0),
+                from: u32_at(p, 4),
+                source: u32_at(p, 8),
+                desc: desc_at(p, 12),
+            },
+            Op::TextureFromImage => Command::TextureFromImage { texture: u32_at(p, 0), image: u32_at(p, 4) },
+            Op::RenderbufferFromImage => {
+                Command::RenderbufferFromImage { renderbuffer: u32_at(p, 0), image: u32_at(p, 4) }
+            }
+            Op::TextureOrphan => Command::TextureOrphan { texture: u32_at(p, 0) },
+            Op::TextureKeep => Command::TextureKeep(TextureKeep {
+                texture: u32_at(p, 0),
+                face: u32_at(p, 4),
+                level: u32_at(p, 8) as i32,
+                desc: desc_at(p, 12),
+            }),
         };
         self.rest = &b[total..];
         Ok(cmd)
@@ -3053,7 +3224,44 @@ mod tests {
         let mut v17 = buf[..n].to_vec();
         v17[4..6].copy_from_slice(&17u16.to_le_bytes());
         assert_eq!(decode(&v17).err(), Some(StreamError::BadVersion));
-        assert_eq!(KGPU_STREAM_VERSION, 18);
+    }
+
+    #[test]
+    fn rejects_version_18_stream() {
+        // v19 adds EGLImages of GL objects, which a v18 executor did not
+        // know.
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v18 = buf[..n].to_vec();
+        v18[4..6].copy_from_slice(&18u16.to_le_bytes());
+        assert_eq!(decode(&v18).err(), Some(StreamError::BadVersion));
+        assert_eq!(KGPU_STREAM_VERSION, 19);
+    }
+
+    #[test]
+    fn image_ops_round_trip() {
+        let desc = ImageDesc { width: 64, height: 32, format: tex::RGBA, type_: tex::UNSIGNED_SHORT_4_4_4_4 };
+        let cmds = [
+            Command::ImageCreate(ImageCreate {
+                image: 7, kind: img::TEXTURE, object: 3, face: tex::CUBE_MAP_POSITIVE_X + 2, level: 1, desc,
+            }),
+            Command::ImageRelease { image: 7 },
+            Command::ImageExport { image: 7, to: 12 },
+            Command::ImageImport { image: 2, from: 11, source: 7, desc },
+            Command::TextureFromImage { texture: 9, image: 2 },
+            Command::RenderbufferFromImage { renderbuffer: 4, image: 2 },
+            Command::TextureOrphan { texture: 3 },
+            Command::TextureKeep(TextureKeep { texture: 3, face: tex::TEXTURE_2D, level: 2, desc }),
+        ];
+        let mut buf = [0u8; 512];
+        let mut e = Encoder::new(&mut buf, 6);
+        for c in &cmds {
+            e.command(c).unwrap();
+        }
+        let n = e.finish().unwrap();
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(got, cmds);
+        assert_eq!(n, STREAM_HEADER_SIZE + 8 * RECORD_HEADER_SIZE + 36 + 4 + 8 + 28 + 8 + 8 + 4 + 28);
     }
 
     #[test]
