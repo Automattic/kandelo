@@ -26,7 +26,7 @@ const { scenario, renderer } = workerData as { scenario: string; renderer: 'webg
 const program: string = workerData.program ?? '/bin/kgpu-host';
 const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie', 'robust-crash', 'bo-crash'].includes(scenario);
 /** Scenarios on a kgpu display machine (Rust GPU slice 5 ruling G1). */
-const display = ['bo-crash', 'display-attach'].includes(scenario);
+const display = ['bo-crash', 'display-attach', 'run-display'].includes(scenario);
 /** Scenarios that show the device down after a reset hold the restarted
  * worker too: the kernel restarts the device 100 ms after a reset (ruling
  * G6), and the renderer is set only once that worker is ready, so holding
@@ -165,7 +165,7 @@ async function execute() {
 
   note(scenario);
   const result: Record<string, unknown> = {};
-  if (scenario === 'run') {
+  if (scenario === 'run' || scenario === 'run-display') {
     const p = await launch();
     result.code = await within(p.exited, 60_000, 'exit');
     result.stdout = p.out();

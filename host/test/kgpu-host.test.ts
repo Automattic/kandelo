@@ -77,6 +77,11 @@ beforeAll(async () => {
     for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo', 'kgpu-egl-triangle', 'kgpu-egl-robust', 'kgpu-egl-fence']) {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }
+    // libgbm and libdrm after the driver, never the old-stack EGL/GLES
+    // archives (scripts/build-programs.sh, slice 5 Task 7).
+    fs.writeFile('/bin/kgpu-egl-image', grouped(new URL('../../programs/kgpu-egl-image.c', import.meta.url),
+      [`-I${join(root, 'sysroot/include/libdrm')}`, `-I${join(root, 'sysroot/include/drm')}`, glArchive,
+        join(root, 'sysroot/lib/libgbm.a'), join(root, 'sysroot/lib/libdrm.a')]), 0o755);
     fs.writeFile('/bin/kgpu-egl-state', grouped(new URL('./fixtures/kgpu-egl-state.c', import.meta.url), [glArchive]), 0o755);
     fs.writeFile('/bin/kgpu-egl-finish', grouped(new URL('./fixtures/kgpu-egl-finish.c', import.meta.url), [glArchive]), 0o755);
     writeFileSync(image, await fs.saveImage());
@@ -386,6 +391,20 @@ describe('kandelo-gl on the kgpu host', () => {
     expect(r.outputs).toEqual(['parent ok\n', 'child ok\n']);
     expect(r.pinnedAfter).toBe(0);
     expect(r.imagesAfter).toBe(0);
+    expect(r.status.resets).toBe(0);
+  }, 240_000);
+
+  it('egl_image_shares_a_kgpu_bo_between_processes', async () => {
+    // Slice 5 Task 7, on a kgpu display machine (ruling G1): the parent
+    // clears a GBM BO red through an EGLImage renderbuffer sibling, after
+    // destroying the image (the sibling's own handle reference keeps the
+    // BO, review I4), and passes the dma-buf to a forked child, which
+    // samples it as an EGLImage texture and reads red back.
+    const r = await scenario('run-display', 'webgl2', { program: '/bin/kgpu-egl-image' });
+    expect(r.code, JSON.stringify(r.outputs)).toBe(0);
+    expect(r.outputs).toEqual(['kgpu-egl-image parent: image ok\n',
+      'kgpu-egl-image child: 255 0 0 255\nkgpu-egl-image child: image ok\n']);
+    expect(r.pinnedAfter).toBe(0);
     expect(r.status.resets).toBe(0);
   }, 240_000);
 
