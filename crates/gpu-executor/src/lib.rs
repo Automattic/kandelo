@@ -1868,8 +1868,8 @@ impl<B: Backend> Executor<B> {
         out
     }
 
-    /// A device run issued by a test, standing in for the presenter (slice
-    /// 5 Task 8b) until it exists.
+    /// A device run issued by a test: device work other than the
+    /// presenter's (BO storage, zeroing, fences), driven directly.
     #[cfg(test)]
     pub(crate) fn device_work<T>(&mut self, work: impl FnOnce(&mut B) -> T) -> T {
         self.device_run(|exec| work(&mut exec.backend))

@@ -39,7 +39,7 @@ export function attachKgpuDisplaySink(canvas: HTMLCanvasElement | OffscreenCanva
     const bitmap = m.bitmap ?? null;
     // Sequences increase by one per relayed frame (mod 2^32); anything not
     // after the last is stale.
-    const newer = last < 0 || ((sequence - last) >>> 0) < 0x8000_0000 && sequence !== last;
+    const newer = last < 0 || (((sequence - last) >>> 0) < 0x8000_0000 && sequence !== last);
     if (newer) {
       last = sequence;
       if (bitmap) {
@@ -59,6 +59,13 @@ export function attachKgpuDisplaySink(canvas: HTMLCanvasElement | OffscreenCanva
   };
   port.addEventListener("message", onMessage);
   port.start();
+  // Detaching stops showing and acknowledging frames. The presenter then
+  // keeps its one unacknowledged frame outstanding and skips every later
+  // one, so the display pauses until a sink acknowledges again. A frame
+  // that arrives after detaching reaches no listener and is not closed
+  // here: the port drops it, and its bitmap is freed when collected. Not
+  // closing it leaves a sink attached later to the same port free to
+  // receive frames without a closed-bitmap race against this one.
   return () => {
     port.removeEventListener("message", onMessage);
   };

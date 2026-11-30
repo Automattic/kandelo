@@ -23,13 +23,13 @@ struct Display<H: HostIO> {
     card: i32,
 }
 
-fn machine() -> ((), Locked, Display<impl HostIO>) {
+fn machine() -> (Locked, Display<impl HostIO>) {
     let locked = display();
     let mut f = grouped();
     let mut m = MockHostIO::new();
     m.cursor_supported = true;
     let card = kms_master_card0(f.table.get_mut(f.pid).unwrap(), &mut m);
-    ((), locked, Display { f, m, card })
+    (locked, Display { f, m, card })
 }
 
 impl<H: HostIO> Display<H> {
@@ -142,7 +142,7 @@ const BO_READ: u32 = abi::KGPU_ACCESS_BO | abi::KGPU_ACCESS_READ;
 
 #[test]
 fn display_machine_queues_scanout_not_host_import() {
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, bo) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let displays = d.displays();
@@ -158,7 +158,7 @@ fn flip_record_follows_render_submit_in_ring() {
     // A display record goes into the one outbox after every submission
     // committed before its commit applied (G8): a flip never overtakes
     // the rendering it shows.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, handle, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let context = d.f.create();
@@ -173,7 +173,7 @@ fn flip_record_follows_render_submit_in_ring() {
 
 #[test]
 fn flip_completes_at_vblank_applying_its_seq() {
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -199,7 +199,7 @@ fn flip_completes_at_vblank_applying_its_seq() {
 fn vblank_for_an_undrained_record_is_refused() {
     // A vblank claiming a record the host has not even drained cannot be
     // the executor's: it is malformed.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.displays();
@@ -213,7 +213,7 @@ fn vblank_for_an_undrained_record_is_refused() {
 fn vblank_behind_backlog_delays_flip() {
     // The GPU worker's vblank reports the highest record it has applied;
     // a flip whose record is still behind its backlog stays pending.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let modeset = d.displays()[0].0;
@@ -234,7 +234,7 @@ fn kgpu_writer_fence_does_not_delay_latch() {
     // queues its record at once, behind the submission, and the next
     // vblank that applies it completes it, whether or not the GPU has
     // retired the rendering.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, handle, bo) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let context = d.f.create();
@@ -252,7 +252,7 @@ fn kgpu_writer_fence_does_not_delay_latch() {
 
 #[test]
 fn dark_crtc_queues_dark() {
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -273,7 +273,7 @@ fn dark_crtc_queues_dark() {
 
 #[test]
 fn gamma_record_carries_lut() {
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -303,7 +303,7 @@ fn scanout_holds_bo_until_replacement_applied() {
     // removing a grouped process needs the memory-group protocol, which
     // this fixture does not drive, so exit itself is not run here.)
     for how in ["rmfb", "gem_close", "close"] {
-        let (_r, _g, mut d) = machine();
+        let (_g, mut d) = machine();
         let (a, a_handle, a_bo) = d.gpu_fb(640, 480);
         let (b, _, _) = d.gpu_fb(640, 480);
         d.modeset(a);
@@ -354,7 +354,7 @@ fn restart_replays_display_state() {
     // Review focus 3: after a reset, the replacement executor gets the
     // live BOs (zeroed) and then the current scanout, gamma and cursor,
     // before any new work; while the device is down nothing is queued.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, bo) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -388,7 +388,7 @@ fn submit_parked_on_out_fence_completes_while_device_down() {
     // writer parks; the device goes down, and the timer vblank completes
     // the commit and its out-fence; the re-executed submission then
     // answers (EIO: the reset lost its context) and never hangs.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, handle, bo) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let context = d.f.create();
@@ -439,7 +439,7 @@ fn kgpu_cursor_queues_bo_entry_held_until_replaced() {
     // Task 8a review C1: a GL-rendered (kgpu) cursor BO is a legitimate
     // cursor. Its record lists the BO READ, as a kgpu entry, and the BO
     // stays held until a record replacing it has been applied.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -467,7 +467,7 @@ fn kgpu_cursor_queues_bo_entry_held_until_replaced() {
 fn restart_replays_a_kgpu_cursor() {
     // Task 8a review C1: the replay of a kgpu cursor lists it as a kgpu
     // BO entry, so the replacement executor accepts it.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     let (_, cursor_bo) = d.gpu_cursor();
@@ -486,7 +486,7 @@ fn host_vblank_counts_only_while_device_down() {
     // vblanks are the down mode's clock only. One that arrives while the
     // device is up (a tick racing the restart) completes nothing and does
     // not count; the kernel decides, whatever the host's timer does.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
     d.ring();
@@ -514,7 +514,7 @@ fn undrained_display_records_coalesce_per_plane() {
     // replaces every undrained record of its plane (latest wins), the
     // replaced record's BO hold ends, and the holds it was to end pass to
     // the replacement, so at most one record per plane waits.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (a, _, a_bo) = d.gpu_fb(640, 480);
     let (b, _, b_bo) = d.gpu_fb(640, 480);
     let (c, _, c_bo) = d.gpu_fb(640, 480);
@@ -556,7 +556,7 @@ fn vblank_clock_follows_crtc_and_pending_commits() {
     // vblanks: from the first lit CRTC, until the CRTC is dark and no
     // commit is pending. A display machine whose CRTC never lights sends
     // none, so the GPU worker's clock never runs.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let clocks = |d: &mut Display<_>| -> Vec<bool> {
         d.ring().into_iter().filter_map(|(_, _, op, _)| match op {
             Some(DisplayOp::Clock { on, .. }) => Some(on),
@@ -587,7 +587,7 @@ fn applied_scanout_removed_is_held_until_dark_applied() {
     // Task 8a review M5: RMFB of the framebuffer the executor shows now
     // (no flip pending) turns the CRTC dark; the BO stays held until the
     // executor has applied that Dark, and only then is it destroyed.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (a, a_handle, a_bo) = d.gpu_fb(640, 480);
     d.modeset(a);
     d.ring();
@@ -609,7 +609,7 @@ fn flip_pending_at_reset_completes_from_timer() {
     // the executor received but never applied is pending when the GPU
     // worker dies; the timer vblank of the down mode completes it and
     // sends its event.
-    let (_r, _g, mut d) = machine();
+    let (_g, mut d) = machine();
     let (a, _, _) = d.gpu_fb(640, 480);
     let (b, _, _) = d.gpu_fb(640, 480);
     d.modeset(a);
