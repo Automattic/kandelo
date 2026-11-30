@@ -433,6 +433,25 @@ impl Emitter<'_> {
             self.depth_range_value(out);
             return;
         }
+        // Window y, which the flip uniform mirrors for a window surface
+        // (slice 5 ruling G9, `FLIP_UNIFORM`).
+        if v.builtin && self.stage == Stage::Fragment {
+            let f = super::FLIP_UNIFORM;
+            match &self.unit.symbols[v.name] {
+                "gl_FragCoord" => {
+                    let _ = write!(
+                        out,
+                        "vec4(gl_FragCoord.x, ({f}.y + {f}.x * gl_FragCoord.y), gl_FragCoord.z, gl_FragCoord.w)"
+                    );
+                    return;
+                }
+                "gl_PointCoord" => {
+                    let _ = write!(out, "vec2(gl_PointCoord.x, (0.5 + {f}.x * (gl_PointCoord.y - 0.5)))");
+                    return;
+                }
+                _ => {}
+            }
+        }
         if v.storage == Storage::Attribute && self.stage == Stage::Vertex {
             let name = &self.unit.symbols[v.name];
             if let Some((at, true)) = self.attributes.get(name) {
@@ -729,6 +748,11 @@ impl Emitter<'_> {
             if let (true, Some(i)) = (int_result, function) {
                 name = self.forwarder(Forward::Void(i));
             }
+            // A y derivative changes sign with window y (slice 5 ruling G9).
+            let flip_y = matches!(call.target, Target::Builtin(_)) && name == "dFdy";
+            if flip_y {
+                let _ = write!(out, "({}.x * ", super::FLIP_UNIFORM);
+            }
             out.push_str(&name);
             out.push('(');
             for (j, a) in call.args.iter().enumerate() {
@@ -738,6 +762,9 @@ impl Emitter<'_> {
                 self.expr(a, out);
             }
             out.push(')');
+            if flip_y {
+                out.push(')');
+            }
             return;
         }
 

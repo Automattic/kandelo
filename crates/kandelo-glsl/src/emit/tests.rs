@@ -1002,7 +1002,7 @@ fn point_size_is_clamped_to_the_reported_range() {
     let e = emitted(v, FS);
     assert!(
         e.vertex.ends_with(
-            "void main() {\n  _kmain();\n  gl_Position.z *= _gDepth.w;\n  \
+            "void main() {\n  _kmain();\n  gl_Position.z *= _gDepth.w;\n  gl_Position.y *= _gFlip.x;\n  \
              gl_PointSize = clamp(gl_PointSize, 1.0, 64.0);\n}\n"
         ),
         "{}",
@@ -1025,7 +1025,7 @@ fn vertex_main_negates_z_under_the_depth_uniform() {
     has(&e.vertex, "uniform highp vec4 _gDepth;\n");
     has(&e.vertex, "void _kmain() {");
     assert!(
-        e.vertex.ends_with("void main() {\n  _kmain();\n  gl_Position.z *= _gDepth.w;\n}\n"),
+        e.vertex.ends_with("void main() {\n  _kmain();\n  gl_Position.z *= _gDepth.w;\n  gl_Position.y *= _gFlip.x;\n}\n"),
         "{}",
         e.vertex
     );
@@ -1133,4 +1133,70 @@ fn fragment_output_is_clamped_and_folded_by_the_blend_uniform() {
     // The vertex shader has no use for it.
     lacks(&e.vertex, "_gBlendSrc");
     assert_eq!(BLEND_UNIFORM, "_gBlendSrc");
+}
+
+// --- Window y flip (slice 5 ruling G9, `FLIP_UNIFORM`) ---
+
+/// The emitted pair validated by glslangValidator as GLSL ES 3.00, as the
+/// emit oracle validates every corpus shader.
+fn glslang_accepts(e: &Emitted) {
+    let dir = std::env::temp_dir().join(format!("kandelo-glsl-flip-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in [("p.vert", &e.vertex), ("p.frag", &e.fragment)] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    let out = std::process::Command::new("glslangValidator")
+        .args(["-l", "p.vert", "p.frag"])
+        .current_dir(&dir)
+        .output()
+        .expect("glslangValidator runs (the dev shell provides it)");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{}\n{}\n{}", String::from_utf8_lossy(&out.stdout), e.vertex, e.fragment);
+}
+
+#[test]
+fn flip_negates_clip_y() {
+    let e = emitted(VS, FS);
+    has(&e.vertex, "uniform highp vec4 _gFlip;\n");
+    assert!(
+        e.vertex.ends_with("  gl_Position.z *= _gDepth.w;\n  gl_Position.y *= _gFlip.x;\n}\n"),
+        "{}",
+        e.vertex
+    );
+    assert_eq!(super::FLIP_UNIFORM, "_gFlip");
+    glslang_accepts(&e);
+}
+
+#[test]
+fn flip_frag_coord_y() {
+    // gl_FragCoord.y reads _gFlip.y + _gFlip.x * y: H - y for a window of
+    // height H, y itself otherwise. x, z and w are unchanged.
+    let fs = "precision mediump float;\nvoid main() { gl_FragColor = gl_FragCoord / 64.0; }\n";
+    let e = emitted(VS, fs);
+    has(&e.fragment, "uniform highp vec4 _gFlip;\n");
+    has(&e.fragment, "vec4(gl_FragCoord.x, (_gFlip.y + _gFlip.x * gl_FragCoord.y), gl_FragCoord.z, gl_FragCoord.w)");
+    glslang_accepts(&e);
+}
+
+#[test]
+fn flip_dfdy_sign() {
+    let fs = "#extension GL_OES_standard_derivatives : enable\nprecision mediump float;\nvarying vec2 v;\n\
+              void main() { gl_FragColor = vec4(dFdx(v.x), dFdy(v), fwidth(v.y)); }\n";
+    let vs = "attribute vec2 p;\nvarying vec2 v;\nvoid main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }\n";
+    let e = emitted(vs, fs);
+    has(&e.fragment, "(_gFlip.x * dFdy(");
+    // dFdx and fwidth (a sum of magnitudes) are unchanged.
+    lacks(&e.fragment, "_gFlip.x * dFdx(");
+    lacks(&e.fragment, "_gFlip.x * fwidth(");
+    glslang_accepts(&e);
+}
+
+#[test]
+fn flip_point_coord_t() {
+    // §3.3: t's origin is the point's upper left in window space, so a
+    // flipped window reverses t about the point's center.
+    let fs = "precision mediump float;\nvoid main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 1.0); }\n";
+    let e = emitted(VS, fs);
+    has(&e.fragment, "vec2(gl_PointCoord.x, (0.5 + _gFlip.x * (gl_PointCoord.y - 0.5)))");
+    glslang_accepts(&e);
 }

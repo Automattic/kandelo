@@ -558,6 +558,12 @@ pub struct State {
     /// changed, so the BOs every submission lists are recomputed.
     pub(crate) released_siblings: Vec<u32>,
     pub(crate) siblings_changed: bool,
+    /// The height of the window surface the default framebuffer is, if it
+    /// is one (slice 5 ruling G9): its DRM buffer is stored top row first,
+    /// so while it is the draw target every draw is lowered y-flipped
+    /// (`flip_height`). `None` for a pbuffer or no surface. EGL window
+    /// surfaces set it (`set_window`, slice 5 Task 9).
+    window_height: Option<i32>,
     /// Executor objects whose last holder let go since they were last
     /// taken (`take_released`): their destroy records.
     released: alloc::vec::Vec<Command>,
@@ -692,6 +698,7 @@ impl State {
             next_orphan: 1,
             released_siblings: Vec::new(),
             siblings_changed: false,
+            window_height: None,
             released: alloc::vec::Vec::new(),
             reserved_framebuffers: BTreeSet::new(),
             next_framebuffer_name: 1,
@@ -1746,6 +1753,29 @@ impl State {
 
     // --- What is encoded. -----------------------------------------------
 
+    /// The default framebuffer is a window surface of `height` (slice 5
+    /// ruling G9), or not (`None`).
+    pub(crate) fn set_window(&mut self, height: Option<i32>) {
+        self.window_height = height;
+    }
+
+    /// The height H of the draw target if it is a window surface, which
+    /// is drawn y-flipped (slice 5 ruling G9): the default framebuffer
+    /// with a window surface current. Framebuffer objects, pbuffers and
+    /// EGLImage siblings are never flipped (Open decision 8).
+    pub fn flip_height(&self) -> Option<i32> {
+        if self.framebuffer == 0 { self.window_height } else { None }
+    }
+
+    /// A rectangle's y in the draw target's storage: `H - (y + h)` while it
+    /// is flipped, else `y`.
+    pub fn storage_y(&self, y: i32, h: i32) -> i32 {
+        match self.flip_height() {
+            Some(height) => height.saturating_sub(y.saturating_add(h)),
+            None => y,
+        }
+    }
+
     /// The commands that bring the executor's viewport and clear color to
     /// the GL state, and records them as sent. Nothing is encoded without
     /// a surface or a framebuffer object bound: the executor state waits
@@ -1753,10 +1783,13 @@ impl State {
     pub fn sync(&mut self) -> [Option<kgpu_stream::Command>; 2] {
         let mut out = [None, None];
         if self.surface.is_some() || self.framebuffer != 0 {
-            if self.sent_viewport != self.viewport {
-                let [x, y, w, h] = self.viewport;
+            // A window surface takes the viewport at storage y (G9).
+            let [x, y, w, h] = self.viewport;
+            let want = [x, self.storage_y(y, h), w, h];
+            if self.sent_viewport != want {
+                let [x, y, w, h] = want;
                 out[0] = Some(kgpu_stream::Command::Viewport { x, y, w, h });
-                self.sent_viewport = self.viewport;
+                self.sent_viewport = want;
             }
             // Bitwise, so a changed value is never taken for the same.
             if self.sent_clear_color.map(f32::to_bits) != self.clear_color.map(f32::to_bits) {
@@ -1773,8 +1806,10 @@ impl State {
     /// if none does; records it as sent. The scissor box matters only
     /// while the scissor test is on, so it is sent only then.
     pub fn sync_clear_state(&mut self) -> Option<kgpu_stream::Command> {
+        // A window surface takes the scissor box at storage y (G9).
+        let [sx, sy, sw, sh] = self.scissor_box;
         let want = ClearState {
-            scissor_box: self.scissor_box,
+            scissor_box: [sx, self.storage_y(sy, sh), sw, sh],
             scissor_test: self.scissor_test,
             dither: self.dither,
             color_mask: self.color_mask,
@@ -1892,7 +1927,14 @@ impl State {
             stencil_writemask: 0,
             stencil_ops: [front, back].map(|s| [s.func, s.fail, s.depth_fail, s.depth_pass]),
             cull_face: self.cull_face_mode,
-            front_face: self.front_face,
+            // Negating y reverses every primitive's winding, so a flipped
+            // target takes the opposite front face: culling and
+            // gl_FrontFacing stay as GL defines them (§3.5.1, G9).
+            front_face: match (self.flip_height(), self.front_face) {
+                (Some(_), GL_CCW) => GL_CW,
+                (Some(_), _) => GL_CCW,
+                (None, face) => face,
+            },
             polygon_offset: self.polygon_offset.map(|v| if v.is_nan() { 0.0 } else { v.clamp(f32::MIN, f32::MAX) }),
             sample_coverage_value: self.sample_coverage_value,
             line_width: self.line_width.clamp(min, max),

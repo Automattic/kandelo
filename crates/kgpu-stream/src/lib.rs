@@ -402,20 +402,22 @@ pub mod limits {
     pub const MAX_COMBINED_TEXTURE_IMAGE_UNITS: i32 = 32;
     /// What the driver reports: one vector below what it requires of the
     /// renderer (`RESERVED_VERTEX_UNIFORM_VECTORS`).
-    pub const MAX_VERTEX_UNIFORM_VECTORS: i32 = 255;
+    pub const MAX_VERTEX_UNIFORM_VECTORS: i32 = 254;
     /// The vertex uniform vectors every emitted vertex shader takes beside
     /// the program's own: the driver's depth uniform (slice 4b ruling
-    /// F11, `kandelo_glsl::DEPTH_UNIFORM`).
-    pub const RESERVED_VERTEX_UNIFORM_VECTORS: i32 = 1;
+    /// F11, `kandelo_glsl::DEPTH_UNIFORM`) and its flip uniform (slice 5
+    /// ruling G9, `kandelo_glsl::FLIP_UNIFORM`).
+    pub const RESERVED_VERTEX_UNIFORM_VECTORS: i32 = 2;
     /// What the driver reports: one vector below what it requires of the
     /// renderer (`RESERVED_FRAGMENT_UNIFORM_VECTORS`).
-    pub const MAX_FRAGMENT_UNIFORM_VECTORS: i32 = 223;
+    pub const MAX_FRAGMENT_UNIFORM_VECTORS: i32 = 222;
     /// The fragment uniform vectors an emitted fragment shader takes
     /// beside the program's own: the driver's blend uniform (slice 4b
-    /// ruling F12, `kandelo_glsl::BLEND_UNIFORM`). The driver's depth
+    /// ruling F12, `kandelo_glsl::BLEND_UNIFORM`) and its flip uniform
+    /// (slice 5 ruling G9, `kandelo_glsl::FLIP_UNIFORM`). The driver's depth
     /// uniform, where a fragment shader reads `gl_DepthRange`, counts
     /// against the program's own as one vector, as the linker packs it.
-    pub const RESERVED_FRAGMENT_UNIFORM_VECTORS: i32 = 1;
+    pub const RESERVED_FRAGMENT_UNIFORM_VECTORS: i32 = 2;
     pub const MAX_VARYING_VECTORS: i32 = 15;
     /// The aliased point size range. Its top is the lowest the three
     /// engines report (Firefox 155 on Apple GPUs: 1..64; WebKit: 1..511;
@@ -2963,6 +2965,18 @@ mod tests {
         bad[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 10] = 1;
         let r: Vec<_> = decode(&bad).unwrap().records.collect();
         assert_eq!(r[0], Err(StreamError::BadField { op: Op::SurfaceBo as u16 }));
+    }
+
+    #[test]
+    fn reported_uniform_vectors_254_222() {
+        // Slice 5 ruling G9: the flip uniform takes one vector in each
+        // stage beside the depth (F11) and blend (F12) uniforms; what the
+        // renderer must meet is unchanged, WebGL 2's 256 and 224.
+        use limits::*;
+        assert_eq!((MAX_VERTEX_UNIFORM_VECTORS, MAX_FRAGMENT_UNIFORM_VECTORS), (254, 222));
+        assert_eq!(MAX_VERTEX_UNIFORM_VECTORS + RESERVED_VERTEX_UNIFORM_VECTORS, 256);
+        assert_eq!(MAX_FRAGMENT_UNIFORM_VECTORS + RESERVED_FRAGMENT_UNIFORM_VECTORS, 224);
+        assert!(MAX_VERTEX_UNIFORM_VECTORS >= 128 && MAX_FRAGMENT_UNIFORM_VECTORS >= 16, "ES 2.0's minimums");
     }
 
     #[test]

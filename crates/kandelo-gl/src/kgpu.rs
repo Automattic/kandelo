@@ -501,6 +501,8 @@ mod fake {
         /// The RGBA8 pixel a `ReadPixels` writes across its target when its
         /// submission retires (`fill_reads`); `None` writes nothing.
         read_fill: Option<[u8; 4]>,
+        /// `ramp_reads`.
+        read_ramp: bool,
         /// Readbacks to write when their submission retires: (context,
         /// seqno, address, length).
         pending_reads: Vec<(u32, u64, usize, usize)>,
@@ -561,6 +563,14 @@ mod fake {
         /// write what it read.
         pub fn fill_reads(&mut self, rgba: [u8; 4]) {
             self.read_fill = Some(rgba);
+        }
+
+        /// From now on a `ReadPixels` writes a ramp: pixel `i` of its
+        /// target, in the order the executor returns them, is `(i, 0, 0,
+        /// 255)`, so a test can tell which row lands where.
+        pub fn ramp_reads(&mut self) {
+            self.read_fill = Some([0, 0, 0, 255]);
+            self.read_ramp = true;
         }
 
         /// How many of `context`'s streams and uploads the GPU has not read
@@ -692,8 +702,11 @@ mod fake {
                     // writable until its submission retires, which this
                     // wait reports.
                     let dst = unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len) };
-                    for px in dst.chunks_exact_mut(4) {
+                    for (i, px) in dst.chunks_exact_mut(4).enumerate() {
                         px.copy_from_slice(&rgba);
+                        if self.read_ramp {
+                            px[0] = i as u8;
+                        }
                     }
                 }
                 self.pending_reads.retain(|&(c, s, _, _)| c != context || s > seqno);

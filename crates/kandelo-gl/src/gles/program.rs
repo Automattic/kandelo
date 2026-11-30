@@ -969,7 +969,7 @@ impl Context {
         let (mut long, mut high) = (0, 0);
         for (location, path) in &emitted.uniforms {
             match u32::try_from(*location) {
-                Ok(l) if l >= uniform::BLEND_LOCATION => high += 1,
+                Ok(l) if l >= uniform::FLIP_LOCATION => high += 1,
                 Ok(_) if path.len() > prog::MAX_NAME => long += 1,
                 Ok(l) => uniforms.push((l, path, 0)),
                 Err(_) => high += 1,
@@ -997,6 +997,9 @@ impl Context {
         // stays in location order. A fragment shader that writes no color
         // declares no blend uniform; WebGL then finds it inactive, and the
         // backend ignores its uploads.
+        // The flip uniform (slice 5 ruling G9), which every emitted vertex
+        // shader reads, before both.
+        uniforms.push((uniform::FLIP_LOCATION, kandelo_glsl::FLIP_UNIFORM, GL_FLOAT_VEC4));
         uniforms.push((uniform::BLEND_LOCATION, kandelo_glsl::BLEND_UNIFORM, GL_FLOAT_VEC4));
         uniforms.push((uniform::DEPTH_LOCATION, kandelo_glsl::DEPTH_UNIFORM, GL_FLOAT_VEC4));
         if long > 0 {
@@ -1009,10 +1012,11 @@ impl Context {
         if high > 0 {
             crate::diag(format_args!(
                 "glLinkProgram: GL program {program}: {high} uniform location(s) are at or past {}, where \
-                 kgpu's {} locations per program end with the driver's own: {} for its blend uniform and {} \
-                 for its depth uniform; setting them has no effect (a kgpu boundary)",
-                uniform::BLEND_LOCATION,
+                 kgpu's {} locations per program end with the driver's own: {} for its flip uniform, {} for \
+                 its blend uniform and {} for its depth uniform; setting them has no effect (a kgpu boundary)",
+                uniform::FLIP_LOCATION,
                 prog::MAX_UNIFORM_LOCATIONS,
+                uniform::FLIP_LOCATION,
                 uniform::BLEND_LOCATION,
                 uniform::DEPTH_LOCATION
             ));

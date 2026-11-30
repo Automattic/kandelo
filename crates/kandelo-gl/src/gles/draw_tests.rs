@@ -1640,3 +1640,135 @@ fn stencil_faces_lowered_where_one_face_is_used() {
     assert_eq!(sent_ref(&mut g, GL_TRIANGLES_MODE), Some((2, 0xf0)));
     let _ = diags();
 }
+
+// --- Window y flip (slice 5 ruling G9): the driver's lowering ---
+
+/// A 16x8 pbuffer standing in for a window surface of height 8: the
+/// default framebuffer is then drawn y-flipped. EGL window surfaces set
+/// this (slice 5 Task 9); the lowering is the same.
+fn window() -> Gl {
+    let (mut g, _) = Gl::current_pbuffer(16, 8);
+    with_context(&mut g, |c, _| c.gl.set_window(Some(8))).unwrap();
+    g
+}
+
+/// The flip uniform uploads (`uniform::FLIP_LOCATION`) in `commands`.
+fn flip_uploads(commands: &[Command]) -> Vec<[f32; 4]> {
+    commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::UniformData(u) if u.location == kgpu_stream::prog::MAX_UNIFORM_LOCATIONS - 3 => {
+                Some([0, 1, 2, 3].map(|i| f32::from_bits(u.data[i])))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn last_draw_state(commands: &[Command]) -> DrawState {
+    commands.iter().rev().find_map(|c| match c { Command::DrawState(d) => Some(*d), _ => None }).expect("a DrawState")
+}
+
+#[test]
+fn flip_viewport_and_scissor_y() {
+    // y' = H - (y + h) for the viewport and the scissor box.
+    let mut g = window();
+    triangle(&mut g);
+    viewport(&mut g, 1, 1, 6, 3);
+    state(&mut g, |s| { s.enable(GL_SCISSOR_TEST, true); s.scissor(2, 0, 5, 2) }).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let sent = sent_since(&mut g, from);
+    assert!(sent.contains(&Command::Viewport { x: 1, y: 4, w: 6, h: 3 }), "{sent:?}");
+    let scissor = sent.iter().find_map(|c| match c { Command::SetState(b) => b.scissor_box, _ => None });
+    assert_eq!(scissor, Some([2, 6, 5, 2]), "{sent:?}");
+}
+
+#[test]
+fn flip_inverts_front_face() {
+    // Negating y reverses winding: CCW goes as CW, CW as CCW, and the cull
+    // face is unchanged.
+    for (face, sent_face) in [(GL_CCW, kdraw::CW), (GL_CW, kdraw::CCW)] {
+        let mut g = window();
+        triangle(&mut g);
+        state(&mut g, |s| { s.enable(GL_CULL_FACE, true); s.front_face(face) }).unwrap();
+        let from = g.dev.log().len();
+        draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+        let d = last_draw_state(&sent_since(&mut g, from));
+        assert_eq!((d.front_face, d.cull_face), (sent_face, kdraw::BACK));
+    }
+}
+
+#[test]
+fn flip_polygon_offset_unchanged() {
+    // §3.5.5's offset uses |dz/dx| and |dz/dy|: a y flip changes neither.
+    let sent = |window_height: Option<i32>| {
+        let (mut g, _) = Gl::current_pbuffer(16, 8);
+        with_context(&mut g, |c, _| c.gl.set_window(window_height)).unwrap();
+        triangle(&mut g);
+        state(&mut g, |s| { s.enable(GL_POLYGON_OFFSET_FILL, true); s.polygon_offset(1.5, -2.0) }).unwrap();
+        let from = g.dev.log().len();
+        draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+        last_draw_state(&sent_since(&mut g, from)).polygon_offset
+    };
+    assert_eq!(sent(Some(8)), sent(None));
+    assert_eq!(sent(Some(8)), [1.5, -2.0]);
+}
+
+#[test]
+fn flip_uniform_sent_only_on_change() {
+    let mut g = window();
+    triangle(&mut g);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(flip_uploads(&sent_since(&mut g, from)), vec![[-1.0, 8.0, 0.0, 0.0]]);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(flip_uploads(&sent_since(&mut g, from)), Vec::<[f32; 4]>::new(), "unchanged: no upload");
+    // Back to an unflipped target: one upload of the identity.
+    with_context(&mut g, |c, _| c.gl.set_window(None)).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(flip_uploads(&sent_since(&mut g, from)), vec![[1.0, 0.0, 0.0, 0.0]]);
+}
+
+#[test]
+fn fbo_and_pbuffer_never_flipped() {
+    // A pbuffer: the identity flip, the viewport as set, CCW as CCW.
+    let (mut g, _) = Gl::current_pbuffer(16, 8);
+    triangle(&mut g);
+    viewport(&mut g, 1, 1, 6, 3);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    let sent = sent_since(&mut g, from);
+    assert!(sent.contains(&Command::Viewport { x: 1, y: 1, w: 6, h: 3 }), "{sent:?}");
+    assert_eq!(flip_uploads(&sent), vec![[1.0, 0.0, 0.0, 0.0]]);
+    // The initial draw state (CCW) needs no DrawState; none sends CW.
+    assert!(sent.iter().all(|c| !matches!(c, Command::DrawState(d) if d.front_face == kdraw::CW)), "{sent:?}");
+    // A framebuffer object while a window is current: unflipped too.
+    let mut g = window();
+    triangle(&mut g);
+    let mut fbo = 0;
+    unsafe { framebuffer::gen_framebuffers(&mut g, 1, &mut fbo) };
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    assert_eq!(state(&mut g, |s| s.flip_height()).unwrap(), None);
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 0)).unwrap();
+    assert_eq!(state(&mut g, |s| s.flip_height()).unwrap(), Some(8));
+}
+
+#[test]
+fn flip_read_pixels_rows() {
+    // A 4x2 read of a window: the executor reads the rectangle at storage
+    // y, top row first, and the driver returns GL's bottom row first.
+    let mut g = window();
+    g.dev.ramp_reads();
+    let mut out = [0u8; 4 * 2 * 4];
+    unsafe { read_pixels(&mut g, 0, 3, 4, 2, GL_RGBA, GL_UNSIGNED_BYTE, out.as_mut_ptr().cast()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let reads: Vec<Command> = g.submits().iter().flat_map(|(c, _)| c.clone())
+        .filter(|c| matches!(c, Command::ReadPixels { .. })).collect();
+    assert!(matches!(reads.last(), Some(Command::ReadPixels { x: 0, y: 3, w: 4, h: 2, .. })), "{reads:?}");
+    // Staging row 1 (ramp 4..8) is GL row 0; staging row 0 is GL row 1.
+    let firsts: Vec<u8> = out.chunks_exact(4).map(|p| p[0]).collect();
+    assert_eq!(firsts, [4, 5, 6, 7, 0, 1, 2, 3]);
+}

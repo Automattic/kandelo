@@ -60,10 +60,14 @@ use kgpu_stream::{UniformData, uni};
 pub(crate) const DEPTH_LOCATION: u32 = kgpu_stream::prog::MAX_UNIFORM_LOCATIONS - 1;
 
 /// The location of the driver's blend uniform (ruling F12,
-/// `kandelo_glsl::BLEND_UNIFORM`), the one before `DEPTH_LOCATION`. The
+/// `kandelo_glsl::BLEND_UNIFORM`), the one before `DEPTH_LOCATION`.
+pub(crate) const BLEND_LOCATION: u32 = DEPTH_LOCATION - 1;
+
+/// The location of the driver's flip uniform (slice 5 ruling G9,
+/// `kandelo_glsl::FLIP_UNIFORM`), the one before `BLEND_LOCATION`. The
 /// driver's locations start here, so no program's own location reaches
 /// them (`program::stage_program` leaves those out).
-pub(crate) const BLEND_LOCATION: u32 = DEPTH_LOCATION - 1;
+pub(crate) const FLIP_LOCATION: u32 = BLEND_LOCATION - 1;
 
 /// The texture units a sampler may select: `GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS`.
 const UNITS: u32 = state::TEXTURE_UNITS as u32;
@@ -144,6 +148,8 @@ pub struct Uniforms {
     depth: Option<[u32; 4]>,
     /// The driver's blend uniform, the same way.
     blend: Option<[u32; 4]>,
+    /// The driver's flip uniform, the same way.
+    flip: Option<[u32; 4]>,
 }
 
 fn bit(bits: &[u64], i: u32) -> bool {
@@ -551,6 +557,15 @@ impl Context {
         let sign: f32 = if near > far { -1.0 } else { 1.0 };
         let depth = [near, far, far - near, sign].map(f32::to_bits);
         let blend = self.gl.blend_fold().1.map(f32::to_bits);
+        // The flip uniform (slice 5 ruling G9): (-1, H, 0, 0) while the
+        // draw target is a window surface of height H, else (1, 0, 0, 0).
+        // One 16-byte upload when the orientation or height changes.
+        let flip = match self.gl.flip_height() {
+            Some(height) => [-1.0, height as f32, 0.0, 0.0],
+            None => [1.0, 0.0, 0.0, 0.0],
+        }
+        .map(f32::to_bits);
+        self.flush_driver_uniform(dev, call, FLIP_LOCATION, flip, |u| &mut u.flip);
         self.flush_driver_uniform(dev, call, BLEND_LOCATION, blend, |u| &mut u.blend);
         self.flush_driver_uniform(dev, call, DEPTH_LOCATION, depth, |u| &mut u.depth);
     }

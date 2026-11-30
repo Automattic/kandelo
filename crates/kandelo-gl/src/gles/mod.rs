@@ -666,6 +666,8 @@ struct PendingRead {
     format: GLenum,
     type_: GLenum,
     bpp: usize,
+    /// The target was a window surface: the staged rows are reversed.
+    flipped: bool,
 }
 
 /// The part of a read that lies inside the surface.
@@ -806,7 +808,12 @@ unsafe fn read_pixels_bounded(
         }
         let clip = Clip { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
         let bytes = (format, type_) == (GL_RGBA, GL_UNSIGNED_BYTE);
-        let (target, staging) = if bytes && (clip.x, clip.y, clip.w, clip.h) == (x, y, width, height) && stride == row {
+        // A window surface is stored top row first (slice 5 ruling G9): its
+        // rectangle is read at storage y and always staged, and the rows
+        // are reversed as they are packed.
+        let flipped = gl.flip_height().is_some();
+        let storage_y = gl.storage_y(clip.y, clip.h);
+        let (target, staging) = if bytes && !flipped && (clip.x, clip.y, clip.w, clip.h) == (x, y, width, height) && stride == row {
             (Buffer::memory(pixels as usize as u64, len as u32, KGPU_ACCESS_WRITE), None)
         } else {
             let mut staging = Vec::new();
@@ -832,7 +839,7 @@ unsafe fn read_pixels_bounded(
             c.push(dev, "glReadPixels", command);
         }
         c.call = "glReadPixels";
-        if let Err(errno) = c.cmds.record_read_pixels(dev, (clip.x, clip.y, clip.w, clip.h), target) {
+        if let Err(errno) = c.cmds.record_read_pixels(dev, (clip.x, storage_y, clip.w, clip.h), target) {
             c.fail(dev, "glReadPixels", "submit", errno);
             return None;
         }
@@ -840,7 +847,7 @@ unsafe fn read_pixels_bounded(
         // The read waits for `seqno`, which retires the throttled
         // submission too (as `finish`).
         let _ = c.cmds.take_throttle();
-        Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging, stride: stride as usize, format, type_, bpp })
+        Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging, stride: stride as usize, format, type_, bpp, flipped })
     })
     .flatten();
     let Some(read) = pending else { return };
@@ -860,7 +867,9 @@ unsafe fn read_pixels_bounded(
     if let Some((staging, clip)) = read.staging {
         let row = clip.w as usize * 4;
         for j in 0..clip.h as usize {
-            let dst_row = (clip.y - y) as usize + j;
+            // Flipped, staging row j is GL row clip.y + clip.h - 1 - j.
+            let gl_row = if read.flipped { clip.h as usize - 1 - j } else { j };
+            let dst_row = (clip.y - y) as usize + gl_row;
             let offset = dst_row * read.stride + (clip.x - x) as usize * read.bpp;
             // SAFETY: the caller's buffer holds height rows of `stride`
             // bytes (the last one width * bpp), and the clipped rectangle

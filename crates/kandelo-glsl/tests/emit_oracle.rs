@@ -12,9 +12,10 @@
 //! - reflect as the driver's map says (`-q`): every `Emitted::uniforms`
 //!   path and `Emitted::attributes` name active, each input at its
 //!   location, and every active uniform and input in the map. The map
-//!   includes the driver's depth uniform (`DEPTH_UNIFORM`, ruling F11)
-//!   and blend uniform (`BLEND_UNIFORM`, ruling F12), which every emitted
-//!   program reads. The names
+//!   includes the driver's depth uniform (`DEPTH_UNIFORM`, ruling F11),
+//!   blend uniform (`BLEND_UNIFORM`, ruling F12) and flip uniform
+//!   (`FLIP_UNIFORM`, slice 5 ruling G9), which every emitted program
+//!   reads. The names
 //!   the driver counts active by static use but the emitted program
 //!   never reads are listed, exactly, in [`INACTIVE`];
 //! - keep WebGL 2's identifier rules: no `webgl_` or `_webgl_` prefix,
@@ -45,7 +46,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
-use kandelo_glsl::{BLEND_UNIFORM, CompiledShader, DEPTH_UNIFORM, LinkInput, Stage, compile, emit, link};
+use kandelo_glsl::{BLEND_UNIFORM, CompiledShader, DEPTH_UNIFORM, FLIP_UNIFORM, LinkInput, Stage, compile, emit, link};
 use shader_library::Expect;
 
 /// glslang's configuration: its defaults, with these replaced by the
@@ -792,14 +793,16 @@ fn add_program(
 
 /// The uniforms the driver names in the executor's interface table: the
 /// program's own, the driver's depth uniform (ruling F11,
-/// [`DEPTH_UNIFORM`]) and its blend uniform (ruling F12,
-/// [`BLEND_UNIFORM`]), which every emitted program must read. Their
+/// [`DEPTH_UNIFORM`]), its blend uniform (ruling F12, [`BLEND_UNIFORM`])
+/// and its flip uniform (slice 5 ruling G9, [`FLIP_UNIFORM`]), which
+/// every emitted program must read. Their
 /// locations are the driver's choice; the reflection check compares only
 /// paths.
 fn driver_map(uniforms: &[(i32, String)]) -> Vec<(i32, String)> {
     let mut map = uniforms.to_vec();
     map.push((-1, String::from(DEPTH_UNIFORM)));
     map.push((-1, String::from(BLEND_UNIFORM)));
+    map.push((-1, String::from(FLIP_UNIFORM)));
     map
 }
 

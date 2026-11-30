@@ -157,6 +157,9 @@ pub(super) fn emit(
         // to window z (f - n)/2 * z + (n + f)/2 with GLES's n and f
         // (§2.12.1); clipping (§2.12) is symmetric in z.
         let _ = write!(out, "void main() {{\n  _kmain();\n  gl_Position.z *= {}.w;\n", super::DEPTH_UNIFORM);
+        // Slice 5 ruling G9: a window surface is drawn y-flipped, as its
+        // DRM buffer is stored top row first (`FLIP_UNIFORM`).
+        let _ = write!(out, "  gl_Position.y *= {}.x;\n", super::FLIP_UNIFORM);
         // GLES 2.0.25 §3.3: the point size is clamped to the range the
         // driver reports, which the renderer's own may exceed.
         if e.uses_builtin("gl_PointSize") {
@@ -387,6 +390,7 @@ impl Emitter<'_> {
                 // The driver's depth uniform (ruling F11): read by the
                 // wrapper main, and by gl_DepthRange.
                 let _ = writeln!(out, "uniform highp vec4 {};", super::DEPTH_UNIFORM);
+                let _ = writeln!(out, "uniform highp vec4 {};", super::FLIP_UNIFORM);
                 for v in self.c.variables.iter().filter(|v| v.builtin && v.invariant) {
                     let _ = writeln!(out, "invariant {};", self.sym(v.name));
                 }
@@ -398,6 +402,9 @@ impl Emitter<'_> {
                 if self.uses_depth_range() {
                     let _ = writeln!(out, "uniform highp vec4 {};", super::DEPTH_UNIFORM);
                 }
+                // Declared whatever the shader reads: the reported limit
+                // leaves its vector out, and an unread one is inactive.
+                let _ = writeln!(out, "uniform highp vec4 {};", super::FLIP_UNIFORM);
                 let color_used = self
                     .c
                     .variables

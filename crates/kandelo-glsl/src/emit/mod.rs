@@ -188,6 +188,23 @@ pub const DEPTH_UNIFORM: &str = "_gDepth";
 /// WebGL `ONE` for the source factor. Otherwise, and always for alpha, 1.
 pub const BLEND_UNIFORM: &str = "_gBlendSrc";
 
+/// The driver's flip uniform (slice 5 ruling G9): `uniform highp vec4
+/// _gFlip`, declared by every vertex and every fragment shader. It is
+/// `(1, 0, 0, 0)` while the draw target is stored bottom row first (a
+/// pbuffer, a framebuffer object, an EGLImage sibling) and `(-1, H, 0, 0)`
+/// while it is a window surface of height H, whose DRM buffer is stored
+/// top row first: the vertex wrapper multiplies `gl_Position.y` by `.x`,
+/// `gl_FragCoord.y` reads `.y + .x * y` (H - y flipped, pixel centers at
+/// half-integers either way), `dFdy(e)` is `.x * dFdy(e)` (`fwidth` sums
+/// magnitudes and is unchanged), and `gl_PointCoord.t` is
+/// `0.5 + .x * (t - 0.5)` (§3.3: t's origin is the point's upper left in
+/// window space). Culling and `gl_FrontFacing` need no change here: the
+/// driver sends the opposite front face, since negating y reverses every
+/// primitive's winding. One uniform vector in each stage, which the
+/// reported limits leave out (`check::MAX_VERTEX_UNIFORM_VECTORS`,
+/// `MAX_FRAGMENT_UNIFORM_VECTORS`).
+pub const FLIP_UNIFORM: &str = "_gFlip";
+
 /// The point size range the driver reports (`GL_ALIASED_POINT_SIZE_RANGE`,
 /// `kgpu_stream::limits::ALIASED_POINT_SIZE_RANGE`, which a kandelo-gl test
 /// ties to this): every vertex shader that writes `gl_PointSize` clamps it

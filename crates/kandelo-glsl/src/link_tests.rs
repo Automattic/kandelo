@@ -548,13 +548,15 @@ fn samplers_count_against_unit_limits() {
 #[test]
 fn uniform_and_varying_packing_limits() {
     let v_uniforms = |n: u32| vs(&format!("uniform vec4 u[{n}];"), "gl_Position = u[0];");
-    // 255: one of WebGL's 256 is the driver's depth uniform (F11).
-    links(&v_uniforms(255), &fs("", ""));
-    fails(&v_uniforms(256), &fs("", ""), "uniform");
-    // 223: one of WebGL's 224 is the driver's blend uniform (F12).
+    // 254: two of WebGL's 256 are the driver's depth (F11) and flip (G9)
+    // uniforms.
+    links(&v_uniforms(254), &fs("", ""));
+    fails(&v_uniforms(255), &fs("", ""), "uniform");
+    // 222: two of WebGL's 224 are the driver's blend (F12) and flip (G9)
+    // uniforms.
     let f_uniforms = |n: u32| fs(&format!("uniform vec4 u[{n}];"), "gl_FragColor = u[0];");
-    links(&vs("", ""), &f_uniforms(223));
-    fails(&vs("", ""), &f_uniforms(224), "uniform");
+    links(&vs("", ""), &f_uniforms(222));
+    fails(&vs("", ""), &f_uniforms(223), "uniform");
     // A fragment shader's gl_DepthRange is the driver's depth uniform, a
     // whole vec4 row (F11), not three floats that could share the
     // columns a vec3 array leaves free.
@@ -562,12 +564,12 @@ fn uniform_and_varying_packing_limits() {
         let read = if depth { " + gl_DepthRange.near" } else { "" };
         fs(&format!("uniform vec3 u[{n}];"), &format!("gl_FragColor = vec4(u[0]{read}, 1.0);"))
     };
-    links(&vs("", ""), &f_vec3(223, false));
-    fails(&vs("", ""), &f_vec3(224, false), "uniform");
-    links(&vs("", ""), &f_vec3(222, true));
-    fails(&vs("", ""), &f_vec3(223, true), "uniform");
-    links(&vs("", ""), &fs("uniform vec4 u[222];", "gl_FragColor = u[0] + gl_DepthRange.far;"));
-    fails(&vs("", ""), &fs("uniform vec4 u[223];", "gl_FragColor = u[0] + gl_DepthRange.far;"), "uniform");
+    links(&vs("", ""), &f_vec3(222, false));
+    fails(&vs("", ""), &f_vec3(223, false), "uniform");
+    links(&vs("", ""), &f_vec3(221, true));
+    fails(&vs("", ""), &f_vec3(222, true), "uniform");
+    links(&vs("", ""), &fs("uniform vec4 u[221];", "gl_FragColor = u[0] + gl_DepthRange.far;"));
+    fails(&vs("", ""), &fs("uniform vec4 u[222];", "gl_FragColor = u[0] + gl_DepthRange.far;"), "uniform");
     // A vertex shader's gl_DepthRange reads the driver's depth uniform,
     // which every emitted vertex shader declares and the 255 already
     // leaves out (F11): it costs nothing, in the packing or in the count
@@ -578,32 +580,32 @@ fn uniform_and_varying_packing_limits() {
             &format!("gl_Position = u[0] + vec4(gl_DepthRange.near{read});"),
         )
     };
-    links(&v_depth(255, "", ""), &fs("", ""));
-    fails(&v_depth(256, "", ""), &fs("", ""), "uniform");
-    // 1,020 float leaves fill the grid's cells and 16 samplers its units:
+    links(&v_depth(254, "", ""), &fs("", ""));
+    fails(&v_depth(255, "", ""), &fs("", ""), "uniform");
+    // 1,016 float leaves fill the grid's cells and 16 samplers its units:
     // gl_DepthRange's three floats would be one leaf too many.
     let full = vs(
-        "uniform float a[255], b[255], c[255], d[255]; uniform sampler2D s[16];",
+        "uniform float a[254], b[254], c[254], d[254]; uniform sampler2D s[16];",
         "gl_Position = vec4(a[0], b[0], c[0], d[0]) \
          + texture2DLod(s[0], vec2(0.0), 0.0) + vec4(gl_DepthRange.near);",
     );
     links(&full, &fs("", ""));
     // Both stages reading it: the fragment row counts there only.
     links(
-        &v_depth(255, "", ""),
-        &fs("uniform vec4 w[222];", "gl_FragColor = w[0] + gl_DepthRange.diff;"),
+        &v_depth(254, "", ""),
+        &fs("uniform vec4 w[221];", "gl_FragColor = w[0] + gl_DepthRange.diff;"),
     );
     // Unused uniforms do not count; a mat2 takes two rows.
     links(
         &vs(
-            "uniform vec4 u[255]; uniform vec4 w;",
+            "uniform vec4 u[254]; uniform vec4 w;",
             "gl_Position = u[0];",
         ),
         &fs("", ""),
     );
     fails(
         &vs(
-            "uniform vec4 u[254]; uniform mat2 m;",
+            "uniform vec4 u[253]; uniform mat2 m;",
             "gl_Position = u[0] + m[0].xyxy;",
         ),
         &fs("", ""),
