@@ -1,5 +1,6 @@
-//! The EGL 1.5 model: one surfaceless display, one pbuffer config, pbuffer
-//! surfaces and OpenGL ES 2.0 contexts.
+//! The EGL 1.5 model: the surfaceless display and one display per live
+//! GBM device (`display`), their configs, pbuffer and GBM window surfaces
+//! (`surface`, `window`), and OpenGL ES 2.0 contexts.
 //!
 //! Ownership: every EGL object lives in one process-wide `Driver`, behind
 //! the global driver lock (`thread::DriverLock`). The calling thread's error,
@@ -10,7 +11,7 @@
 //! methods over `FakeDevice`.
 //!
 //! Handles are opaque nonzero integers cast to pointers, never addresses:
-//! the display is 1, and configs, contexts and surfaces carry a kind tag in
+//! the surfaceless display is 1 and GBM displays follow it, and configs, contexts and surfaces carry a kind tag in
 //! their low two bits over a per-kind counter that is never reused, so a
 //! stale or mistyped handle is refused instead of naming another object.
 //!
@@ -23,21 +24,25 @@
 //! `eglWaitSync` on a `sync_file` wait, with the driver lock released.
 //! Other queries never reach the device.
 //!
-//! Skeleton limits (docs/plans/2026-11-28-rust-gpu-slice2-plan.md):
-//! surfaceless platform and pbuffers only; no share contexts; a surface's
-//! storage lives in the kgpu context it was first made current with; draw
-//! and read surfaces must be the same.
+//! Skeleton limits (docs/plans/2026-11-28-rust-gpu-slice2-plan.md): no
+//! share contexts; a pbuffer's storage lives in the kgpu context it was
+//! first made current with (a window may be current with any context);
+//! draw and read surfaces must be the same.
 
 pub mod config;
 pub mod context;
 pub mod display;
 mod entry;
 pub mod image;
+pub mod native;
+pub mod window;
 pub mod surface;
 pub mod sync;
 pub mod thread;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;
 
 use crate::gles;
 use crate::kgpu::Device;
@@ -244,8 +249,29 @@ egl_tokens! {
 /// `EGL_DEFAULT_DISPLAY`, `EGL_NO_DISPLAY`, `EGL_NO_CONTEXT`,
 /// `EGL_NO_SURFACE` and `EGL_NO_CONFIG_KHR` are all the null handle.
 pub const NO_HANDLE: usize = 0;
-/// The one display's handle.
+/// The surfaceless display's handle.
 pub const DISPLAY: usize = 1;
+/// The first GBM display's handle: GBM displays are `GBM_DISPLAY_BASE +
+/// index`, one per live GBM device, never reused.
+pub const GBM_DISPLAY_BASE: usize = 2;
+
+/// `EGL_PLATFORM_GBM_KHR` (= `EGL_PLATFORM_GBM_MESA`).
+#[allow(non_upper_case_globals)]
+pub const EGL_PLATFORM_GBM_KHR: EGLint = 0x31D7;
+
+/// A GBM display (EGL_KHR_platform_gbm, slice 5 Task 9): one per live
+/// `gbm_device`, by its identity, with its own initialized state and the
+/// driver's alias of the device's DRM file (`_wpk_gbm_device_acquire_fd`),
+/// through which window frames are listed (ruling G9).
+pub(crate) struct GbmDisplay {
+    pub(crate) native: usize,
+    pub(crate) identity: u64,
+    /// The device's own fd, as `_wpk_gbm_device_metadata` reported it: a
+    /// window's frames must come from that file.
+    pub(crate) device_fd: i32,
+    pub(crate) alias: Option<i32>,
+    pub(crate) initialized: bool,
+}
 
 /// Syncs take tag 0: their counter starts at 1, so no sync is the null
 /// handle.
@@ -273,8 +299,11 @@ fn next_handle(counter: &mut usize, tag: usize) -> Result<usize> {
 /// The process's EGL state: the display, and every context and surface
 /// created on it. All of it is behind the global driver lock.
 pub struct Driver {
-    /// `eglInitialize` succeeded and no `eglTerminate` followed.
+    /// `eglInitialize` succeeded on the surfaceless display and no
+    /// `eglTerminate` followed.
     initialized: bool,
+    /// The GBM displays (`GBM_DISPLAY_BASE + index`).
+    pub(crate) gbm_displays: Vec<GbmDisplay>,
     /// Tags the per-thread current-context records that belong to this
     /// state. A fresh `eglInitialize` and a fork reset take a new epoch, so
     /// a thread's record from before either names nothing.
@@ -335,6 +364,7 @@ impl Driver {
     pub const fn new() -> Self {
         Self {
             initialized: false,
+            gbm_displays: Vec::new(),
             epoch: 0,
             next_context: 1,
             next_surface: 1,
@@ -451,22 +481,45 @@ impl Driver {
     /// this state. The leak is the parent's state at the fork, once per
     /// fork, and an exec or exit reclaims it.
     pub(crate) fn reset_after_fork(&mut self) {
-        // `Driver::new` allocates nothing.
+        // `Driver::new` allocates nothing. The child's libgbm still holds
+        // the parent's window leases: its first EGL or GL entry releases
+        // them (`native::release_inherited`), outside this handler.
+        native::note_fork_child();
         core::mem::forget(core::mem::replace(self, Driver::new()));
         self.epoch = thread::fresh_epoch();
         thread::set_current(None);
     }
 
-    /// `dpy` names the display (`EGL_BAD_DISPLAY` otherwise) and it is
+    /// Whether display `dpy` is initialized, if it names a display.
+    pub(crate) fn display_initialized(&self, dpy: usize) -> Option<bool> {
+        if dpy == DISPLAY {
+            return Some(self.initialized);
+        }
+        self.gbm_display(dpy).map(|d| d.initialized)
+    }
+
+    /// The GBM display `dpy` names.
+    pub(crate) fn gbm_display(&self, dpy: usize) -> Option<&GbmDisplay> {
+        self.gbm_displays.get(dpy.checked_sub(GBM_DISPLAY_BASE)?)
+    }
+
+    pub(crate) fn gbm_display_mut(&mut self, dpy: usize) -> Option<&mut GbmDisplay> {
+        self.gbm_displays.get_mut(dpy.checked_sub(GBM_DISPLAY_BASE)?)
+    }
+
+    /// The config table display `dpy` serves.
+    pub(crate) fn platform(&self, dpy: usize) -> config::Platform {
+        if dpy == DISPLAY { config::Platform::Surfaceless } else { config::Platform::Window }
+    }
+
+    /// `dpy` names a display (`EGL_BAD_DISPLAY` otherwise) and it is
     /// initialized (`EGL_NOT_INITIALIZED` otherwise).
     fn initialized_display(&self, dpy: usize) -> Result<()> {
-        if dpy != DISPLAY {
-            return Err(EGL_BAD_DISPLAY);
+        match self.display_initialized(dpy) {
+            None => Err(EGL_BAD_DISPLAY),
+            Some(false) => Err(EGL_NOT_INITIALIZED),
+            Some(true) => Ok(()),
         }
-        if !self.initialized {
-            return Err(EGL_NOT_INITIALIZED);
-        }
-        Ok(())
     }
 
     /// After a GL call on context `r`: the GEM handle references the

@@ -1,6 +1,7 @@
-//! Pbuffer surfaces (EGL 1.5 §3.5.2, §3.5.5, §3.5.6).
+//! Surfaces (EGL 1.5 §3.5.2, §3.5.5, §3.5.6): pbuffers here, and GBM
+//! windows (`window`).
 //!
-//! Ownership: a surface is EGL state until a context first draws into it.
+//! Ownership: a pbuffer is EGL state until a context first draws into it.
 //! Its executor storage is created lazily, the first time it is made
 //! current: `SurfaceCreate` is queued into that context's stream under the
 //! surface's driver-chosen name, and the storage then belongs to that kgpu
@@ -27,6 +28,9 @@ pub enum Storage {
 
 pub struct Surface {
     pub(crate) handle: usize,
+    /// The display it was created on.
+    pub(crate) display: usize,
+    /// Its config's key (`config::by_key`).
     pub(crate) config_id: EGLint,
     pub(crate) width: EGLint,
     pub(crate) height: EGLint,
@@ -44,9 +48,41 @@ pub struct Surface {
     /// Marked by `eglDestroySurface` or `eglTerminate`; its handle is
     /// invalid, and it goes away once no thread has it current.
     pub(crate) deleted: bool,
+    /// A window surface (`window`): its storage never lives in one
+    /// context.
+    pub(crate) is_window: bool,
+    /// A window's lease and frame state, while no context holds it
+    /// (`window::Window`).
+    pub(crate) window: Option<super::window::Window>,
 }
 
 impl Surface {
+    /// A surface of `config` on display `display`, not yet made current.
+    /// Its swap behavior defaults to preserved when the config allows
+    /// that (a pbuffer swap changes nothing), else destroyed (G11).
+    pub(crate) fn new(handle: usize, display: usize, config: &config::Config, width: EGLint, height: EGLint) -> Self {
+        let preserved = config.get(EGL_SURFACE_TYPE).unwrap_or(0) & EGL_SWAP_BEHAVIOR_PRESERVED_BIT != 0;
+        Surface {
+            handle,
+            display,
+            config_id: config.key(),
+            width,
+            height,
+            largest_pbuffer: EGL_FALSE,
+            mipmap_texture: EGL_FALSE,
+            gl_colorspace: EGL_GL_COLORSPACE_LINEAR,
+            mipmap_level: 0,
+            multisample_resolve: EGL_MULTISAMPLE_RESOLVE_DEFAULT,
+            swap_behavior: if preserved { EGL_BUFFER_PRESERVED } else { EGL_BUFFER_DESTROYED },
+            swap_interval: 1,
+            thread: None,
+            storage: Storage::None,
+            deleted: false,
+            is_window: false,
+            window: None,
+        }
+    }
+
     /// The surface's name in its context's executor table: nonzero, and
     /// never reused within the process.
     pub fn name(&self) -> u32 {
@@ -70,17 +106,22 @@ impl Surface {
 
     /// Its config's depth and stencil bits, which its storage has.
     pub(crate) fn depth_stencil(&self) -> (u8, u8) {
-        config::by_id(self.config_id).expect("a surface's config exists").depth_stencil()
+        config::by_key(self.config_id).expect("a surface's config exists").depth_stencil()
     }
 
     /// Its config's color storage (`SurfaceCreate`'s format).
     pub(crate) fn surface_format(&self) -> u8 {
-        config::by_id(self.config_id).expect("a surface's config exists").surface_format()
+        config::by_key(self.config_id).expect("a surface's config exists").surface_format()
+    }
+
+    /// Its config's alpha bits (0 for an RGB8 config).
+    pub(crate) fn alpha_bits(&self) -> i32 {
+        config::by_key(self.config_id).expect("a surface's config exists").color_bits()[3]
     }
 
     fn query(&self, attribute: EGLint) -> Result<EGLint> {
         Ok(match attribute {
-            EGL_CONFIG_ID => self.config_id,
+            EGL_CONFIG_ID => config::by_key(self.config_id).expect("a surface's config exists").id(),
             EGL_WIDTH => self.width,
             EGL_HEIGHT => self.height,
             EGL_LARGEST_PBUFFER => self.largest_pbuffer,
@@ -93,7 +134,8 @@ impl Surface {
             // Creation refused the values the config does not support.
             EGL_VG_COLORSPACE => EGL_VG_COLORSPACE_sRGB,
             EGL_VG_ALPHA_FORMAT => EGL_VG_ALPHA_FORMAT_NONPRE,
-            // §3.5.6: a pbuffer always renders to its back buffer.
+            // §3.5.6: a pbuffer always renders to its back buffer, and a
+            // window does too (its frames are back buffers, G9).
             EGL_RENDER_BUFFER => EGL_BACK_BUFFER,
             EGL_MULTISAMPLE_RESOLVE => self.multisample_resolve,
             EGL_SWAP_BEHAVIOR => self.swap_behavior,
@@ -163,16 +205,17 @@ impl PbufferRequest {
 }
 
 impl Driver {
-    /// The live surface `handle` names (`EGL_BAD_SURFACE` otherwise).
-    pub(crate) fn live_surface(&self, handle: usize) -> Result<&Surface> {
-        self.surfaces.get(&handle).filter(|s| !s.deleted).ok_or(EGL_BAD_SURFACE)
+    /// The live surface `handle` names on display `dpy`
+    /// (`EGL_BAD_SURFACE` otherwise).
+    pub(crate) fn live_surface(&self, dpy: usize, handle: usize) -> Result<&Surface> {
+        self.surfaces.get(&handle).filter(|s| !s.deleted && s.display == dpy).ok_or(EGL_BAD_SURFACE)
     }
 
     /// `eglCreatePbufferSurface`. It makes no kgpu call: storage is created
     /// when the surface is first made current.
     pub fn create_pbuffer_surface(&mut self, dpy: usize, config: usize, attribs: &[EGLint]) -> usize {
         let result = self.initialized_display(dpy).and_then(|()| {
-            let config = config::by_handle(config).ok_or(EGL_BAD_CONFIG)?;
+            let config = self.config_on(dpy, config)?;
             let r = PbufferRequest::parse(attribs)?;
             if config.get(EGL_SURFACE_TYPE).unwrap_or(0) & EGL_PBUFFER_BIT == 0 {
                 return Err(EGL_BAD_MATCH);
@@ -202,27 +245,14 @@ impl Driver {
                 height = height.min(MAX_PBUFFER_DIM);
             }
             let handle = next_handle(&mut self.next_surface, TAG_SURFACE)?;
-            self.surfaces.insert(handle, Surface {
-                handle,
-                config_id: config.id(),
-                width,
-                height,
-                largest_pbuffer: r.largest,
-                mipmap_texture: r.mipmap_texture,
-                // GLES 2.0 has no sRGB framebuffers; EGL 1.5 §3.5.1 note 11
-                // says such a context ignores the request, and the query
-                // reports what was asked.
-                gl_colorspace: r.gl_colorspace,
-                mipmap_level: 0,
-                multisample_resolve: EGL_MULTISAMPLE_RESOLVE_DEFAULT,
-                // The implementation's choice (§3.5.6). A pbuffer swap has
-                // no effect (§3.10.1), so the color buffer is preserved.
-                swap_behavior: EGL_BUFFER_PRESERVED,
-                swap_interval: 1,
-                thread: None,
-                storage: Storage::None,
-                deleted: false,
-            });
+            let mut s = Surface::new(handle, dpy, config, width, height);
+            s.largest_pbuffer = r.largest;
+            s.mipmap_texture = r.mipmap_texture;
+            // GLES 2.0 has no sRGB framebuffers; EGL 1.5 §3.5.1 note 11
+            // says such a context ignores the request, and the query
+            // reports what was asked.
+            s.gl_colorspace = r.gl_colorspace;
+            self.surfaces.insert(handle, s);
             Ok(handle)
         });
         thread::report(result, NO_HANDLE)
@@ -232,7 +262,7 @@ impl Driver {
     /// its storage is released once it is no longer current (§3.5.5).
     pub fn destroy_surface(&mut self, dev: &mut impl Device, dpy: usize, surface: usize) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
-            self.live_surface(surface)?;
+            self.live_surface(dpy, surface)?;
             self.surfaces.get_mut(&surface).expect("live").deleted = true;
             self.reap(dev, "eglDestroySurface");
             Ok(EGL_TRUE as EGLBoolean)
@@ -243,26 +273,16 @@ impl Driver {
     /// `eglQuerySurface`. It makes no kgpu call.
     pub fn query_surface(&mut self, dpy: usize, surface: usize, attribute: EGLint, value: Option<&mut EGLint>) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
-            let v = self.live_surface(surface)?.query(attribute)?;
+            let v = self.live_surface(dpy, surface)?.query(attribute)?;
             *value.ok_or(EGL_BAD_PARAMETER)? = v;
             Ok(EGL_TRUE as EGLBoolean)
         });
         thread::report(result, EGL_FALSE as EGLBoolean)
     }
 
-    /// `eglCreateWindowSurface`. EGL_MESA_platform_surfaceless: the
-    /// platform has no native windows, so the window argument is always
-    /// invalid and creation fails unconditionally with
-    /// `EGL_BAD_NATIVE_WINDOW`, before the config is examined. EGL 1.5
-    /// §3.5.1 makes this function behave as
-    /// `eglCreatePlatformWindowSurface`.
-    pub fn create_window_surface(&mut self, dpy: usize) -> usize {
-        let result = self.initialized_display(dpy).and_then(|()| Err(EGL_BAD_NATIVE_WINDOW));
-        thread::report(result, NO_HANDLE)
-    }
-
-    /// `eglCreatePixmapSurface`: as `create_window_surface`, with
-    /// `EGL_BAD_NATIVE_PIXMAP` (EGL_MESA_platform_surfaceless, §3.5.4).
+    /// `eglCreatePixmapSurface`: no platform has native pixmaps
+    /// (EGL_MESA_platform_surfaceless, EGL_KHR_platform_gbm), so every
+    /// pixmap is `EGL_BAD_NATIVE_PIXMAP` (§3.5.4).
     pub fn create_pixmap_surface(&mut self, dpy: usize) -> usize {
         let result = self.initialized_display(dpy).and_then(|()| Err(EGL_BAD_NATIVE_PIXMAP));
         thread::report(result, NO_HANDLE)
@@ -274,7 +294,7 @@ impl Driver {
     /// `EGL_BAD_PARAMETER`, after the display and config checks.
     pub fn create_pbuffer_from_client_buffer(&mut self, dpy: usize, _buftype: EGLenum, config: usize) -> usize {
         let result = self.initialized_display(dpy).and_then(|()| {
-            config::by_handle(config).ok_or(EGL_BAD_CONFIG)?;
+            self.config_on(dpy, config)?;
             Err(EGL_BAD_PARAMETER)
         });
         thread::report(result, NO_HANDLE)
@@ -287,7 +307,7 @@ impl Driver {
     /// order the sections list their errors.
     fn tex_image(&mut self, dpy: usize, surface: usize, _buffer: EGLint) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
-            self.live_surface(surface)?;
+            self.live_surface(dpy, surface)?;
             Err::<EGLBoolean, _>(EGL_BAD_MATCH)
         });
         thread::report(result, EGL_FALSE as EGLBoolean)
@@ -307,8 +327,8 @@ impl Driver {
     /// three attributes changes what the executor does for a pbuffer.
     pub fn surface_attrib(&mut self, dpy: usize, surface: usize, attribute: EGLint, value: EGLint) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
-            let s = self.live_surface(surface)?;
-            let surface_type = config::by_handle(config_handle(s.config_id))
+            let s = self.live_surface(dpy, surface)?;
+            let surface_type = config::by_key(s.config_id)
                 .and_then(|c| c.get(EGL_SURFACE_TYPE))
                 .expect("a surface's config exists");
             // A value outside the attribute's enum is an unrecognized
@@ -328,7 +348,7 @@ impl Driver {
                 }
                 // A pbuffer swap has no effect, so its contents are kept
                 // whichever value is set; "destroyed" only permits losing
-                // them.
+                // them. The window configs lack the preserved bit (G11).
                 (EGL_SWAP_BEHAVIOR, EGL_BUFFER_DESTROYED) => s.swap_behavior = value,
                 (EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED) => {
                     needs(EGL_SWAP_BEHAVIOR_PRESERVED_BIT)?;

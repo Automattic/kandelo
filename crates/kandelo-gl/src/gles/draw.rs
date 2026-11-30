@@ -662,6 +662,11 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
         None => return,
     }
     with_context(g, |c, dev| {
+        // A window's frame is reserved at its first color use; with no
+        // free slot the draw is skipped (slice 5 ruling G9).
+        if !c.color_ready(dev) {
+            return;
+        }
         let draw_record = match plan.indexed {
             None => Command::Draw { mode: plan.mode, first: plan.first, count: plan.count },
             Some((type_, count, source)) => {

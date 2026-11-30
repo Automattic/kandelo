@@ -45,6 +45,8 @@ pub const DMABUF_FORMATS: [u32; 4] = [0x3432_5241, 0x3432_4241, 0x3432_5258, 0x3
 /// format as the dma-buf's attributes give them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Image {
+    /// The display it was created on.
+    pub display: usize,
     pub handle: u32,
     pub width: i32,
     pub height: i32,
@@ -167,7 +169,7 @@ impl Driver {
             self.drm.release(dev, handle);
             return Err(EGL_BAD_MATCH);
         }
-        let image = Image { handle, width: width as i32, height: height as i32, fourcc, rgb_only };
+        let image = Image { display: dpy, handle, width: width as i32, height: height as i32, fourcc, rgb_only };
         let handle = super::next_handle(&mut self.next_sync, super::TAG_SYNC)?;
         self.images.insert(handle, image);
         Ok(handle)
@@ -176,7 +178,10 @@ impl Driver {
     /// `eglDestroyImage` / `eglDestroyImageKHR`: the image's handle
     /// reference goes; siblings keep theirs.
     pub fn destroy_image(&mut self, dev: &mut impl Device, dpy: usize, image: usize) -> EGLBoolean {
-        let result = self.initialized_display(dpy).and_then(|()| self.images.remove(&image).ok_or(EGL_BAD_PARAMETER));
+        let result = self.initialized_display(dpy).and_then(|()| {
+            self.images.get(&image).filter(|i| i.display == dpy).ok_or(EGL_BAD_PARAMETER)?;
+            Ok(self.images.remove(&image).expect("checked"))
+        });
         match result {
             Ok(image) => {
                 self.drm.release(dev, image.handle);
@@ -192,8 +197,11 @@ impl Driver {
     }
 
     /// `eglTerminate`: every image is destroyed.
-    pub(crate) fn terminate_images(&mut self, dev: &mut impl Device) {
-        for (_, image) in core::mem::take(&mut self.images) {
+    pub(crate) fn terminate_images(&mut self, dev: &mut impl Device, dpy: usize) {
+        let handles: alloc::vec::Vec<usize> =
+            self.images.iter().filter(|(_, i)| i.display == dpy).map(|(h, _)| *h).collect();
+        for handle in handles {
+            let image = self.images.remove(&handle).expect("listed");
             self.drm.release(dev, image.handle);
         }
     }

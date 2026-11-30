@@ -507,6 +507,11 @@ pub fn copy_tex_image_2d(
         let encodes = texture.exec.is_some() || area;
         // Every check passed once the target is synced (which may run out
         // of executor framebuffers); only then does the model change.
+        // A window's frame is reserved at its first color use; with no
+        // free slot the copy is skipped (slice 5 ruling G9).
+        if encodes && !feedback && !c.color_ready(dev) {
+            return Ok(());
+        }
         let sync = if encodes && !feedback { c.gl.sync_target()? } else { Vec::new() };
         let (texture, _) = c.gl.bound_texture_and_names(object);
         if let Some(handle) = texture.take_sibling() {
@@ -593,6 +598,9 @@ pub fn copy_tex_sub_image_2d(
         let x1 = (i64::from(x) + i64::from(width)).min(i64::from(source_w));
         let y1 = (i64::from(y) + i64::from(height)).min(i64::from(source_h));
         if x0 >= x1 || y0 >= y1 || feedback {
+            return Ok(());
+        }
+        if !c.color_ready(dev) {
             return Ok(());
         }
         let exec = c.gl.bound_texture(object).exec.expect("an image with an area has an executor texture");

@@ -105,7 +105,7 @@ impl Gl {
     /// depth or stencil, 2: depth 24, 3: depth 24 and stencil 8).
     pub(super) fn current_pbuffer_config(id: EGLint) -> Self {
         let mut g = Self::init();
-        let config = egl::config::by_id(id).map(|c| egl::config_handle(c.id())).unwrap();
+        let config = egl::config::by_key(id).map(|c| egl::config_handle(c.key())).unwrap();
         let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, &ES2);
         let attribs = [egl::EGL_WIDTH, 4, egl::EGL_HEIGHT, 4, egl::EGL_NONE];
         let s = g.drv.create_pbuffer_surface(DISPLAY, config, &attribs);
@@ -214,6 +214,8 @@ fn the_stream_is_the_encoder_s() {
     let len = e.finish().unwrap();
     assert_eq!(cmds.stream_len(), len);
     struct Bytes(Vec<u8>);
+    impl crate::egl::native::Native for Bytes {}
+
     impl Device for Bytes {
         fn context_create(&mut self) -> Result<u32, i32> {
             unreachable!()
@@ -1965,7 +1967,7 @@ fn scissored_masked_clear_encodes_state() {
 fn depth_stencil_surfaces_report_their_bits() {
     for (id, depth, stencil) in [(1, 0, 0), (2, 24, 0), (3, 24, 8)] {
         let mut g = Gl::init();
-        let config = egl::config::by_id(id).map(|c| egl::config_handle(c.id())).unwrap();
+        let config = egl::config::by_key(id).map(|c| egl::config_handle(c.key())).unwrap();
         let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, &ES2);
         let s = g.drv.create_pbuffer_surface(DISPLAY, config, &[egl::EGL_WIDTH, 4, egl::EGL_HEIGHT, 2, egl::EGL_NONE]);
         assert_eq!(g.make_current(s, c), 1);

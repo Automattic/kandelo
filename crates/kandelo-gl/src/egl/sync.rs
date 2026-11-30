@@ -68,6 +68,8 @@ enum Source {
 }
 
 pub struct Sync {
+    /// The display it was created on.
+    display: usize,
     /// `EGL_SYNC_FENCE` or `EGL_SYNC_NATIVE_FENCE_ANDROID`.
     kind: EGLenum,
     source: Source,
@@ -111,7 +113,7 @@ impl Driver {
     fn live_sync(&mut self, dpy: usize, sync: usize) -> Result<&mut Sync> {
         self.initialized_display(dpy)?;
         match self.syncs.get_mut(&sync) {
-            Some(s) if !s.destroyed => Ok(s),
+            Some(s) if !s.destroyed && s.display == dpy => Ok(s),
             _ => Err(EGL_BAD_PARAMETER),
         }
     }
@@ -166,7 +168,7 @@ impl Driver {
         }
         let handle = next_handle(&mut self.next_sync, TAG_SYNC)?;
         let sync = if fd != EGL_NO_NATIVE_FENCE_FD_ANDROID {
-            Sync { kind, source: Source::Fd(fd), signaled: false, waiters: 0, destroyed: false }
+            Sync { display: dpy, kind, source: Source::Fd(fd), signaled: false, waiters: 0, destroyed: false }
         } else {
             let c = self.contexts.get_mut(&context).expect("current");
             let call = "eglCreateSync";
@@ -191,7 +193,14 @@ impl Driver {
             } else {
                 None
             };
-            Sync { kind, source: Source::Kgpu { kgpu, seqno, exported }, signaled, waiters: 0, destroyed: false }
+            Sync {
+                display: dpy,
+                kind,
+                source: Source::Kgpu { kgpu, seqno, exported },
+                signaled,
+                waiters: 0,
+                destroyed: false,
+            }
         };
         self.syncs.insert(handle, sync);
         Ok(handle)
@@ -216,8 +225,8 @@ impl Driver {
     }
 
     /// `eglTerminate`: every sync of the display is destroyed.
-    pub(crate) fn terminate_syncs(&mut self, dev: &mut impl Device) {
-        let handles: Vec<usize> = self.syncs.keys().copied().collect();
+    pub(crate) fn terminate_syncs(&mut self, dev: &mut impl Device, dpy: usize) {
+        let handles: Vec<usize> = self.syncs.iter().filter(|(_, s)| s.display == dpy).map(|(h, _)| *h).collect();
         for handle in handles {
             if let Some(s) = self.syncs.get_mut(&handle) {
                 s.destroyed = true;

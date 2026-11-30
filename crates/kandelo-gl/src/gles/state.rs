@@ -433,11 +433,12 @@ const STENCIL: Stencil = Stencil {
 };
 
 /// The draw surface while one is bound: its EGL size and its config's
-/// depth and stencil bits.
+/// alpha, depth and stencil bits (alpha 0 for an RGB8 config).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SurfaceInfo {
     pub width: i32,
     pub height: i32,
+    pub alpha_bits: i32,
     pub depth_bits: i32,
     pub stencil_bits: i32,
 }
@@ -1246,7 +1247,7 @@ impl State {
         if self.framebuffer == 0 {
             return match self.surface {
                 Some(s) => FramebufferSnapshot {
-                    color: [8; 4],
+                    color: [8, 8, 8, s.alpha_bits],
                     depth: s.depth_bits,
                     stencil: s.stencil_bits,
                     read: Some((GL_RGBA, GL_UNSIGNED_BYTE)),

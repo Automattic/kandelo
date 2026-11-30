@@ -157,7 +157,10 @@ fn query_strings_exact() {
     let mut e = Egl::new();
     let q = |e: &mut Egl, dpy, name| e.drv.query_string(dpy, name).map(|s| s.to_str().unwrap());
     // Client strings, before any initialization.
-    assert_eq!(q(&mut e, NO_HANDLE, EGL_EXTENSIONS), Some("EGL_EXT_client_extensions EGL_MESA_platform_surfaceless"));
+    assert_eq!(
+        q(&mut e, NO_HANDLE, EGL_EXTENSIONS),
+        Some("EGL_EXT_client_extensions EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm EGL_MESA_platform_gbm")
+    );
     assert_eq!(q(&mut e, NO_HANDLE, EGL_VERSION), Some("1.5 kandelo-gl"));
     assert_eq!(q(&mut e, NO_HANDLE, EGL_VENDOR), None);
     assert_eq!(error(), EGL_BAD_DISPLAY);
@@ -180,22 +183,22 @@ fn query_strings_exact() {
 #[test]
 fn displays_are_the_one_surfaceless_display() {
     let mut e = Egl::new();
-    assert_eq!(e.drv.get_display(NO_HANDLE), DISPLAY);
-    assert_eq!(e.drv.get_platform_display(EGL_PLATFORM_SURFACELESS_MESA as EGLenum, NO_HANDLE, &[]), DISPLAY);
+    assert_eq!(e.drv.get_display(&mut e.dev, NO_HANDLE), DISPLAY);
+    assert_eq!(e.drv.get_platform_display(&mut e.dev, EGL_PLATFORM_SURFACELESS_MESA as EGLenum, NO_HANDLE, &[]), DISPLAY);
     assert_eq!(
-        e.drv.get_platform_display(EGL_PLATFORM_SURFACELESS_MESA as EGLenum, NO_HANDLE, &[EGL_NONE as EGLAttrib]),
+        e.drv.get_platform_display(&mut e.dev, EGL_PLATFORM_SURFACELESS_MESA as EGLenum, NO_HANDLE, &[EGL_NONE as EGLAttrib]),
         DISPLAY
     );
     // Another native display is unavailable: no display and no error.
-    assert_eq!(e.drv.get_display(0x1234), NO_HANDLE);
+    assert_eq!(e.drv.get_display(&mut e.dev, 0x1234), NO_HANDLE);
     assert_eq!(error(), EGL_SUCCESS);
     // GBM (0x31D7) and any other platform are invalid here.
-    assert_eq!(e.drv.get_platform_display(0x31D7, NO_HANDLE, &[]), NO_HANDLE);
+    assert_eq!(e.drv.get_platform_display(&mut e.dev, 0x31D7, NO_HANDLE, &[]), NO_HANDLE);
     assert_eq!(error(), EGL_BAD_PARAMETER);
-    assert_eq!(e.drv.get_platform_display(EGL_PLATFORM_SURFACELESS_MESA as EGLenum, 0x1234, &[]), NO_HANDLE);
+    assert_eq!(e.drv.get_platform_display(&mut e.dev, EGL_PLATFORM_SURFACELESS_MESA as EGLenum, 0x1234, &[]), NO_HANDLE);
     assert_eq!(error(), EGL_BAD_PARAMETER);
     assert_eq!(
-        e.drv.get_platform_display(EGL_PLATFORM_SURFACELESS_MESA as EGLenum, NO_HANDLE, &[0x3100, 1, EGL_NONE as EGLAttrib]),
+        e.drv.get_platform_display(&mut e.dev, EGL_PLATFORM_SURFACELESS_MESA as EGLenum, NO_HANDLE, &[0x3100, 1, EGL_NONE as EGLAttrib]),
         NO_HANDLE
     );
     assert_eq!(error(), EGL_BAD_ATTRIBUTE);
@@ -997,6 +1000,8 @@ fn every_egl14_function_is_exported() {
         // format queries (slice 5 Task 7).
         "eglCreateImage", "eglDestroyImage", "eglCreateImageKHR", "eglDestroyImageKHR",
         "eglQueryDmaBufFormatsEXT", "eglQueryDmaBufModifiersEXT",
+        // EGL 1.5's platform window surfaces (slice 5 Task 9).
+        "eglCreatePlatformWindowSurface",
     ];
     syncs.sort_unstable();
     assert_eq!(extra, syncs);
@@ -1020,14 +1025,14 @@ fn display_errors_first(mut f: impl FnMut(&mut Egl, usize) -> bool) {
 
 #[test]
 fn create_window_surface_bad_native_window() {
-    display_errors_first(|e, dpy| e.drv.create_window_surface(dpy) != NO_HANDLE);
+    display_errors_first(|e, dpy| e.drv.create_window_surface(&mut e.dev, dpy, 0, 0, &[]) != NO_HANDLE);
     // EGL_MESA_platform_surfaceless: the platform has no native windows,
     // so window surface creation always fails with EGL_BAD_NATIVE_WINDOW,
     // whatever the config, window or attributes (EGL 1.5 §3.5.1 makes
     // eglCreateWindowSurface identical to eglCreatePlatformWindowSurface).
     let mut e = Egl::init();
     let calls = e.dev.calls();
-    assert_eq!(e.drv.create_window_surface(DISPLAY), NO_HANDLE);
+    assert_eq!(e.drv.create_window_surface(&mut e.dev, DISPLAY, 0, 0, &[]), NO_HANDLE);
     assert_eq!(error(), EGL_BAD_NATIVE_WINDOW);
     assert_eq!(e.dev.calls(), calls);
 }
@@ -1219,7 +1224,7 @@ impl Egl {
     fn current(&mut self) -> u32 {
         let (c, s) = (self.context(), self.pbuffer(4, 4));
         assert_eq!(self.make_current(s, c), T);
-        self.drv.live_context(c).unwrap().kgpu
+        self.drv.live_context(DISPLAY, c).unwrap().kgpu
     }
 
     fn sync(&mut self, kind: EGLint, attribs: &[EGLAttrib]) -> usize {

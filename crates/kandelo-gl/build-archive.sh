@@ -97,8 +97,9 @@ test "$(wc -l <<<"$EXPECTED_EGL")" -eq 34 || { echo "error: expected 34 EGL 1.4 
 # (slice 5 Task 5), read from eglext.h's block for each. EGL_KHR_wait_sync
 # appears there twice, so the names are deduplicated.
 EGLEXT_H=libc/musl-overlay/include/EGL/eglext.h
+# Slice 5 Task 9 adds eglCreatePlatformWindowSurface (GBM windows).
 EXPECTED_EGL15="eglCreateSync eglDestroySync eglClientWaitSync eglGetSyncAttrib eglWaitSync eglGetPlatformDisplay \
-eglCreateImage eglDestroyImage"
+eglCreateImage eglDestroyImage eglCreatePlatformWindowSurface"
 DECLARED_EGL15="$(awk '
     /^#ifndef EGL_VERSION_/ { v = $2 }
     v == "EGL_VERSION_1_5" && /^EGLAPI / { sub(/ \(.*/, ""); sub(/.*EGLAPIENTRY /, ""); print }' "$EGL_H")"

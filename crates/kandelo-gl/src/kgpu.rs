@@ -46,8 +46,9 @@ const _: () = {
 };
 
 /// The kernel operations the driver uses. Every error is a negative errno,
-/// exactly as `__kandelo_kgpu_v2` returns it.
-pub trait Device {
+/// exactly as `__kandelo_kgpu_v2` returns it. libgbm's window hooks are
+/// reached through the same value (`egl::native::Native`, ruling G12).
+pub trait Device: crate::egl::native::Native {
     /// Creates a kgpu context and returns its id.
     fn context_create(&mut self) -> Result<u32, i32>;
     fn context_destroy(&mut self, context: u32) -> Result<(), i32>;
@@ -496,7 +497,7 @@ impl Device for KgpuDevice {
 }
 
 #[cfg(any(test, feature = "fake"))]
-pub use fake::{Call, FakeDevice, FakeOp};
+pub use fake::{Call, FakeDevice, FakeGbmSurface, FakeOp};
 #[cfg(test)]
 pub use fake::DRIVER_LOCK_HELD;
 
@@ -546,6 +547,56 @@ mod fake {
         GemClose { drm: i32, handle: u32 },
         BoIsCpu { drm: i32, handle: u32 },
         BoCheckFormat { drm: i32, handle: u32, fourcc: u32 },
+        GbmDeviceMetadata { native: usize },
+        GbmAcquireFd { native: usize, identity: u64 },
+        GbmSurfaceMetadata { window: usize },
+        GbmAcquire { window: usize },
+        GbmPrepare { lease: usize },
+        GbmFinish { lease: usize, accepted: bool },
+        GbmReleasePending { live: usize },
+    }
+
+    /// A fake `gbm_surface` (`libc/glue/libgbm_stub.c`'s window ring): a
+    /// fixed set of frame handles, the idle back the acquire gave, the
+    /// front a finish made, the frame a prepare reserved, and the fronts
+    /// the program holds locked.
+    #[derive(Clone, Debug, Default)]
+    pub struct FakeGbmSurface {
+        pub width: u32,
+        pub height: u32,
+        pub format: u32,
+        pub flags: u32,
+        /// Slot handles; the acquire takes the first as the idle back.
+        pub handles: Vec<u32>,
+        pub owned: bool,
+        pub back: Option<u32>,
+        pub front: Option<u32>,
+        pub pending: Option<u32>,
+        pub locked: Vec<u32>,
+    }
+
+    impl FakeGbmSurface {
+        /// `gbm_surface_lock_front_buffer`.
+        pub fn lock_front(&mut self) -> Option<u32> {
+            let front = self.front.take()?;
+            self.locked.push(front);
+            Some(front)
+        }
+
+        /// `gbm_surface_release_buffer`.
+        pub fn release(&mut self, handle: u32) {
+            self.locked.retain(|&h| h != handle);
+        }
+    }
+
+    /// The fake libgbm: live devices (native pointer -> (fd, identity))
+    /// and surfaces by native pointer. A lease is the surface's pointer,
+    /// as libgbm's is.
+    #[derive(Default)]
+    pub struct FakeGbm {
+        pub linked: bool,
+        pub devices: alloc::collections::BTreeMap<usize, (i32, u64)>,
+        pub surfaces: alloc::collections::BTreeMap<usize, FakeGbmSurface>,
     }
 
     /// A dma-buf the fake knows: the BO it names, whether that BO has CPU
@@ -617,6 +668,8 @@ mod fake {
         /// The driver's DRM file's GEM handles: BO -> handle, as one Linux
         /// file names a BO by one handle.
         pub handles: alloc::collections::BTreeMap<u32, u32>,
+        /// The fake libgbm (`Native`).
+        pub gbm: FakeGbm,
     }
 
     impl FakeDevice {
@@ -713,6 +766,95 @@ mod fake {
                 Some(i) => Err(self.script.remove(i).unwrap().1),
                 None => Ok(()),
             }
+        }
+    }
+
+    impl crate::egl::native::Native for FakeDevice {
+        fn gbm_linked(&mut self) -> bool {
+            self.gbm.linked
+        }
+
+        fn gbm_device_metadata(&mut self, native: usize) -> Option<(i32, u64)> {
+            self.log.push(Call::GbmDeviceMetadata { native });
+            self.gbm.devices.get(&native).copied()
+        }
+
+        fn gbm_device_acquire_fd(&mut self, native: usize, identity: u64) -> Result<i32, i32> {
+            self.log.push(Call::GbmAcquireFd { native, identity });
+            match self.gbm.devices.get(&native) {
+                Some(&(_, id)) if id == identity => Ok(self.new_fd()),
+                _ => Err(crate::egl::native::EINVAL),
+            }
+        }
+
+        fn gbm_surface_metadata(&mut self, window: usize) -> Option<crate::egl::native::SurfaceMetadata> {
+            self.log.push(Call::GbmSurfaceMetadata { window });
+            let s = self.gbm.surfaces.get(&window)?;
+            Some(crate::egl::native::SurfaceMetadata { width: s.width, height: s.height, format: s.format, flags: s.flags })
+        }
+
+        fn gbm_window_acquire(&mut self, window: usize) -> Result<(usize, crate::egl::native::GbmFrame), i32> {
+            self.log.push(Call::GbmAcquire { window });
+            let s = self.gbm.surfaces.get_mut(&window).ok_or(crate::egl::native::EINVAL)?;
+            if s.owned {
+                return Err(crate::egl::native::EBUSY);
+            }
+            let back = *s.handles.first().ok_or(crate::egl::native::EBUSY)?;
+            s.owned = true;
+            s.back = Some(back);
+            Ok((window, fake_frame(s, back)))
+        }
+
+        fn gbm_window_prepare(&mut self, lease: usize) -> Result<crate::egl::native::GbmFrame, i32> {
+            self.log.push(Call::GbmPrepare { lease });
+            let s = self.gbm.surfaces.get_mut(&lease).filter(|s| s.owned && s.pending.is_none());
+            let s = s.ok_or(crate::egl::native::EINVAL)?;
+            let free = s
+                .handles
+                .iter()
+                .copied()
+                .find(|h| Some(*h) != s.back && Some(*h) != s.front && !s.locked.contains(h))
+                .ok_or(crate::egl::native::EBUSY)?;
+            s.pending = Some(free);
+            Ok(fake_frame(s, free))
+        }
+
+        fn gbm_window_finish(&mut self, lease: usize, accepted: bool) {
+            self.log.push(Call::GbmFinish { lease, accepted });
+            if let Some(s) = self.gbm.surfaces.get_mut(&lease).filter(|s| s.owned)
+                && let Some(pending) = s.pending.take()
+                && accepted
+            {
+                s.front = Some(pending);
+            }
+        }
+
+        fn gbm_window_release_pending(&mut self, capsule: *mut crate::egl::native::GbmRetirement) {
+            // SAFETY: the driver passes a node of its leaked capsule list.
+            let c = unsafe { &mut *capsule };
+            let live = c.live as usize;
+            self.log.push(Call::GbmReleasePending { live });
+            if let Some(s) = self.gbm.surfaces.get_mut(&live) {
+                s.owned = false;
+                s.back = None;
+                s.front = None;
+                s.pending = None;
+            }
+            c.live = core::ptr::null_mut();
+        }
+    }
+
+    /// The frame libgbm describes for slot `handle` of `s`: the device fd
+    /// is 3 in every fake.
+    fn fake_frame(s: &FakeGbmSurface, handle: u32) -> crate::egl::native::GbmFrame {
+        crate::egl::native::GbmFrame {
+            fd: 3,
+            handle,
+            width: s.width,
+            height: s.height,
+            format: s.format,
+            pitch: s.width * 4,
+            ..crate::egl::native::GbmFrame::EMPTY
         }
     }
 

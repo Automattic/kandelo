@@ -1,7 +1,14 @@
-//! The one display: the surfaceless platform (EGL 1.5 §3.2, §3.3).
+//! The displays (EGL 1.5 §3.2, §3.3): the surfaceless platform, and one
+//! GBM display per live `gbm_device` (EGL_KHR_platform_gbm, slice 5 Task
+//! 9).
 //!
 //! Ownership: `EGL_DEFAULT_DISPLAY` and `EGL_PLATFORM_SURFACELESS_MESA` name
-//! the same display. Initializing it probes the device once: it creates one
+//! the surfaceless display. A `gbm_device` libgbm's
+//! `_wpk_gbm_device_metadata` accepts names a GBM display, the same one
+//! for the same device (by identity), through `eglGetPlatformDisplay` or
+//! `eglGetDisplay`; each has its own initialized state, contexts and
+//! surfaces. Without libgbm linked the GBM platform is
+//! `EGL_BAD_PARAMETER`. Initializing a display probes the device once: it creates one
 //! kgpu context, waits for an empty submission on it, and destroys it. A
 //! machine without a renderer answers the create `-ENODEV`, a task outside
 //! a memory group `-EOPNOTSUPP`, and either leaves EGL uninitialized,
@@ -36,29 +43,72 @@ pub const DISPLAY_EXTENSIONS: &CStr = c"EGL_KHR_surfaceless_context EGL_KHR_no_c
 /// `eglGetPlatformDisplay` serves it. `EGL_EXT_platform_base` is not
 /// listed because its entry points (`eglGetPlatformDisplayEXT` and the
 /// platform surface creators) are not defined.
-pub const CLIENT_EXTENSIONS: &CStr = c"EGL_EXT_client_extensions EGL_MESA_platform_surfaceless";
+/// `EGL_KHR_platform_gbm` and `EGL_MESA_platform_gbm` (the same token)
+/// likewise use the core platform entry points, `eglGetPlatformDisplay`
+/// and `eglCreatePlatformWindowSurface`.
+pub const CLIENT_EXTENSIONS: &CStr =
+    c"EGL_EXT_client_extensions EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm EGL_MESA_platform_gbm";
 
 impl Driver {
-    /// `eglGetDisplay`: only `EGL_DEFAULT_DISPLAY` names a display; any
-    /// other native display is unavailable, which is `EGL_NO_DISPLAY` and no
-    /// error (§3.2).
-    pub fn get_display(&mut self, native: usize) -> usize {
+    /// `eglGetDisplay`: `EGL_DEFAULT_DISPLAY` names the surfaceless
+    /// display, and a live `gbm_device` its GBM display (as Mesa's
+    /// `eglGetDisplay` takes a GBM device); any other native display is
+    /// unavailable, which is `EGL_NO_DISPLAY` and no error (§3.2).
+    pub fn get_display(&mut self, dev: &mut impl Device, native: usize) -> usize {
         thread::set_error(EGL_SUCCESS);
-        if native == NO_HANDLE { DISPLAY } else { NO_HANDLE }
+        if native == NO_HANDLE {
+            return DISPLAY;
+        }
+        if !dev.gbm_linked() {
+            return NO_HANDLE;
+        }
+        self.gbm_display_for(dev, native).unwrap_or(NO_HANDLE)
     }
 
-    /// `eglGetPlatformDisplay`. The surfaceless platform is the only valid
-    /// platform; it defines no attributes, and its native display must be
-    /// `EGL_DEFAULT_DISPLAY` (EGL_MESA_platform_surfaceless).
-    pub fn get_platform_display(&mut self, platform: EGLenum, native: usize, attribs: &[EGLAttrib]) -> usize {
-        let result = if platform != EGL_PLATFORM_SURFACELESS_MESA as EGLenum {
-            Err(EGL_BAD_PARAMETER)
-        } else if attribs.first().is_some_and(|&a| a != EGL_NONE as EGLAttrib) {
-            Err(EGL_BAD_ATTRIBUTE)
-        } else if native != NO_HANDLE {
-            Err(EGL_BAD_PARAMETER)
+    /// The GBM display of `native`, one per live device by identity, if
+    /// libgbm accepts it.
+    fn gbm_display_for(&mut self, dev: &mut impl Device, native: usize) -> Option<usize> {
+        let (device_fd, identity) = dev.gbm_device_metadata(native)?;
+        let index = match self.gbm_displays.iter().position(|d| d.native == native && d.identity == identity) {
+            Some(index) => index,
+            None => {
+                self.gbm_displays.push(GbmDisplay { native, identity, device_fd, alias: None, initialized: false });
+                self.gbm_displays.len() - 1
+            }
+        };
+        Some(GBM_DISPLAY_BASE + index)
+    }
+
+    /// `eglGetPlatformDisplay`. The surfaceless platform defines no
+    /// attributes, and its native display must be `EGL_DEFAULT_DISPLAY`
+    /// (EGL_MESA_platform_surfaceless). The GBM platform defines no
+    /// attributes either, and its native display must be a live
+    /// `gbm_device` (EGL_KHR_platform_gbm); without libgbm linked the
+    /// platform is not supported.
+    pub fn get_platform_display(
+        &mut self,
+        dev: &mut impl Device,
+        platform: EGLenum,
+        native: usize,
+        attribs: &[EGLAttrib],
+    ) -> usize {
+        let no_attribs = attribs.first().is_none_or(|&a| a == EGL_NONE as EGLAttrib);
+        let result = if platform == EGL_PLATFORM_SURFACELESS_MESA as EGLenum {
+            if !no_attribs {
+                Err(EGL_BAD_ATTRIBUTE)
+            } else if native != NO_HANDLE {
+                Err(EGL_BAD_PARAMETER)
+            } else {
+                Ok(DISPLAY)
+            }
+        } else if platform == EGL_PLATFORM_GBM_KHR as EGLenum && dev.gbm_linked() {
+            if !no_attribs {
+                Err(EGL_BAD_ATTRIBUTE)
+            } else {
+                self.gbm_display_for(dev, native).ok_or(EGL_BAD_PARAMETER)
+            }
         } else {
-            Ok(DISPLAY)
+            Err(EGL_BAD_PARAMETER)
         };
         thread::report(result, NO_HANDLE)
     }
@@ -73,17 +123,33 @@ impl Driver {
         minor: Option<&mut EGLint>,
     ) -> EGLBoolean {
         let result = (|| {
-            if dpy != DISPLAY {
-                return Err(EGL_BAD_DISPLAY);
-            }
-            if !self.initialized {
+            let initialized = self.display_initialized(dpy).ok_or(EGL_BAD_DISPLAY)?;
+            if !initialized {
                 probe(dev)?;
+                if let Some(d) = self.gbm_display(dpy)
+                    && d.alias.is_none()
+                {
+                    // The driver's alias of the device's file, which every
+                    // window frame of the display is listed through (G9).
+                    let (native, identity) = (d.native, d.identity);
+                    let alias = dev.gbm_device_acquire_fd(native, identity).map_err(|errno| {
+                        crate::diag(format_args!(
+                            "eglInitialize: the GBM device's DRM file is not available: {}",
+                            crate::Errno(-errno)
+                        ));
+                        EGL_NOT_INITIALIZED
+                    })?;
+                    self.gbm_display_mut(dpy).expect("named").alias = Some(alias);
+                }
                 if self.contexts.is_empty() && self.surfaces.is_empty() {
                     // Nothing survives from an earlier initialization, so
                     // no thread's current-context record may name state.
                     self.epoch = thread::fresh_epoch();
                 }
-                self.initialized = true;
+                match self.gbm_display_mut(dpy) {
+                    Some(d) => d.initialized = true,
+                    None => self.initialized = true,
+                }
             }
             if let Some(major) = major {
                 *major = 1;
@@ -100,25 +166,28 @@ impl Driver {
     /// its handle is invalid at once; those current to a thread are
     /// destroyed when released (§3.2).
     pub fn terminate(&mut self, dev: &mut impl Device, dpy: usize) -> EGLBoolean {
-        let result = if dpy != DISPLAY {
-            Err(EGL_BAD_DISPLAY)
-        } else {
-            if self.initialized {
-                self.initialized = false;
-                for c in self.contexts.values_mut() {
+        let result = if let Some(initialized) = self.display_initialized(dpy) {
+            if initialized {
+                match self.gbm_display_mut(dpy) {
+                    Some(d) => d.initialized = false,
+                    None => self.initialized = false,
+                }
+                for c in self.contexts.values_mut().filter(|c| c.display == dpy) {
                     c.deleted = true;
                 }
-                for s in self.surfaces.values_mut() {
+                for s in self.surfaces.values_mut().filter(|s| s.display == dpy) {
                     s.deleted = true;
                 }
-                self.terminate_syncs(dev);
-                self.terminate_images(dev);
+                self.terminate_syncs(dev, dpy);
+                self.terminate_images(dev, dpy);
                 self.reap(dev, "eglTerminate");
             }
             // Destroyed contexts whose work has retired since are freed
             // now; one still pending stays listed (Ruling S13).
             self.poll_retiring(dev, "eglTerminate");
             Ok(EGL_TRUE as EGLBoolean)
+        } else {
+            Err(EGL_BAD_DISPLAY)
         };
         thread::report(result, EGL_FALSE as EGLBoolean)
     }

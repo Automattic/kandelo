@@ -1,15 +1,25 @@
-//! The display's three EGLConfigs and EGL 1.5 §3.4 config selection.
+//! The displays' EGLConfigs and EGL 1.5 §3.4 config selection.
 //!
-//! Ownership: the config table is fixed. Each entry describes what the
-//! kgpu executor really allocates for a surface: an RGBA8 color buffer, a
-//! 24-bit depth buffer or none, an 8-bit stencil buffer or none (configs 1,
-//! 2 and 3: 0/0, 24/0, 24/8), and no multisample buffer, usable as a
-//! pbuffer only (the surfaceless platform has no windows) and by OpenGL ES
-//! 2.0 only. Every config also has `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`
-//! (ruling S9): a pbuffer swap changes nothing, so its contents are always
-//! preserved. Matching and sorting follow Table 3.4 for every attribute,
-//! so a request the configs cannot satisfy gets zero configs rather than
-//! a near miss.
+//! Ownership: the config tables are fixed. Each entry describes what the
+//! kgpu executor really allocates for a surface: a color buffer, a 24-bit
+//! depth buffer or none, an 8-bit stencil buffer or none, and no
+//! multisample buffer, for OpenGL ES 2.0 only.
+//!
+//! - The surfaceless display has three, IDs 1-3 (depth and stencil 0/0,
+//!   24/0, 24/8), RGBA8, pbuffers only, each with
+//!   `EGL_SWAP_BEHAVIOR_PRESERVED_BIT` (ruling S9): a pbuffer swap changes
+//!   nothing, so its contents are always preserved.
+//! - A GBM display has six (slice 5 Task 9): IDs 1-3 are RGBA8 with
+//!   `EGL_NATIVE_VISUAL_ID` `DRM_FORMAT_ARGB8888`, and IDs 4-6 are RGB8,
+//!   alpha 0, with `DRM_FORMAT_XRGB8888`, in the same three depth and
+//!   stencil pairs. All six make windows and pbuffers, and none has the
+//!   preserved bit (ruling G11): each frame renders into another BO.
+//!
+//! A config's handle carries its key, unique across both tables (1-3
+//! surfaceless, 101-106 window), so a handle names one display's config;
+//! `EGL_CONFIG_ID` is the attribute. Matching and sorting follow Table 3.4
+//! for every attribute, so a request the configs cannot satisfy gets zero
+//! configs rather than a near miss.
 
 use super::*;
 use core::cmp::Ordering;
@@ -19,7 +29,22 @@ pub const MAX_PBUFFER_DIM: EGLint = kgpu_stream::MAX_SURFACE_DIM as EGLint;
 
 const ATTRIBUTE_COUNT: usize = 32;
 
+/// `DRM_FORMAT_ARGB8888` and `DRM_FORMAT_XRGB8888`: the native visuals of
+/// the window configs, which a GBM surface's format must equal.
+pub const DRM_FORMAT_ARGB8888: EGLint = 0x3432_5241;
+pub const DRM_FORMAT_XRGB8888: EGLint = 0x3432_5258;
+
+/// Which display a config table serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Surfaceless,
+    /// `EGL_PLATFORM_GBM_KHR` (and, in Task 10, Wayland).
+    Window,
+}
+
 pub struct Config {
+    /// The internal key its handle carries, unique across the tables.
+    key: EGLint,
     attribs: [(EGLint, EGLint); ATTRIBUTE_COUNT],
 }
 
@@ -38,6 +63,21 @@ impl Config {
         self.value(EGL_CONFIG_ID)
     }
 
+    /// The key its handle carries (`config_handle`).
+    pub fn key(&self) -> EGLint {
+        self.key
+    }
+
+    /// The display table it belongs to.
+    pub fn platform(&self) -> Platform {
+        if self.key > 100 { Platform::Window } else { Platform::Surfaceless }
+    }
+
+    /// Its color bits: (red, green, blue, alpha).
+    pub fn color_bits(&self) -> [i32; 4] {
+        [EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE, EGL_ALPHA_SIZE].map(|a| self.value(a))
+    }
+
     /// The depth and stencil bits its surfaces have.
     pub fn depth_stencil(&self) -> (u8, u8) {
         (self.value(EGL_DEPTH_SIZE) as u8, self.value(EGL_STENCIL_SIZE) as u8)
@@ -50,17 +90,29 @@ impl Config {
     }
 }
 
-/// An RGBA8888 pbuffer ES 2.0 config with `depth` and `stencil` bits; its
-/// pair is one of the executor's `kgpu_stream::SURFACE_DEPTH_STENCIL`.
-const fn config(id: EGLint, depth: EGLint, stencil: EGLint) -> Config {
+/// An ES 2.0 config with `depth` and `stencil` bits; its pair is one of
+/// the executor's `kgpu_stream::SURFACE_DEPTH_STENCIL`. A surfaceless
+/// config (`window` false) is RGBA8 and pbuffer-only, with the preserved
+/// bit; a window config is RGBA8 or RGB8 (`alpha`) with its DRM format as
+/// native visual, makes windows and pbuffers, and lacks the bit (G11).
+const fn config(key: EGLint, id: EGLint, window: bool, alpha: bool, depth: EGLint, stencil: EGLint) -> Config {
+    let alpha_bits = if alpha { 8 } else { 0 };
+    let visual = match (window, alpha) {
+        (false, _) => 0,
+        (true, true) => DRM_FORMAT_ARGB8888,
+        (true, false) => DRM_FORMAT_XRGB8888,
+    };
+    let surface_type =
+        if window { EGL_WINDOW_BIT | EGL_PBUFFER_BIT } else { EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT };
     Config {
+        key,
         attribs: [
-            (EGL_BUFFER_SIZE, 32),
+            (EGL_BUFFER_SIZE, 24 + alpha_bits),
             (EGL_RED_SIZE, 8),
             (EGL_GREEN_SIZE, 8),
             (EGL_BLUE_SIZE, 8),
             (EGL_LUMINANCE_SIZE, 0),
-            (EGL_ALPHA_SIZE, 8),
+            (EGL_ALPHA_SIZE, alpha_bits),
             (EGL_ALPHA_MASK_SIZE, 0),
             (EGL_BIND_TO_TEXTURE_RGB, EGL_FALSE),
             (EGL_BIND_TO_TEXTURE_RGBA, EGL_FALSE),
@@ -73,18 +125,19 @@ const fn config(id: EGLint, depth: EGLint, stencil: EGLint) -> Config {
             (EGL_MAX_PBUFFER_WIDTH, MAX_PBUFFER_DIM),
             (EGL_MAX_PBUFFER_HEIGHT, MAX_PBUFFER_DIM),
             (EGL_MAX_PBUFFER_PIXELS, MAX_PBUFFER_DIM * MAX_PBUFFER_DIM),
-            // eglSwapInterval clamps to these; a pbuffer swap has no effect.
+            // eglSwapInterval clamps to these (G11); a pbuffer swap has no
+            // effect, and GBM ignores the interval, as Mesa does.
             (EGL_MAX_SWAP_INTERVAL, 1),
             (EGL_MIN_SWAP_INTERVAL, 0),
             (EGL_NATIVE_RENDERABLE, EGL_FALSE),
-            // No window support, so no native visual (§3.4).
-            (EGL_NATIVE_VISUAL_ID, 0),
+            // The DRM format a GBM surface must have; none surfaceless.
+            (EGL_NATIVE_VISUAL_ID, visual),
             (EGL_NATIVE_VISUAL_TYPE, EGL_NONE),
             (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT),
             (EGL_SAMPLE_BUFFERS, 0),
             (EGL_SAMPLES, 0),
             (EGL_STENCIL_SIZE, stencil),
-            (EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT),
+            (EGL_SURFACE_TYPE, surface_type),
             (EGL_TRANSPARENT_TYPE, EGL_NONE),
             // Undefined when EGL_TRANSPARENT_TYPE is EGL_NONE; reported as 0.
             (EGL_TRANSPARENT_RED_VALUE, 0),
@@ -94,16 +147,36 @@ const fn config(id: EGLint, depth: EGLint, stencil: EGLint) -> Config {
     }
 }
 
-pub static CONFIGS: [Config; 3] = [config(1, 0, 0), config(2, 24, 0), config(3, 24, 8)];
+/// The surfaceless display's configs; their keys are their IDs.
+pub static CONFIGS: [Config; 3] =
+    [config(1, 1, false, true, 0, 0), config(2, 2, false, true, 24, 0), config(3, 3, false, true, 24, 8)];
 
-/// The config whose `EGL_CONFIG_ID` is `id`.
-pub fn by_id(id: EGLint) -> Option<&'static Config> {
-    CONFIGS.iter().find(|c| c.id() == id)
+/// A GBM display's configs (slice 5 Task 9), keys 101-106.
+pub static WINDOW_CONFIGS: [Config; 6] = [
+    config(101, 1, true, true, 0, 0),
+    config(102, 2, true, true, 24, 0),
+    config(103, 3, true, true, 24, 8),
+    config(104, 4, true, false, 0, 0),
+    config(105, 5, true, false, 24, 0),
+    config(106, 6, true, false, 24, 8),
+];
+
+/// The configs of a display of `platform`.
+pub fn table(platform: Platform) -> &'static [Config] {
+    match platform {
+        Platform::Surfaceless => &CONFIGS,
+        Platform::Window => &WINDOW_CONFIGS,
+    }
 }
 
-/// The config `handle` names.
+/// The config whose key is `key` (a surfaceless config's key is its ID).
+pub fn by_key(key: EGLint) -> Option<&'static Config> {
+    CONFIGS.iter().chain(WINDOW_CONFIGS.iter()).find(|c| c.key == key)
+}
+
+/// The config `handle` names, on any display.
 pub fn by_handle(handle: usize) -> Option<&'static Config> {
-    CONFIGS.iter().find(|c| config_handle(c.id()) == handle)
+    CONFIGS.iter().chain(WINDOW_CONFIGS.iter()).find(|c| config_handle(c.key) == handle)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -326,7 +399,7 @@ fn deliver<'a>(
         None => count = configs.count(),
         Some(out) => {
             for (slot, config) in out.iter_mut().zip(configs) {
-                *slot = config_handle(config.id());
+                *slot = config_handle(config.key);
                 count += 1;
             }
         }
@@ -336,9 +409,15 @@ fn deliver<'a>(
 }
 
 impl Driver {
+    /// The config `handle` names on display `dpy` (`EGL_BAD_CONFIG`
+    /// otherwise, including another display's config).
+    pub(crate) fn config_on(&self, dpy: usize, handle: usize) -> Result<&'static Config> {
+        by_handle(handle).filter(|c| c.platform() == self.platform(dpy)).ok_or(EGL_BAD_CONFIG)
+    }
+
     /// `eglGetConfigs`.
     pub fn get_configs(&mut self, dpy: usize, configs: Option<&mut [usize]>, num: Option<&mut EGLint>) -> EGLBoolean {
-        let result = self.initialized_display(dpy).and_then(|()| deliver(CONFIGS.iter(), configs, num));
+        let result = self.initialized_display(dpy).and_then(|()| deliver(table(self.platform(dpy)).iter(), configs, num));
         thread::report(result.map(|()| EGL_TRUE as EGLBoolean), EGL_FALSE as EGLBoolean)
     }
 
@@ -352,7 +431,8 @@ impl Driver {
     ) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
             let request = Request::parse(attribs)?;
-            let mut chosen: alloc::vec::Vec<&Config> = CONFIGS.iter().filter(|c| request.matches(c)).collect();
+            let mut chosen: alloc::vec::Vec<&Config> =
+                table(self.platform(dpy)).iter().filter(|c| request.matches(c)).collect();
             chosen.sort_unstable_by(|a, b| request.order(a, b));
             deliver(chosen.into_iter(), configs, num)
         });
@@ -368,7 +448,7 @@ impl Driver {
         value: Option<&mut EGLint>,
     ) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
-            let config = by_handle(config).ok_or(EGL_BAD_CONFIG)?;
+            let config = self.config_on(dpy, config)?;
             let v = config.get(attribute).ok_or(EGL_BAD_ATTRIBUTE)?;
             *value.ok_or(EGL_BAD_PARAMETER)? = v;
             Ok(EGL_TRUE as EGLBoolean)

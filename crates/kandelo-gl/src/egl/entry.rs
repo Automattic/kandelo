@@ -125,6 +125,9 @@ pub fn with_driver<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
 /// `with_driver`.
 pub(crate) fn with_driver_locked<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
     let mut driver = DRIVER.lock();
+    // A fork child's first entry releases the window leases it inherited
+    // (`native`), before it answers as uninitialized.
+    super::native::release_inherited(&mut KgpuDevice);
     f(&mut driver, &mut KgpuDevice)
 }
 
@@ -167,7 +170,7 @@ pub extern "C" fn eglGetError() -> EGLint {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn eglGetDisplay(display_id: Handle) -> Handle {
-    h(with_driver(|d, _| d.get_display(display_id as usize)))
+    h(with_driver(|d, dev| d.get_display(dev, display_id as usize)))
 }
 
 /// # Safety
@@ -179,7 +182,7 @@ pub unsafe extern "C" fn eglGetPlatformDisplay(
     attrib_list: *const EGLAttrib,
 ) -> Handle {
     let attribs = unsafe { self::attrib_list(attrib_list, EGL_NONE as EGLAttrib) };
-    h(with_driver(|d, _| d.get_platform_display(platform, native_display as usize, attribs)))
+    h(with_driver(|d, dev| d.get_platform_display(dev, platform, native_display as usize, attribs)))
 }
 
 /// # Safety
@@ -251,16 +254,44 @@ pub unsafe extern "C" fn eglCreatePbufferSurface(dpy: Handle, config: Handle, at
     h(with_driver(|d, _| d.create_pbuffer_surface(dpy as usize, config as usize, attribs)))
 }
 
-/// Always `EGL_NO_SURFACE`: the surfaceless platform has no native windows
-/// (`Driver::create_window_surface`).
+/// A window surface on a GBM display, whose native window is a
+/// `gbm_surface` (`Driver::create_window_surface`); the surfaceless
+/// platform has none.
+///
+/// # Safety
+/// `attrib_list` is NULL or `EGL_NONE`-terminated.
 #[unsafe(no_mangle)]
-pub extern "C" fn eglCreateWindowSurface(
+pub unsafe extern "C" fn eglCreateWindowSurface(
     dpy: Handle,
-    _config: Handle,
-    _win: *mut c_void,
-    _attrib_list: *const EGLint,
+    config: Handle,
+    win: *mut c_void,
+    attrib_list: *const EGLint,
 ) -> Handle {
-    h(with_driver(|d, _| d.create_window_surface(dpy as usize)))
+    let attribs = unsafe { self::attrib_list(attrib_list, EGL_NONE) };
+    h(with_driver(|d, dev| d.create_window_surface(dev, dpy as usize, config as usize, win as usize, attribs)))
+}
+
+/// `eglCreatePlatformWindowSurface` (EGL 1.5 §3.5.1): as
+/// `eglCreateWindowSurface`, with `EGLAttrib` attributes; on GBM
+/// `native_window` is the `gbm_surface` pointer (EGL_KHR_platform_gbm).
+///
+/// # Safety
+/// `attrib_list` is NULL or `EGL_NONE`-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglCreatePlatformWindowSurface(
+    dpy: Handle,
+    config: Handle,
+    native_window: *mut c_void,
+    attrib_list: *const EGLAttrib,
+) -> Handle {
+    let attribs = unsafe { self::attrib_list(attrib_list, EGL_NONE as EGLAttrib) };
+    // Every window attribute value fits an EGLint; a wider one is invalid.
+    let narrowed: Option<Vec<EGLint>> = attribs.iter().map(|&a| EGLint::try_from(a).ok()).collect();
+    let Some(narrowed) = narrowed else {
+        thread::set_error(EGL_BAD_ATTRIBUTE);
+        return core::ptr::null_mut();
+    };
+    h(with_driver(|d, dev| d.create_window_surface(dev, dpy as usize, config as usize, native_window as usize, &narrowed)))
 }
 
 /// Always `EGL_NO_SURFACE`: the surfaceless platform has no native pixmaps
@@ -381,7 +412,7 @@ pub unsafe extern "C" fn eglQueryContext(dpy: Handle, ctx: Handle, attribute: EG
 
 #[unsafe(no_mangle)]
 pub extern "C" fn eglSwapBuffers(dpy: Handle, surface: Handle) -> EGLBoolean {
-    with_driver(|d, dev| d.swap_buffers(dev, dpy as usize, surface as usize))
+    super::window::swap_buffers(&mut crate::gles::Global, dpy as usize, surface as usize)
 }
 
 #[unsafe(no_mangle)]
@@ -623,6 +654,7 @@ procs! {
     eglQuerySurface, eglBindAPI, eglQueryAPI, eglCreateContext, eglDestroyContext, eglMakeCurrent,
     eglGetCurrentContext, eglGetCurrentSurface, eglGetCurrentDisplay, eglQueryContext, eglSwapBuffers,
     eglSwapInterval, eglWaitClient, eglReleaseThread, eglGetProcAddress, eglCreateWindowSurface,
+    eglCreatePlatformWindowSurface,
     eglCreatePixmapSurface, eglCreatePbufferFromClientBuffer, eglBindTexImage, eglReleaseTexImage,
     eglSurfaceAttrib, eglCopyBuffers, eglWaitGL, eglWaitNative,
     eglCreateSync, eglDestroySync, eglClientWaitSync, eglGetSyncAttrib, eglWaitSync,

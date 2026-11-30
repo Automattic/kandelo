@@ -9,6 +9,7 @@
 //! current. The stream is the context's `gles::CommandBuffer`, and its GL
 //! state is `gles::State`.
 
+use super::config;
 use super::surface::Storage;
 use super::*;
 use crate::gles::{self, CommandBuffer};
@@ -31,8 +32,11 @@ const EPROTO: i32 = 71;
 
 pub struct Context {
     pub(crate) handle: usize,
+    /// The display it was created on.
+    pub(crate) display: usize,
     pub(crate) kgpu: u32,
-    /// The config ID, or `None` for `EGL_NO_CONFIG_KHR`.
+    /// The config's key (`config::by_key`), or `None` for
+    /// `EGL_NO_CONFIG_KHR`.
     pub(crate) config_id: Option<EGLint>,
     /// Lost: every later submission is refused, and binding it fails with
     /// `EGL_CONTEXT_LOST`.
@@ -46,9 +50,13 @@ pub struct Context {
     /// Made current at least once (EGL 1.5 §3.7.3's "first time").
     pub(crate) made_current: bool,
     /// The surface name the executor has bound in this context.
-    bound_name: u32,
-    /// Surfaces whose storage this context holds.
-    storage_count: usize,
+    pub(crate) bound_name: u32,
+    /// Surfaces whose storage this context holds, windows it registered
+    /// included.
+    pub(crate) storage_count: usize,
+    /// The current window surface's lease and frame state, while that
+    /// window is its draw surface (`window`).
+    pub(crate) window: Option<super::window::Window>,
     /// The records queued for the next submission.
     pub(crate) cmds: CommandBuffer,
     /// The OpenGL ES state, errors included.
@@ -334,9 +342,10 @@ fn parse_context_attribs(list: &[EGLint]) -> Result<Robustness> {
 }
 
 impl Driver {
-    /// The live context `handle` names (`EGL_BAD_CONTEXT` otherwise).
-    pub(crate) fn live_context(&self, handle: usize) -> Result<&Context> {
-        self.contexts.get(&handle).filter(|c| !c.deleted).ok_or(EGL_BAD_CONTEXT)
+    /// The live context `handle` names on display `dpy`
+    /// (`EGL_BAD_CONTEXT` otherwise).
+    pub(crate) fn live_context(&self, dpy: usize, handle: usize) -> Result<&Context> {
+        self.contexts.get(&handle).filter(|c| !c.deleted && c.display == dpy).ok_or(EGL_BAD_CONTEXT)
     }
 
     /// `eglCreateContext`. Its one kgpu call creates the context's kgpu
@@ -357,10 +366,10 @@ impl Driver {
             // compatible with every surface.
             let config = match config {
                 NO_HANDLE => None,
-                handle => Some(config::by_handle(handle).ok_or(EGL_BAD_CONFIG)?),
+                handle => Some(self.config_on(dpy, handle)?),
             };
             if share != NO_HANDLE {
-                self.live_context(share)?;
+                self.live_context(dpy, share)?;
                 // Plan scope S5: share groups arrive in slice 3.
                 return Err(EGL_BAD_MATCH);
             }
@@ -386,8 +395,9 @@ impl Driver {
             })?;
             self.contexts.insert(handle, Context {
                 handle,
+                display: dpy,
                 kgpu,
-                config_id: config.map(|c| c.id()),
+                config_id: config.map(|c| c.key()),
                 lost: false,
                 deleted: false,
                 thread: None,
@@ -395,6 +405,7 @@ impl Driver {
                 made_current: false,
                 bound_name: 0,
                 storage_count: 0,
+                window: None,
                 cmds: CommandBuffer::new(kgpu),
                 gl: gles::State::with_robustness(robustness.robust_access, robustness.lose_context_on_reset),
                 call: "eglCreateContext",
@@ -408,7 +419,7 @@ impl Driver {
     /// its kgpu context is destroyed once it is released (§3.7.2).
     pub fn destroy_context(&mut self, dev: &mut impl Device, dpy: usize, context: usize) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
-            self.live_context(context)?;
+            self.live_context(dpy, context)?;
             self.contexts.get_mut(&context).expect("live").deleted = true;
             self.reap(dev, "eglDestroyContext");
             Ok(EGL_TRUE as EGLBoolean)
@@ -419,10 +430,10 @@ impl Driver {
     /// `eglQueryContext`. It makes no kgpu call.
     pub fn query_context(&mut self, dpy: usize, context: usize, attribute: EGLint, value: Option<&mut EGLint>) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
-            let c = self.live_context(context)?;
+            let c = self.live_context(dpy, context)?;
             let v = match attribute {
                 // EGL_KHR_no_config_context: such a context reports 0.
-                EGL_CONFIG_ID => c.config_id.unwrap_or(0),
+                EGL_CONFIG_ID => c.config_id.and_then(config::by_key).map_or(0, |c| c.id()),
                 EGL_CONTEXT_CLIENT_TYPE => EGL_OPENGL_ES_API,
                 EGL_CONTEXT_CLIENT_VERSION => 2,
                 // §3.7.4: EGL_BACK_BUFFER bound to a pbuffer, else EGL_NONE.
@@ -444,9 +455,7 @@ impl Driver {
     }
 
     fn make_current_inner(&mut self, dev: &mut impl Device, dpy: usize, draw: usize, read: usize, context: usize) -> Result<()> {
-        if dpy != DISPLAY {
-            return Err(EGL_BAD_DISPLAY);
-        }
+        let initialized = self.display_initialized(dpy).ok_or(EGL_BAD_DISPLAY)?;
         if context == NO_HANDLE {
             // §3.7.3: releasing is the one call an uninitialized display
             // accepts.
@@ -456,14 +465,14 @@ impl Driver {
             self.release_current(dev, "eglMakeCurrent");
             return Ok(());
         }
-        if !self.initialized {
+        if !initialized {
             return Err(EGL_NOT_INITIALIZED);
         }
         let me = thread::id();
-        let c = self.live_context(context)?;
+        let c = self.live_context(dpy, context)?;
         for s in [draw, read] {
             if s != NO_HANDLE {
-                self.live_surface(s)?;
+                self.live_surface(dpy, s)?;
             }
         }
         if (draw == NO_HANDLE) != (read == NO_HANDLE) {
@@ -486,14 +495,26 @@ impl Driver {
         }
         let mut create = None;
         if draw != NO_HANDLE {
-            let s = self.live_surface(draw)?;
+            let s = self.live_surface(dpy, draw)?;
             if s.thread.is_some_and(|t| t != me) {
                 return Err(EGL_BAD_ACCESS);
             }
             if config_id.is_some_and(|id| id != s.config_id) {
                 return Err(EGL_BAD_MATCH);
             }
-            match s.storage {
+            // A window may be current with any context; it registers in
+            // each (`window::lend_window`), which needs room for it.
+            let storage = if s.is_window {
+                if self.contexts[&context].storage_count >= MAX_SURFACES_PER_CONTEXT
+                    && !s.window.as_ref().is_some_and(|w| w.registered.contains(&context))
+                {
+                    return Err(EGL_BAD_ALLOC);
+                }
+                Storage::In(context)
+            } else {
+                s.storage
+            };
+            match storage {
                 Storage::In(owner) if owner == context => {}
                 Storage::In(_) => {
                     crate::diag(format_args!(
@@ -522,7 +543,7 @@ impl Driver {
         if let Some(p) = previous {
             if p.context == context {
                 // Same context, another surface: the old one is released.
-                self.unbind_surface(p.surface);
+                self.unbind_surface(p.context, p.surface);
             } else {
                 self.release_current(dev, "eglMakeCurrent");
             }
@@ -533,11 +554,16 @@ impl Driver {
             gles::state::SurfaceInfo {
                 width: s.width,
                 height: s.height,
+                alpha_bits: s.alpha_bits(),
                 depth_bits: i32::from(depth),
                 stencil_bits: i32::from(stencil),
             }
         });
         let name = if draw == NO_HANDLE { 0 } else { self.surfaces[&draw].name() };
+        let window = (draw != NO_HANDLE && self.surfaces[&draw].is_window).then(|| self.surfaces[&draw].height);
+        if window.is_some() {
+            self.lend_window(dev, context, draw);
+        }
         let c = self.contexts.get_mut(&context).expect("live");
         if let Some((name, (width, height), (depth_bits, stencil_bits), format)) = create {
             let command = Command::SurfaceCreate { surface: name, width, height, depth_bits, stencil_bits, format };
@@ -558,20 +584,29 @@ impl Driver {
         // ruling S6), so binding a surface encodes the GL viewport even
         // when it is the GL default.
         c.gl.bind_surface(info);
+        // A window is drawn y-flipped (G9).
+        c.gl.set_window(window);
         c.sync_gl(dev, "eglMakeCurrent");
         let kgpu = c.kgpu;
         if draw != NO_HANDLE {
             let s = self.surfaces.get_mut(&draw).expect("live");
             s.thread = Some(me);
-            s.storage = Storage::In(context);
+            if !s.is_window {
+                s.storage = Storage::In(context);
+            }
         }
         thread::set_current(Some(thread::Current { epoch: self.epoch, context, kgpu, surface: draw }));
         self.reap(dev, "eglMakeCurrent");
         Ok(())
     }
 
-    /// Marks `surface` (if any) no longer current.
-    fn unbind_surface(&mut self, surface: usize) {
+    /// Marks `surface` (if any) no longer current with `context`, which
+    /// gives back the window it held.
+    fn unbind_surface(&mut self, context: usize, surface: usize) {
+        self.stow_window(context);
+        if let Some(c) = self.contexts.get_mut(&context) {
+            c.gl.set_window(None);
+        }
         if let Some(s) = self.surfaces.get_mut(&surface) {
             s.thread = None;
         }
@@ -586,7 +621,7 @@ impl Driver {
             return;
         };
         thread::set_current(None);
-        self.unbind_surface(p.surface);
+        self.unbind_surface(p.context, p.surface);
         if let Some(c) = self.contexts.get_mut(&p.context) {
             c.thread = None;
             c.surface = NO_HANDLE;
@@ -607,7 +642,11 @@ impl Driver {
         let dead_surfaces: Vec<usize> =
             self.surfaces.values().filter(|s| s.deleted && s.thread.is_none()).map(|s| s.handle).collect();
         for handle in dead_surfaces {
-            let s = self.surfaces.remove(&handle).expect("listed");
+            let mut s = self.surfaces.remove(&handle).expect("listed");
+            if let Some(w) = s.window.take() {
+                self.retire_window(dev, call, s.name(), w);
+                continue;
+            }
             if let Storage::In(owner) = s.storage
                 && let Some(c) = self.contexts.get_mut(&owner)
             {
@@ -631,6 +670,8 @@ impl Driver {
             // Its siblings' references go with it; the kernel keeps each BO
             // until its last submission retires (review focus 5).
             self.release_context_siblings(dev, &mut c.gl);
+            // Its executor surfaces go with it, windows' registrations too.
+            self.forget_context_in_windows(handle);
             for s in self.surfaces.values_mut() {
                 if s.storage == Storage::In(handle) {
                     s.storage = Storage::Lost;
@@ -653,6 +694,7 @@ impl Driver {
                 }
             }
         }
+        self.release_unused_aliases(dev);
     }
 
     /// `eglGetCurrentContext`.
@@ -673,15 +715,20 @@ impl Driver {
     /// `eglGetCurrentDisplay`.
     pub fn get_current_display(&mut self) -> usize {
         thread::set_error(EGL_SUCCESS);
-        self.current().map_or(NO_HANDLE, |_| DISPLAY)
+        self.current().and_then(|c| self.contexts.get(&c.context)).map_or(NO_HANDLE, |c| c.display)
     }
 
-    /// `eglSwapBuffers`. A pbuffer swap has no effect (§3.10.1) beyond the
-    /// implicit flush (§3.10.3): queued work is submitted, never waited for.
+    /// `eglSwapBuffers`, after the window throttle (`window::swap_buffers`).
+    /// A pbuffer swap has no effect (§3.10.1) beyond the implicit flush
+    /// (§3.10.3): queued work is submitted, never waited for. A window's
+    /// hands its frame over (`window`).
     pub fn swap_buffers(&mut self, dev: &mut impl Device, dpy: usize, surface: usize) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
-            self.live_surface(surface)?;
+            self.live_surface(dpy, surface)?;
             let current = self.current().filter(|c| c.surface == surface).ok_or(EGL_BAD_SURFACE)?;
+            if self.contexts[&current.context].window.is_some() {
+                return self.swap_window(dev, current.context);
+            }
             let c = self.contexts.get_mut(&current.context).expect("current");
             let flushed = c.flush(dev, "eglSwapBuffers");
             self.poll_retiring(dev, "eglSwapBuffers");
@@ -751,7 +798,7 @@ impl Driver {
     /// performs no implicit flush.
     pub fn copy_buffers(&mut self, dpy: usize, surface: usize) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
-            self.live_surface(surface)?;
+            self.live_surface(dpy, surface)?;
             self.current().filter(|c| c.surface == surface).ok_or(EGL_BAD_SURFACE)?;
             Err::<EGLBoolean, _>(EGL_BAD_NATIVE_PIXMAP)
         });

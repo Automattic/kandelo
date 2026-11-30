@@ -589,6 +589,11 @@ pub fn clear(g: &mut impl Gpu, mask: GLbitfield) {
         if !c.gl.framebuffer_complete() {
             return c.gl.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
         }
+        // A window's frame is reserved at its first color use; with no
+        // free slot the clear is skipped (slice 5 ruling G9).
+        if !c.color_ready(dev) {
+            return;
+        }
         let target = match c.gl.sync_target() {
             Ok(target) => target,
             Err(error) => return c.gl.set_error(error),
@@ -828,6 +833,12 @@ unsafe fn read_pixels_bounded(
                 Buffer::memory(staging.as_mut_ptr() as usize as u64, staging_len as u32, KGPU_ACCESS_WRITE);
             (target, Some((staging, clip)))
         };
+        // A window's frame is reserved at its first color use; with no
+        // free slot the read is skipped (slice 5 ruling G9).
+        if !c.color_ready(dev) {
+            return None;
+        }
+        let gl = &mut c.gl;
         // Last, since it records what it returns as sent.
         let sync = match gl.sync_target() {
             Ok(sync) => sync,

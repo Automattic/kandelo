@@ -18,6 +18,8 @@
 #![cfg_attr(not(test), no_std)]
 // Per-thread EGL state (error, bound API, current context).
 #![feature(thread_local)]
+// libgbm's window hooks are `extern_weak` imports (slice 5 ruling G12).
+#![cfg_attr(target_arch = "wasm32", feature(linkage))]
 
 extern crate alloc;
 
