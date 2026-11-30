@@ -220,10 +220,14 @@ or establish zero-copy presentation. Resize and context loss must not release
 backing still used by a client, compositor or in-flight submission.
 
 Persistent writable regular-file MAP_SHARED, mixed ordinary/grouped graphical
-buffer clients, System V direct sharing, vfork and dynamic side modules remain
-outside the initial preview. Existing ordinary behavior for those paths stays
-unchanged. PostgreSQL and Apache are later consumers, not prerequisites for the
-desktop milestone.
+buffer clients, System V direct sharing, and vfork remain outside the initial
+preview. Dynamic side modules stay outside it too, except the installed Node
+libraries `/usr/lib/libnode-amaro.so` and `/usr/lib/libnode-undici-llhttp.so`.
+Those two load only when the process is grouped and the node archive contains
+a translated variant addressed by the SHA-256 of the ordinary library bytes.
+Every other grouped `dlopen` still fails before allocation. Existing ordinary
+behavior for those paths stays unchanged. PostgreSQL and Apache are later
+consumers, not prerequisites for the desktop milestone.
 
 ## Desktop-first opt-in
 
@@ -504,6 +508,47 @@ No fixed performance threshold has been agreed. Publish the measured tradeoff
 before promotion: capacity benefit, total footprint, CPU, input response and
 presentation observations. Usable interaction permits measured overhead; it
 does not waive correct semantics, bounded ownership or truthful reporting.
+
+### Per-process resident bytes
+
+`/proc/<pid>/status` reports one kernel measurement of the caller's current
+address space. Grouped memory is the only backend with that measurement.
+`VmSize` is the published linear extent in KiB, including holes left inside
+that extent. `VmRSS` is the number of well-formed page-table entries below
+the extent whose frame is still in the image's private payload or an attached
+shared object, also in KiB. Kandelo pages are 65536 bytes, so both values are
+multiples of 64. The same snapshot supplies both lines. Re-open the file for
+a newer snapshot; procfs still freezes content at open.
+
+Each virtual page counts, including two aliases of one frame. Threads of one
+process share that process total, including a thread stack while that mapping
+exists. A private fork has its own table: private
+pages are copied and count in both address spaces, and a later private
+allocation in one does not move the other. An exec generation counts only its
+own table. `PROT_NONE` still names a frame, so it stays resident. Discarding
+advice, including `MADV_DONTNEED`, does not remove the entry. Unmap removes
+the entry but does not shrink the extent and does not forget a frame that the
+pool still charges. Control pages, scratch, pool high-water, `maximum_pages`,
+and group-wide `allocatedPages` are not this number.
+
+A live ordinary process has no page table of guest frames. Its `VmRSS` line
+is the literal `unavailable`. Its `VmSize` line stays the historical `0 kB`
+placeholder; that placeholder is not an extent. A zombie whose grouped image
+is already gone reports `VmRSS` and `VmSize` as `0 kB`. While the image still
+exists, including after exit and before retirement, the report is that table.
+Limbo processes stay invisible. `EAGAIN` means the root grow lock or a mapping
+publication was in progress. `EIO` means the pool or a page-table entry was
+not something the image could own. Neither becomes a zero.
+
+`/proc/<pid>/stat` `vsize`/`rss` and `ru_maxrss` stay the historical zeros.
+That fixed record cannot represent `unavailable`, so it is not this
+measurement. The guest manual page `proc(5)` states the same contract. Peak resident memory is not tracked. The embedding host's
+process RSS is a different quantity. Reading another process uses the same
+procfs visibility rules as the other `/proc/<pid>` files. No new syscall or
+host-adapter import carries this value. `uv_resident_set_memory` reads the
+calling process's `VmRSS` line. `unavailable` stays `UV_ENOSYS` and does not
+become the linear reservation. `N kB` is returned as `N * 1024` bytes. Peak
+RSS remains `uv_getrusage`'s unsupported `ru_maxrss`, not this measurement.
 
 ## SDK contract checks
 

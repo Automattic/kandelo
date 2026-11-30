@@ -254,6 +254,7 @@ KERNEL_REQUIRED_EXPORTS=(
     kernel_get_fd_path
     kernel_get_parent_pid
     kernel_get_process_exec_generation
+    kernel_get_process_exit_published
     kernel_get_process_exit_signal
     kernel_get_process_state
     kernel_get_socket_timeout_ms
@@ -306,6 +307,7 @@ KERNEL_REQUIRED_EXPORTS=(
     kernel_reap_exited_child
     kernel_remove_process
     kernel_reset_tcp_connection
+    kernel_rootfs_deferred_transfer_size_address
     kernel_rootfs_take_compaction_request
     kernel_set_current_tid
     kernel_set_cwd
@@ -471,6 +473,8 @@ has_programs() {
     has_resolvable programs/fbtest.wasm &&
     [ -f "$REPO_ROOT/examples/pthread_channel_reuse_test.wasm" ] &&
     [ -f "$REPO_ROOT/examples/wait_lifecycle_test.wasm" ] &&
+    [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/kms-cursor.wasm" ] &&
+    [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm" ] &&
     has_browser_memory64_example_fixtures &&
     [ -f "$REPO_ROOT/benchmarks/wasm/pipe-throughput.wasm" ] &&
     [ -f "$REPO_ROOT/benchmarks/wasm/file-throughput.wasm" ] &&
@@ -3059,20 +3063,23 @@ cmd_test() {
                     failed=1
                 fi
                 ;;
-            browser)
+            browser|browser-all)
+                build_programs
                 step "Running browser E2E tests"
                 cd "$REPO_ROOT/apps/browser-demos"
                 [ -d node_modules ] || npm install
-                if ! npx playwright test --grep-invert "@slow"; then
+                local browser_args=()
+                if [ "$suite" = "browser" ]; then
+                    browser_args+=(--grep-invert "@slow")
+                fi
+                if ! npx playwright test "${browser_args[@]}"; then
                     failed=1
                 fi
-                cd "$REPO_ROOT"
-                ;;
-            browser-all)
-                step "Running ALL browser E2E tests (including @slow)"
-                cd "$REPO_ROOT/apps/browser-demos"
-                [ -d node_modules ] || npm install
-                if ! npx playwright test; then
+                step "Running offline program policy against the bundled worker"
+                local policy_wasm_build="$REPO_ROOT/crates/program-policy/build-wasm.sh"
+                if ! bash "$policy_wasm_build" --verify-fresh && ! bash "$policy_wasm_build"; then
+                    failed=1
+                elif ! npx playwright test --config playwright-program-policy.config.ts; then
                     failed=1
                 fi
                 cd "$REPO_ROOT"

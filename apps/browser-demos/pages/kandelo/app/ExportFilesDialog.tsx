@@ -75,7 +75,10 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
       else setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       try { await reference?.dispose(); }
-      catch (cause) { setError(`Reference image cleanup failed: ${cause instanceof Error ? cause.message : String(cause)}`); }
+      catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        setError(previous => previous ? `${previous} Reference image cleanup failed. ${detail}` : `Reference image cleanup failed. ${detail}`);
+      }
       controller.current = null;
       setBusy(false);
     }

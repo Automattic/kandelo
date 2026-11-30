@@ -30,6 +30,7 @@ mod thread;
 mod reclaim;
 mod progress;
 mod inspection;
+mod resident;
 pub(crate) mod completion;
 mod operation;
 #[cfg(test)]

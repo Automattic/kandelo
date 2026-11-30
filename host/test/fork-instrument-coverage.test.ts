@@ -344,8 +344,9 @@ describe("fork_instrument_coverage / K-* callback fork roots", () => {
     await runFixture("programs/k_03_fork_in_pthread_cleanup.wasm", {
       contains: ["THREAD_STARTED", "IN_CLEANUP arg=42", "PRE_FORK", "CHILD: ok", "PASS: K-03"],
       timeout: 7_000,
+      useDefaultRootfs: false,
     });
-  }, 10_000);
+  });
 
   it("K-04 fork from qsort comparator (C3 indirect-callback pathological case)", async () => {
     await runFixture("programs/k_04_fork_in_qsort_comparator.wasm", {

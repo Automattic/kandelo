@@ -66,8 +66,8 @@ choice:
   `MADV_DONTNEED` zero-fills private anonymous pages, and advice Kandelo
   cannot carry out raises `OSError` (`docs/posix-status.md`,
   `posix_madvise()` / `madvise()`). `resize()` uses `mremap()`.
-- **`resource.getrusage()`** returns zeros: Wasm hosts expose no process
-  accounting (`docs/posix-status.md`, `getrusage()`).
+- **`resource.getrusage()`** raises `OSError(ENOSYS)` until Kandelo provides
+  process accounting (`docs/posix-status.md`, `getrusage()`).
 
 ## Installed layout
 

@@ -1,0 +1,68 @@
+Cache the theme font bytes for FreeType's random reads.
+
+Reuse one font file across point sizes and close font faces before releasing it.
+
+--- a/client/gui-sdl2/gui_string.c
++++ b/client/gui-sdl2/gui_string.c
+@@ -23,6 +23,8 @@
+ #include <fc_config.h>
+ #endif
+
++#include <limits.h>
++
+ /* SDL2 */
+ #ifdef SDL2_PLAIN_INCLUDE
+ #include <SDL.h>
+@@ -54,6 +56,8 @@
+ } *font_tab = NULL;
+
+ static char *font_with_full_path = NULL;
++static void *theme_font_data;
++static int theme_font_size;
+
+ static TTF_Font *load_font(Uint16 ptsize);
+
+@@ -615,10 +619,30 @@
+
+     font_with_full_path = fc_strdup(path);
+     fc_assert_ret_val(font_with_full_path != NULL, NULL);
+-  }
+-
+-  /* Load Font */
+-  if ((font_tmp = TTF_OpenFont(font_with_full_path, ptsize)) == NULL) {
++
++    /* FreeType seeks to individual tables and glyphs. Keep one copy of the
++     * theme font across point sizes so those seeks stay within the guest. */
++    SDL_RWops *file = SDL_RWFromFile(font_with_full_path, "rb");
++    if (file) {
++      const Sint64 length = SDL_RWsize(file);
++      if (length > 0 && length <= INT_MAX) {
++        theme_font_data = SDL_malloc((size_t)length);
++        if (theme_font_data && SDL_RWread(file, theme_font_data, 1, (size_t)length) == (size_t)length) {
++          theme_font_size = (int)length;
++        } else {
++          SDL_free(theme_font_data);
++          theme_font_data = NULL;
++        }
++      }
++      SDL_RWclose(file);
++    }
++  }
++
++  SDL_RWops *font_source = theme_font_data
++    ? SDL_RWFromConstMem(theme_font_data, theme_font_size) : NULL;
++  font_tmp = font_source ? TTF_OpenFontRW(font_source, 1, ptsize)
++                         : TTF_OpenFont(font_with_full_path, ptsize);
++  if (!font_tmp) {
+     log_error("load_font: Couldn't load %d pt font from %s: %s",
+               ptsize, font_with_full_path, SDL_GetError());
+     return NULL;
+@@ -715,4 +739,7 @@
+       FC_FREE(font_tab);
+     }
+   }
+-}
++  SDL_free(theme_font_data);
++  theme_font_data = NULL;
++  theme_font_size = 0;
++}

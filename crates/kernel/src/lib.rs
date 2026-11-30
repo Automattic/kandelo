@@ -350,12 +350,10 @@ mod wasm_api_source_guards {
     ///
     /// The width is registered per process now. The dispatcher reads it once,
     /// into `caller_pointer_width`, and every caller-native decision names
-    /// that. So `args[5]` has exactly one legitimate use left: the scalar
-    /// alias `a6`, which is the caller's own sixth argument -- `preadv2` and
-    /// `pwritev2`'s `flags` among others.
-    ///
-    /// A new `args[5]` here means someone is either reintroducing the stamp or
-    /// reading a caller argument without going through the scalar contract.
+    /// that. The scalar alias `a6` handles 32-bit arguments such as
+    /// `preadv2` and `pwritev2` flags. The `epoll_pwait` arm passes its
+    /// signal-mask size through at full width so a wasm64 caller cannot
+    /// have an invalid size truncated into a valid one.
     #[test]
     fn wasm_api_reads_the_sixth_slot_only_as_the_callers_own_argument() {
         let wasm_api_source = include_str!("wasm_api.rs");
@@ -367,7 +365,13 @@ mod wasm_api_source_guards {
             .collect();
         assert_eq!(
             uses,
-            vec!["let a6 = args[5] as i32;"],
+            [
+                "let a6 = args[5] as i32;",
+                concat!(
+                    "241 => channel_epoll_pwait(a1, args[1] as u64, a3, a4, ",
+                    "args[4] as u64, args[5] as u64),"
+                ),
+            ],
             "args[5] is the caller's own sixth argument; read the caller's \
              data model from `caller_pointer_width` instead",
         );

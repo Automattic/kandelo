@@ -760,6 +760,10 @@ impl ProcessTable {
     ) -> (&mut crate::dri::kgpu::KgpuDevice, &mut crate::memory_group::MemoryGroups, Option<&Process>) {
         (&mut self.kgpu, &mut self.memory_groups, self.processes.get(&pid))
     }
+
+    pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
+        &self.memory_groups
+    }
     /// Seal admission and stop one current member selected by the actual
     /// group/image ledger. The returned PID requests native notification only;
     /// execution fences, reference retirement and physical reuse stay with

@@ -268,6 +268,13 @@ export const SHELL_LAZY_ARCHIVE_SPECS = withArchiveAddresses([
     mountPrefix: "/usr/",
     requiredMember: "share/man/man8/lsof.8",
   },
+  {
+    id: "proc-docs",
+    dependency: "proc-docs",
+    resolverPath: "programs/wasm32/proc-docs.zip",
+    mountPrefix: "/usr/",
+    requiredMember: "share/man/man5/proc.5",
+  },
   ...UPSTREAM_MAN_PAGE_ARCHIVES.map(([name, requiredMember]) => ({
     id: name,
     dependency: name,

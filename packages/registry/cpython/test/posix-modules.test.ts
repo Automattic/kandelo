@@ -134,8 +134,11 @@ try:
 except ValueError:
     pass
 assert resource.getrlimit(resource.RLIMIT_AS)[1] != resource.RLIM_INFINITY
-usage = resource.getrusage(resource.RUSAGE_SELF)
-assert usage.ru_maxrss >= 0
+try:
+    resource.getrusage(resource.RUSAGE_SELF)
+    raise AssertionError("getrusage reported usage without process accounting")
+except OSError as error:
+    assert error.errno == errno.ENOSYS, error
 assert resource.getpagesize() > 0
 print("resource-ok")
 `,

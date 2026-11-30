@@ -71,3 +71,10 @@ install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run thro
 name = "spidermonkey-node"
 wasm = "node.wasm"
 fork_instrumentation = "auto"
+
+# Grouped launch of the same node.wasm bytes. The ordinary executable stays in place.
+[[outputs]]
+name = "spidermonkey-node-shared"
+wasm = "spidermonkey-node-shared.zip"
+shared_memory_from = "spidermonkey-node"
+fork_instrumentation = "disabled"

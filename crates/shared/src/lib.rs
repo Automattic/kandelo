@@ -2,6 +2,7 @@
 
 pub mod channel_record;
 pub mod channel_scalar;
+pub mod stat_cache_wire;
 pub mod dri_sync;
 pub mod dri_owned;
 pub mod kgpu;
@@ -1162,6 +1163,8 @@ pub mod flags {
     pub const O_TRUNC: u32 = 0o1000;
     pub const O_APPEND: u32 = 0o2000;
     pub const O_NONBLOCK: u32 = 0o4000;
+    /// musl's O_SYNC and O_RSYNC also include this data-sync bit.
+    pub const O_DSYNC: u32 = 0o10000;
     pub const O_ASYNC: u32 = 0o20000;
     pub const O_DIRECTORY: u32 = 0o200000;
     pub const O_NOFOLLOW: u32 = 0o400000;
@@ -2415,11 +2418,17 @@ pub mod abi {
     /// 39: direct shared-group page-table scanning.
     /// 40: integrate kernel-owned epoll waits with those group contracts.
     /// 41: carry the engine-observed indirect-call trap in a signal exit.
-    /// 42: the kgpu.v1 extension request, plus the kgpu host adapter
+    /// 42: publish a kernel-owned transfer bound for the deferred byte import.
+    /// 43: not a merged epoch. Before it merged develop's 42, the Rust GPU
+    ///    branch numbered its own kgpu contracts 42 (kgpu.v1) and 43 (slice
+    ///    5); both are carried by 44, and neither branch-only number names a
+    ///    released kernel-host contract.
+    /// 44: develop's 42 combined with the Rust GPU branch's kgpu contracts:
+    ///    the kgpu.v1 extension request, plus the kgpu host adapter
     ///    boundary: the `host_kgpu_kick` import and the `kernel_kgpu_drain`,
     ///    `kernel_kgpu_complete`, `kernel_kgpu_set_renderer`,
-    ///    `kernel_kgpu_reset` and `kernel_device_pinned_frames` exports.
-    /// 43: kgpu kernel-executor protocol 2 (`kgpu::KGPU_PROTOCOL_VERSION`):
+    ///    `kernel_kgpu_reset` and `kernel_device_pinned_frames` exports;
+    ///    kgpu kernel-executor protocol 2 (`kgpu::KGPU_PROTOCOL_VERSION`):
     ///    32-byte submission headers with an inline payload, 16-byte buffer
     ///    entries naming a BO, 32-byte completions with `aux` and `time_us`,
     ///    and the BO, display and vblank record kinds; submits retire on
@@ -2436,8 +2445,8 @@ pub mod abi {
     ///    highest applied sequence, age in `time_us`) answer, on a display
     ///    machine instead of the `host_kms_*` presenter imports; and the
     ///    `kernel_kgpu_executor_ready` and `kernel_kms_crtc_scanning`
-    ///    exports (Rust GPU slice 5, one bump for parts 5a-5c).
-    pub const HOST_ADAPTER_VERSION: u32 = 43;
+    ///    exports (Rust GPU slices 1-5).
+    pub const HOST_ADAPTER_VERSION: u32 = 44;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2544,6 +2553,10 @@ pub mod abi {
         }
     }
 
+    /// A positive record completion at this offset plus the signal number
+    /// reports process termination. Lower values describe caught delivery.
+    pub const RECORD_COMPLETION_EXIT: i32 = 256;
+
     /// Sorted single source for generated host checks and artifact admission.
     /// Keep scheduled records after promotion so the reviewed deadline remains
     /// visible. Optional interfaces without a deadline never auto-promote.
@@ -2622,6 +2635,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_group_root_control"),
         HostAdapterKernelExport::required("kernel_handle_channel"),
         HostAdapterKernelExport::required("kernel_handle_channel_record"),
+        HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),
         HostAdapterKernelExport::required("kernel_handle_guest_io"),
         HostAdapterKernelExport::required("kernel_has_sa_nocldstop"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
@@ -2693,7 +2707,18 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_reserve_host_region"),
         HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
+        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_compact_kifs_v3"),
+        HostAdapterKernelExport::required("kernel_rootfs_deferred_transfer_size_address"),
+        HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
+        HostAdapterKernelExport::optional("kernel_rootfs_kifs_compaction_needed"),
+        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_handoff"),
         HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
+        HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
+        HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_take_compaction_request"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),

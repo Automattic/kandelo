@@ -2829,9 +2829,25 @@ export function programOutputClosureRelPaths(relPath: string): string[] | null {
     const closure = discoverProgramPackageClosure(isOriginalCompanionPath(adjusted)
       ? originalCompanionRequest(adjusted).executableRel : relPath);
     if (!closure) return null;
-    const arch = applyDefaultArch(relPath).split("/")[1]!;
-    return [...closure.members.map(member => member.relPath), ...closure.members.flatMap(member =>
-      member.originalWasm === undefined ? [] : [originalCompanionRelPath(closure.packageName, arch, member.cacheKey, member.originalWasm)])];
+    const paths = closure.members.map(member => member.relPath);
+    const originals = closure.members.filter(member => member.originalWasm !== undefined);
+    if (originals.length === 0) return paths;
+
+    // A retained original belongs to the tier that supplied its executable.
+    // The legacy index and the local SourceOnly receipt can have different keys.
+    const selected = tryResolveBinarySetFromTiers(paths, closure.members);
+    const loaded = selected && sourceOnlyProjectionForExecutable(paths[0]!, selected[0]!);
+    if (loaded) {
+      const owner = loaded.ownerByMirrorPath.get(paths[0]!);
+      if (!owner || owner.packageName !== closure.packageName) {
+        throw new Error("Original lookup lost its selected SourceOnly package");
+      }
+      return [...paths, ...owner.members.filter(member => member.associatedOriginal)
+        .map(member => member.mirrorPath)];
+    }
+    const arch = adjusted.split("/")[1]!;
+    return [...paths, ...originals.map(member =>
+      originalCompanionRelPath(closure.packageName, arch, member.cacheKey, member.originalWasm!))];
   });
 }
 
@@ -2894,12 +2910,34 @@ export function resolveProgramOriginalWasmArtifact(
       const output = closure.members.find((member) => member.relPath === applyDefaultArch(relPath));
       if (output?.originalWasm === undefined) return null;
       const canonical = realpathSync(resolvedExecutablePath);
+      const loaded = sourceOnlyProjectionForExecutable(applyDefaultArch(relPath), canonical);
+      if (loaded) return resolveSourceOnlyOriginal(loaded, relPath, expectedPackageName, canonical);
       const root = canonicalRootForArtifact(canonical, output.sourceArtifact);
       if (root === null) throw new Error("Original lookup executable lost its canonical package root");
       return resolveProgramOriginalWasmArtifact(relPath, expectedPackageName, canonical, root);
     });
   }
-  const loaded = readSourceOnlyProjection();
+  return resolveSourceOnlyOriginal(readSourceOnlyProjection(), relPath, expectedPackageName, resolvedExecutablePath);
+}
+
+function ambientSourceOnlyTier(): BinaryCandidateTier | undefined {
+  return binaryCandidateTiers().find(tier => tier.identity === "source-only-generation");
+}
+
+function sourceOnlyProjectionForExecutable(
+  relPath: string,
+  canonical: string,
+): LoadedSourceOnlyProjection | null {
+  const tier = ambientSourceOnlyTier();
+  return tier && join(tier.root, relPath) === canonical ? readSourceOnlyProjectionAt(tier.root) : null;
+}
+
+function resolveSourceOnlyOriginal(
+  loaded: LoadedSourceOnlyProjection,
+  relPath: string,
+  expectedPackageName: string,
+  resolvedExecutablePath: string,
+): ResolvedProgramOriginalWasmArtifact | null {
   const adjusted = applyDefaultArch(relPath);
   const owner = loaded.ownerByMirrorPath.get(adjusted);
   if (!owner) return null;
@@ -3752,11 +3790,22 @@ function originalCompanionRequest(adjusted: string): { packageName: string; exec
   const packageName = components[3];
   const projection = packageName === undefined ? null : selectedProgramPackage(packageName);
   const cacheKey = projection?.cacheKeys[arch];
-  if (!projection || cacheKey === undefined) throw new Error(`Original companion is not owned by the selected package generation: ${adjusted}`);
-  const output = projection.members.find(member => member.kind === "output" &&
-    member.originalWasm !== undefined && originalCompanionRelPath(projection.packageName, arch, cacheKey, member.originalWasm) === adjusted);
-  if (!output) throw new Error(`Original companion is not owned by the selected package generation: ${adjusted}`);
-  return { packageName: projection.packageName, executableRel: `programs/${arch}/${output.mirrorPath}` };
+  if (projection && cacheKey !== undefined) {
+    const output = projection.members.find(member => member.kind === "output" &&
+      member.originalWasm !== undefined && originalCompanionRelPath(projection.packageName, arch, cacheKey, member.originalWasm) === adjusted);
+    if (output) return { packageName: projection.packageName, executableRel: `programs/${arch}/${output.mirrorPath}` };
+  }
+
+  const tier = ambientSourceOnlyTier();
+  if (tier) {
+    const loaded = readSourceOnlyProjectionAt(tier.root);
+    const owner = loaded.ownerByMirrorPath.get(adjusted);
+    const projected = owner && loaded.projection.packages.get(owner.packageName);
+    const output = owner && projected?.members.find(member => member.kind === "output" &&
+      member.originalWasm !== undefined && originalCompanionRelPath(owner.packageName, arch, owner.cacheKeySha256, member.originalWasm) === adjusted);
+    if (owner && output) return { packageName: owner.packageName, executableRel: `programs/${arch}/${output.mirrorPath}` };
+  }
+  throw new Error(`Original companion is not owned by the selected package generation: ${adjusted}`);
 }
 
 function originalCompanionForExecutable(adjusted: string, executable: string): string {

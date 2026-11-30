@@ -36,6 +36,7 @@ import type {
   HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
+  ReadyMessage,
   VfsFileSnapshot,
   DestroyProgressEvent,
 } from "./browser-kernel-protocol";
@@ -255,6 +256,7 @@ export interface BrowserKernelBootOptions {
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
   requireExistingRootfsPersistence?: boolean;
   /** Kernel wasm bytes; if omitted, fetched from the bundled URL. */
   kernelWasm?: ArrayBuffer;
@@ -310,6 +312,7 @@ export interface BrowserKernelOwnedImageInitOptions {
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
   requireExistingRootfsPersistence?: boolean;
   kernelWasm?: ArrayBuffer;
   /**
@@ -329,6 +332,8 @@ export interface BrowserKernelOpfsImageInitOptions extends Omit<
   "vfsImage"
 > {
   vfsImageFile: FileSystemFileHandle;
+  /** Identity of an explicitly selected disposable KIFS v3 volume at vfsImageFile. */
+  experimentalKifsV3Identity?: string;
   integrity?: OpfsImageIntegrity;
   persistentImageBinding?: PersistentImageReadBinding;
   lazyUrlMap?: Readonly<Record<string, string>>;
@@ -420,6 +425,7 @@ export class BrowserKernel {
   private releasePersistentJournalLease: BrowserPersistenceJournalLease | null = null;
   private releasePersistentComputerLease: (() => Promise<void>) | null = null;
   private initialized = false;
+  private rootfsFormatVersion: number | undefined;
   private maxPages: number;
   private readonly memoryProfile: RuntimeMemoryProfile;
   /** Set when a caller asked for more per-process pages than the budget allows. */
@@ -620,6 +626,7 @@ export class BrowserKernel {
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
+    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
     requireExistingRootfsPersistence?: boolean;
     kernelWasm?: ArrayBuffer;
     vfsImage: Uint8Array | "default";
@@ -652,6 +659,7 @@ export class BrowserKernel {
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
+      kifsUpgradeProfile: options.kifsUpgradeProfile,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -688,6 +696,7 @@ export class BrowserKernel {
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
+      kifsUpgradeProfile: options.kifsUpgradeProfile,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: true,
     });
@@ -706,6 +715,7 @@ export class BrowserKernel {
       kernelWasmBytes: wasmBytes,
       vfsImage: new Uint8Array(),
       opfsImage: await referenceOpfsFile(options.vfsImageFile),
+      experimentalKifsV3Identity: options.experimentalKifsV3Identity,
       opfsImageIntegrity: options.integrity,
       rootfsPersistentImageBinding: persistentImageBinding,
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
@@ -717,6 +727,7 @@ export class BrowserKernel {
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
+      kifsUpgradeProfile: options.kifsUpgradeProfile,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -731,10 +742,12 @@ export class BrowserKernel {
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
+    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
     requireExistingRootfsPersistence?: boolean;
     kernelWasmBytes: ArrayBuffer;
     vfsImage: Uint8Array;
     opfsImage?: OpfsFileReference;
+    experimentalKifsV3Identity?: string;
     opfsImageIntegrity?: OpfsImageIntegrity;
     rootfsPersistentImageBinding?: PersistentImageReadBinding;
     lazyUrlBase?: string;
@@ -877,6 +890,7 @@ export class BrowserKernel {
             return;
           }
           if (e.data?.type === "ready") {
+            this.rootfsFormatVersion = (e.data as ReadyMessage).rootfsFormatVersion;
             settleResolve();
           } else if (e.data?.type === "init_error") {
             if (this.releasePersistentJournalLease !== null) {
@@ -908,6 +922,7 @@ export class BrowserKernel {
           kernelWasmBytes: transferBuf,
           vfsImage: opts.vfsImage,
           opfsImage: opts.opfsImage,
+          experimentalKifsV3Identity: opts.experimentalKifsV3Identity,
           opfsImageIntegrity: opts.opfsImageIntegrity,
           rootfsPersistentImageBinding: opts.rootfsPersistentImageBinding,
           lazyUrlBase: opts.lazyUrlBase,
@@ -921,6 +936,7 @@ export class BrowserKernel {
             : opts.rootfsMountSpec.map((mount) => ({ ...mount })),
           experimentalFixedPersistenceName: opts.experimentalFixedPersistenceName,
           experimentalResizablePersistenceName: opts.experimentalResizablePersistenceName,
+          kifsUpgradeProfile: opts.kifsUpgradeProfile,
           requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
           workerEntryUrl,
           config: {
@@ -1172,6 +1188,11 @@ export class BrowserKernel {
       pid,
     });
     return typeof result === "bigint" ? result : BigInt(result as number);
+  }
+
+  /** The on-disk KIFS version reported at successful rootfs boot. */
+  getRootfsFormatVersion(): number | undefined {
+    return this.rootfsFormatVersion;
   }
 
   /**
@@ -2168,6 +2189,7 @@ export class BrowserKernel {
     for (const display of this.kmsBitmapWorkers.values()) display.terminate();
     this.kmsBitmapWorkers.clear();
     this.initialized = false;
+    this.rootfsFormatVersion = undefined;
     await this.pcmDriver?.close().catch(error => {
       const audioFailure = `PCM output shutdown failed: ${formatHostErrorDiagnostic(error)}`;
       gracefulDetachFailure = gracefulDetachFailure === undefined

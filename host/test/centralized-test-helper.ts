@@ -496,7 +496,10 @@ interface ForkReplayContext {
 }
 
 async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramResult> {
-  const kernelWasmBytes = loadKernelWasm();
+  const suppliedKernel = options.kernelWasmBytes;
+  const kernelWasmBytes = suppliedKernel instanceof Uint8Array
+    ? Uint8Array.from(suppliedKernel).buffer
+    : suppliedKernel ?? loadKernelWasm();
   const programBytes = loadProgramWasm(options.programPath);
   const timeout = options.timeout ?? 30_000;
   const ptrWidth = detectPtrWidth(programBytes);

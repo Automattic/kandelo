@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { tryResolveBinaries } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 import type { WasmModuleCacheStats } from "../src/wasm-module-cache";
@@ -15,12 +16,13 @@ import type { WasmModuleCacheStats } from "../src/wasm-module-cache";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../..");
-const programs = join(repoRoot, "local-binaries/source-only-v1/programs/wasm32");
-const shellImage = join(programs, "shell.vfs.zst");
-const coreutils = join(programs, "coreutils.wasm");
-const kernel = join(repoRoot, "local-binaries/source-only-v1/kernel.wasm");
+const [kernel, shellImage, coreutils] = tryResolveBinaries([
+  "kernel.wasm",
+  "programs/wasm32/shell.vfs.zst",
+  "programs/wasm32/coreutils/coreutils.wasm",
+]);
 const pthreadProgram = join(repoRoot, "examples/test-pthread.wasm");
-const available = [shellImage, coreutils, kernel].every(existsSync);
+const available = kernel !== null && shellImage !== null && coreutils !== null;
 
 // shell.vfs.zst stores coreutils as a lazy file at this image-relative URL.
 const LAZY_URL_BASE = "https://kandelo.invalid/";
@@ -49,14 +51,14 @@ async function withShellHost<T>(
   let output = "";
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
-    rootfsImage: new Uint8Array(readFileSync(shellImage)),
+    rootfsImage: new Uint8Array(readFileSync(shellImage!)),
     rootfsLazyUrlBase: LAZY_URL_BASE,
-    rootfsLazyAssets: [closedAsset(COREUTILS_URL, coreutils)],
+    rootfsLazyAssets: [closedAsset(COREUTILS_URL, coreutils!)],
     onStdout: (_pid, bytes) => { output += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { output += decoder.decode(bytes); },
   });
   try {
-    await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel))));
+    await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
     return await run(host, () => output);
   } finally {
     await host.destroy().catch(() => {});

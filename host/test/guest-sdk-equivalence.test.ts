@@ -17,9 +17,9 @@
  * both locations to the same stable paths (/usr/src/kandelo-sdk/...).
  *
  * Out of scope: -g builds. DWARF records the compiler's resource directory,
- * which is a different path on each side. Also out of scope: fork
- * instrumentation, because the SDK inside Kandelo has no fork instrumenter
- * yet (docs/sdk-guide.md).
+ * which is a different path on each side. Byte comparison stops before fork
+ * instrumentation. The test uses the host instrumenter if an execution check
+ * needs it, since the guest SDK does not ship one yet (docs/sdk-guide.md).
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -35,18 +35,27 @@ import {
 } from "../src/binary-resolver";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../src/constants";
 import { NodeKernelHost } from "../src/node-kernel-host";
+import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference";
 import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
+import {
+  SHELL_LAZY_BINARY_SPECS,
+  shellLazyPlaceholderUrl,
+} from "../../images/vfs/lib/init/shell-binaries";
+import { SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const hostCc = join(repoRoot, "sdk/bin/wasm32posix-cc");
 const hostAr = join(repoRoot, "sdk/bin/wasm32posix-ar");
 
 const utilityNames = ["coreutils", "grep", "sed"];
+const utilitySpecs = utilityNames.map((name) =>
+  SHELL_LAZY_BINARY_SPECS.find((spec) => spec.id === name)!);
+const sdkSpec = SHELL_LAZY_ARCHIVE_SPECS.find((spec) => spec.id === "kandelo-sdk")!;
 const artifactNames = [
   "kernel.wasm",
   "programs/wasm32/shell.vfs.zst",
-  "programs/wasm32/kandelo-sdk.zip",
-  ...utilityNames.map((name) => `programs/wasm32/${name}.wasm`),
+  sdkSpec.resolverPath,
+  ...utilitySpecs.map((spec) => spec.resolverPath),
 ];
 const sourceOnly = process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1";
 const artifacts = sourceOnly
@@ -155,7 +164,7 @@ interface Case {
   /** Files whose bytes must match. */
   outputs: string[];
   /** Run these programs inside Kandelo and expect this output. */
-  runs?: { program: string; stdout: string }[];
+  runs?: { program: string; stdout: string; forkInstrument?: boolean }[];
 }
 
 const cases: Case[] = [
@@ -219,6 +228,8 @@ const cases: Case[] = [
       {
         program: "self-dl.wasm",
         stdout: "/tmp/equivalence/self-path/self-dl.wasm\n/tmp/equivalence/self-path/self-dl.wasm\n",
+        // -ldl retains fork as the activation owner for linked side modules.
+        forkInstrument: true,
       },
     ],
   },
@@ -324,12 +335,12 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
         rootfsLazyUrlBase: lazyBase,
         rootfsLazyAssetDirectory: lazyBase,
         rootfsLazyAssets: [{
-          url: `${lazyBase}assets/programs/wasm32/kandelo-sdk.zip`,
+          url: resolveImageOwnedLazyAsset(lazyBase, sdkSpec.archiveUrl)!,
           sha256: sha256(sdk!),
           size: sdk!.byteLength,
           bytes: sdk!,
         }, ...utilities.map((bytes, index) => ({
-          url: `${lazyBase}assets/programs/wasm32/${utilityNames[index]}.wasm`,
+          url: resolveImageOwnedLazyAsset(lazyBase, shellLazyPlaceholderUrl(utilitySpecs[index]!))!,
           sha256: sha256(bytes),
           size: bytes.byteLength,
           bytes,
@@ -355,7 +366,8 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
         const mismatches: string[] = [];
         for (const sample of cases) {
           const dir = `/tmp/equivalence/${sample.name}`;
-          expect((await run(`mkdir -p ${dir}`)).exitCode).toBe(0);
+          const mkdir = await run(`mkdir -p ${dir}`);
+          expect(mkdir.exitCode, mkdir.stderr + mkdir.stdout).toBe(0);
           for (const [name, text] of Object.entries(sources)) {
             await host.writeFileToVfs(`${dir}/${name}`, new TextEncoder().encode(text));
           }
@@ -372,6 +384,19 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
             if (failure) contractFailures.push(failure);
           }
           for (const expected of sample.runs ?? []) {
+            if (expected.forkInstrument) {
+              const guestPath = `${dir}/${expected.program}`;
+              const bytes = await host.readFileFromVfs(guestPath);
+              expect(bytes, guestPath).not.toBeNull();
+              const linked = join(work, "guest-linked.wasm");
+              const instrumented = join(work, "guest-instrumented.wasm");
+              writeFileSync(linked, bytes!);
+              execFileSync("bash", [
+                join(repoRoot, "scripts/run-wasm-fork-instrument.sh"),
+                linked, "-o", instrumented,
+              ], { stdio: "pipe" });
+              await host.writeFileToVfs(guestPath, readFileSync(instrumented), 0o755);
+            }
             const executed = await run(`cd ${dir} && ./${expected.program}`);
             expect(executed.exitCode, `${sample.name}: ${executed.stderr}`).toBe(0);
             expect(executed.stdout).toBe(expected.stdout);

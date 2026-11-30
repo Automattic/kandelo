@@ -97,8 +97,7 @@ async function gotoMachine(...args: Parameters<typeof gotoDefaultMachine>) {
   if (profile !== "freeciv") return;
   await running(page);
   await showGame(page);
-  const display = (await canvas(page).boundingBox())!;
-  await waitForPanel(page, display.width - 60, display.height - 60);
+  await waitForMainMenu(page);
   await canvas(page).click({ position: await menuPosition(page, "quit") });
   await expect(page.getByRole("button", { name: "Terminal", exact: true }))
     .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
@@ -160,6 +159,13 @@ async function waitForPanel(page: Page, x: number, y: number, visible = true) {
       return r > 160 && g > 140 && b > 110;
     }, png.toString("base64"));
   }, { timeout: 30_000 }).toBe(visible);
+}
+
+async function waitForMainMenu(page: Page) {
+  const box = (await canvas(page).boundingBox())!;
+  // Sample the menu above the audio status overlay, which can stay visible
+  // until the browser has an output sink and the user activates audio.
+  await waitForPanel(page, box.width - 60, box.height - 120);
 }
 
 // The empty center of the Options titlebar is a long light horizontal run.
@@ -282,19 +288,17 @@ test.afterEach(async ({ page }, info) => {
   writeFileSync(test.info().outputPath("freeciv-browser-terminal.txt"), await page.locator("body").innerText());
 });
 
-test("Freeciv's SDL2 client renders its main menu", async ({ page, browserName }) => {
+test("Freeciv's SDL2 client renders its main menu", async ({ page }) => {
   // Why: this portable canvas render gate must cover every supported engine.
   test.setTimeout(240_000);
   console.log("Resolving and booting the Freeciv machine");
-  await gotoMachine(page, "freeciv");
+  await gotoDefaultMachine(page, "freeciv");
   console.log(`Boot URL: ${page.url()}`);
   writeFileSync(test.info().outputPath("freeciv-current-demo-url.txt"), page.url());
   await expect(page.locator(".kdock-status-text"))
     .toHaveAttribute("data-status", "running", { timeout: 180_000 });
   await showGame(page);
-  const display = await canvas(page).boundingBox();
-  expect(display).not.toBeNull();
-  await waitForPanel(page, display!.width - 60, display!.height - 60);
+  await waitForMainMenu(page);
   await page.screenshot({ path: test.info().outputPath("freeciv-main-menu.png") });
 });
 
@@ -457,14 +461,14 @@ async function recordPeerRoute(page: Page) {
 }
 
 test.describe("local Freeciv peer routing", () => {
+  test.skip(({ browserName }) => browserName !== "chromium", "the local peer fixture uses Chromium's ICE candidate flags");
   // Chromium's own IP-permission tests require a media grant to enumerate
   // non-default interfaces, including loopback. This isolated test context
   // grants permission without opening a microphone. Production asks for none.
   // https://github.com/chromium/chromium/blob/main/content/browser/webrtc/webrtc_ip_permissions_browsertest.cc
   test.use({ permissions: ["microphone"] });
 
-  test("two Freeciv clients start a game over a network session", async ({ browser, page, browserName }) => {
-    test.skip(browserName !== "chromium", "the local peer fixture uses Chromium's ICE candidate flags");
+  test("two Freeciv clients start a game over a network session", async ({ browser, page }) => {
     test.setTimeout(480_000);
     page.setDefaultTimeout(15_000);
     await recordPeerRoute(page);
@@ -613,25 +617,11 @@ test("New Game launches Freeciv's own local server child", async ({ page, browse
 for (const density of [1, 2]) {
   test.describe(`Freeciv at ${density}x display density`, () => {
     test.use({
-      // Native compositor density is needed too: Chromium's emulated DPR
-      // alone leaves ResizeObserver's device-pixel box at the host density.
-      page: async ({ playwright, launchOptions, headless, browserName, baseURL }, use) => {
-        const browser = await playwright[browserName].launch({
-          ...launchOptions,
-          headless,
-          args: browserName === "chromium"
-            ? [...(launchOptions.args ?? []), `--force-device-scale-factor=${density}`]
-            : launchOptions.args,
-        });
-        try {
-          const context = await browser.newContext({
-            baseURL, deviceScaleFactor: density, viewport: { width: 1440, height: 1000 },
-          });
-          await use(await context.newPage());
-        } finally {
-          await browser.close();
-        }
-      },
+      // Chromium also needs its native compositor density for ResizeObserver's
+      // device-pixel box. Keep the persistent profile at both densities.
+      nativeDeviceScaleFactor: density,
+      deviceScaleFactor: density,
+      viewport: { width: 1440, height: 1000 },
     });
     test("quitting returns focus to the terminal and a new client reopens the display", async ({ page, browserName }) => {
       test.skip(browserName !== "chromium", "direct-display handoff targets Chromium");
@@ -696,8 +686,15 @@ for (const density of [1, 2]) {
         await page.mouse.move(box.x + point.x, box.y + point.y);
         // Isolate the real cursor canvas in the screenshot. A bounding-box
         // comparison alone misses a stretched bitmap inside an aligned box.
+        const sampleRadius = 16;
+        const cursorClip = {
+          x: box.x + point.x - sampleRadius,
+          y: box.y + point.y - sampleRadius,
+          width: 2 * sampleRadius,
+          height: 2 * sampleRadius,
+        };
         const visibleCursorOrigin = async () => {
-          const png = await page.screenshot({ clip: box, scale: "css", style: `
+          const png = await page.screenshot({ clip: cursorClip, scale: "css", style: `
             .kmodeset-canvas, .kdemo-toast { visibility: hidden !important; }
             .kmodeset-canvas-slot { background: #ff00ff !important; }
           ` });
@@ -720,7 +717,7 @@ for (const density of [1, 2]) {
         };
         await expect.poll(async () => {
           const origin = await visibleCursorOrigin();
-          return Math.hypot(origin.x - point.x, origin.y - point.y);
+          return Math.hypot(origin.x - sampleRadius, origin.y - sampleRadius);
         }).toBeLessThan(4);
         const viewportElement = page.getByRole("region", { name: "Graphics viewport" });
         expect(await viewportElement.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
@@ -744,10 +741,13 @@ for (const density of [1, 2]) {
       writeFileSync(test.info().outputPath("freeciv-scaled-demo-url.txt"), page.url());
       await expect(page.getByRole("button", { name: "Display settings", exact: true })).toHaveCount(0);
       await page.screenshot({ path: test.info().outputPath(`freeciv-scale-default-${density}.png`), scale: "css" });
-      await expect(page.getByText("960×540", { exact: false })).toBeVisible();
+      const viewport = (await page.getByRole("region", { name: "Graphics viewport" }).boundingBox())!;
+      const preferredWidth = Math.round(viewport.width / 1.5) & ~1;
+      const preferredHeight = Math.round(viewport.height / 1.5) & ~1;
+      await expect(page.getByText(`${preferredWidth}×${preferredHeight}`, { exact: false })).toBeVisible();
       const box = (await canvas(page).boundingBox())!;
-      expect(box.width).toBeCloseTo(1440, 0);
-      expect(box.height).toBeCloseTo(810, 0);
+      expect(box.width).toBeCloseTo(viewport.width, 0);
+      expect(box.height).toBeCloseTo(viewport.width * preferredHeight / preferredWidth, 0);
       expect(await page.evaluate(() => devicePixelRatio)).toBe(density);
       await canvas(page).click({ position: await menuPosition(page, "options") });
       await waitForOptions(page);
@@ -1050,13 +1050,18 @@ for (const density of [1, 2]) {
       } }));
       await waitForNationPicker(page);
       await page.screenshot({ path: test.info().outputPath(`freeciv-nation-initial-${density}.png`), scale: "css" });
-      // Switch Core -> Extended, matching the reported nation picker.
+      // The center of the set label excludes the arrow's pressed repaint.
+      const labelClip = { x: box.x + box.width / 2 + 211, y: box.y + box.height / 2 - 181,
+        width: 58, height: 38 };
+      const label = () => page.screenshot({ clip: labelClip, scale: "css" });
+      const coreLabel = await label();
       await nativeAction(page, () => canvas(page).click({ position: {
         x: box.width / 2 + 299, y: box.height / 2 - 165,
       } }));
-      await page.waitForTimeout(1000);
-      // The server changes the available nations asynchronously. Reopen
-      // after its reply so we test the newly available list.
+      // The server replies asynchronously. Wait for the new label before
+      // closing and reopening the dialog to exercise the Extended list.
+      await expect.poll(async () => Buffer.compare(coreLabel, await label()),
+        { timeout: 25_000, message: "Extended nation set did not repaint" }).not.toBe(0);
       await nativeAction(page, () => canvas(page).click({ position: {
         x: box.width / 2 - 393, y: box.height / 2 + 290,
       } }));
@@ -1428,9 +1433,9 @@ for (const density of [1, 2]) {
         await gotoMachine(page, "freeciv");
         await running(page);
         await showGame(page);
-        const box = (await canvas(page).boundingBox())!;
-        await waitForPanel(page, box.width - 60, box.height - 60);
+        await waitForMainMenu(page);
         if (inGame) {
+          const box = (await canvas(page).boundingBox())!;
           await relaunch(page, "host");
           await expect.poll(() => terminalLines(page), { timeout: 60_000 })
             .toMatch(/has connected from (?:localhost|127\.0\.0\.1)/);
@@ -1837,8 +1842,8 @@ for (const density of [1, 2]) {
       await expect.poll(async () => Buffer.compare(beforeChoices,
         await page.screenshot({ scale: "css", clip: choicesClip }))).not.toBe(0);
       await page.screenshot({ path: test.info().outputPath(`freeciv-resolution-choices-${density}.png`), scale: "css" });
-      // SDL orders the 17 standard modes from largest to smallest. The
-      // dropdown opens upward by 17 rows of 15 guest pixels.
+      // This viewport adds a preferred 960x594 mode to the 17 standard
+      // modes. SDL sorts them largest first in rows of 15 guest pixels.
       await click(635, 321); // 800x600.
       await click(691, 92); // Apply through the native titlebar checkmark.
       await expect(page.getByText("800×600", { exact: false })).toBeVisible({ timeout: 30_000 });
@@ -1850,7 +1855,7 @@ for (const density of [1, 2]) {
       // coordinates, hit testing and the resized window agree.
       await openInterface(800, 600);
       await click(555, 383);
-      await click(555, 306); // 1280x720, row 12, menu top at 119.
+      await click(555, 291); // 1280x720, row index 12, menu top at 104.
       await click(611, 122);
       await expect(page.getByText("1280×720", { exact: false })).toBeVisible({ timeout: 30_000 });
       await page.screenshot({ path: test.info().outputPath(`freeciv-resolution-1280-${density}.png`), scale: "css" });
@@ -1884,7 +1889,7 @@ for (const density of [1, 2]) {
       await waitForPanel(page, 60, 80, false);
       await openInterface(1280, 720, true);
       await click(795, 443);
-      await click(795, 396); // 960x540, row 14, menu top at 179.
+      await click(795, 396); // 960x540, row index 15, menu top at 164.
       await click(851, 182);
       await expect(page.getByText("960×540", { exact: false })).toBeVisible({ timeout: 30_000 });
       await closeOptions(960, 540);

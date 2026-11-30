@@ -50,9 +50,14 @@ test("exports files created by a running guest without a guest archiver", async 
   const reopened = await reopenedEvent;
   expect(Object.keys(unzipSync(await readFile((await reopened.path())!))).sort()).toEqual(Object.keys(files).sort());
   await dialog.getByRole("button", { name: "Whole filesystem", exact: true }).click();
-  const rootEvent = page.waitForEvent("download");
+  const rootOutcome = Promise.race([
+    page.waitForEvent("download", { timeout: 120_000 }),
+    dialog.getByRole("alert").waitFor({ state: "visible", timeout: 120_000 }).then(async () => {
+      throw new Error(await dialog.getByRole("alert").innerText());
+    }),
+  ]);
   await dialog.getByRole("button", { name: "Download ZIP", exact: true }).click();
-  const rootDownload = await rootEvent;
+  const rootDownload = await rootOutcome;
   const changed = unzipSync(await readFile((await rootDownload.path())!));
   expect(new TextDecoder().decode(changed["home/projects/export-ui-check/hello.txt"])).toBe("exported from the live guest\n");
   expect(changed["etc/profile"]).toBeUndefined();

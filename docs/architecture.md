@@ -127,8 +127,11 @@ execution admission reserves its receipt. Grouped-parent `posix_spawn` also
 validates the pending child and parent group; it preserves the committed
 executable identity. The full app has not yet wired shared-mode configuration. Cancellation before decoding validates only the exact stopped
 identity and publishes the receiving realm's own terminal fence without
-constructing a guest instance. A stop racing a retirement-marker read cannot
-authorize a read from revoked grouped storage.
+constructing a guest instance. If shutdown cancels a prepared fork before the
+execution envelope has been sent, the host sends the cancellation over the
+initialization channel. The worker acknowledges retirement without receiving
+guest memory. A stop racing a retirement-marker read cannot authorize a read
+from revoked grouped storage.
 
 The desktop-first implementation also admits whole fixed-size tmpfs shared
 objects and immutable read leases on ephemeral rootfs files. Exact owned EGL
@@ -3252,7 +3255,32 @@ types, seek constants and errno values to the host.
 
 ### The in-kernel root filesystem
 
-At boot the worker entry hands the kernel worker the decoded image bytes
+The Rust VFS resolves paths and checks permissions before dispatching
+to the mounted filesystem. KIFS v2 and v3 share the mount interface
+for pathname and descriptor I/O, namespace changes, capacity and
+sync. Backends implement their own allocation and persistence.
+The worker negotiates stat certification after mounting. A mount
+without certification uses the ordinary stat syscall.
+
+An activated KIFS v3 saved computer mounts its own positioned volume.
+Rust owns the copy-on-write tree of inode records, directory entries and
+file block references. File data and metadata consume one logical capacity.
+The worker supplies positioned I/O through a Node file or an OPFS handle.
+A mounted transaction combines adjacent appends in a bounded kernel buffer
+and drains it before installing a new live root. Reads follow that root.
+Grouped publication flushes the appended
+pages, writes and flushes one superblock, then writes and flushes the second.
+The two root replicas recover commits within a volume. Separate generation
+controls select a volume during upgrade or compaction. Ordinary v3 boot opens
+the selected volume directly. [Persistence and synchronization guarantees](persistence-durability.md#live-writes-synchronization-and-power-failure)
+
+Node and browser boot use the same generation selection protocol.
+The worker entries provide their storage handles. The activated
+generation selects the format for a saved computer. A format upgrade
+stages and verifies a successor before publishing it. Worker runtime
+paths use the configured snapshot and writeback capabilities.
+
+On the image-backed path, the worker entry hands the kernel worker the decoded image bytes
 (`configureRootfsOverlay`), and `init` calls `kernel_rootfs_load_image`. The
 kernel parses the image itself: it mounts the image's KIFS filesystem
 (`crates/runtime-core/src/kandelo_image_fs.rs`), walks it, and reads the
@@ -3262,7 +3290,7 @@ retired `KLZY` section, or one whose metadata declares a different
 `kernelAbi`, is refused (`EINVAL` / `EPROTO`), and the boot fails at that
 cause; there is no host-side fallback.
 
-Normally, the kernel keeps the tree's metadata, every guest change, and
+On the in-memory overlay path, the kernel keeps the tree's metadata, every guest change, and
 every file the guest creates in its own memory. Unmodified file content stays
 in the image:
 the kernel reads it on demand through `host_image_read`, a positioned window
@@ -3270,6 +3298,14 @@ onto the bytes the worker entry holds (`imageReadFromContainer` in
 `host/src/vfs/rootfs-lazy-archives.ts`). Writing to an image-backed file
 copies it into kernel memory first unless experimental fixed-overwrite or
 resizable persistence is enabled.
+
+The Rust rootfs uses a mounted-filesystem interface for pathname metadata,
+symlink reads and pathname-based directory listing. Its two backends are the replayed
+legacy namespace and the standalone authenticated volume. Create and
+delete permission checks can reuse ancestor search from the current VFS
+resolution on either backend. The worker negotiates fast stat using the
+active mount's certification capability after mount. If the capability
+or the certificate export is unavailable, stat uses the ordinary syscall.
 
 `crates/runtime-core/src/persistent_overlay.rs` prototypes a separate,
 append-only durable overlay bound to a specific base-image SHA-256 digest. It
@@ -3909,7 +3945,8 @@ The compactor's ordinary failure backoff does not delay a demand request.
 
 After successful activation, the worker retries the original operation. This
 also covers namespace mutations such as create and rename; their path bytes
-are retained while waiting. Regular-file `O_NONBLOCK` does not bypass storage
+are retained while waiting, including operations sent as opaque records by
+existing binaries. Regular-file `O_NONBLOCK` does not bypass storage
 maintenance. An actual compaction failure completes current waiters with its
 storage errno (`ENOSPC` for quota, `ENOMEM` for admission, otherwise `EIO`),
 without caching that failure for future calls. Existing logical capacity
@@ -4867,6 +4904,19 @@ These hints are not a durable change log. Mapped writes and external changes
 to Node foreign mounts are not reported, and an inode modified through a
 hard-link name is not reported under every alias. See [WebMCP](webmcp.md)
 for the consumer-facing contract.
+
+Guest processes can subscribe through the optional `vfs-events` kernel feature.
+An open description for `/dev/kandelo/fs-events` binds to a readable rootfs or
+tmpfs descriptor. Mutations queue rename and change records with raw basenames
+for immediate directory children. Duplicated watcher descriptors share the
+queue until the last reference closes. A full queue reports overflow, so a
+consumer can rescan. Watches on the same directory share a bounded index
+of child inodes and names. Resident directories rebuild their index after a
+namespace change. Positioned directories build their index on the first
+write and update it as names are committed. The shared index budget is
+2 MiB. If a directory exceeds the budget, the kernel enumerates its names
+directly. The last watch releases its index. See
+[guest VFS events](posix-status.md) for the record format.
 
 ### Inspection of the live filesystem
 
@@ -7764,7 +7814,7 @@ Programs reach kgpu through the required import
 ioctls, so the frozen ABI-56 base program surface is unchanged. The four
 ops are create context, destroy context, submit and wait. The process
 worker serves the import with kernel-host request 602
-(`HOST_ADAPTER_VERSION` 43). It returns a non-negative result or a
+(`HOST_ADAPTER_VERSION` 44). It returns a non-negative result or a
 negative errno and never sets `errno`. A task outside a memory group gets
 `-95` (`EOPNOTSUPP`) from every op. A machine without a renderer answers
 context creation with `-19` (`ENODEV`). The op table, staging bounds,
