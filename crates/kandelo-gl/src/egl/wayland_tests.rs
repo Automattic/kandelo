@@ -573,7 +573,7 @@ fn fork_child_releases_inherited_wayland_lease() {
     l.drv.reset_after_fork();
     assert_eq!(l.wl_calls().len(), before, "the handler calls nothing");
     native::adopt_inherited();
-    native::release_requested(&mut l.dev);
+    native::release_requested(&mut l.dev, true);
     // Task 10 review M5: the inherited callback and queue are discarded
     // with the surface hold, through the hooks that touch none of the
     // parent's state; then the hold and the lease are released once,
@@ -585,7 +585,7 @@ fn fork_child_releases_inherited_wayland_lease() {
     ]);
     assert_eq!((l.fake().refs, l.fake().holds), (0, 0));
     native::adopt_inherited();
-    native::release_requested(&mut l.dev);
+    native::release_requested(&mut l.dev, true);
     assert_eq!(l.wl_calls().len(), before + 3, "released once");
 }
 
@@ -604,7 +604,7 @@ fn fork_mid_release_drops_the_reference_once() {
     native::wl_release_then_fork_for_test(&mut l.dev);
     assert_eq!(l.fake().refs, 0);
     native::adopt_inherited();
-    native::release_requested(&mut l.dev);
+    native::release_requested(&mut l.dev, true);
     let releases: Vec<Call> = l.wl_calls()[before..].iter().filter(|c| matches!(c, Call::WlReleasePending { .. })).cloned().collect();
     assert_eq!(releases, [Call::WlReleasePending { lease: WL_WINDOW }, Call::WlReleasePending { lease: 0 }]);
     assert_eq!(l.fake().refs, 0);

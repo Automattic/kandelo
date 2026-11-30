@@ -464,8 +464,18 @@ impl Gpu for Global {
 /// nothing and reports nothing; the context's next submit or wait owns the
 /// loss and its diagnostic, as a failed poll did before. Last, still
 /// without the lock, the window leases the call let go of are released
-/// (`egl::native::release_requested`, Task 9 review M4).
+/// (`egl::native::release_requested`, Task 9 review M4). A GL entry does
+/// not retry a release left pending; `call_egl` does (Task 10 review M3).
 pub fn call<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R) -> R {
+    call_at(g, f, false)
+}
+
+/// `call` for an EGL entry, which also retries pending releases.
+pub fn call_egl<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R) -> R {
+    call_at(g, f, true)
+}
+
+fn call_at<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R, egl: bool) -> R {
     let (out, armed) = g.locked(|drv, dev| {
         let out = f(drv, dev);
         (out, drv.take_throttles())
@@ -475,7 +485,7 @@ pub fn call<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R)
             g.locked(|drv, _| drv.retire_throttled(kgpu, seqno));
         }
     }
-    g.unlocked(egl::native::release_requested);
+    g.unlocked(|dev| egl::native::release_requested(dev, egl));
     out
 }
 

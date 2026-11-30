@@ -356,7 +356,7 @@ pub fn client_wait_sync(g: &mut impl Gpu, dpy: usize, sync: usize, flags: EGLint
     // A zero timeout never blocks (Task 5 review M4): the submission
     // throttle a flush here arms is left for the context's next call, as
     // Mesa's flush on a zero-timeout client wait does not wait either.
-    let begun = if timeout == 0 { g.locked(begin) } else { crate::gles::call(g, begin) };
+    let begun = if timeout == 0 { g.locked(begin) } else { crate::gles::call_egl(g, begin) };
     let target = match begun {
         Ok(None) => {
             thread::set_error(EGL_SUCCESS);
@@ -404,7 +404,7 @@ pub fn client_wait_sync(g: &mut impl Gpu, dpy: usize, sync: usize, flags: EGLint
 /// so it returns at once with no device call; a `sync_file` is waited for
 /// on the CPU, with the driver lock released.
 pub fn wait_sync(g: &mut impl Gpu, dpy: usize, sync: usize, flags: EGLint) -> EGLBoolean {
-    let begun = crate::gles::call(g, |drv, _| -> Result<Option<Target>> {
+    let begun = crate::gles::call_egl(g, |drv, _| -> Result<Option<Target>> {
         let s = drv.live_sync(dpy, sync)?;
         if flags != 0 {
             return Err(EGL_BAD_PARAMETER);

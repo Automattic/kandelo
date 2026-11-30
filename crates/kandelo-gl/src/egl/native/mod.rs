@@ -24,8 +24,11 @@
 //! marks its capsule for release (`request_release`, under the lock), and
 //! every entry, once it has released the lock, sweeps the marked capsules
 //! (`release_requested`). A release that leaves a field set (libgbm keeps
-//! a ring it cannot retire yet) stays marked, and the next entry's sweep
-//! retries it (Task 9 review M3). A fork child's handler only sets a
+//! a ring it cannot retire yet) stays marked, and the next EGL entry's
+//! sweep retries it (Task 9 review M3). GL entries do not retry: a
+//! program that keeps a destroyed surface's locked front for long would
+//! otherwise pay libgbm's surface mutex on every GL call (Task 10 review
+//! M3); its next EGL call (a swap, a make-current) retries. A fork child's handler only sets a
 //! flag, since it may not call into libgbm or allocate; the child's first
 //! EGL or GL entry marks every capsule it inherited (`adopt_inherited`),
 //! and that entry's sweep releases them, before the driver answers as
@@ -231,6 +234,8 @@ struct Capsules {
     head: AtomicPtr<Node>,
     inherited: AtomicBool,
     pending: AtomicBool,
+    /// A sweep left a capsule marked: retried at EGL entries only.
+    retry: AtomicBool,
 }
 
 #[cfg(not(test))]
@@ -238,6 +243,7 @@ static CAPSULES: Capsules = Capsules {
     head: AtomicPtr::new(core::ptr::null_mut()),
     inherited: AtomicBool::new(false),
     pending: AtomicBool::new(false),
+    retry: AtomicBool::new(false),
 };
 
 #[cfg(not(test))]
@@ -252,6 +258,7 @@ fn capsules() -> &'static Capsules {
             head: AtomicPtr::new(core::ptr::null_mut()),
             inherited: AtomicBool::new(false),
             pending: AtomicBool::new(false),
+            retry: AtomicBool::new(false),
         }));
     }
     LIST.with(|l| *l)
@@ -304,10 +311,12 @@ pub(crate) fn request_release(capsule: *mut GbmRetirement) {
 /// it after each entry): every capsule and Wayland lease marked for
 /// release, then libwayland-egl's drain hooks if it asked for them. A
 /// capsule is freed once both fields are clear; otherwise it stays marked
-/// and the next sweep retries it. Two atomic loads when nothing is
-/// pending.
-pub(crate) fn release_requested(dev: &mut impl Native) {
-    if capsules().pending.load(Ordering::Acquire) && capsules().pending.swap(false, Ordering::AcqRel) {
+/// and the next EGL entry's sweep (`egl`) retries it. Three atomic loads
+/// when nothing is pending.
+pub(crate) fn release_requested(dev: &mut impl Native, egl: bool) {
+    let new = capsules().pending.load(Ordering::Acquire) && capsules().pending.swap(false, Ordering::AcqRel);
+    let retry = egl && capsules().retry.load(Ordering::Acquire) && capsules().retry.swap(false, Ordering::AcqRel);
+    if new || retry {
         release_marked(dev);
     }
     if take_drain_request() && dev.wl_drain_deferred() {
@@ -332,7 +341,7 @@ fn release_marked(dev: &mut impl Native) {
             node.state.store(FREE, Ordering::Release);
         } else {
             node.state.store(RELEASE, Ordering::Release);
-            capsules().pending.store(true, Ordering::Release);
+            capsules().retry.store(true, Ordering::Release);
         }
     }
     for node in wl_nodes() {
@@ -361,7 +370,7 @@ fn release_marked(dev: &mut impl Native) {
             node.state.store(FREE, Ordering::Release);
         } else {
             node.state.store(RELEASE, Ordering::Release);
-            capsules().pending.store(true, Ordering::Release);
+            capsules().retry.store(true, Ordering::Release);
         }
     }
 }

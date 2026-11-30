@@ -115,7 +115,7 @@ pub(crate) fn fork_child_reset_for_test(lock: &DriverLock<Driver>) {
 /// (`gles::call`, ruling F15). The GL entry points take the same path
 /// through `gles::Global`.
 pub fn with_driver<R>(f: impl FnOnce(&mut Driver, &mut KgpuDevice) -> R) -> R {
-    crate::gles::call(&mut crate::gles::Global, f)
+    crate::gles::call_egl(&mut crate::gles::Global, f)
 }
 
 /// Runs `f` on the process's driver state, under the driver lock, with the

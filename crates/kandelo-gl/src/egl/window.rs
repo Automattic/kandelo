@@ -839,7 +839,7 @@ pub fn swap_buffers<G: Gpu>(g: &mut G, dpy: usize, surface: usize) -> EGLBoolean
         }
         reserve(g, Some(surface));
     }
-    gles::call(g, |drv, dev| drv.swap_buffers(dev, dpy, surface))
+    gles::call_egl(g, |drv, dev| drv.swap_buffers(dev, dpy, surface))
 }
 
 /// The configs a window surface can take, for the tests: a GBM display's.

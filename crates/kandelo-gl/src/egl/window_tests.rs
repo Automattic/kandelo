@@ -455,11 +455,11 @@ fn fork_child_releases_inherited_window_lease() {
     // sweep releases it once the lock is released, once.
     native::adopt_inherited();
     assert_eq!(w.gbm_calls().len(), before);
-    native::release_requested(&mut w.dev);
+    native::release_requested(&mut w.dev, true);
     assert_eq!(w.gbm_calls()[before..], [Call::GbmReleasePending { live: WINDOW }]);
     assert!(!w.fake().owned);
     native::adopt_inherited();
-    native::release_requested(&mut w.dev);
+    native::release_requested(&mut w.dev, true);
     assert_eq!(w.gbm_calls().len(), before + 1);
     assert!(native::used_capsules_for_test().is_empty());
 }
@@ -549,8 +549,13 @@ fn pending_capsule_release_retried_by_the_next_entry() {
     assert_eq!(used.len(), 1, "still pending");
     assert_eq!(used[0].1.live, core::ptr::null_mut());
     assert_ne!(used[0].1.retired, core::ptr::null_mut());
-    // Any later entry retries it.
-    assert_eq!(gles::call(&mut w, |d, _| d.get_current_context()), NO_HANDLE);
+    // A GL entry does not retry it (Task 10 review M3): it would take
+    // libgbm's surface mutex on every GL call.
+    gles::call(&mut w, |_, _| ());
+    assert_eq!(native::used_capsules_for_test().len(), 1);
+    assert_eq!(w.gbm_calls().iter().filter(|c| matches!(c, Call::GbmReleasePending { .. })).count(), 1);
+    // The next EGL entry retries it.
+    assert_eq!(gles::call_egl(&mut w, |d, _| d.get_current_context()), NO_HANDLE);
     assert!(native::used_capsules_for_test().is_empty());
     assert_eq!(w.gbm_calls().iter().filter(|c| matches!(c, Call::GbmReleasePending { .. })).count(), 2);
 }
