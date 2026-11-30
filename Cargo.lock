@@ -994,6 +994,7 @@ name = "kandelo-gl"
 version = "0.1.0"
 dependencies = [
  "kandelo-glsl",
+ "kandelo-gpu-executor",
  "kgpu-stream",
  "wasm-posix-shared",
 ]

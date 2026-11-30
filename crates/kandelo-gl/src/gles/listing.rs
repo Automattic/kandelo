@@ -6,7 +6,10 @@
 //! and renderbuffers, what each framebuffer object has attached, which
 //! framebuffer and surface are bound, and each unit's 2D texture. It is
 //! updated from the commands themselves, in stream order, so it names
-//! executor objects, never GL ones.
+//! executor objects, never GL ones. `listing_tests` feeds the same
+//! command sequences to this model and to the executor's planning and
+//! checks they agree command by command, so a stream version that
+//! teaches the executor a command cannot leave this mirror behind.
 //!
 //! WHY list per command: a submission names the BOs it uses in its buffer
 //! table, and the kernel turns each entry into an implicit fence: a WRITE
@@ -185,8 +188,17 @@ impl Listing {
                 self.renderbuffers.insert(renderbuffer, bo);
                 out.push((bo, if self.attached(fb::RENDERBUFFER, renderbuffer) { READ | WRITE } else { READ }));
             }
-            Command::TextureImage(kgpu_stream::TextureImage { texture, .. }) => {
+            // Re-specifying a sibling ends the relation, as making it a
+            // GL-object image's sibling does (stream version 19): the
+            // executor drops the BO for both (`apply_bo`), and the driver
+            // may close the handle once the queue is empty, so no later
+            // command may list it.
+            Command::TextureImage(kgpu_stream::TextureImage { texture, .. })
+            | Command::TextureFromImage { texture, .. } => {
                 self.textures.remove(&texture);
+            }
+            Command::RenderbufferFromImage { renderbuffer, .. } => {
+                self.renderbuffers.remove(&renderbuffer);
             }
             Command::TextureCopy(kgpu_stream::TextureCopy { texture, .. }) => {
                 target(self, &mut out, READ);

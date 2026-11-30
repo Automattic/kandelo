@@ -275,3 +275,54 @@ fn dmabuf_image_pitch_and_size_checked() {
     assert!(!g.dev.log().iter().any(|c| matches!(c, Call::PrimeToHandle { .. })), "nothing imported");
     assert_ne!(create_sized(&mut g, fd, ARGB8888, 64, 64, 256), NO_HANDLE);
 }
+
+#[test]
+fn a_bo_sibling_made_a_gl_image_sibling_is_never_listed_again() {
+    // Slice review I1: making a dma-buf sibling the sibling of a GL-object
+    // image ends its BO relation (stream version 19), so once the image is
+    // destroyed and the old handle closed, binding, sampling and drawing
+    // with the texture list no BO: the kernel would answer a closed
+    // handle with ENOENT and lose the context.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    super::draw_tests::triangle(&mut g);
+    let fd = g.dev.add_dmabuf(7, false, false);
+    let dmabuf = create(&mut g, fd, ARGB8888);
+    let handle = g.drv.image(dmabuf).unwrap().handle;
+    let sibling = texture(&mut g);
+    egl_image_target(&mut g, GL_TEXTURE_2D, dmabuf, false);
+    assert_eq!(g.drv.destroy_image(&mut g.dev, DISPLAY, dmabuf), 1);
+    flush(&mut g);
+    // A GL texture's image, which `sibling` then shares.
+    let source = texture(&mut g);
+    unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    let (_, r) = egl::current().expect("current");
+    let attribs = [egl::EGL_NONE as EGLAttrib];
+    let gl_image = g.drv.create_image(&mut g.dev, DISPLAY, r.handle, crate::egl::image::EGL_GL_TEXTURE_2D as u32, source as usize, &attribs);
+    assert_ne!(gl_image, NO_HANDLE);
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, sibling)).unwrap();
+    egl_image_target(&mut g, GL_TEXTURE_2D, gl_image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(g.drv.destroy_image(&mut g.dev, DISPLAY, gl_image), 1);
+    flush(&mut g);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert_eq!(closes(&g), vec![handle], "the BO's last reference is closed");
+    let from = g.dev.log().len();
+    // Bind, set a parameter, and draw sampling unit 0.
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, 0)).unwrap();
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, sibling)).unwrap();
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST as GLint);
+    super::draw::draw_arrays(&mut g, 4 /* GL_TRIANGLES */, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let submits: Vec<_> = g.dev.log()[from..]
+        .iter()
+        .filter_map(|c| match c {
+            Call::Submit { commands, buffers, .. } => Some((commands.clone(), buffers.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(submits.iter().any(|(commands, _)| commands.iter().any(|c| matches!(c, Command::Draw { .. }))), "{submits:?}");
+    for (commands, buffers) in &submits {
+        assert!(buffers.iter().all(|b| b.access & KGPU_ACCESS_BO == 0), "{commands:?} listed {buffers:?}");
+    }
+}

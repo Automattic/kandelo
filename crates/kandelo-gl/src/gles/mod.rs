@@ -28,6 +28,8 @@ pub mod buffer;
 mod buffer_tests;
 pub mod cmdbuf;
 pub mod listing;
+#[cfg(test)]
+mod listing_tests;
 mod entry;
 pub mod draw;
 #[cfg(test)]

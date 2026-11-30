@@ -29,3 +29,8 @@ wasm-posix-shared = { path = "../shared" }
 # The GLSL ES 1.00 front end that decides compile and link status, info
 # logs and reflection for glCompileShader and glLinkProgram (slice 4a).
 kandelo-glsl = { path = "../kandelo-glsl" }
+
+[dev-dependencies]
+# The listing agreement test (gles/listing_tests.rs) checks the driver's
+# BO listing against the executor's own BO planning, command by command.
+kandelo-gpu-executor = { path = "../gpu-executor" }

@@ -499,7 +499,7 @@ fn element_buffer(g: &mut Gl, bytes: &[u8]) -> GLuint {
 }
 
 /// A program at the triangle's three vertices, from a 48-byte FLOAT buffer.
-fn triangle(g: &mut Gl) -> GLuint {
+pub(super) fn triangle(g: &mut Gl) -> GLuint {
     program(g);
     let buffer = array_buffer(g, &floats(&[0.0; 12]));
     pointer(g, 0, 4, GL_FLOAT, 0, 0);
