@@ -124,27 +124,24 @@ describe('a submission parked on a KMS out-fence', () => {
   // nothing commits before it. The GPU worker sends no vblanks here, so
   // the flip's out-fence, the BO's writer, stays pending.
   //
-  // KNOWN DEFECT (found by these tests, 2026-11-30): a caught signal never
-  // reaches a task parked in a kgpu submit. The handler does not run, the
-  // call stays parked (no EINTR without SA_RESTART), and only SIGKILL ends
-  // it. The kernel side is tested natively
-  // (`interrupted_submit_park_commits_nothing_and_reexecutes_once`); the
-  // host's blocking retry of the kgpu extension request is what fails.
-  // `it.fails` keeps the suite truthful: these turn red once it is fixed,
-  // and the marker comes off then.
-  it.fails('parked_submit_without_sa_restart_answers_eintr', async () => {
+  // Defect D1: the kgpu import's requests defer signal delivery (they are
+  // completed by the process worker's JavaScript), so the host's blocking
+  // retry never ended the park; the kernel now answers EINTR while a
+  // caught signal is pending (`interrupt_host_park`), and the program
+  // delivers it with libc's checkpoint before it looks at the answer, as
+  // the driver does.
+  it('parked_submit_without_sa_restart_answers_eintr', async () => {
     const r = await scenario('run-display-novblank', { program: '/bin/kgpu-park-signal', args: ['eintr'] }, 'webgl2');
-    // (Today the program never returns, and the fixture's 60 s exit wait
-    // throws.)
     expect(r.outputs[0], JSON.stringify(r)).toBe('parking\nhandler\nsubmit -4\n');
     expect(r.code).toBe(0);
   }, 240_000);
 
-  it.fails('parked_submit_with_sa_restart_reparks_until_sigkill', async () => {
+  it('parked_submit_with_sa_restart_answers_eintr_and_reparks_when_reissued', async () => {
     const r = await scenario('run-display-novblank', { program: '/bin/kgpu-park-signal', args: ['restart'] }, 'webgl2');
-    // The handler ran and the call was re-executed rather than answered:
-    // it parked again, until SIGKILL ended the process.
-    expect(r.outputs[0], JSON.stringify(r)).toBe('parking\nhandler\n');
+    // The import has no libc restart path, so SA_RESTART still answers
+    // -EINTR after the handler. Re-issued as the driver does, the call
+    // parks again (no `spin`, no second `submit`) until SIGKILL.
+    expect(r.outputs[0], JSON.stringify(r)).toBe('parking\nhandler\nsubmit -4\n');
     expect(r.code, JSON.stringify(r)).not.toBe(0);
     expect(r.code, JSON.stringify(r)).not.toBe(1);
   }, 240_000);

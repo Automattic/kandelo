@@ -8242,10 +8242,25 @@ storage the executor holds, not a texture of the kernel worker's
   outbox and every other submission go on. The wait is interruptible
   (Task 6 review I2, ruled 2026-11-30), as a Linux driver's CPU wait on a
   reservation is (`dma_resv_wait_timeout(intr=true)`, ending the ioctl
-  with `-ERESTARTSYS`): a caught handler ends the host's retry with
-  `EINTR`, and since nothing committed, the driver re-issues the request
-  as libdrm's `drmIoctl` does (`kgpu::retry_interrupted`). `SIGKILL` and
-  other default actions apply as at any wait. What bounds the wait is
+  with `-ERESTARTSYS`). The kernel decides it: every kgpu op that would
+  answer `EAGAIN` answers `EINTR` instead while a caught signal is
+  pending for the caller, with the targeting kernel-owned parks use
+  (`ProcessTable::interrupt_host_park`, `wait_park::signal_targets_task`).
+  WHY not the host's retry, which ends an ordinary syscall's park once it
+  dequeues a handler: the kgpu import is completed by the process
+  worker's JavaScript, not by libc's trampoline, so its requests carry
+  `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY` and no handler is ever dequeued
+  for them (defect D1, found by `kgpu-park-signal`). The signal stays
+  pending, and the driver delivers it through libc's
+  `__wasm_posix_signal_checkpoint` before it looks at the answer
+  (`kgpu::raw`), so the handler runs before the call returns, as on
+  Linux; otherwise a re-issued call would meet the same signal and
+  answer `EINTR` again. Since nothing committed, the driver then
+  re-issues the request as libdrm's `drmIoctl` does
+  (`kgpu::retry_interrupted`). The import has no libc restart path, so
+  `SA_RESTART` does not change the answer: a raw caller sees `EINTR`
+  either way, and the driver re-issues either way, as `drmIoctl` does on
+  Linux. `SIGKILL` and other default actions apply as at any wait. What bounds the wait is
   the fence: on a kgpu display machine the only foreign fences that can be
   pending are KMS out-fences, which a vblank completes, from the GPU
   worker or from the timer while the device is down (review M6); kgpu
@@ -9554,13 +9569,6 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   restarts the timeout instead. So a hang is detected late, never early;
   a host whose timers are always more than 2 s late (intensive background
   throttling) detects none.
-- **A caught signal does not reach a parked kgpu submit.** The kernel
-  parks a submission on another source's fence interruptibly (ruling
-  F18), but end to end (`kgpu-park-signal`, two `it.fails` cases in
-  `host/test/kgpu-display.test.ts`) a caught SIGUSR1 never runs its
-  handler while the submit is parked: there is no `EINTR` without
-  `SA_RESTART`, and only SIGKILL ends the park. Found 2026-11-30, not yet
-  fixed.
 - **A display machine presents nothing yet.** Its KMS effects reach the
   GPU worker as display records and its flips complete at the worker's
   vblanks (slice 5 Task 8a), but until Task 8b no frame is drawn: the

@@ -11,14 +11,22 @@
  *
  *   argv[1] "eintr":   SIGUSR1 without SA_RESTART. The raw kgpu call
  *                      answers -EINTR; it prints `submit <answer>`.
- *   argv[1] "restart": SIGUSR1 with SA_RESTART, then SIGKILL. The call is
- *                      re-executed and parks again, so the program never
- *                      prints `submit`; SIGKILL ends it.
+ *   argv[1] "restart": SIGUSR1 with SA_RESTART, then SIGKILL. The raw call
+ *                      still answers -EINTR (the import has no libc restart
+ *                      path), and the program re-issues it as the driver
+ *                      does; it parks again until SIGKILL ends it.
  *
- * The handler writes `handler` with write(2). Raw ioctls with the Linux
- * uAPI structs (wasm32 layouts) and the raw `kandelo.kgpu.v2` import, so
- * the driver's own EINTR retry (kandelo-gl `retry_interrupted`) is not in
- * the way.
+ * The import is completed by JavaScript, not libc's syscall trampoline,
+ * so the kernel leaves an interrupting signal pending (defect D1). The
+ * program delivers it at once with libc's `__wasm_posix_signal_checkpoint`,
+ * exactly as kandelo-gl's `kgpu::raw` does, so the handler runs before
+ * `submit` is printed. The handler writes `handler` with write(2). A
+ * re-issue that answers -EINTR without a new handler run would spin; the
+ * program reports that as `spin`.
+ *
+ * Raw ioctls with the Linux uAPI structs (wasm32 layouts) and the raw
+ * `kandelo.kgpu.v2` import, so the driver's own EINTR retry (kandelo-gl
+ * `retry_interrupted`) is not in the way.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -92,10 +100,23 @@ struct drm_set_client_cap { uint64_t capability, value; };
 struct drm_prime_handle { uint32_t handle, flags; int32_t fd; };
 struct dma_buf_import_sync_file { uint32_t flags; int32_t fd; };
 
+/* libc's signal checkpoint (libc/glue/channel_syscall.c). */
+void __wasm_posix_signal_checkpoint(void);
+
+static volatile sig_atomic_t handled;
+
 static void handler(int signal) {
   (void)signal;
   static const char line[] = "handler\n";
   write(1, line, sizeof line - 1);
+  handled++;
+}
+
+/* One raw kgpu call; an interrupting signal is delivered before it returns. */
+static int kgpu(void *arg, int size, int op) {
+  int r = __kandelo_kgpu_v2(arg, size, op);
+  if (r == -EINTR) __wasm_posix_signal_checkpoint();
+  return r;
 }
 
 static int fail(const char *what) {
@@ -193,7 +214,16 @@ int main(int argc, char **argv) {
     _exit(0);
   }
   printf("parking\n");
-  r = __kandelo_kgpu_v2(&submit, sizeof submit, KGPU2_OP_SUBMIT);
+  r = kgpu(&submit, sizeof submit, KGPU2_OP_SUBMIT);
   printf("submit %d\n", r);
-  return r == -EINTR ? 0 : 1;
+  if (!restart) return r == -EINTR && handled == 1 ? 0 : 1;
+  /* Re-issue as the driver does (drmIoctl's loop); each -EINTR must have
+   * run a handler, or the loop spins on a signal never delivered. */
+  while (r == -EINTR) {
+    sig_atomic_t before = handled;
+    r = kgpu(&submit, sizeof submit, KGPU2_OP_SUBMIT);
+    if (r == -EINTR && handled == before) { printf("spin\n"); return 1; }
+  }
+  printf("submit %d\n", r);
+  return 1;
 }
