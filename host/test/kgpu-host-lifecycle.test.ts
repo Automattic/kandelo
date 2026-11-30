@@ -763,6 +763,74 @@ describe("WebGL 2 backend", () => {
     expect(reachedDefault).toEqual([]);
   });
 
+  it("refused_bind_between_presents_changes_and_reads_no_frame", () => {
+    // Task 8b review M7: a run's refused bind, clear, draw and read
+    // between two presents neither changes a presented frame nor reads
+    // one back. The double has no default framebuffer to hold pixels, so
+    // the frame is checked by what reaches it: only `present` binds it,
+    // every call `present` makes with it bound is the same for both
+    // frames, and nothing else runs while it is bound.
+    const { context, gl, made, reachedDefault } = sentinelDouble();
+    let taken = 0;
+    Object.assign(context.canvas!, { width: 0, height: 0, transferToImageBitmap: () => ({ frame: ++taken }) });
+    /** Every call made while GL's draw or read binding is the default
+     * framebuffer, with its arguments. */
+    const onDefault: string[] = [];
+    const inner = gl as Record<string, (...args: unknown[]) => unknown>;
+    for (const name of ["clear", "drawArrays", "drawElements", "readPixels", "uniform1iv", "uniform2iv", "uniform4iv",
+      "bindTexture", "bindSampler", "useProgram", "viewport", "colorMask", "disable"]) {
+      const call = inner[name]!.bind(gl);
+      inner[name] = (...args: unknown[]) => {
+        const { drawFramebuffer, readFramebuffer } = gl.bindings();
+        if (drawFramebuffer === null || readFramebuffer === null) {
+          onDefault.push(`${name}(${args.map(a => (ArrayBuffer.isView(a) ? `[${Array.from(a as Int32Array)}]` : typeof a === "object" ? "obj" : String(a))).join(",")})`);
+        }
+        return call(...args);
+      };
+    }
+    const backend = createWebgl2Backend(context, () => {}, { display: true });
+    const frame = {
+      source: 0, sourceArg: 0, src: [0, 0, 4, 4] as [number, number, number, number], mode: [4, 4] as [number, number],
+      cursor: 0, cursorBo: 0, cursorRect: [0, 0, 0, 0] as [number, number, number, number], gamma: false,
+      display: [4, 4] as [number, number], viewport: [0, 0, 4, 4] as [number, number, number, number],
+    };
+    const present = () => {
+      onDefault.length = 0;
+      expect(backend.present(frame)).toBe(1);
+      while (gl.getError() !== 0); // the double cannot draw into the default framebuffer
+      expect(gl.bindings().drawFramebuffer).not.toBe(null);
+      return { frame: backend.takeFrame(), calls: [...onDefault] };
+    };
+    const first = present();
+    expect(first.frame?.bitmap).toEqual({ frame: 1 });
+    expect(first.calls.some(call => call.startsWith("drawArrays("))).toBe(true);
+    reachedDefault.length = 0;
+    onDefault.length = 0;
+    // A context's run: its surface's framebuffer goes away under the
+    // backend between runs (every real deletion goes through the backend,
+    // which binds the sentinel), so the bind is refused, then a clear, a
+    // draw and a read.
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createSurface(1, 1, 4, 4, 0, 0)).toBe(0);
+    backend.bindSurface(1, 1);
+    backend.releaseBindings();
+    gl.deleteFramebuffer(made.at(-1));
+    backend.clearColor(1, 1, 0, 0, 1);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    backend.draw(1, 4, 0, 3);
+    const out = new Uint8Array(4 * 4 * 4);
+    backend.readPixels(1, 0, 0, 4, 4, out);
+    expect(backend.getError()).toBe(0x0502);
+    backend.forgetState();
+    backend.releaseBindings();
+    expect(out.every(b => b === 0)).toBe(true);
+    expect(reachedDefault).toEqual([]);
+    expect(onDefault).toEqual([]);
+    const second = present();
+    expect(second.frame?.bitmap).toEqual({ frame: 2 });
+    expect(second.calls).toEqual(first.calls);
+  });
+
   it("bo_storage_is_zeroed_device_storage_left_unbound", () => {
     // Slice 5 ruling G9: an RGBA8 or RGB8 texture per kgpu BO, zeroed, in
     // no context's table, and never left bound for a context run.
