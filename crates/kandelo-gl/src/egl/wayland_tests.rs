@@ -612,12 +612,14 @@ fn fork_mid_release_drops_the_reference_once() {
 }
 
 #[test]
-fn compositor_reads_client_frame_while_client_writes_next() {
-    // Task 9 review M6, F19 on Wayland: a compositor context samples the
-    // client's committed front through an EGLImage (READ) and renders into
-    // its own frame (WRITE), while the client renders its next front
-    // (WRITE). Neither submission lists the other's write target, so their
-    // implicit fences never serialize one on the other's reads.
+fn client_next_frame_does_not_list_its_committed_front() {
+    // Task 9 review M6, F19 on Wayland, the client's half: while a
+    // compositor samples the client's committed front, the client renders
+    // its next front (WRITE) and does not list the committed one, so its
+    // implicit fences never wait on the compositor's read. No compositor
+    // context is modeled here (Task 10 review M7): the compositor's READ
+    // listing is Task 9's sibling listing, and the whole exchange is
+    // egl_wayland_client_presents_through_a_compositor (Node).
     let (mut l, dpy, _, s) = L::current();
     gles::clear(&mut l, GL_COLOR_BUFFER_BIT);
     assert_eq!(l.swap(dpy, s), T);
