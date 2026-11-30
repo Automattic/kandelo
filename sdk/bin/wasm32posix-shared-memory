@@ -2,8 +2,13 @@
 # Explicit native build-machine post-link tool for the opt-in trusted memory group.
 set -euo pipefail
 : "${KANDELO_DEV_SHELL_TOOL_PATH:?run through scripts/dev-shell.sh}"
+side=0
+if [ "${1:-}" = --side-module ]; then
+    side=1
+    shift
+fi
 if [ "$#" -ne 3 ] || [ "$2" != -o ]; then
-    echo 'usage: wasm32posix-shared-memory INPUT.wasm -o OUTPUT.wasm' >&2
+    echo 'usage: wasm32posix-shared-memory [--side-module] INPUT.wasm -o OUTPUT.wasm' >&2
     exit 2
 fi
 self="$0"
@@ -53,7 +58,11 @@ if wasm_imports_kernel_fork "$stage/program.wasm" && ! wasm_has_complete_fork_in
 fi
 wasm_require_fork_instrumentation_if_needed "$stage/program.wasm"
 (cd "$repo" && bash scripts/build-shared-memory-helpers.sh "$stage") >&2
-"$translator" "$stage/program.wasm" --helpers "$stage/helpers.wasm" --abi-digest "$digest" -o "$stage/virtual.wasm" > "$stage/report.json"
+translator_args=("$stage/program.wasm" --helpers "$stage/helpers.wasm" --abi-digest "$digest" -o "$stage/virtual.wasm")
+if [ "$side" -eq 1 ]; then
+    translator_args+=(--side-module)
+fi
+"$translator" "${translator_args[@]}" > "$stage/report.json"
 # The translator validates its final bytes with the pinned wasmparser before
 # returning. Keep that single executable validator; the helper-only WABT check
 # does not define the SDK executable's exception/table feature set.
