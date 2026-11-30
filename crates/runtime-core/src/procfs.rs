@@ -376,6 +376,9 @@ pub fn generate_stat(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
     // value from field 19; field 18 is the scheduler priority.  Kandelo does
     // not have a host CPU scheduler, but exposing the stored POSIX nice value
     // in the Linux-compatible procfs slot is observable process metadata.
+    //
+    // vsize and rss stay zero. This fixed record cannot say "unavailable",
+    // and those slots are not the /proc/<pid>/status resident measurement.
     let priority = 20 + proc.nice;
     crate::IoBuffer::formatted(format_args!(
         "{} ({}) {} {} {} {} 0 0 0 0 0 0 0 0 0 0 0 {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
@@ -395,10 +398,122 @@ impl core::fmt::Display for SupplementaryGroups<'_> {
     }
 }
 
+/// One address-space measurement shared by every procfs view.
+///
+/// Grouped memory reports the published linear extent and the resident PTE
+/// count, both converted from 65536-byte pages to 1024-byte kB. Ordinary
+/// linear memory has no frame table, so a live process says `unavailable`
+/// rather than a zero that would mean an empty address space. A zombie whose
+/// grouped image is already gone reports `0 kB`.
+enum ResidentReport {
+    Unavailable,
+    Absent,
+    Measured { virtual_pages: u32, resident_pages: u32 },
+}
+
+enum StatusQuantity {
+    Kib(u32),
+    Unavailable,
+}
+
+impl StatusQuantity {
+    fn zero() -> Self { Self::Kib(0) }
+    fn pages(pages: u32) -> Result<Self, Errno> {
+        // PAGE_BYTES / 1024. Both factors are constants and the product fits.
+        Ok(Self::Kib(pages.checked_mul(64).ok_or(Errno::EOVERFLOW)?))
+    }
+}
+
+impl core::fmt::Display for StatusQuantity {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Kib(kib) => write!(formatter, "{kib} kB"),
+            Self::Unavailable => formatter.write_str("unavailable"),
+        }
+    }
+}
+
+fn report_without_group(state: crate::process::ProcessState) -> ResidentReport {
+    match state {
+        crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo => ResidentReport::Absent,
+        crate::process::ProcessState::Running | crate::process::ProcessState::Stopped => ResidentReport::Unavailable,
+    }
+}
+
+fn resident_report(
+    pid: u32,
+    generation: u64,
+    state: crate::process::ProcessState,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<ResidentReport, Errno> {
+    #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
+    {
+        let _ = (pid, generation, host);
+        Ok(report_without_group(state))
+    }
+    #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
+    {
+        wasm_resident_report(pid, generation, state, host)
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
+fn wasm_resident_report(
+    pid: u32,
+    generation: u64,
+    state: crate::process::ProcessState,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<ResidentReport, Errno> {
+    // SAFETY: status text is generated on the serialized kernel entry, the
+    // same reborrow procfs already uses for the process table.
+    let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups_ref();
+    let Some(group) = groups.image_group(pid, generation) else {
+        return Ok(report_without_group(state));
+    };
+    let storage = match groups.storage(group) {
+        Ok(storage) => storage,
+        Err(Errno::ENOENT) => return Err(Errno::EIO),
+        Err(error) => return Err(error),
+    };
+    let host = host.ok_or(Errno::EIO)?;
+    let resource = storage.resource();
+    match storage.resident_address_bytes(
+        &crate::memory_group::physical::HostMemory { resource, host },
+        pid,
+        generation,
+    ) {
+        Ok(pages) => Ok(ResidentReport::Measured {
+            virtual_pages: pages.virtual_pages,
+            resident_pages: pages.resident_pages,
+        }),
+        // The ledger image exists but its page table is not published yet.
+        Err(Errno::ESRCH) => Err(Errno::EAGAIN),
+        Err(error) => Err(error),
+    }
+}
+
+fn status_quantities(report: ResidentReport) -> Result<(StatusQuantity, StatusQuantity), Errno> {
+    Ok(match report {
+        // Ordinary VmSize remains the historical placeholder. It is not a
+        // measured extent, and rewriting it would change every process.
+        ResidentReport::Unavailable => (StatusQuantity::zero(), StatusQuantity::Unavailable),
+        ResidentReport::Absent => (StatusQuantity::zero(), StatusQuantity::zero()),
+        ResidentReport::Measured { virtual_pages, resident_pages } => {
+            (StatusQuantity::pages(virtual_pages)?, StatusQuantity::pages(resident_pages)?)
+        }
+    })
+}
+
 /// Generate /proc/<pid>/status content.
 pub fn generate_status(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
+    generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, None)?)
+}
+
+fn generate_status_with(proc: &Process, report: ResidentReport) -> Result<crate::IoBuffer<u8>, Errno> {
     let name = process_name(proc);
     let groups = SupplementaryGroups(proc.supplementary_groups());
+    let (vm_size, vm_rss) = status_quantities(report)?;
 
     let state_str = match proc.state {
         crate::process::ProcessState::Running => "R (running)",
@@ -419,7 +534,8 @@ pub fn generate_status(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
          Gid:\t{}\t{}\t{}\t{}\n\
          Groups:\t{}\n\
          FDSize:\t{}\n\
-         VmSize:\t0 kB\n\
+         VmSize:\t{vm_size}\n\
+         VmRSS:\t{vm_rss}\n\
          Threads:\t{}\n\
          SigPnd:\t{:016x}\n\
          SigBlk:\t{:016x}\n",
@@ -797,6 +913,7 @@ pub fn procfs_open(
     entry: &ProcfsEntry,
     resolved_path: Vec<u8>,
     oflags: u32,
+    host: Option<&mut dyn crate::process::HostIO>,
 ) -> Result<i32, Errno> {
     use crate::ofd::FileType;
     use wasm_posix_shared::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
@@ -844,7 +961,7 @@ pub fn procfs_open(
     // Regular file: generate one snapshot backing per open file description.
     let object_id = regular_file_object_id(entry).ok_or(Errno::EINVAL)?;
     proc.open_descriptor(FileType::Regular, status_flags, &resolved_path, fd_flags, |proc, description| {
-        let content = generate_content(proc, entry)?;
+        let content = generate_content(proc, entry, host)?;
         let index = crate::descriptor_backing::with_procfs_bufs(|table| {
             table.try_alloc(crate::descriptor_backing::ProcfsBacking::new(content))
         })?;
@@ -854,7 +971,11 @@ pub fn procfs_open(
 }
 
 /// Generate content for a procfs regular file entry.
-pub(crate) fn generate_content(proc: &Process, entry: &ProcfsEntry) -> Result<crate::IoBuffer<u8>, Errno> {
+pub(crate) fn generate_content(
+    proc: &Process,
+    entry: &ProcfsEntry,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<crate::IoBuffer<u8>, Errno> {
     match entry {
         ProcfsEntry::Stat(pid)
         | ProcfsEntry::Status(pid)
@@ -865,7 +986,7 @@ pub(crate) fn generate_content(proc: &Process, entry: &ProcfsEntry) -> Result<cr
             if *pid == proc.pid {
                 match entry {
                     ProcfsEntry::Stat(_) => generate_stat(proc),
-                    ProcfsEntry::Status(_) => generate_status(proc),
+                    ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)?),
                     ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
                     ProcfsEntry::Environ(_) => generate_environ(proc),
                     ProcfsEntry::Maps(_) => generate_maps(proc),
@@ -874,7 +995,7 @@ pub(crate) fn generate_content(proc: &Process, entry: &ProcfsEntry) -> Result<cr
             } else {
                 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
                 {
-                    crate::procfs::procfs_generate_for_pid(*pid, entry)
+                    crate::procfs::procfs_generate_for_pid(*pid, entry, host)
                 }
                 #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
                 {
@@ -889,11 +1010,11 @@ pub(crate) fn generate_content(proc: &Process, entry: &ProcfsEntry) -> Result<cr
             } else {
                 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
                 {
-                    crate::procfs::procfs_generate_for_pid(*pid, entry)
+                    crate::procfs::procfs_generate_for_pid(*pid, entry, host)
                 }
                 #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
                 {
-                    let _ = fd;
+                    let _ = (fd, host);
                     Err(Errno::ENOENT)
                 }
             }
@@ -1358,12 +1479,16 @@ pub fn procfs_all_pids() -> Result<crate::IoBuffer<u32>, Errno> {
 /// Generate procfs content for a foreign process (cross-process access).
 /// Returns None if the pid doesn't exist or is the current process
 /// (caller should use the local Process for self-access).
-pub fn procfs_generate_for_pid(pid: u32, entry: &ProcfsEntry) -> Result<crate::IoBuffer<u8>, Errno> {
+pub fn procfs_generate_for_pid(
+    pid: u32,
+    entry: &ProcfsEntry,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<crate::IoBuffer<u8>, Errno> {
     let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
     let proc = table.get(pid).ok_or(Errno::ENOENT)?;
     match entry {
         ProcfsEntry::Stat(_) => generate_stat(proc),
-        ProcfsEntry::Status(_) => generate_status(proc),
+        ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)?),
         ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
         ProcfsEntry::Environ(_) => generate_environ(proc),
         ProcfsEntry::Maps(_) => generate_maps(proc),
@@ -1640,6 +1765,19 @@ mod tests {
         assert!(status_str.contains("Pid:\t1\n"));
         assert!(status_str.contains("Umask:\t0022\n"));
         assert!(status_str.contains("SigPnd:\t0000000001000002\n"));
+        assert!(status_str.contains("VmSize:\t0 kB\n"));
+        assert!(status_str.contains("VmRSS:\tunavailable\n"));
+
+        proc.state = crate::process::ProcessState::Exited;
+        let zombie = generate_status(&proc).unwrap();
+        let zombie = core::str::from_utf8(&zombie).unwrap();
+        assert!(zombie.contains("VmRSS:\t0 kB\n"));
+        assert!(zombie.contains("VmSize:\t0 kB\n"));
+
+        let measured = generate_status_with(&proc, ResidentReport::Measured { virtual_pages: 5, resident_pages: 3 }).unwrap();
+        let measured = core::str::from_utf8(&measured).unwrap();
+        assert!(measured.contains("VmSize:\t320 kB\n"));
+        assert!(measured.contains("VmRSS:\t192 kB\n"));
     }
 
     #[test]
@@ -1680,7 +1818,7 @@ mod tests {
     #[test]
     fn test_generate_mounts_content() {
         let proc = Process::new(1);
-        let mounts = generate_content(&proc, &ProcfsEntry::Mounts).unwrap();
+        let mounts = generate_content(&proc, &ProcfsEntry::Mounts, None).unwrap();
         let mounts_str = core::str::from_utf8(&mounts).unwrap();
         assert!(mounts_str.contains("kandelo-root / kandelo-vfs rw"));
         assert!(mounts_str.contains("proc /proc proc rw,nosuid,nodev,noexec 0 0"));
@@ -1693,7 +1831,7 @@ mod tests {
         assert!(mounts_str.contains("kandelo-exchange /run/kandelo/exchange kandelo-exchange rw,nosuid 0 0\n"));
         assert_eq!(mounts_str.lines().count(), 8);
 
-        let mountinfo = generate_content(&proc, &ProcfsEntry::PidMountinfo(1)).unwrap();
+        let mountinfo = generate_content(&proc, &ProcfsEntry::PidMountinfo(1), None).unwrap();
         let mountinfo_str = core::str::from_utf8(&mountinfo).unwrap();
         assert!(mountinfo_str.contains(" - kandelo-vfs kandelo-root "));
         assert!(mountinfo_str.starts_with("1 0 0:471040 / / rw"));
@@ -1936,13 +2074,13 @@ mod tests {
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         {
             let _limit = crate::io_buffer::test_budget(held);
-            assert_eq!(procfs_open(&mut proc, &ProcfsEntry::Stat(81_120), b"/proc/81120/stat".to_vec(), 0), Err(Errno::ENOMEM));
+            assert_eq!(procfs_open(&mut proc, &ProcfsEntry::Stat(81_120), b"/proc/81120/stat".to_vec(), 0, None), Err(Errno::ENOMEM));
             assert_eq!(proc.fd_table.iter().count(), 3);
             assert_eq!(proc.ofd_table.iter().count(), 3);
             assert_eq!(proc.ofd_table.reserved_count(), 0);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
         }
-        let fd = procfs_open(&mut proc, &ProcfsEntry::Stat(81_120), b"/proc/81120/stat".to_vec(), 0).unwrap();
+        let fd = procfs_open(&mut proc, &ProcfsEntry::Stat(81_120), b"/proc/81120/stat".to_vec(), 0, None).unwrap();
         let mut host = crate::process::test_host::NoopHost;
         crate::syscalls::sys_close(&mut proc, &mut host, fd).unwrap();
     }
@@ -1953,7 +2091,7 @@ mod tests {
         proc.argv.try_push(&b"test".to_vec()).unwrap();
 
         let entry = ProcfsEntry::Stat(1);
-        let fd = procfs_open(&mut proc, &entry, b"/proc/1/stat".to_vec(), 0).unwrap();
+        let fd = procfs_open(&mut proc, &entry, b"/proc/1/stat".to_vec(), 0, None).unwrap();
         assert!(fd >= 0);
 
         // Verify OFD has procfs buf handle
@@ -2077,7 +2215,7 @@ mod tests {
         assert!(!entry.is_symlink());
         assert_ne!(regular_file_object_id(&entry), regular_file_object_id(&ProcfsEntry::KandeloFilesystemMemory));
         let process = crate::process::Process::new(1);
-        let report = generate_content(&process, &entry).unwrap();
+        let report = generate_content(&process, &entry, None).unwrap();
         assert!(report.starts_with(b"version 1\ntotal "));
         let entries = dir_entries(&process, b"/proc/kandelo", &[]).unwrap();
         assert!(entries.iter().any(|(name, _, _)| name.as_slice() == b"shared_mapping_failures"));
@@ -2092,7 +2230,7 @@ mod tests {
         assert!(!entry.is_symlink());
         assert_ne!(regular_file_object_id(&entry), regular_file_object_id(&ProcfsEntry::KandeloWritebackLosses));
         let process = crate::process::Process::new(1);
-        let report = generate_content(&process, &entry).unwrap();
+        let report = generate_content(&process, &entry, None).unwrap();
         let text = core::str::from_utf8(&report).unwrap();
         assert!(text.starts_with("version 1\nunits admission_credits\nlifetime kernel\naggregate current="));
         for owner in ["namespace", "journal", "journal_writeback", "io", "io_writeback"] {
@@ -2160,7 +2298,7 @@ mod tests {
         let entry = match_procfs(b"/proc/kandelo/writeback_losses", 1).expect("path resolves");
 
         let read_report = |entry: &ProcfsEntry| -> String {
-            String::from_utf8(generate_content(&proc, entry).expect("readable").as_slice().to_vec())
+            String::from_utf8(generate_content(&proc, entry, None).expect("readable").as_slice().to_vec())
                 .expect("ASCII report")
         };
 

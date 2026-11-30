@@ -735,6 +735,10 @@ impl ProcessTable {
     pub fn memory_groups(&mut self) -> &mut crate::memory_group::MemoryGroups {
         &mut self.memory_groups
     }
+
+    pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
+        &self.memory_groups
+    }
     /// Seal admission and stop one current member selected by the actual
     /// group/image ledger. The returned PID requests native notification only;
     /// execution fences, reference retirement and physical reuse stay with

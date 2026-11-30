@@ -370,7 +370,7 @@ keeps programs as lazy files the capture cannot fetch, so a script's
 interpreter is named too (`composer-docs` names bash for its `#!/bin/sh`
 launcher). `redis-docs` is a typical example. `lsof-docs` is a special
 case: lsof is Kandelo's own implementation, and its page is written for
-it.
+it. `proc-docs` is the same kind of page, for the kernel's `/proc` files.
 
 Kandelo's own commands get their pages the same way, from `--help` that
 Kandelo writes for them. Each answers `--help` on standard output with a

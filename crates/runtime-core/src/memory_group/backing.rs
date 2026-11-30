@@ -210,7 +210,7 @@ impl MemoryGroups {
         Ok(lease.serial)
     }
 
-    fn storage(&self, group: MemoryGroupId) -> Result<&Storage, Errno> {
+    pub(crate) fn storage(&self, group: MemoryGroupId) -> Result<&Storage, Errno> {
         self.groups
             .get(&group.0)
             .ok_or(Errno::ENOENT)?
