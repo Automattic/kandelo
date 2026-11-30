@@ -287,6 +287,7 @@ const DISPLAY_SCANOUT: u32 = 1;
 const DISPLAY_DARK: u32 = 2;
 const DISPLAY_GAMMA: u32 = 3;
 const DISPLAY_CURSOR: u32 = 4;
+const DISPLAY_CLOCK: u32 = 5;
 const SCANOUT_KGPU: u32 = 1;
 const SCANOUT_CPU: u32 = 2;
 
@@ -316,6 +317,7 @@ pub enum ScanoutSource {
 /// Dark     { op 2, crtc }                                              8
 /// Gamma    { op 3, crtc, entries (0 | 256), lut [u16; 768] }        1548
 /// Cursor   { op 4, crtc, buffer, width, height, x, y, hot_x, hot_y }  36
+/// Clock    { op 5, crtc, on (0 | 1) }                                  12
 /// ```
 ///
 /// A kgpu scanout's `fourcc`, `pitch` and `offset` are 0: device storage
@@ -338,12 +340,21 @@ pub enum DisplayOp {
     /// The cursor plane: its image (`buffer`, or `DISPLAY_BUFFER_NONE`
     /// when hidden), size, position and hotspot.
     Cursor { crtc: u32, buffer: u32, width: u32, height: u32, x: i32, y: i32, hot_x: i32, hot_y: i32 },
+    /// Whether the kernel needs the GPU worker's vblanks (Task 8a review
+    /// M4): while the CRTC is lit (Linux's vblank counter runs only then)
+    /// or a commit is pending. The worker's clock runs while this is on
+    /// or a record is still to be applied.
+    Clock { crtc: u32, on: bool },
 }
 
 impl DisplayOp {
     pub fn crtc(&self) -> u32 {
         match *self {
-            Self::Scanout { crtc, .. } | Self::Dark { crtc } | Self::Gamma { crtc, .. } | Self::Cursor { crtc, .. } => crtc,
+            Self::Scanout { crtc, .. }
+            | Self::Dark { crtc }
+            | Self::Gamma { crtc, .. }
+            | Self::Cursor { crtc, .. }
+            | Self::Clock { crtc, .. } => crtc,
         }
     }
 
@@ -375,6 +386,10 @@ impl DisplayOp {
                 words[..9].copy_from_slice(&[DISPLAY_CURSOR, crtc, buffer, width, height, x as u32, y as u32, hot_x as u32, hot_y as u32]);
                 9
             }
+            Self::Clock { crtc, on } => {
+                words[..3].copy_from_slice(&[DISPLAY_CLOCK, crtc, u32::from(on)]);
+                3
+            }
         };
         for (i, w) in words[..n].iter().enumerate() {
             out[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
@@ -398,6 +413,7 @@ impl DisplayOp {
             DISPLAY_DARK => 8,
             DISPLAY_GAMMA => DISPLAY_OP_MAX_SIZE,
             DISPLAY_CURSOR => 36,
+            DISPLAY_CLOCK => 12,
             _ => return None,
         };
         if bytes.len() != size {
@@ -425,6 +441,11 @@ impl DisplayOp {
                     _ => return None,
                 }
             }
+            DISPLAY_CLOCK => match w(2)? {
+                0 => Self::Clock { crtc, on: false },
+                1 => Self::Clock { crtc, on: true },
+                _ => return None,
+            },
             _ => Self::Cursor {
                 crtc,
                 buffer: w(2)?,
@@ -1291,6 +1312,8 @@ mod tests {
             DisplayOp::Gamma { crtc: 1, lut: None },
             DisplayOp::Cursor { crtc: 1, buffer: 1, width: 64, height: 64, x: -3, y: 7, hot_x: 2, hot_y: 5 },
             DisplayOp::Cursor { crtc: 1, buffer: DISPLAY_BUFFER_NONE, width: 0, height: 0, x: 10, y: 20, hot_x: 0, hot_y: 0 },
+            DisplayOp::Clock { crtc: 1, on: true },
+            DisplayOp::Clock { crtc: 1, on: false },
         ];
         for op in ops {
             let mut out = [0u8; DISPLAY_OP_MAX_SIZE];
@@ -1328,6 +1351,10 @@ mod tests {
         let mut bad = out;
         bad[20] = 1;
         assert_eq!(DisplayOp::decode(&bad[..n]), None, "an entry with size 0");
+        let n = DisplayOp::Clock { crtc: 1, on: true }.encode(&mut out);
+        let mut bad = out;
+        bad[8] = 2;
+        assert_eq!(DisplayOp::decode(&bad[..n]), None, "clock state");
     }
 
     /// A payload follows the buffers, padded to 4 bytes, and only the

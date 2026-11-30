@@ -1413,7 +1413,9 @@ struct Run {
 /// one (Task 3 review M7).
 /// 7: display records answer nothing from `ge_handle`, and `ge_vblank`
 /// answers the `Vblank` completion that covers them (Task 8a).
-pub const GE_INTERFACE_VERSION: u32 = 7;
+/// 8: `ge_clock`, whether the shell's vblank clock must run (Task 8a
+/// review M4).
+pub const GE_INTERFACE_VERSION: u32 = 8;
 
 /// The one CRTC display records name (the kernel's `dri::kms::CRTC_ID`).
 pub const DISPLAY_CRTC: u32 = 1;
@@ -1497,6 +1499,8 @@ pub struct Display {
     /// The color stage's LUT: 256 red entries, then green, then blue.
     pub gamma: Option<Vec<u16>>,
     pub cursor: Option<Cursor>,
+    /// Whether the kernel needs vblanks (`DisplayOp::Clock`).
+    pub clock: bool,
 }
 
 /// One display record received and not yet applied: its op, with the
@@ -1580,7 +1584,7 @@ impl<B: Backend> Executor<B> {
             persistent: 0,
             ceiling: PERSISTENT_CEILING,
             bos: BTreeMap::new(),
-            display: Display { scanout: None, src: [0; 4], mode: [0; 2], gamma: None, cursor: None },
+            display: Display { scanout: None, src: [0; 4], mode: [0; 2], gamma: None, cursor: None, clock: false },
             display_pending: Vec::new(),
             display_seq: 0,
             display_applied: 0,
@@ -1690,6 +1694,7 @@ impl<B: Backend> Executor<B> {
                 DisplayOp::Cursor { width, height, x, y, hot_x, hot_y, .. } => {
                     self.display.cursor = pending.source.map(|image| Cursor { image, width, height, x, y, hot_x, hot_y });
                 }
+                DisplayOp::Clock { on, .. } => self.display.clock = on,
             }
         }
         Completion {
@@ -1700,6 +1705,16 @@ impl<B: Backend> Executor<B> {
             aux: 0,
             time_us,
         }
+    }
+
+    /// Whether the shell's vblank clock must run (Task 8a review M4): while
+    /// the kernel says it needs vblanks (`DisplayOp::Clock`, decided from
+    /// the CRTC being lit or a commit pending), or a received display
+    /// record still waits for the vblank that applies it. Otherwise a
+    /// display machine with a dark CRTC (a GL-only program) pays nothing
+    /// per frame.
+    pub fn clock_wanted(&self) -> bool {
+        self.display.clock || !self.display_pending.is_empty()
     }
 
     /// The bytes every live context's tables are accounted at (Ruling F9).

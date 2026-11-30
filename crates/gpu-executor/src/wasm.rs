@@ -843,6 +843,13 @@ pub extern "C" fn ge_vblank(time_us: u64, out_ptr: u32, cap: u32) -> i32 {
     }
 }
 
+/// Whether the shell's vblank clock must run (`Executor::clock_wanted`):
+/// 1 or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_clock() -> u32 {
+    u32::from(unsafe { &*EXECUTOR.0.get() }.clock_wanted())
+}
+
 /// Whether the shell must poll again (`Executor::pending`).
 #[unsafe(no_mangle)]
 pub extern "C" fn ge_pending() -> u32 {

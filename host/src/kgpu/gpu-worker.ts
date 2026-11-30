@@ -100,7 +100,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 7;
+const GE_INTERFACE_VERSION = 8;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -117,6 +117,7 @@ interface ExecutorExports {
   ge_poll(outPtr: number, cap: number): number;
   ge_pending(): number;
   ge_vblank(timeUs: bigint, outPtr: number, cap: number): number;
+  ge_clock(): number;
 }
 
 function validInit(message: unknown): message is GpuWorkerInit {
@@ -178,8 +179,9 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
     init.port.onmessage = () => shell.pump();
     report({ type: GPU_WORKER_READY });
     // Records forwarded before the worker was listening are already queued.
+    // On a display machine the pump also starts the vblank clock once the
+    // executor wants it (`ge_clock`).
     shell.pump();
-    if (init.display === true && init.testHooks?.stopVblanks !== true) shell.startVblanks();
   } catch (error) {
     fail(error);
   }
@@ -627,6 +629,17 @@ export class GpuShell {
     clock.start();
   }
 
+  /** Run the vblank clock exactly while the executor says it is needed
+   * (`ge_clock`: the kernel's `DisplayOp::Clock`, or a display record still
+   * to apply; Task 8a review M4). Rust decides; the shell only starts and
+   * stops the clock, so a display machine whose CRTC is dark costs no
+   * executor call, doorbell or kernel entry per frame. */
+  #syncClock(): void {
+    if (this.init.display !== true || this.init.testHooks?.stopVblanks === true) return;
+    if (this.#exports!.ge_clock() !== 0) this.startVblanks();
+    else this.stopVblanks();
+  }
+
   /** Stop the vblank clock: the worker failed, or is being retired. */
   stopVblanks(): void {
     this.#vblankClock?.stop();
@@ -665,7 +678,10 @@ export class GpuShell {
     this.#pumping = true;
     try {
       work();
-      if (!this.#rendererLost) this.#armPoll();
+      if (!this.#rendererLost) {
+        this.#armPoll();
+        this.#syncClock();
+      }
     } catch (error) {
       // The executor or a backend threw (a trap, or a renderer fault): its
       // state can no longer be trusted, so stop and let KgpuHost terminate

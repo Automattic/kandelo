@@ -4303,6 +4303,28 @@ fn kgpu_cursor_applies_without_fault() {
 }
 
 #[test]
+fn clock_runs_while_told_or_a_record_waits() {
+    // Task 8a review M4: the shell's vblank clock runs while the kernel
+    // says it needs vblanks, or a received record waits for the vblank
+    // that applies it (a Dark that turns the clock off still needs one).
+    use wasm_posix_shared::kgpu::DisplayOp;
+    let mut exec = recording();
+    with_bos(&mut exec, &[3]);
+    assert!(!exec.clock_wanted(), "a new executor needs no vblanks");
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[3]), &[]), None);
+    assert!(exec.clock_wanted(), "a record waits");
+    assert_eq!(exec.handle_record(&display_record(2, DisplayOp::Clock { crtc: 1, on: true }, &[]), &[]), None);
+    exec.vblank(100);
+    assert!(exec.clock_wanted(), "told on");
+    assert_eq!(exec.handle_record(&display_record(3, DisplayOp::Dark { crtc: 1 }, &[]), &[]), None);
+    assert_eq!(exec.handle_record(&display_record(4, DisplayOp::Clock { crtc: 1, on: false }, &[]), &[]), None);
+    assert!(exec.clock_wanted(), "the records still wait");
+    exec.vblank(116);
+    assert!(!exec.clock_wanted());
+    assert!(!exec.device_faulted());
+}
+
+#[test]
 fn vblank_reports_highest_applied_seq() {
     let mut exec = recording();
     with_bos(&mut exec, &[3]);

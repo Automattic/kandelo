@@ -21,18 +21,15 @@ struct Display<H: HostIO> {
     f: Fixture<H>,
     m: MockHostIO,
     card: i32,
-    _master: std::sync::MutexGuard<'static, ()>,
 }
 
-fn machine() -> (std::sync::MutexGuard<'static, ()>, DisplayGuard, Display<impl HostIO>) {
-    let master = crate::dri::master::lock_for_test();
-    kms::reset_for_test();
-    let (registry, guard) = display();
+fn machine() -> ((), Locked, Display<impl HostIO>) {
+    let locked = display();
     let mut f = grouped();
     let mut m = MockHostIO::new();
     m.cursor_supported = true;
     let card = kms_master_card0(f.table.get_mut(f.pid).unwrap(), &mut m);
-    (registry, guard, Display { f, m, card, _master: master })
+    ((), locked, Display { f, m, card })
 }
 
 impl<H: HostIO> Display<H> {
@@ -92,8 +89,14 @@ impl<H: HostIO> Display<H> {
         out
     }
 
+    /// The display records `ring` takes, without the vblank clock's
+    /// (`DisplayOp::Clock`, which `vblank_clock_follows_crtc_and_pending_commits`
+    /// pins).
     fn displays(&mut self) -> Vec<(u64, DisplayOp, Vec<(u32, u32)>)> {
-        self.ring().into_iter().filter_map(|(_, seqno, op, buffers)| op.map(|op| (seqno, op, buffers))).collect()
+        self.ring().into_iter()
+            .filter_map(|(_, seqno, op, buffers)| op.map(|op| (seqno, op, buffers)))
+            .filter(|(_, op, _)| !matches!(op, DisplayOp::Clock { .. }))
+            .collect()
     }
 
     /// The executor's `Vblank` completion, reporting `applied`.
@@ -145,7 +148,8 @@ fn display_machine_queues_scanout_not_host_import() {
     let displays = d.displays();
     assert_eq!(displays, vec![(1, scanout(0), vec![(BO_READ, bo)])], "one scanout record, listing its BO");
     d.flip(fb).unwrap();
-    assert_eq!(d.displays(), vec![(2, scanout(0), vec![(BO_READ, bo)])]);
+    // (Display sequence 2 told the executor to run its clock.)
+    assert_eq!(d.displays(), vec![(3, scanout(0), vec![(BO_READ, bo)])]);
     d.assert_no_host_presenter();
 }
 
@@ -198,11 +202,11 @@ fn vblank_for_an_undrained_record_is_refused() {
     let (_r, _g, mut d) = machine();
     let (fb, _, _) = d.gpu_fb(640, 480);
     d.modeset(fb);
-    let modeset = d.displays()[0].0;
+    d.displays();
     d.flip(fb).unwrap();
     d.f.table.kgpu_settle(&d.f.host);
     // Queued, not drained: the host cannot have applied it.
-    assert_eq!(d.vblank(modeset + 1), Err(Errno::EINVAL));
+    assert_eq!(d.vblank(display_seq()), Err(Errno::EINVAL));
 }
 
 #[test]
@@ -367,12 +371,14 @@ fn restart_replays_display_state() {
     d.f.table.kgpu_set_renderer(true);
     let ring = d.ring();
     let kinds: Vec<_> = ring.iter().map(|r| r.0).collect();
-    assert_eq!(kinds, vec![SubmissionKind::BoCreate, SubmissionKind::Display, SubmissionKind::Display, SubmissionKind::Display],
-        "{ring:?}");
+    assert_eq!(kinds, vec![SubmissionKind::BoCreate, SubmissionKind::Display, SubmissionKind::Display, SubmissionKind::Display,
+        SubmissionKind::Display], "{ring:?}");
     assert_eq!(ring[1].2, Some(scanout(0)));
     assert_eq!(ring[1].3, vec![(BO_READ, bo)]);
     assert_eq!(ring[2].2, Some(DisplayOp::Gamma { crtc: kms::CRTC_ID, lut: None }));
     assert!(matches!(ring[3].2, Some(DisplayOp::Cursor { buffer: abi::DISPLAY_BUFFER_NONE, .. })));
+    // The replacement executor's clock starts off; the lit CRTC needs it.
+    assert_eq!(ring[4].2, Some(DisplayOp::Clock { crtc: kms::CRTC_ID, on: true }));
     d.assert_no_host_presenter();
 }
 
@@ -545,3 +551,37 @@ fn undrained_display_records_coalesce_per_plane() {
     assert_eq!(d.refcount(a_bo), held_a.map(|r| r - 1));
     d.assert_no_host_presenter();
 }
+
+#[test]
+fn vblank_clock_follows_crtc_and_pending_commits() {
+    // Task 8a review M4: the kernel tells the executor when it needs
+    // vblanks: from the first lit CRTC, until the CRTC is dark and no
+    // commit is pending. A display machine whose CRTC never lights sends
+    // none, so the GPU worker's clock never runs.
+    let (_r, _g, mut d) = machine();
+    let clocks = |d: &mut Display<_>| -> Vec<bool> {
+        d.ring().into_iter().filter_map(|(_, _, op, _)| match op {
+            Some(DisplayOp::Clock { on, .. }) => Some(on),
+            _ => None,
+        }).collect()
+    };
+    let (fb, _, _) = d.gpu_fb(640, 480);
+    assert_eq!(clocks(&mut d), Vec::<bool>::new(), "a dark CRTC needs no vblanks");
+    d.modeset(fb);
+    assert_eq!(clocks(&mut d), vec![true]);
+    d.flip(fb).unwrap();
+    assert_eq!(clocks(&mut d), Vec::<bool>::new(), "already on");
+    let mut off = kms_modeset(&mut d.m, 0);
+    off.mode_valid = 0;
+    off.count_connectors = 0;
+    d.kms(DRM_IOCTL_MODE_SETCRTC, off).unwrap();
+    // Still on while the flip is pending: only a vblank completes it.
+    if kms::flip_pending() {
+        assert_eq!(clocks(&mut d), Vec::<bool>::new());
+        let seq = display_seq();
+        d.vblank(seq).unwrap();
+        assert!(!kms::flip_pending());
+    }
+    assert_eq!(clocks(&mut d), vec![false]);
+}
+

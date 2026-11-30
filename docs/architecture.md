@@ -8448,7 +8448,16 @@ sees a kgpu BO.
 - **Vblanks.** The GPU worker runs the display's `VblankClock` (display
   frames where `vblankFrameScheduler` allows them, else its timer, and
   always its timer on Node and over the null backend) and calls
-  `ge_vblank` at each, inside its one executor guard. The executor
+  `ge_vblank` at each, inside its one executor guard. It runs the clock
+  only while the executor says so (`ge_clock`, review M4): while the
+  kernel's last `DisplayOp::Clock` said on, or a record waits for the
+  vblank that applies it. The kernel sends `Clock` when its need changes
+  (`KgpuDevice::note_clock`): it needs vblanks while the CRTC is lit,
+  since Linux's counter and `WAIT_VBLANK` run only then, or while a
+  commit is pending. WHY: a display machine whose CRTC never lights (a
+  GL-only program) would otherwise pay an executor call, a doorbell and a
+  kernel entry 60 times a second for its whole life; the kernel worker's
+  own pump starts only at the first scanout for the same reason. The executor
   applies the records received since the last vblank to its device CRTC
   (`Executor::display`) and answers one `Vblank` completion with the
   highest display sequence applied. Its `time_us` is on the kernel

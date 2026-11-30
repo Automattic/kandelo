@@ -9,11 +9,21 @@ use crate::dri::kgpu::DisplayGuard;
 use wasm_posix_shared::dri::*;
 use wasm_posix_shared::flags::O_RDWR;
 
-/// The BO registry is process-global under test; each test holds it.
-fn display() -> (std::sync::MutexGuard<'static, ()>, DisplayGuard) {
-    let guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+/// The BO registry and the KMS device are process-global under test; each
+/// test holds both, and starts with no KMS state (the device's vblank
+/// clock follows the CRTC, Task 8a review M4).
+struct Locked {
+    _display: DisplayGuard,
+    _registry: std::sync::MutexGuard<'static, ()>,
+    _master: std::sync::MutexGuard<'static, ()>,
+}
+
+fn display() -> Locked {
+    let master = crate::dri::master::lock_for_test();
+    crate::dri::kms::reset_for_test();
+    let registry = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     crate::dri::bo::reset_registry();
-    (guard, DisplayGuard::on())
+    Locked { _display: DisplayGuard::on(), _registry: registry, _master: master }
 }
 
 fn ioctl<H: HostIO>(f: &mut Fixture<H>, fd: i32, request: u32, buf: &mut [u8]) -> Result<(), Errno> {

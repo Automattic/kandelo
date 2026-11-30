@@ -219,16 +219,20 @@ pub(crate) enum DisplayPlane {
     Primary,
     Cursor,
     Gamma,
+    /// Not a plane: whether the GPU worker's vblank clock must run
+    /// (`DisplayOp::Clock`), which a later record replaces the same way.
+    Clock,
 }
 
 impl DisplayPlane {
-    const COUNT: usize = 3;
+    const COUNT: usize = 4;
 
     fn index(self) -> usize {
         match self {
             DisplayPlane::Primary => 0,
             DisplayPlane::Cursor => 1,
             DisplayPlane::Gamma => 2,
+            DisplayPlane::Clock => 3,
         }
     }
 }
@@ -294,6 +298,9 @@ pub struct KgpuDevice {
     /// A reset has happened and the replacement executor has not yet
     /// been given the device state (`restart_replay`).
     replay_pending: bool,
+    /// What the last `DisplayOp::Clock` queued told the executor (false
+    /// for a new one): whether the kernel needs vblanks.
+    clock_on: bool,
     /// Exported fences still pending, by (context, seqno): each signals
     /// when a completion decides its point (ruling G8). Only points above
     /// their context's `last_retired` are here.
@@ -338,6 +345,7 @@ impl KgpuDevice {
             next_seqno: 1,
             resets: Vec::new(),
             replay_pending: false,
+            clock_on: false,
             fences: BTreeMap::new(),
             bos: BTreeMap::new(),
             last_progress_ns: 0,
@@ -475,6 +483,7 @@ impl KgpuDevice {
     /// display order holds; its commit stays pending meanwhile. Nothing
     /// here allocates without a fallible reservation (Task 8a review M3).
     fn apply_display_events(&mut self) {
+        self.note_clock();
         let mut events = with_shared(|shared| core::mem::replace(&mut shared.display_events, [None; DisplayPlane::COUNT]));
         // One per plane; queue them in display order.
         events.sort_unstable_by_key(|event| event.map_or(u64::MAX, |e| e.seq));
@@ -494,6 +503,24 @@ impl KgpuDevice {
                 });
                 return;
             }
+        }
+    }
+
+    /// Tell the executor when the kernel starts or stops needing vblanks
+    /// (Task 8a review M4): while the CRTC is lit, since Linux's vblank
+    /// counter and `WAIT_VBLANK` run only then, or while a commit is
+    /// pending, which only a vblank completes. The executor's clock runs
+    /// while it is told so or a record waits to be applied, so a display
+    /// machine whose CRTC is dark (a GL-only program) pays no executor
+    /// call, doorbell or kernel entry per frame.
+    fn note_clock(&mut self) {
+        if self.replay_pending || !display_attached() {
+            return;
+        }
+        let want = crate::dri::kms::crtc_active() || crate::dri::kms::flip_pending();
+        if want != self.clock_on {
+            self.clock_on = want;
+            note_display(DisplayPlane::Clock, abi::DisplayOp::Clock { crtc: crate::dri::kms::CRTC_ID, on: want }, None);
         }
     }
 
@@ -813,6 +840,9 @@ impl KgpuDevice {
             hold.release();
         }
         self.vblanks.clear();
+        // A replacement executor starts with its clock off; the replay
+        // tells it again.
+        self.clock_on = false;
         with_shared(|shared| shared.down = true);
         self.hung = false;
         self.watch_due_ns = None;
