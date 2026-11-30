@@ -23,7 +23,7 @@ fake = []
 
 [dependencies]
 kgpu-stream = { path = "../kgpu-stream" }
-# The kandelo.kgpu.v1 argument structs and constants, from their single
+# The kandelo.kgpu.v2 argument structs and constants, from their single
 # definition (the C header <kandelo/kgpu.h> is generated from the same).
 wasm-posix-shared = { path = "../shared" }
 # The GLSL ES 1.00 front end that decides compile and link status, info

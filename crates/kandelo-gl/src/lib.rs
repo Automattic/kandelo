@@ -4,7 +4,7 @@
 //! EGL and the GLES entry points a C program links against. It models EGL
 //! and GL state in process, encodes `kgpu-stream` records into a heap
 //! command buffer, and reaches the kernel only through `kgpu::Device`
-//! (the `kandelo.kgpu.v1` program extension) to create contexts, submit
+//! (the `kandelo.kgpu.v2` program extension) to create contexts, submit
 //! and wait. See docs/plans/2026-11-27-rust-gpu-driver-design.md.
 //!
 //! Every GLES 2.0 and EGL 1.4 entry point is defined, so a program that
