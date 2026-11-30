@@ -409,7 +409,11 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 /// reads by the caller's buffer size (ruling G6); its robust buffer access
 /// is WebGL 2's own. `GL_OES_EGL_image` makes a 2D texture or a
 /// renderbuffer a sibling of an EGLImage's kgpu BO (slice 5 ruling G9).
-pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image";
+/// `GL_OES_EGL_sync` says this client API supports EGL fence syncs
+/// (`EGL_KHR_fence_sync`, slice 5 Task 5): `eglCreateSync` inserts a kgpu
+/// fence into the current context's stream. It adds no GL entry point.
+pub const EXTENSIONS: &CStr =
+    c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image GL_OES_EGL_sync";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 
