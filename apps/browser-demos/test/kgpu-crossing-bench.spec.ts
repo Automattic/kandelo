@@ -30,6 +30,10 @@ import { join, resolve } from 'node:path';
 import { resolveBinary } from '../../../host/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 
+/** crates/kgpu-stream KGPU_STREAM_VERSION, which every hand-made stream
+ * here carries; the executor refuses any other. Passed into the page. */
+const STREAM_VERSION = 18;
+
 const root = resolve(import.meta.dirname, '../../..');
 const PAIRS = 10_000;
 const WARMUP = 3;
@@ -52,7 +56,7 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(`/@fs${out}/index.html`);
-    const result = await page.evaluate(async ({ root, out, PAIRS, WARMUP, REPEATS }) => {
+    const result = await page.evaluate(async ({ root, out, PAIRS, WARMUP, REPEATS, STREAM_VERSION }) => {
         const abi = await import(`/@fs${root}/host/src/generated/abi.ts`);
         const { createOffscreenWebgl2, createWebgl2Backend } = await import(`/@fs${root}/host/src/kgpu/webgl2-backend.ts`);
         const { GPU_EXECUTOR_INITIAL_PAGES, GPU_EXECUTOR_MAX_PAGES } = await import(`/@fs${root}/host/src/kgpu/protocol.ts`);
@@ -81,10 +85,9 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
             s.setUint32(at, 0x4000, true);
             at += 4;
         }
-        // Stream version 16 (crates/kgpu-stream KGPU_STREAM_VERSION).
         const header = (view: DataView, end: number) => {
             view.setUint32(0, 0x5547_4b4b, true);
-            view.setUint16(4, 17, true);
+            view.setUint16(4, STREAM_VERSION, true);
             view.setUint32(8, CONTEXT, true);
             view.setUint32(12, end - 16, true);
         };
@@ -288,7 +291,7 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
             maxNsPerCall: ns(sorted[sorted.length - 1]!),
             samplesMs: samples.map(v => Number(v.toFixed(3))),
         };
-    }, { root, out, PAIRS, WARMUP, REPEATS });
+    }, { root, out, PAIRS, WARMUP, REPEATS, STREAM_VERSION });
     const report = { engine: info.project.name, ...result };
     writeFileSync(info.outputPath('crossing.json'), JSON.stringify(report, null, 2) + '\n');
     console.log(`kgpu-crossing ${JSON.stringify(report)}`);
@@ -336,7 +339,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
     const pageErrors: string[] = [];
     page.on('pageerror', error => pageErrors.push(error.message));
     await page.goto(`/@fs${out}/index.html`);
-    const result = await page.evaluate(async ({ root, out, DRAWS, WARMUP, REPEATS, SWITCH_RUNS }) => {
+    const result = await page.evaluate(async ({ root, out, DRAWS, WARMUP, REPEATS, SWITCH_RUNS, STREAM_VERSION }) => {
         const abi = await import(`/@fs${root}/host/src/generated/abi.ts`);
         const { createOffscreenWebgl2, createWebgl2Backend } = await import(`/@fs${root}/host/src/kgpu/webgl2-backend.ts`);
         const { GpuShell } = await import(`/@fs${root}/host/src/kgpu/gpu-worker.ts`);
@@ -360,9 +363,8 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
                 at += 8;
                 for (const word of words) { v.setUint32(at, word >>> 0, true); at += 4; }
             }
-            // Stream version 16 (crates/kgpu-stream KGPU_STREAM_VERSION).
             v.setUint32(0, 0x5547_4b4b, true);
-            v.setUint16(4, 17, true);
+            v.setUint16(4, STREAM_VERSION, true);
             v.setUint32(8, context, true);
             v.setUint32(12, size - 16, true);
             return bytes;
@@ -629,7 +631,7 @@ test('kgpu executor cost per draw with uniform changes @slow', async ({ page }, 
             fixedKeyNs: Number(keyNs.toFixed(1)),
             fixedKeyChanged: changed,
         };
-    }, { root, out, DRAWS, WARMUP, REPEATS, SWITCH_RUNS });
+    }, { root, out, DRAWS, WARMUP, REPEATS, SWITCH_RUNS, STREAM_VERSION });
     const report = { engine: info.project.name, ...result };
     writeFileSync(info.outputPath('draws.json'), JSON.stringify(report, null, 2) + '\n');
     const brief = Object.fromEntries(Object.entries(result.perDraw).map(([k, v]) => [k, `${v.median} (${v.min}-${v.max})`]));
@@ -696,13 +698,13 @@ self.addEventListener('message', event => {
 self.postMessage('loaded');
 `);
     await page.goto(`/@fs${out}/index.html`);
-    const result = await page.evaluate(async ({ root, out, SAMPLES }) => {
+    const result = await page.evaluate(async ({ root, out, SAMPLES, STREAM_VERSION }) => {
         const abi = await import(`/@fs${root}/host/src/generated/abi.ts`);
         const { ByteRing } = await import(`/@fs${root}/host/src/device-worker/ring.ts`);
         const F = abi.KGPU_RECORD_FIELDS;
         const CONTEXT = 1, STREAM_AT = 0x100, READ_AT = 0x200, DEST_AT = 0x400;
         const groupMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
-        // Streams in the crates/kgpu-stream wire format (version 16).
+        // Streams in the crates/kgpu-stream wire format (STREAM_VERSION).
         const writeStream = (at: number, records: [number, number[]][]) => {
             const size = 16 + records.reduce((n, [, w]) => n + 8 + 4 * w.length, 0);
             const v = new DataView(groupMemory.buffer, at, size);
@@ -712,7 +714,7 @@ self.postMessage('loaded');
                 words.forEach((w, i) => v.setUint32(p + 8 + 4 * i, w >>> 0, true));
                 p += 8 + 4 * words.length;
             }
-            v.setUint32(0, 0x5547_4b4b, true); v.setUint16(4, 17, true);
+            v.setUint32(0, 0x5547_4b4b, true); v.setUint16(4, STREAM_VERSION, true);
             v.setUint32(8, CONTEXT, true); v.setUint32(12, size - 16, true);
             return size;
         };
@@ -836,7 +838,7 @@ self.postMessage('loaded');
             groupUntouched: untouched,
             ms: Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, stats(v)])),
         };
-    }, { root, out, SAMPLES });
+    }, { root, out, SAMPLES, STREAM_VERSION });
     const report = { engine: info.project.name, ...result };
     writeFileSync(info.outputPath('fence-latency.json'), JSON.stringify(report, null, 2) + '\n');
     console.log(`kgpu-fence-latency ${JSON.stringify(report)}`);
