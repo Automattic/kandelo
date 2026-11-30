@@ -9554,6 +9554,13 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   restarts the timeout instead. So a hang is detected late, never early;
   a host whose timers are always more than 2 s late (intensive background
   throttling) detects none.
+- **A caught signal does not reach a parked kgpu submit.** The kernel
+  parks a submission on another source's fence interruptibly (ruling
+  F18), but end to end (`kgpu-park-signal`, two `it.fails` cases in
+  `host/test/kgpu-display.test.ts`) a caught SIGUSR1 never runs its
+  handler while the submit is parked: there is no `EINTR` without
+  `SA_RESTART`, and only SIGKILL ends the park. Found 2026-11-30, not yet
+  fixed.
 - **A display machine presents nothing yet.** Its KMS effects reach the
   GPU worker as display records and its flips complete at the worker's
   vblanks (slice 5 Task 8a), but until Task 8b no frame is drawn: the
