@@ -8259,8 +8259,12 @@ storage the executor holds, not a texture of the kernel worker's
   malformed payload faults the device, never a context. A storage
   refusal for memory (`OUT_OF_MEMORY`, or the device table at the
   persistent ceiling, which counts each entry) does not: the BO is kept
-  with no storage, and a submission listing it faults its own context
-  with `ENOMEM`. Faulting the device there would not recover, since the
+  with no storage. Listing it faults nothing, and it reads as zeros to
+  anyone who samples it (a sibling of it gets zero storage of its size),
+  so an importer such as a compositor is never faulted; only a stream
+  that writes it (renders, clears, uploads or binds it as a target)
+  faults its own context, with `ENOMEM`, before it runs (Task 7 review
+  M2). Faulting the device there would not recover, since the
   restart's replay sends the same `BoCreate` (Task 6 review C1). The WebGL 2 backend makes an RGBA8 or RGB8 texture,
   zeroed (`texImage2D` with no source), in no context's table, and leaves
   it unbound; the null backend keeps nothing.

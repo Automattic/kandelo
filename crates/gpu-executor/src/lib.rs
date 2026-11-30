@@ -551,6 +551,8 @@ fn apply_bo(
                 return Err(EINVAL);
             }
             plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: Some(bo) });
+            // The window renders into it from now on.
+            plan.wrote(bo)?;
         }
         Command::SurfaceDestroy { surface } => {
             if plan.bo_surfaces.contains_key(&surface) {
@@ -1824,7 +1826,7 @@ impl<B: Backend> Executor<B> {
     /// means the two sides disagree about the device.
     ///
     /// A listed BO with no storage (`Bo::stored`) is `Ok` here; `submit`
-    /// then faults the submitting context with `ENOMEM`.
+    /// faults a context only for writing one (Task 7 review M2).
     fn listed_bos(&self, view: &SubmissionView<'_>) -> Result<Vec<(u32, u32)>, u32> {
         let mut listed = Vec::new();
         for index in 0..view.buffer_count() {
@@ -2127,11 +2129,9 @@ impl<B: Backend> Executor<B> {
     fn submit(&mut self, view: &SubmissionView<'_>, stream: &[u8]) -> Completion {
         let h = view.header;
         // The BOs the submission lists (ruling G9): each must be in the
-        // device table, with storage.
+        // device table. One without storage is fine to list and to read
+        // (Task 7 review M2): only a stream that writes it faults, below.
         match self.listed_bos(view) {
-            Ok(listed) if listed.iter().any(|(bo, _)| !self.bos[bo].stored) => {
-                return self.fail(h.context, h.seqno, ENOMEM);
-            }
             Ok(_) => {}
             Err(bo) => {
                 self.backend.diag(&alloc::format!(
@@ -2203,6 +2203,18 @@ impl<B: Backend> Executor<B> {
             _ => (0, 0),
         };
         if self.persistent - old + new > self.ceiling {
+            return self.fail(h.context, h.seqno, ENOMEM);
+        }
+        // A BO the renderer refused storage for (`Bo::stored`, Task 7
+        // review M2): rendering or uploading into it faults the writing
+        // context with ENOMEM, the owner's problem, before anything runs.
+        // Every other user, an importer such as a compositor sampling it,
+        // reads zeros and is never faulted.
+        if let Some(&bo) = writes.iter().find(|bo| self.bos.get(bo).is_some_and(|b| !b.stored)) {
+            self.backend.diag(&alloc::format!(
+                "kgpu: context {} seqno {} writes BO {bo}, which has no device storage: ENOMEM",
+                h.context, h.seqno
+            ));
             return self.fail(h.context, h.seqno, ENOMEM);
         }
         // The BOs the stream writes join the run's record before any of its
@@ -2503,13 +2515,38 @@ impl<B: Backend> Executor<B> {
                     let bo = view.buffer(buffer).ok_or(EPROTO)?.bo;
                     self.backend.surface_color(context, surface, bo).map_err(errno)?;
                 }
+                // A sibling of a BO with no storage reads zeros (Task 7
+                // review M2): the object gets zero storage of the BO's size
+                // and format instead, which nothing can write, since a
+                // stream that writes the BO is refused before it runs.
                 Command::TextureFromBo { texture, buffer } => {
                     let bo = view.buffer(buffer).ok_or(EPROTO)?.bo;
-                    self.backend.texture_from_bo(context, texture, bo).map_err(errno)?;
+                    match *self.bos.get(&bo).ok_or(EPROTO)? {
+                        Bo { stored: true, .. } => self.backend.texture_from_bo(context, texture, bo).map_err(errno)?,
+                        Bo { width, height, rgb_only, .. } => {
+                            let format = if rgb_only { tex::RGB } else { tex::RGBA };
+                            let image = TextureImage {
+                                texture, face: tex::TEXTURE_2D, level: 0, internalformat: format,
+                                width: width as i32, height: height as i32, format, type_: tex::UNSIGNED_BYTE,
+                                buffer: tex::NO_BUFFER,
+                            };
+                            self.backend.texture_image(context, &image, None).map_err(errno)?;
+                        }
+                    }
                 }
                 Command::RenderbufferFromBo { renderbuffer, buffer } => {
                     let bo = view.buffer(buffer).ok_or(EPROTO)?.bo;
-                    self.backend.renderbuffer_from_bo(context, renderbuffer, bo).map_err(errno)?;
+                    match *self.bos.get(&bo).ok_or(EPROTO)? {
+                        Bo { stored: true, .. } => {
+                            self.backend.renderbuffer_from_bo(context, renderbuffer, bo).map_err(errno)?
+                        }
+                        Bo { width, height, rgb_only, .. } => {
+                            let format = if rgb_only { fb::RGB8 } else { fb::RGBA8 };
+                            self.backend
+                                .renderbuffer_storage(context, renderbuffer, format, width as i32, height as i32)
+                                .map_err(errno)?;
+                        }
+                    }
                 }
             }
         }

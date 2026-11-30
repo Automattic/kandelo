@@ -3635,8 +3635,9 @@ fn bo_create_oom_fails_only_its_users() {
     // for it. Task 6 review C1: an allocation the renderer refuses for
     // memory must not fault the device either, or a restart's replay of
     // the same BO would fault it again until the restart policy gave up
-    // for every process. The BO is kept with no storage; a submission
-    // that lists it faults its own context with ENOMEM.
+    // for every process. The BO is kept with no storage; listing it
+    // faults nothing, and only a context that writes it faults, with
+    // ENOMEM (Task 7 review M2).
     for flag in [true, false] {
         let mut exec = recording();
         create(&mut exec, 1);
@@ -3658,8 +3659,8 @@ fn bo_create_oom_fails_only_its_users() {
         exec.backend_mut().raise_on = None;
         exec.backend_mut().bo_create_result = Ok(());
         let s = first_clear(2);
-        assert_eq!(exec.handle_record(&submit_listing(2, 11, &s, &[(KGPU_ACCESS_WRITE, 3)]), &s),
-            Some(completion(CompletionKind::ContextLost, 2, 11, ENOMEM)));
+        assert_eq!(handle(&mut exec, &submit_listing(2, 11, &s, &[(KGPU_ACCESS_WRITE, 3)]), &s), vec![],
+            "listing it alone");
         assert!(!exec.device_faulted());
         let s = clear_only(1);
         assert_eq!(handle(&mut exec, &submit(1, 12, s.len(), &[]), &s), vec![], "context 1 still runs");
@@ -4143,4 +4144,38 @@ fn bound_sibling_framebuffer_is_written_whatever_the_model_targets() {
     ], KGPU_ACCESS_READ);
     assert_eq!(done, vec![completion(CompletionKind::ContextLost, 1, 10, EACCES)]);
     assert!(!calls.iter().any(|c| matches!(c, Call::FramebufferAttach { .. })));
+}
+
+#[test]
+fn storage_less_bo_reads_zero_and_faults_only_writers() {
+    // Task 7 review M2: a BO the renderer refused storage for. A context
+    // that samples it (a compositor importing a client's buffer) gets a
+    // texture of zeros of the BO's size and runs on; a context that
+    // renders into it faults with ENOMEM before anything runs.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    create(&mut exec, 2);
+    with_bos(&mut exec, &[4]);
+    exec.backend_mut().bo_create_result = Err(-12);
+    assert_eq!(exec.handle_record(&bo_create(3, 4, 4, XBGR8888), &[]), Some(retired(0, 0)));
+    exec.backend_mut().bo_create_result = Ok(());
+    assert_eq!(exec.bos().get(&3).map(|bo| bo.stored), Some(false));
+    let sample = encode_for(1, &sibling_draw(tex::NEAREST));
+    let before = exec.backend().calls.len();
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &sample, &[(KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 3)]), &sample),
+        vec![]);
+    let calls = &exec.backend().calls[before..];
+    assert!(!calls.iter().any(|c| matches!(c, Call::TextureFromBo { .. })), "{calls:?}");
+    assert!(calls.iter().any(|c| matches!(c, Call::TextureImage { context: 1, image, src: None }
+        if image.texture == SIBLING && (image.width, image.height, image.format) == (4, 4, tex::RGB))), "{calls:?}");
+    // Rendering into it: a window whose frame it is (anchor BO 4).
+    let s = window_clear(2, 2);
+    let before = exec.backend().calls.len();
+    assert_eq!(exec.handle_record(&submit_listing(2, 11, &s, &[(KGPU_ACCESS_READ, 4), (KGPU_ACCESS_WRITE, 3)]), &s),
+        Some(completion(CompletionKind::ContextLost, 2, 11, ENOMEM)));
+    assert!(!exec.backend().calls[before..].iter().any(|c| matches!(c, Call::SurfaceColor { .. } | Call::Clear { .. })));
+    assert!(!exec.device_faulted());
+    // The sampling context is untouched.
+    let s = encode_for(1, &[Command::TextureParam { texture: SIBLING, pname: tex::TEXTURE_MIN_FILTER, value: tex::LINEAR }]);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 12, &s, &[(KGPU_ACCESS_READ, 3)]), &s), vec![]);
 }
