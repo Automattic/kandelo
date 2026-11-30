@@ -8369,10 +8369,18 @@ into and samples.
   sibling READ and WRITE in every submission made a compositor that
   samples a client's buffer wait for every other reader of it, and the
   client wait for the compositor. A swap ends its stream by detaching the
-  frame it hands over (`SurfaceColor` with `SURFACE_COLOR_NONE`), and a
-  display record ends the current context run with its check, so no
-  later bind or fault of the context names, or zeroes, a frame the
-  display shows.
+  frame it hands over (`SurfaceColor` with `SURFACE_COLOR_NONE`), and the
+  executor ends the run with its check after any submit that carries
+  that detach, so no later bind or fault of the context names, or
+  zeroes, a frame handed to the display or a compositor, even when no
+  display record comes between (a Wayland commit, or a KMS program that
+  flushes its next frame before it flips). A display record also ends
+  the current context run, for a flip of a framebuffer-object target,
+  which no swap detaches. `eglMakeCurrent` flushes the calling thread's
+  context whenever its surface stops being current, including a switch
+  of the same context to another surface (EGL 1.5 §3.7.3), so its draws
+  into a window's reserved frame reach the ring before another context
+  can take the window and swap that frame.
 - **EGL on GBM (Task 9, rulings G9, G11, G12).** `eglGetPlatformDisplay`
   with `EGL_PLATFORM_GBM_KHR`, or `eglGetDisplay`, gives one EGL display
   per live `gbm_device`, each with its own initialized state and six

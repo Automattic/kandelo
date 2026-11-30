@@ -1581,6 +1581,10 @@ pub struct Executor<B: Backend> {
     /// zero on fault clears (slice 5 Task 7) before another reader can see
     /// what a faulted run wrote. Cleared when a run ends.
     run_write_bos: Vec<u32>,
+    /// The submit being run detached a window's frame
+    /// (`SurfaceColor NONE`): a swap handed that frame over, so the run
+    /// ends after the submit (Task 9 review M1).
+    handed_over: bool,
     /// When the presenter draws, and what it uploaded (Task 8b).
     presenter: presenter::Presenter,
     /// Each context fault's `run_write_bos`, for tests.
@@ -1611,6 +1615,7 @@ impl<B: Backend> Executor<B> {
             device_bytes: 0,
             window_depth: BTreeMap::new(),
             run_write_bos: Vec::new(),
+            handed_over: false,
             presenter: presenter::Presenter { dirty: false, gamma_dirty: false, display: [0, 0], frames: 0 },
             #[cfg(test)]
             faulted_write_bos: Vec::new(),
@@ -2149,11 +2154,12 @@ impl<B: Backend> Executor<B> {
             return self.bo_record(&view, stream);
         }
         if header.kind == SubmissionKind::Display {
-            // A display record is where a frame is handed to the display
-            // (a page flip of the BO a swap just rendered, ruling F19): the
-            // run that rendered it ends here, with its check, so a later
+            // A display record may show a BO the current run rendered: a
+            // page flip of a framebuffer-object target, which no swap
+            // detaches. The run ends here, with its check, so a later
             // stream of the same context that faults zeroes only what it
-            // wrote itself, never a frame already handed over.
+            // wrote itself, never a frame already on screen. A window's
+            // frame is covered earlier, at the swap's detach (below).
             self.end_run();
             self.display_record(&view, stream);
             return None;
@@ -2166,6 +2172,7 @@ impl<B: Backend> Executor<B> {
             SubmissionKind::ContextCreate => Some(self.create(header)),
             SubmissionKind::ContextDestroy => unreachable!("handled above"),
             SubmissionKind::Submit => {
+                self.handed_over = false;
                 let done = self.submit(&view, stream);
                 if done.kind != CompletionKind::Retired {
                     return Some(done);
@@ -2173,6 +2180,16 @@ impl<B: Backend> Executor<B> {
                 match self.open.iter_mut().find(|(context, _)| *context == done.context) {
                     Some(entry) => entry.1 = entry.1.max(done.seqno),
                     None => self.open.push((done.context, done.seqno)),
+                }
+                // A swap's stream ends by detaching the frame it hands over
+                // (ruling F19). The handover is that detach, on every
+                // platform: a Wayland commit and a KMS flip that comes
+                // after another flush both follow it with no display record
+                // between. So the run ends after this submit, with its
+                // check, and a fault in the context's next stream zeroes
+                // only what that stream wrote (Task 9 review M1).
+                if core::mem::take(&mut self.handed_over) {
+                    self.end_run();
                 }
                 None
             }
@@ -2829,6 +2846,7 @@ impl<B: Backend> Executor<B> {
                 }
                 Command::SurfaceColor { surface, buffer } => {
                     let bo = if buffer == kgpu_stream::SURFACE_COLOR_NONE {
+                        self.handed_over = true;
                         None
                     } else {
                         Some(view.buffer(buffer).ok_or(EPROTO)?.bo)

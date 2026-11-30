@@ -4765,6 +4765,42 @@ fn flip_copy_tex_sub_image_rows() {
 }
 
 #[test]
+fn faulted_run_after_detach_without_display_record_leaves_front_intact() {
+    // Task 9 review M1: the swap's detach itself ends the run. A Wayland
+    // commit, or a KMS program that flushes its next frame before it
+    // flips, sends no display record between the swap's stream and the
+    // next one, and a fault in the next stream must still leave the frame
+    // handed over unzeroed.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4]);
+    let frame = stream(1, |e| {
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0 }).unwrap();
+        e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 2 }).unwrap();
+        e.surface_bind(WINDOW).unwrap();
+        e.viewport(0, 0, 4, 4).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+        e.command(&Command::SurfaceColor { surface: WINDOW, buffer: kgpu_stream::SURFACE_COLOR_NONE }).unwrap();
+    });
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &frame, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)]), &frame),
+        vec![]);
+    exec.backend_mut().raise_on = Some(refuse_clears_of_1);
+    let next = stream(1, |e| {
+        e.surface_bind(0).unwrap();
+        e.surface_bind(WINDOW).unwrap();
+        e.surface_create(2, 4, 4, 0, 0, 0).unwrap();
+        e.surface_bind(2).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+    });
+    let before = exec.backend().calls.len();
+    handle(&mut exec, &submit_listing(1, 11, &next, &[(KGPU_ACCESS_READ, 3)]), &next);
+    exec.flush();
+    let calls = &exec.backend().calls[before..];
+    assert!(calls.iter().any(|c| matches!(c, Call::DestroyContext { context: 1 })), "the run faulted: {calls:?}");
+    assert!(calls.iter().all(|c| !matches!(c, Call::ZeroBo { bo: 4 })), "the handed-over front is never zeroed: {calls:?}");
+}
+
+#[test]
 fn faulted_run_after_swap_leaves_scanned_front_intact() {
     // Ruling F19, Task 8a review M2: a swap's stream ends by detaching the
     // frame it hands over (SurfaceColor NONE), so a later run that binds
