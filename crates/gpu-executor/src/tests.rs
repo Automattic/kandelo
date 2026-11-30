@@ -4489,16 +4489,20 @@ fn scanout_decode_for_every_addfb2_format() {
 #[test]
 fn cpu_scanout_never_copies_into_executor_memory() {
     // Review I7: a 3840x2160 CPU plane reaches the backend as the BO's
-    // extents, and the executor's heap grows by far less than the plane.
+    // extents, and the executor's heap never holds anything near the
+    // plane, not even briefly: the peak is measured, not the net growth,
+    // so a copy freed before `vblank` returns still fails (Task 8b review
+    // M3).
     use crate::backend::PresentSource;
     let extents: Vec<Extent> = (0..507u64).map(|i| ext(0x10_0000 + i * 0x2_0000, 0x1_0000)).collect();
     let mut exec = recording();
     let record = display_record_cpu(1, cpu_scanout(0x3432_5258, 3840, 2160), &extents);
     let before = counting::allocated();
+    counting::reset_peak();
     assert_eq!(exec.handle_record(&record, &[]), None);
     exec.vblank(100, [0, 0], true);
-    let grown = counting::allocated().saturating_sub(before);
-    assert!(grown < 64 * 1024, "the executor grew by {grown} bytes");
+    let peak = counting::peak().saturating_sub(before);
+    assert!(peak < 64 * 1024, "the executor's heap peaked {peak} bytes above its start");
     let calls = &exec.backend().calls;
     let upload = calls.iter().find_map(|c| match c { Call::ScanoutUpload { extents, rect, pitch, .. } => Some((extents.len(), *rect, *pitch)), _ => None });
     assert_eq!(upload, Some((507, [0, 0, 3840, 2160], 3840 * 4)));
@@ -4508,7 +4512,8 @@ fn cpu_scanout_never_copies_into_executor_memory() {
     assert_eq!(presents(&exec).len(), 2);
 }
 
-/// The bytes the current thread holds allocated (net), for
+/// The bytes the current thread holds allocated (net), and the most it
+/// has held since `reset_peak`, for
 /// `cpu_scanout_never_copies_into_executor_memory`.
 mod counting {
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -4518,19 +4523,30 @@ mod counting {
 
     std::thread_local! {
         static NET: Cell<isize> = const { Cell::new(0) };
+        static PEAK: Cell<isize> = const { Cell::new(0) };
+    }
+
+    fn add(delta: isize) {
+        let _ = NET.try_with(|n| {
+            n.set(n.get() + delta);
+            let _ = PEAK.try_with(|p| p.set(p.get().max(n.get())));
+        });
     }
 
     unsafe impl GlobalAlloc for Counting {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let _ = NET.try_with(|n| n.set(n.get() + layout.size() as isize));
+            add(layout.size() as isize);
             unsafe { System.alloc(layout) }
         }
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            let _ = NET.try_with(|n| n.set(n.get() - layout.size() as isize));
+            add(-(layout.size() as isize));
             unsafe { System.dealloc(ptr, layout) }
         }
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new: usize) -> *mut u8 {
-            let _ = NET.try_with(|n| n.set(n.get() + new as isize - layout.size() as isize));
+            // Counted as the new block held beside the old, as a moving
+            // realloc does for a moment, then the old block freed.
+            add(new as isize);
+            add(-(layout.size() as isize));
             unsafe { System.realloc(ptr, layout, new) }
         }
     }
@@ -4540,6 +4556,16 @@ mod counting {
 
     pub fn allocated() -> usize {
         NET.with(|n| n.get().max(0) as usize)
+    }
+
+    /// Start the peak at what is held now.
+    pub fn reset_peak() {
+        let now = NET.with(|n| n.get());
+        PEAK.with(|p| p.set(now));
+    }
+
+    pub fn peak() -> usize {
+        PEAK.with(|p| p.get().max(0) as usize)
     }
 }
 
