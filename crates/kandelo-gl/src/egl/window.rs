@@ -1,5 +1,6 @@
-//! EGL window surfaces on GBM (EGL 1.5 §3.5.1, EGL_KHR_platform_gbm; Rust
-//! GPU slice 5 Task 9, rulings G9, G11 and G12).
+//! EGL window surfaces on GBM and Wayland (EGL 1.5 §3.5.1,
+//! EGL_KHR_platform_gbm, EGL_KHR_platform_wayland; Rust GPU slice 5 Tasks 9
+//! and 10, rulings G9, G11 and G12).
 //!
 //! Ownership: a window surface holds libgbm's window lease
 //! (`_wpk_gbm_window_acquire`) from its creation until it is destroyed and
@@ -35,8 +36,43 @@
 //! submission; then `_wpk_gbm_window_finish(lease, 1)`, or 0 if the
 //! submission failed. `EGL_SWAP_BEHAVIOR` is `EGL_BUFFER_DESTROYED`, and
 //! the swap interval is stored with no effect, as on Mesa's GBM platform.
+//!
+//! A Wayland window (Task 10) is a `wl_egl_window`. Its lease comes from
+//! `_wpk_wlegl_acquire`, whose idle back is the anchor; its frames are
+//! fronts of libwayland-egl's GBM ring, listed with the ring's own DRM file
+//! and handles, which the driver never imports or closes. Two hooks can
+//! block for as long as the compositor holds buffers: reserving a front
+//! (`_wpk_wlegl_prepare_present`, which dispatches until a
+//! `wl_buffer.release`) and the frame-callback wait of swap interval 1. So
+//! both run without the driver lock (`Gpu::unlocked`): a thread whose
+//! current surface is a Wayland window reserves the frame before each GL
+//! call that may need the color buffer (`reserve_present`), and the swap
+//! waits for the previous frame callback and reserves a frame before it
+//! takes the lock. Under the lock the call then finds the frame reserved
+//! and attaches it, exactly as on GBM; without one, the command is
+//! skipped. Review focus 2: an unreleased front blocks only the thread
+//! that needs a frame of that window.
+//!
+//! The Wayland `eglSwapBuffers`, in order: the throttle (G11); with
+//! interval 1, a wait for the previous present's frame callback; the frame
+//! reserved if no command did; the detach and submission; a
+//! `wl_surface.frame` request on the driver's wrapper of the window's
+//! surface, set to its own queue; then `_wpk_wlegl_finish(lease, 1)`,
+//! which attaches and commits. A failure is `EGL_BAD_SURFACE`, with
+//! `_wpk_wlegl_finish(lease, 0)`.
+//!
+//! A resize between frames makes libwayland-egl call
+//! `_wpk_egl_window_retarget`, which advances a process-wide epoch. The
+//! window's next use (make-current, or the next frame's reservation)
+//! re-reads its idle back (`_wpk_wlegl_prepare`, then `_wpk_wlegl_finish(
+//! lease, 0)`); a new back is a new anchor, so every context's executor
+//! surface is replaced (`SurfaceDestroy`, then `SurfaceBo` with new depth
+//! storage) and the surface takes the new size. A resize between a
+//! frame's first draw and its swap is refused by libwayland-egl while the
+//! frame is reserved, and so dropped (G9's recorded boundary, Open
+//! decision 7).
 
-use super::native::{self, EBUSY, GbmRetirement};
+use super::native::{self, EBUSY, GbmRetirement, WaylandNative};
 use super::*;
 use crate::gles::{self, Gpu};
 use crate::kgpu::{Device, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE};
@@ -55,15 +91,41 @@ const CPU_FRONT_FLAGS: u32 = GBM_BO_USE_CURSOR | GBM_BO_USE_WRITE | GBM_BO_USE_L
 const EINVAL: i32 = 22;
 const EOPNOTSUPP: i32 = 95;
 
+/// The platform half of a window.
+pub(crate) enum WindowKind {
+    /// A `gbm_surface`, its lease in this node of the process-global
+    /// capsule list (`native`), by address.
+    Gbm { capsule: usize },
+    /// A `wl_egl_window` (Task 10).
+    Wayland(WlWindow),
+}
+
+/// A Wayland window's own state.
+pub(crate) struct WlWindow {
+    /// The `wl_egl_window`.
+    native: usize,
+    /// Its lease's node in the process-global Wayland lease list.
+    node: usize,
+    /// The driver's frame-callback queue and surface wrapper.
+    frames: native::WlFrames,
+    /// The last present's frame callback, until a swap waits for it.
+    callback: Option<usize>,
+    /// The retarget epoch when the anchor was last read; `None` forces a
+    /// re-read (a front that did not match the anchor).
+    epoch: Option<u32>,
+    /// The anchor's size.
+    width: u32,
+    height: u32,
+}
+
 /// A window surface's lease and frame state.
 pub(crate) struct Window {
     pub(crate) name: u32,
     pub(crate) lease: usize,
-    /// Its node in the process-global capsule list (`native`), by
-    /// address.
-    pub(crate) capsule: usize,
-    /// The display's alias of the device's DRM file, which lists the
-    /// window's BOs.
+    pub(crate) kind: WindowKind,
+    /// The DRM file the window's BOs are listed through: a GBM display's
+    /// alias of the device's file, or a Wayland window allocation's own
+    /// file.
     pub(crate) alias: i32,
     /// The idle back frame's handle (G9).
     pub(crate) anchor: u32,
@@ -101,6 +163,9 @@ impl Context {
         let Some(w) = self.window.as_mut() else { return true };
         let frame = match w.frame {
             Some(frame) => frame,
+            // A Wayland frame is reserved without the lock, before the
+            // call (`reserve_present`); none means that failed.
+            None if matches!(w.kind, WindowKind::Wayland(_)) => return false,
             None => match dev.gbm_window_prepare(w.lease) {
                 Ok(frame) => {
                     w.frame = Some(frame.handle);
@@ -161,7 +226,8 @@ impl Driver {
     /// 1.5 §3.5.1 makes the first behave as the second). On the
     /// surfaceless platform every window is invalid: `EGL_BAD_NATIVE_WINDOW`
     /// before the config is examined (EGL_MESA_platform_surfaceless). On a
-    /// GBM display the window is a `gbm_surface`.
+    /// GBM display the window is a `gbm_surface`, on a Wayland display a
+    /// `wl_egl_window`.
     pub fn create_window_surface(
         &mut self,
         dev: &mut impl Device,
@@ -174,7 +240,10 @@ impl Driver {
             if dpy == DISPLAY {
                 return Err(EGL_BAD_NATIVE_WINDOW);
             }
-            self.create_gbm_window(dev, dpy, config, window, attribs)
+            match self.native_display(dpy).map(|d| d.kind) {
+                Some(NativeKind::Wayland) => self.create_wayland_window(dev, dpy, config, window, attribs),
+                _ => self.create_gbm_window(dev, dpy, config, window, attribs),
+            }
         });
         thread::report(result, NO_HANDLE)
     }
@@ -207,7 +276,7 @@ impl Driver {
             ));
             return Err(EGL_BAD_MATCH);
         }
-        let display = self.gbm_display(dpy).expect("an initialized GBM display");
+        let display = self.native_display(dpy).expect("an initialized GBM display");
         let (alias, device_fd) = (display.alias.expect("initialized with an alias"), display.device_fd);
         let handle = next_handle(&mut self.next_surface, TAG_SURFACE)?;
         let (lease, anchor) = dev.gbm_window_acquire(window).map_err(|errno| match errno {
@@ -228,9 +297,85 @@ impl Driver {
         s.window = Some(Window {
             name: s.name(),
             lease,
-            capsule,
+            kind: WindowKind::Gbm { capsule },
             alias,
             anchor: anchor.handle,
+            depth_stencil,
+            frame: None,
+            color_in: Vec::new(),
+            registered: Vec::new(),
+            swaps: Vec::new(),
+            reported: false,
+        });
+        s.is_window = true;
+        self.surfaces.insert(handle, s);
+        Ok(handle)
+    }
+
+    fn create_wayland_window(
+        &mut self,
+        dev: &mut impl Device,
+        dpy: usize,
+        config: usize,
+        window: usize,
+        attribs: &[EGLint],
+    ) -> Result<usize> {
+        let config = self.config_on(dpy, config)?;
+        parse_window_attribs(attribs)?;
+        if config.get(EGL_SURFACE_TYPE).unwrap_or(0) & EGL_WINDOW_BIT == 0 {
+            return Err(EGL_BAD_MATCH);
+        }
+        // libwayland-egl's frames are XBGR8888, which kgpu stores as RGB8
+        // with no alpha: a config with alpha would promise GL an alpha
+        // channel the frames do not have.
+        if config.color_bits()[3] != 0 {
+            crate::diag(format_args!(
+                "eglCreateWindowSurface: libwayland-egl frames are XBGR8888; a Wayland window needs a config without alpha"
+            ));
+            return Err(EGL_BAD_MATCH);
+        }
+        // §3.5.1: one EGL surface per native window.
+        let taken = |w: &Window| matches!(&w.kind, WindowKind::Wayland(wl) if wl.native == window);
+        let in_surfaces = self.surfaces.values().filter_map(|s| s.window.as_ref()).any(taken);
+        let in_contexts = self.contexts.values().filter_map(|c| c.window.as_ref()).any(taken);
+        if in_surfaces || in_contexts {
+            return Err(EGL_BAD_ALLOC);
+        }
+        let d = self.native_display(dpy).expect("an initialized Wayland display");
+        let (display, identity) = (d.native, d.identity);
+        let handle = next_handle(&mut self.next_surface, TAG_SURFACE)?;
+        let (lease, back) = dev.wlegl_acquire(window, display, identity).map_err(|_| EGL_BAD_NATIVE_WINDOW)?;
+        // The acquire leaves the window active (a metadata frame), which
+        // refuses a resize and a present until it ends.
+        dev.wlegl_finish(lease, false);
+        let node = native::wl_lease_claim(lease);
+        let frames = match dev.wl_frames_create(display, window) {
+            Ok(frames) => frames,
+            Err(errno) => {
+                crate::diag(format_args!(
+                    "eglCreateWindowSurface: the Wayland frame-callback queue is not available: {}",
+                    crate::Errno(-errno)
+                ));
+                native::wl_lease_request_release(node);
+                return Err(EGL_BAD_ALLOC);
+            }
+        };
+        let depth_stencil = config.depth_stencil();
+        let mut s = super::Surface::new(handle, dpy, config, back.width as EGLint, back.height as EGLint);
+        s.window = Some(Window {
+            name: s.name(),
+            lease,
+            kind: WindowKind::Wayland(WlWindow {
+                native: window,
+                node,
+                frames,
+                callback: None,
+                epoch: Some(native::retarget_epoch()),
+                width: back.width,
+                height: back.height,
+            }),
+            alias: back.fd,
+            anchor: back.handle,
             depth_stencil,
             frame: None,
             color_in: Vec::new(),
@@ -261,6 +406,13 @@ impl Driver {
     pub(crate) fn lend_window(&mut self, dev: &mut impl Device, context: usize, surface: usize) {
         let s = self.surfaces.get_mut(&surface).expect("live");
         let Some(mut w) = s.window.take() else { return };
+        // A Wayland window resized since its last use takes its new anchor
+        // and size now, before any context registers it again.
+        if let Some((width, height)) = refresh_anchor(dev, &mut w) {
+            s.width = width as EGLint;
+            s.height = height as EGLint;
+            self.unregister_window(dev, &mut w, None, "eglMakeCurrent");
+        }
         let c = self.contexts.get_mut(&context).expect("live");
         if !w.registered.contains(&context) {
             w.registered.push(context);
@@ -295,13 +447,29 @@ impl Driver {
                 let _ = c.flush(dev, call);
             }
         }
-        if w.frame.is_some() {
-            dev.gbm_window_finish(w.lease, false);
+        match w.kind {
+            WindowKind::Gbm { capsule } => {
+                if w.frame.is_some() {
+                    dev.gbm_window_finish(w.lease, false);
+                }
+                // The release itself runs once the lock is released (Task
+                // 9 review M4): libgbm may destroy the ring's BOs, whose
+                // user-data callbacks may call EGL.
+                native::request_release(capsule as *mut GbmRetirement);
+            }
+            WindowKind::Wayland(wl) => {
+                if w.frame.is_some() {
+                    dev.wlegl_finish(w.lease, false);
+                }
+                if let Some(callback) = wl.callback {
+                    dev.wl_frame_cancel(callback);
+                }
+                dev.wl_frames_destroy(wl.frames);
+                // As on GBM: the last release lets libwayland-egl free the
+                // window's allocations, outside the lock.
+                native::wl_lease_request_release(wl.node);
+            }
         }
-        // The release itself runs once the lock is released (Task 9
-        // review M4): libgbm may destroy the ring's BOs, whose user-data
-        // callbacks may call EGL.
-        native::request_release(w.capsule as *mut GbmRetirement);
     }
 
     /// A destroyed context leaves every window's registration.
@@ -320,10 +488,10 @@ impl Driver {
     /// Closes the alias of every terminated GBM display no surface uses
     /// any more.
     pub(crate) fn release_unused_aliases(&mut self, dev: &mut impl Device) {
-        for i in 0..self.gbm_displays.len() {
+        for i in 0..self.native_displays.len() {
             let dpy = GBM_DISPLAY_BASE + i;
             let in_use = self.surfaces.values().any(|s| s.display == dpy);
-            let d = &mut self.gbm_displays[i];
+            let d = &mut self.native_displays[i];
             if !d.initialized
                 && !in_use
                 && let Some(alias) = d.alias.take()
@@ -345,14 +513,24 @@ impl Driver {
     /// The window half of `eglSwapBuffers`, once the throttle has waited.
     pub(crate) fn swap_window(&mut self, dev: &mut impl Device, context: usize) -> Result<EGLBoolean> {
         const CALL: &str = "eglSwapBuffers";
+        let interval = self.surfaces.get(&self.contexts[&context].surface).map_or(1, |s| s.swap_interval);
         let c = self.contexts.get_mut(&context).expect("current");
+        let wayland = matches!(c.window.as_ref().expect("a window context").kind, WindowKind::Wayland(_));
         if c.lost {
+            // A reserved Wayland front keeps the window active, which
+            // refuses resizes and later frames: it is dropped.
+            let w = c.window.as_mut().expect("a window context");
+            if wayland && w.frame.take().is_some() {
+                w.color_in.clear();
+                dev.wlegl_finish(w.lease, false);
+            }
             return Err(EGL_CONTEXT_LOST);
         }
         if !c.reserve_frame(dev, CALL) {
-            // Review focus 2: every slot is locked or in flight; only this
-            // program's frame fails.
-            return Err(EGL_BAD_ALLOC);
+            // Review focus 2: every GBM slot is locked or in flight; only
+            // this program's frame fails. A Wayland front that could not be
+            // reserved (`reserve_present`) is a failed present.
+            return Err(if wayland { EGL_BAD_SURFACE } else { EGL_BAD_ALLOC });
         }
         let w = c.window.as_ref().expect("a window context");
         let (name, lease) = (w.name, w.lease);
@@ -360,9 +538,32 @@ impl Driver {
         // Ruling F19: the frame is detached before it is handed over.
         c.push(dev, CALL, Command::SurfaceColor { surface: name, buffer: SURFACE_COLOR_NONE });
         let flushed = c.flush(dev, CALL);
+        let submitted = matches!(flushed, Ok(Some(_)));
         let kgpu = c.kgpu;
-        dev.gbm_window_finish(lease, matches!(flushed, Ok(Some(_))));
         let w = c.window.as_mut().expect("a window context");
+        let presented = match &mut w.kind {
+            WindowKind::Gbm { .. } => {
+                dev.gbm_window_finish(lease, submitted);
+                true
+            }
+            WindowKind::Wayland(wl) => {
+                // G11: interval 1 asks for this commit's frame callback,
+                // which the next swap waits for.
+                if submitted && interval == 1 {
+                    if let Some(old) = wl.callback.take() {
+                        dev.wl_frame_cancel(old);
+                    }
+                    match dev.wl_frame_request(&wl.frames) {
+                        Ok(callback) => wl.callback = Some(callback),
+                        Err(errno) => crate::diag(format_args!(
+                            "{CALL}: wl_surface.frame request failed: {}",
+                            crate::Errno(-errno)
+                        )),
+                    }
+                }
+                dev.wlegl_finish(lease, submitted)
+            }
+        };
         w.frame = None;
         w.color_in.clear();
         if let Ok(Some(seqno)) = flushed {
@@ -378,20 +579,223 @@ impl Driver {
         }
         self.poll_retiring(dev, CALL);
         match flushed {
-            Ok(_) => Ok(EGL_TRUE as EGLBoolean),
             Err(()) => Err(EGL_CONTEXT_LOST),
+            Ok(_) if !presented => Err(EGL_BAD_SURFACE),
+            Ok(_) => Ok(EGL_TRUE as EGLBoolean),
         }
+    }
+
+    /// The previous present's frame callback a Wayland swap of `surface`
+    /// must wait for first (G11): with swap interval 1, if the calling
+    /// thread has the window current. Taken, so the wait runs once.
+    pub(crate) fn take_frame_wait(&mut self, dpy: usize, surface: usize) -> Option<(native::WlFrames, usize)> {
+        self.initialized_display(dpy).ok()?;
+        let current = self.current().filter(|c| c.surface == surface)?;
+        if self.surfaces.get(&surface)?.swap_interval != 1 {
+            return None;
+        }
+        let w = self.contexts.get_mut(&current.context)?.window.as_mut()?;
+        let WindowKind::Wayland(wl) = &mut w.kind else { return None };
+        let callback = wl.callback.take()?;
+        Some((wl.frames, callback))
+    }
+
+    /// Under the lock, before a Wayland frame is reserved without it: the
+    /// lease of the calling thread's window, if its context needs a frame
+    /// now (the draw target is the window, or `swap` is that surface's
+    /// swap) and has none. A window resized since its last frame takes its
+    /// new anchor first.
+    pub(crate) fn wayland_frame_wanted(
+        &mut self,
+        dev: &mut impl Device,
+        r: ContextRef,
+        swap: Option<usize>,
+    ) -> Option<usize> {
+        let current = self.current()?;
+        if swap.is_some_and(|s| s != current.surface) {
+            return None;
+        }
+        let c = self.context_mut(r)?;
+        if c.is_lost() || (swap.is_none() && c.gl.flip_height().is_none()) {
+            return None;
+        }
+        let w = c.window.as_ref()?;
+        if !matches!(w.kind, WindowKind::Wayland(_)) || w.frame.is_some() {
+            return None;
+        }
+        let call = if swap.is_some() { "eglSwapBuffers" } else { c.call };
+        self.refresh_held_window(dev, r.handle, call);
+        self.contexts.get(&r.handle)?.window.as_ref().map(|w| w.lease)
+    }
+
+    /// Under the lock, after `_wpk_wlegl_prepare_present` returned
+    /// without it: the front becomes the frame of the window `lease`, if
+    /// the calling thread's context still holds that window with no frame
+    /// and the front belongs to the window's current allocation. Otherwise
+    /// it is dropped (`_wpk_wlegl_finish(lease, 0)`), and a front of
+    /// another allocation (a resize the driver had not seen) makes the
+    /// next reservation re-read the anchor.
+    pub(crate) fn install_wayland_frame(
+        &mut self,
+        dev: &mut impl Device,
+        r: ContextRef,
+        lease: usize,
+        front: core::result::Result<native::WlEglFrame, i32>,
+    ) {
+        let held = self
+            .context_mut(r)
+            .and_then(|c| c.window.as_mut())
+            .filter(|w| w.lease == lease && w.frame.is_none() && matches!(w.kind, WindowKind::Wayland(_)));
+        match (held, front) {
+            (Some(w), Ok(front)) => {
+                let WindowKind::Wayland(wl) = &mut w.kind else { unreachable!("filtered") };
+                if front.fd == w.alias && (front.width, front.height) == (wl.width, wl.height) {
+                    w.frame = Some(front.handle);
+                } else {
+                    wl.epoch = None;
+                    dev.wlegl_finish(lease, false);
+                }
+            }
+            (None, Ok(_)) => {
+                dev.wlegl_finish(lease, false);
+            }
+            (Some(w), Err(errno)) => {
+                if !w.reported {
+                    w.reported = true;
+                    crate::diag(format_args!("Wayland window frame unavailable: {}", crate::Errno(-errno)));
+                }
+            }
+            (None, Err(_)) => {}
+        }
+    }
+
+    /// Re-reads the anchor of the window `context` holds (`refresh_anchor`)
+    /// and, if it changed, replaces the window's executor surface in every
+    /// context and gives the context's GL state the new size.
+    fn refresh_held_window(&mut self, dev: &mut impl Device, context: usize, call: &'static str) {
+        let Some(c) = self.contexts.get_mut(&context) else { return };
+        let Some(mut w) = c.window.take() else { return };
+        let surface = c.surface;
+        if let Some((width, height)) = refresh_anchor(dev, &mut w) {
+            if let Some(s) = self.surfaces.get_mut(&surface) {
+                s.width = width as EGLint;
+                s.height = height as EGLint;
+            }
+            self.unregister_window(dev, &mut w, Some(context), call);
+            let info = self.surfaces.get(&surface).map(|s| {
+                let (depth, stencil) = s.depth_stencil();
+                gles::state::SurfaceInfo {
+                    width: s.width,
+                    height: s.height,
+                    alpha_bits: s.alpha_bits(),
+                    depth_bits: i32::from(depth),
+                    stencil_bits: i32::from(stencil),
+                }
+            });
+            let c = self.contexts.get_mut(&context).expect("live");
+            let (name, (depth_bits, stencil_bits)) = (w.name, w.depth_stencil);
+            c.push_bo(
+                dev,
+                call,
+                |anchor| Command::SurfaceBo { surface: name, anchor, depth_bits, stencil_bits },
+                (w.alias, w.anchor),
+                KGPU_ACCESS_READ,
+            );
+            w.registered.push(context);
+            c.bound_name = 0;
+            c.bind_name(dev, call, name);
+            c.gl.bind_surface(info);
+            c.gl.set_window(Some(height as i32));
+            c.sync_gl(dev, call);
+        }
+        self.contexts.get_mut(&context).expect("live").window = Some(w);
+    }
+
+    /// A window's anchor changed: each context that registered it drops
+    /// its executor surface (`keep` re-registers at once; the others when
+    /// they next bind the window), and no context has a frame attached.
+    fn unregister_window(&mut self, dev: &mut impl Device, w: &mut Window, keep: Option<usize>, call: &'static str) {
+        for context in core::mem::take(&mut w.registered) {
+            let Some(c) = self.contexts.get_mut(&context) else { continue };
+            if c.deleted && c.thread.is_none() {
+                continue;
+            }
+            c.push(dev, call, Command::SurfaceDestroy { surface: w.name });
+            if c.bound_name == w.name {
+                c.bound_name = 0;
+            }
+            if Some(context) != keep {
+                c.storage_count -= 1;
+            }
+        }
+        w.color_in.clear();
     }
 }
 
+/// If libwayland-egl resized the window since its anchor was last read (a
+/// retarget), reads its idle back again (`_wpk_wlegl_prepare`, then
+/// `_wpk_wlegl_finish(lease, 0)` to end that metadata frame). Returns the
+/// new size if the anchor changed. GBM windows never change.
+fn refresh_anchor(dev: &mut impl Device, w: &mut Window) -> Option<(u32, u32)> {
+    let Window { kind, lease, alias, anchor, .. } = w;
+    let WindowKind::Wayland(wl) = kind else { return None };
+    let epoch = native::retarget_epoch();
+    if wl.epoch == Some(epoch) {
+        return None;
+    }
+    // A failed read (another thread mid-resize) keeps the old anchor and
+    // retries at the next use.
+    let back = dev.wlegl_prepare(*lease).ok()?;
+    dev.wlegl_finish(*lease, false);
+    wl.epoch = Some(epoch);
+    if (back.fd, back.handle, back.width, back.height) == (*alias, *anchor, wl.width, wl.height) {
+        return None;
+    }
+    *alias = back.fd;
+    *anchor = back.handle;
+    wl.width = back.width;
+    wl.height = back.height;
+    Some((back.width, back.height))
+}
+
+/// Before a GL call that may need the draw target's color buffer: if the
+/// calling thread's current surface is a Wayland window with no frame,
+/// reserves one without the driver lock (`_wpk_wlegl_prepare_present`,
+/// which may dispatch until the compositor releases a front), then
+/// installs it under the lock, where the call attaches it. One
+/// thread-local read on every other surface.
+pub fn reserve_present<G: Gpu>(g: &mut G) {
+    reserve(g, None);
+}
+
+fn reserve<G: Gpu>(g: &mut G, swap: Option<usize>) {
+    if !thread::current_is_wayland() {
+        return;
+    }
+    let Some((_, r)) = super::current() else { return };
+    let Some(lease) = g.locked(|drv, dev| drv.wayland_frame_wanted(dev, r, swap)) else { return };
+    let front = g.unlocked(|dev| dev.wlegl_prepare_present(lease));
+    gles::call(g, |drv, dev| drv.install_wayland_frame(dev, r, lease, front));
+}
+
 /// `eglSwapBuffers` through `g`: the window throttle (G11) waits without
-/// the driver lock for the swap two before; then the swap runs under it.
-/// A failed throttle wait is left to the swap's own submission to report.
+/// the driver lock for the swap two before. On Wayland, the wait for the
+/// previous frame callback (interval 1) and the frame's reservation also
+/// run without it. Then the swap runs under it. A failed throttle wait is
+/// left to the swap's own submission to report.
 pub fn swap_buffers<G: Gpu>(g: &mut G, dpy: usize, surface: usize) -> EGLBoolean {
     if let Some((kgpu, seqno)) = g.locked(|drv, _| drv.swap_throttle(dpy, surface))
         && g.wait(kgpu, seqno).is_ok()
     {
         g.locked(|drv, _| drv.retire_throttled(kgpu, seqno));
+    }
+    if thread::current_is_wayland() {
+        if let Some((frames, callback)) = g.locked(|drv, _| drv.take_frame_wait(dpy, surface))
+            && let Err(errno) = g.unlocked(|dev| dev.wl_frame_wait(&frames, callback))
+        {
+            crate::diag(format_args!("eglSwapBuffers: waiting for the frame callback failed: {}", crate::Errno(-errno)));
+        }
+        reserve(g, Some(surface));
     }
     gles::call(g, |drv, dev| drv.swap_buffers(dev, dpy, surface))
 }

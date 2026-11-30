@@ -589,6 +589,9 @@ pub fn clear_color(g: &mut impl Gpu, r: GLfloat, gr: GLfloat, b: GLfloat, a: GLf
 
 /// `glClear` (§4.2.3).
 pub fn clear(g: &mut impl Gpu, mask: GLbitfield) {
+    // A Wayland window's frame is reserved first, without the driver
+    // lock (slice 5 Task 10, `egl::window::reserve_present`).
+    crate::egl::window::reserve_present(g);
     with_context(g, |c, dev| {
         if mask & !CLEAR_BITS != 0 {
             return c.gl.set_error(GL_INVALID_VALUE);
@@ -760,6 +763,9 @@ unsafe fn read_pixels_bounded(
     buf_size: Option<GLsizei>,
     pixels: *mut u8,
 ) {
+    // A Wayland window's frame is reserved first, without the driver
+    // lock (slice 5 Task 10, `egl::window::reserve_present`).
+    crate::egl::window::reserve_present(g);
     let pending = with_context(g, |c, dev| -> Option<PendingRead> {
         let gl = &mut c.gl;
         if width < 0 || height < 0 {

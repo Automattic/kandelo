@@ -52,6 +52,9 @@ pub(crate) struct Current {
     pub kgpu: u32,
     /// `EGL_NO_SURFACE` (0) when the context is current without one.
     pub surface: usize,
+    /// The surface is a Wayland window, whose frame is reserved without
+    /// the driver lock before a GL call needs it (`window::reserve_present`).
+    pub wayland: bool,
 }
 
 struct ThreadState {
@@ -108,6 +111,12 @@ pub fn current() -> Option<(DisplayRef, ContextRef)> {
     THREAD.current.get().map(|c| {
         (DisplayRef { epoch: c.epoch }, ContextRef { epoch: c.epoch, handle: c.context, kgpu: c.kgpu })
     })
+}
+
+/// Whether the calling thread's current surface is a Wayland window: one
+/// thread-local read, so GL calls on other surfaces take no extra lock.
+pub(crate) fn current_is_wayland() -> bool {
+    THREAD.current.get().is_some_and(|c| c.wayland)
 }
 
 /// Records `error` as the calling thread's last EGL status.

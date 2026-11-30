@@ -159,7 +159,10 @@ fn query_strings_exact() {
     // Client strings, before any initialization.
     assert_eq!(
         q(&mut e, NO_HANDLE, EGL_EXTENSIONS),
-        Some("EGL_EXT_client_extensions EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm EGL_MESA_platform_gbm")
+        Some(
+            "EGL_EXT_client_extensions EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm EGL_MESA_platform_gbm \
+             EGL_KHR_platform_wayland EGL_EXT_platform_wayland"
+        )
     );
     assert_eq!(q(&mut e, NO_HANDLE, EGL_VERSION), Some("1.5 kandelo-gl"));
     assert_eq!(q(&mut e, NO_HANDLE, EGL_VENDOR), None);

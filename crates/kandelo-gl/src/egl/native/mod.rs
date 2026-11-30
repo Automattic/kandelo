@@ -1,6 +1,7 @@
 //! The native platform hooks the driver reaches windows through (Rust GPU
-//! slice 5 ruling G12): libgbm's private window hooks (`gbm`), declared
-//! `extern_weak`, so a program that links no libgbm links unchanged.
+//! slice 5 ruling G12): libgbm's private window hooks (`gbm`), and
+//! libwayland-egl's and libwayland-client's (`wayland`, Task 10), declared
+//! `extern_weak`, so a program that links neither library links unchanged.
 //!
 //! Ownership: `Native` is a supertrait of `kgpu::Device`, so every path
 //! that already holds the device (the EGL calls and the GL calls that
@@ -29,19 +30,33 @@
 //! EGL or GL entry marks every capsule it inherited (`adopt_inherited`),
 //! and that entry's sweep releases them, before the driver answers as
 //! uninitialized.
+//!
+//! Wayland window leases (`_wpk_wlegl_acquire`) need no capsule:
+//! `_wpk_wlegl_release` drops one reference. They are kept in a second
+//! leaked list (`WlNode`) and released by the same sweep, outside the
+//! lock, since the last release lets libwayland-egl free the window's
+//! allocations; a fork child, whose driver state is forgotten, releases
+//! each it inherited with `_wpk_wlegl_release_inherited`. Two
+//! process-global flags complete the Wayland contract: the retarget epoch
+//! (`note_retarget`), which libwayland-egl's resize advances and each
+//! window compares at its next use, and the drain request
+//! (`request_drain`), which the same sweep serves.
 
 pub mod gbm;
+pub mod wayland;
 
 pub use gbm::{GbmFrame, GbmRetirement};
+pub use wayland::{WlEglFrame, WlFrames};
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
-/// `EINVAL`, `EBUSY` and `ENOSYS`, as positive errnos (what the hooks
-/// leave in `errno`).
+/// `EINVAL`, `EBUSY`, `ENOSYS` and `ENOMEM`, as positive errnos (what the
+/// hooks leave in `errno`).
 pub const EINVAL: i32 = 22;
 pub const EBUSY: i32 = 16;
 pub const ENOSYS: i32 = 38;
+pub const ENOMEM: i32 = 12;
 
 /// What `_wpk_gbm_surface_metadata` reports of a live `gbm_surface`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,10 +71,10 @@ pub struct SurfaceMetadata {
 
 /// libgbm's private window hooks (`libc/glue/gbm_window.h`, and the
 /// definitions of `_wpk_gbm_device_metadata` and
-/// `_wpk_gbm_surface_metadata` in `libc/glue/libgbm_stub.c`). Every
-/// default answers as a program that links no libgbm. Errors are
-/// positive errnos.
-pub trait Native {
+/// `_wpk_gbm_surface_metadata` in `libc/glue/libgbm_stub.c`), with the
+/// Wayland hooks as a supertrait. Every default answers as a program that
+/// links no libgbm. Errors are positive errnos.
+pub trait Native: WaylandNative {
     /// Whether the program links libgbm: every hook below is defined.
     fn gbm_linked(&mut self) -> bool {
         false
@@ -95,6 +110,77 @@ pub trait Native {
     /// `capsule.live`, clearing it (and `retired` once the ring is gone).
     /// `capsule` is a node of the process-global list.
     fn gbm_window_release_pending(&mut self, _capsule: *mut GbmRetirement) {}
+}
+
+/// libwayland-egl's window hooks and libwayland-client's display hook
+/// (`libc/glue/wayland-native.h`, defined in `libc/glue/libwayland-egl.c`
+/// and libwayland-client), and the client calls of swap interval 1
+/// (`wayland`). Every default answers as a program that links no
+/// libwayland. Errors are positive errnos.
+pub trait WaylandNative {
+    /// Whether the program links libwayland-client and libwayland-egl:
+    /// every hook and call below is defined.
+    fn wl_linked(&mut self) -> bool {
+        false
+    }
+    /// `_wpk_wl_display_metadata`: the connection's identity, if `native`
+    /// is a live `wl_display` of this process.
+    fn wl_display_metadata(&mut self, _native: usize) -> Option<u64> {
+        None
+    }
+    /// `_wpk_wlegl_acquire`: a lease on the `wl_egl_window` and its idle
+    /// back frame. The window is then active until `wlegl_finish(lease,
+    /// false)`.
+    fn wlegl_acquire(&mut self, _window: usize, _display: usize, _identity: u64) -> Result<(usize, WlEglFrame), i32> {
+        Err(ENOSYS)
+    }
+    /// `_wpk_wlegl_prepare`: the current allocation's idle back. The window
+    /// is then active until `wlegl_finish(lease, false)`.
+    fn wlegl_prepare(&mut self, _lease: usize) -> Result<WlEglFrame, i32> {
+        Err(ENOSYS)
+    }
+    /// `_wpk_wlegl_prepare_present`: reserves a front, dispatching the
+    /// window's private queue until the compositor releases one. Called
+    /// without the driver lock.
+    fn wlegl_prepare_present(&mut self, _lease: usize) -> Result<WlEglFrame, i32> {
+        Err(ENOSYS)
+    }
+    /// `_wpk_wlegl_finish`: presents the reserved front (attach and
+    /// commit), or drops it, and ends the window's active frame.
+    fn wlegl_finish(&mut self, _lease: usize, _present: bool) -> bool {
+        false
+    }
+    /// `_wpk_wlegl_release`: drops the lease.
+    fn wlegl_release(&mut self, _lease: usize) {}
+    /// `_wpk_wlegl_release_inherited`: a fork child drops a lease its
+    /// parent held.
+    fn wlegl_release_inherited(&mut self, _lease: usize) {}
+    /// `_wpk_wlegl_drain_deferred` then `_wpk_wl_log_drain_deferred`, with
+    /// no driver lock held. True if libwayland-egl asks for another pass.
+    fn wl_drain_deferred(&mut self) -> bool {
+        false
+    }
+    /// The driver's frame-callback queue and `wl_surface` wrapper for the
+    /// `wl_egl_window` `window` of `display` (`wl_display_create_queue`,
+    /// `wl_proxy_create_wrapper`, `wl_proxy_set_queue`).
+    fn wl_frames_create(&mut self, _display: usize, _window: usize) -> Result<WlFrames, i32> {
+        Err(ENOSYS)
+    }
+    /// Requests `wl_surface.frame` on the wrapper (`wl_proxy_marshal_flags`,
+    /// `wl_proxy_add_listener`): a callback token.
+    fn wl_frame_request(&mut self, _frames: &WlFrames) -> Result<usize, i32> {
+        Err(ENOSYS)
+    }
+    /// Dispatches the queue until `callback` is done
+    /// (`wl_display_dispatch_queue`), then destroys it. Called without the
+    /// driver lock.
+    fn wl_frame_wait(&mut self, _frames: &WlFrames, _callback: usize) -> Result<(), i32> {
+        Err(ENOSYS)
+    }
+    /// Destroys a callback without waiting for it (`wl_proxy_destroy`).
+    fn wl_frame_cancel(&mut self, _callback: usize) {}
+    /// Destroys the wrapper and the queue.
+    fn wl_frames_destroy(&mut self, _frames: WlFrames) {}
 }
 
 /// One capsule of the process-global list. Nodes are leaked, never
@@ -196,14 +282,24 @@ pub(crate) fn request_release(capsule: *mut GbmRetirement) {
     }
 }
 
-/// Releases every capsule marked for release, with no driver lock held
-/// (`gles::call` runs it after each entry). A node is freed once both
-/// fields are clear; otherwise it stays marked and the next sweep retries
-/// it. One atomic load when nothing is marked.
+/// The deferred native work, with no driver lock held (`gles::call` runs
+/// it after each entry): every capsule and Wayland lease marked for
+/// release, then libwayland-egl's drain hooks if it asked for them. A
+/// capsule is freed once both fields are clear; otherwise it stays marked
+/// and the next sweep retries it. Two atomic loads when nothing is
+/// pending.
 pub(crate) fn release_requested(dev: &mut impl Native) {
-    if !capsules().pending.load(Ordering::Acquire) || !capsules().pending.swap(false, Ordering::AcqRel) {
-        return;
+    if capsules().pending.load(Ordering::Acquire) && capsules().pending.swap(false, Ordering::AcqRel) {
+        release_marked(dev);
     }
+    if take_drain_request() && dev.wl_drain_deferred() {
+        // libwayland-egl has work for another live actor: the next entry
+        // drains again.
+        request_drain();
+    }
+}
+
+fn release_marked(dev: &mut impl Native) {
     for node in nodes() {
         // Another thread's sweep may hold a node; each node is released
         // by one actor at a time.
@@ -220,6 +316,18 @@ pub(crate) fn release_requested(dev: &mut impl Native) {
             node.state.store(RELEASE, Ordering::Release);
             capsules().pending.store(true, Ordering::Release);
         }
+    }
+    for node in wl_nodes() {
+        if node.state.compare_exchange(RELEASE, RELEASING, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            continue;
+        }
+        let lease = node.lease.swap(0, Ordering::AcqRel);
+        if node.inherited.swap(false, Ordering::AcqRel) {
+            dev.wlegl_release_inherited(lease);
+        } else {
+            dev.wlegl_release(lease);
+        }
+        node.state.store(FREE, Ordering::Release);
     }
 }
 
@@ -246,6 +354,123 @@ pub(crate) fn adopt_inherited() {
             capsules().pending.store(true, Ordering::Release);
         }
     }
+    for node in wl_nodes() {
+        if matches!(node.state.load(Ordering::Acquire), HELD | RELEASE | RELEASING) {
+            node.inherited.store(true, Ordering::Release);
+            node.state.store(RELEASE, Ordering::Release);
+            capsules().pending.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// One Wayland lease of the process-global list, in the same states as a
+/// capsule. Nodes are leaked, never freed.
+struct WlNode {
+    lease: AtomicUsize,
+    state: AtomicU8,
+    /// Marked by a fork child: released with `_wpk_wlegl_release_inherited`.
+    inherited: AtomicBool,
+    next: AtomicPtr<WlNode>,
+}
+
+/// The Wayland lease list, the retarget epoch and the drain request.
+/// Process-global in the library; per test thread in the tests.
+struct WlGlobals {
+    head: AtomicPtr<WlNode>,
+    retargets: AtomicU32,
+    drain: AtomicBool,
+}
+
+#[cfg(not(test))]
+static WL: WlGlobals =
+    WlGlobals { head: AtomicPtr::new(core::ptr::null_mut()), retargets: AtomicU32::new(0), drain: AtomicBool::new(false) };
+
+#[cfg(not(test))]
+fn wl() -> &'static WlGlobals {
+    &WL
+}
+
+#[cfg(test)]
+fn wl() -> &'static WlGlobals {
+    std::thread_local! {
+        static G: &'static WlGlobals = alloc::boxed::Box::leak(alloc::boxed::Box::new(WlGlobals {
+            head: AtomicPtr::new(core::ptr::null_mut()),
+            retargets: AtomicU32::new(0),
+            drain: AtomicBool::new(false),
+        }));
+    }
+    G.with(|g| *g)
+}
+
+fn wl_nodes() -> impl Iterator<Item = &'static WlNode> {
+    let mut at = wl().head.load(Ordering::Acquire);
+    core::iter::from_fn(move || {
+        // SAFETY: nodes are leaked, so every pointer in the list stays
+        // valid.
+        let node = unsafe { at.as_ref()? };
+        at = node.next.load(Ordering::Acquire);
+        Some(node)
+    })
+}
+
+/// Records a Wayland window's lease in the process-global list, from a free
+/// node or a new leaked one; the node's address identifies it. Runs under
+/// the driver lock, which serializes every claim and every push.
+pub(crate) fn wl_lease_claim(lease: usize) -> usize {
+    let free = wl_nodes().find(|n| n.state.compare_exchange(FREE, HELD, Ordering::AcqRel, Ordering::Acquire).is_ok());
+    let node = match free {
+        Some(node) => node,
+        None => {
+            let node: &'static WlNode = alloc::boxed::Box::leak(alloc::boxed::Box::new(WlNode {
+                lease: AtomicUsize::new(0),
+                state: AtomicU8::new(HELD),
+                inherited: AtomicBool::new(false),
+                next: AtomicPtr::new(wl().head.load(Ordering::Acquire)),
+            }));
+            wl().head.store(node as *const WlNode as *mut WlNode, Ordering::Release);
+            node
+        }
+    };
+    node.lease.store(lease, Ordering::Release);
+    node as *const WlNode as usize
+}
+
+/// Marks the lease in `node` for release (`_wpk_wlegl_release`) by the
+/// next sweep, outside the lock. Calls nothing.
+pub(crate) fn wl_lease_request_release(node: usize) {
+    // SAFETY: `node` came from `wl_lease_claim`; nodes are leaked.
+    let node = unsafe { &*(node as *const WlNode) };
+    if node.state.compare_exchange(HELD, RELEASE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        capsules().pending.store(true, Ordering::Release);
+    }
+}
+
+/// The leases in the list, for tests.
+#[cfg(test)]
+pub(crate) fn wl_leases_for_test() -> alloc::vec::Vec<usize> {
+    wl_nodes().filter(|n| n.state.load(Ordering::Acquire) != FREE).map(|n| n.lease.load(Ordering::Acquire)).collect()
+}
+
+/// libwayland-egl resized a window (`_wpk_egl_window_retarget`).
+pub(crate) fn note_retarget() {
+    wl().retargets.fetch_add(1, Ordering::AcqRel);
+}
+
+/// How many retargets the process has seen: a window whose last look at
+/// its back predates the current count re-reads it.
+pub(crate) fn retarget_epoch() -> u32 {
+    wl().retargets.load(Ordering::Acquire)
+}
+
+/// libwayland-egl asked for its deferred work to be drained
+/// (`_wpk_egl_request_native_drain`).
+pub(crate) fn request_drain() {
+    wl().drain.store(true, Ordering::Release);
+}
+
+/// Takes the drain request, if one is pending: one atomic load otherwise.
+pub(crate) fn take_drain_request() -> bool {
+    wl().drain.load(Ordering::Acquire) && wl().drain.swap(false, Ordering::AcqRel)
 }
 
 /// The capsules in use, for tests.

@@ -497,7 +497,7 @@ impl Device for KgpuDevice {
 }
 
 #[cfg(any(test, feature = "fake"))]
-pub use fake::{Call, FakeDevice, FakeGbmSurface, FakeOp};
+pub use fake::{Call, FakeDevice, FakeGbmSurface, FakeOp, FakeWlWindow};
 #[cfg(test)]
 pub use fake::DRIVER_LOCK_HELD;
 
@@ -554,6 +554,21 @@ mod fake {
         GbmPrepare { lease: usize },
         GbmFinish { lease: usize, accepted: bool },
         GbmReleasePending { live: usize },
+        WlDisplayMetadata { native: usize },
+        WlAcquire { window: usize },
+        WlPrepare { lease: usize },
+        /// `locked`: the driver lock was held (`DRIVER_LOCK_HELD`).
+        WlPreparePresent { lease: usize, locked: bool },
+        WlDispatchRelease { lease: usize },
+        WlFinish { lease: usize, present: bool },
+        WlRelease { lease: usize },
+        WlReleaseInherited { lease: usize },
+        WlDrain { locked: bool },
+        WlFramesCreate { display: usize, window: usize },
+        WlFrameRequest { callback: usize },
+        WlFrameWait { callback: usize, locked: bool },
+        WlFrameCancel { callback: usize },
+        WlFramesDestroy,
     }
 
     /// A fake `gbm_surface` (`libc/glue/libgbm_stub.c`'s window ring): a
@@ -674,6 +689,89 @@ mod fake {
         pub handles: alloc::collections::BTreeMap<u32, u32>,
         /// The fake libgbm (`Native`).
         pub gbm: FakeGbm,
+        /// The fake libwayland-client and libwayland-egl (`WaylandNative`).
+        pub wl: FakeWl,
+    }
+
+    /// A fake `wl_egl_window` (`libc/glue/libwayland-egl.c`): its current
+    /// allocation (fd, idle back, front slots), the fronts the compositor
+    /// holds until it releases them, the front a prepare reserved, and
+    /// whether a frame is active, which refuses a resize.
+    #[derive(Clone, Debug, Default)]
+    pub struct FakeWlWindow {
+        pub width: u32,
+        pub height: u32,
+        pub fd: i32,
+        pub back: u32,
+        pub slots: Vec<u32>,
+        /// Fronts attached and committed, not yet released, oldest first.
+        pub busy: Vec<u32>,
+        pub pending: Option<u32>,
+        pub active: bool,
+        pub refs: u32,
+        /// Every commit: (front, width, height).
+        pub commits: Vec<(u32, u32, u32)>,
+        /// A dispatch releases the oldest busy front, as the compositor's
+        /// `wl_buffer.release` would; false: it fails instead.
+        pub releases_on_dispatch: bool,
+        /// A front the next prepare_present returns from another
+        /// allocation (fd, handle), as after a resize the driver missed.
+        pub stray: Option<(i32, u32)>,
+    }
+
+    impl FakeWlWindow {
+        /// A window of `width`x`height` with three front slots.
+        pub fn new(width: u32, height: u32) -> Self {
+            FakeWlWindow {
+                width,
+                height,
+                fd: 50,
+                back: 20,
+                slots: alloc::vec![21, 22, 23],
+                releases_on_dispatch: true,
+                ..Self::default()
+            }
+        }
+
+        /// `wl_egl_window_resize`: refused while a frame is active;
+        /// otherwise a new allocation (new fd and handles), announced
+        /// through `_wpk_egl_window_retarget`.
+        pub fn resize(&mut self, native: usize, width: u32, height: u32) -> bool {
+            if self.active || (width, height) == (self.width, self.height) {
+                return false;
+            }
+            self.width = width;
+            self.height = height;
+            self.fd += 1;
+            self.back += 10;
+            self.slots = self.slots.iter().map(|h| h + 10).collect();
+            crate::egl::native::wayland::_wpk_egl_window_retarget(native as *mut core::ffi::c_void) == 1
+        }
+
+        fn frame(&self, handle: u32) -> crate::egl::native::WlEglFrame {
+            crate::egl::native::WlEglFrame {
+                fd: self.fd,
+                handle,
+                width: self.width,
+                height: self.height,
+                ..crate::egl::native::WlEglFrame::EMPTY
+            }
+        }
+    }
+
+    /// The fake Wayland libraries: live displays (native -> identity) and
+    /// windows by native pointer. A lease is the window's pointer, as
+    /// libwayland-egl's is its window record.
+    #[derive(Default)]
+    pub struct FakeWl {
+        pub linked: bool,
+        pub displays: alloc::collections::BTreeMap<usize, u64>,
+        pub windows: alloc::collections::BTreeMap<usize, FakeWlWindow>,
+        /// Requested frame callbacks not yet waited for or cancelled.
+        pub callbacks: Vec<usize>,
+        next_callback: usize,
+        /// How many times `wl_drain_deferred` asks for another pass.
+        pub drain_again: u32,
     }
 
     impl FakeDevice {
@@ -770,6 +868,139 @@ mod fake {
                 Some(i) => Err(self.script.remove(i).unwrap().1),
                 None => Ok(()),
             }
+        }
+    }
+
+    impl crate::egl::native::WaylandNative for FakeDevice {
+        fn wl_linked(&mut self) -> bool {
+            self.wl.linked
+        }
+
+        fn wl_display_metadata(&mut self, native: usize) -> Option<u64> {
+            self.log.push(Call::WlDisplayMetadata { native });
+            self.wl.displays.get(&native).copied()
+        }
+
+        fn wlegl_acquire(
+            &mut self,
+            window: usize,
+            display: usize,
+            identity: u64,
+        ) -> Result<(usize, crate::egl::native::WlEglFrame), i32> {
+            self.log.push(Call::WlAcquire { window });
+            if self.wl.displays.get(&display) != Some(&identity) {
+                return Err(crate::egl::native::EINVAL);
+            }
+            let w = self.wl.windows.get_mut(&window).ok_or(crate::egl::native::EINVAL)?;
+            if w.active {
+                return Err(crate::egl::native::EBUSY);
+            }
+            w.active = true;
+            w.refs += 1;
+            Ok((window, w.frame(w.back)))
+        }
+
+        fn wlegl_prepare(&mut self, lease: usize) -> Result<crate::egl::native::WlEglFrame, i32> {
+            self.log.push(Call::WlPrepare { lease });
+            let w = self.wl.windows.get_mut(&lease).filter(|w| w.refs > 0 && !w.active);
+            let w = w.ok_or(crate::egl::native::EINVAL)?;
+            w.active = true;
+            Ok(w.frame(w.back))
+        }
+
+        fn wlegl_prepare_present(&mut self, lease: usize) -> Result<crate::egl::native::WlEglFrame, i32> {
+            let locked = DRIVER_LOCK_HELD.with(|held| held.get());
+            self.log.push(Call::WlPreparePresent { lease, locked });
+            let w = self.wl.windows.get_mut(&lease).filter(|w| w.refs > 0 && !w.active);
+            let w = w.ok_or(crate::egl::native::EINVAL)?;
+            if let Some((fd, handle)) = w.stray.take() {
+                w.active = true;
+                w.pending = Some(handle);
+                return Ok(crate::egl::native::WlEglFrame { fd, ..w.frame(handle) });
+            }
+            loop {
+                let free = w.slots.iter().copied().find(|h| !w.busy.contains(h));
+                if let Some(free) = free {
+                    w.active = true;
+                    w.pending = Some(free);
+                    return Ok(w.frame(free));
+                }
+                // Every front awaits wl_buffer.release: dispatch the
+                // private queue.
+                if !w.releases_on_dispatch || w.busy.is_empty() {
+                    return Err(5);
+                }
+                w.busy.remove(0);
+                self.log.push(Call::WlDispatchRelease { lease });
+            }
+        }
+
+        fn wlegl_finish(&mut self, lease: usize, present: bool) -> bool {
+            self.log.push(Call::WlFinish { lease, present });
+            let Some(w) = self.wl.windows.get_mut(&lease).filter(|w| w.active) else { return false };
+            w.active = false;
+            match (w.pending.take(), present) {
+                (Some(front), true) => {
+                    w.busy.push(front);
+                    w.commits.push((front, w.width, w.height));
+                    true
+                }
+                (None, true) => false,
+                (_, false) => true,
+            }
+        }
+
+        fn wlegl_release(&mut self, lease: usize) {
+            self.log.push(Call::WlRelease { lease });
+            if let Some(w) = self.wl.windows.get_mut(&lease) {
+                w.refs -= 1;
+            }
+        }
+
+        fn wlegl_release_inherited(&mut self, lease: usize) {
+            self.log.push(Call::WlReleaseInherited { lease });
+            if let Some(w) = self.wl.windows.get_mut(&lease) {
+                w.refs -= 1;
+            }
+        }
+
+        fn wl_drain_deferred(&mut self) -> bool {
+            self.log.push(Call::WlDrain { locked: DRIVER_LOCK_HELD.with(|held| held.get()) });
+            if self.wl.drain_again > 0 {
+                self.wl.drain_again -= 1;
+                return true;
+            }
+            false
+        }
+
+        fn wl_frames_create(&mut self, display: usize, window: usize) -> Result<crate::egl::native::WlFrames, i32> {
+            self.log.push(Call::WlFramesCreate { display, window });
+            Ok(crate::egl::native::WlFrames { display, queue: window + 1, wrapper: window + 2 })
+        }
+
+        fn wl_frame_request(&mut self, _frames: &crate::egl::native::WlFrames) -> Result<usize, i32> {
+            self.wl.next_callback += 1;
+            let callback = self.wl.next_callback;
+            self.wl.callbacks.push(callback);
+            self.log.push(Call::WlFrameRequest { callback });
+            Ok(callback)
+        }
+
+        fn wl_frame_wait(&mut self, _frames: &crate::egl::native::WlFrames, callback: usize) -> Result<(), i32> {
+            let locked = DRIVER_LOCK_HELD.with(|held| held.get());
+            self.log.push(Call::WlFrameWait { callback, locked });
+            let known = self.wl.callbacks.iter().position(|&c| c == callback).ok_or(crate::egl::native::EINVAL)?;
+            self.wl.callbacks.remove(known);
+            Ok(())
+        }
+
+        fn wl_frame_cancel(&mut self, callback: usize) {
+            self.log.push(Call::WlFrameCancel { callback });
+            self.wl.callbacks.retain(|&c| c != callback);
+        }
+
+        fn wl_frames_destroy(&mut self, _frames: crate::egl::native::WlFrames) {
+            self.log.push(Call::WlFramesDestroy);
         }
     }
 

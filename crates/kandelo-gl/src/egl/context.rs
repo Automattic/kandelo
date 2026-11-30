@@ -220,7 +220,7 @@ impl Context {
         self.cmds.flush(dev).map_err(|errno| self.fail(dev, call, "submit", errno))
     }
 
-    fn bind_name(&mut self, dev: &mut impl Device, call: &'static str, name: u32) {
+    pub(crate) fn bind_name(&mut self, dev: &mut impl Device, call: &'static str, name: u32) {
         if self.bound_name != name {
             self.push(dev, call, Command::SurfaceBind { surface: name });
             self.bound_name = name;
@@ -558,6 +558,17 @@ impl Driver {
                 self.release_current(dev, "eglMakeCurrent");
             }
         }
+        // A window registers in the context first: a Wayland window
+        // resized since its last use takes its new size there.
+        let is_window = draw != NO_HANDLE && self.surfaces[&draw].is_window;
+        if is_window {
+            self.lend_window(dev, context, draw);
+        }
+        let wayland = is_window
+            && self.contexts[&context]
+                .window
+                .as_ref()
+                .is_some_and(|w| matches!(w.kind, super::window::WindowKind::Wayland(_)));
         let info = (draw != NO_HANDLE).then(|| {
             let s = &self.surfaces[&draw];
             let (depth, stencil) = s.depth_stencil();
@@ -570,10 +581,7 @@ impl Driver {
             }
         });
         let name = if draw == NO_HANDLE { 0 } else { self.surfaces[&draw].name() };
-        let window = (draw != NO_HANDLE && self.surfaces[&draw].is_window).then(|| self.surfaces[&draw].height);
-        if window.is_some() {
-            self.lend_window(dev, context, draw);
-        }
+        let window = is_window.then(|| self.surfaces[&draw].height);
         let c = self.contexts.get_mut(&context).expect("live");
         if let Some((name, (width, height), (depth_bits, stencil_bits), format)) = create {
             let command = Command::SurfaceCreate { surface: name, width, height, depth_bits, stencil_bits, format };
@@ -605,7 +613,7 @@ impl Driver {
                 s.storage = Storage::In(context);
             }
         }
-        thread::set_current(Some(thread::Current { epoch: self.epoch, context, kgpu, surface: draw }));
+        thread::set_current(Some(thread::Current { epoch: self.epoch, context, kgpu, surface: draw, wayland }));
         self.reap(dev, "eglMakeCurrent");
         Ok(())
     }

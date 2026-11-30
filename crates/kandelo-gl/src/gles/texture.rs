@@ -485,6 +485,9 @@ pub fn copy_tex_image_2d(
     height: GLsizei,
     border: GLint,
 ) {
+    // A Wayland window's frame is reserved first, without the driver
+    // lock (slice 5 Task 10, `egl::window::reserve_present`).
+    crate::egl::window::reserve_present(g);
     const CALL: &str = "glCopyTexImage2D";
     texture_call(g, |c, dev| {
         let (object, face) = image_target(target).ok_or(GL_INVALID_ENUM)?;
@@ -573,6 +576,9 @@ pub fn copy_tex_sub_image_2d(
     width: GLsizei,
     height: GLsizei,
 ) {
+    // A Wayland window's frame is reserved first, without the driver
+    // lock (slice 5 Task 10, `egl::window::reserve_present`).
+    crate::egl::window::reserve_present(g);
     const CALL: &str = "glCopyTexSubImage2D";
     texture_call(g, |c, dev| {
         let (object, face) = image_target(target).ok_or(GL_INVALID_ENUM)?;

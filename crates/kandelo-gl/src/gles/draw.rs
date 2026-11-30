@@ -615,6 +615,9 @@ pub unsafe fn draw_elements(g: &mut impl Gpu, mode: GLenum, count: GLsizei, type
 /// the samplers, the indices if WebGL cannot read them in place, and the
 /// draw record.
 fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
+    // A Wayland window's frame is reserved first, without the driver
+    // lock (slice 5 Task 10, `egl::window::reserve_present`).
+    crate::egl::window::reserve_present(g);
     let range = with_context(g, |c, dev| -> Option<(u32, u32)> {
         let (lo, hi) = match &plan.indexed {
             None => (plan.first, plan.first + plan.count - 1),

@@ -221,6 +221,7 @@ fn the_stream_is_the_encoder_s() {
     assert_eq!(cmds.stream_len(), len);
     struct Bytes(Vec<u8>);
     impl crate::egl::native::Native for Bytes {}
+    impl crate::egl::native::WaylandNative for Bytes {}
 
     impl Device for Bytes {
         fn context_create(&mut self) -> Result<u32, i32> {

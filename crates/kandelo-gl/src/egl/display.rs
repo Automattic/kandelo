@@ -1,6 +1,7 @@
-//! The displays (EGL 1.5 §3.2, §3.3): the surfaceless platform, and one
-//! GBM display per live `gbm_device` (EGL_KHR_platform_gbm, slice 5 Task
-//! 9).
+//! The displays (EGL 1.5 §3.2, §3.3): the surfaceless platform, one GBM
+//! display per live `gbm_device` (EGL_KHR_platform_gbm, slice 5 Task 9),
+//! and one Wayland display per live `wl_display` (EGL_KHR_platform_wayland,
+//! Task 10).
 //!
 //! Ownership: `EGL_DEFAULT_DISPLAY` and `EGL_PLATFORM_SURFACELESS_MESA` name
 //! the surfaceless display. A `gbm_device` libgbm's
@@ -8,6 +9,9 @@
 //! for the same device (by identity), through `eglGetPlatformDisplay` or
 //! `eglGetDisplay`; each has its own initialized state, contexts and
 //! surfaces. Without libgbm linked the GBM platform is
+//! `EGL_BAD_PARAMETER`. A `wl_display` libwayland-client's
+//! `_wpk_wl_display_metadata` accepts names a Wayland display the same way;
+//! without libwayland-client and libwayland-egl linked that platform is
 //! `EGL_BAD_PARAMETER`. Initializing a display probes the device once: it creates one
 //! kgpu context, waits for an empty submission on it, and destroys it. A
 //! machine without a renderer answers the create `-ENODEV`, a task outside
@@ -45,35 +49,50 @@ pub const DISPLAY_EXTENSIONS: &CStr = c"EGL_KHR_surfaceless_context EGL_KHR_no_c
 /// platform surface creators) are not defined.
 /// `EGL_KHR_platform_gbm` and `EGL_MESA_platform_gbm` (the same token)
 /// likewise use the core platform entry points, `eglGetPlatformDisplay`
-/// and `eglCreatePlatformWindowSurface`.
-pub const CLIENT_EXTENSIONS: &CStr =
-    c"EGL_EXT_client_extensions EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm EGL_MESA_platform_gbm";
+/// and `eglCreatePlatformWindowSurface`, as do `EGL_KHR_platform_wayland`
+/// and `EGL_EXT_platform_wayland` (the same token too).
+pub const CLIENT_EXTENSIONS: &CStr = c"EGL_EXT_client_extensions EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm \
+    EGL_MESA_platform_gbm EGL_KHR_platform_wayland EGL_EXT_platform_wayland";
 
 impl Driver {
     /// `eglGetDisplay`: `EGL_DEFAULT_DISPLAY` names the surfaceless
-    /// display, and a live `gbm_device` its GBM display (as Mesa's
-    /// `eglGetDisplay` takes a GBM device); any other native display is
-    /// unavailable, which is `EGL_NO_DISPLAY` and no error (§3.2).
+    /// display, a live `gbm_device` its GBM display and a live `wl_display`
+    /// its Wayland display (as Mesa's `eglGetDisplay` takes either); any
+    /// other native display is unavailable, which is `EGL_NO_DISPLAY` and
+    /// no error (§3.2). Both metadata hooks only compare the pointer
+    /// against their library's live objects, so probing both is safe.
     pub fn get_display(&mut self, dev: &mut impl Device, native: usize) -> usize {
         thread::set_error(EGL_SUCCESS);
         if native == NO_HANDLE {
             return DISPLAY;
         }
-        if !dev.gbm_linked() {
-            return NO_HANDLE;
+        if dev.gbm_linked()
+            && let Some(dpy) = self.native_display_for(dev, NativeKind::Gbm, native)
+        {
+            return dpy;
         }
-        self.gbm_display_for(dev, native).unwrap_or(NO_HANDLE)
+        if dev.wl_linked()
+            && let Some(dpy) = self.native_display_for(dev, NativeKind::Wayland, native)
+        {
+            return dpy;
+        }
+        NO_HANDLE
     }
 
-    /// The GBM display of `native`, one per live device by identity, if
-    /// libgbm accepts it.
-    fn gbm_display_for(&mut self, dev: &mut impl Device, native: usize) -> Option<usize> {
-        let (device_fd, identity) = dev.gbm_device_metadata(native)?;
-        let index = match self.gbm_displays.iter().position(|d| d.native == native && d.identity == identity) {
+    /// The display of `native` on platform `kind`, one per live native
+    /// display by identity, if its library accepts it.
+    fn native_display_for(&mut self, dev: &mut impl Device, kind: NativeKind, native: usize) -> Option<usize> {
+        let (device_fd, identity) = match kind {
+            NativeKind::Gbm => dev.gbm_device_metadata(native)?,
+            NativeKind::Wayland => (-1, dev.wl_display_metadata(native)?),
+        };
+        let same = |d: &NativeDisplay| d.kind == kind && d.native == native && d.identity == identity;
+        let index = match self.native_displays.iter().position(same) {
             Some(index) => index,
             None => {
-                self.gbm_displays.push(GbmDisplay { native, identity, device_fd, alias: None, initialized: false });
-                self.gbm_displays.len() - 1
+                let d = NativeDisplay { kind, native, identity, device_fd, alias: None, initialized: false };
+                self.native_displays.push(d);
+                self.native_displays.len() - 1
             }
         };
         Some(GBM_DISPLAY_BASE + index)
@@ -84,7 +103,8 @@ impl Driver {
     /// (EGL_MESA_platform_surfaceless). The GBM platform defines no
     /// attributes either, and its native display must be a live
     /// `gbm_device` (EGL_KHR_platform_gbm); without libgbm linked the
-    /// platform is not supported.
+    /// platform is not supported. The Wayland platform likewise takes a
+    /// live `wl_display` and no attributes (EGL_KHR_platform_wayland).
     pub fn get_platform_display(
         &mut self,
         dev: &mut impl Device,
@@ -105,7 +125,13 @@ impl Driver {
             if !no_attribs {
                 Err(EGL_BAD_ATTRIBUTE)
             } else {
-                self.gbm_display_for(dev, native).ok_or(EGL_BAD_PARAMETER)
+                self.native_display_for(dev, NativeKind::Gbm, native).ok_or(EGL_BAD_PARAMETER)
+            }
+        } else if platform == EGL_PLATFORM_WAYLAND_KHR as EGLenum && dev.wl_linked() {
+            if !no_attribs {
+                Err(EGL_BAD_ATTRIBUTE)
+            } else {
+                self.native_display_for(dev, NativeKind::Wayland, native).ok_or(EGL_BAD_PARAMETER)
             }
         } else {
             Err(EGL_BAD_PARAMETER)
@@ -126,7 +152,8 @@ impl Driver {
             let initialized = self.display_initialized(dpy).ok_or(EGL_BAD_DISPLAY)?;
             if !initialized {
                 probe(dev)?;
-                if let Some(d) = self.gbm_display(dpy)
+                if let Some(d) = self.native_display(dpy)
+                    && d.kind == NativeKind::Gbm
                     && d.alias.is_none()
                 {
                     // The driver's alias of the device's file, which every
@@ -139,14 +166,14 @@ impl Driver {
                         ));
                         EGL_NOT_INITIALIZED
                     })?;
-                    self.gbm_display_mut(dpy).expect("named").alias = Some(alias);
+                    self.native_display_mut(dpy).expect("named").alias = Some(alias);
                 }
                 if self.contexts.is_empty() && self.surfaces.is_empty() {
                     // Nothing survives from an earlier initialization, so
                     // no thread's current-context record may name state.
                     self.epoch = thread::fresh_epoch();
                 }
-                match self.gbm_display_mut(dpy) {
+                match self.native_display_mut(dpy) {
                     Some(d) => d.initialized = true,
                     None => self.initialized = true,
                 }
@@ -168,7 +195,7 @@ impl Driver {
     pub fn terminate(&mut self, dev: &mut impl Device, dpy: usize) -> EGLBoolean {
         let result = if let Some(initialized) = self.display_initialized(dpy) {
             if initialized {
-                match self.gbm_display_mut(dpy) {
+                match self.native_display_mut(dpy) {
                     Some(d) => d.initialized = false,
                     None => self.initialized = false,
                 }

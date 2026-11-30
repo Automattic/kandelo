@@ -1,6 +1,7 @@
 //! The EGL 1.5 model: the surfaceless display and one display per live
-//! GBM device (`display`), their configs, pbuffer and GBM window surfaces
-//! (`surface`, `window`), and OpenGL ES 2.0 contexts.
+//! GBM device or Wayland connection (`display`), their configs, pbuffer and
+//! GBM and Wayland window surfaces (`surface`, `window`), and OpenGL ES 2.0
+//! contexts.
 //!
 //! Ownership: every EGL object lives in one process-wide `Driver`, behind
 //! the global driver lock (`thread::DriverLock`). The calling thread's error,
@@ -11,7 +12,7 @@
 //! methods over `FakeDevice`.
 //!
 //! Handles are opaque nonzero integers cast to pointers, never addresses:
-//! the surfaceless display is 1 and GBM displays follow it, and configs, contexts and surfaces carry a kind tag in
+//! the surfaceless display is 1 and native displays follow it, and configs, contexts and surfaces carry a kind tag in
 //! their low two bits over a per-kind counter that is never reused, so a
 //! stale or mistyped handle is refused instead of naming another object.
 //!
@@ -43,6 +44,8 @@ pub mod thread;
 mod tests;
 #[cfg(test)]
 mod window_tests;
+#[cfg(test)]
+mod wayland_tests;
 
 use crate::gles;
 use crate::kgpu::Device;
@@ -251,23 +254,37 @@ egl_tokens! {
 pub const NO_HANDLE: usize = 0;
 /// The surfaceless display's handle.
 pub const DISPLAY: usize = 1;
-/// The first GBM display's handle: GBM displays are `GBM_DISPLAY_BASE +
-/// index`, one per live GBM device, never reused.
+/// The first native display's handle: GBM and Wayland displays are
+/// `GBM_DISPLAY_BASE + index`, one per live native display, never reused.
 pub const GBM_DISPLAY_BASE: usize = 2;
 
 /// `EGL_PLATFORM_GBM_KHR` (= `EGL_PLATFORM_GBM_MESA`).
 #[allow(non_upper_case_globals)]
 pub const EGL_PLATFORM_GBM_KHR: EGLint = 0x31D7;
+/// `EGL_PLATFORM_WAYLAND_KHR` (= `EGL_PLATFORM_WAYLAND_EXT`).
+#[allow(non_upper_case_globals)]
+pub const EGL_PLATFORM_WAYLAND_KHR: EGLint = 0x31D8;
 
-/// A GBM display (EGL_KHR_platform_gbm, slice 5 Task 9): one per live
-/// `gbm_device`, by its identity, with its own initialized state and the
-/// driver's alias of the device's DRM file (`_wpk_gbm_device_acquire_fd`),
-/// through which window frames are listed (ruling G9).
-pub(crate) struct GbmDisplay {
+/// Which native platform a display belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeKind {
+    Gbm,
+    Wayland,
+}
+
+/// A native display: a GBM display (EGL_KHR_platform_gbm, slice 5 Task 9)
+/// per live `gbm_device`, or a Wayland display (EGL_KHR_platform_wayland,
+/// Task 10) per live `wl_display`, each by its identity, with its own
+/// initialized state. A GBM display holds the driver's alias of the
+/// device's DRM file (`_wpk_gbm_device_acquire_fd`), through which its
+/// window frames are listed (ruling G9); a Wayland display needs none,
+/// since libwayland-egl's frames are listed with their own file.
+pub(crate) struct NativeDisplay {
+    pub(crate) kind: NativeKind,
     pub(crate) native: usize,
     pub(crate) identity: u64,
-    /// The device's own fd, as `_wpk_gbm_device_metadata` reported it: a
-    /// window's frames must come from that file.
+    /// The GBM device's own fd, as `_wpk_gbm_device_metadata` reported it:
+    /// a window's frames must come from that file. -1 on Wayland.
     pub(crate) device_fd: i32,
     pub(crate) alias: Option<i32>,
     pub(crate) initialized: bool,
@@ -302,8 +319,8 @@ pub struct Driver {
     /// `eglInitialize` succeeded on the surfaceless display and no
     /// `eglTerminate` followed.
     initialized: bool,
-    /// The GBM displays (`GBM_DISPLAY_BASE + index`).
-    pub(crate) gbm_displays: Vec<GbmDisplay>,
+    /// The GBM and Wayland displays (`GBM_DISPLAY_BASE + index`).
+    pub(crate) native_displays: Vec<NativeDisplay>,
     /// Tags the per-thread current-context records that belong to this
     /// state. A fresh `eglInitialize` and a fork reset take a new epoch, so
     /// a thread's record from before either names nothing.
@@ -364,7 +381,7 @@ impl Driver {
     pub const fn new() -> Self {
         Self {
             initialized: false,
-            gbm_displays: Vec::new(),
+            native_displays: Vec::new(),
             epoch: 0,
             next_context: 1,
             next_surface: 1,
@@ -495,16 +512,16 @@ impl Driver {
         if dpy == DISPLAY {
             return Some(self.initialized);
         }
-        self.gbm_display(dpy).map(|d| d.initialized)
+        self.native_display(dpy).map(|d| d.initialized)
     }
 
     /// The GBM display `dpy` names.
-    pub(crate) fn gbm_display(&self, dpy: usize) -> Option<&GbmDisplay> {
-        self.gbm_displays.get(dpy.checked_sub(GBM_DISPLAY_BASE)?)
+    pub(crate) fn native_display(&self, dpy: usize) -> Option<&NativeDisplay> {
+        self.native_displays.get(dpy.checked_sub(GBM_DISPLAY_BASE)?)
     }
 
-    pub(crate) fn gbm_display_mut(&mut self, dpy: usize) -> Option<&mut GbmDisplay> {
-        self.gbm_displays.get_mut(dpy.checked_sub(GBM_DISPLAY_BASE)?)
+    pub(crate) fn native_display_mut(&mut self, dpy: usize) -> Option<&mut NativeDisplay> {
+        self.native_displays.get_mut(dpy.checked_sub(GBM_DISPLAY_BASE)?)
     }
 
     /// The config table display `dpy` serves.
