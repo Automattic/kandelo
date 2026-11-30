@@ -2,7 +2,8 @@
 # dEQP-GLES2 and dEQP-EGL on the Rust GL driver (kandelo-gl): the
 # graphics-cts source, pin check and patches, a surfaceless/pbuffer and a
 # GBM platform, and libkandelo_gl.a in place of the old-stack EGL and
-# GLESv2, with the SDK's libgbm and libdrm for the GBM platform.
+# GLESv2, with the SDK's libgbm and the declared libdrm for the GBM
+# platform.
 set -euo pipefail
 package_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$package_dir/../../.." && pwd)"
@@ -41,17 +42,20 @@ cp "$package_dir/src/tcuKandeloSurfacelessPlatform.cpp" "$src/framework/platform
 for source_patch in "$shared_dir"/patches/*.patch; do
     patch --directory "$src" -p1 --fuzz=0 --batch < "$source_patch"
 done
-WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot graphics-cts-kgpu "$repo_root/sysroot" libcxx)"
+WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot graphics-cts-kgpu "$repo_root/sysroot" libcxx libdrm)"
 export WASM_POSIX_SYSROOT
 # The private sysroot is this build's own copy. Removing the old-stack EGL
 # and GLESv2 archives from it makes linking either one impossible, so every
 # GL and EGL symbol can only come from libkandelo_gl.a.
 rm -f "$WASM_POSIX_SYSROOT/lib/libEGL.a" "$WASM_POSIX_SYSROOT/lib/libGLESv2.a"
-# The GBM platform's libraries: the sysroot's libgbm and libdrm, which every
-# GBM program links (scripts/build-programs.sh). They are not GL libraries.
-gbm_archive="$WASM_POSIX_SYSROOT/lib/libgbm.a" drm_archive="$WASM_POSIX_SYSROOT/lib/libdrm.a"
+# The GBM platform's libraries, which every GBM program links
+# (scripts/build-programs.sh); they are not GL libraries. libgbm is the
+# SDK sysroot's. libdrm is the declared dependency's output, as in
+# graphics-cts and graphics-cts-egl, so a libdrm revision re-keys this
+# package (slice 5 Task 11 review M4).
+gbm_archive="$WASM_POSIX_SYSROOT/lib/libgbm.a" drm_archive="$WASM_POSIX_DEP_LIBDRM_DIR/lib/libdrm.a"
 for archive in "$gbm_archive" "$drm_archive"; do
-    [[ -f "$archive" ]] || { echo "graphics-cts-kgpu: missing $archive in the SDK sysroot" >&2; exit 2; }
+    [[ -f "$archive" ]] || { echo "graphics-cts-kgpu: missing $archive" >&2; exit 2; }
 done
 export SOURCE_DATE_EPOCH=0 TZ=UTC LC_ALL=C
 export CFLAGS="-ffile-prefix-map=$work=/usr/src/graphics-cts-kgpu"

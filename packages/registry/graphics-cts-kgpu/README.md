@@ -59,9 +59,10 @@ expectation.
   It never uses `de::DynamicLibrary`.
 - **Libraries.** `libkandelo_gl.a` stands in for both `EGL` and `GLESv2`; it
   defines every GLES 2.0 entry point and every EGL entry point the driver
-  serves. The GBM platform links the SDK sysroot's `libgbm.a` and
-  `libdrm.a`, as every GBM program does, and the driver's weak GBM window
-  hooks resolve against that libgbm. `DEQP_SUPPORT_DRM` stays off: it
+  serves. The GBM platform links the SDK sysroot's `libgbm.a` and the
+  declared `libdrm` dependency's `libdrm.a` (as `graphics-cts` and
+  `graphics-cts-egl` take it, so a libdrm revision re-keys the package),
+  and the driver's weak GBM window hooks resolve against that libgbm. `DEQP_SUPPORT_DRM` stays off: it
   selects upstream's Linux DRM helpers for Vulkan, which neither module
   uses.
 - **Driver archive.** The recipe builds `libkandelo_gl.a` itself, from this
