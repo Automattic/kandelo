@@ -673,3 +673,30 @@ fn caught_signal_ends_a_parked_submit_with_eintr() {
     let (result, seqno) = submit_v2(&mut f, context, &entry);
     assert_eq!((result, seqno), (Ok(ParkOutcome::Done(0)), next));
 }
+
+#[test]
+fn read_listed_bo_fence_waits_for_no_other_reader() {
+    // Ruling F19 (slice 5 Task 9): the driver lists a BO a stream only
+    // samples READ, and the kernel adds that submission's fence as a
+    // reader. A compositor's pending read of a client buffer then holds
+    // back only writers: another reader (a second context's sampling, or a
+    // CPU reader's implicit wait) waits for nothing, while the client's
+    // next write waits for the read.
+    let _g = display();
+    let mut f = grouped();
+    let fd = open_drm(&mut f);
+    let (handle, bo) = gpu_bo(&mut f, fd, DRM_FORMAT_ARGB8888);
+    let compositor = f.create();
+    let other = f.create();
+    f.drain();
+    assert_eq!(submit_v2(&mut f, compositor, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0,
+        Ok(ParkOutcome::Done(0)));
+    let read = fences_of(bo, true);
+    assert_eq!(read.len(), 1, "a writer waits for the pending read");
+    assert!(!read[0].is_signaled());
+    assert!(fences_of(bo, false).is_empty(), "a reader waits for no other reader");
+    assert_eq!(submit_v2(&mut f, other, &[bo_entry(abi::KGPU_ACCESS_READ, fd, handle)]).0,
+        Ok(ParkOutcome::Done(0)));
+    assert!(fences_of(bo, false).is_empty(), "two pending reads still hold back no reader");
+    assert_eq!(fences_of(bo, true).len(), 2);
+}

@@ -114,7 +114,7 @@ impl Context {
         &mut self,
         dev: &mut impl Device,
         call: &'static str,
-        command: impl FnOnce(u32) -> Command,
+        command: impl Fn(u32) -> Command,
         staging: Vec<u8>,
     ) {
         self.call = call;
@@ -132,7 +132,7 @@ impl Context {
         &mut self,
         dev: &mut impl Device,
         call: &'static str,
-        command: impl FnOnce([u32; 3]) -> Command,
+        command: impl Fn([u32; 3]) -> Command,
         staging: [Vec<u8>; 3],
     ) {
         self.call = call;

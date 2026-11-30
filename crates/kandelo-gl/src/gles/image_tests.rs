@@ -10,7 +10,7 @@ use crate::egl::image::{
     EGL_LINUX_DRM_FOURCC_EXT,
 };
 use crate::egl::{self, DISPLAY, EGLAttrib, NO_HANDLE};
-use crate::kgpu::{Call, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE};
+use crate::kgpu::{Call, KGPU_ACCESS_READ};
 use std::vec::Vec;
 use wasm_posix_shared::kgpu::KGPU_ACCESS_BO;
 
@@ -18,7 +18,7 @@ const ARGB8888: u32 = 0x3432_5241;
 const XRGB8888: u32 = 0x3432_5258;
 
 /// `eglCreateImage` of a 64x64 dma-buf `fd` of `fourcc`.
-fn create(g: &mut Gl, fd: i32, fourcc: u32) -> usize {
+pub(super) fn create(g: &mut Gl, fd: i32, fourcc: u32) -> usize {
     create_sized(g, fd, fourcc, 64, 64, 256)
 }
 
@@ -47,7 +47,7 @@ fn closes(g: &Gl) -> Vec<u32> {
 }
 
 /// The BO entries of the last context submission: (fd, handle, access).
-fn listed(g: &Gl) -> Vec<(i32, u32, u32)> {
+pub(super) fn listed(g: &Gl) -> Vec<(i32, u32, u32)> {
     let (_, buffers) = g.submits().pop().expect("a submission");
     buffers.iter().filter(|b| b.access & KGPU_ACCESS_BO != 0).map(|b| (b.fd, b.handle, b.access)).collect()
 }
@@ -81,7 +81,8 @@ fn caller_may_close_dmabuf_fd_after_create() {
     flush(&mut g);
     let drm = g.drv.drm.fd().unwrap();
     let handle = g.drv.image(image).unwrap().handle;
-    assert_eq!(listed(&g), vec![(drm, handle, KGPU_ACCESS_READ | KGPU_ACCESS_WRITE | KGPU_ACCESS_BO)]);
+    // Making a sibling only reads its BO (ruling F19).
+    assert_eq!(listed(&g), vec![(drm, handle, KGPU_ACCESS_READ | KGPU_ACCESS_BO)]);
     let (commands, _) = g.submits().pop().unwrap();
     assert!(commands.iter().any(|c| matches!(c, Command::TextureFromBo { buffer: 0, .. })), "{commands:?}");
 }
@@ -148,9 +149,11 @@ fn cpu_tier_dmabuf_bad_match() {
 }
 
 #[test]
-fn each_submission_lists_its_bos() {
-    // Once a sibling lives, every submission of the context lists its BO,
-    // READ and WRITE, and none does after the sibling is gone.
+fn each_submission_lists_only_the_bos_it_touches() {
+    // Ruling F19: a submission lists a sibling's BO only when one of its
+    // commands touches the sibling, with the access that command needs:
+    // a parameter (as sampling does) READ; a clear of the pbuffer touches
+    // no sibling, so it lists nothing.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let fd = g.dev.add_dmabuf(7, false, false);
     let image = create(&mut g, fd, ARGB8888);
@@ -159,13 +162,12 @@ fn each_submission_lists_its_bos() {
     let name = texture(&mut g);
     egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
     flush(&mut g);
-    let entry = (drm, handle, KGPU_ACCESS_READ | KGPU_ACCESS_WRITE | KGPU_ACCESS_BO);
-    assert_eq!(listed(&g), vec![entry]);
-    for _ in 0..2 {
-        clear(&mut g, GL_COLOR_BUFFER_BIT);
-        flush(&mut g);
-        assert_eq!(listed(&g), vec![entry]);
-    }
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    assert_eq!(listed(&g), vec![]);
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST as GLint);
+    flush(&mut g);
+    assert_eq!(listed(&g), vec![(drm, handle, KGPU_ACCESS_READ | KGPU_ACCESS_BO)]);
     unsafe { delete_textures(&mut g, 1, &name) };
     flush(&mut g);
     clear(&mut g, GL_COLOR_BUFFER_BIT);
@@ -217,9 +219,9 @@ fn image_target_errors() {
 #[test]
 fn queued_records_keep_a_released_sibling_listed() {
     // Task 7 review I1: a record queued while a sibling lived (here a
-    // clear, standing for a draw that samples it) still names it when the
-    // texture is deleted before the flush, so the submission carrying it
-    // lists the BO; only a later one does not.
+    // parameter, standing for a draw that samples it) still names it when
+    // the texture is deleted before the flush, so the submission carrying
+    // it lists the BO, READ (ruling F19); only a later one does not.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let fd = g.dev.add_dmabuf(7, false, false);
     let image = create(&mut g, fd, ARGB8888);
@@ -228,10 +230,10 @@ fn queued_records_keep_a_released_sibling_listed() {
     let name = texture(&mut g);
     egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
     flush(&mut g);
-    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST as GLint);
     unsafe { delete_textures(&mut g, 1, &name) };
     flush(&mut g);
-    let entry = (drm, handle, KGPU_ACCESS_READ | KGPU_ACCESS_WRITE | KGPU_ACCESS_BO);
+    let entry = (drm, handle, KGPU_ACCESS_READ | KGPU_ACCESS_BO);
     assert_eq!(listed(&g), vec![entry]);
     clear(&mut g, GL_COLOR_BUFFER_BIT);
     flush(&mut g);

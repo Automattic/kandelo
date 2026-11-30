@@ -8349,6 +8349,22 @@ into and samples.
   are attached again (above), so the BO a command reaches through GL is
   always one the model names, and the kernel holds every BO a command can
   reach for as long as the command can run (review focus 5).
+- **What the driver lists (ruling F19, Task 9).** `kandelo-gl` lists a
+  BO only in a submission one of whose commands touches it, with the
+  access that command needs, from a mirror of the executor's model kept
+  per context (`gles::listing`): READ to sample, read or copy from it,
+  or set a sibling's parameters; WRITE for a render, clear or upload
+  target, any bind of a window or of a framebuffer object with a sibling
+  color (even one bound only to read from it), and any attach of a
+  sibling. WHY: each entry becomes an implicit fence (a WRITE entry the
+  BO's exclusive writer, a READ entry a reader), and listing every live
+  sibling READ and WRITE in every submission made a compositor that
+  samples a client's buffer wait for every other reader of it, and the
+  client wait for the compositor. A swap ends its stream by detaching the
+  frame it hands over (`SurfaceColor` with `SURFACE_COLOR_NONE`), and a
+  display record ends the current context run with its check, so no
+  later bind or fault of the context names, or zeroes, a frame the
+  display shows.
 - **Zero on fault (G4, review C1).** Planning also finds the BOs each
   stream writes, once per stream, so a draw into a listed BO costs what any
   other draw does: the crossing bench's `pairsListedBo` variant measured

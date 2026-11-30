@@ -469,32 +469,15 @@ impl Driver {
         Ok(())
     }
 
-    /// After a GL call on context `r`: when its set of EGLImage siblings
-    /// changed, every later submission lists the BOs of the live ones
-    /// (`CommandBuffer::set_sticky`), and the references the others let go
-    /// are released once no queued record can name them. Until then the
-    /// submission that carries the queued records lists those BOs too
-    /// (Task 7 review I1): a queued draw may sample a sibling deleted or
-    /// re-targeted after it, and the executor plans it against the
-    /// sibling, which needs its BO listed.
+    /// After a GL call on context `r`: the GEM handle references the
+    /// context's EGLImage siblings let go of (orphaned or destroyed) are
+    /// released once no queued record can name them. Until the flush a
+    /// queued record may still touch the BO (Task 7 review I1), and each
+    /// such record lists it (ruling F19, `gles::listing`), which needs
+    /// the handle open.
     pub(crate) fn settle_siblings(&mut self, dev: &mut impl Device, r: ContextRef) {
-        let fd = self.drm.fd();
         let Some(c) = self.context_mut(r) else { return };
-        if !c.gl.siblings_changed {
-            return;
-        }
-        let queued = !c.cmds.is_empty();
-        if let Some(fd) = fd {
-            let mut handles = c.gl.sibling_handles();
-            if queued {
-                handles.extend(c.gl.released_siblings.iter().copied());
-                handles.sort_unstable();
-                handles.dedup();
-            }
-            c.cmds.set_sticky(handles.into_iter().map(|h| (fd, h)).collect());
-        }
-        if queued {
-            // A queued record may name a released BO: wait for the flush.
+        if !c.gl.siblings_changed || !c.cmds.is_empty() {
             return;
         }
         c.gl.siblings_changed = false;

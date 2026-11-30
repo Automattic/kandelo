@@ -1835,3 +1835,97 @@ fn flip_copy_tex_sub_image_rows() {
     assert!(matches!(copies.last(), Some(Command::TextureCopySub(t))
         if (t.xoffset, t.yoffset, t.x, t.y, t.width, t.height, t.flip_y) == (1, 1, 0, 1, 2, 2, true)), "{copies:?}");
 }
+
+/// Slice 5 Task 9, ruling F19: a sampler program, client buffer A as a 2D
+/// texture sibling on unit 0, and, when `output`, buffer B as the color
+/// sibling of a bound framebuffer object; the BOs' handles.
+fn sibling_scene(g: &mut Gl, output: bool) -> (u32, Option<u32>) {
+    use super::image_tests::create;
+    use super::texture::egl_image_target;
+    const ARGB8888: u32 = 0x3432_5241;
+    let fs = "precision mediump float; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, vec2(0.5)); }";
+    triangle_from(g, POS_VS, fs);
+    let fd_a = g.dev.add_dmabuf(7, false, false);
+    let image_a = create(g, fd_a, ARGB8888);
+    let a = g.drv.image(image_a).unwrap().handle;
+    let mut ta = 0;
+    unsafe { gen_textures(g, 1, &mut ta) };
+    state(g, |s| s.bind_texture(GL_TEXTURE_2D, ta)).unwrap();
+    egl_image_target(g, GL_TEXTURE_2D, image_a, false);
+    tex_parameter_i(g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST as GLint);
+    let b = output.then(|| {
+        let fd_b = g.dev.add_dmabuf(8, false, false);
+        let image_b = create(g, fd_b, ARGB8888);
+        let mut tb = 0;
+        unsafe { gen_textures(g, 1, &mut tb) };
+        state(g, |s| s.bind_texture(GL_TEXTURE_2D, tb)).unwrap();
+        egl_image_target(g, GL_TEXTURE_2D, image_b, false);
+        let mut fbo = 0;
+        unsafe { gen_framebuffers(g, 1, &mut fbo) };
+        state(g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+        super::framebuffer::framebuffer_texture_2d(g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tb, 0);
+        state(g, |s| s.bind_texture(GL_TEXTURE_2D, ta)).unwrap();
+        g.drv.image(image_b).unwrap().handle
+    });
+    assert_eq!(get_error(g), GL_NO_ERROR);
+    flush(g);
+    (a, b)
+}
+
+/// The BO entries of the last submission, sorted: (handle, access without
+/// the BO bit).
+fn listed_bos(g: &Gl) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = super::image_tests::listed(g).into_iter()
+        .map(|(_, handle, access)| (handle, access & !wasm_posix_shared::kgpu::KGPU_ACCESS_BO)).collect();
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn sampling_only_stream_lists_sibling_read() {
+    // A draw into the pbuffer that samples sibling A lists A READ only.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (a, _) = sibling_scene(&mut g, false);
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    assert_eq!(listed_bos(&g), vec![(a, crate::kgpu::KGPU_ACCESS_READ)]);
+}
+
+#[test]
+fn compositor_pattern_lists_client_read_and_output_write() {
+    // A compositor samples client buffer A and renders into its own output
+    // B: A READ, B WRITE, so A's implicit fence waits for no other reader.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (a, b) = sibling_scene(&mut g, true);
+    let b = b.unwrap();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let mut want = vec![(a, crate::kgpu::KGPU_ACCESS_READ), (b, crate::kgpu::KGPU_ACCESS_WRITE)];
+    want.sort_unstable();
+    assert_eq!(listed_bos(&g), want);
+}
+
+#[test]
+fn reading_a_sibling_framebuffer_binds_it_write() {
+    // Task 8a review M2: a framebuffer object whose color is a sibling is
+    // bound WRITE even when it is bound only to be read from, since the
+    // executor refuses any bind of a BO-backed target without WRITE.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (_, b) = sibling_scene(&mut g, true);
+    let b = b.unwrap();
+    // Unbind, then bind it again only to read a pixel.
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 0)).unwrap();
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    flush(&mut g);
+    let fbo = 1;
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    let mut out = [0u8; 4];
+    unsafe { read_pixels(&mut g, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, out.as_mut_ptr().cast()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let (_, buffers) = g.submits().pop().unwrap();
+    let entry = buffers.iter().find(|e| e.access & wasm_posix_shared::kgpu::KGPU_ACCESS_BO != 0 && e.handle == b)
+        .expect("the read lists B");
+    assert_ne!(entry.access & crate::kgpu::KGPU_ACCESS_WRITE, 0);
+}

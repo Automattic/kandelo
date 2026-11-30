@@ -827,8 +827,9 @@ pub fn is_texture(g: &mut impl Gpu, texture: GLuint) -> GLboolean {
 /// `image`'s kgpu BO, holding a reference of its own to the BO's handle. Its
 /// level 0 (or its storage) is the BO's: RGBA/`UNSIGNED_BYTE`, or RGB for
 /// an `XRGB8888`/`XBGR8888` BO, at the image's size; a texture is complete
-/// per §3.7.10 with its own parameters. Every later submission of the
-/// context lists the BO (`CommandBuffer::set_sticky`).
+/// per §3.7.10 with its own parameters. Each later command that touches
+/// the sibling lists the BO with the access it needs (ruling F19,
+/// `gles::listing`).
 pub fn egl_image_target<G: Gpu>(g: &mut G, target: GLenum, image: usize, renderbuffer: bool) {
     let call: &'static str =
         if renderbuffer { "glEGLImageTargetRenderbufferStorageOES" } else { "glEGLImageTargetTexture2DOES" };
@@ -878,7 +879,9 @@ pub fn egl_image_target<G: Gpu>(g: &mut G, target: GLenum, image: usize, renderb
             Command::TextureFromBo { texture, .. } => Command::TextureFromBo { texture, buffer },
             other => other,
         };
-        c.push_bo(dev, call, with_buffer, (fd, img.handle), crate::kgpu::KGPU_ACCESS_READ | crate::kgpu::KGPU_ACCESS_WRITE);
+        // READ: making a sibling reads nothing yet; one already attached
+        // to a framebuffer is attached again, a write the listing adds.
+        c.push_bo(dev, call, with_buffer, (fd, img.handle), crate::kgpu::KGPU_ACCESS_READ);
         drv.drm.retain(img.handle);
         drv.settle_siblings(dev, r);
     });

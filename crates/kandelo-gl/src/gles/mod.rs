@@ -27,6 +27,7 @@ pub mod buffer;
 #[cfg(test)]
 mod buffer_tests;
 pub mod cmdbuf;
+pub mod listing;
 mod entry;
 pub mod draw;
 #[cfg(test)]
