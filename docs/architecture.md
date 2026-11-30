@@ -8373,6 +8373,31 @@ into and samples.
   display record ends the current context run with its check, so no
   later bind or fault of the context names, or zeroes, a frame the
   display shows.
+- **EGL on GBM (Task 9, rulings G9, G11, G12).** `eglGetPlatformDisplay`
+  with `EGL_PLATFORM_GBM_KHR`, or `eglGetDisplay`, gives one EGL display
+  per live `gbm_device`, each with its own initialized state and six
+  configs (IDs 1-3 ARGB8888, 4-6 XRGB8888 with alpha 0; windows and
+  pbuffers, without `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`). The driver
+  reaches libgbm through its private window hooks (`gbm_window.h`),
+  declared `extern_weak`, so a program that links no libgbm links
+  unchanged and the GBM platform answers `EGL_BAD_PARAMETER`. A window
+  surface holds the window lease; the acquire's back frame is its anchor.
+  The first draw, clear, read or copy of a frame reserves a free GPU slot
+  of the ring (`_wpk_gbm_window_prepare`) and attaches it
+  (`SurfaceColor`); with no free slot those commands are skipped and the
+  swap is `EGL_BAD_ALLOC`. The driver renders straight into the frame,
+  y-flipped. `eglSwapBuffers` waits, without the driver lock, for the
+  swap two before it, detaches the frame, submits, and hands the frame
+  over (`_wpk_gbm_window_finish`); nothing is copied, and the swap
+  behavior is `EGL_BUFFER_DESTROYED`. Frames are listed through the
+  display's alias of the device's DRM file
+  (`_wpk_gbm_device_acquire_fd`). Surfaces whose flags would give a CPU
+  front (`GBM_BO_USE_WRITE`, `_LINEAR`, `_CURSOR`) are `EGL_BAD_MATCH`.
+  Leases are released through retirement capsules kept in a
+  process-global list; a fork child's first EGL or GL entry releases the
+  ones it inherited. Pinned by `egl::window_tests`, `links_without_libgbm`,
+  `gbm_frame_layout_matches_c`, `egl_gbm_window_frames_flip_through_kms`
+  (Node) and `kgpu-egl-gbm.spec.ts` (three engines).
 - **Zero on fault (G4, review C1).** Planning also finds the BOs each
   stream writes, once per stream, so a draw into a listed BO costs what any
   other draw does: the crossing bench's `pairsListedBo` variant measured
@@ -9634,11 +9659,14 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   the blit framebuffer), so it is due when slice 6 moves the demos. In the browser, pins are checked only after each
   exit, not while work is held; Node covers the held case. Native Safari
   and iOS are unverified.
-- **Surfaceless and pbuffer only.** The driver has no GBM or Wayland
-  platform and no window surfaces. Window swap needs a present path and a
-  buffer tier the executor does not have yet, and `libgbm` and
-  `libwayland-egl` still hand EGL old-stack buffers. Both platforms move to
-  slice 5 (presentation).
+- **No Wayland platform yet.** The driver has the surfaceless and GBM
+  platforms (slice 5 Task 9); Wayland windows are slice 5 Task 10.
+- **A non-kgpu GBM frame loses the context.** A frame libgbm hands out
+  is a kgpu BO on a kgpu display machine (CPU fronts are refused at
+  surface creation). On any other machine a GPU-tier frame is an
+  old-stack BO, which the kernel refuses in the submission that lists
+  it: the context is lost with the submit's diagnostic and the swap
+  finishes the frame unaccepted, rather than answering `EGL_BAD_ALLOC`.
 - **Not in the sysroot.** Only the `kgpu-gl-*` and `kgpu-egl-*` test
   programs link `libkandelo_gl.a`. Slice 8 decides how `-lEGL` and
   `-lGLESv2` reach it.
