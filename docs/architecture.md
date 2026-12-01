@@ -8139,9 +8139,10 @@ the extension does not clamp (§3.8.2). The fold stays exact: the
 constant factor times the color, clamped or not, is the source term GL
 blends, and blending into a floating-point buffer does not clamp (WebGL
 2's own rules). `glBlendColor` stores and answers its values unclamped
-(§4.1.6); a draw into a fixed-point buffer sends them clamped to [0, 1],
-and into a floating-point one as given, where WebGL 2 clamps them to [0,
-1] itself (ES 3.0 §4.1.7) unless the factor is folded (Known gaps). `glReadPixels` of a floating-point color
+(§4.1.6). Every draw sends them clamped to [0, 1], since WebGL 2 clamps
+`blendColor` itself (ES 3.0 §4.1.7) and the executor refuses any other
+value; only a folded source factor into a floating-point buffer keeps
+its value (Known gaps). `glReadPixels` of a floating-point color
 buffer accepts RGBA `FLOAT` and the buffer's own pair, RGBA
 `HALF_FLOAT_OES` (`GL_IMPLEMENTATION_COLOR_READ_*`); the executor reads
 RGBA floats (`ReadPixels.type_`) and the driver rounds them to halves
