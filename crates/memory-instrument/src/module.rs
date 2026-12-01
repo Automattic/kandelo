@@ -10,7 +10,7 @@ mod module {
     use std::cell::UnsafeCell;
 
     use anyhow::Result;
-    use memory_instrument::{Crossing, Options, Role, instrument, instrument_at_exec};
+    use memory_instrument::{Crossing, Form, Options, Role, instrument, instrument_at_exec};
 
     struct State(UnsafeCell<Vec<u8>>);
     unsafe impl Sync for State {}
@@ -40,17 +40,20 @@ mod module {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn mi_instrument_program() -> i32 {
-        rewrite(instrument_at_exec)
+    pub extern "C" fn mi_instrument_program(form: i32) -> i32 {
+        rewrite(|input| instrument_at_exec(input, form.try_into()?))
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn mi_instrument_side_module() -> i32 {
-        let options = Options {
-            crossing: Crossing::Strict,
-            role: Role::SideModule,
-        };
-        rewrite(|input| instrument(input, &options))
+    pub extern "C" fn mi_instrument_side_module(form: i32) -> i32 {
+        rewrite(|input| {
+            let options = Options {
+                crossing: Crossing::Strict,
+                role: Role::SideModule,
+                form: form.try_into()?,
+            };
+            instrument(input, &options)
+        })
     }
 
     #[unsafe(no_mangle)]

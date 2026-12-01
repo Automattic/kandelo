@@ -1,4 +1,6 @@
-use memory_instrument::{Crossing, Options, Role, instrument, instrument_at_exec, mark_for_exec};
+use memory_instrument::{
+    Crossing, Form, Options, Role, instrument, instrument_at_exec, mark_for_exec,
+};
 use sha2::{Digest, Sha256};
 use wasmparser::{Parser, Payload};
 
@@ -15,9 +17,14 @@ fn program(body: &str) -> Vec<u8> {
 }
 
 fn rewrite(bytes: &[u8], crossing: Crossing) -> String {
+    rewrite_form(bytes, crossing, Form::Tables)
+}
+
+fn rewrite_form(bytes: &[u8], crossing: Crossing, form: Form) -> String {
     let options = Options {
         crossing,
         role: Role::Program,
+        form,
     };
     let output = instrument(bytes, &options).expect("instrument");
     wasmprinter::print_bytes(output).expect("print")
@@ -474,7 +481,7 @@ fn checks_copy_on_write_before_an_atomic_store_and_a_compare_exchange() {
 }
 
 #[test]
-fn translates_wait_and_notify_through_the_read_table() {
+fn checks_copy_on_write_before_a_wait_and_translates_a_notify_through_the_read_table() {
     let wait = rewrite(
         &program(
             "(func (param i32 i32 i64) (result i32)
@@ -490,13 +497,115 @@ fn translates_wait_and_notify_through_the_read_table() {
     );
 
     assert!(
-        wait.contains("local.get 7\n    i32.add\n    i32.load\n    i32.add\n    local.get 5\n    local.get 8\n    memory.atomic.wait32\n"),
+        wait.contains("i32.load offset=262144\n    local.tee 4\n    i32.const 1\n    i32.and\n    (@metadata.code.branch_hint \"\\00\")\n    if ;; label = @1\n      local.get 3\n      call 3\n      local.set 4\n    end\n    local.get 4\n    i32.add\n    local.get 5\n    local.get 8\n    memory.atomic.wait32\n"),
         "{wait}"
     );
     assert!(
         notify.contains("local.get 6\n    i32.add\n    i32.load\n    i32.add\n    local.get 4\n    memory.atomic.notify\n"),
         "{notify}"
     );
+}
+
+#[test]
+fn member_form_marks_the_thread_quiet_for_the_time_of_a_wait() {
+    let wait = rewrite_form(
+        &program(
+            "(func (param i32 i32 i64) (result i32)
+                local.get 0 local.get 1 local.get 2 memory.atomic.wait32)",
+        ),
+        Crossing::Strict,
+        Form::Member,
+    );
+
+    assert!(
+        wait.contains("global.get 3\n    i32.const -1\n    i32.atomic.store offset=4\n    global.get 3\n    i32.const 1\n    memory.atomic.notify offset=4\n    drop\n    memory.atomic.wait32\n    global.get 3\n    i32.const 0\n    i32.atomic.store offset=4\n"),
+        "{wait}"
+    );
+}
+
+#[test]
+fn member_form_polls_the_stop_word_at_a_function_entry_and_a_loop_header() {
+    let text = rewrite_form(
+        &program("(func (param i32) loop local.get 0 i32.load drop end)"),
+        Crossing::Aligned,
+        Form::Member,
+    );
+    let poll = "global.get 3\n    i32.load\n    (@metadata.code.branch_hint \"\\00\")\n    if ;; label = @1\n      call 8\n    end\n";
+    let header = "loop ;; label = @1\n      global.get 3\n      i32.load\n      (@metadata.code.branch_hint \"\\00\")\n      if ;; label = @2\n        call 8\n      end\n";
+
+    assert!(text.contains(poll), "{text}");
+    assert!(text.contains(header), "{text}");
+}
+
+#[test]
+fn tables_form_and_root_form_poll_no_stop_word() {
+    let source = program("(func (param i32) loop local.get 0 i32.load drop end)");
+
+    for form in [Form::Tables, Form::Root] {
+        let text = rewrite_form(&source, Crossing::Aligned, form);
+
+        assert!(!text.contains("global.get 3\n    i32.load\n"), "{text}");
+        assert!(!text.contains("global.get 3\n      i32.load\n"), "{text}");
+    }
+}
+
+#[test]
+fn member_form_takes_a_new_page_from_the_top_of_the_memory_down() {
+    let text = rewrite_form(&program("(func)"), Crossing::Strict, Form::Member);
+
+    assert!(
+        text.contains("global.get 2\n          i32.const 1\n          i32.atomic.rmw.sub\n          i32.const 1\n          i32.sub\n          local.tee 4\n          global.get 2\n          i32.atomic.load offset=16\n          i32.lt_u\n          if ;; label = @4\n            unreachable\n          end"),
+        "{text}"
+    );
+    assert!(!text.contains("memory.grow"), "{text}");
+}
+
+#[test]
+fn root_form_keeps_a_load_as_it_is() {
+    let text = rewrite_form(
+        &program(
+            "(func (param i32) (result i32)
+                loop local.get 0 i32.load offset=8 drop end
+                local.get 0 i32.load8_u offset=4)",
+        ),
+        Crossing::Strict,
+        Form::Root,
+    );
+
+    assert!(
+        text.contains("loop ;; label = @1\n      local.get 0\n      i32.load offset=8\n      drop\n    end\n    local.get 0\n    i32.load8_u offset=4\n  )"),
+        "{text}"
+    );
+}
+
+#[test]
+fn root_form_tests_the_copy_on_write_bit_and_stores_at_the_same_address() {
+    let text = rewrite_form(
+        &program("(func (param i32 i64) local.get 0 local.get 1 i64.store)"),
+        Crossing::Aligned,
+        Form::Root,
+    );
+
+    assert!(
+        text.contains("global.get 1\n    i32.add\n    i32.load offset=262144\n    i32.const 1\n    i32.and\n    (@metadata.code.branch_hint \"\\00\")\n    if ;; label = @1\n      local.get 0\n      call 3\n      drop\n    end\n    local.get 0\n    local.get 1\n    i64.store\n  )"),
+        "{text}"
+    );
+}
+
+#[test]
+fn root_form_fault_asks_the_host_to_move_the_page_of_the_other_owners() {
+    let text = rewrite_form(&program("(func)"), Crossing::Strict, Form::Root);
+
+    assert!(
+        text.contains("global.get 3\n    i32.const -131064\n    i32.add\n    local.tee 3\n    i32.atomic.load\n    local.set 4\n    local.get 3\n    i32.load offset=4\n    local.set 5\n    local.get 3\n    i64.load offset=8\n    local.set 7\n    local.get 3\n    i32.const 2147483632\n    i32.store offset=4\n    local.get 3\n    local.get 0\n    i64.extend_i32_u\n    i64.store offset=8\n    local.get 3\n    i32.const 1\n    i32.atomic.store\n    local.get 3\n    i32.const 1\n    memory.atomic.notify\n    drop\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("br_if 0 (;@1;)\n    end\n    local.get 3\n    local.get 5\n    i32.store offset=4\n    local.get 3\n    local.get 7\n    i64.store offset=8\n    local.get 3\n    local.get 4\n    i32.atomic.store\n    local.get 0\n    call 3\n  )"),
+        "{text}"
+    );
+    assert!(!text.contains("memory.copy\n    local.get 1"), "{text}");
+    assert!(!text.contains("memory.grow"), "{text}");
 }
 
 #[test]
@@ -618,6 +727,7 @@ fn records_no_plain_form_in_a_side_module() {
     let options = Options {
         crossing: Crossing::Strict,
         role: Role::SideModule,
+        form: Form::Tables,
     };
 
     let output = instrument(&source, &options).expect("instrument");
@@ -650,18 +760,22 @@ fn refuses_to_mark_a_program_that_it_cannot_rewrite() {
 }
 
 #[test]
-fn rewrites_a_marked_program_in_aligned_mode_and_drops_the_mark() {
+fn rewrites_a_marked_program_in_aligned_mode_into_each_form_and_drops_the_mark() {
     let marked = mark_for_exec(&program("(func)")).expect("mark");
-    let options = Options {
-        crossing: Crossing::Aligned,
-        role: Role::Program,
-    };
 
-    let output = instrument_at_exec(&marked).expect("instrument");
+    for form in [Form::Tables, Form::Member, Form::Root] {
+        let options = Options {
+            crossing: Crossing::Aligned,
+            role: Role::Program,
+            form,
+        };
 
-    assert_eq!(output, instrument(&marked, &options).expect("instrument"));
-    assert_eq!(at_exec_marks(&output), 0);
-    assert_eq!(plain_form(&output), [Sha256::digest(&marked).to_vec()]);
+        let output = instrument_at_exec(&marked, form).expect("instrument");
+
+        assert_eq!(output, instrument(&marked, &options).expect("instrument"));
+        assert_eq!(at_exec_marks(&output), 0);
+        assert_eq!(plain_form(&output), [Sha256::digest(&marked).to_vec()]);
+    }
 }
 
 #[test]
@@ -676,6 +790,7 @@ fn gives_a_side_module_no_tables_of_its_own() {
     let options = Options {
         crossing: Crossing::Aligned,
         role: Role::SideModule,
+        form: Form::Tables,
     };
 
     let output = instrument(&source, &options).expect("instrument");
@@ -728,4 +843,12 @@ fn parses_crossing_modes() {
     assert_eq!("strict".parse::<Crossing>().unwrap(), Crossing::Strict);
     assert_eq!("aligned".parse::<Crossing>().unwrap(), Crossing::Aligned);
     assert!("bar".parse::<Crossing>().is_err());
+}
+
+#[test]
+fn parses_form_codes() {
+    assert_eq!(Form::try_from(0).unwrap(), Form::Tables);
+    assert_eq!(Form::try_from(1).unwrap(), Form::Member);
+    assert_eq!(Form::try_from(2).unwrap(), Form::Root);
+    assert!(Form::try_from(3).is_err());
 }

@@ -45,6 +45,7 @@ const TABLE_BASE_EXPORT: &str = "__memory_table_base";
 const GROUP_BASE_EXPORT: &str = "__memory_group_base";
 const STOP_BASE_EXPORT: &str = "__memory_stop_base";
 const STOP_ACKNOWLEDGED: u32 = 4;
+const STOP_QUIET: i32 = -1;
 const OFFSET_MASK: i32 = (PAGE_BYTES - 1) as i32;
 const INLINE_LOOP_ACCESSES: u32 = 16;
 const BRANCH_HINT_SECTION: &str = "metadata.code.branch_hint";
@@ -53,7 +54,15 @@ const AT_EXEC_SECTION: &str = "kandelo.memory.rewrite_at_exec";
 const AT_EXEC_OPTIONS: Options = Options {
     crossing: Crossing::Aligned,
     role: Role::Program,
+    form: Form::Tables,
 };
+const STOP_TO_CHANNEL: i32 = 8 - 2 * PAGE_BYTES as i32;
+const CHANNEL_STATUS: u32 = 0;
+const CHANNEL_SYSCALL: u32 = 4;
+const CHANNEL_ARGUMENT: u64 = 8;
+const CHANNEL_PENDING: i32 = 1;
+const EVICT_SYSCALL: i32 = 0x7fff_fff0;
+const GROUP_ROOT_END: u32 = 16;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Crossing {
@@ -84,10 +93,38 @@ pub enum Role {
     SideModule,
 }
 
+/// The code form of the output.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Form {
+    /// Every access goes through the tables.
+    Tables,
+    /// `Tables`, for a process of a group whose first process runs `Root`:
+    /// it answers its stop words at each function entry and loop header,
+    /// and it takes new pages from the top of the memory down.
+    Member,
+    /// The first process of a group: each page stays at its own address, so
+    /// loads are plain and a store only tests the copy-on-write bit.
+    Root,
+}
+
+impl TryFrom<i32> for Form {
+    type Error = anyhow::Error;
+
+    fn try_from(value: i32) -> Result<Self> {
+        match value {
+            0 => Ok(Self::Tables),
+            1 => Ok(Self::Member),
+            2 => Ok(Self::Root),
+            other => bail!("unknown form `{other}`: expected 0, 1 or 2"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub crossing: Crossing,
     pub role: Role,
+    pub form: Form,
 }
 
 impl Default for Options {
@@ -95,6 +132,7 @@ impl Default for Options {
         Self {
             crossing: Crossing::Strict,
             role: Role::Program,
+            form: Form::Tables,
         }
     }
 }
@@ -134,6 +172,9 @@ pub fn instrument(input: &[u8], options: &Options) -> Result<Vec<u8>> {
         next_function: 0,
         branch_hints: BranchHints::new(),
         code_position: 0,
+        root: options.form == Form::Root,
+        polls: options.form == Form::Member,
+        keep_offset: false,
     };
     let mut module = Module::new();
     rewriter
@@ -176,9 +217,15 @@ pub fn mark_for_exec(input: &[u8]) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-/// Rewrites a program that `mark_for_exec` marked.
-pub fn instrument_at_exec(input: &[u8]) -> Result<Vec<u8>> {
-    instrument(input, &AT_EXEC_OPTIONS)
+/// Rewrites a program that `mark_for_exec` marked, into `form`.
+pub fn instrument_at_exec(input: &[u8], form: Form) -> Result<Vec<u8>> {
+    instrument(
+        input,
+        &Options {
+            form,
+            ..AT_EXEC_OPTIONS
+        },
+    )
 }
 
 fn features() -> WasmFeatures {
@@ -609,8 +656,11 @@ fn access(operator: &Operator<'_>) -> Option<Access> {
         | O::I64AtomicRmw16CmpxchgU { memarg }
         | O::I64AtomicRmw32CmpxchgU { memarg } => atomic(memarg, &[I64, I64], true),
         O::MemoryAtomicNotify { memarg } => atomic(memarg, &[I32], false),
-        O::MemoryAtomicWait32 { memarg } => atomic(memarg, &[I32, I64], false),
-        O::MemoryAtomicWait64 { memarg } => atomic(memarg, &[I64, I64], false),
+        // WHY: a store to a shared page moves the page of the process, and a
+        // later notify goes to the new place. A wait takes the write
+        // translation so that the thread sleeps on a page that cannot move.
+        O::MemoryAtomicWait32 { memarg } => atomic(memarg, &[I32, I64], true),
+        O::MemoryAtomicWait64 { memarg } => atomic(memarg, &[I64, I64], true),
         O::MemoryCopy { .. } => Some(Access::Copy),
         O::MemoryFill { .. } => Some(Access::Fill),
         O::MemoryInit { data_index, .. } => Some(Access::Init(*data_index)),
@@ -833,6 +883,9 @@ struct Rewriter<'a> {
     next_function: usize,
     branch_hints: BranchHints,
     code_position: usize,
+    root: bool,
+    polls: bool,
+    keep_offset: bool,
 }
 
 type ReencodeResult<T> = Result<T, reencode::Error<Infallible>>;
@@ -921,6 +974,29 @@ impl Rewriter<'_> {
         sink.i32_add();
     }
 
+    /// WHY: a thread in a wait reaches no poll. Its translation names a
+    /// page that its process owns, which the root never moves, so the
+    /// thread marks itself as a thread that holds no translation.
+    fn emit_echo(&self, body: &mut Body, value: i32) {
+        body.function
+            .instructions()
+            .global_get(self.layout.stop_global())
+            .i32_const(value)
+            .i32_atomic_store(word_memarg(STOP_ACKNOWLEDGED));
+    }
+
+    fn emit_poll(&self, body: &mut Body) {
+        body.function
+            .instructions()
+            .global_get(self.layout.stop_global())
+            .i32_load(word_memarg(0));
+        body.unlikely_if(BlockType::Empty);
+        body.function
+            .instructions()
+            .call(self.layout.helper(Helper::Stop))
+            .end();
+    }
+
     fn hint(&mut self, function: u32, body: &Body) {
         if !body.unlikely.is_empty() {
             self.branch_hints
@@ -936,6 +1012,13 @@ impl Rewriter<'_> {
         inline: bool,
         scratch: &Scratch,
     ) -> ReencodeResult<()> {
+        if self.root && matches!(access, Access::Load(..)) {
+            self.keep_offset = true;
+            let original = self.instruction(operator)?;
+            self.keep_offset = false;
+            body.function.instruction(&original);
+            return Ok(());
+        }
         let mut sink = body.function.instructions();
         let (memarg, operands, write, slow) = match access {
             Access::Copy => {
@@ -1041,13 +1124,48 @@ impl Rewriter<'_> {
             body.function.instructions().else_();
         }
         self.emit_fast(body, write, place, slots);
+        let quiet = self.polls
+            && matches!(
+                original,
+                wasm_encoder::Instruction::MemoryAtomicWait32(_)
+                    | wasm_encoder::Instruction::MemoryAtomicWait64(_)
+            );
+        if quiet {
+            self.emit_echo(body, STOP_QUIET);
+            body.function
+                .instructions()
+                .global_get(self.layout.stop_global())
+                .i32_const(1)
+                .memory_atomic_notify(word_memarg(STOP_ACKNOWLEDGED))
+                .drop();
+        }
         body.function.instruction(original);
+        if quiet {
+            self.emit_echo(body, 0);
+        }
         if slow.is_some() {
             body.function.instructions().end();
         }
     }
 
     fn emit_fast(&self, body: &mut Body, write: bool, place: Place, slots: &[u32]) {
+        if self.root && write {
+            let mut sink = body.function.instructions();
+            sink.local_get(place.addr);
+            self.emit_table_entry(&mut sink, place.table, true);
+            sink.i32_const(COW_BIT).i32_and();
+            body.unlikely_if(BlockType::Empty);
+            let mut sink = body.function.instructions();
+            sink.local_get(place.addr)
+                .call(self.layout.helper(Helper::CowFault))
+                .drop()
+                .end()
+                .local_get(place.addr);
+            for slot in slots {
+                sink.local_get(*slot);
+            }
+            return;
+        }
         let mut sink = body.function.instructions();
         sink.local_get(place.addr).local_get(place.addr);
         self.emit_table_entry(&mut sink, place.table, write);
@@ -1217,6 +1335,67 @@ impl Rewriter<'_> {
             .return_()
             .end();
 
+        if self.root {
+            let (channel, status, syscall, argument) = (physical, fresh, sharers, head);
+            let stop = self.layout.stop_global();
+            // The kernel worker locks the entry itself, so the request
+            // leaves it unlocked.
+            sink.local_get(slot)
+                .local_get(entry)
+                .i32_atomic_store(table_memarg(true));
+            sink.global_get(stop)
+                .i32_const(STOP_TO_CHANNEL)
+                .i32_add()
+                .local_tee(channel)
+                .i32_atomic_load(word_memarg(CHANNEL_STATUS))
+                .local_set(status);
+            sink.local_get(channel)
+                .i32_load(word_memarg(CHANNEL_SYSCALL))
+                .local_set(syscall);
+            sink.local_get(channel)
+                .i64_load(long_memarg(CHANNEL_ARGUMENT))
+                .local_set(argument);
+            sink.local_get(channel)
+                .i32_const(EVICT_SYSCALL)
+                .i32_store(word_memarg(CHANNEL_SYSCALL));
+            sink.local_get(channel)
+                .local_get(addr)
+                .i64_extend_i32_u()
+                .i64_store(long_memarg(CHANNEL_ARGUMENT));
+            sink.local_get(channel)
+                .i32_const(CHANNEL_PENDING)
+                .i32_atomic_store(word_memarg(CHANNEL_STATUS));
+            sink.local_get(channel)
+                .i32_const(1)
+                .memory_atomic_notify(word_memarg(CHANNEL_STATUS))
+                .drop();
+            sink.loop_(BlockType::Empty)
+                .local_get(channel)
+                .i32_const(CHANNEL_PENDING)
+                .i64_const(-1)
+                .memory_atomic_wait32(word_memarg(CHANNEL_STATUS))
+                .drop()
+                .local_get(channel)
+                .i32_atomic_load(word_memarg(CHANNEL_STATUS))
+                .i32_const(CHANNEL_PENDING)
+                .i32_eq()
+                .br_if(0)
+                .end();
+            sink.local_get(channel)
+                .local_get(syscall)
+                .i32_store(word_memarg(CHANNEL_SYSCALL));
+            sink.local_get(channel)
+                .local_get(argument)
+                .i64_store(long_memarg(CHANNEL_ARGUMENT));
+            sink.local_get(channel)
+                .local_get(status)
+                .i32_atomic_store(word_memarg(CHANNEL_STATUS));
+            sink.local_get(addr)
+                .call(self.layout.helper(Helper::CowFault))
+                .end();
+            return function;
+        }
+
         sink.block(BlockType::Empty).loop_(BlockType::Empty);
         sink.global_get(group)
             .i64_atomic_load(free_memarg())
@@ -1225,24 +1404,39 @@ impl Rewriter<'_> {
             .local_tee(fresh)
             .i32_eqz()
             .if_(BlockType::Empty);
-        sink.global_get(group)
-            .i32_const(1)
-            .i32_atomic_rmw_add(word_memarg(0))
-            .local_set(fresh);
-        sink.block(BlockType::Empty).loop_(BlockType::Empty);
-        sink.local_get(fresh).memory_size(0).i32_lt_u().br_if(1);
-        sink.local_get(fresh)
-            .i32_const(1)
-            .i32_add()
-            .memory_size(0)
-            .i32_sub()
-            .memory_grow(0)
-            .i32_const(-1)
-            .i32_eq()
-            .if_(BlockType::Empty)
-            .unreachable()
-            .end();
-        sink.br(0).end().end();
+        if self.polls {
+            sink.global_get(group)
+                .i32_const(1)
+                .i32_atomic_rmw_sub(word_memarg(0))
+                .i32_const(1)
+                .i32_sub()
+                .local_tee(fresh)
+                .global_get(group)
+                .i32_atomic_load(word_memarg(GROUP_ROOT_END))
+                .i32_lt_u()
+                .if_(BlockType::Empty)
+                .unreachable()
+                .end();
+        } else {
+            sink.global_get(group)
+                .i32_const(1)
+                .i32_atomic_rmw_add(word_memarg(0))
+                .local_set(fresh);
+            sink.block(BlockType::Empty).loop_(BlockType::Empty);
+            sink.local_get(fresh).memory_size(0).i32_lt_u().br_if(1);
+            sink.local_get(fresh)
+                .i32_const(1)
+                .i32_add()
+                .memory_size(0)
+                .i32_sub()
+                .memory_grow(0)
+                .i32_const(-1)
+                .i32_eq()
+                .if_(BlockType::Empty)
+                .unreachable()
+                .end();
+            sink.br(0).end().end();
+        }
         sink.br(2).end();
         sink.local_get(fresh)
             .i32_const(OFFSET_MASK)
@@ -1507,6 +1701,14 @@ fn word_memarg(offset: u32) -> EncodedMemArg {
     }
 }
 
+fn long_memarg(offset: u64) -> EncodedMemArg {
+    EncodedMemArg {
+        offset,
+        align: 3,
+        memory_index: 0,
+    }
+}
+
 fn free_memarg() -> EncodedMemArg {
     EncodedMemArg {
         offset: GROUP_FREE,
@@ -1587,7 +1789,7 @@ impl Reencode for Rewriter<'_> {
 
     fn mem_arg(&mut self, arg: MemArg) -> ReencodeResult<EncodedMemArg> {
         Ok(EncodedMemArg {
-            offset: 0,
+            offset: if self.keep_offset { arg.offset } else { 0 },
             align: arg.align.into(),
             memory_index: arg.memory,
         })
@@ -1787,10 +1989,14 @@ impl Reencode for Rewriter<'_> {
                 .global_get(self.layout.table_global())
                 .local_set(scratch.table);
         }
+        if self.polls {
+            self.emit_poll(&mut rewritten);
+        }
         let mut reader = body.get_operators_reader()?;
         while !reader.eof() {
             let operator = reader.read()?;
             loops.step(&operator);
+            let header = self.polls && matches!(operator, Operator::Loop { .. });
             match access(&operator) {
                 Some(access) => {
                     self.emit_access(&mut rewritten, operator, access, loops.inline(), &scratch)?
@@ -1798,6 +2004,9 @@ impl Reencode for Rewriter<'_> {
                 None => {
                     rewritten.function.instruction(&self.instruction(operator)?);
                 }
+            }
+            if header {
+                self.emit_poll(&mut rewritten);
             }
         }
         self.hint(index, &rewritten);

@@ -3,7 +3,7 @@ use clap::Parser;
 use std::fs;
 use std::path::PathBuf;
 
-use memory_instrument::{Options, Role, instrument, mark_for_exec};
+use memory_instrument::{Form, Options, Role, instrument, mark_for_exec};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -41,6 +41,7 @@ fn main() -> Result<()> {
         let options = Options {
             crossing: cli.crossing.parse()?,
             role: Role::Program,
+            form: Form::Tables,
         };
         instrument(&input, &options)
     }
