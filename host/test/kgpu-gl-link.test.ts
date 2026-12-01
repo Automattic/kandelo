@@ -376,4 +376,31 @@ describe('kandelo-gl package (slice 6 H1)', () => {
     }
   });
 
+  it('links_by_name_through_the_helper', () => {
+    // A recipe's ordinary link line, -lGLESv2 -lEGL with no archive path,
+    // in the helper's private sysroot (Task 1 review M4): each name
+    // resolves to the package's archive, so the program links with no
+    // GL or EGL import and the same code as naming the archive once.
+    const lib = kandeloGlLib();
+    const work = realpathSync(mkdtempSync(join(directory, 'by-name-work-')));
+    const helper = useHelper({ WASM_POSIX_DEP_WORK_DIR: work, WASM_POSIX_DEP_KANDELO_GL_DIR: dirname(lib) });
+    expect(helper.status, helper.stderr).toBe(0);
+    const sysroot = helper.stdout.trim();
+    const source = fileURLToPath(new URL('./fixtures/kgpu-gl-both-names.c', import.meta.url));
+    const link = (name: string, args: string[], env: Record<string, string> = {}) => {
+      const out = join(directory, `by-name-${name}.wasm`);
+      const r = spawnSync(join(root, 'sdk/bin/wasm32posix-cc'), [source, '-O2', ...args, '-o', out],
+        { cwd: root, encoding: 'utf8', env: { ...process.env, ...env } });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stderr).not.toMatch(/duplicate symbol/i);
+      return out;
+    };
+    const once = codeSectionSize(readFileSync(link('archive', [join(lib, 'libEGL.a')])));
+    for (const order of [['-lGLESv2', '-lEGL'], ['-lEGL', '-lGLESv2']]) {
+      const out = link(order.join(''), order, { WASM_POSIX_SYSROOT: sysroot });
+      expect(codeSectionSize(readFileSync(out)), order.join(' ')).toBe(once);
+      const check = spawnSync('python3', [join(root, 'scripts/check-kgpu-gl-imports.py'), out], { encoding: 'utf8' });
+      expect(check.status, check.stderr).toBe(0);
+    }
+  }, 600_000);
 });
