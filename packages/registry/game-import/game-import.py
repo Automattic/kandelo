@@ -243,7 +243,9 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
     # renders on every computer that is not a kgpu display machine, which is
     # every computer this handler runs on but the ScummVM one. The static
     # engine (Rust GPU slice 6 ruling H7) draws only on a display machine,
-    # and nothing the guest can observe says which machine this is, so it
+    # and no fact the guest can query without attempting GL says which
+    # machine this is (an old-stack GL context would be refused with
+    # ENODEV there, but that probe logs a kernel diagnostic), so it
     # serves only images without the plugin engine (a Known gap: a drop on
     # the ScummVM computer launches the plugin engine, which kandelo-gl's
     # display machine refuses, until slice 8 makes every machine one).
