@@ -2,7 +2,8 @@ import { setInternalsOpen } from "./support/dock";
 // ScummVM on /dev/dri/card0, and the two channels that feed it.
 //
 // The demo carries no game data, so what these tests prove is the plumbing:
-// the scummvm package's [[runtime_files]] reach /usr/share/scummvm as the
+// the scummvm-static package's [[runtime_files]] reach /usr/share/scummvm-static
+// as the
 // shell image's lazy files, the guest owns the pointer, the config lands somewhere
 // ScummVM can rewrite, and uploads pass through the shared content detector.
 // Unknown archives stay ordinary downloads while the launcher keeps running.
@@ -73,7 +74,9 @@ const canvasLocator = (page: Page) =>
 
 /**
  * Boot the ScummVM machine the way a visitor does: through its gallery row.
- * The image declares /usr/bin/scummvm as the machine's command, which
+ * The image declares /usr/bin/scummvm-static as the machine's command (the
+ * static engine, Rust GPU slice 6 ruling H7: a grouped kgpu program cannot
+ * dlopen plugins), which
  * execs the engine once SDL's environment and the user's config are set.
  */
 async function bootScummvm(page: Page) {
@@ -194,7 +197,9 @@ test("the packaged GUI data reaches the guest and the guest owns the pointer", a
   // names. `test -s` also rejects a zero-length file, which is what a broken
   // staging path produced before the package declared these artifacts.
   const probe = RUNTIME_FILE_NAMES
-    .map((name) => `test -s /usr/share/scummvm/${name}`)
+    // Slice 6 ruling H7: the computer runs scummvm-static, whose GUI data
+    // is installed under its own name.
+    .map((name) => `test -s /usr/share/scummvm-static/${name}`)
     .join(" && ");
   await runInShell(page, `${probe} && ${marker("GUI_DATA", "OK")}`);
   await expect.poll(() => terminalText(page), { timeout: 60_000 })
@@ -204,7 +209,8 @@ test("the packaged GUI data reaches the guest and the guest owns the pointer", a
   // reports using must be writable by the demo user it runs as.
   await runInShell(
     page,
-    `test -w /home/maker/scummvm.ini && ${marker("CONFIG", "WRITABLE")}`,
+    // The wrapper keeps each engine's config under its own name (H7).
+    `test -w /home/maker/scummvm-static.ini && ${marker("CONFIG", "WRITABLE")}`,
   );
   await expect.poll(() => terminalText(page), { timeout: 60_000 })
     .toContain("CONFIG_WRITABLE");
@@ -280,7 +286,7 @@ test("Beneath a Steel Sky from the freeware menu fetches the game and starts it 
     "G=/var/games/scummvm/steel-sky"
       + " && T=$(cat $G/.targets)"
       + " && for f in /proc/[0-9]*/cmdline; do tr '\\0' ' ' < $f; echo; done"
-      + " | grep -q -- \"^/usr/libexec/scummvm .* $T \""
+      + " | grep -q -- \"^/usr/libexec/scummvm-static .* $T \""
       + " && test -s \"$(find $G -name sky.dsk | head -n1)\""
       + " && test -s \"$(find $G -name readme.txt | head -n1)\""
       + ` && ${marker("STEEL_SKY", "RUNNING")}`,
