@@ -217,14 +217,17 @@ unusable pointer returns `-14`. Errors leave the output buffer untouched.
 | 8 | u32 | Kernel request number for this host adapter |
 
 Libc caches the negotiation result in the executable's memory. A fork copies
-that cache and an exec starts with a fresh cache. Linking `sem_init` or
-`sem_open` pulls in the required import, even if the caller chooses private
-mode at runtime. Semaphore operations use weak references, so linking only
-those operations does not require the import. Existing ABI-56 binaries keep
-their original imports and legacy requests.
+that cache and an exec starts with a fresh cache. Linking `sem_init`,
+`sem_open`, `pthread_spin_init`, or a pthread `*attr_setpshared` function
+pulls in the required import, even if the caller chooses private mode at
+runtime. The operation paths use weak references. An executable that
+only operates on a process-shared object created by another image must
+also opt in by linking one of these functions. Existing ABI-56 binaries
+keep their original imports and legacy requests.
 
 For a retained executable, the kernel takes the declaration from the bytes
-it commits, including a prepared group image. For fresh launches from
+it commits, including a prepared group image. The replacement's reservation
+must succeed before exec retires the outgoing image. For fresh launches from
 host-supplied modules, the host reports the import before the worker runs.
 
 The negotiated request uses the calling thread's ordinary syscall channel
@@ -254,6 +257,74 @@ from an image that did not declare the import. The usual cancellation-point
 glue handles semaphore cancellation. Both host adapters publish completions
 through the existing wait queue transport and treat trywait's `EAGAIN` as
 a final result.
+
+Pthread operations use those same six slots as
+`(operation, object, attributes, clock, payload, reserved)`. The clock
+and attributes are u32 and the payload is a pointer. Unused slots are
+zero. Mutex attributes use the low two bits for normal (0), recursive
+(1) or error-checking (2), with bit 2 set for robust. Cond operations
+pass the condition's initial clock as attributes, barrier operations
+pass the participant count, and rwlock and spin operations pass zero.
+
+| Operation | Code | Clock and payload | Operation-specific errors or results |
+|---|---:|---|---|
+| `MUTEX_INIT` | 0x10 | | `EBUSY` |
+| `MUTEX_DESTROY` | 0x11 | | `EBUSY` |
+| `MUTEX_LOCK` | 0x12 | Clock and optional timespec pointer | `EDEADLK`, `EAGAIN`, `ETIMEDOUT`, `EOWNERDEAD`, `ENOTRECOVERABLE` |
+| `MUTEX_TRYLOCK` | 0x13 | | `EBUSY`, `EAGAIN`, `EOWNERDEAD`, `ENOTRECOVERABLE` |
+| `MUTEX_UNLOCK` | 0x14 | | `EPERM` |
+| `MUTEX_CONSISTENT` | 0x15 | | `EPERM`, `EINVAL` |
+| `COND_INIT` | 0x20 | | `EBUSY` |
+| `COND_DESTROY` | 0x21 | | `EBUSY` |
+| `COND_WAIT` | 0x22 | Clock or 0xffffffff, condition input packet | `EPERM`, `ETIMEDOUT`, `EOWNERDEAD`, `ENOTRECOVERABLE` |
+| `COND_SIGNAL` | 0x23 | | |
+| `COND_BROADCAST` | 0x24 | | |
+| `COND_SEQUENCE` | 0x25 | Pointer to an eight-byte output buffer | Writes the current notification sequence |
+| `COND_WAIT_PRIVATE` | 0x26 | Clock or 0xffffffff, private-mutex condition input packet | `ETIMEDOUT`, internal `EINTR` |
+| `RWLOCK_INIT` | 0x30 | | `EBUSY` |
+| `RWLOCK_DESTROY` | 0x31 | | `EBUSY` |
+| `RWLOCK_RDLOCK` | 0x32 | Clock and optional timespec pointer | `EAGAIN`, `ETIMEDOUT` |
+| `RWLOCK_TRYRDLOCK` | 0x33 | | `EBUSY`, `EAGAIN` |
+| `RWLOCK_WRLOCK` | 0x34 | Clock and optional timespec pointer | `ETIMEDOUT` |
+| `RWLOCK_TRYWRLOCK` | 0x35 | | `EBUSY` |
+| `RWLOCK_UNLOCK` | 0x36 | | `EPERM` |
+| `BARRIER_INIT` | 0x40 | | `EBUSY` |
+| `BARRIER_DESTROY` | 0x41 | | `EBUSY` |
+| `BARRIER_WAIT` | 0x42 | | Returns 1 for the last arrival in a round |
+| `SPIN_INIT` | 0x50 | | `EBUSY` |
+| `SPIN_DESTROY` | 0x51 | | `EBUSY` |
+| `SPIN_LOCK` | 0x52 | | |
+| `SPIN_TRYLOCK` | 0x53 | | `EBUSY` |
+| `SPIN_UNLOCK` | 0x54 | | `EPERM` |
+
+The condition input packet holds three little-endian u64 fields. The
+mutex pointer is at byte 0, its attributes at byte 8 and the optional
+timespec pointer at byte 16. Narrow guest pointers are zero-extended.
+Clock 0xffffffff selects the condition's stored clock. A zero timespec
+pointer requests an untimed wait. Deadlines use `CLOCK_REALTIME` (0)
+or `CLOCK_MONOTONIC` (1) and are converted once per park to the kernel's
+monotonic clock.
+
+A caller waiting on a shared condition with a private mutex reads the
+condition sequence with `COND_SEQUENCE` while it holds the mutex.
+The kernel writes a little-endian u64. Libc releases the mutex and sends
+`COND_WAIT_PRIVATE` with two little-endian u64 fields. Byte 0 holds the
+observed sequence, and byte 8 holds the zero-extended optional
+timespec pointer. The clock and deadline rules are the same as for
+`COND_WAIT`. If the sequence has changed, the wait returns immediately.
+Otherwise the comparison and park are one kernel operation. Signal and
+broadcast advance the sequence and wake registered waiters in the same
+kernel entry. Libc reacquires the private mutex before returning or
+acting on cancellation.
+
+Pthread operations return zero on success except for the last barrier
+arrival, which libc translates to `PTHREAD_BARRIER_SERIAL_THREAD`.
+`EOWNERDEAD` (130) indicates acquisition of a robust mutex and
+`ENOTRECOVERABLE` (131) indicates failure to acquire it. Condition waits
+use the cancellation-point transport and delay cancellation until mutex
+reacquisition. The kernel may report an internal interruption to libc
+to run a signal handler and resume a pthread operation. Pthread callers
+do not receive `EINTR` from these operations.
 
 The host-to-kernel request, argument descriptors and image registration are
 adapter-versioned. A program discovers the request number from the packet.

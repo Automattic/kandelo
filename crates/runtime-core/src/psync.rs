@@ -1,16 +1,18 @@
 //! Process-shared synchronization state keyed by the mapped memory object.
 
-use alloc::vec::Vec;
 use core::cell::RefCell;
 use wasm_posix_shared::Errno;
+
+mod pthread;
+pub(crate) use pthread::{condition_ended, retire_process, retire_thread, writer_departed};
 
 use crate::memory::PsyncKey;
 use crate::prepared_map::{MapMemory, PreparedMap};
 use crate::private_mapping::Source;
 use crate::process::{HostIO, Process};
 use crate::syscalls::{GuestTask, ParkOutcome};
-use crate::wait_park::{Parks, Resume};
-use crate::wait_queue::{MonotonicNs, WaitKind, WakeSource};
+use crate::wait_park::Parks;
+use crate::wait_queue::MonotonicNs;
 
 const MAX_OBJECTS: usize = 65_536;
 const SEM_VALUE_MAX: u32 = i32::MAX as u32;
@@ -79,7 +81,58 @@ fn retire(first: PsyncKey) {
     let _ = PSYNC.try_with(|table| table.borrow_mut().retire(first));
 }
 
-pub struct SemaphoreRequest {
+/// Stable head owned by a task record. A robust mutex retains the same
+/// handle so backing retirement can unlink even outside task dispatch.
+#[derive(Debug, Clone)]
+pub(crate) struct HeldHead(crate::io_owner::IoRc<core::cell::Cell<Option<PsyncKey>>>);
+
+impl HeldHead {
+    pub(crate) fn try_new() -> Result<Self, Errno> {
+        Ok(Self(crate::io_owner::IoRc::try_new(core::cell::Cell::new(None))?))
+    }
+
+    fn first(&self) -> Option<PsyncKey> { self.0.get() }
+
+    fn set_first(&self, key: Option<PsyncKey>) { self.0.set(key); }
+}
+
+impl PartialEq for HeldHead {
+    fn eq(&self, other: &Self) -> bool { self.0.identity() == other.0.identity() }
+}
+impl Eq for HeldHead {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum WaitState {
+    Semaphore,
+    Mutex { head: Option<HeldHead> },
+    Condition { mutex: PsyncKey, head: Option<HeldHead> },
+    ConditionMutex { mutex: PsyncKey, head: Option<HeldHead>, wake: ConditionWake },
+    PrivateCondition,
+    Read,
+    Write { key: PsyncKey },
+    Barrier,
+    Spin,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ConditionWake {
+    Notified,
+    Interrupted,
+    TimedOut,
+    Cancelled,
+}
+
+impl ConditionWake {
+    fn completion(self) -> (i32, u32) {
+        match self {
+            Self::Notified | Self::Interrupted => (0, 0),
+            Self::TimedOut => (-(Errno::ETIMEDOUT as i32), 0),
+            Self::Cancelled => (-(Errno::EINTR as i32), wasm_posix_shared::wait_completion_wire::FLAG_CANCELLED),
+        }
+    }
+}
+
+pub struct Request {
     pub opcode: u32,
     pub address: usize,
     pub initial: u32,
@@ -87,11 +140,11 @@ pub struct SemaphoreRequest {
     pub deadline: u64,
 }
 
-pub fn semaphore_request(
+pub fn request(
     proc: &mut Process,
     host: &mut dyn HostIO,
     task: GuestTask,
-    request: SemaphoreRequest,
+    request: Request,
 ) -> Result<ParkOutcome, Errno> {
     use wasm_posix_shared::{
         clock::{CLOCK_MONOTONIC, CLOCK_REALTIME},
@@ -101,6 +154,9 @@ pub fn semaphore_request(
         return Err(Errno::ENOSYS);
     }
     if !(SEM_INIT..=SEM_GETVALUE).contains(&request.opcode) {
+        if pthread::supports(request.opcode) {
+            return pthread::request(proc, host, task, request);
+        }
         return Err(Errno::ENOSYS);
     }
     if request.address == 0 || request.address & 3 != 0 {
@@ -140,12 +196,7 @@ pub fn semaphore_request(
                     if request.opcode != SEM_TIMEDWAIT {
                         return Ok(None);
                     }
-                    let absolute = crate::syscalls::read_guest_timespec_ns(host, task, request.deadline)?;
-                    let remaining = absolute.saturating_sub(crate::syscalls::guest_clock_ns(host, request.clock)?);
-                    if remaining <= 0 {
-                        return Err(Errno::ETIMEDOUT);
-                    }
-                    Ok(Some(crate::wait_park::now_ns(host)?.saturating_add(remaining)))
+                    absolute_deadline(host, task, request.deadline, request.clock).map(Some)
                 })?;
                 Ok(match wait {
                     Wait::Acquired => ParkOutcome::Done(0),
@@ -157,27 +208,53 @@ pub fn semaphore_request(
     }))
 }
 
+fn absolute_deadline(
+    host: &mut dyn HostIO,
+    task: GuestTask,
+    address: u64,
+    clock: u32,
+) -> Result<MonotonicNs, Errno> {
+    let absolute = crate::syscalls::read_guest_timespec_ns(host, task, address)?;
+    // As with FUTEX_WAIT_BITSET, compare against the clock the guest used.
+    // Image-build guest clocks can differ from the kernel park clock.
+    let remaining = absolute.saturating_sub(crate::syscalls::guest_clock_ns(host, clock)?);
+    if remaining <= 0 {
+        return Err(Errno::ETIMEDOUT);
+    }
+    Ok(crate::wait_park::now_ns(host)?.saturating_add(remaining))
+}
+
 impl MapMemory for PsyncKey {
     fn heap_bytes(&self) -> Result<usize, Errno> {
         Ok(0)
     }
 }
 
-struct Semaphore {
-    value: u32,
+enum State {
+    Semaphore(u32),
+    Mutex(pthread::Mutex),
+    Condition(pthread::Condition),
+    RwLock(pthread::RwLock),
+    Barrier { count: u32, arrivals: u32, round: u64 },
+    Spin(Option<u32>),
+}
+
+struct Object {
+    state: State,
     token: u64,
     // The native inode must remain allocated across unmap and reopen.
     _host_inode: Option<Source>,
 }
 
-impl MapMemory for Semaphore {
+impl MapMemory for Object {
     fn heap_bytes(&self) -> Result<usize, Errno> {
         Ok(0)
     }
 }
 
 pub(crate) struct PsyncTable {
-    semaphores: PreparedMap<PsyncKey, Semaphore>,
+    objects: PreparedMap<PsyncKey, Object>,
+    barrier_members: PreparedMap<u32, pthread::BarrierMember>,
     next_token: u64,
     object_limit: usize,
 }
@@ -190,7 +267,8 @@ pub(crate) enum Wait {
 
 impl PsyncTable {
     pub(crate) const fn new() -> Self {
-        Self { semaphores: PreparedMap::new(), next_token: 1, object_limit: MAX_OBJECTS }
+        Self { objects: PreparedMap::new(), barrier_members: PreparedMap::new(),
+            next_token: 1, object_limit: MAX_OBJECTS }
     }
 
     fn retire(&mut self, first: PsyncKey) {
@@ -207,10 +285,37 @@ impl PsyncTable {
         };
         // Keys are aligned words. The maximum byte address/offset cannot
         // occur in the table and is the exclusive range end.
-        while let Some(key) = self.semaphores.range(first..end).next().map(|(key, _)| *key) {
-            let sem = self.semaphores.remove(&key).expect("live synchronization object");
-            crate::wait_park::with(|parks| parks.psync_retire(sem.token));
+        while let Some(key) = self.objects.range(first..end).next().map(|(key, _)| *key) {
+            if matches!(self.objects.get(&key).map(|object| &object.state), Some(State::Mutex(_))) {
+                self.unlink_held(key);
+            }
+            let object = self.objects.remove(&key).expect("live synchronization object");
+            if matches!(object.state, State::Barrier { .. }) {
+                self.barrier_members.retain(|_, member| member.object != key);
+            }
+            crate::wait_park::with(|parks| {
+                parks.psync_retire(object.token);
+                if matches!(object.state, State::Mutex(_)) {
+                    parks.psync_retire_mutex_references(key);
+                }
+            });
         }
+    }
+
+    fn insert(
+        &mut self, key: PsyncKey, state: State, inode: Option<Source>,
+    ) -> Result<u64, Errno> {
+        if self.objects.len() >= self.object_limit {
+            return Err(Errno::ENOMEM);
+        }
+        if matches!(key, PsyncKey::HostFile { .. }) && inode.is_none() {
+            return Err(Errno::EINVAL);
+        }
+        let token = self.next_token;
+        let next = token.checked_add(1).ok_or(Errno::ENOMEM)?;
+        self.objects.try_insert_io(key, Object { state, token, _host_inode: inode })?;
+        self.next_token = next;
+        Ok(token)
     }
 
     fn checked_value(value: u32) -> Result<u32, Errno> {
@@ -226,21 +331,12 @@ impl PsyncTable {
         parks: &Parks,
     ) -> Result<(), Errno> {
         let value = Self::checked_value(value)?;
-        if let Some(sem) = self.semaphores.get_mut(&key) {
-            if parks.psync_has_waiters(sem.token) { return Err(Errno::EBUSY); }
-            sem.value = value;
+        if let Some(sem) = self.objects.get_mut(&key) {
+            if sem.busy(key, parks, None) { return Err(Errno::EBUSY); }
+            sem.state = State::Semaphore(value);
             return Ok(());
         }
-        if self.semaphores.len() >= self.object_limit {
-            return Err(Errno::ENOMEM);
-        }
-        if matches!(key, PsyncKey::HostFile { .. }) && inode.is_none() {
-            return Err(Errno::EINVAL);
-        }
-        let token = self.next_token;
-        let next = token.checked_add(1).ok_or(Errno::ENOMEM)?;
-        self.semaphores.try_insert_io(key, Semaphore { value, token, _host_inode: inode })?;
-        self.next_token = next;
+        self.insert(key, State::Semaphore(value), inode)?;
         Ok(())
     }
 
@@ -250,14 +346,18 @@ impl PsyncTable {
         initial: u32,
         inode: Option<Source>,
         parks: &Parks,
-    ) -> Result<&mut Semaphore, Errno> {
-        if !self.semaphores.contains_key(&key) {
+    ) -> Result<(&mut u32, u64), Errno> {
+        if !self.objects.contains_key(&key) {
             if !matches!(key, PsyncKey::File { .. } | PsyncKey::HostFile { .. }) {
                 return Err(Errno::EINVAL);
             }
             self.init(key, initial, inode, parks)?;
         }
-        Ok(self.semaphores.get_mut(&key).expect("admitted semaphore"))
+        let object = self.objects.get_mut(&key).expect("admitted semaphore");
+        match &mut object.state {
+            State::Semaphore(value) => Ok((value, object.token)),
+            _ => Err(Errno::EINVAL),
+        }
     }
 
     pub(crate) fn destroy(
@@ -267,9 +367,9 @@ impl PsyncTable {
         inode: Option<Source>,
         parks: &Parks,
     ) -> Result<(), Errno> {
-        let sem = self.semaphore(key, initial, inode, parks)?;
-        if parks.psync_has_waiters(sem.token) { return Err(Errno::EBUSY); }
-        self.semaphores.remove(&key);
+        let (_, token) = self.semaphore(key, initial, inode, parks)?;
+        if parks.psync_has_waiters(token) { return Err(Errno::EBUSY); }
+        self.objects.remove(&key);
         Ok(())
     }
 
@@ -280,7 +380,7 @@ impl PsyncTable {
         inode: Option<Source>,
         parks: &Parks,
     ) -> Result<i32, Errno> {
-        Ok(self.semaphore(key, initial, inode, parks)?.value as i32)
+        Ok(*self.semaphore(key, initial, inode, parks)?.0 as i32)
     }
 
     pub(crate) fn wait(
@@ -294,9 +394,9 @@ impl PsyncTable {
         nonblocking: bool,
         deadline: impl FnOnce() -> Result<Option<MonotonicNs>, Errno>,
     ) -> Result<Wait, Errno> {
-        let sem = self.semaphore(key, initial, inode, parks)?;
-        if sem.value != 0 {
-            sem.value -= 1;
+        let (value, token) = self.semaphore(key, initial, inode, parks)?;
+        if *value != 0 {
+            *value -= 1;
             return Ok(Wait::Acquired);
         }
         if nonblocking {
@@ -305,10 +405,7 @@ impl PsyncTable {
         // POSIX ignores an invalid deadline when acquisition can succeed
         // immediately. Only inspect it once we know the task would block.
         let deadline = deadline()?;
-        let mut sources = Vec::new();
-        sources.try_reserve_exact(1).map_err(|_| Errno::ENOMEM)?;
-        sources.push(WakeSource::PSync { token: sem.token });
-        parks.park(pid, tid, WaitKind::PSync, sources, deadline, Resume::PSync).map(Wait::Parked)
+        parks.park_psync(pid, tid, token, deadline, WaitState::Semaphore).map(Wait::Parked)
     }
 
     pub(crate) fn post(
@@ -319,10 +416,10 @@ impl PsyncTable {
         parks: &mut Parks,
         now: MonotonicNs,
     ) -> Result<(), Errno> {
-        let sem = self.semaphore(key, initial, inode, parks)?;
-        if !parks.psync_handoff(sem.token, now) {
-            if sem.value == SEM_VALUE_MAX { return Err(Errno::EOVERFLOW); }
-            sem.value += 1;
+        let (value, token) = self.semaphore(key, initial, inode, parks)?;
+        if !parks.psync_handoff(token, now) {
+            if *value == SEM_VALUE_MAX { return Err(Errno::EOVERFLOW); }
+            *value += 1;
         }
         Ok(())
     }
@@ -410,7 +507,7 @@ mod tests {
     }
 
     fn live(key: PsyncKey) -> bool {
-        with_table(|table| table.semaphores.contains_key(&key))
+        with_table(|table| table.objects.contains_key(&key))
     }
 
     #[test]

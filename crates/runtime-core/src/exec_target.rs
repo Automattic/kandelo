@@ -1159,7 +1159,11 @@ fn finish_commit(
     let image = target.observed_bytes()?;
     let image_pointer_width = wasm_artifact::detect_pointer_width(image);
     let grouped_artifact = crate::group_layout::Artifact::read(image).ok();
-    let psync_admitted = wasm_artifact::program_extensions::declares_psync(image);
+    // The outgoing image still needs its own held-mutex list during teardown.
+    // Reserve a fresh head before committing so ENOMEM leaves that image live.
+    let psync_head = wasm_artifact::program_extensions::declares_psync(image)
+        .then(crate::psync::HeldHead::try_new)
+        .transpose()?;
     match caller_tid {
         Some(tid) => crate::syscalls::commit_exec_state_with_locks(proc, locks, host, tid)?,
         None => crate::syscalls::commit_spawn_exec_state_with_locks(proc, locks, host)?,
@@ -1172,7 +1176,8 @@ fn finish_commit(
     // the incoming one. An exec may legitimately change the width.
     proc.pointer_width = image_pointer_width;
     proc.grouped_artifact = grouped_artifact;
-    proc.psync_admitted = psync_admitted;
+    proc.psync_admitted = psync_head.is_some();
+    proc.psync_main_head = psync_head;
     // The incoming image's channel is placed by the host with its layout and
     // registered before that image runs; the outgoing one's address means
     // nothing to it.

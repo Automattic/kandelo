@@ -16,9 +16,6 @@ export type PsyncExpectation =
   /** The case must report DIVERGE, until `fixedBy` lands. */
   | { status: "diverges"; fixedBy: string };
 
-const NEW_PSYNC_PTHREAD =
-  "kernel pthread objects through kandelo.psync.v1";
-
 export const PSYNC_SEMANTICS_EXPECTATIONS: Record<string, PsyncExpectation> = {
   "sem-pshared-wakeup": { status: "passes" },
   "sem-open-wakeup": { status: "passes" },
@@ -34,16 +31,24 @@ export const PSYNC_SEMANTICS_EXPECTATIONS: Record<string, PsyncExpectation> = {
   "mutex-thread-exclusion": { status: "passes" },
   "mutex-errorcheck-foreign-unlock": { status: "passes" },
   "mutex-owner-exit-stalled": { status: "passes" },
-  "robust-mutex-owner-exit": { status: "diverges", fixedBy: NEW_PSYNC_PTHREAD },
-  "mutex-timedlock-deadline": { status: "diverges", fixedBy: NEW_PSYNC_PTHREAD },
+  "robust-mutex-owner-exit": { status: "passes" },
+  "robust-mutex-thread-exit": { status: "passes" },
+  "robust-mutex-exec": { status: "passes" },
+  "mutex-timedlock-deadline": { status: "passes" },
   "mutex-handoff": { status: "passes" },
   "mutex-lock-signal-no-eintr": { status: "passes" },
   "mutex-lock-counter": { status: "passes" },
   "cond-wait-wakeup": { status: "passes" },
   "cond-wait-signal-resumes": { status: "passes" },
-  "cond-timedwait-wakeup": { status: "diverges", fixedBy: NEW_PSYNC_PTHREAD },
+  "cond-timedwait-wakeup": { status: "passes" },
   "cond-two-thread-broadcast": { status: "passes" },
-  "rwlock-wakeup": { status: "diverges", fixedBy: NEW_PSYNC_PTHREAD },
+  "cond-clocks": { status: "passes" },
+  "cond-cancel-reacquires": { status: "passes" },
+  "cond-private-mutex-broadcast": { status: "passes" },
+  "cond-private-mutex-clocks": { status: "passes" },
+  "cond-private-mutex-cancel": { status: "passes" },
+  "spin-exclusion": { status: "passes" },
+  "rwlock-wakeup": { status: "passes" },
   "barrier-two-processes": { status: "passes" },
   "barrier-two-threads": { status: "passes" },
 };

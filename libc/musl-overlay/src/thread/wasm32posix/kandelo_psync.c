@@ -39,8 +39,7 @@ static int negotiate(void)
 	return number && number <= INT_MAX ? (int)number : -ENOSYS;
 }
 
-long __kandelo_psync_call(unsigned op, const void *object, unsigned initial,
-	clockid_t clock, const struct timespec *deadline, int cancel)
+static int psync_request_number(void)
 {
 	int request = __atomic_load_n(&request_number, __ATOMIC_ACQUIRE);
 	if (!request) {
@@ -51,8 +50,21 @@ long __kandelo_psync_call(unsigned op, const void *object, unsigned initial,
 		int cached = a_cas(&request_number, 0, request);
 		if (cached) request = cached;
 	}
+	return request;
+}
+
+int __kandelo_psync_enable(void)
+{
+	int request = psync_request_number();
+	return request < 0 ? -request : 0;
+}
+
+long __kandelo_psync_call(unsigned op, const void *object, unsigned initial,
+	clockid_t clock, const void *payload, int cancel)
+{
+	int request = psync_request_number();
 	if (request < 0) return request;
 	if (cancel)
-		return __syscall_cp(request, op, object, initial, clock, deadline, 0);
-	return __syscall(request, op, object, initial, clock, deadline, 0);
+		return __syscall_cp(request, op, object, initial, clock, payload, 0);
+	return __syscall(request, op, object, initial, clock, payload, 0);
 }

@@ -2056,7 +2056,8 @@ separate, unfinished work.
    process transition. The process's pointer width is replaced there, from the
    committed bytes, so an exec may switch between wasm32 and wasm64 and the
    host never re-registers it. Rust also derives psync admission from those
-   bytes. Commit closes CLOEXEC fds and directory
+   bytes and reserves any required state before retiring the old image.
+   Commit closes CLOEXEC fds and directory
    streams, resets image-specific state including the program break, and
    preserves the exact
    kernel objects behind surviving descriptors without pathname re-resolution.
@@ -2941,25 +2942,45 @@ publication boundary, alias or final writer. The boundary scans are on the
 syscall hot path; no application performance claim is made without before/after
 Node and browser benchmarks.
 
-Libc routes process-shared semaphores through `kandelo.psync.v1` in both
-memory models. The same kernel transitions and FIFO permit handoffs apply to
-group members even when their Wasm atomics would be coherent. The releaser's
-shared stores are visible to the acquirer when its syscall returns. This
-uses the usual boundary policy, including a lazy pull from a releaser's
-kernel-owned file mapping at the peer's completion. Process-private
-semaphores keep musl's atomic and futex paths.
+Libc routes process-shared semaphores, mutexes, conditions, rwlocks,
+barriers and spin locks through `kandelo.psync.v1` in both memory models.
+Group members use those same kernel transitions even when their Wasm
+atomics are coherent. Process-private objects use musl's user-space paths.
+Raw futex waits and wakes stay within the caller's process. Outside a
+group, lock-free C11 atomics cannot synchronize across processes.
 
-The kernel owns the count and any parked waits. An unnamed semaphore entry
-ends at destruction or the end of its backing object's lifetime. Anonymous
-mappings hold the object across fragments and forks. Private entries follow
-the address space, including a vfork loan. SysV entries live until segment
-removal and final detach. A named semaphore registers its temporary inode
-before publishing the name. Unlink removes the name, and kernel state lasts
-until the inode is released. An already opened handle remains usable after
-unlink. Host-mounted file objects can reopen during one kernel session and
-their entries retain the host identity until explicit destruction or machine
-stop. Reopening an initialized file after a restart begins at its recorded
-initial count.
+The kernel associates each state entry with its backing object and byte
+offset. For files the key includes the device, inode and generation.
+Anonymous mappings preserve an object id across fragments and forks,
+and SysV attachments use the segment id and generation. A private
+fallback is keyed to the address space, including a vfork loan. Grouped
+addresses are resolved through the member's mapping metadata. Each
+acquire and release crosses the ordinary memory boundary. The releaser's
+stores are visible when the acquirer returns, including when completion
+pulls bytes lazily from a releaser's kernel-owned file mapping.
+
+The table admits entries fallibly up to a fixed limit. State ends on
+explicit destruction or at the end of its backing object's lifetime.
+Named semaphores register their temporary inode before publication.
+Open handles remain usable after unlink, and state ends on final inode
+release. A host-mounted file entry retains the host's session identity
+until explicit destruction or machine stop. After restart an initialized
+file recreates fresh state from libc's supplied initialization attributes.
+
+Semaphore posts, mutex unlocks and spin unlocks hand state directly to
+the oldest eligible waiter. A condition waiter with a shared mutex
+moves to its mutex queue on signal, broadcast, timeout or cancellation
+and returns only after reacquiring the mutex. For a shared condition
+paired with a private mutex in one process, libc reads a kernel
+notification sequence before unlocking. The kernel checks the sequence
+and parks in one operation. Libc reacquires the private mutex before
+returning or acting on cancellation. Rwlocks prefer queued writers to new
+readers, and the last barrier arrival releases the round. Robust mutexes
+are owned by kernel TID. Each task heads an intrusive list of the
+robust mutexes it owns. Lock, unlock and handoff modify that list with
+a fixed number of table lookups and no allocation. Thread exit, process exit and exec
+walk the list and trigger owner-death handoffs. A stalled mutex stays
+held after its owner leaves.
 
 Parks use the normal wait queue and publish through the exact PID, TID and
 park generation on both hosts. A parked syscall is a blocked task state.

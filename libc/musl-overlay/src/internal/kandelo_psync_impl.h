@@ -19,7 +19,8 @@
 #endif
 
 KANDELO_PSYNC_LINKAGE long __kandelo_psync_call(unsigned op, const void *object,
-	unsigned initial, clockid_t clock, const struct timespec *deadline, int cancel);
+	unsigned initial, clockid_t clock, const void *payload, int cancel);
+KANDELO_PSYNC_LINKAGE int __kandelo_psync_enable(void);
 
 static inline int __kandelo_sem_is_shared(const sem_t *sem)
 {
@@ -44,7 +45,37 @@ static inline int __kandelo_sem_errno(long result)
 	return result;
 }
 
+#define KANDELO_MUTEX_SHARED 128
+#define KANDELO_SPIN_SHARED INT_MIN
+
+static inline unsigned __kandelo_mutex_attributes(unsigned musl_type)
+{
+	unsigned type;
+	switch (musl_type & 3) {
+	case 1: type = KANDELO_PSYNC_MUTEX_TYPE_RECURSIVE; break;
+	case 2: type = KANDELO_PSYNC_MUTEX_TYPE_ERRORCHECK; break;
+	default: type = KANDELO_PSYNC_MUTEX_TYPE_NORMAL; break;
+	}
+	return type | ((musl_type & 4) ? KANDELO_PSYNC_MUTEX_ATTR_ROBUST : 0);
+}
+
+static inline int __kandelo_pthread_result(long result)
+{
+	return result < 0 ? -result : result;
+}
+
 #ifndef KANDELO_PSYNC_STRONG
+static inline long __kandelo_pthread_call(unsigned op, const void *object,
+	unsigned attributes, clockid_t clock, const void *payload, int cancel, int restart)
+{
+	if (!__kandelo_psync_call) return -ENOSYS;
+	long result;
+	do {
+		result = __kandelo_psync_call(op, object, attributes, clock, payload, cancel);
+	} while (restart && result == -EINTR);
+	return result;
+}
+
 static inline int __kandelo_sem_operation(unsigned op, sem_t *sem, clockid_t clock,
 	const struct timespec *deadline, int cancel)
 {

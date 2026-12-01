@@ -967,6 +967,7 @@ pub struct ThreadState {
     /// The allocating caller and grouped replay recipe belong to this task.
     pub(crate) creator_tid: u32,
     pub(crate) grouped_entry: Option<GroupedThreadEntry>,
+    pub(crate) psync_head: Option<crate::psync::HeldHead>,
     pub ctid_ptr: usize, // CLONE_CHILD_CLEARTID address (futex wake on exit)
     pub stack_ptr: usize,
     pub tls_ptr: usize,
@@ -1007,6 +1008,7 @@ impl ThreadInfo {
                 state: ThreadState {
                     creator_tid: 0,
                     grouped_entry: None,
+                    psync_head: None,
                     ctid_ptr,
                     stack_ptr,
                     tls_ptr,
@@ -1301,6 +1303,7 @@ pub struct Process {
     pub exec_generation: u64,
     /// Admission of kandelo.psync.v1 for this exact executable image.
     pub psync_admitted: bool,
+    pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
     pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
     pub entropy_reads: crate::entropy_read::EntropyReadLedger,
     /// Kernel-owned exact executable-object leases awaiting commit/cancel.
@@ -1779,6 +1782,7 @@ impl Process {
             grouped_main_entry: None,
             exec_generation: 0,
             psync_admitted: false,
+            psync_main_head: None,
             grouped_artifact: None,
             entropy_reads: crate::entropy_read::EntropyReadLedger::default(),
             prepared_exec_targets: PreparedExecLedger::new(),
@@ -2153,14 +2157,16 @@ impl Process {
     }
 
     /// Consume a `ProcessTable`-allocated identity and attach its thread record.
-    pub fn add_allocated_thread(
+    pub(crate) fn add_allocated_thread(
         &mut self,
         task_id: crate::process_table::AllocatedTaskId,
         ctid_ptr: usize,
         stack_ptr: usize,
         tls_ptr: usize,
+        psync_head: Option<crate::psync::HeldHead>,
     ) -> &mut ThreadState {
-        let info = ThreadInfo::new_allocated(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        let mut info = ThreadInfo::new_allocated(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        info.state_mut().psync_head = psync_head;
         self.identity.threads.push(info);
         self.identity
             .threads
@@ -2267,6 +2273,29 @@ impl Process {
         assert!(self.shm_mapping_at(new).is_none(), "remap target is still attached");
         self.shm_mappings.iter_mut().find(|mapping| mapping.addr == old)
             .expect("moved SysV mirror has an attachment record").addr = new;
+    }
+
+    /// Admit the image before any task can call a process-shared operation.
+    /// Held-list heads are available before a lock or handoff can acquire.
+    pub fn admit_psync(&mut self) -> Result<(), Errno> {
+        if self.psync_main_head.is_none() {
+            self.psync_main_head = Some(crate::psync::HeldHead::try_new()?);
+        }
+        self.psync_admitted = true;
+        Ok(())
+    }
+
+    pub(crate) fn psync_head(&self, tid: u32) -> Option<&crate::psync::HeldHead> {
+        if tid == self.pid {
+            self.psync_main_head.as_ref()
+        } else {
+            self.get_thread(tid)?.psync_head.as_ref()
+        }
+    }
+
+    pub(crate) fn psync_task_heads(&self) -> impl Iterator<Item = (u32, Option<&crate::psync::HeldHead>)> {
+        core::iter::once((self.pid, self.psync_main_head.as_ref()))
+            .chain(self.threads.iter().map(|thread| (thread.tid, thread.psync_head.as_ref())))
     }
 
     pub(crate) fn psync_key(

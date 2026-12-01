@@ -1274,7 +1274,12 @@ fn commit_exec_state_impl(
     // the pid, so their parks must be dropped here, before any decision could
     // be published into the replacement image's channels.
     crate::wait_park::retire_process(proc.pid);
-    proc.psync_admitted = false;
+    if proc.psync_admitted {
+        let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
+        crate::psync::retire_process(proc, now);
+        proc.psync_main_head = None;
+        proc.psync_admitted = false;
+    }
     // The old image owns every blocked request snapshot. Release its stable
     // kernel targets before closing CLOEXEC descriptors or discarding sibling
     // threads, so no retry can survive into the replacement program.
@@ -6732,6 +6737,10 @@ pub fn cleanup_exiting_thread_with_state(
     let owner = ((proc.pid as u64) << 32) | tid as u64;
     cancel_fifo_open_for_owner(proc, owner);
     crate::wait_park::retire_task(proc.pid, tid);
+    if proc.psync_admitted {
+        let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
+        crate::psync::retire_thread(proc, tid, now);
+    }
     // Its process-shared condition and barrier waits end with it; mutexes it
     // holds stay held (PTHREAD_MUTEX_STALLED, crate::pshared).
     unsafe { crate::pshared::global_pshared_table() }.cleanup_task(tid);
@@ -12423,6 +12432,11 @@ fn cleanup_process_for_exit(
 ) {
     assert!(!proc.prepared_exec_targets.has_retiring(),
         "uncertain executable close requires real host cleanup containment");
+    if proc.psync_admitted {
+        crate::wait_park::retire_process(proc.pid);
+        let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
+        crate::psync::retire_process(proc, now);
+    }
     proc.epoll_waits.clear();
     proc.entropy_reads.clear();
     // Prepared executable tokens are exact OFD leases owned by this image,
@@ -66966,7 +66980,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn exec_installs_psync_admission_from_the_committed_image() {
+    fn exec_installs_psync_admission_only_after_preparing_the_new_head() {
         let image = wat::parse_str(r#"(module
             (import "kandelo.psync.v1" "__kandelo_psync_v1"
                 (func (param i32 i32 i32) (result i32)))
@@ -66976,18 +66990,32 @@ impl HostIO for RelSymlinkMock {
         let mut locks = AdvisoryLockManager::new();
         let mut host = MockHostIO::new();
         host.freeze_exec_handles = true;
-        assert!(!proc.psync_admitted);
+        proc.admit_psync().unwrap();
+        let old_head = proc.psync_head(pid).unwrap().clone();
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/psync", &image);
+        {
+            let _budget = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
+            assert_eq!(crate::exec_target::commit_process(
+                &mut proc, &mut locks, &mut host, pid, pid, target,
+            ), Err(Errno::ENOMEM));
+        }
+        assert_eq!(proc.exec_generation, 0);
+        assert!(proc.psync_admitted);
+        assert_eq!(proc.psync_head(pid), Some(&old_head));
 
         let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/psync", &image);
         crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
             .unwrap();
         assert_eq!(proc.exec_generation, 1);
         assert!(proc.psync_admitted);
+        assert_ne!(proc.psync_head(pid).unwrap(), &old_head);
 
         let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/plain", WASM32_IMAGE);
         crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
             .unwrap();
         assert!(!proc.psync_admitted);
+        assert!(proc.psync_head(pid).is_none());
     }
 
     #[test]

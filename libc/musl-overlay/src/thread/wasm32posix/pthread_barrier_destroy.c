@@ -1,15 +1,9 @@
-/* wasm32posix override: pshared destroy releases the kernel entry;
- * non-pshared is a no-op in musl. */
 #include "pthread_impl.h"
-#include <limits.h>
-
-#define SYS_PSHARED_BARRIER_DESTROY 413
+#include "kandelo_psync_impl.h"
 
 int pthread_barrier_destroy(pthread_barrier_t *b)
 {
-	if (b->_b_limit & INT_MIN) {
-		long r = __syscall(SYS_PSHARED_BARRIER_DESTROY, b->__u.__i[4]);
-		return r < 0 ? -r : 0;
-	}
+	if (b->_b_limit < 0)
+		return __kandelo_pthread_result(__kandelo_pthread_call(KANDELO_PSYNC_BARRIER_DESTROY, b, (b->_b_limit & INT_MAX) + 1u, 0, 0, 0, 0));
 	return 0;
 }

@@ -1242,6 +1242,7 @@ impl ProcessTable {
         let mut removed = self.processes.remove_entry(&pid)?;
         let mut proc = removed.value_mut();
         crate::wait_park::retire_process(pid);
+        crate::psync::retire_process(proc, i64::MIN);
         // A waiter on this child may now have no matching child (ECHILD).
         crate::wait_park::note_children_changed();
         // Whole-process teardown consumes the OFD table itself, but retry
@@ -2044,7 +2045,9 @@ impl ProcessTable {
         // leader's mask.
         child.signals.blocked = caller_blocked;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
-        child.psync_admitted = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted;
+        if self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted {
+            child.admit_psync()?;
+        }
         if child.vfork_child {
             let parent = self.processes.get_mut(&parent_pid).ok_or(Errno::ESRCH)?;
             if parent.psync_admitted {
@@ -2390,7 +2393,7 @@ impl ProcessTable {
         tls_ptr: usize,
         ctid_ptr: usize,
     ) -> Result<u32, Errno> {
-        let (inherited_blocked, group_parent) = {
+        let (inherited_blocked, group_parent, psync_head) = {
             let process = self.processes.get(&pid).ok_or(Errno::ESRCH)?;
             if matches!(process.state, ProcessState::Exited | ProcessState::Limbo) {
                 return Err(Errno::ESRCH);
@@ -2413,7 +2416,8 @@ impl ProcessTable {
             } else {
                 None
             };
-            (process.blocked_for(caller_tid), group_parent)
+            let psync_head = process.psync_admitted.then(crate::psync::HeldHead::try_new).transpose()?;
+            (process.blocked_for(caller_tid), group_parent, psync_head)
         };
         self.processes.get_mut(&pid).ok_or(Errno::ESRCH)?.prepare_thread()?;
         let task_id = self.allocate_task_id()?;
@@ -2423,7 +2427,7 @@ impl ProcessTable {
         }
         crate::image_build_determinism::thread_created(pid, tid);
         let process = self.processes.get_mut(&pid).ok_or(Errno::ESRCH)?;
-        let thread_info = process.add_allocated_thread(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        let thread_info = process.add_allocated_thread(task_id, ctid_ptr, stack_ptr, tls_ptr, psync_head);
         thread_info.creator_tid = caller_tid;
         thread_info.signals.blocked = inherited_blocked;
         Ok(tid)
