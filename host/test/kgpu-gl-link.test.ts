@@ -3,11 +3,15 @@
 // passes fork instrumentation and the memory-group conversion, and runs
 // grouped on the real kernel, with and without a renderer. The driver
 // archive is built by crates/kandelo-gl/build-archive.sh; it is not part of
-// the sysroot yet.
+// the sysroot yet. Packages link it through the kandelo-gl package, the
+// private-sysroot helper (scripts/kandelo-gl-sysroot.sh) and the shared
+// import check (scripts/check-kgpu-gl-imports.py), tested at the end (Rust
+// GPU slice 6, ruling H1).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
@@ -214,5 +218,140 @@ describe('kandelo-gl link', () => {
     expect(extra).toEqual([KGPU_IMPORT]);
     // The driver defines its entry points; none may become a host import.
     expect(importNames(linked).filter(name => /\.egl|\.gl[A-Z]/.test(name))).toEqual([]);
+  });
+});
+
+/** Run xtask as the package scripts do (WASM_POSIX_XTASK_BIN, or Cargo). */
+function xtask(args: string[]): string {
+  const own = process.env.WASM_POSIX_XTASK_BIN;
+  const target = own ? undefined
+    : execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)![1];
+  return execFileSync(own ?? 'cargo', [...(own ? [] : ['run', '-p', 'xtask', '--target', target!, '--quiet', '--']), ...args],
+    { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }).trim();
+}
+
+let glPackageLib: string | undefined;
+/** The kandelo-gl package's lib directory, resolved through the normal
+ * resolver as scripts/build-programs.sh resolves its libraries. */
+function kandeloGlLib(): string {
+  if (!glPackageLib) {
+    xtask(['build-deps', '--arch', 'wasm32', 'resolve', 'kandelo-gl']);
+    glPackageLib = join(xtask(['build-deps', '--arch', 'wasm32', 'path', 'kandelo-gl']).split('\n').pop()!, 'lib');
+  }
+  return glPackageLib;
+}
+
+const sha256 = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
+
+/** The size of a module's code section (id 10). */
+function codeSectionSize(bytes: Uint8Array): number {
+  const leb = (at: number): [number, number] => {
+    let value = 0, shift = 0, byte;
+    do { byte = bytes[at++]; value += (byte & 0x7f) * 2 ** shift; shift += 7; } while (byte & 0x80);
+    return [value, at];
+  };
+  for (let at = 8; at < bytes.length;) {
+    const id = bytes[at];
+    const [size, body] = leb(at + 1);
+    if (id === 10) return size;
+    at = body + size;
+  }
+  throw Error('no code section');
+}
+
+/** A module whose import section holds `imports`, each a () -> () function. */
+function moduleWithImports(imports: [string, string][]): Uint8Array {
+  const leb = (n: number) => { const out: number[] = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; out.push(b); } while (n); return out; };
+  const str = (s: string) => { const b = [...new TextEncoder().encode(s)]; return [...leb(b.length), ...b]; };
+  const section = (id: number, body: number[]) => [id, ...leb(body.length), ...body];
+  return Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+    ...section(1, [1, 0x60, 0, 0]),
+    ...section(2, [...leb(imports.length), ...imports.flatMap(([m, f]) => [...str(m), ...str(f), 0, 0])])]);
+}
+
+describe('kandelo-gl package (slice 6 H1)', () => {
+  it('links_once_with_both_names', () => {
+    // The package publishes one archive under both names. Linked by both
+    // names, in either order, a program takes every member from one copy:
+    // no duplicate symbol, and the same code as naming one archive.
+    const lib = kandeloGlLib();
+    const egl = join(lib, 'libEGL.a'), gles = join(lib, 'libGLESv2.a');
+    expect(sha256(egl)).toBe(sha256(gles));
+    const source = fileURLToPath(new URL('./fixtures/kgpu-gl-both-names.c', import.meta.url));
+    const link = (name: string, archives: string[]) => {
+      const out = join(directory, `both-names-${name}.wasm`);
+      const r = spawnSync(join(root, 'sdk/bin/wasm32posix-cc'), [source, '-O2', ...archives, '-o', out],
+        { cwd: root, encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stderr).not.toMatch(/duplicate symbol/i);
+      return codeSectionSize(readFileSync(out));
+    };
+    const once = link('once', [egl]);
+    expect(link('gles-egl', [gles, egl])).toBe(once);
+    expect(link('egl-gles', [egl, gles])).toBe(once);
+  }, 600_000);
+
+  const useHelper = (env: Record<string, string>) => spawnSync('bash', ['-c',
+    'set -euo pipefail; source "$1/scripts/package-build-roots.sh"; source "$1/scripts/kandelo-gl-sysroot.sh"; '
+    + 'kandelo_package_use_kandelo_gl helper-test; printf "%s\\n" "$WASM_POSIX_SYSROOT"', 'bash', root],
+    { encoding: 'utf8', env: { ...process.env, ...env } });
+
+  it('helper_removes_old_stack_archives', () => {
+    // The private sysroot's libEGL.a and libGLESv2.a are byte-identical to
+    // the package's; the SDK sysroot's own old-stack archives are untouched.
+    const lib = kandeloGlLib();
+    const sdk = ['libEGL.a', 'libGLESv2.a'].map(name => join(root, 'sysroot/lib', name));
+    const before = sdk.map(sha256);
+    const work = realpathSync(mkdtempSync(join(directory, 'helper-work-')));
+    const r = useHelper({ WASM_POSIX_DEP_WORK_DIR: work, WASM_POSIX_DEP_KANDELO_GL_DIR: dirname(lib) });
+    expect(r.status, r.stderr).toBe(0);
+    const sysroot = r.stdout.trim();
+    expect(sysroot.startsWith(`${work}/`), sysroot).toBe(true);
+    for (const name of ['libEGL.a', 'libGLESv2.a']) {
+      expect(sha256(join(sysroot, 'lib', name))).toBe(sha256(join(lib, name)));
+    }
+    expect(existsSync(join(sysroot, 'lib/libc.a'))).toBe(true);
+    expect(sdk.map(sha256)).toEqual(before);
+    expect(before).not.toContain(sha256(join(lib, 'libEGL.a')));
+    // Without the dependency the helper refuses, naming it.
+    const refused = useHelper({ WASM_POSIX_DEP_WORK_DIR: work, WASM_POSIX_DEP_KANDELO_GL_DIR: '' });
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toMatch(/must depend on kandelo-gl/);
+  }, 600_000);
+
+  it('import_check_refuses', () => {
+    const check = (name: string, imports: [string, string][], args: string[] = []) => {
+      const path = join(directory, `imports-${name}.wasm`);
+      writeFileSync(path, moduleWithImports(imports));
+      return spawnSync('python3', [join(root, 'scripts/check-kgpu-gl-imports.py'), ...args, path], { encoding: 'utf8' });
+    };
+    const v2: [string, string] = ['kandelo.kgpu.v2', '__kandelo_kgpu_v2'];
+    const ordinary: [string, string][] = [['kernel', 'kernel_syscall'], ['kandelo.stat-cache.v1', 'lookup']];
+    // Controls: the driver's one import beside an ordinary program's and a
+    // registered non-kgpu extension passes, and so does the real grouped
+    // link from beforeAll (whose memory is the memory group's).
+    expect(check('accepted', [...ordinary, v2]).status).toBe(0);
+    const linkedPath = join(directory, 'kgpu-gl-link.wasm');
+    writeFileSync(linkedPath, linked);
+    const real = spawnSync('python3', [join(root, 'scripts/check-kgpu-gl-imports.py'), linkedPath], { encoding: 'utf8' });
+    expect(real.status, real.stderr).toBe(0);
+    expect(real.stdout).toMatch(/GPU only through kandelo\.kgpu\.v2/);
+    // The four refusals, each named.
+    const cases: [string, [string, string][], RegExp][] = [
+      ['kgpu-v1', [...ordinary, ['kandelo.kgpu.v1', '__kandelo_kgpu_v1']], /kandelo\.kgpu\.v1/],
+      ['gl-env', [...ordinary, v2, ['env', 'glClear']], /env\.glClear/],
+      ['unregistered', [...ordinary, v2, ['kandelo.example.v1', 'call']], /kandelo\.example\.v1/],
+      ['no-kgpu', ordinary, /expected only kandelo\.kgpu\.v2\.__kandelo_kgpu_v2/],
+    ];
+    for (const [name, imports, reason] of cases) {
+      const r = check(name, imports);
+      expect(r.status, name).toBe(1);
+      expect(r.stderr, name).toMatch(reason);
+    }
+    // --no-gpu (freeciv-server): no kgpu import at all.
+    expect(check('no-gpu-ok', ordinary, ['--no-gpu']).status).toBe(0);
+    const gpu = check('no-gpu-refused', [...ordinary, v2], ['--no-gpu']);
+    expect(gpu.status).toBe(1);
+    expect(gpu.stderr).toMatch(/kandelo\.kgpu\.v2/);
   });
 });

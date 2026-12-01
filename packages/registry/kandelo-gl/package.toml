@@ -1,0 +1,42 @@
+# Per-library manifest consumed by `cargo xtask build-deps`.
+# Schema: see docs/package-management.md.
+
+kind = "library"
+
+# The Rust EGL and OpenGL ES 2.0 driver, crates/kandelo-gl, built once and
+# published under the two names programs link: lib/libEGL.a and
+# lib/libGLESv2.a are the same archive (Rust GPU slice 6, ruling H1). A
+# program package that moves to the kgpu stack depends on this package and
+# links in a private sysroot where those two names are this driver
+# (scripts/kandelo-gl-sysroot.sh). The SDK sysroot does not change until
+# slice 8 (ruling F16).
+name = "kandelo-gl"
+version = "0.1.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[source]
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+provider = "repository"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/Automattic/kandelo/blob/main/COPYING"
+
+[build]
+script_path = "packages/registry/kandelo-gl/build-kandelo-gl.sh"
+
+[[host_tools]]
+name = "cargo"
+version_constraint = ">=1.97.0"
+install_hints = { darwin = "enter scripts/dev-shell.sh", linux = "enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "rustc"
+version_constraint = ">=1.97.0"
+install_hints = { darwin = "enter scripts/dev-shell.sh", linux = "enter scripts/dev-shell.sh" }
+
+[outputs]
+libs = ["lib/libEGL.a", "lib/libGLESv2.a"]

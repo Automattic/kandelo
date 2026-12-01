@@ -4,7 +4,8 @@ What upstream dEQP-GLES2 and dEQP-EGL report for the Rust GL driver
 (`crates/kandelo-gl`) on the kgpu stack. The executables are the
 [`graphics-cts-kgpu`](../../packages/registry/graphics-cts-kgpu/README.md)
 package: the pinned VK-GL-CTS revision `a119e62de3bb38dae67f05abee8acd011e0c729c`,
-linked to `libkandelo_gl.a`, run in a trusted memory group with the kgpu
+linked to the driver archive (`libkandelo_gl.a`, which since Rust GPU slice
+6 is the `kandelo-gl` package's `-lEGL -lGLESv2`), run in a trusted memory group with the kgpu
 GPU worker. GLES2 runs on the surfaceless/pbuffer display; EGL (since
 slice 5 Task 11) runs on the GBM display of a kgpu display machine. The case inventory and its
 accounting are the same as the legacy stack's

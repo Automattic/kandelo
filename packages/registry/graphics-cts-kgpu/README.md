@@ -57,24 +57,28 @@ expectation.
   direct-linked GLES2 function table. The EGL loader uses upstream's static
   EGL 1.4 table and the driver's `eglGetProcAddress` for later functions.
   It never uses `de::DynamicLibrary`.
-- **Libraries.** `libkandelo_gl.a` stands in for both `EGL` and `GLESv2`; it
-  defines every GLES 2.0 entry point and every EGL entry point the driver
-  serves. The GBM platform links the SDK sysroot's `libgbm.a` and the
+- **Libraries.** The modules link `EGL` and `GLESv2` by name, in a private
+  sysroot where both names are the `kandelo-gl` package's archive
+  (`scripts/kandelo-gl-sysroot.sh`, Rust GPU slice 6 ruling H1); it defines
+  every GLES 2.0 entry point and every EGL entry point the driver serves.
+  The GBM platform links the SDK sysroot's `libgbm.a` and the
   declared `libdrm` dependency's `libdrm.a` (as `graphics-cts` and
   `graphics-cts-egl` take it, so a libdrm revision re-keys the package),
   and the driver's weak GBM window hooks resolve against that libgbm. `DEQP_SUPPORT_DRM` stays off: it
   selects upstream's Linux DRM helpers for Vulkan, which neither module
   uses.
-- **Driver archive.** The recipe builds `libkandelo_gl.a` itself, from this
-  checkout's crates, into its work directory
-  (`crates/kandelo-gl/build-archive.sh --out`). The `cargo:kandelo-gl` input
-  covers the driver's workspace closure, so the cache key follows the
-  driver.
+- **Driver.** The driver is the `kandelo-gl` dependency
+  (`packages/registry/kandelo-gl`), built once through the normal resolver;
+  this recipe no longer runs Cargo. A driver edit re-keys `kandelo-gl`, and
+  through its key this package.
 - **Modules.** The GLES2 and EGL modules.
-- **Import check.** After linking, the build reads each executable's import
-  section and fails unless its only modules are `env`, `kernel` and
-  `kandelo.kgpu.v2` (with the one import `__kandelo_kgpu_v2`), and no
-  import names GL or EGL. `kandelo.kgpu.v1` is refused.
+- **Import check.** After linking, the build runs
+  `scripts/check-kgpu-gl-imports.py` on each executable, the check every
+  program moved to kandelo-gl runs. It fails unless the one kgpu import is
+  `kandelo.kgpu.v2.__kandelo_kgpu_v2`, no import names GL or EGL, and every
+  other module is `env`, `kernel` or a registered program extension that is
+  not a kgpu version (`abi/program-extensions.json`). `kandelo.kgpu.v1` and
+  unregistered modules are refused.
 
 ## Outputs
 

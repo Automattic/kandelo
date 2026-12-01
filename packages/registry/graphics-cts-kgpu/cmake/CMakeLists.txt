@@ -17,18 +17,21 @@ set(DEQP_SUPPORT_VG OFF)
 # neither module uses. The GBM platform below reaches /dev/dri through the
 # SDK's libgbm and libdrm, as any GBM program does.
 set(DEQP_SUPPORT_DRM OFF)
-foreach(archive KANDELO_GL_ARCHIVE KANDELO_GBM_ARCHIVE KANDELO_DRM_ARCHIVE)
+foreach(archive KANDELO_GBM_ARCHIVE KANDELO_DRM_ARCHIVE)
   if(NOT ${archive})
     message(FATAL_ERROR "${archive} must name an archive (build-graphics-cts-kgpu.sh)")
   endif()
 endforeach()
-# libkandelo_gl.a defines every GLES 2.0 entry point and every EGL entry
-# point the driver serves, so it stands in for both libraries. libgbm and libdrm
-# follow it: the platform's GBM display and windows call libgbm, and the
+# EGL and GLESv2 are linked by name, as any program links them. In this
+# build's private sysroot both names are the kandelo-gl package's archive
+# (scripts/kandelo-gl-sysroot.sh), which defines every GLES 2.0 entry point
+# and every EGL entry point the driver serves; the first one named keeps
+# every member, so the two names link one copy. libgbm and libdrm follow
+# them: the platform's GBM display and windows call libgbm, and the
 # driver's weak GBM window hooks resolve against the same libgbm object.
-set(DEQP_PLATFORM_LIBRARIES "${KANDELO_GL_ARCHIVE}" "${KANDELO_GBM_ARCHIVE}" "${KANDELO_DRM_ARCHIVE}" c++ c++abi)
-set(DEQP_EGL_LIBRARIES "${KANDELO_GL_ARCHIVE}")
-set(DEQP_GLES2_LIBRARIES "${KANDELO_GL_ARCHIVE}")
+set(DEQP_PLATFORM_LIBRARIES EGL GLESv2 "${KANDELO_GBM_ARCHIVE}" "${KANDELO_DRM_ARCHIVE}" c++ c++abi)
+set(DEQP_EGL_LIBRARIES EGL)
+set(DEQP_GLES2_LIBRARIES GLESv2)
 set(DETHREAD_STANDALONE_TEST OFF CACHE BOOL "Separate library self-test, not a CTS module")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/framework/delibs/cmake")
 include(framework/delibs/cmake/Defs.cmake NO_POLICY_SCOPE)

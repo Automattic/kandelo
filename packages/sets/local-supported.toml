@@ -640,6 +640,10 @@ name = "libevent"
 class = "platform"
 
 [[packages]]
+name = "kandelo-gl"
+class = "platform"
+
+[[packages]]
 name = "graphics-cts-egl"
 class = "test-support"
 

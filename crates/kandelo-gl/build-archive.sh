@@ -6,8 +6,9 @@
 # the Kandelo no_std target (sdk/rust/wasm32-unknown-kandelo.json) so its
 # objects agree with the SDK's C objects on the shared-memory features
 # (+atomics, +bulk-memory, +mutable-globals). It is not installed in the
-# sysroot yet; the slice's test programs link it by path
-# (scripts/build-programs.sh, host/test/kgpu-gl-link.test.ts).
+# sysroot yet: test programs link this local copy by path
+# (scripts/build-programs.sh, host/test/kgpu-gl-link.test.ts), and packages
+# link the kandelo-gl package's (packages/registry/kandelo-gl).
 #
 # WHY not build-wasm.sh: that name marks a co-resident side module, a .wasm
 # the hosts load beside the kernel; xtask requires each one in
@@ -19,7 +20,7 @@
 #   bash crates/kandelo-gl/build-archive.sh --verify-fresh  exit 0 iff current
 #   bash crates/kandelo-gl/build-archive.sh --out FILE      package build
 #
-# --out is for package recipes (packages/registry/graphics-cts-kgpu): the
+# --out is for the kandelo-gl package recipe (packages/registry/kandelo-gl): the
 # archive goes to FILE and Cargo's target directory must be named by
 # CARGO_TARGET_DIR, both under the recipe's work directory, so nothing in
 # the checkout is written. The resolver's cache key, from the recipe's

@@ -34927,6 +34927,131 @@ libs = ["lib/libF3b.a"]
         );
     }
 
+    /// A copy of this checkout's files for cache-key measurements that edit
+    /// inputs: every tracked or untracked-but-not-ignored file (so a change
+    /// not yet committed is measured too), and the musl submodule's tree,
+    /// which the toolchain inputs name. Other submodules and the editor's
+    /// own state are left out.
+    fn checkout_copy_for_key_measurement(label: &str) -> PathBuf {
+        let src = crate::repo_root();
+        let tmp = tempdir(label);
+        let list = |args: &[&str]| -> Vec<String> {
+            let out = Command::new("git").arg("-C").arg(&src).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            out.stdout.split(|b| *b == 0).filter(|e| !e.is_empty())
+                .map(|e| String::from_utf8(e.to_vec()).unwrap()).collect()
+        };
+        let mut files = Vec::new();
+        for entry in list(&["ls-files", "-z", "-s"]) {
+            let (meta, path) = entry.split_once('\t').unwrap();
+            if meta.starts_with("160000") {
+                if path == "libc/musl" {
+                    copy_dir_recursive(&src.join(path), &tmp.join(path)).expect("copy libc/musl");
+                }
+            } else {
+                files.push(path.to_string());
+            }
+        }
+        files.extend(list(&["ls-files", "-z", "--others", "--exclude-standard"])
+            .into_iter().filter(|path| !path.starts_with(".serena/")));
+        for path in files {
+            let source = src.join(&path);
+            let Ok(meta) = fs::symlink_metadata(&source) else { continue }; // deleted in the worktree
+            let destination = tmp.join(&path);
+            fs::create_dir_all(destination.parent().unwrap()).unwrap();
+            if meta.file_type().is_symlink() {
+                std::os::unix::fs::symlink(fs::read_link(&source).unwrap(), &destination).unwrap();
+            } else {
+                fs::copy(&source, &destination).expect("copy checkout file");
+            }
+        }
+        tmp
+    }
+
+    /// The cache keys of `packages` in the checkout copy at `root`.
+    fn keys_in(root: &Path, packages: &[&str]) -> BTreeMap<String, String> {
+        let reg = Registry { roots: vec![root.join("packages/registry")] };
+        packages.iter().map(|name| {
+            let dir = reg.load(name).unwrap_or_else(|e| panic!("{name}: {e}")).dir;
+            let key = compute_cache_key_sha_for_package(&dir, &reg, TargetArch::Wasm32, wasm_posix_shared::ABI_VERSION)
+                .unwrap_or_else(|e| panic!("{name} key: {e}"));
+            (name.to_string(), key)
+        }).collect()
+    }
+
+    fn append_to(path: &Path, text: &str) {
+        let mut contents = fs::read(path).unwrap();
+        contents.extend_from_slice(text.as_bytes());
+        fs::write(path, contents).unwrap();
+    }
+
+    /// Packages outside kandelo-gl's dependents, measured in both tests
+    /// below: the SDL library the moved programs share, and the desktop
+    /// programs that stay on the old stack until slice 7.
+    const NOT_KANDELO_GL_DEPENDENTS: &[&str] = &["sdl2", "sway", "foot"];
+
+    #[test]
+    fn sysroot_key_unchanged() {
+        // Rust GPU slice 6, ruling H1: the kandelo-gl package, its link
+        // helper and the shared import check are not SDK sysroot or global
+        // packaging inputs, so adding or editing them leaves the sysroot's
+        // input digest and every package that does not depend on kandelo-gl
+        // where they were. (The helper is not in scripts/package-build-roots.sh
+        // because that file is a global input.)
+        let added = ["packages/registry/kandelo-gl", "scripts/kandelo-gl-sysroot.sh", "scripts/check-kgpu-gl-imports.py"];
+        for input in GLOBAL_PACKAGE_TOOLCHAIN_INPUTS.iter().chain(PACKAGE_PACKAGING_INPUTS) {
+            for path in added {
+                assert!(!path.starts_with(input) && !input.starts_with(path), "{path} is under global input {input}");
+            }
+        }
+        let tmp = checkout_copy_for_key_measurement("s6-sysroot-key");
+        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        // Uncached on purpose: global_package_toolchain_digests memoizes per root.
+        let sysroot_digest = |root: &Path| -> Vec<(String, [u8; 32])> {
+            global_package_build_input_digests_for(root, GLOBAL_PACKAGE_TOOLCHAIN_INPUTS).unwrap()
+                .into_iter().map(|d| (d.label, d.digest)).collect()
+        };
+        let packages = ["kandelo-gl", "graphics-cts-kgpu", NOT_KANDELO_GL_DEPENDENTS[0],
+            NOT_KANDELO_GL_DEPENDENTS[1], NOT_KANDELO_GL_DEPENDENTS[2]];
+        let digest_before = sysroot_digest(&tmp);
+        let before = keys_in(&tmp, &packages);
+        append_to(&tmp.join("scripts/kandelo-gl-sysroot.sh"), "\n# sysroot-key probe\n");
+        append_to(&tmp.join("scripts/check-kgpu-gl-imports.py"), "\n# sysroot-key probe\n");
+        append_to(&tmp.join("packages/registry/kandelo-gl/build-kandelo-gl.sh"), "\n# sysroot-key probe\n");
+        let after = keys_in(&tmp, &packages);
+        assert_eq!(sysroot_digest(&tmp), digest_before, "the SDK sysroot's input digest moved");
+        for name in NOT_KANDELO_GL_DEPENDENTS {
+            assert_eq!(before[*name], after[*name], "{name} re-keyed");
+        }
+        assert_ne!(before["kandelo-gl"], after["kandelo-gl"], "kandelo-gl's recipe is its input");
+        assert_ne!(before["graphics-cts-kgpu"], after["graphics-cts-kgpu"], "the helper and check are its inputs");
+        drop(_repo_root);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn driver_edit_rekeys_dependents_only() {
+        // Rust GPU slice 6, Review focus 4: kandelo-gl's inputs cover the
+        // driver's Cargo closure, so a whitespace edit in its sources
+        // re-keys it and, through its key, graphics-cts-kgpu; packages that
+        // do not depend on it keep their keys. Measured with the resolver's
+        // own key computation; nothing is built.
+        let tmp = checkout_copy_for_key_measurement("s6-driver-edit");
+        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        let packages = ["kandelo-gl", "graphics-cts-kgpu", NOT_KANDELO_GL_DEPENDENTS[0],
+            NOT_KANDELO_GL_DEPENDENTS[1], NOT_KANDELO_GL_DEPENDENTS[2]];
+        let before = keys_in(&tmp, &packages);
+        append_to(&tmp.join("crates/kandelo-gl/src/lib.rs"), "\n");
+        let after = keys_in(&tmp, &packages);
+        assert_ne!(before["kandelo-gl"], after["kandelo-gl"], "a driver edit must re-key kandelo-gl");
+        assert_ne!(before["graphics-cts-kgpu"], after["graphics-cts-kgpu"], "and its dependent");
+        for name in NOT_KANDELO_GL_DEPENDENTS {
+            assert_eq!(before[*name], after[*name], "{name} re-keyed on a driver edit");
+        }
+        drop(_repo_root);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
     #[cfg(unix)]
     #[test]
     fn source_only_provider_dev_shell_identity_is_bounded_and_binds_every_input() {

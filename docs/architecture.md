@@ -9793,8 +9793,9 @@ copies between component sizes (Ruling S17).
 Upstream dEQP-GLES2 runs on the driver too (slice 3 plan, decision D1):
 the test-support package
 [`graphics-cts-kgpu`](../packages/registry/graphics-cts-kgpu/README.md)
-links the pinned VK-GL-CTS to `libkandelo_gl.a` through a surfaceless and
-pbuffer dEQP platform, and `scripts/run-graphics-cts.sh gles2 <engine>
+links the pinned VK-GL-CTS to the driver (the `kandelo-gl` package's
+`-lEGL -lGLESv2`, since slice 6) through a surfaceless and pbuffer dEQP
+platform, and `scripts/run-graphics-cts.sh gles2 <engine>
 <selector> --stack kgpu` runs it in a trusted memory group with the kgpu
 GPU worker, in Firefox, WebKit and Chromium (Node has no WebGL 2 without
 an embedder). The results per family and engine, and what each crash is,
@@ -9964,9 +9965,16 @@ develop merge
   old-stack BO, which the kernel refuses in the submission that lists
   it: the context is lost with the submit's diagnostic and the swap
   finishes the frame unaccepted, rather than answering `EGL_BAD_ALLOC`.
-- **Not in the sysroot.** Only the `kgpu-gl-*` and `kgpu-egl-*` test
-  programs link `libkandelo_gl.a`. Slice 8 decides how `-lEGL` and
-  `-lGLESv2` reach it.
+- **Not in the sysroot.** The SDK sysroot's `-lEGL` and `-lGLESv2` are
+  still the old stack. Programs reach the driver through the `kandelo-gl`
+  library package (Rust GPU slice 6, ruling H1), which publishes the one
+  archive as `lib/libEGL.a` and `lib/libGLESv2.a`: a package that depends
+  on it links in a private sysroot whose two archives are the driver's
+  (`scripts/kandelo-gl-sysroot.sh`), and checks each linked program with
+  `scripts/check-kgpu-gl-imports.py`. The `kgpu-gl-*` and `kgpu-egl-*`
+  test programs link `local-binaries/libkandelo_gl.a` by path. Slice 8
+  moves the driver into the sysroot in its world rebuild (ruling F16) and
+  deletes the package.
 - **wasm32 only (an initial limitation, maintainer decision 2026-11-28).**
   kgpu needs a memory group, and groups are memory32 only; there is no
   wasm64 Kandelo Rust target either. No package that builds for wasm64

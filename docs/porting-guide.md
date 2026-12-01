@@ -255,6 +255,17 @@ The host audio integration suite also builds SDL_mixer 2.8.2's upstream
 the paced Node sink, including negotiated fragment geometry, the SDL2 OSS
 ioctl sequence, complete drain, and zero discarded data.
 
+### GL on the integration branch
+
+The SDK sysroot's `-lEGL` and `-lGLESv2` are still the old GL stack. A
+package moved to the Rust driver (Rust GPU slice 6) depends on the
+`kandelo-gl` package and calls `kandelo_package_use_kandelo_gl` from
+`scripts/kandelo-gl-sysroot.sh` before configuring. Its link line stays
+`-lEGL -lGLESv2` (or `pkg-config egl glesv2`): the helper's private sysroot
+makes those two names the driver. Run `scripts/check-kgpu-gl-imports.py`
+on each linked GL program. See `packages/registry/kandelo-gl/README.md`.
+Slice 8 puts the driver in the sysroot and replaces this note.
+
 ### Step 3: Test it
 
 ```bash
