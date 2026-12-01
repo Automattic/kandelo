@@ -8,6 +8,7 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures, memoryBounda
 import { QUAKE_ZIP_URL } from "../../../web-libs/kandelo-session/src/demo-guides";
 import { expectRunningMachineAudio } from "./support/machine-audio";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
+import { gpuWorkerSnapshot, installGpuWorkerProbe, realmGpuWorkers } from "./support/gpu-worker-probe";
 
 async function launch(page: Page, title: string, profile: string): Promise<void> {
   // Why: mouse-tested compositors retain pointer capture. Release it through
@@ -73,7 +74,7 @@ async function leaveDetachedTmuxSession(page: Page, cycle: number): Promise<void
   // must release them through normal host teardown in this same page realm.
 }
 
-test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress survive repeated constrained-budget switches", async ({ page }) => {
+test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress survive repeated constrained-budget switches", async ({ page }, info) => {
   // Four complete cycles can exceed twenty minutes on slower runners. Each
   // boot and activity still has its own deadline throughout the run.
   test.setTimeout(1_500_000);
@@ -84,6 +85,7 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
   test.skip(!archive?.ok, "Quake shareware mirror unavailable");
 
   await installBrowserMemoryBoundaryProbe(page);
+  await installGpuWorkerProbe(page);
   const runtimeFailures: string[] = [];
   page.on("pageerror", error => runtimeFailures.push(error.message));
   page.on("console", message => {
@@ -114,7 +116,29 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     await expectRunningMachineAudio(page, 60_000);
     await expect.poll(async () => Number(await page.locator(".kmodeset-surface").getAttribute("data-kms-present-count")),
       { timeout: 180_000 }).toBeGreaterThan(0);
+    // Freeciv's computer is a kgpu display machine (Rust GPU slice 6
+    // ruling H3): the GPU worker's presenter draws it, so the surface
+    // controls name kgpu where they named the kernel worker's webgl2-gl.
+    await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
+      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
+    // Its kernel realm made one GPU worker, which the probe sees on every
+    // engine; the check after the switch below could therefore fail.
+    const during = await gpuWorkerSnapshot(page);
+    expect(realmGpuWorkers(during), JSON.stringify(during)).toBe(1);
+    const freecivPresents = Number(await page.locator(".kmodeset-surface").getAttribute("data-kms-present-count"));
     await launch(page, "LÖVE games", "love");
+    // ruling H12, Review focus 3: the switch retired Freeciv's GPU worker
+    // and so its WebGL 2 context. Its kernel realm is gone (every live
+    // realm has made no GPU worker), and where the engine lists nested
+    // workers (Chromium, Firefox) no GPU worker is listed.
+    await expect.poll(async () => {
+      const after = await gpuWorkerSnapshot(page);
+      return { realms: after.realms.filter(realm => realm.created > 0).length, listed: after.listed };
+    }, { timeout: 60_000 }).toEqual({ realms: 0, listed: 0 });
+    const record = `cycle ${cycle}: Freeciv presents ${freecivPresents}; GPU workers listed before ${during.listed}, `
+      + `by realm before ${realmGpuWorkers(during)}; retired at the switch`;
+    info.annotations.push({ type: "kgpu-retirement", description: record });
+    console.log(`[memory-switch] ${info.project.name} ${record}`);
     const loveCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
     await expect(loveCanvas).toBeVisible({ timeout: 180_000 });
     await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
