@@ -42,6 +42,15 @@ import {
 } from '../src/kgpu/protocol';
 
 const root = resolve(import.meta.dirname, '../..');
+/** kgpu-stream's KGPU_STREAM_VERSION, read from the header `cargo xtask
+ * dump-abi` derives from the crate, as the crossing bench reads it, so a
+ * version bump cannot leave these streams stale (Task 4 review m8). */
+const STREAM_VERSION = (() => {
+  const header = readFileSync(join(root, 'crates/kgpu-stream/include/kandelo/kgpu_stream.h'), 'utf8');
+  const found = /#define KGPU_STREAM_VERSION \((0x[0-9a-f]+)u\)/.exec(header);
+  if (!found) throw new Error('kgpu_stream.h names no KGPU_STREAM_VERSION');
+  return Number(found[1]);
+})();
 const ENODEV = 19, EIO = 5;
 /** The Rust GL driver (crates/kandelo-gl/build-archive.sh). */
 const glArchive = join(root, 'local-binaries/libkandelo_gl.a');
@@ -615,8 +624,6 @@ describe('kgpu record assembly', () => {
 // and the WebGL 2 backend on the test double. This pins what the shell
 // does with an upload's extents (`#gather`) and a readback's size.
 describe('GPU worker uploads', () => {
-  /** kgpu-stream's KGPU_STREAM_VERSION. */
-  const STREAM_VERSION = 22;
   const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
   const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
   const EFAULT = 14, ENOMEM = 12, EINVAL = 22;
@@ -848,7 +855,6 @@ describe('GPU worker uploads', () => {
 // double keeps GL's real bindings apart from the backend's `held` cache,
 // so a refused bind shows what GL really sampled (review C1).
 describe('kgpu run checks', () => {
-  const STREAM_VERSION = 22;
   const f = KGPU_RECORD_FIELDS;
   const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, FLOAT = 0x1406, SAMPLER_2D = 0x8b5e;
   const ARRAY_BUFFER = 0x8892, STATIC_DRAW = 0x88e4, TRIANGLES = 4, EPROTO = 71;
