@@ -1716,6 +1716,42 @@ fn a_stream_of_more_than_max_records_faults_before_running() {
     create(&mut exec, 7);
     assert_eq!(run_with(&mut exec, 1, &records(max), &[]), completion(CompletionKind::Retired, 7, 1, 0));
     assert_eq!(run_with(&mut exec, 2, &records(max + 1), &[]), completion(CompletionKind::ContextLost, 7, 2, EPROTO));
+    // The diagnostic names the cause: the crossing bench's 20,001-record
+    // stream met exactly this (Task 5 review m2).
+    assert_eq!(exec.backend().diags, vec![std::format!(
+        "kgpu: context 7 seqno 2 refused its stream before running: the stream has more records than MAX_RECORDS: EPROTO"
+    )]);
+}
+
+#[test]
+fn refused_stream_names_length_extents_and_validation() {
+    // Task 5 review m2: the plan-time causes refused_stream_names_its_cause
+    // does not reach. A stream past KGPU_MAX_STREAM; stream extents that
+    // describe another length; a record that decodes but is refused.
+    let diag = |exec: &Executor<RecordingBackend>| exec.backend().diags.clone();
+    let line = |cause: &str| vec![std::format!("kgpu: context 7 seqno 1 refused its stream before running: {cause}")];
+
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let long = vec![0u8; KGPU_MAX_STREAM as usize + 4];
+    assert_eq!(run_with(&mut exec, 1, &long, &[]), completion(CompletionKind::ContextLost, 7, 1, EPROTO));
+    assert_eq!(diag(&exec), line("the stream is longer than KGPU_MAX_STREAM: EPROTO"));
+
+    let s = clear_and_read(7);
+    let dst = [ext(0x2000, 64)];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let r = submit(7, 1, s.len() + 4, &[(KGPU_ACCESS_WRITE, &dst)]);
+    assert_eq!(exec.answer(&r, &s), completion(CompletionKind::ContextLost, 7, 1, EPROTO));
+    assert_eq!(diag(&exec), line("the stream extents do not add up to the stream's length: EPROTO"));
+
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = stream(7, |e| e.surface_bind(9).unwrap());
+    let status = run_with(&mut exec, 1, &s, &[]);
+    assert_eq!(status.kind, CompletionKind::ContextLost);
+    assert_eq!(status, completion(CompletionKind::ContextLost, 7, 1, ENOENT));
+    assert_eq!(diag(&exec), line("record 0 was refused: ENOENT"));
 }
 
 #[test]

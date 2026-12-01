@@ -3416,6 +3416,11 @@ fn errno_name(status: i32) -> &'static str {
         ENOMEM => "ENOMEM",
         EPROTO => "EPROTO",
         EIO => "EIO",
+        // Validation's answers to a record it refuses (`plan`).
+        EINVAL => "EINVAL",
+        ENOENT => "ENOENT",
+        EEXIST => "EEXIST",
+        ENOSPC => "ENOSPC",
         _ => "error",
     }
 }
