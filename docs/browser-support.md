@@ -1880,9 +1880,9 @@ dropped on the ScummVM computer is detected, the launcher is stopped,
 and a terminal opens for the plugin engine, whose exec fails there with
 "cannot execute binary file: Exec format error": a display machine
 launches it grouped, and the plugin package has no grouped output (Known
-gaps in `docs/architecture.md`). Load game data sends a zip through the
-same exchange; adding a game from inside ScummVM's own launcher was not
-tried.
+gaps in `docs/architecture.md`). **Load game data** in the display's dock
+takes the same path (observed on Firefox with the canonical image, slice 6
+Task 8). Adding a game from inside ScummVM's own launcher was not tried.
 
 The plugin `scummvm` package, described next, stays an ordinary
 old-stack program for ordinary terminals; no profile uses it. Each of its
@@ -1957,14 +1957,10 @@ it again starts it without downloading; nothing persists across a reboot.
 
 No other game ships with the machine: no Kandelo package carries a commercial
 SCUMM title. Sending a `.zip` to the machine (**Load game data** in the
-display's dock, or a drop) hands it to the machine's scummvm rule (up to
-512 MiB), which extracts it into `/var/games/scummvm` while ScummVM
-keeps running; the batch's toast says when it is done. ScummVM's "Add Game"
-browser opens in that directory. The extracted game must fit the machine's
-filesystem, which lives in kernel memory beside everything else guests have
-written (a 1 GiB kernel ceiling on desktop browsers, 768 MiB on constrained
-ones such as iOS Safari); an extraction that does not fit fails, and the
-toast shows it. The pointer is a real absolute device (`/dev/input/event1`
+display's dock, or a drop) currently fails there: the game importer detects
+the game, the launcher is stopped, and the plugin engine's exec fails with
+`ENOEXEC` in a terminal, as described above (Known gaps in
+`docs/architecture.md`, until slice 8). The pointer is a real absolute device (`/dev/input/event1`
 reports `EV_ABS` positions), and the browser hides its own cursor over the
 display because ScummVM draws one.
 
