@@ -8,7 +8,7 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures, memoryBounda
 import { QUAKE_ZIP_URL } from "../../../web-libs/kandelo-session/src/demo-guides";
 import { expectRunningMachineAudio } from "./support/machine-audio";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
-import { gpuWorkerSnapshot, installGpuWorkerProbe, realmGpuWorkers } from "./support/gpu-worker-probe";
+import { gpuWorkerSnapshot, installGpuWorkerProbe, nestedListed, realmGpuWorkers } from "./support/gpu-worker-probe";
 
 async function launch(page: Page, title: string, profile: string): Promise<void> {
   // Why: mouse-tested compositors retain pointer capture. Release it through
@@ -121,22 +121,35 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     // controls name kgpu where they named the kernel worker's webgl2-gl.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
       .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
-    // Its kernel realm made one GPU worker, which the probe sees on every
-    // engine; the check after the switch below could therefore fail.
+    // Its kernel realm made one GPU worker and has not terminated it, as
+    // the probe sees on every engine; the checks after the switch below
+    // could therefore fail.
     const during = await gpuWorkerSnapshot(page);
+    const freecivRealms = during.liveRealms.filter(id => (during.realms[id]?.created ?? 0) > 0);
+    expect(freecivRealms.length, JSON.stringify(during)).toBe(1);
     expect(realmGpuWorkers(during), JSON.stringify(during)).toBe(1);
+    const listing = nestedListed(info.project.name);
+    if (listing) expect(during.listed, JSON.stringify(during)).toBe(1);
     const freecivPresents = Number(await page.locator(".kmodeset-surface").getAttribute("data-kms-present-count"));
     await launch(page, "LÖVE games", "love");
     // ruling H12, Review focus 3: the switch retired Freeciv's GPU worker
-    // and so its WebGL 2 context. Its kernel realm is gone (every live
-    // realm has made no GPU worker), and where the engine lists nested
-    // workers (Chromium, Firefox) no GPU worker is listed.
+    // and so its WebGL 2 context. The host terminated it (its realm
+    // reported created == terminated), then the realm itself ended; where
+    // the engine lists nested workers (Chromium, Firefox) the GPU worker is
+    // gone from the list as well. On WebKit the worker's own end is
+    // inferred from those two facts (gpu-worker-probe.ts).
     await expect.poll(async () => {
       const after = await gpuWorkerSnapshot(page);
-      return { realms: after.realms.filter(realm => realm.created > 0).length, listed: after.listed };
-    }, { timeout: 60_000 }).toEqual({ realms: 0, listed: 0 });
-    const record = `cycle ${cycle}: Freeciv presents ${freecivPresents}; GPU workers listed before ${during.listed}, `
-      + `by realm before ${realmGpuWorkers(during)}; retired at the switch`;
+      return {
+        reports: freecivRealms.map(id => after.realms[id]),
+        realmLive: freecivRealms.some(id => after.liveRealms.includes(id)),
+        listed: listing ? after.listed : 0,
+      };
+    }, { timeout: 60_000 }).toEqual({ reports: [{ created: 1, terminated: 1 }], realmLive: false, listed: 0 });
+    const evidence = listing
+      ? `listed 1 -> 0; realm created 1, terminated 1, then ended`
+      : `nested workers not listed on this engine; realm created 1, terminated 1, then ended; the worker's end is inferred`;
+    const record = `cycle ${cycle}: Freeciv presents ${freecivPresents}; GPU worker retired at the switch (${evidence})`;
     info.annotations.push({ type: "kgpu-retirement", description: record });
     console.log(`[memory-switch] ${info.project.name} ${record}`);
     const loveCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
