@@ -26,6 +26,7 @@ import type { ZipEntry } from "../../host/src/vfs/zip";
 import {
   buildSourceRootfsShellImage,
   composeSourceRootfsDemoConfig,
+  SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES,
   formatDownloadSize,
   loadScummvmFreewareCatalog,
   scummvmFreewareMenuEntries,
@@ -1343,6 +1344,27 @@ describe("canonical source-rootfs shell", () => {
     // The base entries remain authoritative even when equivalent package
     // overlay JSON uses different formatting and object-key order.
     expect(composed).toBe(`${JSON.stringify(base, null, 2)}\n`);
+  });
+
+  it("pins the four GL computers to kgpu display machines (Task 4 review m6)", () => {
+    const root = tempRoot();
+    const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
+    for (const id of SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES) {
+      for (const where of ["base", "overlay"] as const) {
+        const base = JSON.parse(readFileSync(join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo.json"), "utf8"));
+        const overlay = JSON.parse(readFileSync(overlayPath, "utf8"));
+        const owner = where === "base" ? base : overlay;
+        if (owner.profiles[id] === undefined) continue;
+        // Back to the old stack's presenter, which validation accepts on
+        // an ordinary grouped KMS machine.
+        owner.profiles[id].runtime.features = ["kms", "kms-gl-scanout", "evdev-input"];
+        const basePath = join(root, `base-${id}.json`), mutatedOverlay = join(root, `overlay-${id}.json`);
+        writeFileSync(basePath, JSON.stringify(base));
+        writeFileSync(mutatedOverlay, JSON.stringify(overlay));
+        expect(() => composeSourceRootfsDemoConfig(basePath, mutatedOverlay), `${id} in the ${where}`)
+          .toThrow(`source-rootfs profile ${id} must be a kgpu display machine`);
+      }
+    }
   });
 
   it("adds an image-owned overlay profile that is absent from the base", () => {

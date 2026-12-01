@@ -834,6 +834,16 @@ export function composeSourceRootfsDemoConfig(
     profiles: composedProfiles,
   };
   validateKandeloDemoConfig(composed);
+  for (const id of SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES) {
+    if (composed.profiles?.[id] === undefined) {
+      throw new Error(`source-rootfs demo config has no ${id} profile, a kgpu display machine`);
+    }
+    const runtime = resolveDemoRuntime(composed, id);
+    if (!runtime.features.includes("kgpu-display") || runtime.executionBackend !== "memory-group") {
+      throw new Error(`source-rootfs profile ${id} must be a kgpu display machine `
+        + `(the kgpu-display feature and the memory-group backend)`);
+    }
+  }
   const bytes = new TextEncoder().encode(
     `${JSON.stringify(composed, null, 2)}\n`,
   );
@@ -844,6 +854,15 @@ export function composeSourceRootfsDemoConfig(
   }
   return bytes;
 }
+
+/**
+ * The shell image's kgpu display machines (Rust GPU slice 6 rulings H3,
+ * H6): their programs link kandelo-gl, which draws only on a display
+ * machine, so composition refuses a profile here that does not ask for one
+ * or does not launch grouped (Task 4 review m6). sdl2's profile is in the
+ * package-owned base, the others in the image overlay; both are checked.
+ */
+export const SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES = ["freeciv", "modeset", "scummvm", "sdl2"] as const;
 
 /**
  * The composed demo config filtered to `selection`, as the bytes to bake.
