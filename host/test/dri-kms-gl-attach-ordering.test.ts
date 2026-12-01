@@ -422,8 +422,10 @@ describe("old-stack GL and machine kinds (Rust GPU slice 6 ruling H10)", () => {
     // is the kernel's ENODEV (19).
     expect(lines[1]).toBe("context refused 0x3003 errno 19");
     // One kernel diagnostic names the boundary.
+    // Any pid: the helper's first spawn happens to be 100, which is not
+    // what this pins (Tasks 6-7 review m8).
     const named = lines.filter(line => line.startsWith("kmsg ")
-      && line.endsWith("kandelo: old-stack GL is not served on a kgpu display machine (pid 100)"));
+      && /kandelo: old-stack GL is not served on a kgpu display machine \(pid \d+\)$/.test(line));
     expect(named, result.stdout).toHaveLength(1);
   }, 60_000);
 });
