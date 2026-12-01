@@ -677,6 +677,43 @@ fn constant_blend_conflicts_fold_the_source_factor_into_the_shader() {
 }
 
 #[test]
+fn blend_color_clamps_only_for_fixed_point_targets() {
+    // GL_EXT_color_buffer_half_float §4.1.6 (half-float review I3): the
+    // constant color is stored unclamped, and clamped to [0, 1] when a
+    // draw blends into a fixed-point color buffer. A folded factor (F12)
+    // follows the target too: 2 into RGBA16F, 1 into RGBA4.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    let mut fbo = 0;
+    unsafe { framebuffer::gen_framebuffers(&mut g, 1, &mut fbo) };
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    let mut rbs = [0; 2];
+    unsafe { framebuffer::gen_renderbuffers(&mut g, 2, rbs.as_mut_ptr()) };
+    for (rb, format) in [(rbs[0], GL_RGBA16F_EXT), (rbs[1], GL_RGBA4)] {
+        state(&mut g, |s| s.bind_renderbuffer(GL_RENDERBUFFER, rb)).unwrap();
+        framebuffer::renderbuffer_storage(&mut g, GL_RENDERBUFFER, format, 4, 4);
+    }
+    state(&mut g, |s| {
+        s.enable(GL_BLEND, true);
+        s.blend_func_separate(GL_CONSTANT_COLOR, GL_CONSTANT_ALPHA, GL_ONE, GL_ZERO);
+        s.blend_color(2.0, -0.5, 0.5, 3.0);
+    })
+    .unwrap();
+    let mut draw_into = |rb| {
+        framebuffer::framebuffer_renderbuffer(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+        let from = g.dev.log().len();
+        draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+        let sent = sent_since(&mut g, from);
+        let Some(Command::DrawState(d)) = draw_records(&sent).first().cloned() else { panic!("{sent:?}") };
+        (d.blend_color, blend_uploads(&sent))
+    };
+    assert_eq!(draw_into(rbs[0]), ([2.0, -0.5, 0.5, 3.0], vec![[2.0, -0.5, 0.5, 1.0]]));
+    assert_eq!(draw_into(rbs[1]), ([1.0, 0.0, 0.5, 1.0], vec![[1.0, 0.0, 0.5, 1.0]]));
+    assert_eq!(get(&mut g, GL_BLEND_COLOR).unwrap().floats().0, [2.0, -0.5, 0.5, 3.0]);
+}
+
+#[test]
 fn blend_uniform_is_identity_on_other_draws_and_uploaded_only_on_change() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     triangle(&mut g);

@@ -1363,9 +1363,20 @@ impl State {
         })
     }
 
-    /// `glBlendColor` (§4.1.6): clamped to [0, 1].
+    /// `glBlendColor`: with `GL_EXT_color_buffer_half_float` the constant
+    /// color is no longer clamped when specified (its §4.1.6), so it is
+    /// stored and queried as given, and clamped to [0, 1] when a draw
+    /// blends into a fixed-point color buffer (`blend_color_for_target`).
+    /// NaN is stored as 0, as `glClearColor`'s.
     pub fn blend_color(&mut self, r: f32, g: f32, b: f32, a: f32) {
-        self.blend_color = [r, g, b, a].map(clampf);
+        self.blend_color = [r, g, b, a].map(|v| if v.is_nan() { 0.0 } else { v });
+    }
+
+    /// The constant blend color a draw into the bound color buffer uses:
+    /// clamped to [0, 1] for a fixed-point buffer (§4.1.6), as given for a
+    /// floating-point one.
+    fn blend_color_for_target(&self) -> [f32; 4] {
+        if self.draw_target_float() { self.blend_color } else { self.blend_color.map(clampf) }
     }
 
     /// `glBlendEquation` and `glBlendEquationSeparate`.
@@ -1960,7 +1971,10 @@ impl State {
                 | flag(self.sample_coverage_invert, draw::FLAG_SAMPLE_COVERAGE_INVERT),
             blend_equation: self.blend_equation,
             blend_func,
-            blend_color: self.blend_color,
+            // WebGL 2 (ES 3.0 §4.1.7) clamps `blendColor` to [0, 1]
+            // itself, so a constant factor above 1 is lost on a
+            // floating-point target unless it is folded (Known gaps).
+            blend_color: self.blend_color_for_target(),
             depth_func: self.depth_func,
             depth_range: if near > far { [far, near] } else { [near, far] },
             stencil_ref: 0,
@@ -2017,8 +2031,8 @@ impl State {
         if !draw::constant_blend_conflict(func) {
             return (func, [1.0; 4]);
         }
-        // `glBlendColor` stored each channel clamped to [0, 1] (§4.1.8).
-        let [r, g, b, a] = self.blend_color;
+        // Clamped to [0, 1] for a fixed-point target only (§4.1.6).
+        let [r, g, b, a] = self.blend_color_for_target();
         let [fr, fg, fb] = match func[0] {
             GL_CONSTANT_COLOR => [r, g, b],
             GL_ONE_MINUS_CONSTANT_COLOR => [1.0 - r, 1.0 - g, 1.0 - b],

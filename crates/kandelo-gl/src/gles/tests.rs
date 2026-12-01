@@ -1774,7 +1774,8 @@ fn setters_store_and_clamp_as_the_spec_says() {
         s.pixel_store(GL_UNPACK_ALIGNMENT, 1);
     });
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
-    assert_eq!(floats(&mut g, GL_BLEND_COLOR), [0.0, 0.5, 1.0, 0.0], "clampf");
+    // GL_EXT_color_buffer_half_float §4.1.6: not clamped when specified.
+    assert_eq!(floats(&mut g, GL_BLEND_COLOR), [-1.0, 0.5, 2.0, 0.0], "unclamped, NaN as 0");
     assert_eq!(floats(&mut g, GL_DEPTH_RANGE), [1.0, 0.0], "clamped, not reordered");
     assert_eq!(floats(&mut g, GL_DEPTH_CLEAR_VALUE), [1.0]);
     assert_eq!(floats(&mut g, GL_SAMPLE_COVERAGE_VALUE), [0.0]);

@@ -8130,7 +8130,10 @@ buffer (§4.1.8) and the whole float range for a floating-point one, which
 the extension does not clamp (§3.8.2). The fold stays exact: the
 constant factor times the color, clamped or not, is the source term GL
 blends, and blending into a floating-point buffer does not clamp (WebGL
-2's own rules). `glReadPixels` of a floating-point color
+2's own rules). `glBlendColor` stores and answers its values unclamped
+(§4.1.6); a draw into a fixed-point buffer sends them clamped to [0, 1],
+and into a floating-point one as given, where WebGL 2 clamps them to [0,
+1] itself (ES 3.0 §4.1.7) unless the factor is folded (Known gaps). `glReadPixels` of a floating-point color
 buffer accepts RGBA `FLOAT` and the buffer's own pair, RGBA
 `HALF_FLOAT_OES` (`GL_IMPLEMENTATION_COLOR_READ_*`); the executor reads
 RGBA floats (`ReadPixels.type_`) and the driver rounds them to halves
@@ -9932,6 +9935,13 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   back-facing primitives of one draw overlap and their per-fragment
   operations do not commute, the result can differ from GL's in-order
   processing.
+- **Constant blend factors above 1 on half-float targets.**
+  `GL_EXT_color_buffer_half_float` §4.1.6 leaves the constant blend color
+  unclamped for a floating-point color buffer. The driver stores and
+  sends it unclamped, but WebGL 2 (ES 3.0 §4.1.7) clamps `blendColor` to
+  [0, 1], so a `CONSTANT_COLOR`-family factor outside [0, 1] blends as if
+  clamped. Only the source factor the F12 fold carries in `_gBlendSrc`
+  keeps its value. This is a WebGL 2 boundary.
 - **Seamless cube filtering.** WebGL 2 always filters cube maps across
   face edges (ES 3.0.6 §3.8.9.1) and cannot turn that off; GLES 2.0
   filters each face alone (§3.7.7). `LINEAR` cube sampling near a face
