@@ -467,8 +467,18 @@ pub unsafe fn tex_image_2d(
             let alignment = c.gl.unpack_alignment();
             // SAFETY: the caller's rectangle, as the safety contract says.
             let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
-            Some(c.stage(dev, repack)?)
+            let tight = c.stage(dev, repack)?;
+            // A half-float image reaches the executor as RGBA
+            // (`format::expand_half_to_rgba`).
+            Some(if type_ == GL_HALF_FLOAT_OES && format != GL_RGBA {
+                c.stage(dev, || format::expand_half_to_rgba(&tight, format))?
+            } else {
+                tight
+            })
         };
+        // What the executor stores: the image's own pair, except that a
+        // half-float image is RGBA.
+        let exec_format = if type_ == GL_HALF_FLOAT_OES { GL_RGBA } else { format };
         let (texture, _) = c.gl.bound_texture_and_names(object);
         // Re-specifying a sibling orphans it (OES_EGL_image): the executor
         // gives it fresh storage, and its BO reference is let go. An
@@ -493,10 +503,10 @@ pub unsafe fn tex_image_2d(
                 texture: exec,
                 face: target,
                 level,
-                internalformat: format,
+                internalformat: exec_format,
                 width,
                 height,
-                format,
+                format: exec_format,
                 type_,
                 buffer,
                 buffer_offset,
@@ -563,6 +573,11 @@ pub unsafe fn tex_sub_image_2d(
         if type_ != image.type_ {
             tight = c.stage(dev, || format::convert(&tight, format, type_, image.type_))?;
         }
+        // A half-float image is RGBA in the executor.
+        let exec_format = if image.type_ == GL_HALF_FLOAT_OES { GL_RGBA } else { format };
+        if exec_format != format {
+            tight = c.stage(dev, || format::expand_half_to_rgba(&tight, format))?;
+        }
         let exec = c.gl.bound_texture(object).exec.expect("an image with an area has an executor texture");
         let sub = |buffer, buffer_offset| {
             Command::TextureSubImage(TextureSubImage {
@@ -573,7 +588,7 @@ pub unsafe fn tex_sub_image_2d(
                 y: yoffset,
                 width,
                 height,
-                format,
+                format: exec_format,
                 type_: image.type_,
                 buffer,
                 buffer_offset,

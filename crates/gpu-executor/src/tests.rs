@@ -5446,15 +5446,14 @@ fn half_float_images_reach_webgl_spelled_as_webgl_takes_them() {
     };
     let s = stream(7, |e| {
         e.texture_create(5, tex::TEXTURE_2D).unwrap();
-        e.texture_image(&half(tex::RGB, 2)).unwrap();
         e.texture_image(&half(tex::RGBA, 2)).unwrap();
         e.texture_sub_image(&sub).unwrap();
     });
     // Two RGBA half pixels: 16 bytes.
     let src = [ext(0x3000, 16)];
     assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
-    // WebGL 2 spells the type HALF_FLOAT; RGBA is the sized RGBA16F that
-    // EXT_color_buffer_float renders to, and RGB stays unsized.
+    // WebGL 2 spells the type HALF_FLOAT, and takes RGBA half floats as
+    // the sized RGBA16F that EXT_color_buffer_float renders to.
     let webgl = |format: u32, internalformat: u32| TextureImage {
         format,
         internalformat,
@@ -5464,11 +5463,19 @@ fn half_float_images_reach_webgl_spelled_as_webgl_takes_them() {
     assert_eq!(
         exec.backend().calls[2..],
         [
-            Call::TextureImage { context: 7, image: webgl(tex::RGB, tex::RGB), src: None },
             Call::TextureImage { context: 7, image: webgl(tex::RGBA, kgpu_stream::fb::RGBA16F), src: None },
             Call::TextureSubImage { context: 7, image: TextureSubImage { type_: tex::HALF_FLOAT, ..sub }, src: src.to_vec() },
         ]
     );
+    // Any other half-float image never reaches WebGL 2: the driver expands
+    // it to RGBA, and the executor refuses one that is not.
+    for format in [tex::RGB, tex::LUMINANCE_ALPHA, tex::LUMINANCE, tex::ALPHA] {
+        let s = stream(7, |e| {
+            e.texture_create(5, tex::TEXTURE_2D).unwrap();
+            e.texture_image(&half(format, 1)).unwrap();
+        });
+        assert_faults_before_running(&s, EINVAL);
+    }
 }
 
 #[test]

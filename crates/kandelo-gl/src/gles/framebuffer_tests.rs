@@ -1032,3 +1032,31 @@ fn half_float_copies_are_refused() {
     copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2);
     assert_eq!(error(&mut g), GL_INVALID_OPERATION);
 }
+
+#[test]
+fn half_float_images_reach_the_executor_as_rgba() {
+    // WebGL 2 has no unsized half-float formats and no luminance or alpha
+    // float ones, so every half-float image is RGBA in the executor; the
+    // model keeps the image's own format.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let from = g.dev.log().len();
+    texture(&mut g, GL_LUMINANCE_ALPHA, GL_HALF_FLOAT_OES, 2, 1);
+    let (l, a) = (tex::f32_to_half(0.5).to_le_bytes(), tex::f32_to_half(0.25).to_le_bytes());
+    let px = [l, a, l, a].concat();
+    unsafe { tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 2, 1, GL_LUMINANCE_ALPHA, GL_HALF_FLOAT_OES, px.as_ptr()) };
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let images: Vec<_> = commands_since(&g, from)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::TextureImage(i) => Some((i.internalformat, i.format, i.type_)),
+            Command::TextureSubImage(i) => Some((i.format, i.format, i.type_)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images, [(GL_RGBA, GL_RGBA, GL_HALF_FLOAT_OES); 2]);
+    // The sub-image's bytes are RGBA halves: luminance in red, green and
+    // blue, and its alpha.
+    let want = [l, l, l, a, l, l, l, a].concat();
+    assert!(g.dev.reads().iter().any(|r| r == &want), "{:?}", g.dev.reads());
+}

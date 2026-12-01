@@ -21,8 +21,9 @@
 //! Version 21 adds half-float images (Rust GPU slice 6, for
 //! `GL_OES_texture_half_float`, `GL_OES_texture_half_float_linear` and
 //! `GL_EXT_color_buffer_half_float`): `tex::HALF_FLOAT_OES` pairs in
-//! `tex::PIXEL_FORMATS` for all five formats, the `fb::RGBA16F`
-//! renderbuffer format, and a `type_` word in `ReadPixels` (after `h`):
+//! `tex::PIXEL_FORMATS` for all five formats (the guest driver's tables;
+//! the executor takes RGBA half-float images only, `tex::executor_pair`),
+//! the `fb::RGBA16F` renderbuffer format, and a `type_` word in `ReadPixels` (after `h`):
 //! `tex::UNSIGNED_BYTE` reads a fixed-point color buffer as RGBA bytes and
 //! `tex::FLOAT` a floating-point one as RGBA floats. The renderer must
 //! expose `REQUIRED_EXTENSIONS`. Version 20 streams are refused: their
@@ -598,16 +599,24 @@ pub mod tex {
         if type_ == HALF_FLOAT_OES { HALF_FLOAT } else { type_ }
     }
 
-    /// The internal format the executor gives a texture image of a valid
-    /// pair. GLES 2.0 has no sized formats, and WebGL 2 accepts every pair
-    /// unsized except that it renders to half floats only through a sized
-    /// image: RGBA of `HALF_FLOAT_OES` is `RGBA16F` (0x881A), which
-    /// `EXT_color_buffer_float` makes color-renderable. Every other image
-    /// keeps its format, which is also what lets WebGL 2 generate mipmaps
-    /// of an unsized RGB, luminance or alpha half-float image (ES 3.0.6
-    /// §3.8.10 accepts any unsized format).
+    /// The internal format the executor gives a texture image of a pair
+    /// it takes (`executor_pair`). GLES 2.0 has no sized formats, and
+    /// WebGL 2 accepts the byte and packed pairs unsized, but half floats
+    /// only sized (ES 3.0.6 Table 3.2 has no unsized half-float row): RGBA
+    /// of `HALF_FLOAT_OES` is `RGBA16F` (0x881A), which
+    /// `EXT_color_buffer_float` also makes color-renderable.
     pub const fn internal_format(format: u32, type_: u32) -> u32 {
         if format == RGBA && type_ == HALF_FLOAT_OES { 0x881A } else { format }
+    }
+
+    /// Whether the executor takes a texture image of a valid pair: every
+    /// one but half floats of a format other than RGBA. WebGL 2 has no
+    /// RGB, luminance or alpha half-float format it renders and samples as
+    /// GLES 2.0 does, so the guest driver expands those images to RGBA
+    /// half floats (alpha 1, luminance in red, green and blue) and keeps
+    /// their own format in its model.
+    pub const fn executor_pair(format: u32, type_: u32) -> bool {
+        type_ != HALF_FLOAT_OES || format == RGBA
     }
 
     /// IEEE binary16 bits of `v`, rounded to nearest even, with overflow to
@@ -3514,6 +3523,10 @@ mod tests {
         assert_eq!(tex::internal_format(tex::RGBA, tex::HALF_FLOAT_OES), fb::RGBA16F);
         assert_eq!(tex::internal_format(tex::RGB, tex::HALF_FLOAT_OES), tex::RGB);
         assert_eq!(tex::internal_format(tex::RGBA, tex::UNSIGNED_BYTE), tex::RGBA);
+        assert!(tex::executor_pair(tex::RGBA, tex::HALF_FLOAT_OES));
+        assert!(!tex::executor_pair(tex::RGB, tex::HALF_FLOAT_OES));
+        assert!(!tex::executor_pair(tex::LUMINANCE, tex::HALF_FLOAT_OES));
+        assert!(tex::executor_pair(tex::LUMINANCE, tex::UNSIGNED_BYTE));
         assert_eq!(REQUIRED_EXTENSIONS, ["EXT_color_buffer_float"]);
     }
 

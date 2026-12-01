@@ -8108,11 +8108,15 @@ way. Firefox, Chromium and WebKit expose it on WebGL 2.
 advertises `GL_OES_texture_half_float`, `GL_OES_texture_half_float_linear`
 and `GL_EXT_color_buffer_half_float`; modeset's fluid simulation needs
 all three. `HALF_FLOAT_OES` images of all five formats upload and filter
-linearly; the executor spells the type WebGL 2's `HALF_FLOAT` and gives
-an RGBA half-float image the sized `RGBA16F` that `EXT_color_buffer_float`
-renders to, keeping the others unsized (so WebGL 2 can generate their
-mipmaps). A sub-image of another type converts through floating point in
-the driver. RGBA half-float textures and `GL_RGBA16F_EXT` renderbuffers
+linearly. WebGL 2 takes half floats only sized (ES 3.0.6 Table 3.2 has
+no unsized half-float row) and has no luminance or alpha float formats,
+so the driver sends every half-float image as RGBA, expanding RGB,
+luminance and alpha images the way a texture samples them (alpha 1,
+luminance in red, green and blue) and keeping their own format in its
+model; the executor spells the type `HALF_FLOAT` and stores the image as
+`RGBA16F`, which `EXT_color_buffer_float` renders to, and refuses any
+other half-float pair (`tex::executor_pair`). A sub-image of another type
+converts through floating point in the driver. RGBA half-float textures and `GL_RGBA16F_EXT` renderbuffers
 are color-renderable; `GL_RGB16F_EXT` renderbuffers and RGB half-float
 textures are attachment complete, as the extension's Table 4.5 says, but
 WebGL 2 cannot render to them, so the executor stores an RGB16F

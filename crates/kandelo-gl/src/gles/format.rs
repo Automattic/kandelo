@@ -162,6 +162,33 @@ pub fn convert(tight: &[u8], format: GLenum, from: GLenum, to: GLenum) -> Option
     Some(out)
 }
 
+/// Tight half-float pixels of `format` as RGBA half floats, as a texture
+/// samples them (§3.7.13 Table 3.12): RGB with alpha 1, luminance in red,
+/// green and blue, alpha with zero color. WebGL 2 has no unsized
+/// half-float formats and no luminance or alpha float formats at all, so
+/// every half-float image reaches the executor as RGBA (its RGBA16F); the
+/// driver keeps the image's own format for every query and rule. `None`
+/// if the staging buffer cannot be allocated.
+pub fn expand_half_to_rgba(tight: &[u8], format: GLenum) -> Option<Vec<u8>> {
+    let components = component_count(format);
+    let one = tex::f32_to_half(1.0).to_le_bytes();
+    let mut out = staging(tight.len() / components * 4)?;
+    for p in tight.chunks_exact(2 * components) {
+        let c = |i: usize| [p[2 * i], p[2 * i + 1]];
+        let rgba = match format {
+            GL_RGB => [c(0), c(1), c(2), one],
+            GL_LUMINANCE => [c(0), c(0), c(0), one],
+            GL_LUMINANCE_ALPHA => [c(0), c(0), c(0), c(1)],
+            GL_ALPHA => [[0, 0], [0, 0], [0, 0], c(0)],
+            _ => [c(0), c(1), c(2), c(3)],
+        };
+        for h in rgba {
+            out.extend_from_slice(&h);
+        }
+    }
+    Some(out)
+}
+
 /// `convert` where one side is `GL_HALF_FLOAT_OES`.
 fn convert_through_float(tight: &[u8], format: GLenum, from: GLenum, to: GLenum) -> Option<Vec<u8>> {
     let components = component_count(format);
@@ -224,6 +251,20 @@ pub fn pack_rgba8(rgba: &[u8], format: GLenum, type_: GLenum, out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_float_images_expand_to_rgba() {
+        let h = |v: f32| tex::f32_to_half(v).to_le_bytes();
+        let one = h(1.0);
+        let (a, b, c) = (h(0.25), h(0.5), h(0.75));
+        let rgba = |px: [[u8; 2]; 4]| px.concat();
+        assert_eq!(expand_half_to_rgba(&[a, b, c].concat(), GL_RGB).unwrap(), rgba([a, b, c, one]));
+        assert_eq!(expand_half_to_rgba(&a, GL_LUMINANCE).unwrap(), rgba([a, a, a, one]));
+        assert_eq!(expand_half_to_rgba(&[a, b].concat(), GL_LUMINANCE_ALPHA).unwrap(), rgba([a, a, a, b]));
+        assert_eq!(expand_half_to_rgba(&a, GL_ALPHA).unwrap(), rgba([[0, 0], [0, 0], [0, 0], a]));
+        let two = [a, b, c, one, b, b, b, b].concat();
+        assert_eq!(expand_half_to_rgba(&two, GL_RGBA).unwrap(), two);
+    }
 
     #[test]
     fn half_float_sub_images_convert_through_float() {

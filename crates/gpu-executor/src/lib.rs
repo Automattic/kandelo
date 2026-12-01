@@ -794,6 +794,7 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
                 || !square
                 || t.internalformat != t.format
                 || tex::bytes_per_pixel(t.format, t.type_).is_none()
+                || !tex::executor_pair(t.format, t.type_)
             {
                 return Err(EINVAL);
             }
@@ -804,6 +805,7 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
                 || i64::from(t.x) + i64::from(t.width) > i64::from(max)
                 || i64::from(t.y) + i64::from(t.height) > i64::from(max)
                 || tex::bytes_per_pixel(t.format, t.type_).is_none()
+                || !tex::executor_pair(t.format, t.type_)
             {
                 return Err(EINVAL);
             }

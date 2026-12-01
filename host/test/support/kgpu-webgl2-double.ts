@@ -97,9 +97,9 @@ const PIXEL_FORMATS: Record<string, number> = {
   [`${RGBA}/${UNSIGNED_BYTE}`]: 4, [`${RGB}/${UNSIGNED_BYTE}`]: 3, [`${RGBA}/${US_4444}`]: 2,
   [`${RGBA}/${US_5551}`]: 2, [`${RGB}/${US_565}`]: 2, [`${LUMINANCE_ALPHA}/${UNSIGNED_BYTE}`]: 2,
   [`${LUMINANCE}/${UNSIGNED_BYTE}`]: 1, [`${ALPHA}/${UNSIGNED_BYTE}`]: 1,
-  // ES 3.0.6 Table 3.2's unsized half-float pairs.
-  [`${RGBA}/${HALF_FLOAT}`]: 8, [`${RGB}/${HALF_FLOAT}`]: 6, [`${LUMINANCE_ALPHA}/${HALF_FLOAT}`]: 4,
-  [`${LUMINANCE}/${HALF_FLOAT}`]: 2, [`${ALPHA}/${HALF_FLOAT}`]: 2,
+  // RGBA half floats, which WebGL 2 takes only sized, as RGBA16F (ES
+  // 3.0.6 Table 3.2 has no unsized half-float row; `texImage2D`).
+  [`${RGBA}/${HALF_FLOAT}`]: 8,
 };
 /** The sized internal formats the kgpu presenter keeps its own textures
  * in (host/src/kgpu/webgl2-backend.ts `ownTexture`: a CPU scanout plane,
@@ -796,6 +796,7 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       const sized = internalformat === 0x8058 ? 0x1908 : internalformat === 0x8051 ? 0x1907
         : presenter || half16 ? format : internalformat;
       if (bpp === undefined || sized !== format) return fail(INVALID_OPERATION);
+      if (type === HALF_FLOAT && !half16) return fail(INVALID_OPERATION);
       if (width < 0 || height < 0 || border !== 0) return fail(INVALID_VALUE);
       if (pixels && !typedFor(pixels, type)) return fail(INVALID_OPERATION);
       const data = new Uint8Array(width * height * bpp);

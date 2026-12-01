@@ -40,10 +40,14 @@ describe('kgpu WebGL 2 backend: half-float images', () => {
     const { b, gl } = backend();
     expect(b.createTexture(1, 5, TEXTURE_2D)).toBe(0);
     expect(b.textureImage(1, 5, TEXTURE_2D, 0, RGBA16F, 2, 1, RGBA, HALF_FLOAT, halves([1, 2, 3, 4, -1, 0.5, 65504, 0]))).toBe(0);
-    expect(b.textureImage(1, 5, TEXTURE_2D, 1, LUMINANCE, 1, 1, LUMINANCE, HALF_FLOAT, halves([0.25]))).toBe(0);
-    expect(b.textureImage(1, 5, TEXTURE_2D, 2, RGB, 1, 1, RGB, HALF_FLOAT, null)).toBe(0);
     expect(b.textureSubImage(1, 5, TEXTURE_2D, 0, 1, 0, 1, 1, RGBA, HALF_FLOAT, halves([9, 8, 7, 6]))).toBe(0);
     expect(gl.getError()).toBe(0);
+    // WebGL 2 has no unsized half-float row (ES 3.0.6 Table 3.2), which is
+    // why the guest driver sends every half-float image as RGBA.
+    for (const format of [RGB, LUMINANCE]) {
+      b.textureImage(1, 5, TEXTURE_2D, 1, format, 1, 1, format, HALF_FLOAT, null);
+      expect(gl.getError(), String(format)).toBe(0x0502);
+    }
   });
 
   it('rgba16f_renders_clears_unclamped_and_reads_as_floats', () => {
