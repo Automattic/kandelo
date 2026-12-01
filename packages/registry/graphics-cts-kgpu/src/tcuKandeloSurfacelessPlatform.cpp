@@ -5,15 +5,19 @@
 // Two display factories, written for this package from the dEQP platform
 // API (egluNativeDisplay.hpp, egluNativeWindow.hpp):
 //
-// - "surfaceless" (registered first, so it is the default and dEQP-GLES2
-//   uses it): EGL_MESA_platform_surfaceless, pbuffers only. No native window
-//   or pixmap factory, so a window or pixmap request reaches upstream's
-//   "EGL platform doesn't support windows/pixmaps" NotSupportedError.
-// - "gbm" (Rust GPU slice 5 Task 11, for dEQP-EGL with
-//   --deqp-egl-display-type=gbm): EGL_KHR_platform_gbm on a gbm_device of
-//   /dev/dri/renderD128, with one window factory that makes a gbm_surface
-//   per window. On a kgpu display machine the surface's frames are kgpu
-//   BOs and the driver renders into them directly (ruling G9).
+// - "surfaceless" (registered first, so it is the default when no display
+//   type is named): EGL_MESA_platform_surfaceless, pbuffers only. No native
+//   window or pixmap factory, so a window or pixmap request reaches
+//   upstream's "EGL platform doesn't support windows/pixmaps"
+//   NotSupportedError. dEQP-GLES2 uses it only on pbuffers
+//   (KANDELO_CTS_KGPU_SURFACE=pbuffer in scripts/run-graphics-cts.sh).
+// - "gbm" (Rust GPU slice 5 Task 11; --deqp-egl-display-type=gbm):
+//   EGL_KHR_platform_gbm on a gbm_device of /dev/dri/renderD128, with one
+//   window factory that makes a gbm_surface per window. On a kgpu display
+//   machine the surface's frames are kgpu BOs and the driver renders into
+//   them directly (ruling G9). dEQP-EGL uses it, and so does dEQP-GLES2 by
+//   default, on hidden windows (Rust GPU slice 6 Task 6,
+//   tests/graphics/cts-guest.ts).
 //
 // Neither has a pixmap factory: the driver has no pixmap surfaces. Upstream's
 // eglu::GLContextFactory creates the render contexts and the GLES2
