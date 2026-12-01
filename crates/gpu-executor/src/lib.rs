@@ -253,7 +253,7 @@ use alloc::vec::Vec;
 use backend::{Backend, ReadTarget, Twin};
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM,
-    REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
+    REQUIRED_EXTENSIONS, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
     TextureImage, TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
@@ -1461,7 +1461,11 @@ struct Run {
 /// 11: stream version 19 (Task 12): `image_create`, `image_destroy`,
 /// `texture_from_image`, `renderbuffer_from_image`, `texture_orphan` and
 /// `texture_keep`, EGLImages of GL objects.
-pub const GE_INTERFACE_VERSION: u32 = 11;
+/// 12: stream version 21 (slice 6, half-float images): `read_pixels` takes
+/// the read's type (`tex::UNSIGNED_BYTE` or `tex::FLOAT`), and the
+/// `extension` import enables a WebGL 2 extension by name and answers
+/// whether the renderer has it (`REQUIRED_EXTENSIONS`).
+pub const GE_INTERFACE_VERSION: u32 = 12;
 
 /// The one CRTC display records name (the kernel's `dri::kms::CRTC_ID`).
 pub const DISPLAY_CRTC: u32 = 1;
@@ -2420,9 +2424,12 @@ impl<B: Backend> Executor<B> {
         if self.limits_met {
             return Ok(());
         }
+        // Each required extension is enabled (WebGL 2 `getExtension`) as
+        // it is asked for, before the context's first work.
         let met = REQUIRED_LIMITS
             .iter()
-            .all(|limit| limit.met_by(self.backend.parameter(limit.pname, limit.index)));
+            .all(|limit| limit.met_by(self.backend.parameter(limit.pname, limit.index)))
+            && REQUIRED_EXTENSIONS.iter().all(|name| self.backend.extension(name));
         if !met {
             self.backend.destroy_context(context);
             return Err(ENOTSUP);
@@ -2778,9 +2785,9 @@ impl<B: Backend> Executor<B> {
                     self.backend.clear_color(context, [r, g, b, a])
                 }
                 Command::Clear { mask } => self.backend.clear(context, mask).map_err(errno)?,
-                Command::ReadPixels { x, y, w, h, buffer } => {
-                    let dst = read_target(view, buffer, pixel_bytes(w, h)?)?;
-                    let result = self.backend.read_pixels(context, x, y, w, h, dst);
+                Command::ReadPixels { x, y, w, h, type_, buffer } => {
+                    let dst = read_target(view, buffer, read_bytes(w, h, type_)?)?;
+                    let result = self.backend.read_pixels(context, x, y, w, h, type_, dst);
                     self.branch_check()?;
                     result.map_err(errno)?;
                     self.ends_in_read = true;
@@ -2818,6 +2825,13 @@ impl<B: Backend> Executor<B> {
                         covering_at(view, t.buffer, t.buffer_offset, need, &mut dst)?;
                         Some(&dst[..])
                     };
+                    // WebGL 2's spelling of a half-float image
+                    // (`tex::internal_format`, `tex::webgl_type`).
+                    let t = TextureImage {
+                        internalformat: tex::internal_format(t.format, t.type_),
+                        type_: tex::webgl_type(t.type_),
+                        ..t
+                    };
                     self.backend
                         .texture_image(context, &t, src)
                         .map_err(errno)?;
@@ -2826,6 +2840,7 @@ impl<B: Backend> Executor<B> {
                     let need =
                         tex::tight_bytes(t.width, t.height, t.format, t.type_).ok_or(EINVAL)?;
                     covering_at(view, t.buffer, t.buffer_offset, need, &mut dst)?;
+                    let t = TextureSubImage { type_: tex::webgl_type(t.type_), ..t };
                     self.backend
                         .texture_sub_image(context, &t, &dst)
                         .map_err(errno)?;
@@ -3356,6 +3371,12 @@ fn pixel_bytes(w: i32, h: i32) -> Result<u64, i32> {
     Ok(w as u64 * h as u64 * 4)
 }
 
+/// The bytes a `ReadPixels` of `type_` writes: RGBA bytes, or RGBA floats
+/// (stream version 21) at four times the size.
+fn read_bytes(w: i32, h: i32, type_: u32) -> Result<u64, i32> {
+    Ok(pixel_bytes(w, h)? * if type_ == tex::FLOAT { 4 } else { 1 })
+}
+
 /// The planned commands, the surface table they leave, and each other
 /// table if they change it.
 struct Planned {
@@ -3627,7 +3648,7 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
                 return Err(EINVAL);
             }
         }
-        Command::ReadPixels { w, h, buffer, .. } => destination_holds(view, buffer, pixel_bytes(w, h)?)?,
+        Command::ReadPixels { w, h, type_, buffer, .. } => destination_holds(view, buffer, read_bytes(w, h, type_)?)?,
         Command::DrawState(d) => check_draw_state(&d)?,
         Command::TextureBind { unit, target, .. } => {
             if unit >= draw::UNITS || (target != tex::TEXTURE_2D && target != tex::TEXTURE_CUBE_MAP) {

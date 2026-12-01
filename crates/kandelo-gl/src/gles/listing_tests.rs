@@ -165,7 +165,7 @@ fn sequences() -> Vec<(&'static str, Vec<Step>)> {
         plain(Command::SurfaceBind { surface: WINDOW }),
         plain(Command::Viewport { x: 0, y: 0, w: 4, h: 4 }),
         plain(Command::Clear { mask: CLEAR_COLOR_BIT }),
-        plain(Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, buffer: MEMORY }),
+        plain(Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, type_: 0x1401, buffer: MEMORY }),
         plain(Command::TextureCreate { texture: T, target: tex::TEXTURE_2D }),
         plain(rgba_image(T)),
         plain(copy_sub(T)),
@@ -194,7 +194,7 @@ fn sequences() -> Vec<(&'static str, Vec<Step>)> {
         plain(Command::FramebufferBind { framebuffer: F }),
         plain(Command::Viewport { x: 0, y: 0, w: 4, h: 4 }),
         plain(Command::Clear { mask: CLEAR_COLOR_BIT }),
-        plain(Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, buffer: MEMORY }),
+        plain(Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, type_: 0x1401, buffer: MEMORY }),
         // Attached, it is attached again with the new BO: a write.
         own(Command::TextureFromBo { texture: T, buffer: OWN }, BO_B),
         plain(rgba_image(T)),

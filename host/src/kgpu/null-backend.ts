@@ -69,6 +69,7 @@ export function createNullBackend(): KgpuBackend {
     isLost: () => false,
     // No renderer, no parameters.
     getParameter: () => NaN,
+    extension: () => false,
     // Nothing is ever issued, so every fence has signaled.
     fenceInsert: () => 1,
     fenceStatus: () => 1,

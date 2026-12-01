@@ -114,7 +114,7 @@ fn clear_and_read(context: u32) -> Vec<u8> {
         e.viewport(0, 0, 4, 4).unwrap();
         e.clear_color(0.2, 0.4, 0.6, 1.0).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
-        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+        e.read_pixels(0, 0, 4, 4, 0x1401, 0).unwrap();
     })
 }
 
@@ -122,7 +122,7 @@ fn clear_and_read(context: u32) -> Vec<u8> {
 fn clear_again(context: u32) -> Vec<u8> {
     stream(context, |e| {
         e.clear(CLEAR_COLOR_BIT).unwrap();
-        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+        e.read_pixels(0, 0, 4, 4, 0x1401, 0).unwrap();
     })
 }
 
@@ -156,7 +156,7 @@ fn clear_and_read_calls(context: u32, dst: ReadTarget) -> Vec<Call> {
             context,
             mask: 0x4000,
         },
-        Call::ReadPixels {
+        Call::ReadPixels { type_: 0x1401,
             context,
             x: 0,
             y: 0,
@@ -317,7 +317,7 @@ fn readpixels_into_read_only_buffer_faults() {
     let neg = stream(7, |e| {
         e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
-        e.read_pixels(0, 0, -1, -1, 0).unwrap();
+        e.read_pixels(0, 0, -1, -1, 0x1401, 0).unwrap();
     });
     let r = submit(7, 1, neg.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
     assert_eq!(
@@ -619,7 +619,7 @@ fn garbage_streams_never_panic() {
                     | Call::Viewport { context: 9, .. }
                     | Call::ClearColor { context: 9, .. }
                     | Call::Clear { context: 9, .. }
-                    | Call::ReadPixels { context: 9, .. }
+                    | Call::ReadPixels { type_: 0x1401, context: 9, .. }
             ))
     );
     let s = clear_and_read(9);
@@ -670,7 +670,7 @@ fn surface_create_bind_clear_read() {
         e.surface_create(4, MAX_SURFACE_DIM, 1, 0, 0, 0).unwrap();
         e.surface_bind(3).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
-        e.read_pixels(0, 0, 16, 1, 0).unwrap();
+        e.read_pixels(0, 0, 16, 1, 0x1401, 0).unwrap();
     });
     assert_eq!(
         run(&mut exec, 7, 1, &s),
@@ -680,7 +680,7 @@ fn surface_create_bind_clear_read() {
     // the other surface and reads it without creating anything.
     let later = stream(7, |e| {
         e.surface_bind(4).unwrap();
-        e.read_pixels(0, 0, 4, 1, 0).unwrap();
+        e.read_pixels(0, 0, 4, 1, 0x1401, 0).unwrap();
     });
     assert_eq!(
         run(&mut exec, 7, 2, &later),
@@ -715,7 +715,7 @@ fn surface_create_bind_clear_read() {
                 context: 7,
                 mask: 0x4000
             },
-            Call::ReadPixels {
+            Call::ReadPixels { type_: 0x1401,
                 context: 7,
                 x: 0,
                 y: 0,
@@ -727,7 +727,7 @@ fn surface_create_bind_clear_read() {
                 context: 7,
                 surface: 4
             },
-            Call::ReadPixels {
+            Call::ReadPixels { type_: 0x1401,
                 context: 7,
                 x: 0,
                 y: 0,
@@ -762,14 +762,14 @@ fn clear_without_bound_surface_faults() {
             e.surface_create(1, 4, 4, 0, 0, 0).unwrap();
             e.surface_bind(1).unwrap();
             e.surface_bind(0).unwrap();
-            e.read_pixels(0, 0, 4, 4, 0).unwrap();
+            e.read_pixels(0, 0, 4, 4, 0x1401, 0).unwrap();
         }),
         EINVAL,
     );
     // ReadPixels alone.
     assert_faults_before_running(
         &stream(7, |e| {
-            e.read_pixels(0, 0, 4, 4, 0).unwrap();
+            e.read_pixels(0, 0, 4, 4, 0x1401, 0).unwrap();
         }),
         EINVAL,
     );
@@ -1124,7 +1124,7 @@ fn depth_clear_reads_back_via_stencil_free_path() {
         // 2.0 §4.2.3 clears only the buffers present).
         e.clear(CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT)
             .unwrap();
-        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+        e.read_pixels(0, 0, 4, 4, 0x1401, 0).unwrap();
     });
     assert_eq!(
         run(&mut exec, 7, 1, &s),
@@ -1171,7 +1171,7 @@ fn depth_clear_reads_back_via_stencil_free_path() {
                 context: 7,
                 mask: 0x4500
             },
-            Call::ReadPixels {
+            Call::ReadPixels { type_: 0x1401,
                 context: 7,
                 x: 0,
                 y: 0,
@@ -1862,7 +1862,7 @@ fn read_from_fbo() {
         attach(1, fb::DEPTH_ATTACHMENT, fb::RENDERBUFFER, 4, fb::RENDERBUFFER),
         Command::FramebufferBind { framebuffer: 1 },
         Command::Clear { mask: CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT },
-        Command::ReadPixels { x: 0, y: 0, w: 4, h: 4, buffer: 0 },
+        Command::ReadPixels { type_: 0x1401, x: 0, y: 0, w: 4, h: 4, buffer: 0 },
     ]);
     assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
     let calls = &exec.backend().calls[1..];
@@ -1878,7 +1878,7 @@ fn read_from_fbo() {
                 framebuffer: 1, attachment: fb::DEPTH_ATTACHMENT, kind: fb::RENDERBUFFER, name: 4, target: fb::RENDERBUFFER, level: 0 } },
             Call::BindFramebuffer { context: 7, framebuffer: 1 },
             Call::Clear { context: 7, mask: CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT },
-            Call::ReadPixels { context: 7, x: 0, y: 0, w: 4, h: 4, dst: target(1, 0, 64) },
+            Call::ReadPixels { type_: 0x1401, context: 7, x: 0, y: 0, w: 4, h: 4, dst: target(1, 0, 64) },
         ]
     );
     // The binding persists across streams; back on 0, with no surface, a
@@ -3198,7 +3198,7 @@ fn draw_after_readback_still_fences() {
     let s = stream(1, |e| {
         e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
-        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+        e.read_pixels(0, 0, 4, 4, 0x1401, 0).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
     });
     deferred(&mut exec, 1, 1, &s);
@@ -3313,7 +3313,7 @@ fn reads_name_their_entry_and_length_not_its_extents() {
     let s = encode(&[
         Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: 0 },
         Command::SurfaceBind { surface: 1 },
-        Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, buffer: 1 },
+        Command::ReadPixels { type_: 0x1401, x: 0, y: 0, w: 2, h: 2, buffer: 1 },
         Command::BufferCreate { buffer: 4 },
         data(4, 12, buf::STATIC_DRAW, 0),
         Command::BufferRead { buffer: 4, offset: 2, size: 6, dst: 2 },
@@ -3322,11 +3322,11 @@ fn reads_name_their_entry_and_length_not_its_extents() {
     let tables: &[(u32, &[Extent])] = &[(KGPU_ACCESS_READ, &src), (KGPU_ACCESS_WRITE, &big), (KGPU_ACCESS_WRITE, &split)];
     assert_eq!(run_with(&mut exec, 5, &s, tables), completion(CompletionKind::Retired, 7, 5, 0));
     let reads: Vec<&Call> =
-        exec.backend().calls.iter().filter(|c| matches!(c, Call::ReadPixels { .. } | Call::ReadBuffer { .. })).collect();
+        exec.backend().calls.iter().filter(|c| matches!(c, Call::ReadPixels { type_: 0x1401, .. } | Call::ReadBuffer { .. })).collect();
     assert_eq!(
         reads,
         [
-            &Call::ReadPixels { context: 7, x: 0, y: 0, w: 2, h: 2, dst: target(5, 1, 16) },
+            &Call::ReadPixels { type_: 0x1401, context: 7, x: 0, y: 0, w: 2, h: 2, dst: target(5, 1, 16) },
             &Call::ReadBuffer { context: 7, buffer: 4, twin: Twin::Other, offset: 2, dst: target(5, 2, 6) },
         ]
     );
@@ -3571,11 +3571,11 @@ fn readbacks_dropped_on_failed_check() {
         e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
         e.surface_bind(SURFACE).unwrap();
         e.viewport(0, 0, 4, 4).unwrap();
-        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+        e.read_pixels(0, 0, 4, 4, 0x1401, 0).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
     });
     assert_eq!(handle(&mut exec, &with_write(1, 10, &a), &a), vec![]);
-    assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::ReadPixels { context: 1, .. })));
+    assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::ReadPixels { type_: 0x1401, context: 1, .. })));
     // The read's own check passed, but the readback waits for the run's:
     // nothing is posted until the run ends, and then it is dropped.
     assert_eq!(exec.backend().checked.len(), checked);
@@ -3588,7 +3588,7 @@ fn a_refused_read_faults_before_it_is_used() {
     // A read is checked at once (ruling G4: the executor branches on it).
     let mut exec = recording();
     create(&mut exec, 1);
-    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::ReadPixels { .. }).then_some(GL_INVALID_OPERATION));
+    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::ReadPixels { type_: 0x1401, .. }).then_some(GL_INVALID_OPERATION));
     let a = clear_and_read(1);
     assert_eq!(handle(&mut exec, &with_write(1, 10, &a), &a),
         vec![completion(CompletionKind::ContextLost, 1, 10, EPROTO)]);
@@ -3624,7 +3624,7 @@ fn destroy_and_fault_release_the_bindings_their_deletions_made() {
     assert!(after_destroy > releases, "a destroy releases after its deletions");
     let destroyed_at = exec.backend().calls.iter().rposition(|c| matches!(c, Call::DestroyContext { context: 1 })).unwrap();
     assert!(*exec.backend().releases.last().unwrap() > destroyed_at);
-    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::ReadPixels { .. }).then_some(GL_INVALID_OPERATION));
+    exec.backend_mut().raise_on = Some(|call| matches!(call, Call::ReadPixels { type_: 0x1401, .. }).then_some(GL_INVALID_OPERATION));
     let b = clear_and_read(2);
     handle(&mut exec, &with_write(2, 11, &b), &b);
     let faulted_at = exec.backend().calls.iter().rposition(|c| matches!(c, Call::DestroyContext { context: 2 })).unwrap();
@@ -4045,7 +4045,7 @@ fn faulted_run_bo_writes_zeroed() {
         e.command(&Command::TextureFromBo { texture: SIBLING, buffer: 3 }).unwrap();
         e.command(&Command::TextureSubImage(upload)).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
-        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+        e.read_pixels(0, 0, 4, 4, 0x1401, 0).unwrap();
     });
     let dst = [ext(0x2000, 64)];
     let src = [ext(0x3000, 4)];
@@ -5424,4 +5424,114 @@ fn dead_sibling_of_a_source_takes_fresh_storage_first() {
     ];
     assert_eq!(run(&mut exec, 2, 1, &encode_for(2, &s)), retired(2, 1));
     assert!(!exec.backend().calls.iter().any(|c| matches!(c, Call::TextureOrphan { .. })));
+}
+
+// Half-float images (stream version 21, slice 6): GL_OES_texture_half_float,
+// its _linear variant and GL_EXT_color_buffer_half_float on WebGL 2 with
+// EXT_color_buffer_float.
+
+#[test]
+fn half_float_images_reach_webgl_spelled_as_webgl_takes_them() {
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let half = |format: u32, width: i32| TextureImage {
+        format,
+        internalformat: format,
+        type_: tex::HALF_FLOAT_OES,
+        ..image(5, tex::TEXTURE_2D, width, 1, tex::NO_BUFFER)
+    };
+    let sub = TextureSubImage {
+        texture: 5, face: tex::TEXTURE_2D, level: 0, x: 0, y: 0, width: 2, height: 1,
+        format: tex::RGBA, type_: tex::HALF_FLOAT_OES, buffer: 0, buffer_offset: 0,
+    };
+    let s = stream(7, |e| {
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.texture_image(&half(tex::RGB, 2)).unwrap();
+        e.texture_image(&half(tex::RGBA, 2)).unwrap();
+        e.texture_sub_image(&sub).unwrap();
+    });
+    // Two RGBA half pixels: 16 bytes.
+    let src = [ext(0x3000, 16)];
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    // WebGL 2 spells the type HALF_FLOAT; RGBA is the sized RGBA16F that
+    // EXT_color_buffer_float renders to, and RGB stays unsized.
+    let webgl = |format: u32, internalformat: u32| TextureImage {
+        format,
+        internalformat,
+        type_: tex::HALF_FLOAT,
+        ..image(5, tex::TEXTURE_2D, 2, 1, tex::NO_BUFFER)
+    };
+    assert_eq!(
+        exec.backend().calls[2..],
+        [
+            Call::TextureImage { context: 7, image: webgl(tex::RGB, tex::RGB), src: None },
+            Call::TextureImage { context: 7, image: webgl(tex::RGBA, kgpu_stream::fb::RGBA16F), src: None },
+            Call::TextureSubImage { context: 7, image: TextureSubImage { type_: tex::HALF_FLOAT, ..sub }, src: src.to_vec() },
+        ]
+    );
+}
+
+#[test]
+fn rgba16f_renderbuffers_are_stored() {
+    use kgpu_stream::fb;
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[rb_create(2), rb_storage(2, fb::RGBA16F, 4, 4)]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    assert!(exec.backend().calls.contains(&Call::RenderbufferStorage {
+        context: 7, renderbuffer: 2, internalformat: fb::RGBA16F, width: 4, height: 4
+    }));
+    // RGB16F never reaches the executor (the driver stores it as
+    // RGBA16F), so it is refused like any unknown format.
+    assert_faults_before_running(&encode(&[rb_create(2), rb_storage(2, 0x881B, 4, 4)]), EINVAL);
+}
+
+#[test]
+fn float_reads_need_sixteen_bytes_a_pixel() {
+    let read = |type_: u32| {
+        stream(7, |e| {
+            e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
+            e.surface_bind(SURFACE).unwrap();
+            e.read_pixels(0, 0, 2, 1, type_, 0).unwrap();
+        })
+    };
+    // Two pixels of floats are 32 bytes: 31 are not enough.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(
+        run_with(&mut exec, 1, &read(tex::FLOAT), &[(KGPU_ACCESS_WRITE, &[ext(0x2000, 31)])]),
+        completion(CompletionKind::ContextLost, 7, 1, EINVAL)
+    );
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(
+        run_with(&mut exec, 1, &read(tex::FLOAT), &[(KGPU_ACCESS_WRITE, &[ext(0x2000, 32)])]),
+        completion(CompletionKind::Retired, 7, 1, 0)
+    );
+    assert_eq!(
+        exec.backend().calls.last(),
+        Some(&Call::ReadPixels { context: 7, x: 0, y: 0, w: 2, h: 1, type_: tex::FLOAT, dst: target(1, 0, 32) })
+    );
+    // Bytes stay four a pixel.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(
+        run_with(&mut exec, 1, &read(tex::UNSIGNED_BYTE), &[(KGPU_ACCESS_WRITE, &[ext(0x2000, 8)])]),
+        completion(CompletionKind::Retired, 7, 1, 0)
+    );
+}
+
+#[test]
+fn renderer_without_ext_color_buffer_float_refuses_contexts() {
+    let mut backend = RecordingBackend::new();
+    backend.missing_extensions.push("EXT_color_buffer_float");
+    let mut exec = Executor::new(backend);
+    assert_eq!(create(&mut exec, 7), completion(CompletionKind::ContextLost, 7, 0, ENOTSUP));
+    assert_eq!(exec.backend().calls, [Call::CreateContext { context: 7 }, Call::DestroyContext { context: 7 }]);
+    // A renderer that has it enables it before the first context's work,
+    // once.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    create(&mut exec, 8);
+    assert_eq!(exec.backend().extensions_enabled, ["EXT_color_buffer_float"]);
 }

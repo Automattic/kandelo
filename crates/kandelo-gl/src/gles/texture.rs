@@ -382,7 +382,16 @@ fn copy_source(c: &Context) -> Result<(GLenum, GLenum), GLenum> {
     if !c.gl.framebuffer_complete() {
         return Err(GL_INVALID_FRAMEBUFFER_OPERATION);
     }
-    c.gl.read_color().ok_or(GL_INVALID_OPERATION)
+    let source = c.gl.read_color().ok_or(GL_INVALID_OPERATION)?;
+    // Copies to or from half floats are not supported
+    // (OES_texture_half_float issue 3, "CopyTexImage2D, CopyTexSubImage2D
+    // are not supported"): a floating-point color buffer is no copy
+    // source, which WebGL 2 also refuses for every fixed-point
+    // destination, the only kind a copy can make.
+    if source.1 == GL_HALF_FLOAT_OES {
+        return Err(GL_INVALID_OPERATION);
+    }
+    Ok(source)
 }
 
 /// Table 3.9: a copy of `source`'s components can give `format`.
@@ -696,6 +705,11 @@ pub fn copy_tex_sub_image_2d(
             || i64::from(yoffset) + i64::from(height) > i64::from(image.height)
         {
             return Err(GL_INVALID_VALUE);
+        }
+        // Nor is a half-float image a copy destination (OES_texture_half_float
+        // issue 3).
+        if image.type_ == GL_HALF_FLOAT_OES {
+            return Err(GL_INVALID_OPERATION);
         }
         let source = copy_source(c)?;
         copy_allowed(source.0, image.format)?;

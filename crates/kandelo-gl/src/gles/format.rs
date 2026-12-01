@@ -112,9 +112,27 @@ fn rescale(value: u32, from: u32, to: u32) -> u32 {
     (value * max_to * 2 + max_from) / (max_from * 2)
 }
 
-/// Converts tight `format` pixels of type `from` to type `to`. Only RGB and
-/// RGBA have more than one type; their pairs are Table 3.4's.
+/// The components a pixel of `format` holds (Table 3.3).
+pub fn component_count(format: GLenum) -> usize {
+    match format {
+        GL_RGBA => 4,
+        GL_RGB => 3,
+        GL_LUMINANCE_ALPHA => 2,
+        _ => 1,
+    }
+}
+
+/// Converts tight `format` pixels of type `from` to type `to`, both valid
+/// for `format`. A sub-image's type need not be its image's (§3.7.2), and
+/// with `GL_OES_texture_half_float` every format has two types: a half
+/// float to or from a fixed-point type goes through floating point
+/// (§2.1.2, clamped to [0, 1] and rounded to nearest into fixed point,
+/// rounded to nearest even into a half). Between fixed-point types (RGB
+/// and RGBA only) the components are rescaled directly.
 pub fn convert(tight: &[u8], format: GLenum, from: GLenum, to: GLenum) -> Option<Vec<u8>> {
+    if from == GL_HALF_FLOAT_OES || to == GL_HALF_FLOAT_OES {
+        return convert_through_float(tight, format, from, to);
+    }
     let components = if format == GL_RGBA { 4 } else { 3 };
     let (src_bpp, dst_bpp) = (pixel_size(format, from).ok()?, pixel_size(format, to).ok()?);
     let fields: &[u32] = match to {
@@ -144,6 +162,57 @@ pub fn convert(tight: &[u8], format: GLenum, from: GLenum, to: GLenum) -> Option
     Some(out)
 }
 
+/// `convert` where one side is `GL_HALF_FLOAT_OES`.
+fn convert_through_float(tight: &[u8], format: GLenum, from: GLenum, to: GLenum) -> Option<Vec<u8>> {
+    let components = component_count(format);
+    let (src_bpp, dst_bpp) = (pixel_size(format, from).ok()?, pixel_size(format, to).ok()?);
+    let mut out = staging(tight.len() / src_bpp * dst_bpp)?;
+    for p in tight.chunks_exact(src_bpp) {
+        let mut v = [0f32; 4];
+        if from == GL_HALF_FLOAT_OES {
+            for (i, slot) in v.iter_mut().enumerate().take(components) {
+                *slot = tex::half_to_f32(u16::from_le_bytes([p[2 * i], p[2 * i + 1]]));
+            }
+        } else {
+            for (slot, (value, bits)) in v.iter_mut().zip(unpack(from, components, p)).take(components) {
+                *slot = value as f32 / ((1u32 << bits) - 1) as f32;
+            }
+        }
+        if to == GL_HALF_FLOAT_OES {
+            for &c in &v[..components] {
+                out.extend_from_slice(&tex::f32_to_half(c).to_le_bytes());
+            }
+            continue;
+        }
+        let fields: &[u32] = match to {
+            GL_UNSIGNED_SHORT_5_6_5 => &[5, 6, 5],
+            GL_UNSIGNED_SHORT_4_4_4_4 => &[4, 4, 4, 4],
+            GL_UNSIGNED_SHORT_5_5_5_1 => &[5, 5, 5, 1],
+            _ => &[8, 8, 8, 8],
+        };
+        let fixed = |c: f32, bits: u32| {
+            let max = ((1u32 << bits) - 1) as f32;
+            // NaN clamps to 0.
+            let c = if c > 0.0 { if c < 1.0 { c } else { 1.0 } } else { 0.0 };
+            (c * max + 0.5) as u32
+        };
+        if to == GL_UNSIGNED_BYTE {
+            for &c in &v[..components] {
+                out.push(fixed(c, 8) as u8);
+            }
+        } else {
+            let mut packed = 0u32;
+            let mut shift = 16;
+            for (&c, &bits) in v.iter().zip(fields) {
+                shift -= bits;
+                packed |= fixed(c, bits) << shift;
+            }
+            out.extend_from_slice(&(packed as u16).to_le_bytes());
+        }
+    }
+    Some(out)
+}
+
 /// Packs one RGBA8 pixel, as the executor reads every color buffer, into
 /// `out` as `format`/`type_`: one of the pairs ReadPixels accepts (RGBA or
 /// RGB bytes, RGBA 4444 or 5551, RGB 565). The rule is the executor's too
@@ -155,6 +224,28 @@ pub fn pack_rgba8(rgba: &[u8], format: GLenum, type_: GLenum, out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_float_sub_images_convert_through_float() {
+        // OES_texture_half_float: an unsigned-byte sub-image of a
+        // half-float image (§3.7.2 allows another type) and the reverse.
+        let bytes = [0u8, 51, 255, 128];
+        let halves = convert(&bytes, GL_RGBA, GL_UNSIGNED_BYTE, GL_HALF_FLOAT_OES).unwrap();
+        let back: Vec<f32> =
+            halves.chunks(2).map(|h| tex::half_to_f32(u16::from_le_bytes([h[0], h[1]]))).collect();
+        // 51/255 = 0.2, whose nearest half is 0.199951171875 (0x3266).
+        assert_eq!(back[..3], [0.0, 0.199951171875, 1.0]);
+        assert_eq!(convert(&halves, GL_RGBA, GL_HALF_FLOAT_OES, GL_UNSIGNED_BYTE).unwrap(), bytes);
+        // Luminance and alpha have two types now; values clamp into fixed
+        // point.
+        let l = [tex::f32_to_half(2.0).to_le_bytes(), tex::f32_to_half(-1.0).to_le_bytes()].concat();
+        assert_eq!(convert(&l, GL_LUMINANCE, GL_HALF_FLOAT_OES, GL_UNSIGNED_BYTE).unwrap(), [255, 0]);
+        // A packed type: 5/6/5 white to half floats.
+        let white = 0xffffu16.to_le_bytes();
+        let rgb = convert(&white, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, GL_HALF_FLOAT_OES).unwrap();
+        assert!(rgb.chunks(2).all(|h| u16::from_le_bytes([h[0], h[1]]) == 0x3c00));
+        assert_eq!(convert(&rgb, GL_RGB, GL_HALF_FLOAT_OES, GL_UNSIGNED_SHORT_5_6_5).unwrap(), white);
+    }
 
     #[test]
     fn pixel_size_follows_tables_3_2_to_3_4() {

@@ -17,6 +17,14 @@
 //!   color-renderable: RGBA/4444, RGBA/5551 and RGB/565, and with the
 //!   extension RGBA and RGB of bytes. Luminance and alpha textures are
 //!   renderable at no attachment point.
+//! - `GL_EXT_color_buffer_half_float` (Rust GPU slice 6) adds the
+//!   `GL_RGBA16F_EXT` and `GL_RGB16F_EXT` renderbuffers and makes RGBA and
+//!   RGB half-float textures color-renderable. WebGL 2 renders to RGBA16F
+//!   only (with `EXT_color_buffer_float`), so an RGB16F renderbuffer is
+//!   stored as RGBA16F in the executor, and a framebuffer whose color
+//!   image is RGB half float is `GL_FRAMEBUFFER_UNSUPPORTED`: such an image
+//!   is attachment complete, as the extension's Table 4.5 says, and the
+//!   combination is one the implementation does not support (§4.4.5).
 //! - An attachment names an object; deleting that object detaches it from
 //!   the bound framebuffer only (§4.4.3). Another framebuffer still answers
 //!   its type and name, but its image is no longer "a component of an
@@ -53,17 +61,36 @@ use kgpu_stream::fb;
 /// surfaceless context's default framebuffer does not exist.
 pub const GL_FRAMEBUFFER_UNDEFINED_OES: GLenum = 0x8219;
 
-/// The renderbuffer storage formats (Table 4.5 and `GL_OES_rgb8_rgba8`),
-/// which are also `fb::RENDERBUFFER_FORMATS`.
-const RENDERBUFFER_FORMATS: [GLenum; 7] =
-    [GL_RGBA4, GL_RGB5_A1, GL_RGB565, GL_DEPTH_COMPONENT16, GL_STENCIL_INDEX8, GL_RGB8_OES, GL_RGBA8_OES];
+/// The renderbuffer storage formats: Table 4.5, `GL_OES_rgb8_rgba8` and
+/// `GL_EXT_color_buffer_half_float`'s two (its RG16F and R16F need
+/// `GL_EXT_texture_rg`, which the driver does not expose). All but the
+/// last are also `fb::RENDERBUFFER_FORMATS`; RGB16F is stored as RGBA16F
+/// (`exec_renderbuffer_format`).
+const RENDERBUFFER_FORMATS: [GLenum; 9] = [
+    GL_RGBA4,
+    GL_RGB5_A1,
+    GL_RGB565,
+    GL_DEPTH_COMPONENT16,
+    GL_STENCIL_INDEX8,
+    GL_RGB8_OES,
+    GL_RGBA8_OES,
+    GL_RGBA16F_EXT,
+    GL_RGB16F_EXT,
+];
 const _: () = {
     let mut i = 0;
-    while i < RENDERBUFFER_FORMATS.len() {
+    while i < fb::RENDERBUFFER_FORMATS.len() {
         assert!(RENDERBUFFER_FORMATS[i] == fb::RENDERBUFFER_FORMATS[i]);
         i += 1;
     }
 };
+
+/// The executor storage of a renderbuffer of `format`: its own, except
+/// RGB16F, which WebGL 2 cannot render to, as RGBA16F (contents of a
+/// framebuffer with it are never drawn or read: it is unsupported).
+pub(crate) fn exec_renderbuffer_format(format: GLenum) -> GLenum {
+    if format == GL_RGB16F_EXT { GL_RGBA16F_EXT } else { format }
+}
 
 /// The attachment points, in `fb::ATTACHMENTS` order: color, depth,
 /// stencil.
@@ -172,6 +199,8 @@ impl Renderbuffer {
             GL_RGB565 => [5, 6, 5, 0, 0, 0],
             GL_RGB8_OES => [8, 8, 8, 0, 0, 0],
             GL_RGBA8_OES => [8, 8, 8, 8, 0, 0],
+            GL_RGBA16F_EXT => [16, 16, 16, 16, 0, 0],
+            GL_RGB16F_EXT => [16, 16, 16, 0, 0, 0],
             GL_DEPTH_COMPONENT16 => [0, 0, 0, 0, 16, 0],
             _ => [0, 0, 0, 0, 0, 8],
         }
@@ -202,8 +231,20 @@ pub enum Renderable {
     Color { format: GLenum, type_: GLenum, bits: [i32; 4] },
     Depth(i32),
     Stencil(i32),
+    /// Color-renderable by the letter of `GL_EXT_color_buffer_half_float`
+    /// (RGB half float) but not by WebGL 2: attachment complete, and the
+    /// framebuffer `GL_FRAMEBUFFER_UNSUPPORTED`.
+    UnsupportedColor,
     /// Renderable at no attachment point.
     Not,
+}
+
+impl Renderable {
+    /// Whether the color buffer is floating point (half float), so it
+    /// clears unclamped and reads as floats (`GL_EXT_color_buffer_half_float`).
+    pub fn is_float(&self) -> bool {
+        matches!(self, Renderable::Color { type_: GL_HALF_FLOAT_OES, .. })
+    }
 }
 
 /// One attached image as completeness sees it.
@@ -212,17 +253,33 @@ pub struct Image {
     pub width: i32,
     pub height: i32,
     pub renderable: Renderable,
+    /// A half-float image (`GL_EXT_color_buffer_half_float`): its
+    /// components are floating point.
+    pub float: bool,
     /// What the executor attaches: (kind, executor name, target), once the
     /// object has an executor object.
     pub exec: Option<(u32, u32, u32)>,
 }
 
-/// The color formats that are renderable as textures, with their bits:
-/// Table 4.5's as unsized pairs, and RGBA and RGB bytes
-/// (`GL_OES_rgb8_rgba8`).
+/// What a texture image of `format` and `type_` is renderable as: Table
+/// 4.5's colors as unsized pairs, RGBA and RGB bytes
+/// (`GL_OES_rgb8_rgba8`), RGBA half floats, and RGB half floats as
+/// unsupported (`GL_EXT_color_buffer_half_float`).
+pub(crate) fn texture_renderable(format: GLenum, type_: GLenum) -> Renderable {
+    match (format, type_) {
+        (GL_RGB, GL_HALF_FLOAT_OES) => Renderable::UnsupportedColor,
+        _ => match color_texture(format, type_) {
+            Some(bits) => Renderable::Color { format, type_, bits },
+            None => Renderable::Not,
+        },
+    }
+}
+
+/// The color formats that are renderable as textures, with their bits.
 pub(crate) fn color_texture(format: GLenum, type_: GLenum) -> Option<[i32; 4]> {
     match (format, type_) {
         (GL_RGBA, GL_UNSIGNED_BYTE) => Some([8, 8, 8, 8]),
+        (GL_RGBA, GL_HALF_FLOAT_OES) => Some([16, 16, 16, 16]),
         (GL_RGB, GL_UNSIGNED_BYTE) => Some([8, 8, 8, 0]),
         (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4) => Some([4, 4, 4, 4]),
         (GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1) => Some([5, 5, 5, 1]),
@@ -239,6 +296,8 @@ pub(crate) fn renderbuffer_renderable(format: GLenum) -> Renderable {
         GL_RGB565 => Renderable::Color { format: GL_RGB, type_: GL_UNSIGNED_SHORT_5_6_5, bits: [5, 6, 5, 0] },
         GL_RGB8_OES => Renderable::Color { format: GL_RGB, type_: GL_UNSIGNED_BYTE, bits: [8, 8, 8, 0] },
         GL_RGBA8_OES => Renderable::Color { format: GL_RGBA, type_: GL_UNSIGNED_BYTE, bits: [8; 4] },
+        GL_RGBA16F_EXT => Renderable::Color { format: GL_RGBA, type_: GL_HALF_FLOAT_OES, bits: [16; 4] },
+        GL_RGB16F_EXT => Renderable::UnsupportedColor,
         GL_DEPTH_COMPONENT16 => Renderable::Depth(16),
         GL_STENCIL_INDEX8 => Renderable::Stencil(8),
         _ => Renderable::Not,
@@ -455,6 +514,7 @@ pub fn renderbuffer_storage(g: &mut impl Gpu, target: GLenum, internalformat: GL
                 exec
             }
         };
+        let internalformat = exec_renderbuffer_format(internalformat);
         c.push(dev, CALL, Command::RenderbufferStorage { renderbuffer: exec, internalformat, width, height });
         Ok(())
     });
@@ -594,11 +654,12 @@ pub fn get_framebuffer_attachment_parameter(
     attachment: GLenum,
     pname: GLenum,
 ) -> Option<GLint> {
-    const PNAMES: [GLenum; 4] = [
+    const PNAMES: [GLenum; 5] = [
         GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
         GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME,
         GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL,
         GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE,
+        GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT,
     ];
     state(g, |s| {
         let value = (|| {
@@ -620,6 +681,13 @@ pub fn get_framebuffer_attachment_parameter(
             Ok(match pname {
                 GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE => a.kind as GLint,
                 GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME => a.name as GLint,
+                // GL_EXT_color_buffer_half_float §6.1.3: FLOAT for a
+                // floating-point image, UNSIGNED_NORMALIZED_EXT for a
+                // fixed-point one (depth included). A stencil image's
+                // indices are unsigned integers, UNSIGNED_INT, as ES 3.0.6
+                // §6.1.13 (where the query became core) answers; an
+                // attachment whose object holds no image has none (NONE).
+                GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT => s.attachment_component_type(&a) as GLint,
                 _ if a.kind == GL_RENDERBUFFER => return Err(GL_INVALID_ENUM),
                 GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL => 0,
                 // The face of a cube map; 0 for a 2D texture.

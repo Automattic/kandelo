@@ -18,6 +18,17 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 21 adds half-float images (Rust GPU slice 6, for
+//! `GL_OES_texture_half_float`, `GL_OES_texture_half_float_linear` and
+//! `GL_EXT_color_buffer_half_float`): `tex::HALF_FLOAT_OES` pairs in
+//! `tex::PIXEL_FORMATS` for all five formats, the `fb::RGBA16F`
+//! renderbuffer format, and a `type_` word in `ReadPixels` (after `h`):
+//! `tex::UNSIGNED_BYTE` reads a fixed-point color buffer as RGBA bytes and
+//! `tex::FLOAT` a floating-point one as RGBA floats. The renderer must
+//! expose `REQUIRED_EXTENSIONS`. Version 20 streams are refused: their
+//! `ReadPixels` payload is 4 bytes shorter, and their executor refused the
+//! new pairs and format.
+//!
 //! Version 20 gives each upload source an offset into its buffer table
 //! entry (Rust GPU slice 5 slice-review S1): `BufferData`,
 //! `BufferSubData`, `UniformData` (`src_offset`), `TextureImage` and
@@ -172,7 +183,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 20;
+pub const KGPU_STREAM_VERSION: u16 = 21;
 
 /// `SurfaceCreate`'s color formats (stream version 18).
 pub const SURFACE_RGBA8: u8 = 0;
@@ -197,7 +208,7 @@ pub const CLEAR_STENCIL_BIT: u32 = 0x400;
 pub const VIEWPORT_PAYLOAD_SIZE: u32 = 16;
 pub const CLEAR_COLOR_PAYLOAD_SIZE: u32 = 16;
 pub const CLEAR_PAYLOAD_SIZE: u32 = 4;
-pub const READ_PIXELS_PAYLOAD_SIZE: u32 = 20;
+pub const READ_PIXELS_PAYLOAD_SIZE: u32 = 24;
 pub const SURFACE_CREATE_PAYLOAD_SIZE: u32 = 16;
 pub const SURFACE_DESTROY_PAYLOAD_SIZE: u32 = 4;
 pub const SURFACE_BIND_PAYLOAD_SIZE: u32 = 4;
@@ -516,11 +527,21 @@ pub mod tex {
     pub const UNSIGNED_SHORT_4_4_4_4: u32 = 0x8033;
     pub const UNSIGNED_SHORT_5_5_5_1: u32 = 0x8034;
     pub const UNSIGNED_SHORT_5_6_5: u32 = 0x8363;
+    /// `GL_HALF_FLOAT_OES` (`GL_OES_texture_half_float`, stream version
+    /// 21): IEEE binary16 components, two bytes each. WebGL 2 names the
+    /// type `HALF_FLOAT`; the executor lowers it (`webgl_type`).
+    pub const HALF_FLOAT_OES: u32 = 0x8D61;
+    /// WebGL 2's `HALF_FLOAT`.
+    pub const HALF_FLOAT: u32 = 0x140B;
+    /// `GL_FLOAT`: `ReadPixels` of a floating-point color buffer only.
+    pub const FLOAT: u32 = 0x1406;
 
     /// GLES 2.0.25 Table 3.4: every valid (format, type) pair and its bytes
     /// per pixel. A texture's internal format is its format (§3.7.1); WebGL
     /// 2 accepts these unsized formats with the same pairs.
-    pub const PIXEL_FORMATS: [(u32, u32, u32); 8] = [
+    /// `GL_OES_texture_half_float` adds `HALF_FLOAT_OES` for all five
+    /// formats, two bytes per component (stream version 21).
+    pub const PIXEL_FORMATS: [(u32, u32, u32); 13] = [
         (RGBA, UNSIGNED_BYTE, 4),
         (RGB, UNSIGNED_BYTE, 3),
         (RGBA, UNSIGNED_SHORT_4_4_4_4, 2),
@@ -529,11 +550,17 @@ pub mod tex {
         (LUMINANCE_ALPHA, UNSIGNED_BYTE, 2),
         (LUMINANCE, UNSIGNED_BYTE, 1),
         (ALPHA, UNSIGNED_BYTE, 1),
+        (RGBA, HALF_FLOAT_OES, 8),
+        (RGB, HALF_FLOAT_OES, 6),
+        (LUMINANCE_ALPHA, HALF_FLOAT_OES, 4),
+        (LUMINANCE, HALF_FLOAT_OES, 2),
+        (ALPHA, HALF_FLOAT_OES, 2),
     ];
     /// The five base internal formats (Table 3.8).
     pub const FORMATS: [u32; 5] = [ALPHA, LUMINANCE, LUMINANCE_ALPHA, RGB, RGBA];
-    /// The four types (Table 3.2).
-    pub const TYPES: [u32; 4] = [UNSIGNED_BYTE, UNSIGNED_SHORT_5_6_5, UNSIGNED_SHORT_4_4_4_4, UNSIGNED_SHORT_5_5_5_1];
+    /// The four types (Table 3.2) and `HALF_FLOAT_OES`.
+    pub const TYPES: [u32; 5] =
+        [UNSIGNED_BYTE, UNSIGNED_SHORT_5_6_5, UNSIGNED_SHORT_4_4_4_4, UNSIGNED_SHORT_5_5_5_1, HALF_FLOAT_OES];
 
     /// Bytes per pixel of a valid pair, `None` for any other.
     pub fn bytes_per_pixel(format: u32, type_: u32) -> Option<u32> {
@@ -555,8 +582,90 @@ pub mod tex {
             (LUMINANCE_ALPHA, UNSIGNED_BYTE) => [8, 0, 0, 8],
             (LUMINANCE, UNSIGNED_BYTE) => [8, 0, 0, 0],
             (ALPHA, UNSIGNED_BYTE) => [0, 0, 0, 8],
+            (RGBA, HALF_FLOAT_OES) => [16, 16, 16, 16],
+            (RGB, HALF_FLOAT_OES) => [16, 16, 16, 0],
+            (LUMINANCE_ALPHA, HALF_FLOAT_OES) => [16, 0, 0, 16],
+            (LUMINANCE, HALF_FLOAT_OES) => [16, 0, 0, 0],
+            (ALPHA, HALF_FLOAT_OES) => [0, 0, 0, 16],
             _ => return None,
         })
+    }
+
+    /// The WebGL 2 type of a pair's type: `HALF_FLOAT` for
+    /// `HALF_FLOAT_OES`, which WebGL 2 does not accept, and the type itself
+    /// for every other.
+    pub const fn webgl_type(type_: u32) -> u32 {
+        if type_ == HALF_FLOAT_OES { HALF_FLOAT } else { type_ }
+    }
+
+    /// The internal format the executor gives a texture image of a valid
+    /// pair. GLES 2.0 has no sized formats, and WebGL 2 accepts every pair
+    /// unsized except that it renders to half floats only through a sized
+    /// image: RGBA of `HALF_FLOAT_OES` is `RGBA16F` (0x881A), which
+    /// `EXT_color_buffer_float` makes color-renderable. Every other image
+    /// keeps its format, which is also what lets WebGL 2 generate mipmaps
+    /// of an unsized RGB, luminance or alpha half-float image (ES 3.0.6
+    /// §3.8.10 accepts any unsized format).
+    pub const fn internal_format(format: u32, type_: u32) -> u32 {
+        if format == RGBA && type_ == HALF_FLOAT_OES { 0x881A } else { format }
+    }
+
+    /// IEEE binary16 bits of `v`, rounded to nearest even, with overflow to
+    /// infinity and NaN kept a NaN (`GL_OES_texture_half_float` §2.1.2).
+    pub fn f32_to_half(v: f32) -> u16 {
+        let bits = v.to_bits();
+        let sign = ((bits >> 16) & 0x8000) as u16;
+        let exp = ((bits >> 23) & 0xff) as i32;
+        let mant = bits & 0x7f_ffff;
+        if exp == 0xff {
+            return sign | 0x7c00 | if mant != 0 { 0x200 } else { 0 };
+        }
+        let e = exp - 127 + 15;
+        if e >= 0x1f {
+            return sign | 0x7c00;
+        }
+        if e <= 0 {
+            // Subnormal half (or zero): shift the implicit-one mantissa.
+            if e < -10 {
+                return sign;
+            }
+            let m = mant | 0x80_0000;
+            let shift = (14 - e) as u32;
+            let half = m >> shift;
+            let rest = m & ((1 << shift) - 1);
+            let mid = 1 << (shift - 1);
+            let round = rest > mid || (rest == mid && half & 1 == 1);
+            return sign | (half as u16 + round as u16);
+        }
+        let half = ((e as u32) << 10) | (mant >> 13);
+        let rest = mant & 0x1fff;
+        let round = rest > 0x1000 || (rest == 0x1000 && half & 1 == 1);
+        // A carry out of the mantissa raises the exponent, to infinity at
+        // most, which is the right rounding.
+        sign | (half + round as u32) as u16
+    }
+
+    /// The value of IEEE binary16 bits.
+    pub fn half_to_f32(h: u16) -> f32 {
+        let sign = u32::from(h & 0x8000) << 16;
+        let exp = u32::from((h >> 10) & 0x1f);
+        let mant = u32::from(h & 0x3ff);
+        let bits = match (exp, mant) {
+            (0, 0) => sign,
+            (0, _) => {
+                // Subnormal: normalize.
+                let mut e = 127 - 15 + 1;
+                let mut m = mant;
+                while m & 0x400 == 0 {
+                    m <<= 1;
+                    e -= 1;
+                }
+                sign | ((e as u32) << 23) | ((m & 0x3ff) << 13)
+            }
+            (0x1f, _) => sign | 0x7f80_0000 | (mant << 13),
+            _ => sign | ((exp + 127 - 15) << 23) | (mant << 13),
+        };
+        f32::from_bits(bits)
     }
 
     /// Whether a copy from a color buffer of the `source` pair into an
@@ -755,10 +864,18 @@ pub mod fb {
     /// guest driver exposes): WebGL 2 renders to both.
     pub const RGB8: u32 = 0x8051;
     pub const RGBA8: u32 = 0x8058;
+    /// `GL_RGBA16F_EXT` (`GL_EXT_color_buffer_half_float`, stream version
+    /// 21): WebGL 2 renders to it with `EXT_color_buffer_float`, one of
+    /// `REQUIRED_EXTENSIONS`. The extension's `GL_RGB16F_EXT` never reaches
+    /// the executor: WebGL 2 cannot render to it, so the guest driver
+    /// stores it as RGBA16F and calls every framebuffer with it
+    /// unsupported.
+    pub const RGBA16F: u32 = 0x881A;
     /// Table 4.5's renderbuffer internal formats, then the two of
-    /// `GL_OES_rgb8_rgba8`; WebGL 2 accepts all seven for
+    /// `GL_OES_rgb8_rgba8` and RGBA16F; WebGL 2 accepts all eight for
     /// `renderbufferStorage`.
-    pub const RENDERBUFFER_FORMATS: [u32; 7] = [RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16, STENCIL_INDEX8, RGB8, RGBA8];
+    pub const RENDERBUFFER_FORMATS: [u32; 8] =
+        [RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16, STENCIL_INDEX8, RGB8, RGBA8, RGBA16F];
 
     pub const COLOR_ATTACHMENT0: u32 = 0x8CE0;
     pub const DEPTH_ATTACHMENT: u32 = 0x8D00;
@@ -1205,6 +1322,15 @@ pub const REQUIRED_LIMITS: &[Limit] = {
     ]
 };
 
+/// The WebGL 2 extensions a renderer must expose, as it must meet
+/// `REQUIRED_LIMITS`, so the guest driver can advertise fixed extensions
+/// (stream version 21): `EXT_color_buffer_float` makes RGBA16F
+/// color-renderable and readable as floats, which
+/// `GL_EXT_color_buffer_half_float` needs. Every engine Kandelo supports
+/// exposes it on WebGL 2. The executor enables each before its first
+/// context, and refuses contexts on a renderer that lacks one.
+pub const REQUIRED_EXTENSIONS: &[&str] = &["EXT_color_buffer_float"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Op {
@@ -1461,7 +1587,10 @@ pub enum Command {
     Viewport { x: i32, y: i32, w: i32, h: i32 },
     ClearColor { r: f32, g: f32, b: f32, a: f32 },
     Clear { mask: u32 },
-    ReadPixels { x: i32, y: i32, w: i32, h: i32, buffer: u32 },
+    /// `type_` is `tex::UNSIGNED_BYTE` (RGBA bytes, 4 per pixel, from a
+    /// fixed-point color buffer) or `tex::FLOAT` (RGBA floats, 16 per
+    /// pixel, from a floating-point one).
+    ReadPixels { x: i32, y: i32, w: i32, h: i32, type_: u32, buffer: u32 },
     /// `format` is `SURFACE_RGBA8` or `SURFACE_RGB8` (byte 14).
     SurfaceCreate { surface: u32, width: u32, height: u32, depth_bits: u8, stencil_bits: u8, format: u8 },
     SurfaceDestroy { surface: u32 },
@@ -1926,20 +2055,23 @@ impl<'a> Encoder<'a> {
         self.record(Op::Clear, &mask.to_le_bytes())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn read_pixels(
         &mut self,
         x: i32,
         y: i32,
         w: i32,
         h: i32,
+        type_: u32,
         buffer: u32,
     ) -> Result<(), StreamError> {
-        let mut b = [0u8; 20];
+        let mut b = [0u8; 24];
         b[0..4].copy_from_slice(&x.to_le_bytes());
         b[4..8].copy_from_slice(&y.to_le_bytes());
         b[8..12].copy_from_slice(&w.to_le_bytes());
         b[12..16].copy_from_slice(&h.to_le_bytes());
-        b[16..20].copy_from_slice(&buffer.to_le_bytes());
+        b[16..20].copy_from_slice(&type_.to_le_bytes());
+        b[20..24].copy_from_slice(&buffer.to_le_bytes());
         self.record(Op::ReadPixels, &b)
     }
 
@@ -2034,7 +2166,7 @@ impl<'a> Encoder<'a> {
             Command::Viewport { x, y, w, h } => self.viewport(x, y, w, h),
             Command::ClearColor { r, g, b, a } => self.clear_color(r, g, b, a),
             Command::Clear { mask } => self.clear(mask),
-            Command::ReadPixels { x, y, w, h, buffer } => self.read_pixels(x, y, w, h, buffer),
+            Command::ReadPixels { x, y, w, h, type_, buffer } => self.read_pixels(x, y, w, h, type_, buffer),
             Command::SurfaceCreate { surface, width, height, depth_bits, stencil_bits, format } => {
                 self.surface_create(surface, width, height, depth_bits, stencil_bits, format)
             }
@@ -2269,13 +2401,13 @@ impl<'a> RecordIter<'a> {
                 a: f32_at(p, 12),
             },
             Op::Clear => Command::Clear { mask: u32_at(p, 0) },
-            Op::ReadPixels => Command::ReadPixels {
-                x: i32_at(p, 0),
-                y: i32_at(p, 4),
-                w: i32_at(p, 8),
-                h: i32_at(p, 12),
-                buffer: u32_at(p, 16),
-            },
+            Op::ReadPixels => {
+                let type_ = u32_at(p, 16);
+                if type_ != tex::UNSIGNED_BYTE && type_ != tex::FLOAT {
+                    return Err(StreamError::BadField { op });
+                }
+                Command::ReadPixels { x: i32_at(p, 0), y: i32_at(p, 4), w: i32_at(p, 8), h: i32_at(p, 12), type_, buffer: u32_at(p, 20) }
+            }
             Op::SurfaceCreate => {
                 if p[15] != 0 {
                     return Err(StreamError::BadField { op });
@@ -2498,7 +2630,7 @@ mod tests {
         e.viewport(0, 0, 4, 4).unwrap();
         e.clear_color(0.25, 0.5, 0.75, 1.0).unwrap();
         e.clear(CLEAR_COLOR_BIT).unwrap();
-        e.read_pixels(0, 0, 4, 4, 0).unwrap();
+        e.read_pixels(0, 0, 4, 4, tex::UNSIGNED_BYTE, 0).unwrap();
         e.finish().unwrap()
     }
 
@@ -2515,7 +2647,7 @@ mod tests {
                 Command::Viewport { x: 0, y: 0, w: 4, h: 4 },
                 Command::ClearColor { r: 0.25, g: 0.5, b: 0.75, a: 1.0 },
                 Command::Clear { mask: 0x4000 },
-                Command::ReadPixels { x: 0, y: 0, w: 4, h: 4, buffer: 0 },
+                Command::ReadPixels { x: 0, y: 0, w: 4, h: 4, type_: tex::UNSIGNED_BYTE, buffer: 0 },
             ]
         );
     }
@@ -2761,9 +2893,10 @@ mod tests {
 
     #[test]
     fn texture_tables_follow_gles2() {
-        // Table 3.4's eight pairs, and nothing else.
+        // Table 3.4's eight pairs and OES_texture_half_float's five, and
+        // nothing else.
         let valid: usize = tex::FORMATS.iter().flat_map(|&f| tex::TYPES.map(|t| (f, t))).filter(|&(f, t)| tex::bytes_per_pixel(f, t).is_some()).count();
-        assert_eq!(valid, 8);
+        assert_eq!(valid, 13);
         assert_eq!(tex::bytes_per_pixel(tex::RGB, tex::UNSIGNED_SHORT_4_4_4_4), None);
         assert_eq!(tex::tight_bytes(3, 5, tex::RGB, tex::UNSIGNED_BYTE), Some(45));
         assert_eq!(tex::tight_bytes(-1, 5, tex::RGB, tex::UNSIGNED_BYTE), None);
@@ -2881,7 +3014,7 @@ mod tests {
     fn framebuffer_tables_follow_gles2() {
         // Table 4.5 and GL_OES_rgb8_rgba8, and the three attachment points
         // (§4.4.2).
-        assert_eq!(fb::RENDERBUFFER_FORMATS, [0x8056, 0x8057, 0x8D62, 0x81A5, 0x8D48, 0x8051, 0x8058]);
+        assert_eq!(fb::RENDERBUFFER_FORMATS, [0x8056, 0x8057, 0x8D62, 0x81A5, 0x8D48, 0x8051, 0x8058, 0x881A]);
         assert_eq!(fb::ATTACHMENTS, [0x8CE0, 0x8D00, 0x8D20]);
         assert_eq!(fb::attachment_index(fb::STENCIL_ATTACHMENT), Some(2));
         assert_eq!(fb::attachment_index(0x8CE1), None);
@@ -3329,7 +3462,90 @@ mod tests {
         let mut v19 = buf[..n].to_vec();
         v19[4..6].copy_from_slice(&19u16.to_le_bytes());
         assert_eq!(decode(&v19).err(), Some(StreamError::BadVersion));
-        assert_eq!(KGPU_STREAM_VERSION, 20);
+    }
+
+    #[test]
+    fn rejects_version_20_stream() {
+        // v21 gives ReadPixels a type word, so a v20 record is a word short,
+        // and adds the half-float pairs and RGBA16F its executor refused.
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v20 = buf[..n].to_vec();
+        v20[4..6].copy_from_slice(&20u16.to_le_bytes());
+        assert_eq!(decode(&v20).err(), Some(StreamError::BadVersion));
+        assert_eq!(KGPU_STREAM_VERSION, 21);
+    }
+
+    #[test]
+    fn read_pixels_type_round_trips_and_is_checked() {
+        let mut buf = [0u8; 256];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.read_pixels(1, 2, 3, 4, tex::FLOAT, 5).unwrap();
+        let n = e.finish().unwrap();
+        let cmds: Vec<_> = decode(&buf[..n]).unwrap().records.collect::<Result<_, _>>().unwrap();
+        assert_eq!(cmds, [Command::ReadPixels { x: 1, y: 2, w: 3, h: 4, type_: tex::FLOAT, buffer: 5 }]);
+        assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + READ_PIXELS_PAYLOAD_SIZE as usize);
+        // Any other type is a bad field, HALF_FLOAT_OES included: the
+        // executor reads floating-point buffers as floats only.
+        for bad in [tex::HALF_FLOAT_OES, tex::UNSIGNED_SHORT_4_4_4_4, 0] {
+            let mut buf = [0u8; 256];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.read_pixels(0, 0, 1, 1, bad, 0).unwrap();
+            let n = e.finish().unwrap();
+            let r: Result<Vec<_>, _> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(r.err(), Some(StreamError::BadField { op: Op::ReadPixels as u16 }), "{bad:#x}");
+        }
+    }
+
+    #[test]
+    fn half_float_pairs_follow_oes_texture_half_float() {
+        // OES_texture_half_float Table 3.4: all five formats, two bytes a
+        // component.
+        for (format, bytes) in [(tex::RGBA, 8), (tex::RGB, 6), (tex::LUMINANCE_ALPHA, 4), (tex::LUMINANCE, 2), (tex::ALPHA, 2)] {
+            assert_eq!(tex::bytes_per_pixel(format, tex::HALF_FLOAT_OES), Some(bytes), "{format:#x}");
+        }
+        assert!(tex::TYPES.contains(&tex::HALF_FLOAT_OES));
+        assert_eq!(tex::bytes_per_pixel(tex::RGBA, tex::FLOAT), None);
+        assert_eq!(tex::component_bits(tex::LUMINANCE_ALPHA, tex::HALF_FLOAT_OES), Some([16, 0, 0, 16]));
+        // WebGL 2 spells the type HALF_FLOAT, and renders only to a sized
+        // RGBA16F image.
+        assert_eq!(tex::webgl_type(tex::HALF_FLOAT_OES), 0x140B);
+        assert_eq!(tex::webgl_type(tex::UNSIGNED_BYTE), tex::UNSIGNED_BYTE);
+        assert_eq!(tex::internal_format(tex::RGBA, tex::HALF_FLOAT_OES), fb::RGBA16F);
+        assert_eq!(tex::internal_format(tex::RGB, tex::HALF_FLOAT_OES), tex::RGB);
+        assert_eq!(tex::internal_format(tex::RGBA, tex::UNSIGNED_BYTE), tex::RGBA);
+        assert_eq!(REQUIRED_EXTENSIONS, ["EXT_color_buffer_float"]);
+    }
+
+    #[test]
+    fn half_conversion_rounds_to_nearest_even() {
+        let cases: [(f32, u16); 12] = [
+            (0.0, 0x0000),
+            (-0.0, 0x8000),
+            (1.0, 0x3c00),
+            (-2.0, 0xc000),
+            (0.5, 0x3800),
+            (65504.0, 0x7bff),
+            (65520.0, 0x7c00), // rounds up past the largest half
+            (1.0e9, 0x7c00),
+            (f32::INFINITY, 0x7c00),
+            (5.960_464_5e-8, 0x0001), // the smallest subnormal
+            (6.103_515_6e-5, 0x0400), // the smallest normal
+            (1.0 + 1.0 / 2048.0, 0x3c00), // a tie rounds to even
+        ];
+        for (v, h) in cases {
+            assert_eq!(tex::f32_to_half(v), h, "{v}");
+        }
+        assert_eq!(tex::f32_to_half(1.0 + 3.0 / 2048.0), 0x3c02, "a tie rounds to even, up");
+        assert!(tex::half_to_f32(tex::f32_to_half(f32::NAN)).is_nan());
+        // Every finite half survives the round trip.
+        for h in 0..=0xffffu16 {
+            if h & 0x7c00 == 0x7c00 {
+                continue;
+            }
+            assert_eq!(tex::f32_to_half(tex::half_to_f32(h)), h, "{h:#06x}");
+        }
+        assert_eq!(tex::half_to_f32(0x3555), 0.333_251_95);
     }
 
     #[test]

@@ -337,7 +337,7 @@ fn clear_and_read_through_fbo_texture() {
             attach_cmd(1, fb::COLOR_ATTACHMENT0, fb::TEXTURE, 1, tex::TEXTURE_2D),
             Command::FramebufferBind { framebuffer: 1 },
             Command::Clear { mask: GL_COLOR_BUFFER_BIT },
-            Command::ReadPixels { x: 0, y: 0, w: 4, h: 4, buffer: 0 },
+            Command::ReadPixels { x: 0, y: 0, w: 4, h: 4, type_: 0x1401, buffer: 0 },
         ]
     );
     // Used again, nothing is re-sent; the default framebuffer is name 0.
@@ -353,7 +353,7 @@ fn clear_and_read_through_fbo_texture() {
         [
             Command::Clear { mask: GL_COLOR_BUFFER_BIT },
             Command::FramebufferBind { framebuffer: 0 },
-            Command::ReadPixels { x: 0, y: 0, w: 4, h: 4, buffer: 0 },
+            Command::ReadPixels { x: 0, y: 0, w: 4, h: 4, type_: 0x1401, buffer: 0 },
             Command::FramebufferBind { framebuffer: 1 },
             Command::Clear { mask: GL_COLOR_BUFFER_BIT },
         ]
@@ -367,7 +367,7 @@ fn clear_and_read_through_fbo_texture() {
     let mut px = [0u8; 4 * 16];
     read(&mut g, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, &mut px);
     let (commands, _) = g.submits().pop().unwrap();
-    assert_eq!(commands.last(), Some(&Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, buffer: 0 }));
+    assert_eq!(commands.last(), Some(&Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, type_: 0x1401, buffer: 0 }));
     // Surfaceless, a framebuffer object is the only target there is.
     let mut g = Gl::current_surfaceless();
     let t = texture(&mut g, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, 2, 2);
@@ -462,7 +462,7 @@ fn read_pixels_pack_alignment_odd_widths() {
     }
     // The executor always reads RGBA8, in tight rows.
     let (commands, buffers) = g.submits().pop().unwrap();
-    assert_eq!(commands.last(), Some(&Command::ReadPixels { x: 0, y: 0, w: 3, h: 2, buffer: 0 }));
+    assert_eq!(commands.last(), Some(&Command::ReadPixels { x: 0, y: 0, w: 3, h: 2, type_: 0x1401, buffer: 0 }));
     assert_eq!(buffers[0].len, 3 * 2 * 4);
     // Another framebuffer's pair is unsupported here; 4444 through a
     // 4444 texture rounds back exactly.
@@ -892,4 +892,143 @@ fn executor_framebuffer_limit_is_out_of_memory() {
     clear(&mut g, GL_COLOR_BUFFER_BIT);
     assert_eq!(error(&mut g), GL_NO_ERROR);
     let _ = f;
+}
+
+// GL_EXT_color_buffer_half_float (Rust GPU slice 6, stream version 21).
+
+#[test]
+fn half_float_color_buffers_per_ext_color_buffer_half_float() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    // Table 4.5's two new renderbuffer formats; RG16F and R16F need
+    // GL_EXT_texture_rg, which the driver does not expose.
+    let rgba16f = rbo(&mut g, GL_RGBA16F_EXT, 4, 4);
+    assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_RED_SIZE), Some(16));
+    assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_ALPHA_SIZE), Some(16));
+    let rgb16f = rbo(&mut g, GL_RGB16F_EXT, 4, 4);
+    assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_INTERNAL_FORMAT), Some(GL_RGB16F_EXT as GLint));
+    assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_ALPHA_SIZE), Some(0));
+    renderbuffer(&mut g);
+    for format in [0x822F, 0x822D] {
+        renderbuffer_storage(&mut g, GL_RENDERBUFFER, format, 4, 4);
+        assert_eq!(error(&mut g), GL_INVALID_ENUM, "{format:#x}");
+    }
+    // WebGL 2 has no RGB16F storage it renders to: the executor stores it
+    // as RGBA16F, and a framebuffer with it is unsupported.
+    flush(&mut g);
+    let stored: Vec<_> = commands_of(&g)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::RenderbufferStorage { internalformat, .. } => Some(internalformat),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stored, [fb::RGBA16F, fb::RGBA16F]);
+    fbo(&mut g);
+    attach_rb(&mut g, GL_COLOR_ATTACHMENT0, rgba16f);
+    assert_eq!(status(&mut g), GL_FRAMEBUFFER_COMPLETE);
+    assert_eq!(ints(&mut g, GL_RED_BITS), [16]);
+    attach_rb(&mut g, GL_COLOR_ATTACHMENT0, rgb16f);
+    assert_eq!(status(&mut g), GL_FRAMEBUFFER_UNSUPPORTED);
+    // Half-float textures: RGBA is color-renderable, RGB too by the
+    // extension (unsupported here), luminance and alpha never.
+    for (format, want) in [
+        (GL_RGBA, GL_FRAMEBUFFER_COMPLETE),
+        (GL_RGB, GL_FRAMEBUFFER_UNSUPPORTED),
+        (GL_LUMINANCE, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
+        (GL_ALPHA, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
+    ] {
+        let t = texture(&mut g, format, GL_HALF_FLOAT_OES, 4, 4);
+        attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t);
+        assert_eq!(status(&mut g), want, "{format:#x}");
+    }
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+}
+
+/// Every command the driver has submitted.
+fn commands_of(g: &Gl) -> Vec<Command> {
+    commands_since(g, 0)
+}
+
+#[test]
+fn attachment_component_type_query() {
+    const COMPONENT_TYPE: GLenum = GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT;
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let half = rbo(&mut g, GL_RGBA16F_EXT, 4, 4);
+    let bytes = rbo(&mut g, GL_RGBA8_OES, 4, 4);
+    let depth = rbo(&mut g, GL_DEPTH_COMPONENT16, 4, 4);
+    let stencil = rbo(&mut g, GL_STENCIL_INDEX8, 4, 4);
+    fbo(&mut g);
+    // NONE answers its type and nothing else (§6.1.3).
+    assert_eq!(attachment_param(&mut g, GL_COLOR_ATTACHMENT0, COMPONENT_TYPE), None);
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    attach_rb(&mut g, GL_COLOR_ATTACHMENT0, half);
+    assert_eq!(attachment_param(&mut g, GL_COLOR_ATTACHMENT0, COMPONENT_TYPE), Some(GL_FLOAT as GLint));
+    attach_rb(&mut g, GL_COLOR_ATTACHMENT0, bytes);
+    assert_eq!(attachment_param(&mut g, GL_COLOR_ATTACHMENT0, COMPONENT_TYPE), Some(GL_UNSIGNED_NORMALIZED_EXT as GLint));
+    attach_rb(&mut g, GL_DEPTH_ATTACHMENT, depth);
+    assert_eq!(attachment_param(&mut g, GL_DEPTH_ATTACHMENT, COMPONENT_TYPE), Some(GL_UNSIGNED_NORMALIZED_EXT as GLint));
+    attach_rb(&mut g, GL_STENCIL_ATTACHMENT, stencil);
+    assert_eq!(attachment_param(&mut g, GL_STENCIL_ATTACHMENT, COMPONENT_TYPE), Some(GL_UNSIGNED_INT as GLint));
+    let t = texture(&mut g, GL_LUMINANCE, GL_HALF_FLOAT_OES, 4, 4);
+    attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t);
+    assert_eq!(attachment_param(&mut g, GL_COLOR_ATTACHMENT0, COMPONENT_TYPE), Some(GL_FLOAT as GLint));
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+}
+
+#[test]
+fn float_color_buffers_read_as_floats_and_halves() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let t = texture(&mut g, GL_RGBA, GL_HALF_FLOAT_OES, 2, 2);
+    fbo(&mut g);
+    attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t);
+    // §4.3.1: RGBA floats first, then the buffer's own pair.
+    assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_FORMAT), [GL_RGBA as i32]);
+    assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_TYPE), [GL_HALF_FLOAT_OES as i32]);
+    let mut bytes = [0u8; 16];
+    read(&mut g, 0, 0, 2, 2, GL_RGBA, GL_UNSIGNED_BYTE, &mut bytes);
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION, "bytes are a fixed-point buffer's pair");
+    // The executor reads RGBA floats; each component reads 1.5 here.
+    g.dev.fill_reads(1.5f32.to_le_bytes());
+    let from = g.dev.log().len();
+    let mut floats = [0u8; 2 * 2 * 16];
+    read(&mut g, 0, 0, 2, 2, GL_RGBA, GL_FLOAT, &mut floats);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    assert!(floats.chunks(4).all(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) == 1.5));
+    assert!(
+        commands_since(&g, from).iter().any(|c| matches!(c, Command::ReadPixels { w: 2, h: 2, type_: 0x1406, .. })),
+        "{:?}",
+        commands_since(&g, from)
+    );
+    // Halves are rounded from the floats, unclamped.
+    let mut halves = [0u8; 2 * 2 * 8];
+    read(&mut g, 0, 0, 2, 2, GL_RGBA, GL_HALF_FLOAT_OES, &mut halves);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    assert!(halves.chunks(2).all(|h| u16::from_le_bytes([h[0], h[1]]) == 0x3e00));
+    // A fixed-point buffer is never read as floats.
+    let t8 = texture(&mut g, GL_RGBA, GL_UNSIGNED_BYTE, 2, 2);
+    attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t8);
+    read(&mut g, 0, 0, 2, 2, GL_RGBA, GL_FLOAT, &mut floats);
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION);
+}
+
+#[test]
+fn half_float_copies_are_refused() {
+    // OES_texture_half_float issue 3: CopyTexImage2D and CopyTexSubImage2D
+    // are not supported for half floats, from a floating-point buffer or
+    // into a half-float image.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let half = texture(&mut g, GL_RGBA, GL_HALF_FLOAT_OES, 4, 4);
+    let target = texture(&mut g, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4);
+    fbo(&mut g);
+    attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, half);
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, target)).unwrap();
+    copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 0, 0, 2, 2, 0);
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION);
+    copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2);
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION);
+    // From a fixed-point buffer into a half-float image.
+    bind_fb(&mut g, 0);
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, half)).unwrap();
+    copy_tex_sub_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 2, 2);
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION);
 }

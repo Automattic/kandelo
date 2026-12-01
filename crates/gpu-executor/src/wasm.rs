@@ -81,6 +81,11 @@ unsafe extern "C" {
     fn import_clear_stencil(context: u32, stencil: i32);
     #[link_name = "get_parameter"]
     fn import_get_parameter(pname: u32, index: u32) -> f64;
+    /// The shell enables the WebGL 2 extension named by the UTF-8 bytes at
+    /// `name_ptr` in executor memory and answers 1 if the renderer has it
+    /// (`Backend::extension`).
+    #[link_name = "extension"]
+    fn import_extension(name_ptr: u32, name_len: u32) -> i32;
     #[link_name = "clear"]
     fn import_clear(context: u32, mask: u32) -> i32;
     /// The shell reads the pixels into a fresh buffer and posts it for the
@@ -93,6 +98,7 @@ unsafe extern "C" {
         y: i32,
         w: i32,
         h: i32,
+        type_: u32,
         seqno: u64,
         buffer: u32,
         offset: u32,
@@ -412,9 +418,11 @@ impl Backend for ImportBackend {
         y: i32,
         w: i32,
         h: i32,
+        type_: u32,
         dst: ReadTarget,
     ) -> Result<(), i32> {
-        let status = unsafe { import_read_pixels(context, x, y, w, h, dst.seqno, dst.buffer, dst.offset, dst.len) };
+        let status =
+            unsafe { import_read_pixels(context, x, y, w, h, type_, dst.seqno, dst.buffer, dst.offset, dst.len) };
         if status == 0 { Ok(()) } else { Err(status) }
     }
     fn create_texture(&mut self, context: u32, texture: u32, target: u32) -> Result<(), i32> {
@@ -640,6 +648,9 @@ impl Backend for ImportBackend {
     }
     fn parameter(&mut self, pname: u32, index: u32) -> f64 {
         unsafe { import_get_parameter(pname, index) }
+    }
+    fn extension(&mut self, name: &str) -> bool {
+        unsafe { import_extension(name.as_ptr() as u32, name.len() as u32) == 1 }
     }
     fn fence_insert(&mut self) -> Result<u32, i32> {
         match unsafe { import_fence_insert() } {

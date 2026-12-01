@@ -6213,10 +6213,12 @@ fn render_kgpu_stream_header() -> String {
          struct __attribute__((packed)) kgpu_viewport { int32_t x, y, w, h; };\n\
          struct __attribute__((packed)) kgpu_clear_color { float r, g, b, a; };\n\
          struct __attribute__((packed)) kgpu_clear { uint32_t mask; };\n\
-         /* RGBA8 into entry `buffer` of the submission's buffer table. */\n\
+         /* Into entry `buffer` of the submission's buffer table: RGBA8 for\n\
+         \x20* `type` 0x1401 (UNSIGNED_BYTE), RGBA floats for 0x1406 (FLOAT,\n\
+         \x20* a floating-point color buffer; stream version 21). */\n\
          struct __attribute__((packed)) kgpu_read_pixels {\n\
          \tint32_t x, y, w, h;\n\
-         \tuint32_t buffer;\n\
+         \tuint32_t type, buffer;\n\
          };\n\
          /* A nonzero name unique in the context; 1..KGPU_MAX_SURFACE_DIM each way;\n\
          \x20* depth/stencil bits 0/0, 24/0 or 24/8; reserved zero. */\n\

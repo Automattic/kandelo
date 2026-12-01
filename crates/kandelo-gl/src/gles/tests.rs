@@ -193,7 +193,7 @@ fn clear_and_read_encodes_exact_stream() {
             Command::Viewport { x: 0, y: 0, w: 16, h: 8 },
             Command::ClearColor { r: 0.2, g: 0.4, b: 0.6, a: 1.0 },
             Command::Clear { mask: 0x4000 },
-            Command::ReadPixels { x: 0, y: 0, w: 16, h: 8, buffer: 0 },
+            Command::ReadPixels { x: 0, y: 0, w: 16, h: 8, type_: 0x1401, buffer: 0 },
         ],
         vec![buffer],
     )]);
@@ -306,7 +306,10 @@ fn modeled_values_and_conversions() {
     assert_eq!(get_string(&mut g, GL_RENDERER), Some(c"kandelo-gl (WebGL 2)"));
     assert_eq!(get_string(&mut g, GL_VERSION), Some(c"OpenGL ES 2.0 kandelo-gl"));
     assert_eq!(get_string(&mut g, GL_SHADING_LANGUAGE_VERSION), Some(c"OpenGL ES GLSL ES 1.00"));
-    assert_eq!(get_string(&mut g, GL_EXTENSIONS), Some(c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image GL_OES_EGL_sync"));
+    assert_eq!(
+        get_string(&mut g, GL_EXTENSIONS),
+        Some(c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float")
+    );
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     assert_eq!(get_string(&mut g, GL_VIEWPORT), None);
     assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
@@ -319,13 +322,14 @@ fn modeled_values_and_conversions() {
     assert_eq!(booleans(&mut g, GL_STENCIL_BITS), [GL_FALSE]);
     assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_FORMAT), [GL_RGBA as i32]);
     assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_TYPE), [GL_UNSIGNED_BYTE as i32]);
-    // Clear color: clamped to [0, 1]; integers by Table 4.4's INT rule.
+    // Clear color: stored unclamped (GL_EXT_color_buffer_half_float
+    // §4.2.3), NaN as 0; integers by Table 4.4's INT rule.
     assert_eq!(floats(&mut g, GL_COLOR_CLEAR_VALUE), [0.0; 4]);
     assert_eq!(booleans(&mut g, GL_COLOR_CLEAR_VALUE), [GL_FALSE; 4]);
     clear_color(&mut g, -1.0, 0.5, 2.0, f32::NAN);
-    assert_eq!(floats(&mut g, GL_COLOR_CLEAR_VALUE), [0.0, 0.5, 1.0, 0.0]);
-    assert_eq!(ints(&mut g, GL_COLOR_CLEAR_VALUE), [0, 1_073_741_823, i32::MAX, 0]);
-    assert_eq!(booleans(&mut g, GL_COLOR_CLEAR_VALUE), [GL_FALSE, GL_TRUE, GL_TRUE, GL_FALSE]);
+    assert_eq!(floats(&mut g, GL_COLOR_CLEAR_VALUE), [-1.0, 0.5, 2.0, 0.0]);
+    assert_eq!(ints(&mut g, GL_COLOR_CLEAR_VALUE), [-i32::MAX, 1_073_741_823, i32::MAX, 0]);
+    assert_eq!(booleans(&mut g, GL_COLOR_CLEAR_VALUE), [GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE]);
     // Viewport: integers, coerced to floats, nonzero is true.
     viewport(&mut g, -3, 0, 5, 7);
     assert_eq!(floats(&mut g, GL_VIEWPORT), [-3.0, 0.0, 5.0, 7.0]);
@@ -452,9 +456,15 @@ fn read_pixels_bad_format_invalid_operation() {
         read(&mut g, 0, 0, 4, 4, format, type_, &mut pixels);
         assert_eq!(get_error(&mut g), GL_INVALID_OPERATION, "{format:#x} {type_:#x}");
     }
+    // RGBA floats are the first pair of a floating-point buffer only
+    // (GL_EXT_color_buffer_half_float §4.3.1), and half floats its second.
+    for (format, type_) in [(GL_RGBA, GL_FLOAT), (GL_RGBA, GL_HALF_FLOAT_OES)] {
+        read(&mut g, 0, 0, 4, 4, format, type_, &mut pixels);
+        assert_eq!(get_error(&mut g), GL_INVALID_OPERATION, "{format:#x} {type_:#x}");
+    }
     // Not allowable for ReadPixels at all (§2.5).
     for (format, type_) in [
-        (GL_RGBA, 0x1406),
+        (GL_RGBA, 0x1407),
         (0x1234, GL_UNSIGNED_BYTE),
         (GL_DEPTH_BITS, GL_UNSIGNED_BYTE),
     ] {
@@ -498,7 +508,7 @@ fn read_pixels_partly_outside_reads_the_inside() {
     // Columns 3..6 of rows -1..1: only (3, 0) is inside.
     read(&mut g, 3, -1, 3, 2, GL_RGBA, GL_UNSIGNED_BYTE, &mut pixels);
     let (commands, buffers) = g.submits().pop().unwrap();
-    assert_eq!(commands.last(), Some(&Command::ReadPixels { x: 3, y: 0, w: 1, h: 1, buffer: 0 }));
+    assert_eq!(commands.last(), Some(&Command::ReadPixels { x: 3, y: 0, w: 1, h: 1, type_: 0x1401, buffer: 0 }));
     assert_eq!(buffers.len(), 1);
     assert_eq!(buffers[0].len, 4);
     assert_ne!(buffers[0].addr, pixels.as_ptr() as usize as u64, "a staging buffer");
@@ -1110,7 +1120,7 @@ fn clears_auto_flush_at_max_records() {
                             Command::SurfaceCreate { .. } => 16,
                             Command::SetState(_) => 40,
                             Command::Viewport { .. } | Command::ClearColor { .. } => 16,
-                            Command::ReadPixels { .. } => 20,
+                            Command::ReadPixels { .. } => 24,
                             _ => 4,
                         }
                 })
@@ -2038,7 +2048,7 @@ fn read_pixels_honours_pack_alignment() {
     read(&mut g, 0, 0, 3, 2, GL_RGBA, GL_UNSIGNED_BYTE, &mut pixels);
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     let (commands, buffers) = g.submits().pop().unwrap();
-    assert_eq!(commands.last(), Some(&Command::ReadPixels { x: 0, y: 0, w: 3, h: 2, buffer: 0 }));
+    assert_eq!(commands.last(), Some(&Command::ReadPixels { x: 0, y: 0, w: 3, h: 2, type_: 0x1401, buffer: 0 }));
     assert_eq!(buffers[0].len, 24, "the executor writes tight rows");
     assert_ne!(buffers[0].addr, pixels.as_ptr() as usize as u64, "into a staging buffer");
     // The rows land 16 bytes apart; the padding is left as it was.

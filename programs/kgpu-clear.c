@@ -78,7 +78,7 @@ static void encode(uint32_t context) {
   record(KGPU_OP_CLEAR_COLOR, &color, sizeof color);
   struct kgpu_clear clear = {KGPU_CLEAR_COLOR_BIT};
   record(KGPU_OP_CLEAR, &clear, sizeof clear);
-  struct kgpu_read_pixels read = {0, 0, WIDTH, HEIGHT, 0};
+  struct kgpu_read_pixels read = {0, 0, WIDTH, HEIGHT, 0x1401 /* UNSIGNED_BYTE */, 0};
   record(KGPU_OP_READ_PIXELS, &read, sizeof read);
   struct kgpu_stream_header header = {
       .magic = KGPU_STREAM_MAGIC,

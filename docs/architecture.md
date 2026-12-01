@@ -8097,6 +8097,39 @@ its flip uniform, slice 5 ruling G9) and 224 fragment uniform vectors (it
 reports 222, keeping one for its blend uniform, ruling F12, and one for
 its flip uniform), 15 varying vectors, 4 subpixel bits, points from 1 to 64
 (Firefox on Apple GPUs reports 64, WebKit 511) and lines of width 1.
+Since stream version 21 (Rust GPU slice 6) the renderer must also expose
+every WebGL 2 extension in `kgpu_stream::REQUIRED_EXTENSIONS`, today
+`EXT_color_buffer_float`, which the executor enables with `getExtension`
+before the first context's work (the shell's `extension` import,
+executor interface 12); a renderer without it refuses contexts the same
+way. Firefox, Chromium and WebKit expose it on WebGL 2.
+
+**Half floats (stream version 21, Rust GPU slice 6).** The driver
+advertises `GL_OES_texture_half_float`, `GL_OES_texture_half_float_linear`
+and `GL_EXT_color_buffer_half_float`; modeset's fluid simulation needs
+all three. `HALF_FLOAT_OES` images of all five formats upload and filter
+linearly; the executor spells the type WebGL 2's `HALF_FLOAT` and gives
+an RGBA half-float image the sized `RGBA16F` that `EXT_color_buffer_float`
+renders to, keeping the others unsized (so WebGL 2 can generate their
+mipmaps). A sub-image of another type converts through floating point in
+the driver. RGBA half-float textures and `GL_RGBA16F_EXT` renderbuffers
+are color-renderable; `GL_RGB16F_EXT` renderbuffers and RGB half-float
+textures are attachment complete, as the extension's Table 4.5 says, but
+WebGL 2 cannot render to them, so the executor stores an RGB16F
+renderbuffer as RGBA16F and a framebuffer with either is
+`GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any combination).
+`glClearColor` stores its values unclamped, a fixed-point buffer clamps
+them when it is cleared, and blending into a floating-point buffer does
+not clamp (WebGL 2's own rules). `glReadPixels` of a floating-point color
+buffer accepts RGBA `FLOAT` and the buffer's own pair, RGBA
+`HALF_FLOAT_OES` (`GL_IMPLEMENTATION_COLOR_READ_*`); the executor reads
+RGBA floats (`ReadPixels.type_`) and the driver rounds them to halves
+when asked. `GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT` answers `FLOAT`
+or `UNSIGNED_NORMALIZED_EXT`, and `UNSIGNED_INT` for stencil (ES 3.0.6
+§6.1.13). Copies to or from half floats are `GL_INVALID_OPERATION`, as
+`OES_texture_half_float` issue 3 leaves them unsupported. Known gaps: a
+half-float texture or renderbuffer is no EGLImage (`EGL_BAD_MATCH`), and
+`GL_EXT_texture_rg`'s RG16F and R16F are not exposed.
 
 **Readbacks travel through the kernel worker (ruling G5).** The GPU worker
 never writes guest memory. A `ReadPixels` or `BufferRead` names its table

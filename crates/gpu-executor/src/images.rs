@@ -106,10 +106,13 @@ fn check_desc(desc: &ImageDesc, max: i32) -> Result<(), i32> {
     if !(1..=max).contains(&desc.width) || !(1..=max).contains(&desc.height) {
         return Err(EINVAL);
     }
+    // Half-float images are not EGLImages (stream version 21): the guest
+    // driver refuses them with EGL_BAD_MATCH, since a BO sibling and the
+    // image copies are RGBA8 (Known gaps).
     let known = if desc.type_ == 0 {
-        fb::RENDERBUFFER_FORMATS.contains(&desc.format)
+        fb::RENDERBUFFER_FORMATS.contains(&desc.format) && desc.format != fb::RGBA16F
     } else {
-        tex::bytes_per_pixel(desc.format, desc.type_).is_some()
+        desc.type_ != tex::HALF_FLOAT_OES && tex::bytes_per_pixel(desc.format, desc.type_).is_some()
     };
     if known { Ok(()) } else { Err(EINVAL) }
 }

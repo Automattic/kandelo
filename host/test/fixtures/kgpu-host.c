@@ -69,7 +69,7 @@ static void clear_stream(uint32_t context, int readback, int surface) {
   struct kgpu_clear m = {KGPU_CLEAR_COLOR_BIT};
   record(KGPU_OP_CLEAR, &m, sizeof m);
   if (readback) {
-    struct kgpu_read_pixels r = {0, 0, 4, 4, 0};
+    struct kgpu_read_pixels r = {0, 0, 4, 4, 0x1401 /* UNSIGNED_BYTE */, 0};
     record(KGPU_OP_READ_PIXELS, &r, sizeof r);
   }
   finish(context);

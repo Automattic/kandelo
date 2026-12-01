@@ -1078,7 +1078,8 @@ impl State {
             };
             let exec = rb.exec().map(|e| (fb::RENDERBUFFER, e, fb::RENDERBUFFER));
             let renderable = super::framebuffer::renderbuffer_renderable(rb.format);
-            return Some(Image { width: rb.width, height: rb.height, renderable, exec });
+            let float = matches!(rb.format, GL_RGBA16F_EXT | GL_RGB16F_EXT);
+            return Some(Image { width: rb.width, height: rb.height, renderable, float, exec });
         }
         let texture = match orphan {
             Some(Orphan::Texture(t)) => t,
@@ -1087,12 +1088,25 @@ impl State {
         };
         let face = if a.face == GL_TEXTURE_2D { 0 } else { (a.face - GL_TEXTURE_CUBE_MAP_POSITIVE_X) as usize };
         let level = texture.level(face, 0)?;
-        let renderable = match super::framebuffer::color_texture(level.format, level.type_) {
-            Some(bits) => Renderable::Color { format: level.format, type_: level.type_, bits },
-            None => Renderable::Not,
-        };
+        let renderable = super::framebuffer::texture_renderable(level.format, level.type_);
         let exec = texture.exec().map(|e| (fb::TEXTURE, e, a.face));
-        Some(Image { width: level.width, height: level.height, renderable, exec })
+        let float = level.type_ == GL_HALF_FLOAT_OES;
+        Some(Image { width: level.width, height: level.height, renderable, float, exec })
+    }
+
+    /// `GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT` of what `a` attaches
+    /// (`GL_EXT_color_buffer_half_float` §6.1.3): `GL_FLOAT` for a
+    /// half-float image, `GL_UNSIGNED_NORMALIZED_EXT` for a fixed-point
+    /// color or depth image, `GL_UNSIGNED_INT` for stencil indices (ES
+    /// 3.0.6 §6.1.13, where the query is core), and `GL_NONE` when the
+    /// object holds no image.
+    pub fn attachment_component_type(&self, a: &Attachment) -> GLenum {
+        match self.image(a) {
+            None => GL_NONE,
+            Some(Image { renderable: Renderable::Stencil(_), .. }) => GL_UNSIGNED_INT,
+            Some(Image { float: true, .. }) => GL_FLOAT,
+            Some(_) => GL_UNSIGNED_NORMALIZED_EXT,
+        }
     }
 
     /// The bound framebuffer object's images by point, once each is
@@ -1104,7 +1118,9 @@ impl State {
             let Some(a) = p else { continue };
             let image = self.image(a).ok_or(GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT)?;
             let fits = match (i, image.renderable) {
-                (0, Renderable::Color { .. }) | (1, Renderable::Depth(_)) | (2, Renderable::Stencil(_)) => true,
+                (0, Renderable::Color { .. } | Renderable::UnsupportedColor)
+                | (1, Renderable::Depth(_))
+                | (2, Renderable::Stencil(_)) => true,
                 _ => false,
             };
             if image.width == 0 || image.height == 0 || !fits {
@@ -1118,8 +1134,11 @@ impl State {
             return Err(GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS);
         }
         // WebGL 2 refuses depth and stencil as different images, and no
-        // GLES 2.0 image is both (module docs of `framebuffer`).
-        if images[1].is_some() && images[2].is_some() {
+        // GLES 2.0 image is both (module docs of `framebuffer`). Nor does
+        // it render to RGB half floats.
+        if images[1].is_some() && images[2].is_some()
+            || images[0].is_some_and(|i| i.renderable == Renderable::UnsupportedColor)
+        {
             return Err(GL_FRAMEBUFFER_UNSUPPORTED);
         }
         Ok(images)
@@ -1288,9 +1307,13 @@ impl State {
         self.viewport = [x, y, w.min(MAX_VIEWPORT_DIM), h.min(MAX_VIEWPORT_DIM)];
     }
 
-    /// `glClearColor`: each component clamped to [0, 1] (§4.2.3).
+    /// `glClearColor`: with `GL_EXT_color_buffer_half_float` the
+    /// components "are stored as floating-point values" (its §4.2.3), so a
+    /// floating-point color buffer clears to them unclamped, and a
+    /// fixed-point one clamps each to [0, 1] when it is cleared (WebGL 2
+    /// does both). NaN is stored as 0, a Kandelo choice GLES leaves open.
     pub fn set_clear_color(&mut self, r: f32, g: f32, b: f32, a: f32) {
-        self.clear_color = [r, g, b, a].map(clampf);
+        self.clear_color = [r, g, b, a].map(|v| if v.is_nan() { 0.0 } else { v });
     }
 
     /// `glEnable` (`on`) and `glDisable` (§2.11, §3.4-§4.1).

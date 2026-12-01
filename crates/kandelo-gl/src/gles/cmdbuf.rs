@@ -399,9 +399,10 @@ impl CommandBuffer {
         &mut self,
         dev: &mut impl Device,
         (x, y, w, h): (i32, i32, i32, i32),
+        type_: u32,
         target: Buffer,
     ) -> Result<(), i32> {
-        self.record_readback(dev, |buffer| Command::ReadPixels { x, y, w, h, buffer }, target)
+        self.record_readback(dev, |buffer| Command::ReadPixels { x, y, w, h, type_, buffer }, target)
     }
 
     /// Queues the readback record `command` builds from its buffer table

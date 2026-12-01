@@ -47,9 +47,12 @@ export interface KgpuBackend {
    * the bound framebuffer object, else the bound surface. A refusal (a
    * framebuffer object WebGL 2 finds incomplete) answers a negative errno. */
   clear(context: number, mask: number): number;
-  /** Read `w`x`h` RGBA8 pixels of the context's bound target into `out`
-   * (`w*h*4` bytes, rows bottom to top as GL reads them). */
-  readPixels(context: number, x: number, y: number, w: number, h: number, out: Uint8Array): number;
+  /** Read `w`x`h` pixels of the context's bound target into `out`, rows
+   * bottom to top as GL reads them: RGBA bytes (`type` UNSIGNED_BYTE
+   * 0x1401, the default; `w*h*4` bytes) from a fixed-point color buffer,
+   * or RGBA floats (FLOAT 0x1406; `w*h*16` bytes) from a floating-point
+   * one (stream version 21). */
+  readPixels(context: number, x: number, y: number, w: number, h: number, out: Uint8Array, type?: number): number;
   /** Create texture `texture` of `target` (TEXTURE_2D 0x0de1 or
    * TEXTURE_CUBE_MAP 0x8513) in the context, with no images and GL's
    * initial parameters. */
@@ -179,6 +182,10 @@ export interface KgpuBackend {
   /** Component `index` of the renderer's `getParameter(pname)`, or NaN.
    * The executor compares these with the limits the guest driver reports. */
   getParameter(pname: number, index: number): number;
+  /** Enable the renderer's WebGL 2 extension `name` (`getExtension`) and
+   * answer whether it has it. The executor asks for each of
+   * `kgpu_stream::REQUIRED_EXTENSIONS` before a context's first work. */
+  extension(name: string): boolean;
   /** A fence after every command issued so far (WebGL 2 `fenceSync`): a
    * positive id, or a negative errno. The executor fences each pump's
    * batch and retires it when the fence signals (protocol 2). */

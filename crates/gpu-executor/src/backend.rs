@@ -243,12 +243,15 @@ pub trait Backend {
     /// platform refused it, as for a framebuffer object it finds
     /// incomplete) is a negative errno.
     fn clear(&mut self, context: u32, mask: u32) -> Result<(), i32>;
-    /// Read `w*h` RGBA8 pixels of the bound target into `dst`: exactly
-    /// `dst.len` bytes (`w*h*4`), which the platform hands the kernel
+    /// Read `w*h` pixels of the bound target into `dst`, as RGBA bytes
+    /// (`type_` `tex::UNSIGNED_BYTE`, a fixed-point color buffer) or RGBA
+    /// floats (`tex::FLOAT`, a floating-point one): exactly `dst.len`
+    /// bytes (`w*h*4` or `w*h*16`), which the platform hands the kernel
     /// worker to write at that table entry (ruling G5; the GPU worker never
     /// writes guest memory). The executor has checked that a surface is
     /// bound and that the entry is a WRITE buffer holding `dst.offset +
     /// dst.len` bytes. `clear` likewise runs only with a surface bound.
+    #[allow(clippy::too_many_arguments)]
     fn read_pixels(
         &mut self,
         context: u32,
@@ -256,6 +259,7 @@ pub trait Backend {
         y: i32,
         w: i32,
         h: i32,
+        type_: u32,
         dst: ReadTarget,
     ) -> Result<(), i32>;
     /// Create texture `texture` of `target` (`tex::TEXTURE_2D` or
@@ -430,6 +434,9 @@ pub trait Backend {
     /// Component `index` of the renderer's value of `pname` (a WebGL 2
     /// `getParameter`), or NaN if it has none.
     fn parameter(&mut self, pname: u32, index: u32) -> f64;
+    /// Enable the renderer's WebGL 2 extension `name` (`getExtension`),
+    /// answering whether it has it (`REQUIRED_EXTENSIONS`).
+    fn extension(&mut self, name: &str) -> bool;
     /// A fence after every command issued so far (WebGL 2 `fenceSync`);
     /// `Err` is a negative errno.
     fn fence_insert(&mut self) -> Result<u32, i32>;
@@ -576,6 +583,7 @@ impl Backend for NullBackend {
         _: i32,
         _: i32,
         _: i32,
+        _: u32,
         _: ReadTarget,
     ) -> Result<(), i32> {
         // Unreachable through the executor (no context can exist), but a
@@ -674,6 +682,9 @@ impl Backend for NullBackend {
     }
     fn parameter(&mut self, _: u32, _: u32) -> f64 {
         f64::NAN
+    }
+    fn extension(&mut self, _: &str) -> bool {
+        false
     }
     // Nothing is ever issued, so every fence has signaled.
     fn fence_insert(&mut self) -> Result<u32, i32> {
@@ -823,6 +834,7 @@ pub enum Call {
         y: i32,
         w: i32,
         h: i32,
+        type_: u32,
         dst: ReadTarget,
     },
     CreateTexture {
@@ -1133,6 +1145,10 @@ pub struct RecordingBackend {
     /// `((pname, index), value)` answers that replace the default.
     pub parameters: Vec<((u32, u32), f64)>,
     pub parameter_queries: usize,
+    /// Extensions the renderer lacks; every other name is enabled.
+    pub missing_extensions: Vec<&'static str>,
+    /// Each name `extension` was asked for, in order.
+    pub extensions_enabled: Vec<alloc::string::String>,
     pub fences_inserted: usize,
     pub fences_deleted: usize,
     pub fence_insert_result: Option<i32>,
@@ -1182,6 +1198,8 @@ impl RecordingBackend {
             guest: Vec::new(),
             parameters: Vec::new(),
             parameter_queries: 0,
+            missing_extensions: Vec::new(),
+            extensions_enabled: Vec::new(),
             fences_inserted: 0,
             fences_deleted: 0,
             fence_insert_result: None,
@@ -1312,6 +1330,7 @@ impl Backend for RecordingBackend {
         y: i32,
         w: i32,
         h: i32,
+        type_: u32,
         dst: ReadTarget,
     ) -> Result<(), i32> {
         self.record(Call::ReadPixels {
@@ -1320,6 +1339,7 @@ impl Backend for RecordingBackend {
             y,
             w,
             h,
+            type_,
             dst,
         })?;
         Ok(())
@@ -1586,5 +1606,9 @@ impl Backend for RecordingBackend {
             .iter()
             .find(|l| (l.pname, l.index) == (pname, index))
             .map_or(f64::NAN, |l| f64::from(l.value))
+    }
+    fn extension(&mut self, name: &str) -> bool {
+        self.extensions_enabled.push(name.into());
+        !self.missing_extensions.contains(&name)
     }
 }

@@ -108,7 +108,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 11;
+const GE_INTERFACE_VERSION = 12;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -304,10 +304,16 @@ export class GpuShell {
       clear_depth: (context: number, depth: number) => b.clearDepth(context >>> 0, depth),
       clear_stencil: (context: number, stencil: number) => b.clearStencil(context >>> 0, stencil),
       get_parameter: (pname: number, index: number) => b.getParameter(pname >>> 0, index >>> 0),
+      extension: (ptr: number, len: number) => {
+        const name = this.#executorBytes(ptr >>> 0, len >>> 0);
+        if (typeof name === "number") return name;
+        return b.extension(new TextDecoder().decode(name.slice())) ? 1 : 0;
+      },
       clear: (context: number, mask: number) => b.clear(context >>> 0, mask >>> 0),
-      read_pixels: (context: number, x: number, y: number, w: number, h: number, seqno: bigint, buffer: number,
-        offset: number, len: number) =>
-        this.#readPixels(context >>> 0, x, y, w, h, BigInt.asUintN(64, seqno), buffer >>> 0, offset >>> 0, len >>> 0),
+      read_pixels: (context: number, x: number, y: number, w: number, h: number, type: number, seqno: bigint,
+        buffer: number, offset: number, len: number) =>
+        this.#readPixels(context >>> 0, x, y, w, h, type >>> 0, BigInt.asUintN(64, seqno), buffer >>> 0, offset >>> 0,
+          len >>> 0),
       create_texture: (context: number, texture: number, target: number) =>
         b.createTexture(context >>> 0, texture >>> 0, target >>> 0),
       destroy_texture: (context: number, texture: number) => b.destroyTexture(context >>> 0, texture >>> 0),
@@ -583,14 +589,16 @@ export class GpuShell {
   /** Read pixels into a fresh buffer and stage it as a readback for
    * entry `buffer` of submission `seqno`, at byte `offset` (ruling G5).
    * The executor has checked the entry holds them. */
-  #readPixels(context: number, x: number, y: number, w: number, h: number, seqno: bigint, buffer: number,
-    offset: number, len: number): number {
+  #readPixels(context: number, x: number, y: number, w: number, h: number, type: number, seqno: bigint,
+    buffer: number, offset: number, len: number): number {
     if (w < 0 || h < 0) return -EINVAL;
-    // The executor hands exactly the bytes the read writes.
-    if (len !== w * h * 4) return -EINVAL;
+    // The executor hands exactly the bytes the read writes: RGBA bytes,
+    // or RGBA floats (FLOAT, stream version 21).
+    if (type !== 0x1401 && type !== 0x1406) return -EINVAL;
+    if (len !== w * h * (type === 0x1406 ? 16 : 4)) return -EINVAL;
     if (len > MAX_READBACK_BYTES) return -ENOMEM;
     const bytes = new Uint8Array(len);
-    const status = this.backend.readPixels(context, x, y, w, h, bytes);
+    const status = this.backend.readPixels(context, x, y, w, h, bytes, type);
     if (status === 0) this.#stage(context, seqno, buffer, offset, bytes);
     return status;
   }

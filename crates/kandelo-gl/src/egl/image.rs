@@ -305,6 +305,16 @@ impl Driver {
             let texture_ok = object_target == GL_TEXTURE_2D && level == 0;
             (desc, texture_ok, kgpu_stream::img::TEXTURE, exec, face_target, level as i32)
         };
+        // A half-float image is no EGLImage (Rust GPU slice 6, Known
+        // gaps): a BO sibling and the executor's image copies are fixed
+        // point, and EGL_KHR_gl_image lets an implementation refuse a
+        // resource it cannot share (EGL_BAD_MATCH).
+        if desc.type_ == crate::gles::GL_HALF_FLOAT_OES
+            || matches!(desc.format, crate::gles::GL_RGBA16F_EXT | crate::gles::GL_RGB16F_EXT)
+        {
+            crate::diag(format_args!("eglCreateImage: half-float GL images are not supported"));
+            return Err(EGL_BAD_MATCH);
+        }
         let mut counter = handle_counter;
         let handle = super::next_handle(&mut counter, super::TAG_SYNC)?;
         self.next_sync = counter;

@@ -153,6 +153,12 @@ gl_tokens! {
     GL_UNSIGNED_SHORT_4_4_4_4 = 0x8033;
     GL_UNSIGNED_SHORT_5_5_5_1 = 0x8034;
     GL_UNSIGNED_SHORT_5_6_5 = 0x8363;
+    // GL_OES_texture_half_float and GL_EXT_color_buffer_half_float.
+    GL_HALF_FLOAT_OES = 0x8D61;
+    GL_RGBA16F_EXT = 0x881A;
+    GL_RGB16F_EXT = 0x881B;
+    GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT = 0x8211;
+    GL_UNSIGNED_NORMALIZED_EXT = 0x8C17;
     GL_VIEWPORT = 0x0BA2;
     GL_COLOR_CLEAR_VALUE = 0x0C22;
     GL_MAX_VIEWPORT_DIMS = 0x0D3A;
@@ -281,6 +287,7 @@ gl_tokens! {
     GL_BYTE = 0x1400;
     GL_SHORT = 0x1402;
     GL_UNSIGNED_SHORT = 0x1403;
+    GL_UNSIGNED_INT = 0x1405;
     GL_FLOAT = 0x1406;
     GL_FIXED = 0x140C;
     GL_NEVER = 0x0200;
@@ -416,8 +423,20 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 /// `GL_OES_EGL_sync` says this client API supports EGL fence syncs
 /// (`EGL_KHR_fence_sync`, slice 5 Task 5): `eglCreateSync` inserts a kgpu
 /// fence into the current context's stream. It adds no GL entry point.
-pub const EXTENSIONS: &CStr =
-    c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image GL_OES_EGL_sync";
+///
+/// `GL_OES_texture_half_float` adds `GL_HALF_FLOAT_OES` images of all five
+/// formats, and `GL_OES_texture_half_float_linear` lets them filter
+/// linearly, which WebGL 2 does for every half-float image.
+/// `GL_EXT_color_buffer_half_float` makes RGBA half-float textures and
+/// `GL_RGBA16F_EXT` and `GL_RGB16F_EXT` renderbuffers color-renderable,
+/// with floating-point clears, blending and reads (Rust GPU slice 6;
+/// stream version 21). WebGL 2 renders to them with
+/// `EXT_color_buffer_float`, which the executor requires of every renderer
+/// (`kgpu_stream::REQUIRED_EXTENSIONS`). It cannot render to RGB16F, so a
+/// framebuffer with an RGB half-float image is
+/// `GL_FRAMEBUFFER_UNSUPPORTED`, which §4.4.5 allows for any combination.
+pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image \
+GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 
@@ -708,6 +727,9 @@ struct PendingRead {
     bpp: usize,
     /// The target was a window surface: the staged rows are reversed.
     flipped: bool,
+    /// The color buffer is floating point: the staging holds RGBA floats
+    /// (16 bytes a pixel), not RGBA8 (`GL_EXT_color_buffer_half_float`).
+    float: bool,
 }
 
 /// The part of a read that lies inside the surface.
@@ -795,8 +817,11 @@ unsafe fn read_pixels_bounded(
         }
         // §2.5, §3.6.2: the formats and types of Tables 3.2 and 3.4 are
         // allowable enums (LUMINANCE and LUMINANCE_ALPHA included, Ruling
-        // S14); any other is GL_INVALID_ENUM.
-        if !kgpu_stream::tex::FORMATS.contains(&format) || !kgpu_stream::tex::TYPES.contains(&type_) {
+        // S14), and so is FLOAT (`GL_EXT_color_buffer_half_float` §4.3.1);
+        // any other is GL_INVALID_ENUM.
+        if !kgpu_stream::tex::FORMATS.contains(&format)
+            || !(kgpu_stream::tex::TYPES.contains(&type_) || type_ == GL_FLOAT)
+        {
             gl.set_error(GL_INVALID_ENUM);
             return None;
         }
@@ -813,14 +838,24 @@ unsafe fn read_pixels_bounded(
             gl.set_error(GL_INVALID_OPERATION);
             return None;
         };
-        if (format, type_) != (GL_RGBA, GL_UNSIGNED_BYTE) && (format, type_) != color {
+        // GL_EXT_color_buffer_half_float §4.3.1: the first pair is RGBA
+        // bytes for a fixed-point buffer and RGBA floats for a
+        // floating-point one; the second is the buffer's own (for a
+        // floating-point buffer, RGBA half floats).
+        let float = color.1 == GL_HALF_FLOAT_OES;
+        let first = if float { (GL_RGBA, GL_FLOAT) } else { (GL_RGBA, GL_UNSIGNED_BYTE) };
+        if (format, type_) != first && (format, type_) != color {
             gl.set_error(GL_INVALID_OPERATION);
             return None;
         }
         if width == 0 || height == 0 {
             return None;
         }
-        let bpp = kgpu_stream::tex::bytes_per_pixel(format, type_).expect("an accepted pair") as usize;
+        let bpp = if type_ == GL_FLOAT {
+            16
+        } else {
+            kgpu_stream::tex::bytes_per_pixel(format, type_).expect("an accepted pair") as usize
+        };
         // Kandelo choices, since GLES leaves both undefined: the driver
         // never hands the kernel address 0, nor a range no wasm32 buffer
         // can have.
@@ -850,7 +885,8 @@ unsafe fn read_pixels_bounded(
             return None;
         }
         let clip = Clip { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-        let bytes = (format, type_) == (GL_RGBA, GL_UNSIGNED_BYTE);
+        let bytes = (format, type_) == (GL_RGBA, GL_UNSIGNED_BYTE) && !float;
+        let src_bpp = if float { 16 } else { 4 };
         // A window surface is stored top row first (slice 5 ruling G9): its
         // rectangle is read at storage y and always staged, and the rows
         // are reversed as they are packed.
@@ -860,7 +896,7 @@ unsafe fn read_pixels_bounded(
             (Buffer::memory(pixels as usize as u64, len as u32, KGPU_ACCESS_WRITE), None)
         } else {
             let mut staging = Vec::new();
-            let staging_len = clip.w as usize * clip.h as usize * 4;
+            let staging_len = clip.w as usize * clip.h as usize * src_bpp;
             if staging.try_reserve_exact(staging_len).is_err() {
                 gl.set_error(GL_OUT_OF_MEMORY);
                 return None;
@@ -888,7 +924,8 @@ unsafe fn read_pixels_bounded(
             c.push(dev, "glReadPixels", command);
         }
         c.call = "glReadPixels";
-        if let Err(errno) = c.cmds.record_read_pixels(dev, (clip.x, storage_y, clip.w, clip.h), target) {
+        let read_type = if float { GL_FLOAT } else { GL_UNSIGNED_BYTE };
+        if let Err(errno) = c.cmds.record_read_pixels(dev, (clip.x, storage_y, clip.w, clip.h), read_type, target) {
             c.fail(dev, "glReadPixels", "submit", errno);
             return None;
         }
@@ -896,7 +933,7 @@ unsafe fn read_pixels_bounded(
         // The read waits for `seqno`, which retires the throttled
         // submission too (as `finish`).
         let _ = c.cmds.take_throttle();
-        Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging, stride: stride as usize, format, type_, bpp, flipped })
+        Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging, stride: stride as usize, format, type_, bpp, flipped, float })
     })
     .flatten();
     let Some(read) = pending else { return };
@@ -914,7 +951,8 @@ unsafe fn read_pixels_bounded(
         return;
     }
     if let Some((staging, clip)) = read.staging {
-        let row = clip.w as usize * 4;
+        let src_bpp = if read.float { 16 } else { 4 };
+        let row = clip.w as usize * src_bpp;
         for j in 0..clip.h as usize {
             // Flipped, staging row j is GL row clip.y + clip.h - 1 - j.
             let gl_row = if read.flipped { clip.h as usize - 1 - j } else { j };
@@ -925,6 +963,21 @@ unsafe fn read_pixels_bounded(
             // lies inside the requested one.
             let dst = unsafe { core::slice::from_raw_parts_mut(pixels.add(offset), clip.w as usize * read.bpp) };
             let src = &staging[j * row..(j + 1) * row];
+            if read.float {
+                // Floating point is not modified (§4.3.1): RGBA floats as
+                // they are, or rounded to the nearest half.
+                for (px, out) in src.chunks_exact(16).zip(dst.chunks_exact_mut(read.bpp)) {
+                    if read.type_ == GL_FLOAT {
+                        out.copy_from_slice(px);
+                    } else {
+                        for (c, half) in px.chunks_exact(4).zip(out.chunks_exact_mut(2)) {
+                            let v = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                            half.copy_from_slice(&kgpu_stream::tex::f32_to_half(v).to_le_bytes());
+                        }
+                    }
+                }
+                continue;
+            }
             for (px, out) in src.chunks_exact(4).zip(dst.chunks_exact_mut(read.bpp)) {
                 format::pack_rgba8(px, read.format, read.type_, out);
             }

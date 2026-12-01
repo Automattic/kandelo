@@ -110,6 +110,9 @@ const GL = {
   UNSIGNED_SHORT_5_6_5: 0x8363,
   UNSIGNED_SHORT_4_4_4_4: 0x8033,
   UNSIGNED_SHORT_5_5_5_1: 0x8034,
+  /** WebGL 2's HALF_FLOAT, as the executor lowers HALF_FLOAT_OES. */
+  HALF_FLOAT: 0x140b,
+  FLOAT: 0x1406,
   COPY_WRITE_BUFFER: 0x8f37,
   COPY_READ_BUFFER: 0x8f36,
   ARRAY_BUFFER: 0x8892,
@@ -220,7 +223,8 @@ export interface KgpuGl {
   clearStencil(stencil: number): void;
   clear(mask: number): void;
   getParameter(name: number): unknown;
-  readPixels(x: number, y: number, w: number, h: number, format: number, type: number, out: Uint8Array): void;
+  getExtension(name: string): unknown;
+  readPixels(x: number, y: number, w: number, h: number, format: number, type: number, out: ArrayBufferView): void;
   getError(): number;
   isContextLost(): boolean;
   fenceSync(condition: number, flags: number): unknown;
@@ -891,8 +895,9 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   };
   /** WebGL 2 takes 16-bit packed pixels only as a Uint16Array. */
   const typed = (pixels: Uint8Array, type: number): ArrayBufferView => {
+    // Half floats are 16-bit elements too (stream version 21).
     const packed = type === GL.UNSIGNED_SHORT_5_6_5 || type === GL.UNSIGNED_SHORT_4_4_4_4
-      || type === GL.UNSIGNED_SHORT_5_5_5_1;
+      || type === GL.UNSIGNED_SHORT_5_5_5_1 || type === GL.HALF_FLOAT;
     if (!packed) return pixels;
     // The shell hands each upload in a buffer of its own, at offset 0.
     return new Uint16Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >> 1);
@@ -1428,10 +1433,16 @@ void main() {
       // that disagrees refuses the clear, which the run check reports.
       return 0;
     },
-    readPixels(context, x, y, w, h, out) {
+    readPixels(context, x, y, w, h, out, type = GL.UNSIGNED_BYTE) {
       if (!target(context)) return -ENOENT;
       gl.pixelStorei(GL.PACK_ALIGNMENT, 4);
-      gl.readPixels(x, y, w, h, GL.RGBA, GL.UNSIGNED_BYTE, out);
+      // A floating-point color buffer reads as RGBA floats (WebGL 2 with
+      // EXT_color_buffer_float), into the same fresh buffer seen as floats.
+      if (type === GL.FLOAT) {
+        gl.readPixels(x, y, w, h, GL.RGBA, GL.FLOAT, new Float32Array(out.buffer, out.byteOffset, out.byteLength >> 2));
+      } else {
+        gl.readPixels(x, y, w, h, GL.RGBA, GL.UNSIGNED_BYTE, out);
+      }
       // The executor checks the run before it uses the read.
       return 0;
     },
@@ -2264,6 +2275,9 @@ ${fragment}`);
       const frame = taken;
       taken = null;
       return frame;
+    },
+    extension(name) {
+      return gl.getExtension(name) !== null;
     },
     getParameter(pname, index) {
       const value = gl.getParameter(pname);

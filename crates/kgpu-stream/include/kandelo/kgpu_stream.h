@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x14u)
+#define KGPU_STREAM_VERSION (0x15u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_STREAM_MAX_RECORDS (0x4000u)
 #define KGPU_OP_VIEWPORT (1u)
@@ -112,10 +112,12 @@ struct __attribute__((packed)) kgpu_record_header {
 struct __attribute__((packed)) kgpu_viewport { int32_t x, y, w, h; };
 struct __attribute__((packed)) kgpu_clear_color { float r, g, b, a; };
 struct __attribute__((packed)) kgpu_clear { uint32_t mask; };
-/* RGBA8 into entry `buffer` of the submission's buffer table. */
+/* Into entry `buffer` of the submission's buffer table: RGBA8 for
+ * `type` 0x1401 (UNSIGNED_BYTE), RGBA floats for 0x1406 (FLOAT,
+ * a floating-point color buffer; stream version 21). */
 struct __attribute__((packed)) kgpu_read_pixels {
 	int32_t x, y, w, h;
-	uint32_t buffer;
+	uint32_t type, buffer;
 };
 /* A nonzero name unique in the context; 1..KGPU_MAX_SURFACE_DIM each way;
  * depth/stencil bits 0/0, 24/0 or 24/8; reserved zero. */
@@ -259,7 +261,7 @@ _Static_assert(sizeof(struct kgpu_record_header) == 8, "kgpu_record_header ABI s
 _Static_assert(sizeof(struct kgpu_viewport) == 16, "kgpu_viewport ABI size");
 _Static_assert(sizeof(struct kgpu_clear_color) == 16, "kgpu_clear_color ABI size");
 _Static_assert(sizeof(struct kgpu_clear) == 4, "kgpu_clear ABI size");
-_Static_assert(sizeof(struct kgpu_read_pixels) == 20, "kgpu_read_pixels ABI size");
+_Static_assert(sizeof(struct kgpu_read_pixels) == 24, "kgpu_read_pixels ABI size");
 _Static_assert(sizeof(struct kgpu_surface_create) == 16, "kgpu_surface_create ABI size");
 _Static_assert(sizeof(struct kgpu_surface_destroy) == 4, "kgpu_surface_destroy ABI size");
 _Static_assert(sizeof(struct kgpu_surface_bind) == 4, "kgpu_surface_bind ABI size");
