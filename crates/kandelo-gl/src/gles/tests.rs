@@ -2349,7 +2349,7 @@ fn loss_diagnostic_names_executor_errno() {
     assert_eq!(g.dev.log().iter().filter(|c| matches!(c, Call::Status { .. })).count(), 1);
     for (errno, line) in [
         (-12, "glFinish: GPU context lost: ENOMEM (out of GPU memory)"),
-        (-95, "glFinish: GPU context lost: EOPNOTSUPP (renderer below limits)"),
+        (-95, "glFinish: GPU context lost: EOPNOTSUPP (renderer below limits or missing a required WebGL 2 extension)"),
         (-5, "glFinish: GPU context lost: EIO (renderer lost or device reset)"),
         (-13, "glFinish: GPU context lost: EACCES (unlisted BO (driver defect))"),
     ] {

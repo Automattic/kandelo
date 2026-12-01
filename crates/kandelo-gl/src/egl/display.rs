@@ -16,10 +16,13 @@
 //! kgpu context, waits for an empty submission on it, and destroys it. A
 //! machine without a renderer answers the create `-ENODEV`, a task outside
 //! a memory group `-EOPNOTSUPP`, and either leaves EGL uninitialized,
-//! truthfully, with one diagnostic naming the boundary. The wait is what learns that the renderer refused the
-//! context: the executor refuses every context of a renderer that cannot
-//! meet the driver's fixed limits (`kgpu_stream::REQUIRED_LIMITS`, answered
-//! `ENOTSUP`), and the kernel reports that loss to the wait as `-EIO`, so
+//! truthfully, with one diagnostic naming the boundary. The wait is what
+//! learns that the renderer refused the context: the executor refuses
+//! every context of a renderer that cannot meet the driver's fixed limits
+//! (`kgpu_stream::REQUIRED_LIMITS`) or lacks a required WebGL 2 extension
+//! (`kgpu_stream::REQUIRED_EXTENSIONS`), answered `ENOTSUP` with a host
+//! diagnostic naming which, and the kernel reports that loss to the wait
+//! as `-EIO`, so
 //! eglInitialize fails with one diagnostic rather than every later context
 //! being lost at its first wait.
 

@@ -1591,6 +1591,8 @@ pub struct Executor<B: Backend> {
     device_fault: bool,
     /// The renderer has been found to meet `REQUIRED_LIMITS`.
     limits_met: bool,
+    /// The renderer's shortfall has been said once (`check_limits`).
+    limits_reported: bool,
     /// The bytes every live context's tables are accounted at (Ruling F9).
     persistent: usize,
     /// `PERSISTENT_CEILING`, lower in tests.
@@ -1644,6 +1646,7 @@ impl<B: Backend> Executor<B> {
             immediate: Vec::new(),
             device_fault: false,
             limits_met: false,
+            limits_reported: false,
             persistent: 0,
             ceiling: PERSISTENT_CEILING,
             bos: BTreeMap::new(),
@@ -2427,12 +2430,32 @@ impl<B: Backend> Executor<B> {
             return Ok(());
         }
         // Each required extension is enabled (WebGL 2 `getExtension`) as
-        // it is asked for, before the context's first work.
-        let met = REQUIRED_LIMITS
-            .iter()
-            .all(|limit| limit.met_by(self.backend.parameter(limit.pname, limit.index)))
-            && REQUIRED_EXTENSIONS.iter().all(|name| self.backend.extension(name));
-        if !met {
+        // it is asked for, before the context's first work. What is
+        // missing is said once, by name (half-float review m2): a limit
+        // and an extension are different remedies.
+        let below = REQUIRED_LIMITS.iter().find_map(|limit| {
+            let have = self.backend.parameter(limit.pname, limit.index);
+            (!limit.met_by(have)).then_some((limit.pname, limit.index, have))
+        });
+        let missing = if below.is_none() {
+            REQUIRED_EXTENSIONS.iter().find(|name| !self.backend.extension(name)).copied()
+        } else {
+            None
+        };
+        if below.is_some() || missing.is_some() {
+            if !self.limits_reported {
+                self.limits_reported = true;
+                let message = match (below, missing) {
+                    (Some((pname, index, have)), _) => {
+                        alloc::format!("kgpu: the renderer is below limit {pname:#x}[{index}] (has {have})")
+                    }
+                    (_, Some(name)) => {
+                        alloc::format!("kgpu: the renderer lacks the WebGL 2 extension {name}, which kgpu requires")
+                    }
+                    _ => unreachable!(),
+                };
+                self.backend.diag(&message);
+            }
             self.backend.destroy_context(context);
             return Err(ENOTSUP);
         }

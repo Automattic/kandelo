@@ -246,7 +246,7 @@ fn loss_meaning(errno: i32) -> &'static str {
     match -errno {
         EPROTO => "driver defect",
         ENOMEM => "out of GPU memory",
-        ENOTSUP => "renderer below limits",
+        ENOTSUP => "renderer below limits or missing a required WebGL 2 extension",
         EIO => "renderer lost or device reset",
         EACCES => "unlisted BO (driver defect)",
         _ => "unexpected executor error",

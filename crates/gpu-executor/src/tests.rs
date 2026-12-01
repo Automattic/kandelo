@@ -5535,6 +5535,10 @@ fn renderer_without_ext_color_buffer_float_refuses_contexts() {
     let mut exec = Executor::new(backend);
     assert_eq!(create(&mut exec, 7), completion(CompletionKind::ContextLost, 7, 0, ENOTSUP));
     assert_eq!(exec.backend().calls, [Call::CreateContext { context: 7 }, Call::DestroyContext { context: 7 }]);
+    // The refusal names the extension, once (half-float review m2).
+    create(&mut exec, 8);
+    assert_eq!(exec.backend().diags,
+        ["kgpu: the renderer lacks the WebGL 2 extension EXT_color_buffer_float, which kgpu requires".to_string()]);
     // A renderer that has it enables it before the first context's work,
     // once.
     let mut exec = recording();

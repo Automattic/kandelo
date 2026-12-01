@@ -471,7 +471,7 @@ describe('kandelo-gl on the kgpu host', () => {
     // (ENOTSUP) and the probe's wait sees the context lost.
     const r = await scenario('run', 'webgl2', { program: '/bin/kgpu-egl-clear', stderr: 'any', double: '?limits=low' });
     // The driver asks the kernel why (ruling G6) and names the executor's errno.
-    expect(r.stderr).toBe('kandelo-gl: eglInitialize: GPU context lost: EOPNOTSUPP (renderer below limits)\n');
+    expect(r.stderr).toBe('kandelo-gl: eglInitialize: GPU context lost: EOPNOTSUPP (renderer below limits or missing a required WebGL 2 extension)\n');
     expect(r.stdout).toBe('kgpu-egl-clear: eglInitialize failed: 0x3001\n');
     expect(r.code).toBe(1);
     expect(r.status.resets).toBe(0);
