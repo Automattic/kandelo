@@ -9,7 +9,7 @@ import {
   type KmsDisplayHandle,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { stopDeviceOwner } from "../../../../../web-libs/kandelo-session/src/device-owner";
-import { kmsClientToModePixel, kmsPointerGeometry } from "../../../../../web-libs/kandelo-session/src/kms-pointer";
+import { formatKmsGeometry, kmsClientToModePixel, kmsPointerGeometry } from "../../../../../web-libs/kandelo-session/src/kms-pointer";
 import { describeClipboardPasteFailure } from "../../../../../web-libs/kandelo-session/src/clipboard-paste";
 import { injectChunkedMouseMotion, type MouseEventSink } from "@host/framebuffer/browser-controls";
 import { pointerButtons } from "@host/input/pointer-buttons";
@@ -68,6 +68,9 @@ interface KmsStats {
    *  kgpu GPU worker's presenter (a kgpu display machine), 0 = nothing
    *  painting this canvas. See kms-status.ts. */
   renderer: number;
+  /** The pointer geometry Rust published (`formatKmsGeometry`), shown on
+   * the surface as `data-kms-geometry` so specs can aim at mode pixels. */
+  geometry: string;
 }
 
 const ZERO_STATS: KmsStats = {
@@ -80,6 +83,7 @@ const ZERO_STATS: KmsStats = {
   presentCount: 0,
   lastFrameUs: 0,
   renderer: 0,
+  geometry: "",
 };
 
 export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PRIMARY_CRTC, onDockControlsChange, onOwnerChange, activityTerminalPath }) => {
@@ -483,6 +487,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
         presentCount: Atomics.load(s, 0),
         lastFrameUs: Atomics.load(s, 6),
         renderer: s.length > 7 ? Atomics.load(s, 7) : 0,
+        geometry: formatKmsGeometry(kmsPointerGeometry(s)),
       });
     };
     tick();
@@ -549,6 +554,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
   return (
     <div className="kmodeset-surface" data-kms-owner-pid={stats.ownerPid ?? 0}
       data-kms-present-count={stats.presentCount}
+      data-kms-geometry={stats.geometry}
       data-drag-active={exchangeDrop.dragActive ? "true" : "false"}
       {...exchangeDrop.handlers}>
       <ExchangeDropOverlay active={exchangeDrop.dragActive} refused={exchangeDrop.refused} testId="kms-exchange-dropzone" />

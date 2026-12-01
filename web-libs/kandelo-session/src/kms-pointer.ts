@@ -59,3 +59,42 @@ export function kmsClientToModePixel(
     y: clamp(((frameY - viewport.y) * mode.height) / viewport.height, mode.height - 1),
   };
 }
+
+/** The client point at the centre of mode pixel (`x`, `y`): the inverse
+ * of `kmsClientToModePixel` for a canvas laid out in `rect`. Specs use it
+ * to aim at a program's own pixels through the published geometry. */
+export function kmsModePixelToClient(
+  rect: { left: number; top: number; width: number; height: number },
+  geometry: KmsPointerGeometry,
+  x: number,
+  y: number,
+): { x: number; y: number } {
+  const { frame, mode, viewport } = geometry;
+  const scale = Math.min(rect.width / frame.width, rect.height / frame.height);
+  const frameX = viewport.x + ((x + 0.5) * viewport.width) / mode.width;
+  const frameY = viewport.y + ((y + 0.5) * viewport.height) / mode.height;
+  return {
+    x: rect.left + (rect.width - frame.width * scale) / 2 + frameX * scale,
+    y: rect.top + (rect.height - frame.height * scale) / 2 + frameY * scale,
+  };
+}
+
+/** The geometry as the KMS pane publishes it on its surface
+ * (`data-kms-geometry`: frame, mode and viewport, eight integers), or null
+ * before the first frame. */
+export function formatKmsGeometry(geometry: KmsPointerGeometry | null): string {
+  if (geometry === null) return "";
+  const { frame, mode, viewport } = geometry;
+  return [frame.width, frame.height, mode.width, mode.height, viewport.x, viewport.y, viewport.width, viewport.height]
+    .join(" ");
+}
+
+export function parseKmsGeometry(text: string | null): KmsPointerGeometry | null {
+  const v = (text ?? "").trim().split(/\s+/).map(Number);
+  if (v.length !== 8 || !v.every(Number.isInteger)) return null;
+  return {
+    frame: { width: v[0]!, height: v[1]! },
+    mode: { width: v[2]!, height: v[3]! },
+    viewport: { x: v[4]!, y: v[5]!, width: v[6]!, height: v[7]! },
+  };
+}

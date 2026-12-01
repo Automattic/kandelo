@@ -9,6 +9,7 @@
 // what slice 6 promises: the program starts and presents on kgpu. What it
 // finds after the first frame is recorded in
 // docs/measurements/2026-12-01-kgpu-demos-smoke.md, not fixed here.
+import { kmsModePixelToClient, parseKmsGeometry, type KmsPointerGeometry } from "../../../web-libs/kandelo-session/src/kms-pointer";
 import { test } from "./support/persistent-page";
 import { setInternalsOpen } from "./support/dock";
 import { expect, type Locator, type Page } from "../playwright-test";
@@ -144,17 +145,43 @@ const INPUTS: Record<string, Input> = {
     await expect(page.getByRole("button", { name: "Terminal", exact: true }))
       .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
   },
-  // A click on the main menu's Client Options entry opens its dialog. The
-  // menu sits at the mode's bottom right (kandelo-freeciv.spec.ts
-  // `menuPosition`), and the status line names the mode.
+  // A click on the main menu's Options entry opens its dialog. Both the
+  // click and the check aim at Freeciv's own pixels through the geometry
+  // the pane publishes from Rust (Task 4 review m2): the entry 100 px left
+  // of the mode's right edge and 55 px above its bottom
+  // (kandelo-freeciv.spec.ts `menuPosition`), and the centred dialog's
+  // light titlebar 148 mode px above the mode's centre, between its
+  // "Options" title and its close button (observed on Firefox at 852x480,
+  // 2026-12-01).
   freeciv: async (page, canvas) => {
-    const before = await sinkPixels(canvas);
-    const [, w, h] = (await controls(page).innerText()).match(/(\d+)×(\d+)/)!;
+    const geometry = async () => {
+      let parsed: KmsPointerGeometry | null = null;
+      await expect.poll(async () => (parsed = parseKmsGeometry(await surface(page).getAttribute("data-kms-geometry"))) !== null)
+        .toBe(true);
+      return parsed!;
+    };
+    const g = await geometry();
+    const titlebar = () => canvas.evaluate((element: HTMLCanvasElement, at: number[]) => {
+      // Mode pixels [x0, x0 + 100) of row y, through the published
+      // viewport into the frame the canvas holds.
+      const [x0, y, fw, mw, mh, vx, vy, vw, vh] = at as [number, number, number, number, number, number, number, number, number];
+      const sx = element.width / fw;
+      const context = new OffscreenCanvas(100, 1).getContext("2d")!;
+      context.drawImage(element, (vx + x0 * vw / mw) * sx, (vy + y * vh / mh) * sx, 100 * vw / mw * sx, sx, 0, 0, 100, 1);
+      const pixels = context.getImageData(0, 0, 100, 1).data;
+      let light = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i]! > 220 && pixels[i + 1]! > 210 && pixels[i + 2]! > 180) light++;
+      }
+      return light;
+    }, [g.mode.width / 2 - 40, g.mode.height / 2 - 148, g.frame.width, g.mode.width, g.mode.height,
+      g.viewport.x, g.viewport.y, g.viewport.width, g.viewport.height]);
+    expect(await titlebar()).toBeLessThan(95);
     const box = (await canvas.boundingBox())!;
-    const width = Number(w), height = Number(h);
-    await page.mouse.click(box.x + box.width * (width - 100) / width, box.y + box.height * (height - 55) / height);
-    await expect.poll(async () => changed(before, await sinkPixels(canvas)),
-      { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(16);
+    const at = kmsModePixelToClient({ left: box.x, top: box.y, width: box.width, height: box.height }, g,
+      g.mode.width - 100, g.mode.height - 55);
+    await page.mouse.click(at.x, at.y);
+    await expect.poll(titlebar, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThanOrEqual(95);
   },
   // The pointer moves ScummVM's cursor and highlights the launcher's
   // buttons under it; a click lands in the game list.
@@ -215,7 +242,10 @@ for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
     const status = await controls(page).innerText();
     info.annotations.push({ type: "status", description: status.replace(/\s+/g, " ") });
 
-    // The program is a member of the machine's memory group.
+    // The machine's memory group admits a process. This is a group-wide
+    // counter, not this program by name (no page surface lists a group's
+    // participants); that the presenting program is a member follows from
+    // the kgpu frames above, since kgpu serves only group members (H2).
     expect(await groupProcesses(page)).toBeGreaterThan(0);
     const workersBefore = gpuWorkers(page);
     info.annotations.push({ type: "gpu-workers-visible", description: String(workersBefore) });

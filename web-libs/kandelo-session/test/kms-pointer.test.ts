@@ -4,7 +4,9 @@
 // numbers below are crates/gpu-executor `letterbox` results for the
 // sizes named, so a page point maps to the mode pixel under it.
 import { describe, expect, it } from "vitest";
-import { kmsClientToModePixel, kmsPointerGeometry } from "../src/kms-pointer";
+import {
+  formatKmsGeometry, kmsClientToModePixel, kmsModePixelToClient, kmsPointerGeometry, parseKmsGeometry,
+} from "../src/kms-pointer";
 
 /** A stats view with the frame size and, if given, the mode and its rectangle. */
 function stats(frame: [number, number], mode?: [number, number], viewport?: [number, number, number, number]): Int32Array {
@@ -68,3 +70,22 @@ describe("kms pointer geometry", () => {
     expect(kmsClientToModePixel({ left: 0, top: 0, width: 0, height: 10 }, g, 0, 0)).toBeNull();
   });
 });
+
+describe("mode pixel to client point (Task 4 review m2)", () => {
+  it("inverts kmsClientToModePixel through a letterbox, and round-trips its published form", () => {
+    // A 1024x768 mode letterboxed into a 1920x1080 frame (Rust's
+    // letterbox: [256, 0, 1440, 1080]), shown in a 960x600 canvas.
+    const geometry = { frame: { width: 1920, height: 1080 }, mode: { width: 1024, height: 768 },
+      viewport: { x: 256, y: 0, width: 1440, height: 1080 } };
+    const rect = { left: 10, top: 20, width: 960, height: 600 };
+    for (const [x, y] of [[0, 0], [1023, 767], [924, 713], [512, 100]] as const) {
+      const at = kmsModePixelToClient(rect, geometry, x, y);
+      const back = kmsClientToModePixel(rect, geometry, at.x, at.y)!;
+      expect([Math.floor(back.x), Math.floor(back.y)]).toEqual([x, y]);
+    }
+    expect(parseKmsGeometry(formatKmsGeometry(geometry))).toEqual(geometry);
+    expect(parseKmsGeometry("")).toBeNull();
+    expect(formatKmsGeometry(null)).toBe("");
+  });
+});
+
