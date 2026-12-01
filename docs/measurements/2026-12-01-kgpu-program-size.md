@@ -11,7 +11,8 @@ deployments may serve other encodings).
 - **After:** the package outputs that `./run.sh partial shell modeset
   sdl2-demo freeciv-browser-bundle scummvm-static` published into
   `local-binaries/source-only-v1/programs/wasm32/` (modeset rev 3,
-  sdl2-demo rev 3, freeciv rev 29, scummvm-static rev 5).
+  sdl2-demo rev 3, freeciv rev 29, scummvm-static rev 5), with the
+  driver at `db9d6013e2` (half-float support included).
 - **Before:** old-stack builds still in the package cache
   (`~/.cache/kandelo/programs/`). They are not the immediately previous
   revisions for Freeciv and ScummVM: freeciv rev 24 and scummvm-static rev 2
@@ -27,22 +28,22 @@ deployments may serve other encodings).
 
 | Output | Before (B) | Before gzip | After (B) | After gzip | Change (gzip) |
 |---|---:|---:|---:|---:|---:|
-| `modeset/modeset.wasm` | 175,734 | 70,080 | 706,448 | 283,863 | +213,783 |
-| `modeset/modeset-shared.zip` | — | — | 300,642 | 300,734 | new |
-| `sdl2-demo/sdl2.wasm` | 2,282,509 | 808,533 | 2,339,932 | 783,625 | −24,908 |
-| `sdl2-demo/sdl2-shared.zip` | — | — | 819,232 | 801,661 | new |
-| `freeciv/freeciv-sdl2.wasm` | 16,978,424 | 5,219,818 | 17,512,355 | 5,448,528 | +228,710 |
-| `freeciv/freeciv-server.wasm` | 9,157,476 | 3,113,224 | 9,152,042 | 3,112,100 | −1,124 (no GL) |
-| `freeciv/freeciv-client-shared.zip` | — | — | 5,710,560 | 5,621,619 | — |
-| `scummvm-static/scummvm-static.wasm` | 28,704,780 | 8,177,820 | 30,054,732 | 8,577,478 | +399,658 |
-| `scummvm-static/scummvm-static-shared.zip` | — | — | 8,968,468 | 8,843,744 | — |
+| `modeset/modeset.wasm` | 175,734 | 70,080 | 707,413 | 284,056 | +213,976 |
+| `modeset/modeset-shared.zip` | — | — | 300,939 | 301,034 | new |
+| `sdl2-demo/sdl2.wasm` | 2,282,509 | 808,533 | 2,345,552 | 786,183 | −22,350 |
+| `sdl2-demo/sdl2-shared.zip` | — | — | 821,562 | 803,934 | new |
+| `freeciv/freeciv-sdl2.wasm` | 16,978,424 | 5,219,818 | 17,522,149 | 5,453,994 | +234,176 |
+| `freeciv/freeciv-server.wasm` | 9,157,476 | 3,113,224 | 9,152,042 | 3,112,099 | −1,125 (no GL) |
+| `freeciv/freeciv-client-shared.zip` | — | — | 5,713,585 | 5,624,355 | — |
+| `scummvm-static/scummvm-static.wasm` | 28,704,780 | 8,177,820 | 30,065,044 | 8,581,577 | +403,757 |
+| `scummvm-static/scummvm-static-shared.zip` | — | — | 8,971,670 | 8,845,630 | — |
 
 ## Reading
 
 - The driver (GLSL front end, GLES state, EGL, the kgpu stream encoder)
   adds roughly 0.2–0.4 MB gzip to a GL program that uses a broad set of
   entry points. modeset, a small C program, grows about fourfold.
-- The SDL2 playground shrinks slightly (about 25 KB gzip). Where the old
+- The SDL2 playground shrinks slightly (about 22 KB gzip). Where the old
   stack's share went was not investigated.
 - freeciv-server links no GL, so it is unchanged within noise.
 - The Freeciv and ScummVM before rows are older revisions (see Method); the
