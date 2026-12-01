@@ -7,9 +7,12 @@
 # --stack picks the GL stack under test (tests/graphics/cts-plan.mjs,
 # CTS_STACKS). `legacy` (the default) is the graphics-cts package on the
 # SDK's EGL/GLESv2 in process workers. `kgpu` is graphics-cts-kgpu: GLES2
-# and EGL on the Rust driver (crates/kandelo-gl), converted for and run in a
-# trusted memory group with the kgpu GPU worker, browsers only. Its EGL runs
-# on a kgpu display machine (apps/browser-demos/test/graphics-cts-suite.run.ts).
+# and EGL on the Rust driver (crates/kandelo-gl), browsers only, on a kgpu
+# display machine (apps/browser-demos/test/graphics-cts-suite.run.ts). The
+# runner launches each executable with executionBackend "memory-group", so
+# the kernel runs the package's grouped output (its -shared.zip), and fails
+# a run whose process is not a group participant. GLES2 renders into
+# hidden 512x512 GBM windows.
 #
 # selector: all (default), a top-level group (functional, info, ...), a
 # family (functional.fbo or dEQP-GLES2.functional.fbo), a group below a
@@ -23,6 +26,8 @@
 #   KANDELO_CTS_CASE_MS      time from one dEQP "Test case" line to the next (default 600000)
 #   KANDELO_CTS_MAX_ATTEMPTS resumes per chunk after attributed crashes (default 8)
 #   KANDELO_CTS_STRICT=1     same as --strict
+#   KANDELO_CTS_KGPU_SURFACE window (default) or pbuffer: --stack kgpu GLES2's surfaces;
+#                            pbuffer keeps Rust GPU slice 5's surfaceless pbuffers, for comparison
 #   KANDELO_GL_AUDIT         record|fatal: run with the test-only GL native-divergence audit
 #                            (docs/graphics/conformance-testing.md); records go to <host>/gl-audit/
 # Writes plan.json, <host>/<chunk>.json, <host>/qpa/*.qpa, summary.json and
@@ -58,6 +63,14 @@ case "$stack" in legacy|kgpu) ;; *) usage ;; esac
 # translation; the kgpu stack has no such layer to audit.
 if [[ "$stack" == kgpu && -n "${KANDELO_GL_AUDIT:-}" ]]; then
     echo "KANDELO_GL_AUDIT applies to the legacy stack only." >&2
+    exit 2
+fi
+# The kgpu GLES2 surface switch (tests/graphics/cts-guest.ts, ctsKgpuSurface).
+case "${KANDELO_CTS_KGPU_SURFACE:-window}" in window|pbuffer) ;; *)
+    echo "KANDELO_CTS_KGPU_SURFACE must be window or pbuffer." >&2; exit 2 ;;
+esac
+if [[ "$stack" != kgpu && -n "${KANDELO_CTS_KGPU_SURFACE:-}" ]]; then
+    echo "KANDELO_CTS_KGPU_SURFACE applies to the kgpu stack only." >&2
     exit 2
 fi
 stack_label=""

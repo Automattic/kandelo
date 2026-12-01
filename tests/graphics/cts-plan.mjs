@@ -42,11 +42,13 @@ export const CTS_SUITES = Object.freeze({
  *
  * `legacy` is the graphics-cts package on the SDK's EGL/GLESv2 and the GBM
  * platform, in ordinary process workers. `kgpu` is the graphics-cts-kgpu
- * package, linked to the Rust driver (crates/kandelo-gl): GLES2 on the
- * surfaceless/pbuffer platform, and EGL (Rust GPU slice 5 Task 11) on the
- * GBM platform of a kgpu display machine. Its executables are converted
- * for, and run in, a trusted memory group with the kgpu GPU worker, and
- * only a browser has a real renderer for them (slice 3 plan, D4). */
+ * package, linked to the Rust driver (crates/kandelo-gl), on the GBM
+ * platform of a kgpu display machine (GLES2 in hidden GBM windows since
+ * Rust GPU slice 6, EGL since slice 5 Task 11). Each ordinary executable
+ * has the package's grouped output (`grouped`, a `shared_memory_from`
+ * ZIP holding `program.wasm`), which runs in a trusted memory group with
+ * the kgpu GPU worker; only a browser has a real renderer for them
+ * (slice 3 plan, D4). */
 export const CTS_STACKS = Object.freeze({
   legacy: Object.freeze({ suites: Object.freeze(["gles2", "egl"]), hosts: null }),
   kgpu: Object.freeze({
@@ -55,6 +57,10 @@ export const CTS_STACKS = Object.freeze({
     programs: Object.freeze({
       gles2: "programs/wasm32/graphics-cts-kgpu/deqp-gles2.wasm",
       egl: "programs/wasm32/graphics-cts-kgpu/deqp-egl.wasm",
+    }),
+    grouped: Object.freeze({
+      gles2: "programs/wasm32/graphics-cts-kgpu/deqp-gles2-shared.zip",
+      egl: "programs/wasm32/graphics-cts-kgpu/deqp-egl-shared.zip",
     }),
     data: "programs/wasm32/graphics-cts-kgpu/data.zip",
   }),

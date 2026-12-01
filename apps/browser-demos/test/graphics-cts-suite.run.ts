@@ -11,13 +11,16 @@
  *
  * The plan's stack (tests/graphics/cts-plan.mjs, CTS_STACKS) picks the
  * machine. `legacy` attaches the WebGL2 KMS renderer and runs dEQP in an
- * ordinary process worker. `kgpu` boots as apps/browser-demos/test/
- * kgpu-egl-clear.spec.ts does: a trusted memory group and the kgpu GPU
- * worker's executor, with the grouped executable spawned on the
- * memory-group backend. dEQP-EGL on kgpu also needs a kgpu display machine
- * (`gpuDisplay`, as kgpu-egl-gbm.spec.ts boots), so its GBM windows are
- * kgpu BOs; the page attaches the display sink to a canvas, which shows
- * nothing unless a case scans a buffer out.
+ * ordinary process worker. `kgpu` (Rust GPU slice 6 ruling H8) boots a
+ * kgpu display machine (`gpuDisplay`, as kgpu-egl-gbm.spec.ts boots) with
+ * a trusted memory group and the GPU worker's executor, so dEQP's GBM
+ * windows are kgpu BOs; the page attaches the display sink to a canvas,
+ * which shows nothing unless a case scans a buffer out. It launches the
+ * ordinary executable's path with executionBackend "memory-group", as the
+ * app launches any grouped program: the kernel runs the package's grouped
+ * output that the guest image holds for it (tests/graphics/cts-guest.ts).
+ * A launched process that is not a group participant is an
+ * infrastructure error: its chunk is Missing and this test fails.
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -27,8 +30,8 @@ import { chunkFileName } from "../../../tests/graphics/cts-plan.mjs";
 import { runChunk } from "../../../tests/graphics/cts-accounting.mjs";
 import { ctsAttemptCeilingMs, ctsChunkTimeoutMs, ctsDeadlineConfig, CtsHostDeadlineError, MAX_TIMER_MS,
   withCtsHostDeadline, watchCtsPageLiveness } from "../../../tests/graphics/cts-progress.mjs";
-import { buildCtsGuest, ctsArguments, ctsCaselist, ctsNeedsKgpuDisplay, CTS_CASELIST_PATH, CTS_KGPU_GROUP_PAGES,
-  CTS_QPA_MAX_BYTES, CTS_QPA_PATH, type CtsGuest } from "../../../tests/graphics/cts-guest";
+import { assertCtsGroupParticipant, buildCtsGuest, ctsArguments, ctsCaselist, ctsNeedsKgpuDisplay, CTS_CASELIST_PATH,
+  CTS_KGPU_GROUP_PAGES, CTS_QPA_MAX_BYTES, CTS_QPA_PATH, type CtsGuest } from "../../../tests/graphics/cts-guest";
 
 const planPath = process.env.KANDELO_CTS_PLAN, outDir = process.env.KANDELO_CTS_OUT;
 if (!planPath || !outDir) throw new Error("KANDELO_CTS_PLAN and KANDELO_CTS_OUT are set by scripts/run-graphics-cts.sh");
@@ -45,6 +48,8 @@ if (glAudit !== undefined && glAudit !== "record" && glAudit !== "fatal") {
 const GL_AUDIT_RECORDS_PER_ATTEMPT = 20_000;
 const deadlines = ctsDeadlineConfig();
 const kgpuDisplay = ctsNeedsKgpuDisplay(plan.suite, stack);
+// Read once, so a bad KANDELO_CTS_KGPU_SURFACE fails before any chunk.
+const args = ctsArguments(plan.suite, stack);
 let guestPromise: Promise<CtsGuest> | undefined;
 
 test.use({ headless: true, serviceWorkers: "block" });
@@ -83,8 +88,11 @@ for (const chunk of plan.chunks) {
     const progressUrl = new URL(`/@fs${fileURLToPath(new URL("../../../tests/graphics/cts-progress.mjs", import.meta.url))}`, baseURL).href;
     const sinkUrl = new URL(`/@fs${fileURLToPath(new URL("../../../host/src/kgpu/display-sink.ts", import.meta.url))}`, baseURL).href;
 
+    // Set when a launch was not grouped; the chunk then ends (its cases
+    // Missing) and the test fails once its evidence is written.
+    let infrastructureError: Error | undefined;
     const result = await runChunk(chunk, async (cases: string[], attempt: number) => {
-      await withCtsHostDeadline(page.evaluate(async ({ moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path, args, caselist, caselistPath,
+      const launch = await withCtsHostDeadline(page.evaluate(async ({ moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path, args, caselist, caselistPath,
           glAudit, auditLimit, executorUrl, groupPages, kgpuDisplay, sinkUrl }) => {
         const scope = globalThis as any;
         const { CaseProgress } = await import(progressUrl);
@@ -140,10 +148,21 @@ for (const chunk of plan.chunks) {
         const child = await kernel.spawnFromVfs(path, args, { env: [], uid: 1000, gid: 1000,
           ...(executorUrl ? { executionBackend: "memory-group" } : {}) });
         child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.error = String(error); });
-      }, { moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path: guest.guestPath, args: ctsArguments(plan.suite, stack),
+        // The group's admission right after the launch, while dEQP starts:
+        // copied scalars only (review focus 5).
+        if (!executorUrl) return { usage: null };
+        const usage = await kernel.getMemoryGroupUsage();
+        return { usage: usage && { admission: { processes: usage.admission.processes } } };
+      }, { moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path: guest.guestPath, args,
         caselist: [...ctsCaselist(cases)], caselistPath: CTS_CASELIST_PATH, glAudit,
         auditLimit: GL_AUDIT_RECORDS_PER_ATTEMPT, executorUrl, groupPages: CTS_KGPU_GROUP_PAGES, kgpuDisplay, sinkUrl }),
         deadlines.startupMs + 60_000, "setup");
+      try {
+        assertCtsGroupParticipant(stack, launch.usage);
+      } catch (error) {
+        infrastructureError = error as Error;
+        throw error;
+      }
       let outcome: Record<string, unknown>;
       const deadlineEvidence: unknown[] = [];
       const liveness = watchCtsPageLiveness(() => page.evaluate(() => true));
@@ -212,7 +231,9 @@ for (const chunk of plan.chunks) {
           audit.map(line => `${line}\n`).join("") + (auditDropped ? `${JSON.stringify({ dropped: auditDropped })}\n` : ""));
       }
       return { qpa, outcome, output: state?.output ?? "",
-        diagnostics: [...(state?.diagnostics ?? []), { progress: state?.progress }, ...deadlineEvidence, ...(qpaError ? [{ qpaError }] : []),
+        diagnostics: [...(state?.diagnostics ?? []), { progress: state?.progress },
+          ...(launch.usage ? [{ memoryGroupProcesses: launch.usage.admission.processes }] : []),
+          ...deadlineEvidence, ...(qpaError ? [{ qpaError }] : []),
           ...(state?.destroyError ? [{ destroyError: state.destroyError }] : [])] };
     }, { maxAttempts }).catch(async error => {
       const errorsDir = join(engineDir, "runner-errors");
@@ -239,8 +260,9 @@ for (const chunk of plan.chunks) {
     });
 
     const record = { ...result, engine: browserName, version: browser.version(), suite: plan.suite, stack,
-      args: ctsArguments(plan.suite, stack), artifacts: guest.artifacts, pageErrors, consoleErrors };
+      args, artifacts: guest.artifacts, pageErrors, consoleErrors };
     writeFileSync(join(engineDir, `${chunkFileName(chunk.id)}.json`), JSON.stringify(record) + "\n");
+    if (infrastructureError) throw infrastructureError;
     const counts: Record<string, number> = {};
     for (const row of result.rows) counts[String(row.status)] = (counts[String(row.status)] ?? 0) + 1;
     testInfo.annotations.push({ type: "cts", description: JSON.stringify(counts) });

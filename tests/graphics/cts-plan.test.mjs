@@ -120,6 +120,9 @@ test("stacks share the inventory and reject what they cannot run", () => {
   assert.deepEqual(kgpuEgl.chunks, buildPlan({ suite: "egl", selector: "functional.color_clears", cases: inventories.egl }).chunks);
   assert.equal(stackSpec("kgpu", "egl", "webkit"), CTS_STACKS.kgpu);
   assert.match(CTS_STACKS.kgpu.programs.egl, /graphics-cts-kgpu\/deqp-egl\.wasm$/);
+  // Each kgpu executable's grouped output (slice 6 ruling H8).
+  assert.match(CTS_STACKS.kgpu.grouped.egl, /graphics-cts-kgpu\/deqp-egl-shared\.zip$/);
+  assert.match(CTS_STACKS.kgpu.grouped.gles2, /graphics-cts-kgpu\/deqp-gles2-shared\.zip$/);
   assert.throws(() => stackSpec("kgpu", "gles2", "node"), /not node/);
   assert.throws(() => stackSpec("kgpu", "egl", "node"), /not node/);
   assert.throws(() => stackSpec("webgl", "gles2"), /Unknown GL stack/);

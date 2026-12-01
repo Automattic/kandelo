@@ -87,10 +87,13 @@ validated; source controls do not establish a rendered pass.
 `scripts/run-graphics-cts.sh gles2 <engine> <selector> --stack kgpu` runs the
 same upstream GLES2 inventory on the Rust GL driver instead: the
 [`graphics-cts-kgpu`](../../packages/registry/graphics-cts-kgpu/README.md)
-executable, converted for a trusted memory group, with the kgpu GPU worker
-and pbuffer surfaces. It runs in browsers only (Node has no WebGL 2
-renderer) and cannot be combined with `KANDELO_GL_AUDIT`, which audits the
-legacy stack's host translation. `--stack legacy`, the default, is the
+package's grouped executable (its `shared_memory_from` output), launched
+on the memory-group backend on a kgpu display machine with the GPU
+worker, rendering into hidden 512x512 GBM windows
+(`KANDELO_CTS_KGPU_SURFACE=pbuffer` selects the earlier pbuffers). A
+launch that is not a group participant fails the run. It runs in browsers
+only (Node has no WebGL 2 renderer) and cannot be combined with
+`KANDELO_GL_AUDIT`, which audits the legacy stack's host translation. `--stack legacy`, the default, is the
 path described above. Results are recorded in
 [the kgpu conformance record](kgpu-conformance.md).
 

@@ -1,7 +1,7 @@
 script_path = "packages/registry/graphics-cts-kgpu/build-graphics-cts-kgpu.sh"
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 2
+revision = 3
 # The driver is the kandelo-gl dependency's output, so a driver edit re-keys
 # this package through that dependency's key. The link helper and the
 # shared import check are this recipe's own inputs, and the import check

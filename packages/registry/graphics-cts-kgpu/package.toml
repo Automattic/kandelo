@@ -29,6 +29,24 @@ wasm = "deqp-egl.wasm"
 name = "deqp-gles2"
 wasm = "deqp-gles2.wasm"
 
+# The memory-group programs the kgpu conformance runner launches (Rust
+# GPU slice 6, ruling H8): the resolver derives each from its ordinary
+# output with the SDK translator, and the runner installs it where the
+# shell composer installs grouped outputs, addressed by the ordinary
+# executable's digest (tests/graphics/cts-guest.ts). The driver's GPU
+# path, kandelo.kgpu.v2, answers only a group member.
+[[outputs]]
+name = "deqp-egl-shared"
+wasm = "deqp-egl-shared.zip"
+shared_memory_from = "deqp-egl"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "deqp-gles2-shared"
+wasm = "deqp-gles2-shared.zip"
+shared_memory_from = "deqp-gles2"
+fork_instrumentation = "disabled"
+
 [[outputs]]
 name = "data"
 wasm = "deqp-data.zip"

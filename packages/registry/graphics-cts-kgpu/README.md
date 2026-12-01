@@ -35,13 +35,13 @@ expectation.
   `graphics-cts`'s platform. It is written for this package from the dEQP
   platform API (`egluNativeDisplay.hpp`, `egluNativeWindow.hpp`) and
   registers two native display factories:
-  - `surfaceless` (the default, used by `deqp-gles2`):
-    `EGL_PLATFORM_SURFACELESS_MESA`, reached only through
+  - `surfaceless` (the default, used by `deqp-gles2` only with
+    `KANDELO_CTS_KGPU_SURFACE=pbuffer`): `EGL_PLATFORM_SURFACELESS_MESA`, reached only through
     `eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
     EGL_DEFAULT_DISPLAY, NULL)`, with no native window or pixmap factory, so
     a window or pixmap request gets upstream's own NotSupportedError.
-  - `gbm` (Rust GPU slice 5 Task 11, used by `deqp-egl` with
-    `--deqp-egl-display-type=gbm`): `EGL_KHR_platform_gbm` on a
+  - `gbm` (Rust GPU slice 5 Task 11, used by `deqp-egl`, and since slice 6
+    by `deqp-gles2`, with `--deqp-egl-display-type=gbm`): `EGL_KHR_platform_gbm` on a
     `gbm_device` of `/dev/dri/renderD128`, reached through
     `eglGetPlatformDisplay` and `eglGetDisplay`. Its one window factory
     makes a `gbm_surface` per window, with the config's
@@ -89,6 +89,14 @@ instrumentation via `--no-sinks`, as in `graphics-cts`), `deqp-egl.wasm`
 (the upstream GLES2 data tree rooted at `gles2/`, fork instrumentation
 disabled). wasm32 only, like the driver (slice 2 ruling S3).
 
+`deqp-gles2-shared.zip` and `deqp-egl-shared.zip` (Rust GPU slice 6
+ruling H8) are the executables' memory-group programs: `shared_memory_from`
+outputs, which the normal resolver derives from the instrumented
+executables with the SDK translator (`wasm32posix-shared-memory`), each a
+ZIP holding `program.wasm`. The driver reaches the GPU only through
+`kandelo.kgpu.v2`, which answers only a group member, so these are the
+programs the conformance runner launches.
+
 ## Building and running
 
 Build the package and its dependencies through the normal resolver into the
@@ -105,17 +113,29 @@ scripts/dev-shell.sh bash scripts/run-graphics-cts.sh gles2 firefox info --stack
 scripts/dev-shell.sh bash scripts/run-graphics-cts.sh egl firefox functional.color_clears --stack kgpu
 ```
 
-The runner converts the executable for the trusted memory group with
-`sdk/bin/wasm32posix-shared-memory`, boots `BrowserKernel` with a
-memory group and the kgpu GPU worker's executor, and spawns dEQP on the
-memory-group backend.
+The runner builds a guest image the way the shell composer does
+(`tests/graphics/cts-guest.ts`): each ordinary executable at `/bin`, and
+its packaged grouped output at
+`/usr/libexec/kandelo/memory-group/<sha256 of the ordinary>/program.wasm`.
+It boots `BrowserKernel` as a kgpu display machine (`gpuDisplay`, with
+the page's display sink attached) with a memory group and the GPU worker's
+executor, and launches the ordinary path with `executionBackend:
+"memory-group"`, so the kernel runs the grouped output. Only on a display
+machine are a GBM surface's frames kgpu BOs the driver can render into
+(slice 5 rulings G1 and G9). A launched process that is not a group
+participant (`getMemoryGroupUsage()`) fails the run as an infrastructure
+error; no case verdict comes from it.
 
-- GLES2 gets `--deqp-surface-type=pbuffer
-  --deqp-gl-config-name=rgba8888d24s8ms0` on the surfaceless display.
+- GLES2 gets `--deqp-egl-display-type=gbm --deqp-egl-window-type=gbm
+  --deqp-visibility=hidden --deqp-surface-type=window
+  --deqp-gl-config-name=rgba8888d24s8ms0 --deqp-surface-width=512
+  --deqp-surface-height=512`: hidden 512x512 GBM windows, the size of the
+  slice 5 pbuffers (slice 6 Open decision 4).
+  `KANDELO_CTS_KGPU_SURFACE=pbuffer` gives the slice 5 arguments instead,
+  `--deqp-surface-type=pbuffer --deqp-gl-config-name=rgba8888d24s8ms0` on
+  the surfaceless display, for comparison runs.
 - EGL gets `--deqp-egl-display-type=gbm --deqp-egl-window-type=gbm
-  --deqp-visibility=hidden`, on a kgpu display machine (`gpuDisplay`, with
-  the page's display sink attached): only there are a GBM surface's frames
-  kgpu BOs the driver can render into (slice 5 rulings G1 and G9).
+  --deqp-visibility=hidden`.
 
 Node has no WebGL 2 renderer, so the kgpu stack runs in browsers only
 (decision D4).

@@ -7,11 +7,18 @@ package: the pinned VK-GL-CTS revision
 `a119e62de3bb38dae67f05abee8acd011e0c729c`, linked to the driver archive
 (`libkandelo_gl.a`, which since Rust GPU slice 6 is the `kandelo-gl`
 package's `-lEGL -lGLESv2`), run in a trusted memory group with the kgpu
-GPU worker. GLES2 runs on the surfaceless/pbuffer display; EGL (since
-slice 5 Task 11) runs on the GBM display of a kgpu display machine. The
-case inventory and its accounting are the same as the legacy stack's
-([conformance consumers](conformance-testing.md)). Only results listed here
-were run; nothing is inferred for an engine or family that is not listed.
+GPU worker. Since Rust GPU slice 6 Task 6 (ruling H8) the runner takes
+the package's own grouped outputs: the guest image holds each ordinary
+executable at `/bin` and its `shared_memory_from` output where the shell
+composer installs one, and the runner launches the ordinary path with
+`executionBackend: "memory-group"` on a kgpu display machine. A launch
+whose process is not a group participant fails the run. Both suites run
+on the GBM display of that machine: EGL since slice 5 Task 11, GLES2 in
+hidden GBM windows since slice 6 (before, on the surfaceless/pbuffer
+display). The case inventory and its accounting are the same as the
+legacy stack's ([conformance consumers](conformance-testing.md)). Only
+results listed here were run; nothing is inferred for an engine or family
+that is not listed.
 
 Each run is one command per family and engine:
 
@@ -20,15 +27,76 @@ scripts/dev-shell.sh bash scripts/run-graphics-cts.sh gles2 <engine> <family> --
 scripts/dev-shell.sh bash scripts/run-graphics-cts.sh egl <engine> <family> --stack kgpu
 ```
 
-For GLES2 the runner passes upstream's `--deqp-surface-type=pbuffer
+For GLES2 the runner passes upstream's `--deqp-egl-display-type=gbm
+--deqp-egl-window-type=gbm --deqp-visibility=hidden
+--deqp-surface-type=window --deqp-gl-config-name=rgba8888d24s8ms0
+--deqp-surface-width=512 --deqp-surface-height=512`: a hidden 512x512 GBM
+window of the GBM display's RGBA8888, depth 24, stencil 8 config, which
+the driver renders y-flipped into kgpu BOs (slice 5 ruling G9). The size
+is that of the earlier pbuffers. `KANDELO_CTS_KGPU_SURFACE=pbuffer` keeps
+the slice 5 arguments, `--deqp-surface-type=pbuffer
 --deqp-gl-config-name=rgba8888d24s8ms0` (a 512x512 RGBA8888 pbuffer with
-depth 24 and stencil 8). For EGL it passes `--deqp-egl-display-type=gbm
---deqp-egl-window-type=gbm --deqp-visibility=hidden`, and boots the
-machine with `gpuDisplay` so a GBM surface's frames are kgpu BOs. A crash is attributed to the open case and the
+depth 24 and stencil 8 on the surfaceless display), for comparison runs.
+Results recorded before slice 6 Task 6 are pbuffer results. For EGL it
+passes `--deqp-egl-display-type=gbm --deqp-egl-window-type=gbm
+--deqp-visibility=hidden`. The machine boots with `gpuDisplay`, so a GBM
+surface's frames are kgpu BOs. A crash is attributed to the open case and the
 chunk resumes after it in a fresh kernel, up to `KANDELO_CTS_MAX_ATTEMPTS`
 attempts (default 8).
 
 ## Current results
+
+### Slice 6 Task 6: the packaged grouped executables, GLES2 on windows (Firefox only)
+
+The runner now launches the package's grouped outputs and runs GLES2 in
+hidden GBM windows (see above). Firefox 155 ran a window subset at
+`bfef1f8245` plus the Task 6 changes, with 25-case chunks: `info`,
+`functional.color_clear`, `fbo.render`, `shaders.builtin_variable`,
+`flush_finish`, `read_pixels`, `rasterization`, `polygon_offset`,
+`depth_stencil_clear`, `depth_range`, `clip_control`,
+`fragment_ops.{scissor,depth,stencil,interaction,random}`, `multisample`,
+`dither`, `clipping`, `texture.specification`, `shaders.fragdata`,
+`shaders.discard`, `implementation_limits` and `draw`, 1,713 cases. Every
+one of these draws into or reads the default framebuffer, so each goes
+through the window's y-flip. The baseline is the slice 5 Task 11 Firefox
+pbuffer run, with the `texture` and `fbo` families taken from the Task 4
+run above.
+
+| Families | Pbuffer baseline P / F / NS | Windows P / F / NS |
+|---|---|---|
+| The 1,713 cases above | 1,512 / 0 / 196 (3 CW, 2 QW) | 1,515 / 0 / 196 (2 QW) |
+
+- The 3 changed statuses are `flush_finish.{finish,finish_wait,flush}`,
+  CompatibilityWarning in slice 5 and Pass here. These are timing
+  heuristics: they passed at slice 6 Task 1 on pbuffers as well, under
+  lower load.
+- Every other case has its baseline status, so no window result differs
+  from a pbuffer one. `info.render_target` reports a 512x512 RGBA8 render
+  target with depth 24 and stencil 8. dEQP compares what it reads back,
+  so this shows the flip is undone consistently for reads (`glReadPixels`,
+  `glCopyTex*`, `gl_FragCoord`, front faces, scissor and viewport); the
+  orientation of a scanned-out frame is pinned by
+  `apps/browser-demos/test/kgpu-egl-gbm.spec.ts`, not by dEQP.
+- Each of the 84 chunks ran in one attempt, and each attempt's launched
+  process was a memory-group participant.
+
+dEQP-EGL ran on Firefox with the slice 5 families (all but
+`robustness.reset_context`): Pass 552, Fail 12, NotSupported 1,044,
+QualityWarning 1. Against the slice 5 Task 12 Firefox run, two cases
+changed. `image.api.create_image_gles2_tex2d_red` and `_rg` went from
+NotSupported to Fail ("Got EGL_BAD_MATCH: eglCreateImageKHR()"). Since
+Task 4 the driver lists `GL_EXT_texture_rg`, so dEQP now runs them, but
+the driver refuses an EGLImage of a red or red-green texture (Known gap
+"Half-float and red-green images are no EGLImages" in
+`docs/architecture.md`). This is not a runner or surface change. Every
+`create_surface` and `image` case is otherwise unchanged.
+
+A `KANDELO_CTS_KGPU_SURFACE=pbuffer` run of `functional.color_clear` passed
+19 of 19 with the slice 5 arguments.
+
+Evidence: `.context/s6t6/` (`ff-gles2-window`, `ff-egl-main`,
+`ff-egl-image-create-surface`, `ff-color-clear-{window,pbuffer}`; each
+with `summary.json` and `cases.tsv`).
 
 ### Slice 6: half-float textures and color buffers (Firefox only)
 
