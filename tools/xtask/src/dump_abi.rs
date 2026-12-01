@@ -4015,6 +4015,15 @@ fixedSize: {}, maxCallerSize: {} }},\n",
     out.push_str("} as const;\n\n");
     out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = {} as const;\n\n",
         shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
+        shared::extension_requests::PSYNC_V1));
+    out.push_str("export function kernelRetryResultIsFinal(request: number): boolean {\n");
+    out.push_str("  return ");
+    for (i, number) in shared::host_abi::KERNEL_FINAL_RETRY_RESULTS.iter().enumerate() {
+        if i != 0 { out.push_str(" || "); }
+        out.push_str(&format!("request === {number}"));
+    }
+    out.push_str(";\n}\n\n");
     out.push_str("export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {\n");
     for entry in shared::host_abi::SYSCALL_ARG_DESCRIPTORS
         .iter()
@@ -4898,6 +4907,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "kifs_stat_certificate_wire", json!(
         shared::stat_cache_wire::FIELDS.iter().copied().collect::<BTreeMap<_, _>>()
     ));
+    s.add(KernelHost, "kernel_final_retry_results", json!(shared::host_abi::KERNEL_FINAL_RETRY_RESULTS));
     s.add(Program, "ioctl_request_contracts", ioctl_request_contracts());
     s.add(Program, "ioctl_request_families", ioctl_request_families());
     s.add(Program, "channel_status_codes", channel_status_codes());
@@ -7039,6 +7049,7 @@ fn extension_requests() -> Value {
         json!(shared::extension_requests::KLOG_V1),
     );
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
     requests.insert(
         "KMSG_CAPACITY_BYTES".into(),
         json!(shared::extension_requests::KMSG_CAPACITY_BYTES),

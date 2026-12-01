@@ -5,6 +5,8 @@ import {
   KLOG_MODULE,
   LOADER_IMPORT,
   LOADER_MODULE,
+  PSYNC_IMPORT,
+  PSYNC_MODULE,
   RESERVED_MODULE_PREFIX,
   STACK_IMPORT,
   STACK_MODULE,
@@ -27,6 +29,7 @@ const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [KLOG_MODULE, KLOG_IMPORT],
   [LOADER_MODULE, LOADER_IMPORT],
   [STAT_CACHE_MODULE, STAT_CACHE_IMPORT],
+  [PSYNC_MODULE, PSYNC_IMPORT],
 ]);
 const EXTENSION_IMPORT_NAMES: ReadonlySet<string> = new Set([...EXTENSION_IMPORTS.values(), MEMORY_GROUP_GROWTH_IMPORT]);
 const implemented = new Set<string>(EXTENSION_IMPORTS.keys());
@@ -39,6 +42,12 @@ export const GROUPED_WORKER_EXTENSIONS: ReadonlySet<string> = new Set([
 /** Whether an import names an extension function, from any module. */
 export function isProgramExtensionImportName(name: string): boolean {
   return EXTENSION_IMPORT_NAMES.has(name);
+}
+
+/** Inspect the exact compiled module after the normal signature policy. */
+export function moduleDeclaresPsync(module: WebAssembly.Module): boolean {
+  return WebAssembly.Module.imports(module).some((entry) =>
+    entry.module === PSYNC_MODULE && entry.name === PSYNC_IMPORT && entry.kind === "function");
 }
 
 export function describeProgramExtensionFailures(

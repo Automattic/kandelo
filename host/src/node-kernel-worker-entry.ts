@@ -1628,6 +1628,7 @@ async function handleSpawn(msg: SpawnMessage) {
       // host turn instead of turning contention into a launch failure.
       await retryKernelEntryResult(() =>
         kernelWorker.registerProcess(pid, memory, [channelOffset], {
+          directProgramModule: committedSecureExec === undefined ? programModule : undefined,
           ptrWidth,
           argv,
           env: msg.env ?? [],

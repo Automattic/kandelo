@@ -1299,6 +1299,8 @@ pub struct Process {
     /// Prepared exec targets bind to its current value and cannot survive a
     /// competing commit for the same persistent PID.
     pub exec_generation: u64,
+    /// Admission of kandelo.psync.v1 for this exact executable image.
+    pub psync_admitted: bool,
     pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
     pub entropy_reads: crate::entropy_read::EntropyReadLedger,
     /// Kernel-owned exact executable-object leases awaiting commit/cancel.
@@ -1776,6 +1778,7 @@ impl Process {
             main_channel_addr: 0,
             grouped_main_entry: None,
             exec_generation: 0,
+            psync_admitted: false,
             grouped_artifact: None,
             entropy_reads: crate::entropy_read::EntropyReadLedger::default(),
             prepared_exec_targets: PreparedExecLedger::new(),
@@ -2022,6 +2025,7 @@ impl Process {
         self.state = ProcessState::Exited;
         // The image is gone; no parked thread of it may ever be completed.
         crate::wait_park::retire_process(self.pid);
+        self.memory.retire_psync();
         self.exit_status = status;
         self.exit_signal = 0;
         self.set_wait_event(
@@ -2043,6 +2047,7 @@ impl Process {
         let signum = signum & 0x7f;
         self.state = ProcessState::Exited;
         crate::wait_park::retire_process(self.pid);
+        self.memory.retire_psync();
         self.exit_status = 0;
         self.exit_signal = signum;
         self.set_wait_event(

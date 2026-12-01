@@ -421,15 +421,16 @@ synchronize separate processes. Two things cause this. Futex waits are
 keyed by process (see `futex()`). Shared mappings converge only at
 syscall boundaries (see "No immediate cross-process shared-memory or
 futex semantics" below), so a user-space atomic on a shared word is not
-atomic between processes. Process-shared mutexes, condition variables
-and barriers go through kernel objects instead: requests 400–414, which
-ABI-56 programs issue and `abi/snapshot.json` records in
+atomic between processes outside a shared-memory group. Newly linked libc
+uses kernel semaphores through `kandelo.psync.v1` in both memory models.
+The ABI-56 libc's mutex, condition-variable and barrier requests 400–414
+use a separate kernel table recorded in `abi/snapshot.json` under
 `program_legacy_requests`.
 
 `examples/psync_semantics_test.c` checks each requirement below as a
-case. `host/test/fixtures/psync-semantics.ts` records which cases pass
-today on Node and in Chromium. The plan for every gap is
-`docs/plans/2026-11-15-process-shared-synchronization-design.md`.
+case. `host/test/fixtures/psync-semantics.ts` records the expected results.
+File-backed POSIX semaphore counts reset to the recorded initial value
+at machine restart. Linux keeps the count in the mapped file.
 
 | Function | Status | Notes |
 |----------|--------|-------|
@@ -439,8 +440,17 @@ today on Node and in Chromium. The plan for every gap is
 | `pthread_rwlockattr_setpshared()` | Unsupported across processes | The attribute is stored and the lock works between threads of one process. Between processes, a reader or writer blocked in one process is not woken by an unlock in another, and the lock word is not atomic across processes. |
 | `pthread_barrierattr_setpshared()` | Partial | Kernel barrier objects synchronize separate processes and the threads of one process; waiters park in the kernel until the round completes. Gap: a caught signal's handler runs only once the wait returns, because the ABI-56 libc cannot restart the request. |
 | `pthread_spin_init(PTHREAD_PROCESS_SHARED)` | Unsupported across processes | The `pshared` argument is accepted and ignored. A spin lock is a user-space word, not atomic across processes. |
-| `sem_init()` with `pshared` nonzero | Unsupported across processes | A post in one process does not wake a waiter in another; a timed wait times out although the value was posted. Two processes can both take a semaphore whose value is 1. Semaphores shared by the threads of one process work. CPython therefore builds `multiprocessing` without `SemLock` (`packages/registry/cpython/README.md`). |
-| `sem_open()` / `sem_close()` / `sem_unlink()` | Partial | Names, `O_CREAT`/`O_EXCL`, inheritance across `fork()`, and lifetime after `sem_unlink()` work: a named semaphore is a file in the in-kernel `/dev/shm`. Waits and posts between processes have the same gaps as `sem_init()` with `pshared`. |
+| `sem_init()` | Full | A nonzero `pshared` registers the object's initial count in the kernel. Linking the initializer opts the image into `kandelo.psync.v1`. |
+| `sem_destroy()` | Full | Releases the kernel entry for a process-shared semaphore. Returns `EBUSY` while it has waiters. |
+| `sem_open()` | Full | Named semaphores are registered on their temporary inode before publication in `/dev/shm`. Independent opens of the same live inode share one kernel count. |
+| `sem_close()` | Full | Drops an open reference. The final reference to an unlinked inode also drops its semaphore state. |
+| `sem_unlink()` | Full | Removes the name. Open handles still refer to the unlinked semaphore. |
+| `sem_wait()` | Full | Parks on the shared object when no permit is available. It is a cancellation point and follows `SA_RESTART` for caught signals. |
+| `sem_trywait()` | Full | Acquires immediately or returns `EAGAIN`. |
+| `sem_timedwait()` | Full | A blocking wait uses an absolute `CLOCK_REALTIME` deadline. |
+| `sem_clockwait()` | Full | Accepts absolute `CLOCK_MONOTONIC` and `CLOCK_REALTIME` deadlines. |
+| `sem_post()` | Full | Hands a permit to the oldest waiter or increments the count. Returns `EOVERFLOW` at `SEM_VALUE_MAX`. |
+| `sem_getvalue()` | Full | Reports the number of permits available. It reports zero while acquirers are blocked. |
 
 ## Extended Attributes
 

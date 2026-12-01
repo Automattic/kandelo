@@ -196,6 +196,69 @@ Those builds require a host that declares this extension. Existing
 ABI-56 programs keep their original admission and syscall behavior.
 The extension does not change the filesystem disk format.
 
+## Process-shared POSIX synchronization version 1
+
+Module `kandelo.psync.v1` supplies `__kandelo_psync_v1`:
+
+```text
+(info: pointer, capacity: i32, flags: i32) -> i32
+```
+
+The pointer is i32 for memory32 and i64 for memory64. The process worker
+serves negotiation synchronously. With zero flags and at least 12 bytes of
+capacity, it writes the following little-endian packet and returns 12.
+Nonzero flags return `-22`, insufficient capacity returns `-105`, and an
+unusable pointer returns `-14`. Errors leave the output buffer untouched.
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0 | u32 | Four bytes `KSYN` |
+| 4 | u32 | Version 1 |
+| 8 | u32 | Kernel request number for this host adapter |
+
+Libc caches the negotiation result in the executable's memory. A fork copies
+that cache and an exec starts with a fresh cache. Linking `sem_init` or
+`sem_open` pulls in the required import, even if the caller chooses private
+mode at runtime. Semaphore operations use weak references, so linking only
+those operations does not require the import. Existing ABI-56 binaries keep
+their original imports and legacy requests.
+
+For a retained executable, the kernel takes the declaration from the bytes
+it commits, including a prepared group image. For fresh launches from
+host-supplied modules, the host reports the import before the worker runs.
+
+The negotiated request uses the calling thread's ordinary syscall channel
+and receives `(operation: u32, object: pointer, initial: u32, clock: u32,
+deadline: pointer, reserved: 0)`. Libc supplies the value recorded at init,
+including on later calls, which lets a file-backed object start fresh when
+the kernel table is empty. Pass zero for clock and deadline when they are
+unused. The deadline points to an ABI timespec and is absolute in the
+specified clock. The kernel resolves the address to a memory-object key
+and never decodes musl's `sem_t`.
+
+| Operation | Code | Successful result | Operation-specific errors |
+|---|---:|---|---|
+| `SEM_INIT` | 1 | 0 | `EINVAL` for an invalid value, `EBUSY` with waiters |
+| `SEM_DESTROY` | 2 | 0 | `EBUSY` with waiters |
+| `SEM_WAIT` | 3 | 0 | `EINTR` after a handler without `SA_RESTART` |
+| `SEM_TRYWAIT` | 4 | 0 | `EAGAIN` when a permit is unavailable |
+| `SEM_TIMEDWAIT` | 5 | 0 | `EINTR` after a handler without `SA_RESTART`, `ETIMEDOUT` at the deadline, `EINVAL` for an invalid clock or timespec |
+| `SEM_POST` | 6 | 0 | `EOVERFLOW` at `SEM_VALUE_MAX` |
+| `SEM_GETVALUE` | 7 | Current count | |
+
+Errors are returned as negative errnos. `EINVAL` also covers a misaligned
+address or a missing object in non-file memory. An inaccessible address
+returns `EFAULT`. The kernel returns `ENOMEM` when object or wait admission
+is exhausted. It returns `ENOSYS` for an unknown operation or a request
+from an image that did not declare the import. The usual cancellation-point
+glue handles semaphore cancellation. Both host adapters publish completions
+through the existing wait queue transport and treat trywait's `EAGAIN` as
+a final result.
+
+The host-to-kernel request, argument descriptors and image registration are
+adapter-versioned. A program discovers the request number from the packet.
+The ABI-56 program digest does not include any of these adapter details.
+
 ## Shared-memory execution and private growth
 
 A grouped executable requires the shared memory import

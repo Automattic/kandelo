@@ -5,7 +5,7 @@ import { assertInitialExecutionBackend, type ExecutionBackend } from './executio
 import { sharedMemoryProgramPath, memoryGroupSourceDigest } from './shared-memory-program';
 import { KmsBitmapRelay } from './dri/kms-bitmap-relay';
 import { confirmLossAfterCaptureError, readRestoredKmsPixels, useChromiumKmsBitmapRecovery } from "./dri/kms-bitmap-recovery";
-import { GROUPED_WORKER_EXTENSIONS } from "./program-extensions";
+import { GROUPED_WORKER_EXTENSIONS, moduleDeclaresPsync } from "./program-extensions";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import type { WorkerHandle } from "./worker-adapter";
 import { DeferredWorkerHandle } from "./deferred-worker-handle";
@@ -268,6 +268,7 @@ import {
   STRUCT_SIZE_WASM_POLL_FD,
   STRUCT_SIZE_WASM_STAT,
   SYSCALL_ARGS,
+  kernelRetryResultIsFinal,
   WASM_POLL_FD_EVENTS_OFFSET,
   WASM_POLL_FD_FD_OFFSET,
   WASM_POLL_FD_REVENTS_OFFSET,
@@ -971,7 +972,6 @@ function isValidMemoryRange(
 const SPAWN_EAGAIN_MAX_WAIT_MS = 30_000;
 
 const SYS_FUTEX = ABI_SYSCALLS.Futex;
-const SYS_RT_SIGTIMEDWAIT = ABI_SYSCALLS.RtSigtimedwait;
 const SYS_POLL = ABI_SYSCALLS.Poll;
 const SYS_PPOLL = ABI_SYSCALLS.Ppoll;
 const SYS_PSELECT6 = ABI_SYSCALLS.Pselect6;
@@ -1131,7 +1131,6 @@ const SYS_MQ_TIMEDRECEIVE = ABI_SYSCALLS.MqTimedreceive;
 const SYS_OPEN = ABI_SYSCALLS.Open;
 const SYS_OPENAT = ABI_SYSCALLS.Openat;
 const SYS_CLOSE = ABI_SYSCALLS.Close;
-const SYS_FLOCK = ABI_SYSCALLS.Flock;
 
 /** IPC constants (must match musl) */
 const IPC_64 = 0x100;
@@ -1995,6 +1994,8 @@ interface PreparedSharedMappingInheritance {
 }
 
 interface RegisterProcessOptions {
+  /** An admitted host-supplied root module without a kernel exec target. */
+  directProgramModule?: WebAssembly.Module;
   argv?: string[];
   env?: string[];
   ptrWidth?: 4 | 8;
@@ -10302,6 +10303,13 @@ export class CentralizedKernelWorker {
         if (!grouped && setMainChannel(pid, BigInt(stableChannelOffsets[0]!)) !== 0) {
           throw new Error("kernel_set_main_channel_addr refused the registration");
         }
+        if (options?.directProgramModule && moduleDeclaresPsync(options.directProgramModule)) {
+          const admitPsync = this.#kernelInstanceForEntry(entry).exports
+            .kernel_psync_admit_image as (pid: number) => number;
+          if (admitPsync(pid) !== 0) {
+            throw new Error("kernel_psync_admit_image refused the registration");
+          }
+        }
         // The kernel parses caller-native structures for this process, so it
         // must know the process's data model. The host contributes it when an
         // address space is first created, because the host is what read the
@@ -17786,10 +17794,7 @@ export class CentralizedKernelWorker {
       // the kernel parks a blocking lock request itself.
       const isRetryResult =
         retVal === -1
-        && syscallNr !== SYS_FUTEX
-        && syscallNr !== SYS_RT_SIGTIMEDWAIT
-        && syscallNr !== SYS_FLOCK
-        && syscallNr !== SYS_FCNTL
+        && !kernelRetryResultIsFinal(syscallNr)
         && (
           errVal === EAGAIN
           || errVal === EINPROGRESS

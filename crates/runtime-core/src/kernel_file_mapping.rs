@@ -277,7 +277,9 @@ pub fn unpin(handle: i64) {
         Ok(Object::Executable(_)) => panic!("paired executable mappings require an IO-aware unpin"),
         Ok(Object::Rootfs(h)) => crate::rootfs::unpin_mapping(h),
         Ok(Object::Tmpfs(h)) => crate::tmpfs::unpin_mapping(h),
-        Ok(Object::MemFd(index)) => with_memfds(|table| table.unpin(index)),
+        Ok(Object::MemFd(index)) => crate::descriptor_backing::release_memfd(
+            index, crate::descriptor_backing::SharedBackingTable::unpin,
+        ),
         Err(_) => false,
     };
     if !held {

@@ -524,6 +524,7 @@ impl TmpfsState {
             }
             if let Some(Some(inode)) = self.inodes.get(idx as usize) {
                 let (st_dev, freed) = (inode.st_dev, xattr_bytes(&inode.xattrs));
+                crate::psync::retire_file(st_dev, inode.ino, 0);
                 self.credit(st_dev, freed);
             }
             self.inodes[idx as usize] = None;

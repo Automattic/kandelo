@@ -12,8 +12,7 @@
  *
  * then PSYNC_SEMANTICS_DONE. The program exits 0 when every case reported.
  * Which cases Kandelo is expected to pass today is recorded beside the host
- * tests (host/test/fixtures/psync-semantics.ts), and the plan that fixes the
- * rest is docs/plans/2026-11-15-process-shared-synchronization-design.md.
+ * tests (host/test/fixtures/psync-semantics.ts).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -37,13 +36,17 @@ static double now_s(void) {
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-static struct timespec realtime_after(double secs) {
+static struct timespec clock_after(clockid_t clock, double secs) {
     struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
+    clock_gettime(clock, &ts);
     long long ns = ts.tv_nsec + (long long)(secs * 1e9);
     ts.tv_sec += ns / 1000000000LL;
     ts.tv_nsec = ns % 1000000000LL;
     return ts;
+}
+
+static struct timespec realtime_after(double secs) {
+    return clock_after(CLOCK_REALTIME, secs);
 }
 
 static void *shared_page(void) {
@@ -89,6 +92,9 @@ static int reap(pid_t pid) {
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     return status;
 }
+
+static volatile sig_atomic_t handled;
+static void on_usr1(int sig) { (void)sig; handled = 1; }
 
 static void init_mutex(pthread_mutex_t *m, int type, int robust) {
     pthread_mutexattr_t a;
@@ -151,22 +157,17 @@ static void sem_open_wakeup(void) {
     report(r == 0 && dt < 2.0, "sem_timedwait=%s after %.2f s", err_name(r), dt);
 }
 
-/*
- * A semaphore with value 1 admits one of two processes. The parent takes it
- * and then makes no syscall for a while, so the child, which also makes no
- * syscall before sem_trywait, works on its own copy of the shared page. On a
- * platform where shared memory is one memory the child sees 0.
- */
+/* A semaphore with value 1 admits one of two processes. */
 static void sem_binary_one_holder(void) {
     sem_t *s = shared_page();
     sem_init(s, 1, 1);
     pid_t pid = fork();
-    if (pid == 0) _exit(sem_trywait(s) == 0 ? 0 : 1);
-    int parent = sem_trywait(s) == 0;
-    for (volatile long i = 0; i < 400000000L; i++) {}
+    if (pid == 0) _exit(sem_trywait(s) == 0 ? 0 : errno == EAGAIN ? 1 : 2);
+    int parent = sem_trywait(s) == 0 ? 1 : errno == EAGAIN ? 0 : -1;
     int st = reap(pid);
-    int child = WIFEXITED(st) && WEXITSTATUS(st) == 0;
-    report(parent + child == 1, "%d of 2 processes took the semaphore", parent + child);
+    int child = WIFEXITED(st) && WEXITSTATUS(st) <= 1 ? !WEXITSTATUS(st) : -1;
+    report(parent >= 0 && child >= 0 && parent + child == 1,
+           "parent=%d child=%d (1=acquired, 0=EAGAIN)", parent, child);
 }
 
 /* Three processes increment a counter under a process-shared semaphore. */
@@ -184,16 +185,19 @@ static void sem_lock_counter(void) {
             close(gate[1]);
             read(gate[0], &b, 1);
             int timeouts = 0;
-            for (int i = 0; i < 100; i++) {
-                struct timespec at = realtime_after(0.5);
-                if (sem_timedwait(&c->s, &at) != 0) timeouts++;
+            for (int i = 0; i < 200; i++) {
+                struct timespec at = realtime_after(3.0);
+                if (sem_timedwait(&c->s, &at) != 0) {
+                    timeouts++;
+                    continue;
+                }
                 int v = c->n;
                 sched_yield();
                 c->n = v + 1;
                 sem_post(&c->s);
                 sched_yield();
             }
-            _exit(timeouts > 100 ? 100 : timeouts);
+            _exit(timeouts);
         }
     }
     close(gate[0]);
@@ -202,11 +206,190 @@ static void sem_lock_counter(void) {
     int timeouts = 0;
     for (int k = 0; k < 3; k++) {
         int st = reap(kids[k]);
-        timeouts += WIFEXITED(st) ? WEXITSTATUS(st) : 100;
+        timeouts += WIFEXITED(st) ? WEXITSTATUS(st) : 200;
     }
     usleep(1000);
-    report(c->n == 300 && timeouts == 0, "counter=%d of 300, timed-out waits=%d",
+    report(c->n == 600 && timeouts == 0, "counter=%d of 600, failed waits=%d",
            c->n, timeouts);
+}
+
+static void sem_clocks(void) {
+    sem_t *s = shared_page();
+    if (sem_init(s, 1, 0) != 0) {
+        report(0, "sem_init: %s", strerror(errno));
+        return;
+    }
+    const clockid_t clocks[] = {CLOCK_MONOTONIC, CLOCK_REALTIME};
+    for (size_t i = 0; i < sizeof clocks / sizeof clocks[0]; i++) {
+        struct timespec at = clock_after(clocks[i], 0.08);
+        double start = now_s();
+        if (sem_clockwait(s, clocks[i], &at) != -1 || errno != ETIMEDOUT
+            || now_s() - start < 0.05) {
+            report(0, "clock=%d result=%s after %.2f s",
+                   clocks[i], err_name(errno), now_s() - start);
+            return;
+        }
+    }
+    struct timespec at = clock_after(CLOCK_MONOTONIC, 0.0);
+    int r = sem_clockwait(s, CLOCK_THREAD_CPUTIME_ID, &at);
+    int e = errno;
+    report(r == -1 && e == EINVAL && sem_destroy(s) == 0,
+           "realtime and monotonic expired; invalid clock=%s", err_name(e));
+}
+
+static void sem_open_lifetime(void) {
+    const char *name = "/psync-open-lifetime";
+    sem_t *first = sem_open(name, O_CREAT | O_EXCL, 0600, 0);
+    if (first == SEM_FAILED || sem_post(first) != 0 || sem_close(first) != 0) {
+        report(0, "create/post/close: %s", strerror(errno));
+        return;
+    }
+    first = sem_open(name, 0);
+    if (first == SEM_FAILED || sem_unlink(name) != 0) {
+        report(0, "reopen/unlink: %s", strerror(errno));
+        return;
+    }
+    sem_t *second = sem_open(name, O_CREAT | O_EXCL, 0600, 3);
+    int old_value = -1, new_value = -1;
+    int ok = second != SEM_FAILED && sem_getvalue(first, &old_value) == 0
+        && sem_getvalue(second, &new_value) == 0;
+    sem_close(first);
+    if (second != SEM_FAILED) sem_close(second);
+    sem_unlink(name);
+    report(ok && old_value == 1 && new_value == 3,
+           "old inode=%d, replacement inode=%d", old_value, new_value);
+}
+
+static void sem_file_alias(void) {
+    struct shared_file { sem_t permit; unsigned value; };
+    int fd = open("/tmp/psync-file-alias", O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0 || ftruncate(fd, sizeof(struct shared_file)) != 0) {
+        report(0, "file setup: %s", strerror(errno));
+        return;
+    }
+    unlink("/tmp/psync-file-alias");
+    struct shared_file *view = mmap(NULL, sizeof *view, PROT_READ | PROT_WRITE,
+                                    MAP_SHARED, fd, 0);
+    int ready[2];
+    if (view == MAP_FAILED || sem_init(&view->permit, 1, 0) != 0 || pipe(ready) != 0) {
+        report(0, "mapping setup: %s", strerror(errno));
+        return;
+    }
+    pid_t child = fork();
+    if (child == 0) {
+        close(ready[0]);
+        struct shared_file *alias = mmap(NULL, sizeof *alias, PROT_READ | PROT_WRITE,
+                                         MAP_SHARED, fd, 0);
+        int distinct = alias != MAP_FAILED && alias != view;
+        if (write(ready[1], "x", 1) != 1 || !distinct) _exit(1);
+        struct timespec at = realtime_after(3.0);
+        _exit(sem_timedwait(&alias->permit, &at) != 0 || alias->value != 0x84e712a4u);
+    }
+    close(ready[1]);
+    char byte;
+    int started = read(ready[0], &byte, 1) == 1;
+    close(ready[0]);
+    close(fd);
+    view->value = 0x84e712a4u;
+    int post = sem_post(&view->permit);
+    int status = child > 0 ? reap(child) : -1;
+    report(started && !post && !status,
+           "release at parent address, acquire at distinct child address, child status=0x%x", status);
+}
+
+static void sem_signal_restart(void) {
+    sem_t *s = shared_page();
+    if (sem_init(s, 1, 0) != 0) {
+        report(0, "sem_init: %s", strerror(errno));
+        return;
+    }
+    for (int restart = 0; restart <= 1; restart++) {
+        struct sigaction action = { .sa_handler = on_usr1, .sa_flags = restart ? SA_RESTART : 0 };
+        sigemptyset(&action.sa_mask);
+        sigaction(SIGUSR1, &action, NULL);
+        handled = 0;
+        pid_t parent = getpid();
+        pid_t child = fork();
+        if (child == 0) {
+            usleep(100000);
+            if (kill(parent, SIGUSR1) != 0) _exit(1);
+            if (!restart) _exit(0);
+            usleep(100000);
+            _exit(sem_post(s) != 0);
+        }
+        struct timespec at = realtime_after(2.0);
+        int result = sem_timedwait(s, &at) == 0 ? 0 : errno;
+        int status = reap(child);
+        if (child < 0 || status || !handled || result != (restart ? 0 : EINTR)) {
+            report(0, "SA_RESTART=%d result=%s, handler=%d, child=%d",
+                   restart, err_name(result), (int)handled, status);
+            return;
+        }
+    }
+    report(1, "signal returns EINTR without SA_RESTART and resumes with it");
+}
+
+static void *sem_waiter(void *semaphore) {
+    return (void *)(long)sem_wait(semaphore);
+}
+
+static void sem_cancel_wait(void) {
+    sem_t *s = shared_page();
+    pthread_t thread;
+    void *result = NULL;
+    if (sem_init(s, 1, 0) != 0 || pthread_create(&thread, NULL, sem_waiter, s) != 0) {
+        report(0, "could not start waiter");
+        return;
+    }
+    usleep(100000);
+    int cancel = pthread_cancel(thread);
+    int join = pthread_join(thread, &result);
+    int permit = sem_post(s) == 0 && sem_trywait(s) == 0;
+    report(cancel == 0 && join == 0 && result == PTHREAD_CANCELED && permit,
+           "cancel=%d join=%d cancelled=%d retained permit=%d",
+           cancel, join, result == PTHREAD_CANCELED, permit);
+}
+
+static void sem_retire_wait(void) {
+    sem_t *s = shared_page();
+    int ready[2];
+    if (sem_init(s, 1, 0) != 0 || pipe(ready) != 0) {
+        report(0, "could not set up waiter");
+        return;
+    }
+    pid_t child = fork();
+    if (child == 0) {
+        close(ready[0]);
+        if (write(ready[1], "x", 1) != 1) _exit(1);
+        _exit(sem_wait(s) != 0);
+    }
+    close(ready[1]);
+    char byte;
+    int started = read(ready[0], &byte, 1) == 1;
+    close(ready[0]);
+    usleep(100000);
+    int killed = started && child > 0 && kill(child, SIGKILL) == 0;
+    int status = killed ? reap(child) : 0;
+    int permit = sem_post(s) == 0 && sem_trywait(s) == 0;
+    report(killed && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL && permit,
+           "child status=0x%x, retained permit=%d", status, permit);
+}
+
+static void sem_operation_cost(void) {
+    sem_t *s = shared_page();
+    const int rounds = 2000;
+    if (sem_init(s, 1, 1) != 0) {
+        report(0, "sem_init: %s", strerror(errno));
+        return;
+    }
+    double start = now_s();
+    for (int i = 0; i < rounds; i++) {
+        if (sem_trywait(s) != 0 || sem_post(s) != 0) {
+            report(0, "semaphore operation: %s", strerror(errno));
+            return;
+        }
+    }
+    report(1, "%.1f us per operation (%d trywait/post pairs)", (now_s() - start) * 5e5 / rounds, rounds);
 }
 
 /* ── Mutexes ────────────────────────────────────────────────────────── */
@@ -320,8 +503,6 @@ static void mutex_handoff(void) {
     report(latency >= 0 && latency < 1.0, "acquired %.2f ms after unlock", latency * 1e3);
 }
 
-static volatile sig_atomic_t handled;
-static void on_usr1(int sig) { (void)sig; handled = 1; }
 
 static void install_usr1_without_restart(void) {
     struct sigaction sa;
@@ -586,6 +767,13 @@ static const struct test_case cases[] = {
     { "sem-open-wakeup", sem_open_wakeup, 10 },
     { "sem-binary-one-holder", sem_binary_one_holder, 20 },
     { "sem-lock-counter", sem_lock_counter, 60 },
+    { "sem-clocks", sem_clocks, 10 },
+    { "sem-open-lifetime", sem_open_lifetime, 10 },
+    { "sem-file-alias", sem_file_alias, 10 },
+    { "sem-signal-restart", sem_signal_restart, 10 },
+    { "sem-cancel-wait", sem_cancel_wait, 10 },
+    { "sem-retire-wait", sem_retire_wait, 10 },
+    { "sem-operation-cost", sem_operation_cost, 30 },
     { "mutex-thread-exclusion", mutex_thread_exclusion, 10 },
     { "mutex-errorcheck-foreign-unlock", mutex_errorcheck_foreign_unlock, 10 },
     { "mutex-owner-exit-stalled", mutex_owner_exit_stalled, 10 },
@@ -637,7 +825,9 @@ static void run_case(const struct test_case *c) {
 
 int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
-        if (argc > 1 && strcmp(argv[1], cases[i].name) != 0) continue;
+        if (argc > 1 && strcmp(argv[1], cases[i].name) != 0 &&
+            !(strcmp(argv[1], "semaphores") == 0 && strncmp(cases[i].name, "sem-", 4) == 0))
+            continue;
         run_case(&cases[i]);
     }
     printf("PSYNC_SEMANTICS_DONE\n");

@@ -107,6 +107,77 @@
       }
     },
     {
+      "errors": {
+        "BUFFER_TOO_SMALL": -105,
+        "INVALID_ADDRESS": -14,
+        "INVALID_ARGUMENT": -22
+      },
+      "kind": "function",
+      "module": "kandelo.psync.v1",
+      "name": "__kandelo_psync_v1",
+      "operations": {
+        "SEM_DESTROY": 2,
+        "SEM_GETVALUE": 7,
+        "SEM_INIT": 1,
+        "SEM_POST": 6,
+        "SEM_TIMEDWAIT": 5,
+        "SEM_TRYWAIT": 4,
+        "SEM_WAIT": 3
+      },
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "request_common_errors": [
+        "EINVAL",
+        "EFAULT",
+        "ENOMEM",
+        "ENOSYS"
+      ],
+      "results": [
+        "i32"
+      ],
+      "semaphore_operation_errors": {
+        "SEM_DESTROY": [
+          "EBUSY"
+        ],
+        "SEM_GETVALUE": [],
+        "SEM_INIT": [
+          "EBUSY"
+        ],
+        "SEM_POST": [
+          "EOVERFLOW"
+        ],
+        "SEM_TIMEDWAIT": [
+          "EINTR",
+          "ETIMEDOUT"
+        ],
+        "SEM_TRYWAIT": [
+          "EAGAIN"
+        ],
+        "SEM_WAIT": [
+          "EINTR"
+        ]
+      },
+      "semaphore_request_args": [
+        "opcode:u32",
+        "object:pointer",
+        "initial_value:u32",
+        "clock_id:i32",
+        "absolute_deadline:timespec_pointer",
+        "reserved:zero"
+      ],
+      "wire": {
+        "MAGIC": 1314476875,
+        "MAGIC_OFFSET": 0,
+        "PACKET_BYTES": 12,
+        "REQUEST_OFFSET": 8,
+        "VERSION": 1,
+        "VERSION_OFFSET": 4
+      }
+    },
+    {
       "kind": "function",
       "module": "kandelo.memory-group-growth.v1",
       "name": "__kandelo_memory_group_grow_v1",

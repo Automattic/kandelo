@@ -2055,7 +2055,8 @@ separate, unfinished work.
    metadata, and execute capability, then atomically commits the in-place
    process transition. The process's pointer width is replaced there, from the
    committed bytes, so an exec may switch between wasm32 and wasm64 and the
-   host never re-registers it. Commit closes CLOEXEC fds and directory
+   host never re-registers it. Rust also derives psync admission from those
+   bytes. Commit closes CLOEXEC fds and directory
    streams, resets image-specific state including the program break, and
    preserves the exact
    kernel objects behind surviving descriptors without pathname re-resolution.
@@ -2924,9 +2925,10 @@ This is syscall-boundary coherence, not shared physical memory. A process that
 only performs direct loads/stores does not import peer changes until one of its
 syscalls completes; for kernel-owned files its own stores reach a peer at the
 peer's next completion without a syscall of its own, and for host-owned
-mappings and SysV attachments only at its next syscall. Futex waits and wakes also target the caller's own
-process `SharedArrayBuffer`, so process-shared pthread mutexes/futexes remain
-unsupported across PIDs. In-kernel memfd shared mappings converge the same
+mappings and SysV attachments only at its next syscall. Raw futex waits and
+wakes use process-local keys, including inside shared-memory groups. Lock-free
+C11 atomics on memory shared across processes require coherent shared pages
+inside a shared-memory group. In-kernel memfd shared mappings converge the same
 way, backed by the memfd's kernel pages. File mappings on any backend that
 cannot provide stable identity return `ENOTSUP`; `MAP_PRIVATE` is unaffected.
 File bytes past the current EOF are zero-filled or discarded on refresh/writeback rather than
@@ -2938,6 +2940,33 @@ changed bytes. These comparisons do not add dirty-store tracking or omit any
 publication boundary, alias or final writer. The boundary scans are on the
 syscall hot path; no application performance claim is made without before/after
 Node and browser benchmarks.
+
+Libc routes process-shared semaphores through `kandelo.psync.v1` in both
+memory models. The same kernel transitions and FIFO permit handoffs apply to
+group members even when their Wasm atomics would be coherent. The releaser's
+shared stores are visible to the acquirer when its syscall returns. This
+uses the usual boundary policy, including a lazy pull from a releaser's
+kernel-owned file mapping at the peer's completion. Process-private
+semaphores keep musl's atomic and futex paths.
+
+The kernel owns the count and any parked waits. An unnamed semaphore entry
+ends at destruction or the end of its backing object's lifetime. Anonymous
+mappings hold the object across fragments and forks. Private entries follow
+the address space, including a vfork loan. SysV entries live until segment
+removal and final detach. A named semaphore registers its temporary inode
+before publishing the name. Unlink removes the name, and kernel state lasts
+until the inode is released. An already opened handle remains usable after
+unlink. Host-mounted file objects can reopen during one kernel session and
+their entries retain the host identity until explicit destruction or machine
+stop. Reopening an initialized file after a restart begins at its recorded
+initial count.
+
+Parks use the normal wait queue and publish through the exact PID, TID and
+park generation on both hosts. A parked syscall is a blocked task state.
+It does not establish a grouped Worker's execution stop. The existing
+retirement protocol still requires the exact Worker fence or a supported
+native join before reusing that Worker's storage. Exit and exec retire the
+old image's parks, so later handoffs cannot complete retired channels.
 
 Every spawn or exec computes a fresh layout from the target binary's memory
 import and `__heap_base`; the brk, mmap, control-channel, allocator, and kernel

@@ -92,6 +92,9 @@ pub mod extension_requests {
     /// image, root or physical frame. The Wasm result is old pages or -1.
     pub const MEMORY_GROUP_GROW_V1: u32 = 601;
 
+    /// Ordinary channel request negotiated by kandelo.psync.v1.
+    pub const PSYNC_V1: u32 = 602;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -2409,7 +2412,8 @@ pub mod abi {
     /// 41: carry the engine-observed indirect-call trap in a signal exit.
     /// 42: publish a kernel-owned transfer bound for the deferred byte import.
     /// 43: detach fragmented SysV attachments through the ordinary channel.
-    pub const HOST_ADAPTER_VERSION: u32 = 43;
+    /// 44: register and transport the negotiated process-shared POSIX requests.
+    pub const HOST_ADAPTER_VERSION: u32 = 44;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2679,6 +2683,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),
         HostAdapterKernelExport::required("kernel_set_main_channel_addr"),
+        HostAdapterKernelExport::required("kernel_psync_admit_image"),
         HostAdapterKernelExport::optional("kernel_set_max_addr"),
         HostAdapterKernelExport::optional("kernel_set_mmap_base"),
         HostAdapterKernelExport::required("kernel_spawn_exec_commit"),

@@ -393,6 +393,21 @@ unchanged. The kernel now answers 304 with `ENOSYS` rather than the old
 fake success. Together these are kernel-host changes, so
 `HOST_ADAPTER_VERSION` advances from 5 to 6.
 
+### Process-shared POSIX semaphore extension
+
+`kandelo.psync.v1` uses a required Wasm import to negotiate the request
+for process-shared POSIX synchronization. Libc sends operations over the
+ordinary syscall channel so signals and cancellation follow the same rules
+as other blocking syscalls. Opt-in occurs at link time. A newly linked
+binary that uses a shared-capable initializer may require the extension
+even if it selects private mode at runtime.
+
+Direct-image admission, the request descriptor and the final
+`EAGAIN` classification are kernel-host surface. They advance
+`HOST_ADAPTER_VERSION` from 43 to 44. The base ABI remains 56 with the same
+program-contract digest and requests 400–414. Exec installs admission from
+the committed executable. See the packet and operation contract in [program extensions](program-extensions.md#process-shared-posix-synchronization-version-1).
+
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never

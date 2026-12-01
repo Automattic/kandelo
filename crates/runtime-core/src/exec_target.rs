@@ -1156,8 +1156,10 @@ fn finish_commit(
     // space, BEFORE the point of no return below, so a target whose bytes are
     // unreadable or drifted fails the exec outright instead of committing an
     // image under the outgoing image's width.
-    let image_pointer_width = wasm_artifact::detect_pointer_width(target.observed_bytes()?);
-    let grouped_artifact = crate::group_layout::Artifact::read(target.observed_bytes()?).ok();
+    let image = target.observed_bytes()?;
+    let image_pointer_width = wasm_artifact::detect_pointer_width(image);
+    let grouped_artifact = crate::group_layout::Artifact::read(image).ok();
+    let psync_admitted = wasm_artifact::program_extensions::declares_psync(image);
     match caller_tid {
         Some(tid) => crate::syscalls::commit_exec_state_with_locks(proc, locks, host, tid)?,
         None => crate::syscalls::commit_spawn_exec_state_with_locks(proc, locks, host)?,
@@ -1170,6 +1172,7 @@ fn finish_commit(
     // the incoming one. An exec may legitimately change the width.
     proc.pointer_width = image_pointer_width;
     proc.grouped_artifact = grouped_artifact;
+    proc.psync_admitted = psync_admitted;
     // The incoming image's channel is placed by the host with its layout and
     // registered before that image runs; the outgoing one's address means
     // nothing to it.

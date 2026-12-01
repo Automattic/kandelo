@@ -461,6 +461,25 @@ pub fn with_memfds<R>(f: impl for<'a> FnOnce(&'a mut SharedBackingTable<MemFdBac
     MEMFDS.with(f)
 }
 
+pub(crate) fn memfd_inode(index: usize) -> u64 {
+    0x4D454D00 + index as u64 // "MEM\0" + index
+}
+
+pub(crate) fn release_memfd(
+    index: usize,
+    release: impl FnOnce(&mut SharedBackingTable<MemFdBacking>, usize) -> bool,
+) -> bool {
+    let (released, retired_generation) = with_memfds(|table| {
+        let generation = table.generation(index);
+        let released = release(table, index);
+        (released, generation.filter(|_| table.generation(index).is_none()))
+    });
+    if let Some(generation) = retired_generation {
+        crate::psync::retire_file(0, memfd_inode(index), generation);
+    }
+    released
+}
+
 pub fn with_procfs_bufs<R>(
     f: impl for<'a> FnOnce(&'a mut SharedBackingTable<ProcfsBacking>) -> R,
 ) -> R {
@@ -779,7 +798,7 @@ pub fn release_for_ofd(file_type: FileType, host_handle: i64) -> bool {
         FileType::SignalFd => negative_handle_idx(host_handle)
             .is_ok_and(|idx| with_signalfds(|table| table.release(idx))),
         FileType::MemFd => negative_handle_idx(host_handle)
-            .is_ok_and(|idx| with_memfds(|table| table.release(idx))),
+            .is_ok_and(|idx| release_memfd(idx, SharedBackingTable::release)),
         FileType::PcmPlayback => {
             negative_handle_idx(host_handle).is_ok_and(|idx| {
                 let freed = with_pcm_streams(|table| table.release(idx));

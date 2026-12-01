@@ -149,6 +149,62 @@ pub mod stat_cache_v1 {
     ];
 }
 
+/// Negotiates ordinary channel requests for process-shared POSIX objects.
+pub mod psync_v1 {
+    pub const MODULE: &str = "kandelo.psync.v1";
+    pub const IMPORT: &str = "__kandelo_psync_v1";
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"KSYN");
+    pub const VERSION: u32 = 1;
+    pub const PACKET_BYTES: u32 = 12;
+    pub const MAGIC_OFFSET: u32 = 0;
+    pub const VERSION_OFFSET: u32 = 4;
+    pub const REQUEST_OFFSET: u32 = 8;
+    pub const WIRE: &[(&str, u32)] = &[
+        ("MAGIC", MAGIC),
+        ("VERSION", VERSION),
+        ("PACKET_BYTES", PACKET_BYTES),
+        ("MAGIC_OFFSET", MAGIC_OFFSET),
+        ("VERSION_OFFSET", VERSION_OFFSET),
+        ("REQUEST_OFFSET", REQUEST_OFFSET),
+    ];
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("INVALID_ARGUMENT", -22),
+        ("INVALID_ADDRESS", -14),
+        ("BUFFER_TOO_SMALL", -105),
+    ];
+    pub const SEM_INIT: u32 = 1;
+    pub const SEM_DESTROY: u32 = 2;
+    pub const SEM_WAIT: u32 = 3;
+    pub const SEM_TRYWAIT: u32 = 4;
+    pub const SEM_TIMEDWAIT: u32 = 5;
+    pub const SEM_POST: u32 = 6;
+    pub const SEM_GETVALUE: u32 = 7;
+    pub const OPERATIONS: &[(&str, u32)] = &[
+        ("SEM_INIT", SEM_INIT),
+        ("SEM_DESTROY", SEM_DESTROY),
+        ("SEM_WAIT", SEM_WAIT),
+        ("SEM_TRYWAIT", SEM_TRYWAIT),
+        ("SEM_TIMEDWAIT", SEM_TIMEDWAIT),
+        ("SEM_POST", SEM_POST),
+        ("SEM_GETVALUE", SEM_GETVALUE),
+    ];
+    pub const SEMAPHORE_REQUEST_ARGS: &[&str] = &[
+        "opcode:u32", "object:pointer", "initial_value:u32", "clock_id:i32",
+        "absolute_deadline:timespec_pointer", "reserved:zero",
+    ];
+    /// Request errors are negative values from the base ABI errno table.
+    pub const REQUEST_COMMON_ERRORS: &[&str] = &["EINVAL", "EFAULT", "ENOMEM", "ENOSYS"];
+    pub const SEMAPHORE_OPERATION_ERRORS: &[(&str, &[&str])] = &[
+        ("SEM_INIT", &["EBUSY"]),
+        ("SEM_DESTROY", &["EBUSY"]),
+        ("SEM_WAIT", &["EINTR"]),
+        ("SEM_TRYWAIT", &["EAGAIN"]),
+        ("SEM_TIMEDWAIT", &["EINTR", "ETIMEDOUT"]),
+        ("SEM_POST", &["EOVERFLOW"]),
+        ("SEM_GETVALUE", &[]),
+    ];
+}
+
 /// The grouped SDK delegates private frame allocation to the actual kernel.
 /// This required namespace is independent of both the base ABI and the physical
 /// memory layout namespace; no ordinary executable requests it.
@@ -165,6 +221,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (klog_v1::MODULE, klog_v1::IMPORT),
     (loader_v1::MODULE, loader_v1::IMPORT),
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
+    (psync_v1::MODULE, psync_v1::IMPORT),
 ];
 
 /// The function import a known extension module supplies.

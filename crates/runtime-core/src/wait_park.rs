@@ -83,6 +83,9 @@ pub enum Resume {
     /// image-build kernel credits the task's logical clock with the full
     /// timeout when the wait runs out (`image_build_determinism`).
     Futex { bitset: u32, timeout_ns: Option<u64> },
+    /// A process-shared synchronization request. The object operation
+    /// commits the handoff before this park reports success.
+    PSync,
     /// `nanosleep` / `clock_nanosleep` / `usleep`: only the deadline or a
     /// signal ends it.
     ///
@@ -115,6 +118,7 @@ impl Resume {
     fn woken_value(self) -> i32 {
         match self {
             Resume::Futex { .. }
+            | Resume::PSync
             | Resume::Sleep { .. }
             | Resume::Child(_)
             | Resume::Suspend
@@ -126,7 +130,7 @@ impl Resume {
 
     fn deadline_value(self) -> i32 {
         match self {
-            Resume::Futex { .. } => -(Errno::ETIMEDOUT as i32),
+            Resume::Futex { .. } | Resume::PSync => -(Errno::ETIMEDOUT as i32),
             // A sleep that ran its course succeeded.
             Resume::Sleep { .. } | Resume::Epoll(_) => 0,
             // Child waits and suspends carry no deadline.
@@ -142,7 +146,7 @@ impl Resume {
     fn interrupted_flags(self) -> u32 {
         match self {
             Resume::Futex { timeout_ns: Some(_), .. } => wire::FLAG_SUPPRESS_RESTART,
-            Resume::Futex { timeout_ns: None, .. } => 0,
+            Resume::Futex { timeout_ns: None, .. } | Resume::PSync => 0,
             // Linux answers a sleep a caught handler interrupted with EINTR
             // whatever SA_RESTART says (nanosleep(2), signal(7)).
             Resume::Sleep { .. } => wire::FLAG_SUPPRESS_RESTART,
@@ -420,6 +424,40 @@ impl Parks {
             WakeSource::Futex { pid, addr: to },
             max,
         )
+    }
+
+    pub(crate) fn psync_has_waiters(&self, token: u64) -> bool {
+        let source = WakeSource::PSync { token };
+        self.queue.iter().any(|sleeper| sleeper.sources.contains(&source))
+    }
+
+    pub(crate) fn psync_retire(&mut self, token: u64) {
+        let source = WakeSource::PSync { token };
+        loop {
+            let id = self.queue.iter().find(|sleeper| sleeper.sources.contains(&source))
+                .map(|sleeper| sleeper.id);
+            let Some(id) = id else { break; };
+            let wake = self.queue.remove_with_reason(id, WakeReason::Source(source))
+                .expect("live synchronization wait");
+            self.finish(wake, -(Errno::EINVAL as i32), 0);
+        }
+    }
+
+    /// Transfer one permit to the oldest live waiter. A task whose absolute
+    /// deadline has already elapsed does not consume a permit if the timer
+    /// and this post arrive in the same kernel entry.
+    pub(crate) fn psync_handoff(&mut self, token: u64, now: MonotonicNs) -> bool {
+        let source = WakeSource::PSync { token };
+        let id = self.queue.iter()
+            .find(|sleeper| sleeper.sources.contains(&source)
+                && sleeper.deadline.is_none_or(|deadline| deadline > now))
+            .map(|sleeper| sleeper.id);
+        if let Some(wakeup) = id.and_then(|id| self.queue.remove_with_reason(id, WakeReason::Source(source))) {
+            self.finish(wakeup, 0, 0);
+            true
+        } else {
+            false
+        }
     }
 
     /// End every park whose deadline is at or before `now_ns`.

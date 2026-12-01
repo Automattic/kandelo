@@ -63,6 +63,26 @@ pub(crate) enum PsyncKey {
     Private { space: u64, address: usize },
 }
 
+#[derive(Debug, Clone)]
+struct PsyncAnonymousMapping {
+    lifetime: crate::io_owner::IoRc<crate::psync::Lifetime>,
+    offset: u64,
+}
+
+impl PsyncAnonymousMapping {
+    fn same_object(&self, other: &Self) -> bool {
+        self.lifetime.identity() == other.lifetime.identity()
+    }
+}
+
+impl PartialEq for PsyncAnonymousMapping {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_object(other) && self.offset == other.offset
+    }
+}
+
+impl Eq for PsyncAnonymousMapping {}
+
 /// A direct in-memory backing created by an exact grouped mapping transaction.
 /// Its identity and bounds are kernel authority; host physical offsets never
 /// enter this record. Clones share the admitted metadata and object lifetime.
@@ -158,7 +178,7 @@ pub struct MappedRegion {
     /// memory.
     pub file: Option<Rc<MappingFile>>,
     /// Shared anonymous object ID and the offset of this fragment within it.
-    anonymous_backing: Option<(u64, u64)>,
+    anonymous_backing: Option<PsyncAnonymousMapping>,
     /// Opt-in driver cleanup authority, independent of address and BO reuse.
     /// Ordinary mmap and the fork wire format carry no such authority.
     pub(crate) exact_mapping: Option<ExactMappingIdentity>,
@@ -192,8 +212,8 @@ impl MappedRegion {
 
     fn advance_backing(&mut self, delta: usize) {
         self.file_offset = self.offset_after(delta);
-        if let Some((_, offset)) = self.anonymous_backing.as_mut() {
-            *offset += delta as u64;
+        if let Some(backing) = self.anonymous_backing.as_mut() {
+            backing.offset += delta as u64;
         }
     }
 }
@@ -216,6 +236,7 @@ pub struct MemoryLayoutMetadata {
 /// Kernel memory manager for mmap/munmap/brk.
 pub struct MemoryManager {
     address_space_id: u64,
+    psync_lifetime: Option<crate::io_owner::IoRc<crate::psync::Lifetime>>,
     /// Opt-in virtual image/heap intervals; ordinary processes pay one pointer.
     grouped_linear: Option<crate::IoBox<linear::GroupLinearMemory>>,
     /// Exact staged-change owner; ordinary operations leave this empty.
@@ -284,6 +305,7 @@ impl MemoryManager {
     pub fn new() -> Self {
         MemoryManager {
             address_space_id: next_identity(&LAST_ADDRESS_SPACE_ID).expect("address-space IDs exhausted"),
+            psync_lifetime: None,
             grouped_linear: None,
             pending_change: None,
             mappings: IoBuffer::new(),
@@ -476,7 +498,10 @@ impl MemoryManager {
             None => return Err(MmapRefusal::AddressSpaceExhausted), // overflow → too large
         };
         let anonymous_backing = if flags & (MAP_SHARED | MAP_ANONYMOUS) == MAP_SHARED | MAP_ANONYMOUS {
-            Some((next_identity(&LAST_ANONYMOUS_OBJECT_ID).ok_or(MmapRefusal::KernelMemoryExhausted)?, 0))
+            let id = next_identity(&LAST_ANONYMOUS_OBJECT_ID).ok_or(MmapRefusal::KernelMemoryExhausted)?;
+            let lifetime = crate::io_owner::IoRc::try_new(crate::psync::Lifetime::anonymous(id))
+                .map_err(|_| MmapRefusal::KernelMemoryExhausted)?;
+            Some(PsyncAnonymousMapping { lifetime, offset: 0 })
         } else {
             None
         };
@@ -581,13 +606,30 @@ impl MemoryManager {
             {
                 mapping.file_offset = source.file_offset;
                 mapping.file = source.file.clone();
-                mapping.anonymous_backing = source.anonymous_backing;
+                mapping.anonymous_backing = source.anonymous_backing.clone();
             }
         }
     }
 
     pub(crate) fn inherit_address_space_identity(&mut self, parent: &Self) {
         self.address_space_id = parent.address_space_id;
+        self.psync_lifetime = parent.psync_lifetime.clone();
+    }
+
+    pub(crate) fn retain_psync_address_space(&mut self) -> Result<(), Errno> {
+        if self.psync_lifetime.is_none() {
+            self.psync_lifetime = Some(crate::io_owner::IoRc::try_new(
+                crate::psync::Lifetime::private(self.address_space_id),
+            )?);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retire_psync(&mut self) {
+        self.psync_lifetime = None;
+        for mapping in &mut self.mappings {
+            mapping.anonymous_backing = None;
+        }
     }
 
     pub(crate) fn psync_mapping_key(&self, address: usize) -> PsyncKey {
@@ -595,8 +637,8 @@ impl MemoryManager {
         if let Some(mapping) = index.checked_sub(1).and_then(|i| self.mappings.get(i)) {
             let delta = address - mapping.addr;
             if delta < mapping.len && mapping.flags & wasm_posix_shared::mmap::MAP_SHARED != 0 {
-                if let Some((object, offset)) = mapping.anonymous_backing {
-                    return PsyncKey::Anonymous { object, offset: offset + delta as u64 };
+                if let Some(backing) = &mapping.anonymous_backing {
+                    return backing.lifetime.anonymous_key(backing.offset + delta as u64);
                 }
                 if let Some(file) = &mapping.file {
                     let offset = mapping.offset_after(delta);
@@ -613,6 +655,18 @@ impl MemoryManager {
             }
         }
         PsyncKey::Private { space: self.address_space_id, address }
+    }
+
+    pub(crate) fn psync_host_inode(&self, address: usize) -> Option<crate::private_mapping::Source> {
+        let index = self.mappings.partition_point(|m| m.addr <= address).checked_sub(1)?;
+        let mapping = &self.mappings[index];
+        if address - mapping.addr >= mapping.len {
+            return None;
+        }
+        match mapping.file.as_ref()?.psync_backing.as_ref()? {
+            PsyncFileBacking::Host(inode) => Some(inode.clone()),
+            PsyncFileBacking::Kernel { .. } => None,
+        }
     }
 
     pub(crate) fn preserve_remapped_backing(&mut self, addr: usize, mut original: MappedRegion, delta: usize) {
