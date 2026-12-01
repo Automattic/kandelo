@@ -198,6 +198,26 @@ describe("sink_attached_once_per_canvas", () => {
     }
   });
 
+  it("attaches a fresh sink on the new port when one kgpu kernel replaces another without a detach", () => {
+    const host = new LiveKernelHost();
+    const first = new MessageChannel();
+    const second = new MessageChannel();
+    host.attachKernel(kgpuKernel() as any, { kgpuDisplay: { port: first.port2 } });
+    const canvas = {} as HTMLCanvasElement;
+    const oldHandle = host.attachKmsDisplay(canvas)!;
+    const nextKernel = kgpuKernel();
+    host.attachKernel(nextKernel as any, { kgpuDisplay: { port: second.port2 } });
+    expect(sink.detach).toHaveBeenCalledTimes(1);
+    const newHandle = host.attachKmsDisplay(canvas)!;
+    expect(newHandle).not.toBe(oldHandle);
+    expect(sink.attach).toHaveBeenCalledTimes(2);
+    expect(sink.attach.mock.calls[1]![1]).toBe(second.port2);
+    expect(nextKernel.kmsAttachStats).toHaveBeenCalledTimes(1);
+    host.detachKernel();
+    first.port1.close();
+    second.port1.close();
+  });
+
   it("refuses a second CRTC, so the one display port never gets a second sink", () => {
     const host = new LiveKernelHost();
     const kernel = kgpuKernel();

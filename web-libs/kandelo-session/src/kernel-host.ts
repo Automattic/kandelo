@@ -1660,6 +1660,16 @@ export class LiveKernelHost implements KernelHost {
   attachKernel(kernel: KernelLike, opts: { kgpuDisplay?: { port: MessagePort } } = {}): void {
     this.retireKgpuDisplay();
     this.kgpuDisplay = opts.kgpuDisplay ?? null;
+    // Display handles and canvases belong to the kernel they were attached
+    // to, as on detachKernel. A cached handle would otherwise hand the new
+    // kernel's pane the old kernel's display: a retired sink on a closed
+    // port, or a canvas whose control the old kernel's worker took.
+    for (const canvas of this.kmsObservedCanvases) this.kmsResizeObservers.get(canvas)?.disconnect();
+    this.kmsObservedCanvases.clear();
+    this.kmsResizeTargets = new WeakMap();
+    this.kmsHandles = new WeakMap();
+    this.kmsDisplayCanvases.clear();
+    this.kmsCursorCanvases.clear();
     this.referenceFiles = undefined;
     this.vfsReadGeneration++;
     this.services = undefined;
