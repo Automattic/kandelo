@@ -41,6 +41,7 @@ import {
   PROCESS_STARTUP_MAX_ENVP_COUNT,
 } from "../src/generated/abi";
 import { EXEC_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
+import { GROUPED_WORKER_EXTENSIONS } from "../src/program-extensions";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
@@ -2755,7 +2756,10 @@ describe("prepared exec backend ownership", () => {
       layout: Object.freeze(computeProcessMemoryLayout({ ptrWidth: 4, maxPages: 512, heapBase: 0 })) });
     const rollback = vi.fn<PreparedExecBackend['rollback']>(() => {});
     const committed = vi.fn(() => { events.push("committed"); });
-    const prepareBackend = vi.fn(() => ({ reservation, supportedProgramExtensions: new Set<string>(), rollback, committed }));
+    // The memory-group exec backend admits the grouped worker's extension set,
+    // as kernel-worker.ts's real backend does; fixtures built since the stat
+    // cache landed require kandelo.stat-cache.v1.
+    const prepareBackend = vi.fn(() => ({ reservation, supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS, rollback, committed }));
     const cancel = vi.fn(() => { events.push("target-cancel"); return 0; });
     const options: PreparedExecLaunchOptions = {
       kernel: { execTargetSize: () => BigInt(preparedExecFixture.byteLength),
