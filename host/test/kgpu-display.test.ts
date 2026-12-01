@@ -265,6 +265,21 @@ describe('the presenter and the display sink (Task 8b)', () => {
     expect(stats[7]).toBe(4);
   }, 240_000);
 
+  it('display_owner_is_released_with_its_master (Task 8, I1)', async () => {
+    // The pane's stats slot 8 is the DRM master's pid, which the app waits
+    // to see cleared before it hands the display to another program
+    // (App.tsx launchActivity). On a display machine it was written only
+    // after a vblank, and the GPU worker's clock stops when no flip is
+    // pending, so once the master exited the slot kept its pid and every
+    // later display launch waited out its deadline. It must read 0 as soon
+    // as the kernel drops the master, with no vblank after.
+    const r = await scenario('run-display', { sink: 'ack', displaySize: [800, 450], ownerTrace: true });
+    expect(r.code, r.stdout).toBe(0);
+    const stats = r.stats as number[];
+    expect((r.ownersSeen as number[]).some(pid => pid > 0), JSON.stringify(r.ownersSeen)).toBe(true);
+    expect(stats[8], JSON.stringify(stats)).toBe(0);
+  }, 240_000);
+
   it('hidden_page_keeps_vblank_rate', async () => {
     // Review M1, focus 4: requestAnimationFrame exists but never fires,
     // as on a hidden page, so VblankClock's absent-frame timer takes over

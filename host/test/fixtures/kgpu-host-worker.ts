@@ -202,8 +202,15 @@ async function execute() {
       stats = new Int32Array(new SharedArrayBuffer(64));
       kernel.attachKmsStats(1, stats.buffer as SharedArrayBuffer);
     }
+    // `ownerTrace`: sample stats slot 8 (the DRM master's pid) while the
+    // program runs, so a test can tell the slot was set before it cleared.
+    const ownersSeen: number[] = [];
+    const sampler = workerData.ownerTrace && stats
+      ? setInterval(() => { const pid = Atomics.load(stats!, 8); if (!ownersSeen.includes(pid)) ownersSeen.push(pid); }, 5)
+      : undefined;
     const p = await launch(...(workerData.args ?? []));
     result.code = await within(p.exited, 60_000, 'exit');
+    if (sampler) { clearInterval(sampler); result.ownersSeen = ownersSeen; }
     result.stdout = p.out();
     // A program that forks prints from each process; the launched one
     // first, then its children in pid order.

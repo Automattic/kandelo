@@ -4297,6 +4297,18 @@ export class CentralizedKernelWorker {
         return 0;
       },
     });
+    // A display machine writes the panes' master slot (8) after each
+    // vblank (#afterDisplayVblank). Its GPU worker's clock stops when no
+    // flip is pending, so a master that exits is followed by no vblank:
+    // publish the kernel's release (and every other change) at once, or
+    // the app, which waits for the slot to clear before it hands the
+    // display to another program, waits out its deadline (slice 6 Task 8,
+    // Task 5 review I1).
+    if (config.kgpu?.display === true) {
+      this.#kernel.kms.onMasterPidChange = pid => {
+        for (const stats of this.kmsStatsViews.values()) if (stats.length > 8) Atomics.store(stats, 8, pid ?? 0);
+      };
+    }
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
     this.#kernelEntryGate = runtimeAccess.gate;
     this.#kernelEntryGate.setFatalHandler((error) => {
