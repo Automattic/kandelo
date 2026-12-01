@@ -1,0 +1,184 @@
+// The four standalone GL computers on kgpu display machines (Rust GPU
+// slice 6 Task 4, ruling H0's smoke). Each profile boots as a grouped
+// program on a kgpu display machine, presents through the GPU worker's
+// presenter and the display sink, takes one input it visibly acts on, and
+// retires its GPU worker when another computer replaces it.
+//
+// WHY one smoke per profile and not the demo specs: those check each
+// program's own behavior, which is slice 7's bring-up. This checks only
+// what slice 6 promises: the program starts and presents on kgpu. What it
+// finds after the first frame is recorded in
+// docs/measurements/2026-12-01-kgpu-demos-smoke.md, not fixed here.
+import { test } from "./support/persistent-page";
+import { setInternalsOpen } from "./support/dock";
+import { expect, type Locator, type Page } from "../playwright-test";
+import { gotoMachine } from "./support/kandelo-machine";
+import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
+
+const surface = (page: Page) => page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
+const sinkCanvas = (page: Page) => surface(page).locator(".kmodeset-canvas").first();
+const controls = (page: Page) => page.locator(".kdemo-surface-controls")
+  .filter({ has: page.locator(".kdemo-surface-title", { hasText: /MODESET/ }) }).first();
+const presents = async (page: Page) => Number(await surface(page).getAttribute("data-kms-present-count") ?? 0);
+
+/** The sink canvas drawn into a 2D canvas (64 x 64), as RGBA bytes. */
+async function sinkPixels(canvas: Locator): Promise<number[]> {
+  return canvas.evaluate((element: HTMLCanvasElement) => {
+    const context = new OffscreenCanvas(64, 64).getContext("2d")!;
+    context.drawImage(element, 0, 0, 64, 64);
+    return Array.from(context.getImageData(0, 0, 64, 64).data);
+  });
+}
+
+/** How many of the 64 x 64 pixels differ from the first by more than 8. */
+function nonUniform(pixels: number[]): number {
+  let count = 0;
+  for (let i = 4; i < pixels.length; i += 4) {
+    if (Math.max(Math.abs(pixels[i]! - pixels[0]!), Math.abs(pixels[i + 1]! - pixels[1]!),
+      Math.abs(pixels[i + 2]! - pixels[2]!)) > 8) count++;
+  }
+  return count;
+}
+
+function changed(before: number[], after: number[]): number {
+  let count = 0;
+  for (let i = 0; i < before.length; i += 4) {
+    if (Math.max(Math.abs(before[i]! - after[i]!), Math.abs(before[i + 1]! - after[i + 1]!),
+      Math.abs(before[i + 2]! - after[i + 2]!)) > 8) count++;
+  }
+  return count;
+}
+
+/** The memory group's admission counters from Internals' Config tab. */
+async function groupProcesses(page: Page): Promise<number> {
+  await setInternalsOpen(page, true);
+  await page.getByRole("tab", { name: "Procs", exact: true }).click();
+  await page.getByRole("tab", { name: "Config", exact: true }).click();
+  const read = () => page.locator(".ktable tbody tr").evaluateAll(rows => Object.fromEntries(rows.flatMap(row => {
+    const cells = row.querySelectorAll("td"), name = cells[0]?.textContent ?? "";
+    return cells.length === 2 && name.startsWith("kandelo.memory_group.") ? [[name.slice(21), cells[1]!.textContent ?? ""]] : [];
+  })));
+  let processes = 0;
+  await expect.poll(async () => (processes = Number((await read())["admission.processes"] ?? 0)), { timeout: 30_000 })
+    .toBeGreaterThan(0);
+  await setInternalsOpen(page, false);
+  const graphics = page.getByLabel("Computer views").getByRole("button", { name: "Graphics", exact: true });
+  if (await graphics.isEnabled() && await graphics.getAttribute("aria-current") !== "true") await graphics.click();
+  return processes;
+}
+
+/** Hover across the canvas at `y` (a fraction of its height) from `x0`
+ * to `x1`, as a pointer would, until the program redraws. */
+async function sweep(page: Page, canvas: Locator, y: number, x0: number, x1: number): Promise<void> {
+  const box = (await canvas.boundingBox())!;
+  for (let step = 0; step <= 8; step++) {
+    await page.mouse.move(box.x + box.width * (x0 + (x1 - x0) * step / 8), box.y + box.height * y, { steps: 4 });
+  }
+}
+
+type Input = (page: Page, canvas: Locator) => Promise<void>;
+
+/** One input event each program visibly acts on (ruling H0). */
+const INPUTS: Record<string, Input> = {
+  // A held drag splats dye into the fluid, as kandelo-modeset.spec.ts does.
+  modeset: async (page, canvas) => {
+    const before = await sinkPixels(canvas);
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.55);
+    await page.mouse.down();
+    try {
+      await expect.poll(async () => {
+        await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.45, { steps: 8 });
+        await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.55, { steps: 8 });
+        return changed(before, await sinkPixels(canvas));
+      }, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(16);
+    } finally {
+      await page.mouse.up();
+    }
+  },
+  // ESC quits the playground, which hands the machine back to its terminal.
+  sdl2: async (page, canvas) => {
+    await canvas.focus();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "Terminal", exact: true }))
+      .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  },
+  // The client's main menu highlights the entry under the pointer.
+  freeciv: async (page, canvas) => {
+    const before = await sinkPixels(canvas);
+    await expect.poll(async () => {
+      await sweep(page, canvas, 0.5, 0.3, 0.7);
+      await sweep(page, canvas, 0.6, 0.7, 0.3);
+      return changed(before, await sinkPixels(canvas));
+    }, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(4);
+  },
+  // A click in the launcher's game list, and the pointer over its buttons.
+  scummvm: async (page, canvas) => {
+    const before = await sinkPixels(canvas);
+    const box = (await canvas.boundingBox())!;
+    await expect.poll(async () => {
+      await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.4);
+      await sweep(page, canvas, 0.3, 0.75, 0.95);
+      return changed(before, await sinkPixels(canvas));
+    }, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(4);
+  },
+};
+
+/** Replace this computer with a new shell computer from the Library, as a
+ * user switches machines in the same page. */
+async function switchToShell(page: Page): Promise<void> {
+  if (await page.evaluate(() => document.pointerLockElement !== null)) await page.keyboard.press("Escape");
+  const previousId = new URL(page.url()).searchParams.get("computer");
+  await configureNewComputer(page, "shell");
+  await page.getByLabel("Computer name", { exact: true }).fill("Shell after kgpu");
+  await page.getByRole("button", { name: "Create and boot", exact: true }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("computer") !== previousId, { timeout: 240_000 }).toBe(true);
+  await expect.poll(async () => (await currentComputerMetadata(page)).profileId, { timeout: 240_000 }).toBe("shell");
+  await expect(page.locator(".kmprogress-card")).toHaveCount(0, { timeout: 240_000 });
+}
+
+const gpuWorkers = (page: Page) => page.workers().filter(worker => /gpu-worker/.test(worker.url())).length;
+
+for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
+  test(`${profile} boots and presents on a kgpu display machine`, async ({ page }, info) => {
+    test.setTimeout(600_000);
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
+    page.on("pageerror", error => pageErrors.push(error.message));
+    await gotoMachine(page, profile);
+
+    // The surface controls name the kgpu presenter, and frames arrive.
+    await expect(controls(page)).toBeVisible({ timeout: 240_000 });
+    await expect.poll(() => controls(page).innerText(), { timeout: 240_000 }).toMatch(/·\s*kgpu\b/);
+    const canvas = sinkCanvas(page);
+    await expect(canvas).toBeVisible({ timeout: 60_000 });
+    await expect.poll(() => presents(page), { timeout: 240_000 }).toBeGreaterThan(0);
+    const first = await presents(page);
+    const firstAt = Date.now();
+    // A still scene presents once (the presenter redraws only on change),
+    // so every program here animates or is driven: the count must rise.
+    await expect.poll(() => presents(page), { timeout: 30_000 }).toBeGreaterThanOrEqual(first + 30);
+    info.annotations.push({ type: "presents", description: `+30 in ${Date.now() - firstAt} ms` });
+
+    // The sink canvas shows a picture, not one flat color.
+    await expect.poll(async () => nonUniform(await sinkPixels(canvas)), { timeout: 60_000 }).toBeGreaterThan(16);
+    const status = await controls(page).innerText();
+    info.annotations.push({ type: "status", description: status.replace(/\s+/g, " ") });
+
+    // The program is a member of the machine's memory group.
+    expect(await groupProcesses(page)).toBeGreaterThan(0);
+    const workersBefore = gpuWorkers(page);
+    info.annotations.push({ type: "gpu-workers-visible", description: String(workersBefore) });
+
+    // One input it visibly acts on.
+    await INPUTS[profile]!(page, sinkCanvas(page));
+
+    // A machine switch retires the GPU worker with the machine.
+    await switchToShell(page);
+    if (workersBefore > 0) await expect.poll(() => gpuWorkers(page), { timeout: 30_000 }).toBe(0);
+
+    expect(pageErrors).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+  });
+}
