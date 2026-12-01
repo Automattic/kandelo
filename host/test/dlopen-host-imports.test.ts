@@ -14,6 +14,9 @@ import { buildDlopenImports } from "../src/worker-main";
 import type { GroupedSideModuleBinding } from "../src/dylink";
 import { GroupProcessAddressSpace } from "../src/process-address-space";
 import { processDataView, readProcessBytes, writeProcessBytes } from "../src/process-memory-views";
+import {
+  LOADER_ADVANCE, LOADER_IMPORT, LOADER_INSPECT, LOADER_MAP, LOADER_MODULE, LOADER_RETIRE,
+} from "../src/generated/program-extensions";
 
 type WasmPointer = number | bigint;
 
@@ -153,13 +156,60 @@ describe("grouped loader metadata", () => {
     expect(syscalls.length).toBeGreaterThan(0);
     expect(syscalls.every(syscall => syscall === ABI_SYSCALLS.Mmap || syscall === ABI_SYSCALLS.Munmap)).toBe(true);
   });
+
+  it("maps a guest-selected grouped library through its installed variant", () => {
+    const bytes = withCustomSection(GROUPED_NODE_SIDE_MODULE, "kandelo.dynsym.v1",
+      Uint8Array.of(75, 68, 83, 49, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    const resolveVariant = vi.fn(() => withGroupedDeclaration(bytes));
+    const { source, support, page, syscalls } = groupedImports({ resolveVariant }, true);
+    const map = support.extensionImports[LOADER_MODULE]![LOADER_IMPORT] as
+      (packet: number, length: number, action: number) => number;
+    const record = 8192;
+    const packet = 16384;
+    const ordinary = 32768;
+    const pathname = page - 2;
+    const view = processDataView(source);
+    const call = (action: number, fields: readonly number[]): number => {
+      fields.forEach((value, index) => view.setUint32(packet + index * 4, value, true));
+      return map(packet, 16, action);
+    };
+    const path = "/usr/lib/libnode-amaro.so";
+    writeProcessBytes(source, ordinary, bytes);
+    writeProcessBytes(source, pathname, new TextEncoder().encode(path + "\0"));
+    view.setUint32(record + 16, 1, true);
+    view.setUint32(record + 20, path.length, true);
+    view.setUint32(record + 24, pathname, true);
+    expect(call(LOADER_INSPECT, [ordinary, bytes.length, page + 4096, 256])).toBe(28);
+    const token = call(LOADER_MAP, [ordinary, bytes.length, record, 0]);
+    expect(token).toBeGreaterThan(0);
+    expect(call(LOADER_ADVANCE, [token, 0, 0, 0])).toBe(0);
+    expect(resolveVariant).toHaveBeenCalledExactlyOnceWith(path, bytes);
+    expect(support.readForkState().libraries).toHaveLength(1);
+    expect(call(LOADER_RETIRE, [record, 0, 0, 0])).toBe(0);
+    expect(support.readForkState().libraries).toHaveLength(0);
+
+    const unauthorized = "/usr/lib/not-approved.so";
+    writeProcessBytes(source, pathname, new TextEncoder().encode(unauthorized + "\0"));
+    view.setUint32(record + 16, 2, true);
+    view.setUint32(record + 20, unauthorized.length, true);
+    const syscallCount = syscalls.length;
+    const rejected = call(LOADER_MAP, [ordinary, bytes.length, record, 0]);
+    expect(rejected > 0 ? call(LOADER_ADVANCE, [rejected, 0, 0, 0]) : rejected).toBeLessThan(0);
+    expect(resolveVariant).toHaveBeenCalledTimes(1);
+    expect(syscalls).toHaveLength(syscallCount);
+  });
 });
 
 function withGroupedDeclaration(bytes: Uint8Array): Uint8Array {
-  const name = new TextEncoder().encode("kandelo.memory-group");
-  const payload = new Uint8Array(1 + name.length);
+  return withCustomSection(bytes, "kandelo.memory-group", new Uint8Array());
+}
+
+function withCustomSection(bytes: Uint8Array, sectionName: string, content: Uint8Array): Uint8Array {
+  const name = new TextEncoder().encode(sectionName);
+  const payload = new Uint8Array(1 + name.length + content.length);
   payload[0] = name.length;
   payload.set(name, 1);
+  payload.set(content, 1 + name.length);
   const section = new Uint8Array(2 + payload.length);
   section[0] = 0;
   section[1] = payload.length;

@@ -37,6 +37,29 @@ fn refuses_stale_missing_and_ambiguous_abi_stamps() {
     assert!(check_sdk_input(&stamp(input(""), &DIGEST), &digest()).is_err());
     assert!(check_sdk_input(&input(""), "not a digest").is_err());
 }
+
+#[test]
+fn accepts_the_guest_loader_on_grouped_executables() {
+    let source = stamp(
+        wat::parse_str(format!(
+            r#"(module
+              (import "env" "memory" (memory 2 32 shared))
+              (import "kandelo.loader.v1" "__kandelo_map_module_v1"
+                (func (param i32 i32 i32) (result i32)))
+              (func (export "__abi_version") (result i32) i32.const {}))"#,
+            wasm_posix_program_abi::ABI_VERSION,
+        ))
+        .unwrap(),
+        &DIGEST,
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let (output, _) = translate(&source, &helpers(directory.path()), &digest()).unwrap();
+    let artifact = wasm_artifact::read_artifact_facts(&output).unwrap();
+    assert!(artifact.import_descriptors.iter().any(|import| {
+        import.module == "kandelo.loader.v1" && import.name == "__kandelo_map_module_v1"
+    }));
+}
+
 #[test]
 fn refuses_side_modules_and_reserved_vm_exports() {
     let mut object = input("");

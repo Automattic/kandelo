@@ -120,16 +120,23 @@ function groupedSideModuleBytes(
   name: string,
   wasmBytes: Uint8Array,
   options: LoadSharedLibraryOptions,
+  replay = false,
 ): Uint8Array {
   if (!(options.memory instanceof GroupProcessAddressSpace)) return wasmBytes;
   const binding = options.groupedSideModule;
-  if (!APPROVED_GROUPED_SIDE_MODULES.has(name) || binding === undefined) {
+  const path = options.guestModulePath?.(name) ?? name;
+  if (!APPROVED_GROUPED_SIDE_MODULES.has(path) || binding === undefined) {
     throw new Error(
       `${name}: grouped side modules are not supported; use a compatible static grouped build`,
     );
   }
-  if (moduleDeclaresGroupedMemory(wasmBytes)) return wasmBytes;
-  return binding.resolveVariant(name, wasmBytes);
+  // Only archived bytes belong to a previously selected translation. Fresh
+  // guest-supplied bytes must go through the installed variant resolver.
+  const translated = replay ? wasmBytes : binding.resolveVariant(path, wasmBytes);
+  if (!moduleDeclaresGroupedMemory(translated)) {
+    throw new Error(`${name}: grouped side module is missing its memory declaration`);
+  }
+  return translated;
 }
 
 function bindGroupedSideModule(
@@ -599,7 +606,7 @@ function tableAddress(
   return wasmAddress(value, tableWidth, context);
 }
 
-function tableLength(table: WebAssembly.Table): number {
+export function tableLength(table: WebAssembly.Table): number {
   const rawLength = (table as unknown as AddressedTable).length;
   const tableWidth = typeof rawLength === "bigint" ? 8 : 4;
   requireWasmAddress(rawLength, tableWidth, "dynamic-linker table length");
@@ -615,7 +622,7 @@ function growTable(table: WebAssembly.Table, delta: number): void {
   addressed.grow(tableAddress(table, delta, "dynamic-linker table growth"));
 }
 
-function getTableEntry(
+export function getTableEntry(
   table: WebAssembly.Table,
   index: number,
 ): Function | null {
@@ -718,8 +725,10 @@ export interface DylinkForkActivationRequest {
   readonly name: string;
   readonly module: WebAssembly.Module;
   readonly moduleBytes: Uint8Array;
-  /** Exact archived coordinate in a fresh fork child; absent in the parent. */
+  /** Exact coordinate of a replica restored from the process archive. */
   readonly replayActivationId?: number;
+  /** Process-unique coordinate selected by the guest for a new mapping. */
+  readonly guestActivationId?: number;
 }
 
 /**
@@ -907,8 +916,30 @@ export interface DylinkForkReconcileOptions {
 /**
  * Options for loading a shared library.
  */
+export interface GuestLocalFunctionBinding {
+  readonly exportName: string;
+  readonly address: number;
+}
+
+export interface GuestModuleBindings {
+  readonly functions: ReadonlyMap<string, Function>;
+  readonly localFunctions: ReadonlyMap<string, GuestLocalFunctionBinding>;
+  readonly globals: ReadonlyMap<string, { address: number; relative: boolean }>;
+  readonly providers: ReadonlySet<string>;
+}
+
 export interface LoadSharedLibraryOptions {
   programExtensionImports?: WebAssembly.Imports;
+  takeGuestCompiledModule?: (moduleName: string) => WebAssembly.Module | undefined;
+  guestModuleDependencies?: (moduleName: string, count: number) => string[] | undefined;
+  guestModulePath?: (moduleName: string) => string | undefined;
+  guestModuleGeneration?: (moduleName: string) => number | undefined;
+  guestModuleBindings?: (
+    moduleName: string,
+    imports: readonly WebAssembly.ModuleImportDescriptor[],
+    replaying: boolean,
+    weakImports: ReadonlySet<string>,
+  ) => GuestModuleBindings | undefined;
   withModuleInstantiation?: <T>(operation: () => T) => T;
   /** Process storage for metadata and main-symbol operations. Ordinary side
    * modules require linear memory. The two approved Node libraries can use a
@@ -1287,20 +1318,6 @@ export interface DylinkInitializationStep {
   readonly invoke: () => void;
 }
 
-/** Keep metadata/main-symbol operations available without handing a physical
- * group backing to an ordinary side module. Approved Node libraries are the
- * exception and still fail before allocation when their binding is absent.
- */
-function requireNativeDylinkMemory(options: LoadSharedLibraryOptions, name: string): ProcessMemorySource {
-  if (
-    options.memory instanceof GroupProcessAddressSpace
-    && (!APPROVED_GROUPED_SIDE_MODULES.has(name) || options.groupedSideModule === undefined)
-  ) {
-    throw new Error(`${name}: grouped side modules are not supported; use a compatible static grouped build`);
-  }
-  return options.memory;
-}
-
 /** Core shared library instantiation, shared by async and sync entry points. */
 function* instantiateSharedLibrarySteps(
   name: string,
@@ -1316,8 +1333,7 @@ function* instantiateSharedLibrarySteps(
   LoadedSharedLibrary,
   DylinkForkLibraryState | undefined
 > {
-  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options);
-  const memory = requireNativeDylinkMemory(options, name);
+  const memory = options.memory;
   const groupedBinding = memory instanceof GroupProcessAddressSpace
     ? options.groupedSideModule
     : undefined;
@@ -1327,9 +1343,8 @@ function* instantiateSharedLibrarySteps(
   // Compile the exact archive bytes first. Besides producing clearer engine
   // diagnostics, this makes the narrow section parser below operate only on a
   // structurally valid module.
-  const sourceModule = new WebAssembly.Module(
-    wasmBytes as unknown as BufferSource,
-  );
+  const sourceModule = (replay ? undefined : options.takeGuestCompiledModule?.(name)) ??
+    new WebAssembly.Module(wasmBytes as unknown as BufferSource);
   registerWasmModuleReflection(sourceModule, wasmBytes);
   const borrowsMemory = replay?.memoryOwnership === "borrowed";
   if (borrowsMemory) {
@@ -1355,6 +1370,7 @@ function* instantiateSharedLibrarySteps(
     registerWasmModuleReflection(module, borrowedModuleBytes);
   }
   const moduleImports = wasmModuleImports(module);
+  const guestBindings = options.guestModuleBindings?.(name, moduleImports, replay !== undefined, metadata.weakImports);
   checkSideModuleForkContract(
     name,
     moduleImports,
@@ -1586,7 +1602,7 @@ function* instantiateSharedLibrarySteps(
   const gotImports = new Map<string, "mem" | "func">();
   const localGot = new Map<string, WebAssembly.Global>();
   const providerDependencies = new Set(
-    replay?.providerDependencies ?? [],
+    replay?.providerDependencies ?? guestBindings?.providers ?? [],
   );
   const recordProvider = (owner: string | undefined): void => {
     if (owner !== undefined && owner !== name) {
@@ -1627,6 +1643,7 @@ function* instantiateSharedLibrarySteps(
         module,
         moduleBytes: wasmBytes,
         replayActivationId,
+        guestActivationId: replay ? undefined : options.guestModuleGeneration?.(name),
       });
       if (
         !preparedActivation
@@ -1820,6 +1837,26 @@ function* instantiateSharedLibrarySteps(
       symName: string,
       kind: "mem" | "func",
     ): WebAssembly.Global => {
+      if (guestBindings) {
+        if (kind === "mem" && symName === "__dso_handle") {
+          // LLD's synthetic DSO identity is the start of the side image.
+          return new WebAssembly.Global({ value: pointerGlobalType, mutable: true },
+            wasmAddress(memoryBase, ptrWidth, `${name}: DSO identity`));
+        }
+        const key = `${kind}:${symName}`;
+        const binding = guestBindings.globals.get(key);
+        if (!binding)
+          throw new Error(`${name}: missing planned GOT.${kind} binding for ${symName}`);
+        const base = kind === "mem" ? memoryBase : tableBase;
+        const value = binding.relative ? base + binding.address : binding.address;
+        let cell = localGot.get(key);
+        if (!cell) {
+          cell = new WebAssembly.Global({ value: pointerGlobalType, mutable: true },
+            wasmAddress(value, ptrWidth, `${name}: GOT.${kind}.${symName}`));
+          localGot.set(key, cell);
+        }
+        return cell;
+      }
       const resolved = scopedSymbol(options, dependencyScope, symName);
       recordProvider(resolved?.owner);
       if (
@@ -1965,6 +2002,25 @@ function* instantiateSharedLibrarySteps(
     };
 
     let instance: WebAssembly.Instance | null = null;
+    // An interposable definition may satisfy an import on its own instance.
+    // The engine requires a callable during instantiation, before exports
+    // exist. Bind a fresh closure on every replay for each validated
+    // guest-selected definition.
+    const selfFunction = (exportName: string) => (...args: unknown[]) => {
+      const fn = instance?.exports[exportName];
+      if (typeof fn !== "function") {
+        throw new Error(`${name}: self import env.${exportName} is unavailable`);
+      }
+      return fn(...args);
+    };
+    const guestLocalFunctions = new Map<string, Function>();
+    for (const [importName, binding] of guestBindings?.localFunctions ?? []) {
+      if (!definedFunctionExports.has(binding.exportName) ||
+          binding.address >= metadata.tableSize) {
+        throw new Error(`${name}: invalid local definition for env.${importName}`);
+      }
+      guestLocalFunctions.set(importName, selfFunction(binding.exportName));
+    }
     const routeFunctionImport = (
       moduleName: string,
       importName: string,
@@ -2030,6 +2086,8 @@ function* instantiateSharedLibrarySteps(
                 // ownership between the loader and coordinator. Missing
                 // activation imports fail before the side module executes.
                 value = undefined;
+              } else if (guestBindings) {
+                value = guestBindings.functions.get(prop) ?? guestLocalFunctions.get(prop);
               } else {
                 const resolved = scopedSymbol(
                   options,
@@ -2040,13 +2098,7 @@ function* instantiateSharedLibrarySteps(
                   recordProvider(resolved.owner);
                   value = resolved.value;
                 } else if (selfFunctionImports.has(prop)) {
-                  value = (...args: unknown[]) => {
-                    const fn = instance?.exports[prop];
-                    if (typeof fn !== "function") {
-                      throw new Error(`${name}: self import env.${prop} is unavailable`);
-                    }
-                    return (fn as Function)(...args);
-                  };
+                  value = selfFunction(prop);
                 }
               }
           }
@@ -2064,6 +2116,7 @@ function* instantiateSharedLibrarySteps(
             hasCompleteForkInstrumentation
             && (prop === "fork" || prop.startsWith("__wpk_fork_"))
           ) return false;
+          if (guestBindings) return guestBindings.functions.has(prop) || guestLocalFunctions.has(prop);
           return scopedSymbol(options, dependencyScope, prop) !== undefined
             || selfFunctionImports.has(prop);
         },
@@ -2161,6 +2214,16 @@ function* instantiateSharedLibrarySteps(
         forkState: initializationForkState(),
         invoke: bootstrap as () => void,
       };
+    }
+
+    // Fork instrumentation makes the element segment passive and bootstrap
+    // initializes it. Replay obtains its table entries from the fork overlay.
+    if (!replay) {
+      for (const [importName, { address, exportName }] of guestBindings?.localFunctions ?? []) {
+        if (getTableEntry(options.table, tableBase + address) !== instance.exports[exportName]) {
+          throw new Error(`${name}: wrong table slot for local definition of env.${importName}`);
+        }
+      }
     }
 
     // A threaded wasm-ld side module initializes its mutable __tls_base from
@@ -2333,7 +2396,9 @@ function* instantiateSharedLibrarySteps(
     };
 
     // Update GOT with this library's exports
-    for (const [exportName, exportValue] of Object.entries(relocatedExports)) {
+    // Guest-mapped modules already have canonical slots in their element
+    // segment. The guest index names those slots, and the host adds none.
+    for (const [exportName, exportValue] of guestBindings ? [] : Object.entries(relocatedExports)) {
       if (exportName.startsWith("__") || isForkRuntimeExport(exportName)) {
         // WHY: these are activation-control entry points, not ELF-visible
         // application symbols. Publishing them would put post-catalog
@@ -2602,7 +2667,6 @@ export async function loadSharedLibrary(
   globalVisibility = true,
 ): Promise<LoadedSharedLibrary> {
   wasmBytes = groupedSideModuleBytes(name, wasmBytes, options);
-  requireNativeDylinkMemory(options, name);
   validateLongjmpConfiguration(options);
   const existing = options.loadedLibraries.get(name);
   if (existing) {
@@ -2671,8 +2735,9 @@ function* loadSharedLibrarySyncSteps(
   LoadedSharedLibrary,
   DylinkForkLibraryState | undefined
 > {
-  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options);
-  requireNativeDylinkMemory(options, name);
+  wasmBytes = groupedSideModuleBytes(
+    name, wasmBytes, options, replay !== undefined || replayModules?.has(name) === true,
+  );
   validateLongjmpConfiguration(options);
   const existing = options.loadedLibraries.get(name);
   if (existing) {
@@ -2693,6 +2758,9 @@ function* loadSharedLibrarySyncSteps(
   if (!metadata) {
     throw new Error(`${name}: not a shared library (no dylink.0 section)`);
   }
+
+  const selected = options.guestModuleDependencies?.(name, metadata.neededDynlibs.length);
+  if (selected) metadata.neededDynlibs = selected;
 
   // Parent archive entries are emitted in dependency-first load order. A
   // child must replay each dependency with its own exact layout/activation
@@ -3745,6 +3813,44 @@ export class DynamicLinker {
 
   hasPendingDlopen(token: number): boolean {
     return this.pendingDlopens.has(token);
+  }
+
+  /** Complete a guest-selected mapping without creating a host dlopen handle. */
+  finishGuestMapping(token: number): LoadedSharedLibrary | undefined {
+    const transaction = this.pendingDlopens.get(token);
+    if (!transaction?.loaded || transaction.awaitingCompletion ||
+        !this.options.guestModuleBindings) {
+      return undefined;
+    }
+    this.pendingDlopens.delete(token);
+    return transaction.loaded;
+  }
+
+  /** A peer that missed earlier retirements still reserves the same slots. */
+  guestTableHighWater(floor = 0): number {
+    const table = this.options.table;
+    const length = tableLength(table);
+    if (floor > 0x7fff_ffff) throw new RangeError("guest module table floor exceeds the loader limit");
+    if (floor > length) growTable(table, floor - length);
+    return Math.max(length, floor);
+  }
+
+  /** Release only the module selected by the guest after finalization. */
+  retireGuestMapping(name: string): boolean {
+    const library = this.options.loadedLibraries.get(name);
+    if (!library || library.loadState !== "loaded" || this.libraryHandles.has(name))
+      return false;
+    for (const other of this.options.loadedLibraries.values()) {
+      if (other !== library && runtimeDependencyNames(other).has(name)) return false;
+    }
+    this.clearLibraryTableEntries(library);
+    this.options.loadedLibraries.delete(name);
+    library.unregisterForkActivation?.();
+    for (const allocation of [...(library.allocations ?? [])].reverse())
+      this.options.deallocateMemory?.(allocation.address, allocation.size);
+    library.allocations = [];
+    this.rebuildDependencyBookkeeping();
+    return true;
   }
 
   /** Commit the fully initialized module closure and return its stable handle. */

@@ -373,13 +373,11 @@ build_runtime_test() {
             ;;
     esac
 
-    if grep -q '#ifdef SHARED' "$src"; then
-        conformance_build_shared_fixture "$src" "${wasm%.wasm}.so" || return 1
-    fi
     "$WASM32_CC" "${cflags[@]}" \
         "$src" "${LINK_FLAGS[@]}" $(sortix_runtime_link_flags "$suite" "$test_name") \
         -o "$wasm" 2>/tmp/sortix-build-err-$$.txt || return 1
     instrument_wasm "$wasm" || { rm -f "$wasm"; return 1; }
+    conformance_build_shared_fixture "$src" "$wasm"
 }
 
 build_basic()   { build_runtime_test basic "$1"; }
@@ -994,7 +992,7 @@ run_suite() {
         export WASM32_CC FORK_INSTRUMENT
         export CFLAGS_BASE_STR="${CFLAGS_BASE[*]}"
         export LINK_FLAGS_STR="${LINK_FLAGS[*]}"
-        export -f conformance_build_shared_fixture instrument_wasm
+        export -f instrument_wasm conformance_build_shared_fixture
 
         _build_runtime_wrapper() {
             local suite="$1"
@@ -1017,14 +1015,12 @@ run_suite() {
                     cflags+=(-include "$REPO_ROOT/tests/sortix/os-test-overrides/min-waitpid-alarm.h")
                     ;;
             esac
-            if grep -q '#ifdef SHARED' "$src"; then
-                conformance_build_shared_fixture "$src" "${wasm%.wasm}.so" || return 1
-            fi
             # shellcheck disable=SC2086
             "$WASM32_CC" "${cflags[@]}" \
                 "$src" $LINK_FLAGS_STR $(sortix_runtime_link_flags "$suite" "$test_name") \
                 -o "$wasm" 2>/dev/null || return 1
             instrument_wasm "$wasm" || { rm -f "$wasm"; return 1; }
+            conformance_build_shared_fixture "$src" "$wasm"
         }
         export -f _build_runtime_wrapper
 

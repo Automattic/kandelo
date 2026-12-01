@@ -3,13 +3,31 @@ use crate::facts::{ArtifactFacts, DescriptorKind};
 use alloc::{format, string::String, vec::Vec};
 use wasm_posix_program_abi::program_extensions::{
     extension_import, is_extension_import_name, klog_v1 as klog, stack_v1 as stack,
-    stat_cache_v1 as stat_cache, memory_group_growth_v1 as growth, RESERVED_MODULE_PREFIX,
+    memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
+    loader_v1 as loader,
+    ABI56_LOADER_IMPORTS,
+    RESERVED_MODULE_PREFIX,
 };
 
-pub const IMPLEMENTED: &[&str] = &[stack::MODULE, klog::MODULE, stat_cache::MODULE];
+pub fn uses_abi56_loader(facts: &ArtifactFacts) -> bool {
+    facts.function_import_entries.iter().any(|entry| {
+        entry.module == "env" && ABI56_LOADER_IMPORTS.contains(&entry.name.as_str())
+    })
+}
+
+pub const IMPLEMENTED: &[&str] = &[stack::MODULE, klog::MODULE, loader::MODULE, stat_cache::MODULE];
 
 pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<String> {
     let mut failures = Vec::new();
+    if uses_abi56_loader(facts)
+        && facts
+            .function_import_entries
+            .iter()
+            .any(|entry| entry.module == loader::MODULE)
+    {
+        failures.push("artifact mixes the ABI-56 loader with the process-owned loader".into());
+    }
+
     for import in &facts.import_descriptors {
         if !import.module.starts_with(RESERVED_MODULE_PREFIX)
             && !is_extension_import_name(&import.name)
