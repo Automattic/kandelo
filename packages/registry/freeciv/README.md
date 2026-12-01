@@ -264,9 +264,9 @@ use the actual data rather than a stub library alone.
 
 The Node host can run the dedicated server and the clients' CLI options.
 Graphical presentation uses the kgpu GPU worker on a kgpu display machine
-(above); Node supplies no WebGL 2 context of its own. The bare-display launcher
-selects Freeciv's fullscreen option so its drawing and pointer coordinates
-match the display mode. Inside Wayland it uses a normal window. An
+(above); Node supplies no WebGL 2 context of its own. The bare-display
+launcher selects Freeciv's fullscreen option so its drawing and pointer
+coordinates match the display mode. Inside Wayland it uses a normal window. An
 explicit `--` GUI argument block overrides the fullscreen default.
 
 ### Known Wayland window-size limitation
