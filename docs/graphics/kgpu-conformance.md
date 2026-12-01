@@ -61,6 +61,33 @@ slice 4b Task 7 Firefox results for the same cases:
 
 Evidence: `.context/s6t2/` (summary and both runs' `cases.tsv`).
 
+### Slice 6 Task 4: `GL_EXT_texture_rg` (Firefox only)
+
+The driver then advertised `GL_EXT_texture_rg` (stream version 22;
+`docs/architecture.md`, "Red and red-green images"), with the half-float
+review fixes (fragment colors and the blend color unclamped on
+floating-point targets, RGB half-float textures incomplete attachments).
+The same families ran on Firefox at `1fdbdeee02`: 1,362 / 35 / 367 / 0,
+and 1 QualityWarning, against the run above.
+
+- 7 cases now pass: the six
+  `fbo.completeness.renderable.renderbuffer.{color0,depth,stencil}.{r16f,rg16f}`
+  cases, and `capability.extensions.uncompressed_texture_formats.GL_EXT_texture_rg`.
+- `fbo.completeness.renderable.texture.color0.rgb_half_float_oes` is a
+  QualityWarning: the attachment is now incomplete, as the extension says
+  (only RGBA half-float textures are renderable), which dEQP accepts with
+  a warning.
+- 6 cases that passed now fail:
+  `fbo.completeness.renderable.texture.{color0,depth,stencil}.{r8,rg8}`.
+  dEQP's table marks the sized `GL_R8` and `GL_RG8` as valid texture
+  formats with `GL_EXT_texture_rg`. The extension accepts only `RED_EXT`
+  and `RG_EXT` as `glTexImage2D`'s internal format (`R8_EXT` and `RG8_EXT`
+  are renderbuffer formats), so the driver answers `GL_INVALID_VALUE`, as
+  GLES 2.0 §3.7.1 says for any other internal format. The unsized RED and
+  RG textures dEQP also lists pass.
+
+Evidence: `.context/s6t4/cts-ff/` (summary and `cases.tsv`).
+
 ### Slice 5 Task 11: dEQP-EGL, and dEQP-GLES2 after the slice
 
 Run 2026-11-30 on Playwright headless Firefox 155.0, WebKit 26.6 and
