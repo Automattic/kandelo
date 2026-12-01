@@ -25,12 +25,6 @@ for dep in KANDELO_GL LIBCXX LIBPNG ZLIB JSONCPP; do
     [[ -n "${!key:-}" ]] || { echo "graphics-cts-kgpu: resolver must supply $key" >&2; exit 2; }
 done
 
-# The driver archive, built from this checkout's crates into the work
-# directory. The recipe's declared inputs (build.toml) carry its sources.
-gl_archive="$work/kandelo-gl/libkandelo_gl.a"
-CARGO_TARGET_DIR="$work/kandelo-gl/target" \
-    bash "$repo_root/crates/kandelo-gl/build-archive.sh" --out "$gl_archive"
-
 source "$repo_root/sdk/activate.sh"
 kandelo_package_stage_verified_source graphics-cts-kgpu "$src" \
     "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$WASM_POSIX_DEP_SOURCE_URL" "$WASM_POSIX_DEP_SOURCE_SHA256" "$work"
