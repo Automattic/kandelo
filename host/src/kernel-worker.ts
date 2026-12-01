@@ -2,7 +2,6 @@ import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
 import { assertInitialExecutionBackend, type ExecutionBackend } from './execution-backend';
-import { sharedMemoryProgramPath, memoryGroupSourceDigest } from './shared-memory-program';
 import { KmsBitmapRelay } from './dri/kms-bitmap-relay';
 import { confirmLossAfterCaptureError, readRestoredKmsPixels, useChromiumKmsBitmapRecovery } from "./dri/kms-bitmap-recovery";
 import { GROUPED_WORKER_EXTENSIONS } from "./program-extensions";
@@ -142,7 +141,7 @@ import {
 import {
   decodeExecTargetAdmission,
   launchPreparedExecTarget,
-  readPreparedExecTarget,
+  prepareSdkGroupImage,
   PreparedExecTargetError,
   type ExecLaunchCallback,
   type PreparedExecKernel,
@@ -3442,33 +3441,19 @@ export class CentralizedKernelWorker {
   #preparedGroupExecReservations = new Set<GroupedExecPreparationState>();
   async #prepareMemoryGroupProgram(ownerPid: number, target: number, bytes: ArrayBuffer,
     prepareImageTarget: (path: string) => number, group: number): Promise<boolean> {
-    const path = sharedMemoryProgramPath(await memoryGroupSourceDigest(bytes));
-    const image = await retryKernelEntryResult(() => prepareImageTarget(path));
-    if (image === -ERRNO.ENOENT) return false;
-    if (image <= 0) throw new PreparedExecTargetError('Cannot retain SDK program variant', image < 0 ? -image : EIO);
-    try {
-      // Populate the retained candidate before Rust checks its exact bytes,
-      // source digest, ABI, permissions and executable binding.
-      await readPreparedExecTarget(this as PreparedExecKernel, ownerPid, image);
-      const result = await retryKernelEntryResult(() => {
-        let status = -EIO;
-        this.#runImmediateKernelEntry('bind descriptor-backed SDK group image', entry => {
-          const previousPid = this.currentHandlePid;
-          this.currentHandlePid = ownerPid;
-          try {
-            const bind = this.#kernelInstanceForEntry(entry).exports.kernel_group_exec_target_bind_image;
-            if (typeof bind !== 'function') throw new PreparedExecTargetError('Kernel lacks SDK group image binding', ERRNO.EOPNOTSUPP);
-            status = (bind as CallableFunction)(ownerPid, target, image, group) as number;
-          } finally { this.currentHandlePid = previousPid; }
-        });
-        return status;
+    return prepareSdkGroupImage(this as PreparedExecKernel, ownerPid, bytes, prepareImageTarget, image => {
+      let status = -EIO;
+      this.#runImmediateKernelEntry('bind descriptor-backed SDK group image', entry => {
+        const previousPid = this.currentHandlePid;
+        this.currentHandlePid = ownerPid;
+        try {
+          const bind = this.#kernelInstanceForEntry(entry).exports.kernel_group_exec_target_bind_image;
+          if (typeof bind !== 'function') throw new PreparedExecTargetError('Kernel lacks SDK group image binding', ERRNO.EOPNOTSUPP);
+          status = (bind as CallableFunction)(ownerPid, target, image, group) as number;
+        } finally { this.currentHandlePid = previousPid; }
       });
-      if (result < 0) throw new PreparedExecTargetError('Kernel refused SDK group image binding', -result);
-      return true;
-    } finally {
-      const cancelled = await retryKernelEntryResult(() => this.execTargetCancel(ownerPid, image));
-      if (cancelled < 0) throw new PreparedExecTargetError('Cannot release SDK image target', -cancelled);
-    }
+      return status;
+    });
   }
 
   #memoryGroupReplicas = new WeakMap<PreparedGroupReplica, GroupMemoryTransport>();

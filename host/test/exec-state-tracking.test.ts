@@ -7,6 +7,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   decodeExecTargetAdmission,
   launchPreparedExecTarget,
+  prepareSdkGroupImage,
   readPreparedExecTarget,
   type ExecTargetAdmission,
   type PreparedExecKernel,
@@ -444,6 +445,86 @@ describe("opaque prepared exec target launch", () => {
     expect(result).toBe(0);
     expect(cancelled).toEqual([31]);
     expect(committed).toEqual([32]);
+  });
+
+  describe("SDK group image", () => {
+    // Exec target 41 is the grouped program; 51 is its SDK group image.
+    function groupedLaunch(readImage: (destination: Uint8Array) => number, bindResult = 0) {
+      const cancelled: number[] = [];
+      const imagePaths: string[] = [];
+      const bound: number[] = [];
+      const image = new Uint8Array(64);
+      const kernel: PreparedExecKernel = {
+        execTargetSize: (_pid, target) =>
+          BigInt(target === 51 ? image.byteLength : preparedExecFixture.byteLength),
+        execTargetRead: (_pid, target, offset, destination) => {
+          if (target === 51) return readImage(destination);
+          const bytes = preparedExecFixture.subarray(Number(offset));
+          const count = Math.min(destination.byteLength, bytes.byteLength);
+          destination.set(bytes.subarray(0, count));
+          return count;
+        },
+        execTargetCancel: (_pid, target) => {
+          cancelled.push(target);
+          return cancelled.filter(token => token === target).length === 1 ? 0 : -22;
+        },
+        execTargetAdmit: () => ({ kind: "program" }),
+      };
+      const callback = vi.fn(async () => -5);
+      const launch = launchPreparedExecTarget({
+        kernel,
+        ownerPid: 7,
+        pid: 7,
+        callerTid: 9,
+        diagnosticPath: "/usr/libexec/program",
+        argv: ["program"],
+        envp: [],
+        expectedAbi: ABI_VERSION,
+        compileModule: bytes => WebAssembly.compile(bytes),
+        prepareInitialTarget: () => 41,
+        // The launcher prepares the image through this same entry.
+        prepareInterpreterTarget: () => 51,
+        prepareImage: (_target, bytes, prepare) => prepareSdkGroupImage(kernel, 7, bytes, path => {
+          imagePaths.push(path);
+          return prepare(path);
+        }, token => {
+          bound.push(token);
+          return bindResult;
+        }),
+        commitTarget: () => {
+          throw new Error("this launch must never reach commit");
+        },
+      }, callback);
+      return { launch, cancelled, imagePaths, bound, callback };
+    }
+
+    it("surfaces the image read's ENOMEM and cancels each token once", async () => {
+      // The kernel answers ENOMEM when its heap cannot hold the image (D6-1).
+      // The read already cancels the image token, so a second cancel would
+      // fail with EINVAL; that EINVAL used to replace the ENOMEM.
+      const { launch, cancelled, imagePaths, bound, callback } = groupedLaunch(() => -12);
+      await expect(launch).rejects.toMatchObject({
+        name: "PreparedExecTargetError",
+        errno: 12,
+      });
+      expect(imagePaths).toEqual([expect.stringMatching(
+        /^\/usr\/libexec\/kandelo\/memory-group\/[0-9a-f]{64}\/program\.wasm$/,
+      )]);
+      expect(bound).toEqual([]);
+      // The image once by its read, then the program by the launch.
+      expect(cancelled).toEqual([51, 41]);
+      expect(callback).not.toHaveBeenCalled();
+    });
+
+    it("surfaces a refused binding and still cancels each token once", async () => {
+      const { launch, cancelled, bound } = groupedLaunch(destination => {
+        destination.fill(0);
+        return destination.byteLength;
+      }, -8);
+      await expect(launch).rejects.toMatchObject({ errno: 8 });
+      expect(bound).toEqual([51]);
+      expect(cancelled).toEqual([51, 41]);
+    });
   });
 
   describe("admission the kernel decides", () => {

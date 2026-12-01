@@ -7,6 +7,7 @@ import {
 import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
+import { memoryGroupSourceDigest, sharedMemoryProgramPath } from "./shared-memory-program";
 
 const EAGAIN = 11;
 const EFBIG = 27;
@@ -216,6 +217,53 @@ export async function readPreparedExecTarget(
       target,
       targetError(cause, "prepared exec target read failed"),
     );
+  }
+}
+
+/**
+ * Retain, read and bind the SDK-prepared group image of a grouped program
+ * whose exact source bytes are `bytes`. `false` when the image carries no
+ * variant for this source; the exec then proceeds with the source alone.
+ * The image token is this function's own and is cancelled exactly once
+ * before it returns; the caller's exec target stays the caller's.
+ */
+export async function prepareSdkGroupImage(
+  kernel: PreparedExecKernel,
+  ownerPid: number,
+  bytes: ArrayBuffer,
+  prepareImageTarget: (path: string) => number,
+  bindImage: (image: number) => number,
+): Promise<boolean> {
+  const path = sharedMemoryProgramPath(await memoryGroupSourceDigest(bytes));
+  const image = await retryKernelEntryResult(() => prepareImageTarget(path));
+  if (image === -ENOENT) return false;
+  if (image <= 0) {
+    throw new PreparedExecTargetError("Cannot retain SDK program variant", image < 0 ? -image : EIO);
+  }
+  let imageCancelled = false;
+  try {
+    // Populate the retained candidate before Rust checks its exact bytes,
+    // source digest, ABI, permissions and executable binding.
+    try {
+      await readPreparedExecTarget(kernel, ownerPid, image);
+    } catch (cause) {
+      if (!(cause instanceof PreparedExecTargetError) || !cause.targetCancelled) throw cause;
+      // WHY: a failed read has already cancelled the image token. A second
+      // cancel finds no token and fails with EINVAL, which used to replace
+      // the read's own errno (an ENOMEM became EINVAL). The flag spoke for
+      // the image token only, so the caller gets a fresh error and still
+      // cancels its own exec target.
+      imageCancelled = true;
+      throw new PreparedExecTargetError(cause.message, cause.errno);
+    }
+    const result = await retryKernelEntryResult(() => bindImage(image));
+    if (result < 0) throw new PreparedExecTargetError("Kernel refused SDK group image binding", -result);
+    return true;
+  } finally {
+    if (!imageCancelled) {
+      const cancelled = await retryKernelEntryResult(() => kernel.execTargetCancel(ownerPid, image));
+      if (cancelled < 0) throw new PreparedExecTargetError("Cannot release SDK image target", -cancelled);
+    }
   }
 }
 
