@@ -301,7 +301,9 @@ impl Driver {
         // Its frames must name BOs of this display's device file.
         if anchor.fd != device_fd {
             native::request_release(capsule as *mut GbmRetirement);
-            crate::diag(format_args!("eglCreateWindowSurface: the GBM surface belongs to another device than the display"));
+            crate::diag(format_args!(
+                "eglCreateWindowSurface: the GBM surface belongs to another device than the display"
+            ));
             return Err(EGL_BAD_NATIVE_WINDOW);
         }
         let depth_stencil = config.depth_stencil();

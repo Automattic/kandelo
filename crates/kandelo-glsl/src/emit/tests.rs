@@ -1098,8 +1098,9 @@ fn fragment_output_is_clamped_and_folded_by_the_blend_uniform() {
     // factor, a constant, into the fragment output and blends with ONE.
     // The color is clamped to the draw target's bounds before blending
     // (_gFlip.zw: [0, 1] for a fixed-point color buffer, §4.1.8; none for
-    // a floating-point one): clamp, then scale, is what GL blends with. The user's main runs as _kmain, so an early return or a
-    // write after another still reaches the output.
+    // a floating-point one): clamp, then scale, is what GL blends with.
+    // The user's main runs as _kmain, so an early return or a write after
+    // another still reaches the output.
     let f = "precision mediump float;\nuniform bool b;\n\
              void main() { gl_FragColor = vec4(2.0); if (b) return; gl_FragColor = vec4(-1.0); }\n";
     let e = emitted(VS, f);

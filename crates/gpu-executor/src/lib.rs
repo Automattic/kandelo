@@ -252,9 +252,9 @@ use alloc::vec::Vec;
 
 use backend::{Backend, ReadTarget, Twin};
 use kgpu_stream::{
-    CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM,
-    REQUIRED_EXTENSIONS, REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub,
-    TextureImage, TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
+    CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, REQUIRED_EXTENSIONS,
+    REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub, TextureImage,
+    TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{

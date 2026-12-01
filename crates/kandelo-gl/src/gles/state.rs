@@ -2021,8 +2021,9 @@ impl State {
     /// (§4.1.8, "Blending") and not for a floating-point one
     /// (`GL_EXT_color_buffer_half_float` §3.8.2), as the emitted wrapper
     /// clamps it (`_gFlip.zw`); the blend equations are `FUNC_ADD`,
-    /// `FUNC_SUBTRACT` and `FUNC_REVERSE_SUBTRACT`, linear in it. So the factor is the uniform's RGB, and the source factor
-    /// sent is `GL_ONE`. Its alpha, and its RGB elsewhere, are 1. With
+    /// `FUNC_SUBTRACT` and `FUNC_REVERSE_SUBTRACT`, linear in it. So the
+    /// factor is the uniform's RGB, and the source factor sent is
+    /// `GL_ONE`. Its alpha, and its RGB elsewhere, are 1. With
     /// blending off the factors are unused: the uniform is 1s, and the
     /// source factor is still sent as `GL_ONE`, so WebGL is never given the
     /// pair.
