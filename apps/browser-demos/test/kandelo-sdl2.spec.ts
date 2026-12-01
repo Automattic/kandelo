@@ -259,14 +259,16 @@ test("SDL's default cursor follows the pointer on the kgpu display", async ({ pa
   await expect(scanout).toContainText(/kgpu/i);
   await expect(page.locator(".kmodeset-cursor")).toHaveCount(0);
   const box = (await canvas.boundingBox())!;
-  /** The sink's pixels in a 24 x 24 CSS-pixel square at a page point. */
-  const square = (x: number, y: number) => canvas.evaluate((element: HTMLCanvasElement, at: number[]) => {
+  /** The sink's pixels in a `size` x `size` CSS-pixel square whose top
+   * left is a page point. */
+  const square = (x: number, y: number, size: number) => canvas.evaluate((element: HTMLCanvasElement, at: number[]) => {
     const rect = element.getBoundingClientRect();
     const sx = element.width / rect.width, sy = element.height / rect.height;
-    const context = new OffscreenCanvas(24, 24).getContext("2d")!;
-    context.drawImage(element, (at[0]! - rect.left) * sx, (at[1]! - rect.top) * sy, 24 * sx, 24 * sy, 0, 0, 24, 24);
-    return Array.from(context.getImageData(0, 0, 24, 24).data);
-  }, [x, y]);
+    const n = at[2]!;
+    const context = new OffscreenCanvas(n, n).getContext("2d")!;
+    context.drawImage(element, (at[0]! - rect.left) * sx, (at[1]! - rect.top) * sy, n * sx, n * sy, 0, 0, n, n);
+    return Array.from(context.getImageData(0, 0, n, n).data);
+  }, [x, y, size]);
   const differing = (a: number[], b: number[]) => {
     let count = 0;
     for (let i = 0; i < a.length; i += 4) {
@@ -274,14 +276,43 @@ test("SDL's default cursor follows the pointer on the kgpu display", async ({ pa
     }
     return count;
   };
+  // The pointer's round trip goes through the published geometry both
+  // ways: the pane maps the page point to a mode pixel (kmsPointerGeometry),
+  // SDL draws its cursor's hotspot there, and the presenter maps it back
+  // into the frame. So the arrow's tip lands within about a pixel of the
+  // pointer (Task 4 review m3): a 3 x 3 square on the pointer gains cursor
+  // pixels, while one just up and left of it, outside an arrow whose body
+  // runs down and right of its tip, does not. Both are read from one
+  // 32 x 32 square centered on the pointer, with and without the cursor.
+  // The playground's shader keeps changing the background meanwhile, so
+  // only changed pixels in the arrow's own colors count: SDL's default
+  // cursor is a black outline around a white body.
+  /** The square's pixels that changed into black or white, as [x, y] from
+   * its top left. */
+  const changes = (a: number[], b: number[]) => {
+    const out: [number, number][] = [];
+    for (let i = 0; i < a.length; i += 4) {
+      const [r, g, bl] = [b[i]!, b[i + 1]!, b[i + 2]!];
+      const arrow = (r < 32 && g < 32 && bl < 32) || (r > 224 && g > 224 && bl > 224);
+      if (arrow && Math.max(Math.abs(a[i]! - r), Math.abs(a[i + 1]! - g), Math.abs(a[i + 2]! - bl)) > 24) {
+        out.push([(i / 4) % 32, Math.floor(i / 4 / 32)]);
+      }
+    }
+    return out;
+  };
   for (const point of [{ x: 180, y: 90 }, { x: 320, y: 160 }]) {
     const at = { x: box.x + point.x, y: box.y + point.y };
+    const around = () => square(at.x - 16, at.y - 16, 32);
     // Away from the point, then onto it: the cursor's pixels arrive there.
     await page.mouse.move(at.x + 120, at.y + 120);
-    await expect.poll(async () => differing(await square(at.x, at.y), await square(at.x, at.y)), { timeout: 5_000 }).toBe(0);
-    const without = await square(at.x, at.y);
+    const without = await around();
     await page.mouse.move(at.x, at.y);
-    await expect.poll(async () => differing(without, await square(at.x, at.y)), { timeout: 30_000 }).toBeGreaterThan(20);
+    let moved: [number, number][] = [];
+    await expect.poll(async () => (moved = changes(without, await around()))
+      .some(([x, y]) => Math.abs(x - 16) <= 1 && Math.abs(y - 16) <= 1), { timeout: 30_000 }).toBe(true);
+    // The tip is the arrow's top-left point: nothing up or left of it.
+    expect(moved.filter(([x, y]) => x < 15 || y < 15), JSON.stringify(moved)).toEqual([]);
+    expect(moved.length, JSON.stringify(moved)).toBeGreaterThan(20);
   }
   await page.screenshot({ path: test.info().outputPath("sdl-kgpu-cursor.png"), scale: "css", clip: box });
 });
