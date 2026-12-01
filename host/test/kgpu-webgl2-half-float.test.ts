@@ -29,6 +29,37 @@ function halves(values: number[]): Uint8Array {
   return out;
 }
 
+describe('the WebGL 2 double', () => {
+  it('blits_between_fixed_and_floating_point', () => {
+    // ES 3.0.6 §4.3.3 refuses only integer to non-integer blits (half-float
+    // review I1): RGBA8 into RGBA16F is a valid blit, and so the double
+    // must not refuse it.
+    const gl = (createWebGL2Context() as unknown as KgpuWebgl2Context).gl as any;
+    gl.getExtension('EXT_color_buffer_float');
+    const READ = 0x8ca8, DRAW = 0x8ca9, RGBA8 = 0x8058, NEAREST = 0x2600;
+    const target = (format: number) => {
+      const rb = gl.createRenderbuffer(), fb = gl.createFramebuffer();
+      gl.bindRenderbuffer(RENDERBUFFER, rb);
+      gl.renderbufferStorage(RENDERBUFFER, format, 2, 2);
+      gl.bindFramebuffer(0x8d40, fb);
+      gl.framebufferRenderbuffer(0x8d40, COLOR_ATTACHMENT0, RENDERBUFFER, rb);
+      return fb;
+    };
+    const fixed = target(RGBA8), float = target(RGBA16F);
+    gl.bindFramebuffer(0x8d40, fixed);
+    gl.clearColor(1, 0.5, 0, 1);
+    gl.clear(COLOR_BUFFER_BIT);
+    gl.bindFramebuffer(READ, fixed);
+    gl.bindFramebuffer(DRAW, float);
+    gl.blitFramebuffer(0, 0, 2, 2, 0, 0, 2, 2, COLOR_BUFFER_BIT, NEAREST);
+    expect(gl.getError()).toBe(0);
+    gl.bindFramebuffer(READ, float);
+    const out = new Float32Array(4);
+    gl.readPixels(0, 0, 1, 1, RGBA, FLOAT, out);
+    expect(Array.from(out).map(v => Math.round(v * 100) / 100)).toEqual([1, 0.5, 0, 1]);
+  });
+});
+
 describe('kgpu WebGL 2 backend: half-float images', () => {
   it('extension_enables_ext_color_buffer_float', () => {
     const { b } = backend();

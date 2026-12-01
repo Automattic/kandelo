@@ -383,11 +383,11 @@ fn copy_source(c: &Context) -> Result<(GLenum, GLenum), GLenum> {
         return Err(GL_INVALID_FRAMEBUFFER_OPERATION);
     }
     let source = c.gl.read_color().ok_or(GL_INVALID_OPERATION)?;
-    // Copies to or from half floats are not supported
-    // (OES_texture_half_float issue 3, "CopyTexImage2D, CopyTexSubImage2D
-    // are not supported"): a floating-point color buffer is no copy
-    // source, which WebGL 2 also refuses for every fixed-point
-    // destination, the only kind a copy can make.
+    // Copies to or from half floats are a Known gap: EXT_color_buffer_half_float
+    // Issue 9 resolves that they are supported (superseding
+    // OES_texture_half_float issue 3), but the executor's copy steps are
+    // fixed point. Refused rather than half done: a floating-point color
+    // buffer is no copy source here.
     if source.1 == GL_HALF_FLOAT_OES {
         return Err(GL_INVALID_OPERATION);
     }
@@ -721,8 +721,8 @@ pub fn copy_tex_sub_image_2d(
         {
             return Err(GL_INVALID_VALUE);
         }
-        // Nor is a half-float image a copy destination (OES_texture_half_float
-        // issue 3).
+        // Nor is a half-float image a copy destination (the same Known gap,
+        // EXT_color_buffer_half_float Issue 9).
         if image.type_ == GL_HALF_FLOAT_OES {
             return Err(GL_INVALID_OPERATION);
         }

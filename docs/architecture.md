@@ -8142,10 +8142,7 @@ buffer accepts RGBA `FLOAT` and the buffer's own pair, RGBA
 RGBA floats (`ReadPixels.type_`) and the driver rounds them to halves
 when asked. `GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT` answers `FLOAT`
 or `UNSIGNED_NORMALIZED_EXT`, and `UNSIGNED_INT` for stencil (ES 3.0.6
-§6.1.13). Copies to or from half floats are `GL_INVALID_OPERATION`, as
-`OES_texture_half_float` issue 3 leaves them unsupported. Known gaps: a
-half-float texture or renderbuffer is no EGLImage (`EGL_BAD_MATCH`), and
-`GL_EXT_texture_rg`'s RG16F and R16F are not exposed.
+§6.1.13). Copies to or from half floats are refused (Known gaps).
 
 **Readbacks travel through the kernel worker (ruling G5).** The GPU worker
 never writes guest memory. A `ReadPixels` or `BufferRead` names its table
@@ -9938,6 +9935,20 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   back-facing primitives of one draw overlap and their per-fragment
   operations do not commute, the result can differ from GL's in-order
   processing.
+- **Half-float copies are refused.** `GL_EXT_color_buffer_half_float`
+  Issue 9 resolves that `glCopyTexImage2D` and `glCopyTexSubImage2D`
+  are supported for floating-point formats, superseding
+  `OES_texture_half_float` issue 3. The executor's copy steps (one
+  WebGL 2 copy, a blit, or rows through executor memory) are fixed
+  point, so a copy from a floating-point color buffer or into a
+  half-float image is `GL_INVALID_OPERATION`, and the executor refuses a
+  `TextureCopySub` naming half floats before running. WebGL 2's
+  `copyTexSubImage2D` on RGBA16F and `blitFramebuffer` between fixed and
+  floating point (ES 3.0.6 §4.3.3 refuses only integer to non-integer)
+  are the route to closing it.
+- **Half-float images are no EGLImages.** A half-float texture or
+  renderbuffer is refused with `EGL_BAD_MATCH` and one diagnostic: a BO
+  sibling and the executor's image copies are fixed point.
 - **Constant blend factors above 1 on half-float targets.**
   `GL_EXT_color_buffer_half_float` §4.1.6 leaves the constant blend color
   unclamped for a floating-point color buffer. The driver stores and

@@ -1013,9 +1013,9 @@ fn float_color_buffers_read_as_floats_and_halves() {
 
 #[test]
 fn half_float_copies_are_refused() {
-    // OES_texture_half_float issue 3: CopyTexImage2D and CopyTexSubImage2D
-    // are not supported for half floats, from a floating-point buffer or
-    // into a half-float image.
+    // A Known gap (EXT_color_buffer_half_float Issue 9 supports them):
+    // CopyTexImage2D and CopyTexSubImage2D from a floating-point buffer or
+    // into a half-float image are refused, never half done.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let half = texture(&mut g, GL_RGBA, GL_HALF_FLOAT_OES, 4, 4);
     let target = texture(&mut g, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4);

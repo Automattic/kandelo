@@ -913,8 +913,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         || gl.checkFramebufferStatus(DRAW_FRAMEBUFFER) !== FRAMEBUFFER_COMPLETE) return fail(INVALID_FRAMEBUFFER_OPERATION);
       const src = gl.colorTarget(readFramebuffer), dst = gl.colorTarget(drawFramebuffer);
       if (!src || !dst) return;
-      // ES 3.0.6 §4.3.3: fixed and floating point do not blit to each other.
-      if (!!src.float !== !!dst.float) return fail(INVALID_OPERATION);
+      // ES 3.0.6 §4.3.3 refuses only integer to non-integer blits, and
+      // the double has no integer formats: fixed and floating point blit
+      // to each other (half-float review I1).
       const a = readFramebuffer?.color, b = drawFramebuffer?.color;
       if (a === b || (isImageRef(a ?? null) && isImageRef(b ?? null) && (a as TextureImageRef).texture === (b as TextureImageRef).texture
         && (a as TextureImageRef).face === (b as TextureImageRef).face && (a as TextureImageRef).level === (b as TextureImageRef).level)) {
@@ -924,7 +925,12 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         if (scissorTest && (x < scissor[0] || y < scissor[1] || x >= scissor[0] + scissor[2] || y >= scissor[1] + scissor[3])) continue;
         const sx = sx0 + x - dx0, sy = sy0 + y - dy0;
         if (sx < 0 || sy < 0 || sx >= src.width || sy >= src.height) continue;
-        dst.set(x, y, src.get(sx, sy), [true, true, true, true]);
+        // Fixed-point targets hold bytes and floating-point ones floats:
+        // a blit between them converts (normalized, clamped into bytes).
+        const texel = src.get(sx, sy);
+        const value = !!src.float === !!dst.float ? texel : src.float
+          ? texel.map(v => Math.round(Math.min(Math.max(v, 0), 1) * 255)) : texel.map(v => v / 255);
+        dst.set(x, y, value, [true, true, true, true]);
       }
     },
     createSampler: (): DoubleSampler => ({ params: new Map(), deleted: false }),
