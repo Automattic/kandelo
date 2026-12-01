@@ -141,14 +141,16 @@ pub(super) fn emit(
     if let Some(color) = color {
         // Ruling F12: the driver folds a constant source RGB factor WebGL
         // refuses into _gBlendSrc and blends with ONE (else it holds 1s).
-        // Every GLES 2.0 color buffer is fixed-point, so GL clamps the
-        // color to [0, 1] before blending (§4.1.8): clamp, then scale, is
-        // the source term GL blends, and clamping alone changes nothing
-        // the buffer stores.
+        // GL clamps the color to [0, 1] before blending into a fixed-point
+        // color buffer (§4.1.8) and not into a floating-point one
+        // (GL_EXT_color_buffer_half_float §3.8.2, §4.1.6), so the bounds
+        // are the draw target's, in _gFlip.zw: clamp, then scale, is the
+        // source term GL blends.
         let _ = write!(
             out,
-            "void main() {{\n  _kmain();\n  _gFragOut = clamp({color}, 0.0, 1.0) * {};\n}}\n",
-            super::BLEND_UNIFORM
+            "void main() {{\n  _kmain();\n  _gFragOut = clamp({color}, {f}.z, {f}.w) * {};\n}}\n",
+            super::BLEND_UNIFORM,
+            f = super::FLIP_UNIFORM,
         );
     }
     if stage == Stage::Vertex {

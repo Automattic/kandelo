@@ -8122,9 +8122,15 @@ textures are attachment complete, as the extension's Table 4.5 says, but
 WebGL 2 cannot render to them, so the executor stores an RGB16F
 renderbuffer as RGBA16F and a framebuffer with either is
 `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any combination).
-`glClearColor` stores its values unclamped, a fixed-point buffer clamps
-them when it is cleared, and blending into a floating-point buffer does
-not clamp (WebGL 2's own rules). `glReadPixels` of a floating-point color
+`glClearColor` stores its values unclamped, and a fixed-point buffer
+clamps them when it is cleared. The fragment wrapper (F12) clamps the
+color to the draw target's bounds, which the driver sends in the
+draw-target uniform's `.zw` (`_gFlip`): [0, 1] for a fixed-point color
+buffer (§4.1.8) and the whole float range for a floating-point one, which
+the extension does not clamp (§3.8.2). The fold stays exact: the
+constant factor times the color, clamped or not, is the source term GL
+blends, and blending into a floating-point buffer does not clamp (WebGL
+2's own rules). `glReadPixels` of a floating-point color
 buffer accepts RGBA `FLOAT` and the buffer's own pair, RGBA
 `HALF_FLOAT_OES` (`GL_IMPLEMENTATION_COLOR_READ_*`); the executor reads
 RGBA floats (`ReadPixels.type_`) and the driver rounds them to halves
@@ -9343,14 +9349,17 @@ With Constant Color", WebGL 1.0 §6.13, for `srcRGB` and `dstRGB` only;
 F12, `State::blend_fold`). In such a pair the source RGB factor is a
 constant of the blend color. Every emitted fragment shader that writes a
 color runs the program's `main` as `_kmain` from a wrapper `main` that
-writes the output as `clamp(color, 0.0, 1.0) * _gBlendSrc`, and the
-driver sets `_gBlendSrc` (`kandelo_glsl::BLEND_UNIFORM`, a highp vec4) to
-that factor's RGB and 1, and sends WebGL `GL_ONE` for the source RGB
-factor; the alpha factors are sent as set. Otherwise, and with blending
-off, `_gBlendSrc` is 1s. This is exact: every GLES 2.0 color buffer is
-fixed-point, so GL clamps the color to [0, 1] before blending (§4.1.8),
-and the three blend equations are linear in the source term; the clamp
-alone changes nothing the buffer stores. A shader that writes no color
+writes the output as `clamp(color, _gFlip.z, _gFlip.w) * _gBlendSrc`,
+and the driver sets `_gBlendSrc` (`kandelo_glsl::BLEND_UNIFORM`, a highp
+vec4) to that factor's RGB and 1, and sends WebGL `GL_ONE` for the source
+RGB factor; the alpha factors are sent as set. Otherwise, and with
+blending off, `_gBlendSrc` is 1s. The bounds are the draw target's
+(`_gFlip.zw`, the draw-target uniform): [0, 1] for a fixed-point color
+buffer, which GL clamps before blending (§4.1.8), and the whole float
+range for a floating-point one, which it does not
+(`GL_EXT_color_buffer_half_float` §3.8.2). This is exact: the three blend
+equations are linear in the source term, and the clamp alone changes
+nothing a fixed-point buffer stores. A shader that writes no color
 declares no output and no `_gBlendSrc` (GLES leaves the color undefined);
 WebGL finds the uniform inactive and the backend ignores its uploads. The
 executor refuses a `DrawState` with such a pair (`EINVAL`, stream version
@@ -9923,12 +9932,6 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   back-facing primitives of one draw overlap and their per-fragment
   operations do not commute, the result can differ from GL's in-order
   processing.
-- **The blend fold assumes fixed-point color buffers.** The fragment
-  wrapper clamps every color to [0, 1] (F12). That is exact because every
-  color buffer GLES 2.0 and this driver expose is fixed-point, so GL clamps
-  before blending anyway (§4.1.8). Exposing a floating-point color buffer
-  (for example `EXT_color_buffer_half_float`) would make both the clamp
-  and the fold wrong, so it needs F12 revisited first.
 - **Seamless cube filtering.** WebGL 2 always filters cube maps across
   face edges (ES 3.0.6 §3.8.9.1) and cannot turn that off; GLES 2.0
   filters each face alone (§3.7.7). `LINEAR` cube sampling near a face

@@ -36,13 +36,15 @@
 //!   which GLSL ES 3.00 may index dynamically and an output array may
 //!   not. The user's `main` becomes `_kmain`, and a new `main` calls it
 //!   and then writes `layout(location=0) out highp vec4 _gFragOut` as
-//!   `clamp(color, 0.0, 1.0) * _gBlendSrc` ([`BLEND_UNIFORM`], ruling
-//!   F12). The driver sets `_gBlendSrc` to a constant source RGB factor
-//!   WebGL refuses against its destination factor, and blends with
-//!   `ONE`; otherwise it holds 1s. GLES 2.0's color buffers are all
-//!   fixed-point, so GL clamps the color before blending (§4.1.8) and
-//!   the clamp changes nothing stored. A shader that writes no color
-//!   declares no output, as before.
+//!   `clamp(color, _gFlip.z, _gFlip.w) * _gBlendSrc` ([`BLEND_UNIFORM`],
+//!   ruling F12). The driver sets `_gBlendSrc` to a constant source RGB
+//!   factor WebGL refuses against its destination factor, and blends
+//!   with `ONE`; otherwise it holds 1s. GL clamps the color before
+//!   blending into a fixed-point color buffer (§4.1.8), where the clamp
+//!   changes nothing stored, and not into a floating-point one
+//!   (`GL_EXT_color_buffer_half_float` §3.8.2), so the bounds are the
+//!   draw target's ([`FLIP_UNIFORM`]'s `.zw`). A shader that writes no
+//!   color declares no output, as before.
 //! - **Depth range** (ruling F11). Every vertex shader declares the
 //!   driver's `uniform highp vec4 _gDepth` ([`DEPTH_UNIFORM`]); the user's
 //!   `main` becomes `_kmain`, and a new `main` calls it and then
@@ -181,19 +183,22 @@ pub const DEPTH_UNIFORM: &str = "_gDepth";
 
 /// The driver's blend uniform (ruling F12): `uniform highp vec4
 /// _gBlendSrc`, declared by every fragment shader that writes a color,
-/// whose output is `clamp(color, 0.0, 1.0) * _gBlendSrc`. Its RGB is the
+/// whose output is `clamp(color, _gFlip.z, _gFlip.w) * _gBlendSrc`. Its RGB is the
 /// source RGB blend factor where that factor is of the constant-color or
 /// constant-alpha family and the destination RGB factor of the other,
 /// which WebGL refuses together (WebGL 1.0 §6.13); the driver then sends
 /// WebGL `ONE` for the source factor. Otherwise, and always for alpha, 1.
 pub const BLEND_UNIFORM: &str = "_gBlendSrc";
 
-/// The driver's flip uniform (slice 5 ruling G9): `uniform highp vec4
-/// _gFlip`, declared by every vertex and every fragment shader. It is
-/// `(1, 0, 0, 0)` while the draw target is stored bottom row first (a
-/// pbuffer, a framebuffer object, an EGLImage sibling) and `(-1, H, 0, 0)`
+/// The driver's draw-target uniform (slice 5 ruling G9): `uniform highp
+/// vec4 _gFlip`, declared by every vertex and every fragment shader. Its
+/// `.xy` are `(1, 0)` while the draw target is stored bottom row first (a
+/// pbuffer, a framebuffer object, an EGLImage sibling) and `(-1, H)`
 /// while it is a window surface of height H, whose DRM buffer is stored
-/// top row first: the vertex wrapper multiplies `gl_Position.y` by `.x`,
+/// top row first. Its `.zw` bound the fragment color the wrapper writes
+/// (Rust GPU slice 6): `(0, 1)` for a fixed-point color buffer, and the
+/// whole float range for a floating-point one, which GL does not clamp
+/// (`GL_EXT_color_buffer_half_float` §3.8.2). For the flip: the vertex wrapper multiplies `gl_Position.y` by `.x`,
 /// `gl_FragCoord.y` reads `.y + .x * y` (H - y flipped, pixel centers at
 /// half-integers either way), `dFdy(e)` is `.x * dFdy(e)` (`fwidth` sums
 /// magnitudes and is unchanged), and `gl_PointCoord.t` is

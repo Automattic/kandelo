@@ -551,18 +551,24 @@ impl Context {
     ///   ordered, else 1.
     /// - The blend uniform (ruling F12): the constant source RGB factor
     ///   `State::blend_fold` sends WebGL as `GL_ONE`, which the emitted
-    ///   fragment shader multiplies its clamped color by, else 1s.
+    ///   fragment shader multiplies its color, clamped to the draw
+    ///   target's bounds, by, else 1s.
     pub(crate) fn flush_driver_uniforms(&mut self, dev: &mut impl Device, call: &'static str) {
         let [near, far] = self.gl.depth_range_set();
         let sign: f32 = if near > far { -1.0 } else { 1.0 };
         let depth = [near, far, far - near, sign].map(f32::to_bits);
         let blend = self.gl.blend_fold().1.map(f32::to_bits);
-        // The flip uniform (slice 5 ruling G9): (-1, H, 0, 0) while the
-        // draw target is a window surface of height H, else (1, 0, 0, 0).
-        // One 16-byte upload when the orientation or height changes.
+        // The draw-target uniform (slice 5 ruling G9): .xy are (-1, H)
+        // while the draw target is a window surface of height H, else
+        // (1, 0). .zw bound the fragment color: [0, 1] for a fixed-point
+        // color buffer (§4.1.8), and every finite float for a
+        // floating-point one, which GL does not clamp
+        // (GL_EXT_color_buffer_half_float §3.8.2; Rust GPU slice 6). One
+        // 16-byte upload when any of them changes.
+        let (lo, hi) = if self.gl.draw_target_float() { (-f32::MAX, f32::MAX) } else { (0.0, 1.0) };
         let flip = match self.gl.flip_height() {
-            Some(height) => [-1.0, height as f32, 0.0, 0.0],
-            None => [1.0, 0.0, 0.0, 0.0],
+            Some(height) => [-1.0, height as f32, lo, hi],
+            None => [1.0, 0.0, lo, hi],
         }
         .map(f32::to_bits);
         self.flush_driver_uniform(dev, call, FLIP_LOCATION, flip, |u| &mut u.flip);

@@ -1170,6 +1170,13 @@ impl State {
         images.iter().flatten().next().map(|i| (i.width, i.height))
     }
 
+    /// Whether the bound framebuffer's color buffer is floating point
+    /// (`GL_EXT_color_buffer_half_float`): a draw into it neither clamps
+    /// the fragment color (§3.8.2) nor the blend color (§4.1.6).
+    pub fn draw_target_float(&self) -> bool {
+        self.read_color().is_some_and(|(_, type_)| type_ == GL_HALF_FLOAT_OES)
+    }
+
     /// The bound framebuffer's color buffer as a (format, type) pixel pair,
     /// if it is complete and has one: the default framebuffer's surfaces
     /// are RGBA8.
@@ -1996,10 +2003,11 @@ impl State {
     /// In a conflict the source RGB factor is a constant (§4.1.8, Table
     /// 4.2): `(R_c, G_c, B_c)`, its complement, `A_c` or `1 - A_c` of the
     /// blend color. The source term GL blends is that factor times the
-    /// fragment color clamped to [0, 1], which every GLES 2.0 color buffer
-    /// does, being fixed-point (§4.1.8, "Blending"); the blend equations
-    /// are `FUNC_ADD`, `FUNC_SUBTRACT` and `FUNC_REVERSE_SUBTRACT`, linear
-    /// in it. So the factor is the uniform's RGB, and the source factor
+    /// fragment color, clamped to [0, 1] for a fixed-point color buffer
+    /// (§4.1.8, "Blending") and not for a floating-point one
+    /// (`GL_EXT_color_buffer_half_float` §3.8.2), as the emitted wrapper
+    /// clamps it (`_gFlip.zw`); the blend equations are `FUNC_ADD`,
+    /// `FUNC_SUBTRACT` and `FUNC_REVERSE_SUBTRACT`, linear in it. So the factor is the uniform's RGB, and the source factor
     /// sent is `GL_ONE`. Its alpha, and its RGB elsewhere, are 1. With
     /// blending off the factors are unused: the uniform is 1s, and the
     /// source factor is still sent as `GL_ONE`, so WebGL is never given the

@@ -176,7 +176,7 @@ fn fragdata_dynamic_index_via_temp() {
     has(t, "void _kmain() {");
     has(
         t,
-        "void main() {\n  _kmain();\n  _gFragOut = clamp(_gFragData[0], 0.0, 1.0) * _gBlendSrc;\n}",
+        "void main() {\n  _kmain();\n  _gFragOut = clamp(_gFragData[0], _gFlip.z, _gFlip.w) * _gBlendSrc;\n}",
     );
     // The dynamic store is guarded: an out-of-range index writes nothing.
     assert_eq!(
@@ -1096,9 +1096,9 @@ fn fragment_output_is_clamped_and_folded_by_the_blend_uniform() {
     // Ruling F12: WebGL refuses a constant-color factor against a
     // constant-alpha one in the RGB pair. The driver folds the source RGB
     // factor, a constant, into the fragment output and blends with ONE.
-    // GLES 2.0's color buffers are fixed-point, so the color is clamped to
-    // [0, 1] before blending (§4.1.8): clamp, then scale, is what GL
-    // blends with. The user's main runs as _kmain, so an early return or a
+    // The color is clamped to the draw target's bounds before blending
+    // (_gFlip.zw: [0, 1] for a fixed-point color buffer, §4.1.8; none for
+    // a floating-point one): clamp, then scale, is what GL blends with. The user's main runs as _kmain, so an early return or a
     // write after another still reaches the output.
     let f = "precision mediump float;\nuniform bool b;\n\
              void main() { gl_FragColor = vec4(2.0); if (b) return; gl_FragColor = vec4(-1.0); }\n";
@@ -1110,7 +1110,7 @@ fn fragment_output_is_clamped_and_folded_by_the_blend_uniform() {
     has(t, "layout(location=0) out highp vec4 _gFragOut;\n");
     has(t, "void _kmain() {");
     assert!(
-        t.ends_with("void main() {\n  _kmain();\n  _gFragOut = clamp(_gFragColor, 0.0, 1.0) * _gBlendSrc;\n}\n"),
+        t.ends_with("void main() {\n  _kmain();\n  _gFragOut = clamp(_gFragColor, _gFlip.z, _gFlip.w) * _gBlendSrc;\n}\n"),
         "{t}"
     );
     assert_eq!(t.matches("void main()").count(), 1, "{t}");
@@ -1120,7 +1120,7 @@ fn fragment_output_is_clamped_and_folded_by_the_blend_uniform() {
     has(&e.fragment, "uniform highp vec4 _gBlendSrc;\n");
     assert!(
         e.fragment
-            .ends_with("void main() {\n  _kmain();\n  _gFragOut = clamp(_gFragData[0], 0.0, 1.0) * _gBlendSrc;\n}\n"),
+            .ends_with("void main() {\n  _kmain();\n  _gFragOut = clamp(_gFragData[0], _gFlip.z, _gFlip.w) * _gBlendSrc;\n}\n"),
         "{}",
         e.fragment
     );

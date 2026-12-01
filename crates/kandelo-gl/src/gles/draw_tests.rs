@@ -1721,7 +1721,7 @@ fn flip_uniform_sent_only_on_change() {
     triangle(&mut g);
     let from = g.dev.log().len();
     draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
-    assert_eq!(flip_uploads(&sent_since(&mut g, from)), vec![[-1.0, 8.0, 0.0, 0.0]]);
+    assert_eq!(flip_uploads(&sent_since(&mut g, from)), vec![[-1.0, 8.0, 0.0, 1.0]]);
     let from = g.dev.log().len();
     draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
     assert_eq!(flip_uploads(&sent_since(&mut g, from)), Vec::<[f32; 4]>::new(), "unchanged: no upload");
@@ -1729,7 +1729,7 @@ fn flip_uniform_sent_only_on_change() {
     with_context(&mut g, |c, _| c.gl.set_window(None)).unwrap();
     let from = g.dev.log().len();
     draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
-    assert_eq!(flip_uploads(&sent_since(&mut g, from)), vec![[1.0, 0.0, 0.0, 0.0]]);
+    assert_eq!(flip_uploads(&sent_since(&mut g, from)), vec![[1.0, 0.0, 0.0, 1.0]]);
 }
 
 #[test]
@@ -1742,7 +1742,7 @@ fn fbo_and_pbuffer_never_flipped() {
     draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
     let sent = sent_since(&mut g, from);
     assert!(sent.contains(&Command::Viewport { x: 1, y: 1, w: 6, h: 3 }), "{sent:?}");
-    assert_eq!(flip_uploads(&sent), vec![[1.0, 0.0, 0.0, 0.0]]);
+    assert_eq!(flip_uploads(&sent), vec![[1.0, 0.0, 0.0, 1.0]]);
     // The initial draw state (CCW) needs no DrawState; none sends CW.
     assert!(sent.iter().all(|c| !matches!(c, Command::DrawState(d) if d.front_face == kdraw::CW)), "{sent:?}");
     // A framebuffer object while a window is current: unflipped too.
@@ -1766,10 +1766,39 @@ fn fbo_and_pbuffer_never_flipped() {
     let sent = sent_since(&mut g, from);
     assert!(sent.iter().any(|c| matches!(c, Command::Draw { .. })), "{sent:?}");
     assert!(sent.contains(&Command::Viewport { x: 1, y: 1, w: 6, h: 3 }), "{sent:?}");
-    assert!(flip_uploads(&sent).iter().all(|f| *f == [1.0, 0.0, 0.0, 0.0]), "{sent:?}");
+    assert!(flip_uploads(&sent).iter().all(|f| *f == [1.0, 0.0, 0.0, 1.0]), "{sent:?}");
     assert!(sent.iter().all(|c| !matches!(c, Command::DrawState(d) if d.front_face == kdraw::CW)), "{sent:?}");
     state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 0)).unwrap();
     assert_eq!(state(&mut g, |s| s.flip_height()).unwrap(), Some(8));
+}
+
+#[test]
+fn float_targets_draw_unclamped() {
+    // GL_EXT_color_buffer_half_float §3.8.2 (Rust GPU slice 6, half-float
+    // review C1): the fragment color is clamped to [0, 1] for a
+    // fixed-point color buffer only. The wrapper clamps to _gFlip.zw, so
+    // a draw into an RGBA16F renderbuffer sends the whole float range, and
+    // the next draw into a fixed-point one sends [0, 1] again.
+    let (mut g, _) = Gl::current_pbuffer(16, 8);
+    triangle(&mut g);
+    let mut fbo = 0;
+    unsafe { framebuffer::gen_framebuffers(&mut g, 1, &mut fbo) };
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    let mut rbs = [0; 2];
+    unsafe { framebuffer::gen_renderbuffers(&mut g, 2, rbs.as_mut_ptr()) };
+    for (rb, format) in [(rbs[0], GL_RGBA16F_EXT), (rbs[1], GL_RGBA4)] {
+        state(&mut g, |s| s.bind_renderbuffer(GL_RENDERBUFFER, rb)).unwrap();
+        framebuffer::renderbuffer_storage(&mut g, GL_RENDERBUFFER, format, 16, 8);
+    }
+    let draw_into = |g: &mut Gl, rb| {
+        framebuffer::framebuffer_renderbuffer(g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+        assert_eq!(get_error(g), GL_NO_ERROR);
+        let from = g.dev.log().len();
+        draw_arrays(g, GL_TRIANGLES_MODE, 0, 3);
+        flip_uploads(&sent_since(g, from))
+    };
+    assert_eq!(draw_into(&mut g, rbs[0]), vec![[1.0, 0.0, -f32::MAX, f32::MAX]]);
+    assert_eq!(draw_into(&mut g, rbs[1]), vec![[1.0, 0.0, 0.0, 1.0]]);
 }
 
 #[test]
