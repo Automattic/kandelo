@@ -240,14 +240,6 @@ pub enum Renderable {
     Not,
 }
 
-impl Renderable {
-    /// Whether the color buffer is floating point (half float), so it
-    /// clears unclamped and reads as floats (`GL_EXT_color_buffer_half_float`).
-    pub fn is_float(&self) -> bool {
-        matches!(self, Renderable::Color { type_: GL_HALF_FLOAT_OES, .. })
-    }
-}
-
 /// One attached image as completeness sees it.
 #[derive(Clone, Copy, Debug)]
 pub struct Image {
