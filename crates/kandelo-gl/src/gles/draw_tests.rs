@@ -681,7 +681,8 @@ fn blend_color_clamps_only_for_fixed_point_targets() {
     // GL_EXT_color_buffer_half_float §4.1.6 (half-float review I3): the
     // constant color is stored unclamped, and clamped to [0, 1] when a
     // draw blends into a fixed-point color buffer. A folded factor (F12)
-    // follows the target too: 2 into RGBA16F, 1 into RGBA4.
+    // follows the target: 2 into RGBA16F, 1 into RGBA4. Any other use of
+    // it is clamped (Known gaps).
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     triangle(&mut g);
     let mut fbo = 0;
@@ -705,12 +706,49 @@ fn blend_color_clamps_only_for_fixed_point_targets() {
         draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
         assert_eq!(get_error(&mut g), GL_NO_ERROR);
         let sent = sent_since(&mut g, from);
-        let Some(Command::DrawState(d)) = draw_records(&sent).first().cloned() else { panic!("{sent:?}") };
-        (d.blend_color, blend_uploads(&sent))
+        let state = draw_records(&sent).iter().find_map(|c| match c {
+            Command::DrawState(d) => Some(d.blend_color),
+            _ => None,
+        });
+        (state, blend_uploads(&sent))
     };
-    assert_eq!(draw_into(rbs[0]), ([2.0, -0.5, 0.5, 3.0], vec![[2.0, -0.5, 0.5, 1.0]]));
-    assert_eq!(draw_into(rbs[1]), ([1.0, 0.0, 0.5, 1.0], vec![[1.0, 0.0, 0.5, 1.0]]));
+    // The DrawState's constant color is clamped for both targets (the
+    // executor accepts only [0, 1]; Task 4 review I1), so the second draw
+    // sends none; the folded factor keeps 2 on the floating-point target.
+    assert_eq!(draw_into(rbs[0]), (Some([1.0, 0.0, 0.5, 1.0]), vec![[2.0, -0.5, 0.5, 1.0]]));
+    assert_eq!(draw_into(rbs[1]), (None, vec![[1.0, 0.0, 0.5, 1.0]]));
     assert_eq!(get(&mut g, GL_BLEND_COLOR).unwrap().floats().0, [2.0, -0.5, 0.5, 3.0]);
+}
+
+#[test]
+fn float_target_draw_state_passes_the_executor() {
+    // Task 4 review I1: glBlendColor(2, ...) and a draw into an RGBA16F
+    // target. The DrawState the driver sends must be one the real
+    // executor runs: its pre-run check refuses a blend color outside
+    // [0, 1] with EINVAL, which loses the context.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    let mut fbo = 0;
+    unsafe { framebuffer::gen_framebuffers(&mut g, 1, &mut fbo) };
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    let mut rb = 0;
+    unsafe { framebuffer::gen_renderbuffers(&mut g, 1, &mut rb) };
+    state(&mut g, |s| s.bind_renderbuffer(GL_RENDERBUFFER, rb)).unwrap();
+    framebuffer::renderbuffer_storage(&mut g, GL_RENDERBUFFER, GL_RGBA16F_EXT, 4, 4);
+    framebuffer::framebuffer_renderbuffer(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    state(&mut g, |s| {
+        s.enable(GL_BLEND, true);
+        s.blend_func_separate(GL_CONSTANT_COLOR, GL_ONE, GL_ONE, GL_ZERO);
+        s.blend_color(2.0, -0.5, 0.5, 3.0);
+    })
+    .unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    let Some(Command::DrawState(d)) = draw_records(&sent).first().cloned() else { panic!("{sent:?}") };
+    let mut exec = super::listing_tests::executor();
+    assert_eq!(super::listing_tests::submit(&mut exec, 2, &Command::DrawState(d), &[]), Ok(()));
 }
 
 #[test]

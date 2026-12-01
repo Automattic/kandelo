@@ -1971,10 +1971,13 @@ impl State {
                 | flag(self.sample_coverage_invert, draw::FLAG_SAMPLE_COVERAGE_INVERT),
             blend_equation: self.blend_equation,
             blend_func,
-            // WebGL 2 (ES 3.0 §4.1.7) clamps `blendColor` to [0, 1]
-            // itself, so a constant factor above 1 is lost on a
-            // floating-point target unless it is folded (Known gaps).
-            blend_color: self.blend_color_for_target(),
+            // Always clamped to [0, 1]: the executor refuses any other
+            // value (`check_draw_state`), and WebGL 2 (ES 3.0 §4.1.7)
+            // clamps `blendColor` itself. An unclamped constant factor on
+            // a floating-point target reaches the draw only when folded
+            // into `_gBlendSrc` (`blend_fold`); otherwise it is clamped
+            // (Known gaps).
+            blend_color: self.blend_color.map(clampf),
             depth_func: self.depth_func,
             depth_range: if near > far { [far, near] } else { [near, far] },
             stencil_ref: 0,

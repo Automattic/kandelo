@@ -9976,11 +9976,15 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any combination).
 - **Constant blend factors above 1 on half-float targets.**
   `GL_EXT_color_buffer_half_float` §4.1.6 leaves the constant blend color
-  unclamped for a floating-point color buffer. The driver stores and
-  sends it unclamped, but WebGL 2 (ES 3.0 §4.1.7) clamps `blendColor` to
-  [0, 1], so a `CONSTANT_COLOR`-family factor outside [0, 1] blends as if
-  clamped. Only the source factor the F12 fold carries in `_gBlendSrc`
-  keeps its value. This is a WebGL 2 boundary.
+  unclamped for a floating-point color buffer. The driver stores it
+  unclamped and answers `GL_BLEND_COLOR` with it, but sends the draw
+  state's blend color clamped to [0, 1]: WebGL 2 (ES 3.0 §4.1.7) clamps
+  `blendColor` to [0, 1] itself, and the executor refuses any other value
+  before the stream runs. So a constant-color or constant-alpha factor
+  (`CONSTANT_COLOR`, `ONE_MINUS_CONSTANT_COLOR`, `CONSTANT_ALPHA`,
+  `ONE_MINUS_CONSTANT_ALPHA`) outside [0, 1] blends as if clamped. Only
+  the source factor the F12 fold carries in `_gBlendSrc` keeps its value.
+  This is a WebGL 2 boundary.
 - **Seamless cube filtering.** WebGL 2 always filters cube maps across
   face edges (ES 3.0.6 §3.8.9.1) and cannot turn that off; GLES 2.0
   filters each face alone (§3.7.7). `LINEAR` cube sampling near a face

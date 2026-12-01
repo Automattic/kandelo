@@ -300,7 +300,7 @@ fn answer(exec: &mut Executor<RecordingBackend>, record: &[u8], stream: &[u8]) -
 }
 
 /// An executor with context `CONTEXT` and the four 4x4 BOs.
-fn executor() -> Executor<RecordingBackend> {
+pub(super) fn executor() -> Executor<RecordingBackend> {
     let mut exec = Executor::new(RecordingBackend::new());
     answer(&mut exec, &record(SubmissionKind::ContextCreate, 0, &[], &[], &[]), &[]).unwrap();
     for bo in [ANCHOR, COLOR, BO_A, BO_B] {
@@ -350,7 +350,7 @@ fn executor() -> Executor<RecordingBackend> {
 }
 
 /// Submits `command` alone with the memory entry and BO entries `bos`.
-fn submit(exec: &mut Executor<RecordingBackend>, seqno: u64, command: &Command, bos: &[(u32, u32)]) -> Result<(), i32> {
+pub(super) fn submit(exec: &mut Executor<RecordingBackend>, seqno: u64, command: &Command, bos: &[(u32, u32)]) -> Result<(), i32> {
     let s = stream(command);
     let memory = [Extent { offset: 0x10_0000, len: 4096, pad: 0 }];
     let mut specs = vec![BufferSpec { access: READ | WRITE, bo: 0, extents: &memory }];
