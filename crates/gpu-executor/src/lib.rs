@@ -828,7 +828,7 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
                 || i64::from(t.yoffset) + i64::from(t.height) > i64::from(max)
                 || tex::bytes_per_pixel(t.format, t.type_).is_none()
                 || tex::bytes_per_pixel(t.source_format, t.source_type).is_none()
-                || !matches!(t.source_format, tex::RGB | tex::RGBA)
+                || !matches!(t.source_format, tex::RGB | tex::RGBA | tex::RED | tex::RG)
                 // The driver copies no half floats (Known gaps), and the
                 // copy steps would hand WebGL the unlowered type.
                 || t.type_ == tex::HALF_FLOAT_OES
@@ -2875,6 +2875,12 @@ impl<B: Backend> Executor<B> {
                         .map_err(errno)?;
                 }
                 Command::TextureCopy(t) if t.flip_y => self.copy_flipped(context, &t)?,
+                // WebGL 2 copies into no unsized RED or RG image, and a
+                // sized one only from a buffer of the same component
+                // sizes: through executor memory (stream version 22).
+                Command::TextureCopy(t) if matches!(t.internalformat, tex::RED | tex::RG) => {
+                    self.copy_rg(context, &t)?
+                }
                 Command::TextureCopy(t) => {
                     self.backend.texture_copy(context, &t).map_err(errno)?
                 }
@@ -3204,7 +3210,8 @@ impl<B: Backend> Executor<B> {
     /// RGBA8 in either path, so its pair is given as RGBA.
     fn copy_flipped(&mut self, context: u32, t: &kgpu_stream::TextureCopy) -> Result<(), i32> {
         let image = TextureImage {
-            texture: t.texture, face: t.face, level: t.level, internalformat: t.internalformat,
+            texture: t.texture, face: t.face, level: t.level,
+            internalformat: tex::internal_format(t.internalformat, tex::UNSIGNED_BYTE),
             width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
             buffer: tex::NO_BUFFER,
             buffer_offset: 0,
@@ -3214,6 +3221,25 @@ impl<B: Backend> Executor<B> {
             texture: t.texture, face: t.face, level: t.level, xoffset: 0, yoffset: 0, x: t.x, y: t.y,
             width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
             source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE, flip_y: true,
+        })
+    }
+
+    /// `glCopyTexImage2D` into a `GL_EXT_texture_rg` image (stream version
+    /// 22): the image is specified empty (`R8` or `RG8`), then filled
+    /// through executor memory, which takes any fixed-point source.
+    fn copy_rg(&mut self, context: u32, t: &kgpu_stream::TextureCopy) -> Result<(), i32> {
+        let image = TextureImage {
+            texture: t.texture, face: t.face, level: t.level,
+            internalformat: tex::internal_format(t.internalformat, tex::UNSIGNED_BYTE),
+            width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
+            buffer: tex::NO_BUFFER,
+            buffer_offset: 0,
+        };
+        self.backend.texture_image(context, &image, None).map_err(errno)?;
+        self.copy_sub_through_memory(context, &TextureCopySub {
+            texture: t.texture, face: t.face, level: t.level, xoffset: 0, yoffset: 0, x: t.x, y: t.y,
+            width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
+            source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE, flip_y: false,
         })
     }
 

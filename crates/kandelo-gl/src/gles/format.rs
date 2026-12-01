@@ -117,7 +117,7 @@ pub fn component_count(format: GLenum) -> usize {
     match format {
         GL_RGBA => 4,
         GL_RGB => 3,
-        GL_LUMINANCE_ALPHA => 2,
+        GL_LUMINANCE_ALPHA | GL_RG_EXT => 2,
         _ => 1,
     }
 }

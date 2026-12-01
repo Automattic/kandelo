@@ -394,10 +394,24 @@ fn copy_source(c: &Context) -> Result<(GLenum, GLenum), GLenum> {
     Ok(source)
 }
 
-/// Table 3.9: a copy of `source`'s components can give `format`.
+/// Table 3.9, with `GL_EXT_texture_rg`'s rows: a copy of `source`'s
+/// components can give `format`. Alpha needs an alpha source; luminance
+/// and red a red one; red-green red and green; RGB red, green and blue.
+/// A color buffer is RGBA, RGB, RG or RED.
 fn copy_allowed(source: GLenum, format: GLenum) -> Result<(), GLenum> {
-    let ok = source == GL_RGBA || matches!(format, GL_LUMINANCE | GL_RGB);
-    if ok { Ok(()) } else { Err(GL_INVALID_OPERATION) }
+    let rank = |f: GLenum| match f {
+        GL_RED_EXT => 1,
+        GL_RG_EXT => 2,
+        GL_RGB => 3,
+        _ => 4,
+    };
+    let need = match format {
+        GL_LUMINANCE | GL_RED_EXT => 1,
+        GL_RG_EXT => 2,
+        GL_RGB => 3,
+        _ => 4,
+    };
+    if rank(source) >= need { Ok(()) } else { Err(GL_INVALID_OPERATION) }
 }
 
 /// The type of an image copied as `format` from a `source` pair: what
@@ -407,7 +421,9 @@ fn copy_allowed(source: GLenum, format: GLenum) -> Result<(), GLenum> {
 /// source's type.
 fn copy_type(format: GLenum, source: (GLenum, GLenum)) -> GLenum {
     match (format, source.1) {
-        (GL_RGB, GL_UNSIGNED_BYTE) | (GL_ALPHA | GL_LUMINANCE | GL_LUMINANCE_ALPHA, _) => GL_UNSIGNED_BYTE,
+        (GL_RGB, GL_UNSIGNED_BYTE) | (GL_ALPHA | GL_LUMINANCE | GL_LUMINANCE_ALPHA | GL_RED_EXT | GL_RG_EXT, _) => {
+            GL_UNSIGNED_BYTE
+        }
         (GL_RGB, _) => GL_UNSIGNED_SHORT_5_6_5,
         (_, type_) => type_,
     }
@@ -468,17 +484,18 @@ pub unsafe fn tex_image_2d(
             // SAFETY: the caller's rectangle, as the safety contract says.
             let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
             let tight = c.stage(dev, repack)?;
-            // A half-float image reaches the executor as RGBA
-            // (`format::expand_half_to_rgba`).
-            Some(if type_ == GL_HALF_FLOAT_OES && format != GL_RGBA {
+            // A half-float image of a format WebGL 2 has no half-float
+            // format for reaches the executor as RGBA
+            // (`format::expand_half_to_rgba`, `tex::executor_pair`).
+            Some(if !tex::executor_pair(format, type_) {
                 c.stage(dev, || format::expand_half_to_rgba(&tight, format))?
             } else {
                 tight
             })
         };
         // What the executor stores: the image's own pair, except that a
-        // half-float image is RGBA.
-        let exec_format = if type_ == GL_HALF_FLOAT_OES { GL_RGBA } else { format };
+        // half-float RGB, luminance or alpha image is RGBA.
+        let exec_format = if tex::executor_pair(format, type_) { format } else { GL_RGBA };
         let (texture, _) = c.gl.bound_texture_and_names(object);
         // Re-specifying a sibling orphans it (OES_EGL_image): the executor
         // gives it fresh storage, and its BO reference is let go. An
@@ -573,8 +590,9 @@ pub unsafe fn tex_sub_image_2d(
         if type_ != image.type_ {
             tight = c.stage(dev, || format::convert(&tight, format, type_, image.type_))?;
         }
-        // A half-float image is RGBA in the executor.
-        let exec_format = if image.type_ == GL_HALF_FLOAT_OES { GL_RGBA } else { format };
+        // A half-float RGB, luminance or alpha image is RGBA in the
+        // executor.
+        let exec_format = if tex::executor_pair(format, image.type_) { format } else { GL_RGBA };
         if exec_format != format {
             tight = c.stage(dev, || format::expand_half_to_rgba(&tight, format))?;
         }

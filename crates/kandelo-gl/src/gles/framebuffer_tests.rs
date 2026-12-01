@@ -899,19 +899,14 @@ fn executor_framebuffer_limit_is_out_of_memory() {
 #[test]
 fn half_float_color_buffers_per_ext_color_buffer_half_float() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
-    // Table 4.5's two new renderbuffer formats; RG16F and R16F need
-    // GL_EXT_texture_rg, which the driver does not expose.
+    // Table 4.5's two new renderbuffer formats (RG16F and R16F come with
+    // GL_EXT_texture_rg: `texture_rg_formats_per_ext_texture_rg`).
     let rgba16f = rbo(&mut g, GL_RGBA16F_EXT, 4, 4);
     assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_RED_SIZE), Some(16));
     assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_ALPHA_SIZE), Some(16));
     let rgb16f = rbo(&mut g, GL_RGB16F_EXT, 4, 4);
     assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_INTERNAL_FORMAT), Some(GL_RGB16F_EXT as GLint));
     assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_ALPHA_SIZE), Some(0));
-    renderbuffer(&mut g);
-    for format in [0x822F, 0x822D] {
-        renderbuffer_storage(&mut g, GL_RENDERBUFFER, format, 4, 4);
-        assert_eq!(error(&mut g), GL_INVALID_ENUM, "{format:#x}");
-    }
     // WebGL 2 has no RGB16F storage it renders to: the executor stores it
     // as RGBA16F, and a framebuffer with it is unsupported.
     flush(&mut g);
@@ -942,6 +937,85 @@ fn half_float_color_buffers_per_ext_color_buffer_half_float() {
         assert_eq!(status(&mut g), want, "{format:#x}");
     }
     assert_eq!(error(&mut g), GL_NO_ERROR);
+}
+
+// GL_EXT_texture_rg (Rust GPU slice 6 Task 4, stream version 22).
+
+#[test]
+fn texture_rg_formats_per_ext_texture_rg() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    // R8 and RG8, and with GL_EXT_color_buffer_half_float R16F and RG16F:
+    // each a color-renderable renderbuffer of its components' sizes,
+    // stored as named. dEQP's fbo.completeness.renderable cases expect
+    // them complete at the color attachment and incomplete elsewhere.
+    for (format, sizes) in [
+        (GL_R8_EXT, [8, 0]),
+        (GL_RG8_EXT, [8, 8]),
+        (GL_R16F_EXT, [16, 0]),
+        (GL_RG16F_EXT, [16, 16]),
+    ] {
+        let rb = rbo(&mut g, format, 4, 4);
+        assert_eq!(error(&mut g), GL_NO_ERROR, "{format:#x}");
+        assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_RED_SIZE), Some(sizes[0]));
+        assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_GREEN_SIZE), Some(sizes[1]));
+        assert_eq!(rb_param(&mut g, GL_RENDERBUFFER_BLUE_SIZE), Some(0));
+        fbo(&mut g);
+        attach_rb(&mut g, GL_COLOR_ATTACHMENT0, rb);
+        assert_eq!(status(&mut g), GL_FRAMEBUFFER_COMPLETE, "{format:#x}");
+        fbo(&mut g);
+        attach_rb(&mut g, GL_DEPTH_ATTACHMENT, rb);
+        assert_eq!(status(&mut g), GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "{format:#x} as depth");
+        fbo(&mut g);
+        attach_rb(&mut g, GL_STENCIL_ATTACHMENT, rb);
+        assert_eq!(status(&mut g), GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT, "{format:#x} as stencil");
+    }
+    flush(&mut g);
+    let stored: Vec<_> = commands_of(&g)
+        .into_iter()
+        .filter_map(|c| match c {
+            Command::RenderbufferStorage { internalformat, .. } => Some(internalformat),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stored, [fb::R8, fb::RG8, fb::R16F, fb::RG16F]);
+    // RED and RG textures of bytes and half floats are color-renderable,
+    // and the color buffer reads back as its own pair.
+    for (format, type_) in [
+        (GL_RED_EXT, GL_UNSIGNED_BYTE),
+        (GL_RG_EXT, GL_UNSIGNED_BYTE),
+        (GL_RED_EXT, GL_HALF_FLOAT_OES),
+        (GL_RG_EXT, GL_HALF_FLOAT_OES),
+    ] {
+        let t = texture(&mut g, format, type_, 4, 4);
+        assert_eq!(error(&mut g), GL_NO_ERROR, "{format:#x} {type_:#x}");
+        fbo(&mut g);
+        attach_tex(&mut g, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t);
+        assert_eq!(status(&mut g), GL_FRAMEBUFFER_COMPLETE, "{format:#x} {type_:#x}");
+        assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_FORMAT), [format as GLint]);
+    }
+    // Table 3.9 with the extension's rows: from an R8 color buffer only
+    // luminance and red copies; from RGBA8 red and red-green too.
+    let r8 = rbo(&mut g, GL_R8_EXT, 4, 4);
+    fbo(&mut g);
+    attach_rb(&mut g, GL_COLOR_ATTACHMENT0, r8);
+    let t = texture(&mut g, GL_RGBA, GL_UNSIGNED_BYTE, 4, 4);
+    let _ = t;
+    for (format, want) in [
+        (GL_LUMINANCE, GL_NO_ERROR),
+        (GL_RED_EXT, GL_NO_ERROR),
+        (GL_RG_EXT, GL_INVALID_OPERATION),
+        (GL_RGB, GL_INVALID_OPERATION),
+        (GL_ALPHA, GL_INVALID_OPERATION),
+    ] {
+        copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, format, 0, 0, 2, 2, 0);
+        assert_eq!(error(&mut g), want, "{format:#x} from R8");
+    }
+    let rgba = rbo(&mut g, GL_RGBA8_OES, 4, 4);
+    attach_rb(&mut g, GL_COLOR_ATTACHMENT0, rgba);
+    for format in [GL_RED_EXT, GL_RG_EXT, GL_RGB, GL_ALPHA] {
+        copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, format, 0, 0, 2, 2, 0);
+        assert_eq!(error(&mut g), GL_NO_ERROR, "{format:#x} from RGBA8");
+    }
 }
 
 /// Every command the driver has submitted.

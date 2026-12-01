@@ -1078,7 +1078,7 @@ impl State {
             };
             let exec = rb.exec().map(|e| (fb::RENDERBUFFER, e, fb::RENDERBUFFER));
             let renderable = super::framebuffer::renderbuffer_renderable(rb.format);
-            let float = matches!(rb.format, GL_RGBA16F_EXT | GL_RGB16F_EXT);
+            let float = matches!(rb.format, GL_RGBA16F_EXT | GL_RGB16F_EXT | GL_R16F_EXT | GL_RG16F_EXT);
             return Some(Image { width: rb.width, height: rb.height, renderable, float, exec });
         }
         let texture = match orphan {

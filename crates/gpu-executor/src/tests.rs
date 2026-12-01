@@ -5552,3 +5552,65 @@ fn renderer_without_ext_color_buffer_float_refuses_contexts() {
     create(&mut exec, 8);
     assert_eq!(exec.backend().extensions_enabled, ["EXT_color_buffer_float"]);
 }
+
+// GL_EXT_texture_rg (stream version 22, slice 6 Task 4).
+
+#[test]
+fn texture_rg_images_are_sized_for_webgl() {
+    // RED and RG have no unsized WebGL 2 format: bytes are R8 and RG8,
+    // half floats R16F and RG16F, which sample as GLES 2.0 says.
+    use kgpu_stream::fb;
+    for (format, type_, internal, webgl_type) in [
+        (tex::RED, tex::UNSIGNED_BYTE, fb::R8, tex::UNSIGNED_BYTE),
+        (tex::RG, tex::UNSIGNED_BYTE, fb::RG8, tex::UNSIGNED_BYTE),
+        (tex::RED, tex::HALF_FLOAT_OES, fb::R16F, tex::HALF_FLOAT),
+        (tex::RG, tex::HALF_FLOAT_OES, fb::RG16F, tex::HALF_FLOAT),
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let im = TextureImage { format, internalformat: format, type_, ..image(5, tex::TEXTURE_2D, 2, 1, tex::NO_BUFFER) };
+        let s = stream(7, |e| {
+            e.texture_create(5, tex::TEXTURE_2D).unwrap();
+            e.texture_image(&im).unwrap();
+        });
+        assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+        let want = TextureImage { internalformat: internal, type_: webgl_type, ..im };
+        assert_eq!(exec.backend().calls.last(), Some(&Call::TextureImage { context: 7, image: want, src: None }), "{format:#x}");
+    }
+    // The four renderbuffer formats are stored as named.
+    for format in [fb::R8, fb::RG8, fb::R16F, fb::RG16F] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let s = encode(&[rb_create(2), rb_storage(2, format, 4, 4)]);
+        assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    }
+}
+
+#[test]
+fn texture_rg_copies_go_through_memory() {
+    // CopyTexImage2D into RG: WebGL 2 copies into no unsized RG image, so
+    // the image is specified RG8, then filled from RGBA8 reads.
+    let mut exec = recording();
+    exec.backend_mut().read_pixel = |_, _| [10, 20, 30, 40];
+    create(&mut exec, 7);
+    let s = stream(7, |e| {
+        e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
+        e.surface_bind(SURFACE).unwrap();
+        e.texture_create(1, tex::TEXTURE_2D).unwrap();
+        e.texture_copy(&TextureCopy {
+            texture: 1, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RG, x: 1, y: 1, width: 2, height: 1,
+            flip_y: false,
+        })
+        .unwrap();
+    });
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let calls = &exec.backend().calls;
+    let empty = TextureImage {
+        format: tex::RG, internalformat: kgpu_stream::fb::RG8, type_: tex::UNSIGNED_BYTE,
+        ..image(1, tex::TEXTURE_2D, 2, 1, tex::NO_BUFFER)
+    };
+    let at = calls.iter().position(|c| *c == Call::TextureImage { context: 7, image: empty, src: None }).expect("RG8 image");
+    assert_eq!(calls[at + 1], Call::ReadRgba8 { context: 7, x: 1, y: 1, w: 2, h: 1 });
+    assert!(matches!(&calls[at + 2], Call::TextureSubImageBytes { src, .. } if *src == vec![10, 20, 10, 20]), "{calls:?}");
+    assert!(calls.iter().all(|c| !matches!(c, Call::TextureCopy { .. })));
+}

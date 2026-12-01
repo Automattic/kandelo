@@ -157,6 +157,14 @@ gl_tokens! {
     GL_HALF_FLOAT_OES = 0x8D61;
     GL_RGBA16F_EXT = 0x881A;
     GL_RGB16F_EXT = 0x881B;
+    // GL_EXT_texture_rg, and its two half-float renderbuffers with
+    // GL_EXT_color_buffer_half_float.
+    GL_RED_EXT = 0x1903;
+    GL_RG_EXT = 0x8227;
+    GL_R8_EXT = 0x8229;
+    GL_RG8_EXT = 0x822B;
+    GL_R16F_EXT = 0x822D;
+    GL_RG16F_EXT = 0x822F;
     GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT = 0x8211;
     GL_UNSIGNED_NORMALIZED_EXT = 0x8C17;
     GL_VIEWPORT = 0x0BA2;
@@ -437,8 +445,16 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 /// `GL_FRAMEBUFFER_UNSUPPORTED`, which §4.4.5 allows for any combination;
 /// an RGB half-float texture is renderable at no attachment point (the
 /// extension names only RGBA ones).
+///
+/// `GL_EXT_texture_rg` (Rust GPU slice 6 Task 4, stream version 22) adds
+/// `GL_RED_EXT` and `GL_RG_EXT` images of bytes, and of half floats, and
+/// the `GL_R8_EXT` and `GL_RG8_EXT` renderbuffers, all color-renderable;
+/// with `GL_EXT_color_buffer_half_float` it adds the `GL_R16F_EXT` and
+/// `GL_RG16F_EXT` renderbuffers too. WebGL 2 has each as a sized format
+/// (`kgpu_stream::tex::internal_format`).
 pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image \
-GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float";
+GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float \
+GL_EXT_texture_rg";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 

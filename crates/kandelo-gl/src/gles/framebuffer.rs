@@ -62,12 +62,12 @@ use kgpu_stream::fb;
 /// surfaceless context's default framebuffer does not exist.
 pub const GL_FRAMEBUFFER_UNDEFINED_OES: GLenum = 0x8219;
 
-/// The renderbuffer storage formats: Table 4.5, `GL_OES_rgb8_rgba8` and
-/// `GL_EXT_color_buffer_half_float`'s two (its RG16F and R16F need
-/// `GL_EXT_texture_rg`, which the driver does not expose). All but the
-/// last are also `fb::RENDERBUFFER_FORMATS`; RGB16F is stored as RGBA16F
-/// (`exec_renderbuffer_format`).
-const RENDERBUFFER_FORMATS: [GLenum; 9] = [
+/// The renderbuffer storage formats: Table 4.5, `GL_OES_rgb8_rgba8`,
+/// `GL_EXT_color_buffer_half_float`'s RGBA16F, `GL_EXT_texture_rg`'s R8
+/// and RG8 and, with both, R16F and RG16F, then the half-float extension's
+/// RGB16F. All but the last are also `fb::RENDERBUFFER_FORMATS`; RGB16F is
+/// stored as RGBA16F (`exec_renderbuffer_format`).
+const RENDERBUFFER_FORMATS: [GLenum; 13] = [
     GL_RGBA4,
     GL_RGB5_A1,
     GL_RGB565,
@@ -76,6 +76,10 @@ const RENDERBUFFER_FORMATS: [GLenum; 9] = [
     GL_RGB8_OES,
     GL_RGBA8_OES,
     GL_RGBA16F_EXT,
+    GL_R8_EXT,
+    GL_RG8_EXT,
+    GL_R16F_EXT,
+    GL_RG16F_EXT,
     GL_RGB16F_EXT,
 ];
 const _: () = {
@@ -202,6 +206,10 @@ impl Renderbuffer {
             GL_RGBA8_OES => [8, 8, 8, 8, 0, 0],
             GL_RGBA16F_EXT => [16, 16, 16, 16, 0, 0],
             GL_RGB16F_EXT => [16, 16, 16, 0, 0, 0],
+            GL_R8_EXT => [8, 0, 0, 0, 0, 0],
+            GL_RG8_EXT => [8, 8, 0, 0, 0, 0],
+            GL_R16F_EXT => [16, 0, 0, 0, 0, 0],
+            GL_RG16F_EXT => [16, 16, 0, 0, 0, 0],
             GL_DEPTH_COMPONENT16 => [0, 0, 0, 0, 16, 0],
             _ => [0, 0, 0, 0, 0, 8],
         }
@@ -256,9 +264,10 @@ pub struct Image {
 
 /// What a texture image of `format` and `type_` is renderable as: Table
 /// 4.5's colors as unsized pairs, RGBA and RGB bytes
-/// (`GL_OES_rgb8_rgba8`) and RGBA half floats
+/// (`GL_OES_rgb8_rgba8`), RGBA half floats
 /// (`GL_EXT_color_buffer_half_float`, which names only "RGBA, RGBA,
-/// HALF_FLOAT_OES" textures renderable).
+/// HALF_FLOAT_OES" textures renderable, and RED and RG ones with
+/// `GL_EXT_texture_rg`), and RED and RG bytes (`GL_EXT_texture_rg`).
 pub(crate) fn texture_renderable(format: GLenum, type_: GLenum) -> Renderable {
     match color_texture(format, type_) {
         Some(bits) => Renderable::Color { format, type_, bits },
@@ -275,6 +284,10 @@ pub(crate) fn color_texture(format: GLenum, type_: GLenum) -> Option<[i32; 4]> {
         (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4) => Some([4, 4, 4, 4]),
         (GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1) => Some([5, 5, 5, 1]),
         (GL_RGB, GL_UNSIGNED_SHORT_5_6_5) => Some([5, 6, 5, 0]),
+        (GL_RED_EXT, GL_UNSIGNED_BYTE) => Some([8, 0, 0, 0]),
+        (GL_RG_EXT, GL_UNSIGNED_BYTE) => Some([8, 8, 0, 0]),
+        (GL_RED_EXT, GL_HALF_FLOAT_OES) => Some([16, 0, 0, 0]),
+        (GL_RG_EXT, GL_HALF_FLOAT_OES) => Some([16, 16, 0, 0]),
         _ => None,
     }
 }
@@ -289,6 +302,10 @@ pub(crate) fn renderbuffer_renderable(format: GLenum) -> Renderable {
         GL_RGBA8_OES => Renderable::Color { format: GL_RGBA, type_: GL_UNSIGNED_BYTE, bits: [8; 4] },
         GL_RGBA16F_EXT => Renderable::Color { format: GL_RGBA, type_: GL_HALF_FLOAT_OES, bits: [16; 4] },
         GL_RGB16F_EXT => Renderable::UnsupportedColor,
+        GL_R8_EXT => Renderable::Color { format: GL_RED_EXT, type_: GL_UNSIGNED_BYTE, bits: [8, 0, 0, 0] },
+        GL_RG8_EXT => Renderable::Color { format: GL_RG_EXT, type_: GL_UNSIGNED_BYTE, bits: [8, 8, 0, 0] },
+        GL_R16F_EXT => Renderable::Color { format: GL_RED_EXT, type_: GL_HALF_FLOAT_OES, bits: [16, 0, 0, 0] },
+        GL_RG16F_EXT => Renderable::Color { format: GL_RG_EXT, type_: GL_HALF_FLOAT_OES, bits: [16, 16, 0, 0] },
         GL_DEPTH_COMPONENT16 => Renderable::Depth(16),
         GL_STENCIL_INDEX8 => Renderable::Stencil(8),
         _ => Renderable::Not,

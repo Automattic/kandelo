@@ -315,6 +315,20 @@ impl Driver {
             crate::diag(format_args!("eglCreateImage: half-float GL images are not supported"));
             return Err(EGL_BAD_MATCH);
         }
+        // Nor is a GL_EXT_texture_rg image (Known gaps): the executor's
+        // image copies and a BO sibling are RGB or RGBA.
+        if matches!(
+            desc.format,
+            crate::gles::GL_RED_EXT
+                | crate::gles::GL_RG_EXT
+                | crate::gles::GL_R8_EXT
+                | crate::gles::GL_RG8_EXT
+                | crate::gles::GL_R16F_EXT
+                | crate::gles::GL_RG16F_EXT
+        ) {
+            crate::diag(format_args!("eglCreateImage: GL_EXT_texture_rg GL images are not supported"));
+            return Err(EGL_BAD_MATCH);
+        }
         let mut counter = handle_counter;
         let handle = super::next_handle(&mut counter, super::TAG_SYNC)?;
         self.next_sync = counter;

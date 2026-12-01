@@ -8144,6 +8144,22 @@ when asked. `GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT` answers `FLOAT`
 or `UNSIGNED_NORMALIZED_EXT`, and `UNSIGNED_INT` for stencil (ES 3.0.6
 §6.1.13). Copies to or from half floats are refused (Known gaps).
 
+**Red and red-green images (stream version 22, Rust GPU slice 6 Task
+4).** The driver advertises `GL_EXT_texture_rg`: `GL_RED_EXT` and
+`GL_RG_EXT` images of bytes and of half floats, and the `GL_R8_EXT`,
+`GL_RG8_EXT` and, with `GL_EXT_color_buffer_half_float`, `GL_R16F_EXT`
+and `GL_RG16F_EXT` renderbuffers, all color-renderable; they sample as
+(R, 0, 0, 1) and (R, G, 0, 1). WebGL 2 has no unsized red or red-green
+formats, so the executor stores the images sized (`R8`, `RG8`, `R16F`,
+`RG16F`, `tex::internal_format`), which WebGL 2 samples and renders the
+same way, with `EXT_color_buffer_float` for the float ones. Copies follow
+Table 3.9 with the extension's rows (a red source gives luminance and red
+only); a `glCopyTexImage2D` into RED or RG goes through executor memory,
+since WebGL 2 copies into a sized image only from a buffer of the same
+component sizes. `glReadPixels` takes RGBA and the buffer's own pair
+(`GL_IMPLEMENTATION_COLOR_READ_FORMAT` is `GL_RED_EXT` or `GL_RG_EXT`).
+These images are no EGLImages (Known gaps).
+
 **Readbacks travel through the kernel worker (ruling G5).** The GPU worker
 never writes guest memory. A `ReadPixels` or `BufferRead` names its table
 entry, and the executor hands the backend a target (`ReadTarget`: the
@@ -9946,9 +9962,13 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   `copyTexSubImage2D` on RGBA16F and `blitFramebuffer` between fixed and
   floating point (ES 3.0.6 §4.3.3 refuses only integer to non-integer)
   are the route to closing it.
-- **Half-float images are no EGLImages.** A half-float texture or
-  renderbuffer is refused with `EGL_BAD_MATCH` and one diagnostic: a BO
-  sibling and the executor's image copies are fixed point.
+- **Half-float and red-green images are no EGLImages.** A half-float
+  texture or renderbuffer, or a `GL_EXT_texture_rg` one, is refused with
+  `EGL_BAD_MATCH` and one diagnostic: a BO sibling and the executor's
+  image copies are fixed-point RGB or RGBA.
+- **`GL_RGB16F_EXT` renderbuffers are unsupported.** WebGL 2 cannot
+  render to RGB16F, so a framebuffer with one is
+  `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any combination).
 - **Constant blend factors above 1 on half-float targets.**
   `GL_EXT_color_buffer_half_float` §4.1.6 leaves the constant blend color
   unclamped for a floating-point color buffer. The driver stores and
