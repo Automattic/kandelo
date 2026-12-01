@@ -929,11 +929,11 @@ fn half_float_color_buffers_per_ext_color_buffer_half_float() {
     assert_eq!(ints(&mut g, GL_RED_BITS), [16]);
     attach_rb(&mut g, GL_COLOR_ATTACHMENT0, rgb16f);
     assert_eq!(status(&mut g), GL_FRAMEBUFFER_UNSUPPORTED);
-    // Half-float textures: RGBA is color-renderable, RGB too by the
-    // extension (unsupported here), luminance and alpha never.
+    // Half-float textures: only RGBA is color-renderable (the extension
+    // names "RGBA, RGBA, HALF_FLOAT_OES" textures alone; review I2).
     for (format, want) in [
         (GL_RGBA, GL_FRAMEBUFFER_COMPLETE),
-        (GL_RGB, GL_FRAMEBUFFER_UNSUPPORTED),
+        (GL_RGB, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
         (GL_LUMINANCE, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
         (GL_ALPHA, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
     ] {

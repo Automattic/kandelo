@@ -433,8 +433,10 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 /// stream version 21). WebGL 2 renders to them with
 /// `EXT_color_buffer_float`, which the executor requires of every renderer
 /// (`kgpu_stream::REQUIRED_EXTENSIONS`). It cannot render to RGB16F, so a
-/// framebuffer with an RGB half-float image is
-/// `GL_FRAMEBUFFER_UNSUPPORTED`, which §4.4.5 allows for any combination.
+/// framebuffer with a `GL_RGB16F_EXT` renderbuffer is
+/// `GL_FRAMEBUFFER_UNSUPPORTED`, which §4.4.5 allows for any combination;
+/// an RGB half-float texture is renderable at no attachment point (the
+/// extension names only RGBA ones).
 pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image \
 GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float";
 

@@ -8116,12 +8116,15 @@ luminance in red, green and blue) and keeping their own format in its
 model; the executor spells the type `HALF_FLOAT` and stores the image as
 `RGBA16F`, which `EXT_color_buffer_float` renders to, and refuses any
 other half-float pair (`tex::executor_pair`). A sub-image of another type
-converts through floating point in the driver. RGBA half-float textures and `GL_RGBA16F_EXT` renderbuffers
-are color-renderable; `GL_RGB16F_EXT` renderbuffers and RGB half-float
-textures are attachment complete, as the extension's Table 4.5 says, but
-WebGL 2 cannot render to them, so the executor stores an RGB16F
-renderbuffer as RGBA16F and a framebuffer with either is
-`GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any combination).
+converts through floating point in the driver. RGBA half-float
+textures and `GL_RGBA16F_EXT` renderbuffers are color-renderable, and no
+other half-float texture is (the extension names only "RGBA, RGBA,
+HALF_FLOAT_OES" textures), so an RGB one is
+`GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`. `GL_RGB16F_EXT` renderbuffers are
+attachment complete (the extension's Table 4.5), but WebGL 2 cannot
+render to them, so the executor stores one as RGBA16F and a framebuffer
+with it is `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any
+combination).
 `glClearColor` stores its values unclamped, and a fixed-point buffer
 clamps them when it is cleared. The fragment wrapper (F12) clamps the
 color to the draw target's bounds, which the driver sends in the

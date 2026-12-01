@@ -18,12 +18,13 @@
 //!   extension RGBA and RGB of bytes. Luminance and alpha textures are
 //!   renderable at no attachment point.
 //! - `GL_EXT_color_buffer_half_float` (Rust GPU slice 6) adds the
-//!   `GL_RGBA16F_EXT` and `GL_RGB16F_EXT` renderbuffers and makes RGBA and
-//!   RGB half-float textures color-renderable. WebGL 2 renders to RGBA16F
-//!   only (with `EXT_color_buffer_float`), so an RGB16F renderbuffer is
-//!   stored as RGBA16F in the executor, and a framebuffer whose color
-//!   image is RGB half float is `GL_FRAMEBUFFER_UNSUPPORTED`: such an image
-//!   is attachment complete, as the extension's Table 4.5 says, and the
+//!   `GL_RGBA16F_EXT` and `GL_RGB16F_EXT` renderbuffers (its Table 4.5)
+//!   and makes RGBA half-float textures color-renderable; it names no
+//!   other half-float texture, so an RGB one is renderable at no
+//!   attachment point. WebGL 2 renders to RGBA16F only (with
+//!   `EXT_color_buffer_float`), so an RGB16F renderbuffer is stored as
+//!   RGBA16F in the executor, and a framebuffer whose color image is one
+//!   is `GL_FRAMEBUFFER_UNSUPPORTED`: it is attachment complete, and the
 //!   combination is one the implementation does not support (§4.4.5).
 //! - An attachment names an object; deleting that object detaches it from
 //!   the bound framebuffer only (§4.4.3). Another framebuffer still answers
@@ -232,8 +233,8 @@ pub enum Renderable {
     Depth(i32),
     Stencil(i32),
     /// Color-renderable by the letter of `GL_EXT_color_buffer_half_float`
-    /// (RGB half float) but not by WebGL 2: attachment complete, and the
-    /// framebuffer `GL_FRAMEBUFFER_UNSUPPORTED`.
+    /// (an `GL_RGB16F_EXT` renderbuffer) but not by WebGL 2: attachment
+    /// complete, and the framebuffer `GL_FRAMEBUFFER_UNSUPPORTED`.
     UnsupportedColor,
     /// Renderable at no attachment point.
     Not,
@@ -263,15 +264,13 @@ pub struct Image {
 
 /// What a texture image of `format` and `type_` is renderable as: Table
 /// 4.5's colors as unsized pairs, RGBA and RGB bytes
-/// (`GL_OES_rgb8_rgba8`), RGBA half floats, and RGB half floats as
-/// unsupported (`GL_EXT_color_buffer_half_float`).
+/// (`GL_OES_rgb8_rgba8`) and RGBA half floats
+/// (`GL_EXT_color_buffer_half_float`, which names only "RGBA, RGBA,
+/// HALF_FLOAT_OES" textures renderable).
 pub(crate) fn texture_renderable(format: GLenum, type_: GLenum) -> Renderable {
-    match (format, type_) {
-        (GL_RGB, GL_HALF_FLOAT_OES) => Renderable::UnsupportedColor,
-        _ => match color_texture(format, type_) {
-            Some(bits) => Renderable::Color { format, type_, bits },
-            None => Renderable::Not,
-        },
+    match color_texture(format, type_) {
+        Some(bits) => Renderable::Color { format, type_, bits },
+        None => Renderable::Not,
     }
 }
 
