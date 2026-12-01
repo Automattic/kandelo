@@ -97,7 +97,7 @@ export function createNullBackend(): KgpuBackend {
     cursorUpload: () => 0,
     gammaUpload: () => 0,
     present: (frame) => {
-      taken = { bitmap: null, width: frame.display[0], height: frame.display[1] };
+      taken = { bitmap: null, width: frame.display[0], height: frame.display[1], mode: frame.mode, viewport: frame.viewport };
       return 1;
     },
     takeFrame: () => {

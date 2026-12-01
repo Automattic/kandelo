@@ -19,6 +19,7 @@ export * from "./demo-guides";
 export * from "./experimental-terminal-session";
 export * from "./device-owner";
 export * from "./kgpu-display";
+export * from "./kms-pointer";
 export * from "./deployment-scope";
 export * from "./vfs-asset-group";
 export { normalizeImageOwnedLazyReference } from "./vfs-asset-group-reference";

@@ -793,6 +793,7 @@ export class GpuShell {
       this.#frameOutstanding = true;
       const message: KgpuFrameMessage = {
         type: KGPU_FRAME, sequence: this.#frameSequence, bitmap: frame.bitmap, width: frame.width, height: frame.height,
+        mode: frame.mode, viewport: frame.viewport,
         drawUs: Math.round((performance.now() - started) * 1000), capturedAt: performance.timeOrigin + performance.now(),
       };
       this.init.port.postMessage(message, frame.bitmap ? [frame.bitmap] : []);

@@ -68,6 +68,25 @@ import { submissionRecordLength, writeExtents, type WriteExtents } from "./recor
 
 /** The kernel exports the host drives, each its own kernel entry. Each may
  * throw `KernelReentrantEntryError` under contention and is then retried. */
+/** What the kernel worker records of a relayed frame (`onFrame`). */
+export interface KgpuFrameStats {
+  width: number;
+  height: number;
+  drawUs: number;
+  /** The CRTC's mode, 0 x 0 with none. */
+  mode: [number, number];
+  /** Where the mode lies in the frame: x, y, w, h from the top left. */
+  viewport: [number, number, number, number];
+}
+
+/** `count` non-negative integers below 2^31 from a GPU worker's frame
+ * field, or zeros if it is not that: the stats slots never hold a guess. */
+function frameInts(value: unknown, count: number): number[] {
+  const ok = Array.isArray(value) && value.length === count
+    && value.every(v => Number.isInteger(v) && v >= 0 && v <= 0x7fffffff);
+  return ok ? (value as number[]).slice() : new Array<number>(count).fill(0);
+}
+
 export interface KgpuKernelPort {
   drain(): Uint8Array;
   complete(records: Uint8Array): number;
@@ -121,8 +140,9 @@ export interface KgpuHostOptions extends KgpuHostConfig {
   onDown?: () => void;
   onUp?: () => void;
   /** A frame was relayed to the display (Task 8b): the kernel worker
-   * writes the presenter's stats slots (0-4 and 7) from it. */
-  onFrame?: (frame: { width: number; height: number; drawUs: number }) => void;
+   * writes the presenter's stats slots (0-4 and 7) from it, and the mode
+   * and the rectangle it fills (slots 10-15, slice 6 Task 4). */
+  onFrame?: (frame: KgpuFrameStats) => void;
 }
 
 export interface KgpuHostStatus {
@@ -585,7 +605,9 @@ export class KgpuHost {
       return;
     }
     const own = m.sequence!;
-    this.#options.onFrame?.({ width: m.width ?? 0, height: m.height ?? 0, drawUs: m.drawUs ?? 0 });
+    const mode = frameInts(m.mode, 2) as [number, number];
+    const viewport = frameInts(m.viewport, 4) as [number, number, number, number];
+    this.#options.onFrame?.({ width: m.width ?? 0, height: m.height ?? 0, drawUs: m.drawUs ?? 0, mode, viewport });
     const display = this.#options.displayPort;
     if (!display) {
       bitmap?.close();
@@ -596,7 +618,7 @@ export class KgpuHost {
     this.#displayPending = { sequence: this.#displaySequence, session: s, own };
     const relayed: KgpuFrameMessage = {
       type: KGPU_FRAME, sequence: this.#displaySequence, bitmap, width: m.width ?? 0, height: m.height ?? 0,
-      drawUs: m.drawUs ?? 0, capturedAt: m.capturedAt ?? 0,
+      mode, viewport, drawUs: m.drawUs ?? 0, capturedAt: m.capturedAt ?? 0,
     };
     display.postMessage(relayed, bitmap ? [bitmap] : []);
   }

@@ -99,13 +99,16 @@ async function execute() {
   // `workerData.sink` (slice 5 Task 8b): the display port's far end
   // counts the frames relayed to it, and acknowledges each ('ack') or none
   // ('never-ack'); without it the machine has no display port.
-  const sinkFrames: { sequence: number; width: number; bitmap: boolean }[] = [];
+  const sinkFrames: { sequence: number; width: number; bitmap: boolean; height?: number; mode?: number[];
+    viewport?: number[] }[] = [];
   let displayPort: MessagePort | undefined;
   if (workerData.sink === 'ack' || workerData.sink === 'never-ack') {
     const channel = new MessageChannel();
     displayPort = channel.port1 as unknown as MessagePort;
-    channel.port2.on('message', (m: { sequence: number; width: number; bitmap: unknown }) => {
-      sinkFrames.push({ sequence: m.sequence, width: m.width, bitmap: m.bitmap !== null });
+    channel.port2.on('message', (m: { sequence: number; width: number; height: number; bitmap: unknown;
+      mode: number[]; viewport: number[] }) => {
+      sinkFrames.push({ sequence: m.sequence, width: m.width, bitmap: m.bitmap !== null,
+        ...(workerData.displaySize ? { height: m.height, mode: m.mode, viewport: m.viewport } : {}) });
       if (workerData.sink === 'ack') channel.port2.postMessage({ type: 'frame-ack', sequence: m.sequence });
     });
     channel.port2.unref();
@@ -189,6 +192,16 @@ async function execute() {
   note(scenario);
   const result: Record<string, unknown> = {};
   if (scenario === 'run' || scenario === 'run-display' || scenario === 'run-display-novblank') {
+    // `workerData.displaySize` (slice 6 Task 4): the display reports a
+    // size, as a page's ResizeObserver does, and a stats buffer is
+    // attached, as the KMS pane's is; the result carries its slots.
+    let stats: Int32Array | undefined;
+    if (workerData.displaySize) {
+      const [width, height] = workerData.displaySize as [number, number];
+      kernel.setKmsDisplaySize(1, width, height);
+      stats = new Int32Array(new SharedArrayBuffer(64));
+      kernel.attachKmsStats(1, stats.buffer as SharedArrayBuffer);
+    }
     const p = await launch(...(workerData.args ?? []));
     result.code = await within(p.exited, 60_000, 'exit');
     result.stdout = p.out();
@@ -196,6 +209,7 @@ async function execute() {
     // first, then its children in pid order.
     result.outputs = [...stdout.entries()].sort(([a], [b]) => a - b).map(([, text]) => text);
     result.sinkFrames = sinkFrames;
+    if (stats) result.stats = Array.from(stats);
   } else if (scenario === 'run-crash') {
     // The program's first readback pins its buffer and parks in the wait;
     // the held GPU worker never answers it, and is then killed.

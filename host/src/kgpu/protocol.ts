@@ -157,6 +157,11 @@ export interface KgpuFrameMessage {
   bitmap: ImageBitmap | null;
   width: number;
   height: number;
+  /** The CRTC's mode (0 x 0 with none) and the rectangle of the frame it
+   * fills (x, y, w, h from the top left), as the executor's presenter
+   * letterboxed it (`KgpuFrame`). */
+  mode: [number, number];
+  viewport: [number, number, number, number];
   /** How long the vblank's executor call took, composing included, µs. */
   drawUs: number;
   /** When the frame was taken, as `performance.timeOrigin + now()` ms, so

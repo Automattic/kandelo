@@ -8831,11 +8831,17 @@ and `ImageBitmap` effects only.
   Each present overwrites every pixel and takes the frame at once, so
   nothing persists from one frame to the next.
 - **Relay and backpressure.** The shell posts `{type: "frame", sequence,
-  bitmap}` on the session port (bitmap transferred; null over the null
-  backend). `KgpuHost` relays it to `gpuDisplay.port` and the sink's
-  acknowledgement back, writes stats slots 0 to 4 and 7 (frames, last
-  time, width, height, draw µs, presenter 4) and drops a failed session's
-  frames. The shell tells the executor whether the last frame was
+  bitmap, mode, viewport}` on the session port (bitmap transferred; null
+  over the null backend). `KgpuHost` relays it to `gpuDisplay.port` and
+  the sink's acknowledgement back, writes stats slots 0 to 4 and 7
+  (frames, last time, width, height, draw µs, presenter 4) and drops a
+  failed session's frames. Slots 10 to 15 hold the CRTC's mode and the
+  rectangle of the display-sized frame it fills, as the presenter
+  letterboxed it (Rust GPU slice 6 Task 4): the page maps pointer input
+  through them to mode pixels (`kmsPointerGeometry`,
+  `kmsClientToModePixel` in `web-libs/kandelo-session/src/kms-pointer.ts`)
+  and the Modeset pane's status names the mode, so TypeScript never
+  re-derives the letterbox. The shell tells the executor whether the last frame was
   acknowledged, and the executor draws none until it is: frames are
   skipped, never queued, and vblanks go on (review focus 4). A machine
   with no display port acknowledges each frame at once.

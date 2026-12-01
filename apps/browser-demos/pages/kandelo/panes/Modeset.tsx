@@ -9,6 +9,7 @@ import {
   type KmsDisplayHandle,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { stopDeviceOwner } from "../../../../../web-libs/kandelo-session/src/device-owner";
+import { kmsClientToModePixel, kmsPointerGeometry } from "../../../../../web-libs/kandelo-session/src/kms-pointer";
 import { describeClipboardPasteFailure } from "../../../../../web-libs/kandelo-session/src/clipboard-paste";
 import { injectChunkedMouseMotion, type MouseEventSink } from "@host/framebuffer/browser-controls";
 import { pointerButtons } from "@host/input/pointer-buttons";
@@ -50,8 +51,13 @@ export interface ModesetProps {
 
 interface KmsStats {
   ownerPid: number | null;
+  /** The frame the canvas shows. */
   width: number;
   height: number;
+  /** The program's mode when the frame is not it (a kgpu display
+   *  machine's display-sized frame), else 0 (stats slots 10/11). */
+  modeWidth: number;
+  modeHeight: number;
   commitCount: number;
   presentCount: number;
   lastFrameUs: number;
@@ -67,6 +73,8 @@ const ZERO_STATS: KmsStats = {
   ownerPid: null,
   width: 0,
   height: 0,
+  modeWidth: 0,
+  modeHeight: 0,
   commitCount: 0,
   presentCount: 0,
   lastFrameUs: 0,
@@ -215,41 +223,29 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
         handleRef.current?.sendMouseEvent(dx, dy, bts);
       },
     };
-    // The framebuffer dimensions the pointer math must map into. Do NOT
-    // read `canvas.width` here: after `transferControlToOffscreen()` the
-    // placeholder's width/height reflect whatever bitmap the worker last
-    // committed — under the webgl2-scanout presenter that's the DISPLAY
-    // size, not the framebuffer. The kernel publishes the real scanout
-    // dims in stats slots 2/3. Before the first frame there is no valid
-    // input coordinate space, even if layout emits pointerenter.
+    // The mode the pointer math must map into, from the stats slots
+    // (`kmsPointerGeometry`). Do NOT read `canvas.width` here: after
+    // `transferControlToOffscreen()` the placeholder's width/height
+    // reflect whatever bitmap the worker last committed — under the
+    // webgl2-scanout presenter that's the DISPLAY size, not the
+    // framebuffer. On a kgpu display machine the frame is display-sized
+    // with the mode letterboxed in it, at the rectangle Rust published.
+    // Before the first frame there is no valid input coordinate space,
+    // even if layout emits pointerenter.
     const fbDims = () => {
       const s = handleRef.current?.stats;
-      const w = s && Atomics.load(s, 2);
-      const h = s && Atomics.load(s, 3);
-      return w && h && w > 0 && h > 0 ? { w, h } : null;
+      const geometry = s ? kmsPointerGeometry(s) : null;
+      return geometry ? { w: geometry.mode.width, h: geometry.mode.height } : null;
     };
     const toCanvasCoords = (clientX: number, clientY: number) => {
-      const rect = canvas.getBoundingClientRect();
-      const dims = fbDims();
-      if (!dims || rect.width <= 0 || rect.height <= 0) return null;
-      // The framebuffer keeps its aspect ratio inside the element with
-      // letterbox bars — via CSS `object-fit: contain` when the bitmap
-      // is fb-sized (2d / GL-owned modes), or via the webgl2-scanout
-      // presenter's GL viewport when the bitmap tracks the display
-      // size. Both letterbox the framebuffer into the element with the
-      // same contain math, so one mapping covers every mode: map
-      // through the fitted content box, clamping bar-area pointers to
-      // the nearest framebuffer edge.
-      const { w: fbW, h: fbH } = dims;
-      const scale = Math.min(rect.width / fbW, rect.height / fbH);
-      const offX = rect.left + (rect.width - fbW * scale) / 2;
-      const offY = rect.top + (rect.height - fbH * scale) / 2;
-      const clamp = (v: number, max: number) =>
-        Math.min(Math.max(v, 0), max);
-      return {
-        x: clamp((clientX - offX) / scale, fbW - 1),
-        y: clamp((clientY - offY) / scale, fbH - 1),
-      };
+      const s = handleRef.current?.stats;
+      const geometry = s ? kmsPointerGeometry(s) : null;
+      if (!geometry) return null;
+      // The frame keeps its aspect inside the element (CSS
+      // `object-fit: contain` or the presenter's own viewport), and the
+      // mode lies in the frame at its rectangle; bar-area pointers clamp
+      // to the nearest mode edge.
+      return kmsClientToModePixel(canvas.getBoundingClientRect(), geometry, clientX, clientY);
     };
     const sendDelta = (dx: number, dy: number) => {
       if (dx === 0 && dy === 0) return;
@@ -471,6 +467,8 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
         ownerPid: s.length > 8 ? Atomics.load(s, 8) || null : null,
         width: Atomics.load(s, 2),
         height: Atomics.load(s, 3),
+        modeWidth: s.length >= 16 ? Atomics.load(s, 10) : 0,
+        modeHeight: s.length >= 16 ? Atomics.load(s, 11) : 0,
         commitCount: Atomics.load(s, 5),
         presentCount: Atomics.load(s, 0),
         lastFrameUs: Atomics.load(s, 6),

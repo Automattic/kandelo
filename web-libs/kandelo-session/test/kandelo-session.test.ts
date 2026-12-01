@@ -3596,6 +3596,24 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
     expect(injectInputEvent).not.toHaveBeenCalled();
   });
 
+  it("normalizes absolute pointer positions against the published mode, not the frame", () => {
+    // Rust GPU slice 6 Task 4: a kgpu display machine's frame is
+    // display-sized (slots 2/3) with the mode letterboxed in it (slots
+    // 10-15); the device range spans the mode's pixels.
+    const injectInputEventBatch = vi.fn();
+    const host = new LiveKernelHost();
+    host.attachKernel({ ...makeKmsKernel(), injectInputEventBatch } as any);
+    const handle = host.attachKmsDisplay(makeCanvas())!;
+    [1024, 768].forEach((v, i) => Atomics.store(handle.stats, 2 + i, v));
+    [1920, 1080, 0, 96, 1024, 576].forEach((v, i) => Atomics.store(handle.stats, 10 + i, v));
+    handle.sendPointerAbs(1919, 1079, 0);
+    // The frame's last pixel is mid-mode, not the device's maximum.
+    handle.sendPointerAbs(1023, 767, 0);
+    const positions = injectInputEventBatch.mock.calls.map(([records]) =>
+      records.filter((r: { ev_type: number }) => r.ev_type === 3).map((r: { value: number }) => r.value));
+    expect(positions).toEqual([[65535, 65535], [34937, 46586]]);
+  });
+
   it("uses a batch-only adapter without guessing pre-scanout coordinates or caching a mode", () => {
     const injectInputEventBatch = vi.fn();
     const host = new LiveKernelHost();

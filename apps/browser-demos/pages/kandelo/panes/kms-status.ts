@@ -9,16 +9,22 @@ export const KMS_RENDERER_LABELS: Readonly<Record<number, string>> = { 1: "2d", 
 export interface KmsStatusStats {
   width: number;
   height: number;
+  /** The program's mode, when the frame is not it (stats slots 10/11 on
+   *  a kgpu display machine, whose frames are display-sized); 0 otherwise. */
+  modeWidth?: number;
+  modeHeight?: number;
   commitCount: number;
   lastFrameUs: number;
   renderer: number;
 }
 
-/** The dock's status text: the scanout size, flips, frame time and
+/** The dock's status text: the program's mode, flips, frame time and
  *  presenter, or the wait for the first flip. */
 export function kmsStatusLabel(stats: KmsStatusStats): string {
   if (!(stats.width > 0 && stats.height > 0)) return "waiting for PAGE_FLIP";
   const renderer = KMS_RENDERER_LABELS[stats.renderer];
-  return `${stats.width}×${stats.height} · ${stats.commitCount} flips · ${stats.lastFrameUs}µs`
+  const mode = (stats.modeWidth ?? 0) > 0 && (stats.modeHeight ?? 0) > 0;
+  const [width, height] = mode ? [stats.modeWidth, stats.modeHeight] : [stats.width, stats.height];
+  return `${width}×${height} · ${stats.commitCount} flips · ${stats.lastFrameUs}µs`
     + (renderer ? ` · ${renderer}` : "");
 }

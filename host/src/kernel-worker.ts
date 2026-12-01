@@ -65,7 +65,7 @@ import type { VfsChangeEvent } from "./vfs/types";
  * explanatory only and generated-file drift tests cover the live values.
  */
 import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
-import { KgpuHost, type KgpuHostStatus } from "./kgpu/kgpu-host";
+import { KgpuHost, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
@@ -9959,8 +9959,15 @@ export class CentralizedKernelWorker {
   /** The presenter's stats slots (0-4 and 7) for a frame the GPU worker
    * drew and `KgpuHost` relayed (Task 8b): frames presented, the time of
    * the last, its size, its draw time in µs, and presenter 4 (kgpu). The
-   * kernel's slots (5, 6, 8, 9) are written at each vblank. */
-  #kgpuFrameStats(frame: { width: number; height: number; drawUs: number }): void {
+   * kernel's slots (5, 6, 8, 9) are written at each vblank.
+   *
+   * Slots 10-15 (Rust GPU slice 6 Task 4) are the CRTC's mode (w, h) and
+   * the rectangle of the frame it fills (x, y, w, h), as the executor's
+   * presenter letterboxed it: the frame is display-sized, so a page maps
+   * pointer input through these to mode pixels, and never re-derives the
+   * letterbox itself. The mode slots are written last, so a reader never
+   * sees a mode before its first rectangle. */
+  #kgpuFrameStats(frame: KgpuFrameStats): void {
     const stats = this.kmsStatsViews.get(1);
     if (!stats || stats.length < 5) return;
     Atomics.add(stats, 0, 1);
@@ -9969,6 +9976,11 @@ export class CentralizedKernelWorker {
     Atomics.store(stats, 3, frame.height);
     Atomics.store(stats, 4, frame.drawUs);
     if (stats.length > 7) Atomics.store(stats, 7, 4);
+    if (stats.length >= 16) {
+      frame.viewport.forEach((v, i) => Atomics.store(stats, 12 + i, v));
+      Atomics.store(stats, 10, frame.mode[0]);
+      Atomics.store(stats, 11, frame.mode[1]);
+    }
   }
 
   /** The kgpu display machine's down-mode clock (Task 8a). */

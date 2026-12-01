@@ -241,6 +241,30 @@ describe('the presenter and the display sink (Task 8b)', () => {
     expect(frames.every(f => !f.bitmap)).toBe(true);
   }, 240_000);
 
+  it('frames_carry_the_mode_and_its_rectangle', async () => {
+    // Slice 6 Task 4: the presenter letterboxes the mode into the
+    // display-sized frame, and the page maps pointer input through the
+    // rectangle it chose. A 16:9 display shows kgpu-kms-dumb's smallest
+    // mode (4:3); each relayed frame and stats slots 10-15 carry the mode
+    // and the pillarboxed rectangle Rust decided, centered at full height.
+    const r = await scenario('run-display', { sink: 'ack', displaySize: [800, 450] });
+    expect(r.code, r.stdout).toBe(0);
+    const frames = r.sinkFrames as { width: number; height: number; mode: number[]; viewport: number[] }[];
+    const last = frames.at(-1)!;
+    expect([last.width, last.height]).toEqual([800, 450]);
+    const [mw, mh] = last.mode as [number, number];
+    expect(mw * 9, `mode ${mw}x${mh} must not be the display's aspect`).not.toBe(mh * 16);
+    const [x, y, w, h] = last.viewport as [number, number, number, number];
+    expect(h).toBe(450);
+    expect(y).toBe(0);
+    expect(Math.abs(w / h - mw / mh)).toBeLessThan(0.01);
+    expect(x).toBe((800 - w) >> 1);
+    const stats = r.stats as number[];
+    expect(stats.slice(2, 4)).toEqual([800, 450]);
+    expect(stats.slice(10, 16)).toEqual([mw, mh, x, y, w, h]);
+    expect(stats[7]).toBe(4);
+  }, 240_000);
+
   it('hidden_page_keeps_vblank_rate', async () => {
     // Review M1, focus 4: requestAnimationFrame exists but never fires,
     // as on a hidden page, so VblankClock's absent-frame timer takes over

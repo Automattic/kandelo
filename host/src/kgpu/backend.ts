@@ -309,11 +309,17 @@ export interface KgpuPresent {
   viewport: [number, number, number, number];
 }
 
-/** A frame a present took. */
+/** A frame a present took: its bitmap and display size, and where the
+ * mode lies in it, as the present (Rust) decided: the CRTC's `mode` (0 x
+ * 0 with no mode) shown in `viewport` (x, y, w, h in display pixels from
+ * the top left). The page maps pointer input through these (Rust GPU
+ * slice 6 Task 4), never re-deriving the letterbox. */
 export interface KgpuFrame {
   bitmap: ImageBitmap | null;
   width: number;
   height: number;
+  mode: [number, number];
+  viewport: [number, number, number, number];
 }
 
 /** kgpu_stream::DrawState, field by field (stencil ops are [func, fail,

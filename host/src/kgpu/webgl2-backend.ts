@@ -2260,7 +2260,7 @@ ${fragment}`);
       gl.drawArrays(GL.TRIANGLES, 0, 3);
       // Taken in the same call: the default framebuffer starts the next
       // frame as a fresh drawing buffer, and holds nothing in between.
-      taken = { bitmap: presentCanvas.transferToImageBitmap(), width, height };
+      taken = { bitmap: presentCanvas.transferToImageBitmap(), width, height, mode: frame.mode, viewport: frame.viewport };
       for (let unit = 4; unit >= 0; unit--) {
         gl.activeTexture(GL.TEXTURE0 + unit);
         gl.bindTexture(GL.TEXTURE_2D, null);

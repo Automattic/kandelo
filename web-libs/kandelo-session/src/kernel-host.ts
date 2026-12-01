@@ -1,5 +1,6 @@
 import { connectorModeSize } from "../../../host/src/dri/kms-registry";
 import { absolutePointerValue, type InputEvent } from "../../../host/src/input/input-source.js";
+import { kmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
 import type { ExecutionBackend, KmsDisplayKind } from "./kgpu-display";
 import type {
@@ -745,9 +746,15 @@ export interface KmsDisplayAttachOptions {
  *   5: kernel-side PAGE_FLIP commit count
  *   6: kernel-side last frame µs (clock at PAGE_FLIP completion)
  *   7: renderer that owns the canvas (1 = 2d blit, 2 = webgl2 scanout,
- *      3 = a GL program claimed the canvas and paints it directly;
- *      0 = nothing painting)
+ *      3 = a GL program claimed the canvas and paints it directly,
+ *      4 = the kgpu GPU worker's presenter; 0 = nothing painting)
  *   8: current DRM master PID (0 = no display owner)
+ *   9: the CRTC is scanning out
+ *   10, 11: the scanout mode's width and height, when the frame is not
+ *      the mode (a kgpu display machine letterboxes it into a
+ *      display-sized frame); 0 otherwise
+ *   12-15: the rectangle of the frame the mode fills (x, y, w, h from
+ *      the top left), as Rust decided it (`kmsPointerGeometry`)
  */
 export interface KmsDisplayHandle {
   /** CRTC the canvas is bound to (matches what the wasm process passes
@@ -763,8 +770,8 @@ export interface KmsDisplayHandle {
    *  bit2=middle. No-op when the wrapped kernel lacks mouse injection. */
   sendMouseEvent(dx: number, dy: number, buttons: number): void;
   /** Inject an absolute-position pointer update into evdev
-   *  `/dev/input/event1`. `x`/`y` are framebuffer pixels (origin
-   *  top-left, matching the canvas drawing buffer); `buttons` uses the
+   *  `/dev/input/event1`. `x`/`y` are pixels of the scanout mode (origin
+   *  top-left; `kmsClientToModePixel` maps a page point to one); `buttons` uses the
    *  same bitmask as `sendMouseEvent` (bit0=left, bit1=right,
    *  bit2=middle). This is the path SDL2's KMSDRM/evdev backend reads —
    *  `sendMouseEvent` only feeds the PS/2 `/dev/input/mice` node, which
@@ -3652,8 +3659,11 @@ export class LiveKernelHost implements KernelHost {
         const inject = kernel.injectInputEvent;
         const injectBatch = kernel.injectInputEventBatch;
         if (!injectBatch && !inject) return;
-        const width = Atomics.load(stats, 2), height = Atomics.load(stats, 3);
-        if (width <= 0 || height <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        // The device range spans the mode, which on a kgpu display machine
+        // is not the display-sized frame (slots 10-15, Rust's letterbox).
+        const geometry = kmsPointerGeometry(stats);
+        if (!geometry || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        const { width, height } = geometry.mode;
         // Layout can send pointerenter before the first scanout. Never
         // inject guessed coordinates: an out-of-window event makes SDL's
         // direct-display backend lose mouse focus and hide its cursor.
