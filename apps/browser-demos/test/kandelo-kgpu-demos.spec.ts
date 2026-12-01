@@ -50,6 +50,20 @@ function changed(before: number[], after: number[]): number {
   return count;
 }
 
+/** The canvas as the page shows it (a screenshot, 64 x 64), as
+ * kandelo-modeset.spec.ts reads the fluid. */
+async function shownPixels(page: Page, canvas: Locator): Promise<number[]> {
+  const png = await canvas.screenshot();
+  return page.evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+    const context = new OffscreenCanvas(64, 64).getContext("2d")!;
+    context.drawImage(bitmap, 0, 0, 64, 64);
+    bitmap.close();
+    return Array.from(context.getImageData(0, 0, 64, 64).data);
+  }, png.toString("base64"));
+}
+
 /** Strongly colored pixels (kandelo-modeset.spec.ts's criterion): fluid
  * dye, never the dark background. */
 function coloredPixels(pixels: number[]): number {
@@ -99,17 +113,26 @@ const INPUTS: Record<string, Input> = {
   // and then requires fresh color, which only input puts there (Task 4
   // review I2).
   modeset: async (page, canvas) => {
-    await expect.poll(async () => coloredPixels(await sinkPixels(canvas)),
+    await expect.poll(async () => coloredPixels(await shownPixels(page, canvas)),
       { timeout: 60_000, intervals: [1_000, 2_000, 5_000] }).toBe(0);
     const box = (await canvas.boundingBox())!;
+    // As kandelo-modeset.spec.ts drives it: focus first (WebKit refuses
+    // the pane's pointer lock without it), and keep moving while held
+    // until frames show the dye, since a fast down/move/up can fit
+    // between guest frames.
+    await canvas.focus();
     await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.55);
     await page.mouse.down();
+    let right = true;
     try {
       await expect.poll(async () => {
-        await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.45, { steps: 8 });
-        await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.55, { steps: 8 });
-        return coloredPixels(await sinkPixels(canvas));
-      }, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(16);
+        const before = await presents(page);
+        await page.mouse.move(box.x + box.width * (right ? 0.51 : 0.45), box.y + box.height * (right ? 0.51 : 0.55),
+          { steps: 8 });
+        right = !right;
+        await expect.poll(() => presents(page), { timeout: 10_000, intervals: [50, 100, 250] }).toBeGreaterThan(before + 1);
+        return coloredPixels(await shownPixels(page, canvas));
+      }, { timeout: 60_000, intervals: [1_000, 2_000, 5_000] }).toBeGreaterThan(16);
     } finally {
       await page.mouse.up();
     }
