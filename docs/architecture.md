@@ -8484,7 +8484,11 @@ into and samples.
   that both consent may alias across processes.
   Offers are purged when either end goes and capped per offerer; an
   import with no offer is a dead image whose siblings get zero storage,
-  faulting nothing; an export to a context that is lost or destroyed
+  faulting nothing (all components zero: a half-float RGB or luminance
+  image's zero storage is RGBA16F, so it samples alpha 0
+  where GLES 2.0 would give an RGB or luminance texture alpha 1; a dead
+  image's content is a Kandelo boundary already, so the storage is not
+  filled); an export to a context that is lost or destroyed
   records no offer and succeeds, so it never faults the exporter (Task 12
   review I2). `TextureOrphan` and the `TextureKeep`s after it move
   a re-specified source to fresh storage with its other images copied
