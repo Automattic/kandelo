@@ -8850,9 +8850,11 @@ presenter ever sees a kgpu BO.
   so its vblanks complete the programs' flips. A grouped display run
   fails if any kgpu or GPU worker diagnostic is said, or if the GPU host
   reset or kept down a worker it started. The `dri-kms-*` and other
-  `dri-*` suites pass that way. Two kinds of program keep an ordinary
-  machine: wasm64 programs (memory groups and kgpu are memory32 only),
-  and old-stack GL programs, which a display machine refuses.
+  `dri-*` suites pass that way. A wasm64 program runs ordinary on the
+  display machine with its device down (memory groups and kgpu are
+  memory32 only), keeping slice 5's coverage of wasm64 KMS programs
+  there. Old-stack GL programs keep an ordinary machine, since a display
+  machine refuses them.
   `vblanks_from_live_gpu_worker` (`dri-kms-pageflip.test.ts`) pins the
   source: 60 flips of `programs/kgpu-kms-dumb.c` complete while one GPU
   worker runs with no reset, and their median interval per vblank is

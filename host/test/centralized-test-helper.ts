@@ -279,7 +279,8 @@ export interface RunProgramOptions {
    * "memory-group" in a memory group, so the GPU worker has the group's
    * backing and its vblank clock (the null backend's, on Node) drives
    * KMS. A wasm64 program is not converted (groups and kgpu are memory32
-   * only) and runs on an ordinary machine. In main-thread mode (`io`,
+   * only): it runs ordinary on a display machine whose device stays down,
+   * as every display run did before slice 6. In main-thread mode (`io`,
    * `onKernelReady`) the program runs ordinary on a display machine whose
    * device stays down. Defaults to
    * `KANDELO_TEST_KGPU_DISPLAY=1`. Old-stack GL is refused on a display
@@ -345,9 +346,11 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   const ordinaryBytes = loadProgramWasm(options.programPath);
   // A display machine runs a wasm32 program grouped (kgpuDisplay above).
   // Memory groups and kgpu are memory32 only (the SDK translator refuses
-  // wasm64; slice 2 ruling S3), so a wasm64 program keeps its ordinary
-  // machine.
-  const display = kgpuDisplayRun(options) && detectPtrWidth(ordinaryBytes) === 4;
+  // wasm64; slice 2 ruling S3), so a wasm64 program runs ordinary on the
+  // display machine, whose device stays down: the coverage slice 5's
+  // switch gave every program (Tasks 6-7 review m3).
+  const displayMachine = kgpuDisplayRun(options);
+  const display = displayMachine && detectPtrWidth(ordinaryBytes) === 4;
   const programBytes = display
     ? Uint8Array.from(groupedFixture(new Uint8Array(ordinaryBytes))).buffer
     : ordinaryBytes;
@@ -397,10 +400,8 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     // vblanks complete KMS flips (Rust GPU slice 6 ruling H10). Before
     // slice 6 the programs ran ordinary here, so the device stayed down
     // and the kernel worker's down-mode timer completed flips.
-    ...(display ? {
-      kgpuDisplay: {},
-      experimentalMemoryGroup: { maximumPages: KGPU_DISPLAY_GROUP_PAGES },
-    } : {}),
+    ...(displayMachine ? { kgpuDisplay: {} } : {}),
+    ...(display ? { experimentalMemoryGroup: { maximumPages: KGPU_DISPLAY_GROUP_PAGES } } : {}),
     onStdout: (_pid: number, data: Uint8Array) => {
       stdout += new TextDecoder().decode(data);
       stdoutChunks.push(new Uint8Array(data));
