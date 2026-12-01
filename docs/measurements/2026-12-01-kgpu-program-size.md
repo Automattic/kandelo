@@ -1,0 +1,49 @@
+# Program sizes on kandelo-gl (Rust GPU slice 6, Task 2)
+
+The design's "Library size" risk: what linking the Rust driver
+(`kandelo-gl`) costs each program that moves to it, against the same
+program on the old GL stack. Measured 2026-12-01 on macOS (aarch64), with
+`stat` and `gzip -9` (gzip size is a proxy for what a browser transfers;
+deployments may serve other encodings).
+
+## Method
+
+- **After:** the package outputs that `./run.sh partial shell modeset
+  sdl2-demo freeciv-browser-bundle scummvm-static` published into
+  `local-binaries/source-only-v1/programs/wasm32/` (modeset rev 3,
+  sdl2-demo rev 3, freeciv rev 29, scummvm-static rev 5).
+- **Before:** old-stack builds still in the package cache
+  (`~/.cache/kandelo/programs/`). They are not the immediately previous
+  revisions for Freeciv and ScummVM: freeciv rev 24 and scummvm-static rev 2
+  (2026-11-21) are the newest old-stack builds the cache held, and later
+  revisions changed other inputs too, so those two rows bound the driver's
+  cost only roughly. modeset rev 2 and sdl2-demo rev 2 are the revisions
+  this task replaced.
+- The grouped outputs (`*-shared.zip`) are new in slice 6 for modeset and
+  sdl2-demo, so they have no before; they hold the memory-group translation
+  of the same program, deflated.
+
+## Results
+
+| Output | Before (B) | Before gzip | After (B) | After gzip | Change (gzip) |
+|---|---:|---:|---:|---:|---:|
+| `modeset/modeset.wasm` | 175,734 | 70,080 | 706,448 | 283,863 | +213,783 |
+| `modeset/modeset-shared.zip` | — | — | 300,642 | 300,734 | new |
+| `sdl2-demo/sdl2.wasm` | 2,282,509 | 808,533 | 2,339,932 | 783,625 | −24,908 |
+| `sdl2-demo/sdl2-shared.zip` | — | — | 819,232 | 801,661 | new |
+| `freeciv/freeciv-sdl2.wasm` | 16,978,424 | 5,219,818 | 17,512,355 | 5,448,528 | +228,710 |
+| `freeciv/freeciv-server.wasm` | 9,157,476 | 3,113,224 | 9,152,042 | 3,112,100 | −1,124 (no GL) |
+| `freeciv/freeciv-client-shared.zip` | — | — | 5,710,560 | 5,621,619 | — |
+| `scummvm-static/scummvm-static.wasm` | 28,704,780 | 8,177,820 | 30,054,732 | 8,577,478 | +399,658 |
+| `scummvm-static/scummvm-static-shared.zip` | — | — | 8,968,468 | 8,843,744 | — |
+
+## Reading
+
+- The driver (GLSL front end, GLES state, EGL, the kgpu stream encoder)
+  adds roughly 0.2–0.4 MB gzip to a GL program that uses a broad set of
+  entry points. modeset, a small C program, grows about fourfold.
+- The SDL2 playground shrinks slightly (about 25 KB gzip). Where the old
+  stack's share went was not investigated.
+- freeciv-server links no GL, so it is unchanged within noise.
+- The Freeciv and ScummVM before rows are older revisions (see Method); the
+  differences mix the driver's cost with other changes since 2026-11-21.
