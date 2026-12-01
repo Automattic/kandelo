@@ -50,6 +50,18 @@ function changed(before: number[], after: number[]): number {
   return count;
 }
 
+/** Strongly colored pixels (kandelo-modeset.spec.ts's criterion): fluid
+ * dye, never the dark background. */
+function coloredPixels(pixels: number[]): number {
+  let count = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const high = Math.max(pixels[i]!, pixels[i + 1]!, pixels[i + 2]!);
+    const low = Math.min(pixels[i]!, pixels[i + 1]!, pixels[i + 2]!);
+    if (high > 64 && high - low > 40) count++;
+  }
+  return count;
+}
+
 /** The memory group's admission counters from Internals' Config tab. */
 async function groupProcesses(page: Page): Promise<number> {
   await setInternalsOpen(page, true);
@@ -82,8 +94,13 @@ type Input = (page: Page, canvas: Locator) => Promise<void>;
 /** One input event each program visibly acts on (ruling H0). */
 const INPUTS: Record<string, Input> = {
   // A held drag splats dye into the fluid, as kandelo-modeset.spec.ts does.
+  // modeset seeds two splats at frame 0 that keep moving for seconds, so
+  // the check waits for them to fade (no colored pixel) before the drag,
+  // and then requires fresh color, which only input puts there (Task 4
+  // review I2).
   modeset: async (page, canvas) => {
-    const before = await sinkPixels(canvas);
+    await expect.poll(async () => coloredPixels(await sinkPixels(canvas)),
+      { timeout: 60_000, intervals: [1_000, 2_000, 5_000] }).toBe(0);
     const box = (await canvas.boundingBox())!;
     await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.55);
     await page.mouse.down();
@@ -91,7 +108,7 @@ const INPUTS: Record<string, Input> = {
       await expect.poll(async () => {
         await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.45, { steps: 8 });
         await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.55, { steps: 8 });
-        return changed(before, await sinkPixels(canvas));
+        return coloredPixels(await sinkPixels(canvas));
       }, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(16);
     } finally {
       await page.mouse.up();
