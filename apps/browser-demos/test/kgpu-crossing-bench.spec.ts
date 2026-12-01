@@ -30,6 +30,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join, resolve } from 'node:path';
 import { resolveBinary } from '../../../host/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
+import { kgpuStreamConstant } from '../../../host/test/support/kgpu-stream-header';
 
 const root = resolve(import.meta.dirname, '../../..');
 
@@ -37,12 +38,7 @@ const root = resolve(import.meta.dirname, '../../..');
  * here carries; the executor refuses any other. Read from the header
  * `cargo xtask dump-abi` derives from the crate, so a version bump cannot
  * leave the benchmarks stale. Passed into the page. */
-const STREAM_HEADER = readFileSync(join(root, 'crates/kgpu-stream/include/kandelo/kgpu_stream.h'), 'utf8');
-const headerConstant = (name: string) => {
-    const found = new RegExp(`#define ${name} \\((0x[0-9a-f]+)u\\)`).exec(STREAM_HEADER);
-    if (!found) throw new Error(`kgpu_stream.h names no ${name}`);
-    return Number(found[1]);
-};
+const headerConstant = kgpuStreamConstant;
 const STREAM_VERSION = headerConstant('KGPU_STREAM_VERSION');
 /** Viewport-and-clear pairs per timed stream: as many as one stream may
  * hold after its ClearColor. Since stream version 20 the executor refuses

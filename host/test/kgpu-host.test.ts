@@ -37,20 +37,15 @@ import { ByteRing, RING_DATA_BYTES } from '../src/device-worker/ring';
 import { GpuShell, startGpuWorker } from '../src/kgpu/gpu-worker';
 import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
+import { kgpuStreamConstant } from './support/kgpu-stream-header';
 import {
   GPU_EXECUTOR_INITIAL_PAGES, GPU_EXECUTOR_MAX_PAGES, GPU_WORKER_INIT, GPU_WORKER_READY, type GpuWorkerReport,
 } from '../src/kgpu/protocol';
 
 const root = resolve(import.meta.dirname, '../..');
-/** kgpu-stream's KGPU_STREAM_VERSION, read from the header `cargo xtask
- * dump-abi` derives from the crate, as the crossing bench reads it, so a
+/** kgpu-stream's KGPU_STREAM_VERSION, from the derived header, so a
  * version bump cannot leave these streams stale (Task 4 review m8). */
-const STREAM_VERSION = (() => {
-  const header = readFileSync(join(root, 'crates/kgpu-stream/include/kandelo/kgpu_stream.h'), 'utf8');
-  const found = /#define KGPU_STREAM_VERSION \((0x[0-9a-f]+)u\)/.exec(header);
-  if (!found) throw new Error('kgpu_stream.h names no KGPU_STREAM_VERSION');
-  return Number(found[1]);
-})();
+const STREAM_VERSION = kgpuStreamConstant('KGPU_STREAM_VERSION');
 const ENODEV = 19, EIO = 5;
 /** The Rust GL driver (crates/kandelo-gl/build-archive.sh). */
 const glArchive = join(root, 'local-binaries/libkandelo_gl.a');
