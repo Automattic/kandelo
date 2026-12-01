@@ -53,6 +53,26 @@ the two by these fields' meanings, not their names.
 
 ## Current results
 
+### Slice 6 Task 8: red, red-green and half-float EGLImages (Firefox only)
+
+The driver now makes EGLImages of red, red-green and half-float GL objects
+(stream version 23; `docs/architecture.md`, "Red, red-green and half-float
+EGLImages"). dEQP-EGL ran on Firefox 155 with the slice 5 families (all but
+`robustness.reset_context`) at `f8fe524f8f`: Pass 554, Fail 10,
+NotSupported 1,044, QualityWarning 1. Against the Task 6 run below, exactly
+two cases changed, `image.api.create_image_gles2_tex2d_red` and `_rg`, Fail
+to Pass. Those are the slice 5 Task 12 totals plus the two cases, which were
+NotSupported before Task 4 listed `GL_EXT_texture_rg`. Every one of the
+1,609 cases otherwise has its Task 6 status. Evidence:
+`.context/s6t8/ff-egl-main` (`summary.json`, `cases.tsv`).
+
+A mutant run with the runner's `executionBackend` removed
+(`functional.query_context` on Firefox) failed both chunks with
+`CtsInfrastructureError: kgpu CTS: the launched dEQP process is not a
+memory-group participant` and counted their 65 cases Missing, so the
+runner's own wiring, not only its predicate, refuses an ungrouped launch
+(Tasks 6-7 review m7). Evidence: `.context/s6t8/m7-mutant.log`.
+
 ### Slice 6 Task 6: the packaged grouped executables, GLES2 on windows (Firefox only)
 
 The runner now launches the package's grouped outputs and runs GLES2 in
@@ -94,9 +114,9 @@ QualityWarning 1. Against the slice 5 Task 12 Firefox run, two cases
 changed. `image.api.create_image_gles2_tex2d_red` and `_rg` went from
 NotSupported to Fail ("Got EGL_BAD_MATCH: eglCreateImageKHR()"). Since
 Task 4 the driver lists `GL_EXT_texture_rg`, so dEQP now runs them, but
-the driver refuses an EGLImage of a red or red-green texture (Known gap
-"Half-float and red-green images are no EGLImages" in
-`docs/architecture.md`). This is not a runner or surface change. Every
+the driver then refused an EGLImage of a red or red-green texture (a
+Known gap Task 8 closed; both pass there). This is not a runner or
+surface change. Every
 `create_surface` and `image` case is otherwise unchanged.
 
 A `KANDELO_CTS_KGPU_SURFACE=pbuffer` run of `functional.color_clear` passed
