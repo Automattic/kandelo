@@ -10005,6 +10005,18 @@ develop merge
   test programs link `local-binaries/libkandelo_gl.a` by path. Slice 8
   moves the driver into the sysroot in its world rebuild (ruling F16) and
   deletes the package.
+- **Moved programs draw only on a kgpu display machine.** Since slice 6,
+  `modeset`, the SDL2 playground (`sdl2-demo`), the Freeciv client and
+  `scummvm-static` link `kandelo-gl` with no old-stack variant beside them
+  (ruling H2). Each package's grouped output draws as a memory-group
+  member on a kgpu display machine. The ordinary output finds no GPU
+  outside a group (`-EOPNOTSUPP`, so `eglInitialize` fails and the program
+  reports it), and a grouped one on a machine that is not a display
+  machine gets old-stack GBM frames and fails at its first frame. That
+  includes Freeciv and ScummVM inside Sway or Cage, which stay old-stack
+  machines until slice 7 (Open decision 1); their desktop browser checks
+  are marked expected failures naming slice 7. The plugin `scummvm`
+  package stays an old-stack program (ruling H7).
 - **wasm32 only (an initial limitation, maintainer decision 2026-11-28).**
   kgpu needs a memory group, and groups are memory32 only; there is no
   wasm64 Kandelo Rust target either. No package that builds for wasm64

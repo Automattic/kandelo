@@ -84,6 +84,7 @@ async function readExitStatus(page: Page): Promise<string | null> {
 }
 
 test('static ScummVM plays a game and quits cleanly through the normal Cage app', async ({ page }, info) => {
+  test.fail(true, 'Rust GPU slice 6 (Open decision 1): scummvm-static links kandelo-gl, and Cage is not a kgpu display machine until slice 7, so the engine loses its GL context at its first frame (ruling H2). Slice 7 moves the desktops to kgpu and removes this mark; an unexpected pass is reported.');
   test.setTimeout(300_000);
   const session = new CageSession(page, info);
   const consoleLog: string[] = [], kernelResponses: { url: string; sha256: string }[] = [], responseErrors: string[] = [];

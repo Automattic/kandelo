@@ -3,7 +3,10 @@ kind = "program"
 name = "scummvm-static"
 version = "2026.3.0"
 kernel_abi = 56
+# kandelo-gl is the Rust GL driver the engine's -lEGL -lGLESv2 reach (Rust
+# GPU slice 6, rulings H1 and H7).
 depends_on = [
+  "kandelo-gl@0.1.0",
   "sdl2@2.32.10",
   "libdrm@2.4.134",
   "libwayland@1.26.0",
@@ -63,6 +66,13 @@ install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run thro
 name = "shasum"
 version_constraint = ">=6.0"
 probe = { args = ["--version"], version_regex = "(\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+# scripts/check-kgpu-gl-imports.py checks the linked engine.
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
 install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
 
 [[outputs]]
