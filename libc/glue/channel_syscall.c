@@ -1772,6 +1772,15 @@ restart_wait_syscall:
     }
     *(uint32_t *)(uintptr_t)(base + CH_REQUEST_FLAGS) = request_flags;
 
+    /* WHY: the host takes a thread with a PENDING request as a thread that
+     * runs no guest code, and a fork shares the pages of the process on that
+     * basis. So the shared bound is read before PENDING and written after
+     * the completion; between the two this function accesses only the
+     * channel. */
+    const int64_t first_bound = __atomic_load_n(&heap_safepoint_bound_ns,
+                                                __ATOMIC_RELAXED);
+    int64_t bound = first_bound;
+
     /* Set status to PENDING and wake the kernel worker.
      * Use inline asm to read __channel_base directly from the wasm global,
      * bypassing any shadow stack spills that might be corrupted. */
@@ -1799,8 +1808,6 @@ restart_wait_syscall:
          * suspected to have handed to this blocked thread; see the comment
          * at kernel_heap_safepoint. */
         int wait_ret;
-        int64_t bound = __atomic_load_n(&heap_safepoint_bound_ns,
-                                        __ATOMIC_RELAXED);
         do {
             uintptr_t addr;
             __asm__ volatile(
@@ -1813,11 +1820,8 @@ restart_wait_syscall:
                 bound > 0 ? bound : -1);
             /* 2 = timed out with the request still pending: let the host's
              * VM finish a collection, then keep waiting. */
-            if (wait_ret == 2) {
+            if (wait_ret == 2)
                 bound = kernel_heap_safepoint();
-                __atomic_store_n(&heap_safepoint_bound_ns, bound,
-                                 __ATOMIC_RELAXED);
-            }
         } while (wait_ret != 1);
     }
 
@@ -1835,6 +1839,9 @@ restart_wait_syscall:
             __ATOMIC_SEQ_CST) == CH_TEARDOWN) {
         __builtin_trap();
     }
+
+    if (bound != first_bound)
+        __atomic_store_n(&heap_safepoint_bound_ns, bound, __ATOMIC_RELAXED);
 
     result = (long)*(int64_t *)(uintptr_t)(base + CH_RETURN);
     err = *(int32_t *)(uintptr_t)(base + CH_ERRNO);

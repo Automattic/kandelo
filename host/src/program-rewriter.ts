@@ -1,4 +1,5 @@
 import { computeForkModuleTemplateId } from "./fork-module-state";
+import type { ProgramForm } from "./memory-instrument";
 import type { ProgramRewriteRequest, ProgramRewriteResponse } from "./memory-instrument-worker";
 import type { WorkerHandle } from "./worker-adapter";
 
@@ -29,20 +30,20 @@ export class ProgramRewriter {
     private readonly compile: (bytes: ArrayBuffer) => Promise<WebAssembly.Module>,
   ) {}
 
-  /** The rewritten form of `plain`, or null when `plain` carries no mark. */
-  async rewritten(plain: ProgramImage): Promise<ProgramImage | null> {
+  /** The rewritten `form` of `plain`, or null when `plain` carries no mark. */
+  async rewritten(plain: ProgramImage, form: ProgramForm): Promise<ProgramImage | null> {
     if (WebAssembly.Module.customSections(plain.module, MEMORY_REWRITE_AT_EXEC_SECTION).length === 0) return null;
-    const id = (await computeForkModuleTemplateId(plain.bytes)).join();
+    const id = `${form}:${(await computeForkModuleTemplateId(plain.bytes)).join()}`;
     let rewritten = this.#rewritten.get(id);
     if (rewritten) return rewritten;
-    rewritten = this.#rewrite(plain.bytes);
+    rewritten = this.#rewrite(plain.bytes, form);
     this.#rewritten.set(id, rewritten);
     rewritten.catch(() => this.#rewritten.delete(id));
     return rewritten;
   }
 
-  async #rewrite(program: ArrayBuffer): Promise<ProgramImage> {
-    const worker = this.createWorker({ instrumenter: this.instrumenter, program });
+  async #rewrite(program: ArrayBuffer, form: ProgramForm): Promise<ProgramImage> {
+    const worker = this.createWorker({ instrumenter: this.instrumenter, program, form });
     try {
       const response = await new Promise<ProgramRewriteResponse>((resolve, reject) => {
         worker.on("message", (message) => resolve(message as ProgramRewriteResponse));

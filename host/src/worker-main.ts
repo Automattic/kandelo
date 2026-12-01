@@ -84,8 +84,9 @@ import { assertDeclaredEnvImports } from "./env-imports";
 import {
   FORK_SAVE_BUFFER_SIZE,
   FORK_SAVE_CONTROL_PREFIX_SIZE,
+  workerAddressSpace,
 } from "./process-memory";
-import { ForkShareAddressSpace, bindPageTable } from "./fork-share-address-space";
+import { bindPageTable } from "./fork-share-address-space";
 import {
   ContinuationAllocationError,
   invokeForkContinuationBegin,
@@ -3026,7 +3027,7 @@ export async function centralizedWorkerMain(
   try {
     const { memory: physicalMemory, programBytes, channelOffset, pid } = initData;
     const memory = grouped?.source ?? (initData.pageTable
-      ? new ForkShareAddressSpace(physicalMemory, initData.pageTable, "worker")
+      ? workerAddressSpace(physicalMemory, initData.pageTable)
       : physicalMemory);
     // WHY: the kernel keeps its own copy of the program bytes, and a running
     // process never reads them again. Detaching frees them at once: an idle
@@ -5335,7 +5336,7 @@ export async function centralizedThreadWorkerMain(
   // or Wasm instance to a possibly stale fixed-length view of its backing.
   synchronizeReceivedSharedWasmMemory(physicalMemory, ptrWidth);
   const memory = grouped?.source ?? (initData.pageTable
-    ? new ForkShareAddressSpace(physicalMemory, initData.pageTable, "worker")
+    ? workerAddressSpace(physicalMemory, initData.pageTable)
     : physicalMemory);
 
   let threadInstance: WebAssembly.Instance | undefined;

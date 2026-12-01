@@ -1,3 +1,4 @@
+import { waitQuietly } from "./fork-share-address-space";
 import type {
   ForkExternrefToken,
   ForkExternrefTokenCache,
@@ -801,7 +802,7 @@ export class ForkExternrefImportWorkerCaller {
         status === MailboxStatus.RequestReady
         || status === MailboxStatus.Dispatching
       ) {
-        Atomics.wait(this.words, HeaderWord.Status, status);
+        waitQuietly(() => Atomics.wait(this.words, HeaderWord.Status, status));
         continue;
       }
       if (status === MailboxStatus.ResultReady) {

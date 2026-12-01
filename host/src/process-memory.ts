@@ -6,6 +6,10 @@ import {
   WASM_PAGE_SIZE,
 } from "./constants";
 import {
+  CHANNEL_STATUS_PENDING,
+  CH_ARGS,
+  CH_STATUS,
+  CH_SYSCALL,
   PROCESS_MEMORY_DEFAULT_INITIAL_PAGES,
   PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
   PROCESS_MEMORY_FALLBACK_BRK_BASE,
@@ -18,9 +22,11 @@ import {
   PROCESS_MEMORY_THREAD_SLOTS_USE_HOST_DEFAULT,
 } from "./generated/abi";
 import {
+  ForkShareAddressSpace,
   GROUP_HEADER_BYTES,
+  ROOT_FAULT_SYSCALL,
+  bindThreadStopWords,
   STOP_WORDS_BYTES,
-  type ForkShareAddressSpace,
   type PageTableLocation,
 } from "./fork-share-address-space";
 
@@ -50,6 +56,39 @@ export const CHANNEL_PAGES = Math.ceil(CH_TOTAL_SIZE / WASM_PAGE_SIZE);
  */
 export function channelStopOffset(channelOffset: number): number {
   return channelOffset + CHANNEL_PAGES * WASM_PAGE_SIZE - STOP_WORDS_BYTES;
+}
+
+/**
+ * The address space of a process with page tables, for the Worker of the
+ * thread whose stop words `location` names.
+ *
+ * WHY: the kernel worker takes a thread that has not started as a thread
+ * that holds no translation, so the Worker clears that mark before its first
+ * access. A root cannot move its pages, so its Worker asks the kernel worker
+ * to move the other processes; the request uses the channel of the thread
+ * and restores its header.
+ */
+export function workerAddressSpace(memory: WebAssembly.Memory, location: PageTableLocation): ForkShareAddressSpace {
+  if (location.rooted) bindThreadStopWords(memory, location.stop!);
+  const space = new ForkShareAddressSpace(memory, location, "worker");
+  if (!location.rooted?.root) return space;
+  const channel = (location.stop! + STOP_WORDS_BYTES) / 4 - CHANNEL_PAGES * WASM_PAGE_SIZE / 4;
+  space.requestRootFault = (address) => {
+    const words = new Int32Array(memory.buffer);
+    const status = Atomics.load(words, channel + CH_STATUS / 4);
+    const header = [words[channel + CH_SYSCALL / 4], words[channel + CH_ARGS / 4], words[channel + CH_ARGS / 4 + 1]];
+    words[channel + CH_SYSCALL / 4] = ROOT_FAULT_SYSCALL;
+    words[channel + CH_ARGS / 4] = address;
+    words[channel + CH_ARGS / 4 + 1] = 0;
+    Atomics.store(words, channel + CH_STATUS / 4, CHANNEL_STATUS_PENDING);
+    Atomics.notify(words, channel + CH_STATUS / 4);
+    while (Atomics.load(words, channel + CH_STATUS / 4) === CHANNEL_STATUS_PENDING) {
+      Atomics.wait(words, channel + CH_STATUS / 4, CHANNEL_STATUS_PENDING);
+    }
+    [words[channel + CH_SYSCALL / 4], words[channel + CH_ARGS / 4], words[channel + CH_ARGS / 4 + 1]] = header;
+    Atomics.store(words, channel + CH_STATUS / 4, status);
+  };
+  return space;
 }
 
 /**
@@ -115,6 +154,8 @@ export interface ProcessMemoryLayoutOptions {
   preallocateThreadSlots?: boolean;
   /** `__memory_table_base` of a program rewritten by `wasm-memory-instrument`. */
   pageTable?: number;
+  /** The program is the root form: the first process of a rooted group. */
+  rootForm?: boolean;
   /** @deprecated brk and mmap are coordinated by the kernel allocator. */
   brkReservePages?: number;
 }
@@ -309,7 +350,11 @@ export function computeProcessMemoryLayout(
 
   const pageTable = options.pageTable === undefined
     ? null
-    : { table: options.pageTable, group: threadArenaEndPage * WASM_PAGE_SIZE };
+    : {
+      table: options.pageTable,
+      group: threadArenaEndPage * WASM_PAGE_SIZE,
+      ...(options.rootForm ? { rooted: { root: true, maximumPages } } : {}),
+    };
   const controlEndPage = threadArenaEndPage
     + (pageTable === null ? 0 : GROUP_HEADER_BYTES / WASM_PAGE_SIZE);
 

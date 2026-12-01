@@ -332,6 +332,8 @@ interface ProcessInfo extends ProcessGenerationOwnership {
    * fork child that leaves the group runs it.
    */
   plainProgram?: ProgramImage;
+  /** Set while the process runs the root form: the form of its fork children. */
+  memberProgram?: ProgramImage;
   worker: ReturnType<NodeWorkerAdapter["createWorker"]>;
   channelOffset: number;
   ptrWidth: 4 | 8;
@@ -859,6 +861,7 @@ async function createFreshProcessMemory(
   pid: number,
   programBytes: ArrayBuffer,
   ptrWidth: 4 | 8,
+  rootForm: boolean,
 ): Promise<{
   memory: WebAssembly.Memory;
   memoryLease: ProcessMemoryLease;
@@ -875,6 +878,7 @@ async function createFreshProcessMemory(
     programBytes,
     heapBase,
     pageTable: tableBase === null ? undefined : Number(tableBase),
+    rootForm,
   });
   const memoryLease = await processMemoryAllocator.acquireWhenAvailable({
     ptrWidth,
@@ -908,11 +912,12 @@ async function createFreshProcessMemory(
 async function launchForms(
   bytes: ArrayBuffer,
   module: WebAssembly.Module,
-): Promise<Pick<ProcessInfo, "programBytes" | "programModule" | "plainProgram">> {
+): Promise<Pick<ProcessInfo, "programBytes" | "programModule" | "plainProgram" | "memberProgram">> {
   const plainProgram = { bytes, module };
-  const rewritten = await programRewriter?.rewritten(plainProgram);
-  if (!rewritten) return { programBytes: bytes, programModule: module };
-  return { programBytes: rewritten.bytes, programModule: rewritten.module, plainProgram };
+  const root = await programRewriter?.rewritten(plainProgram, "root");
+  const memberProgram = await programRewriter?.rewritten(plainProgram, "member");
+  if (!root || !memberProgram) return { programBytes: bytes, programModule: module };
+  return { programBytes: root.bytes, programModule: root.module, plainProgram, memberProgram };
 }
 
 function bufferToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -1661,14 +1666,14 @@ async function handleSpawn(msg: SpawnMessage) {
         await groupedSession.launch(pid, admittedBytes, admittedModule, argv, msg.env ?? [], maxPages, defaultThreadSlots, secureExec, committedSecureExec !== undefined);
         respond(msg.requestId, pid); return 0;
       }
-      const { programBytes, programModule, plainProgram } = await launchForms(admittedBytes, admittedModule);
+      const { programBytes, programModule, plainProgram, memberProgram } = await launchForms(admittedBytes, admittedModule);
       const ptrWidth = detectPtrWidth(programBytes);
       const {
         memory,
         memoryLease,
         layout,
         threadAllocator,
-      } = await createFreshProcessMemory(pid, programBytes, ptrWidth);
+      } = await createFreshProcessMemory(pid, programBytes, ptrWidth, memberProgram !== undefined);
       createdMemoryLease = memoryLease;
       const channelOffset = layout.channelOffset;
 
@@ -1783,6 +1788,7 @@ async function handleSpawn(msg: SpawnMessage) {
         programBytes,
         programModule,
         plainProgram,
+        memberProgram,
         worker,
         channelOffset,
         ptrWidth,
@@ -2419,7 +2425,8 @@ async function handleOrdinaryFork(
     : undefined;
   const plainChild = leaving?.program;
   const childLayout = plainChild ? { ...parentInfo.layout, pageTable: null } : parentInfo.layout;
-  const childProgram = plainChild ?? { bytes: parentProgram, module: parentInfo.programModule };
+  const childProgram = plainChild ?? parentInfo.memberProgram
+    ?? { bytes: parentProgram, module: parentInfo.programModule };
   // WHY: the launch below yields. A sibling exec may then retire the parent's
   // exact generation, so the committed fork must pass retired-memory
   // admission and own its clone before the first await.
@@ -2484,6 +2491,10 @@ async function handleOrdinaryFork(
       // WHY: the child's copy of the control pages holds the stop request
       // of a parent thread that this fork parked.
       fillProcessBytes(childAddressSpace, channelStopOffset(childChannelOffset), STOP_WORDS_BYTES, 0);
+      // The main thread of the child holds no translation until its Worker starts.
+      if (childAddressSpace.location.rooted) {
+        fillProcessBytes(childAddressSpace, channelStopOffset(childChannelOffset) + 4, 4, 0xff);
+      }
     }
     fillProcessBytes(childAddressSpace ?? childMemory, childChannelOffset, CH_TOTAL_SIZE, 0);
     // See the launch-continuation retry note on the root spawn path. This
@@ -2736,7 +2747,7 @@ async function handleExec(
   } = request;
   const initiatingInfo = processes.get(pid);
   if (!initiatingInfo) return -3; // ESRCH
-  const { programBytes, programModule, plainProgram } = await launchForms(targetBytes, targetModule);
+  const { programBytes, programModule, plainProgram, memberProgram } = await launchForms(targetBytes, targetModule);
   const vforkBorrower = vforkLifetimes.isActiveBorrower(initiatingInfo);
   const newPtrWidth = detectPtrWidth(programBytes);
   const metadataResult = kernelWorker.validateExecMetadata(
@@ -2751,6 +2762,7 @@ async function handleExec(
       pid,
       programBytes,
       newPtrWidth,
+      memberProgram !== undefined,
     );
   } catch (error) {
     if (error instanceof ProcessMemoryRetirementBacklogError) return -11;
@@ -2980,6 +2992,7 @@ async function handleExec(
         programBytes,
         programModule,
         plainProgram,
+        memberProgram,
         worker: replacementWorker,
         channelOffset: newChannelOffset,
         ptrWidth: newPtrWidth,
@@ -3200,7 +3213,7 @@ async function handlePosixSpawn(
     await groupedSession.launch(childPid, program.programBytes, program.programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
     return 0;
   }
-  const { programBytes, programModule, plainProgram } = await launchForms(program.programBytes, program.programModule);
+  const { programBytes, programModule, plainProgram, memberProgram } = await launchForms(program.programBytes, program.programModule);
   const ptrWidth = detectPtrWidth(programBytes);
   let fresh: Awaited<ReturnType<typeof createFreshProcessMemory>>;
   try {
@@ -3208,6 +3221,7 @@ async function handlePosixSpawn(
       childPid,
       programBytes,
       ptrWidth,
+      memberProgram !== undefined,
     );
   } catch (error) {
     if (error instanceof ProcessMemoryRetirementBacklogError) {
@@ -3298,6 +3312,7 @@ async function handlePosixSpawn(
       programBytes,
       programModule,
       plainProgram,
+      memberProgram,
       worker,
       channelOffset,
       ptrWidth,

@@ -63,7 +63,7 @@ const markedProgram = Uint8Array.from([
 
 describe("instrumentProgram", () => {
   it("drops the mark and records the hash of the plain form", () => {
-    const rewritten = new WebAssembly.Module(instrumentProgram(instrumenter, markedProgram) as BufferSource);
+    const rewritten = new WebAssembly.Module(instrumentProgram(instrumenter, markedProgram, "tables") as BufferSource);
 
     expect(WebAssembly.Module.customSections(rewritten, MEMORY_REWRITE_AT_EXEC_SECTION)).toEqual([]);
     expect(WebAssembly.Module.customSections(rewritten, MEMORY_PLAIN_FORM_SECTION).map((section) => Buffer.from(section)))
@@ -79,7 +79,7 @@ describe("instrumentSideModule", () => {
     words[tableBase / 4] = PAGE;
     words[(PAGE + 8) / 4] = 42;
 
-    const rewritten = instrumentSideModule(instrumenter, sideModule);
+    const rewritten = instrumentSideModule(instrumenter, sideModule, "tables");
     const instance = new WebAssembly.Instance(new WebAssembly.Module(rewritten as BufferSource), { env: { memory } });
     const exports = instance.exports as {
       __memory_table_base: WebAssembly.Global;
@@ -107,7 +107,7 @@ describe("instrumentSideModule", () => {
     words[sharers / 4 + 1] = 1;
     bytes[PAGE + 8] = 42;
 
-    const rewritten = instrumentSideModule(instrumenter, incrementModule);
+    const rewritten = instrumentSideModule(instrumenter, incrementModule, "tables");
     const instance = new WebAssembly.Instance(new WebAssembly.Module(rewritten as BufferSource), { env: { memory } });
     const exports = instance.exports as {
       __memory_table_base: WebAssembly.Global;
@@ -127,7 +127,7 @@ describe("instrumentSideModule", () => {
   });
 
   it("reports why the instrumenter refuses a module", () => {
-    expect(() => instrumentSideModule(instrumenter, Uint8Array.from([0, 1, 2, 3])))
+    expect(() => instrumentSideModule(instrumenter, Uint8Array.from([0, 1, 2, 3]), "tables"))
       .toThrow(/memory instrumentation failed: input uses a feature outside the supported set/);
   });
 });

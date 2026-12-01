@@ -1832,6 +1832,19 @@ parent with the `forkShareMinimumBytes` option of `NodeKernelHost` and
 described above. A smaller parent gets a child with a private Memory, a
 copy of each guest-virtual page, and the plain form without page tables.
 
+The host makes two rewritten forms of a marked program. The process that
+starts the program, the root of its fork group, runs the root form: each
+of its pages stays at its own address, a load is plain, and a store tests
+the copy-on-write bit. A root that stores to a shared page asks the kernel
+worker, which moves the fork children that share the page to one copy and
+waits until none of their threads holds the old place. The fork children
+run the member form: every access goes through the tables, and each
+function entry and loop header polls the stop words. The Memory of a
+rooted group grows to its maximum at the first fork; the root takes pages
+from the bottom and the members from the top. A program rewritten at
+build time has one form, the tables form, for every process. See
+`crates/memory-instrument/README.md` for the forms and their cost.
+
 A device mapping (the `/dev/fb0` framebuffer or a DRI buffer) is a guest
 range that the host reads and writes outside a syscall.
 When the `mmap` of such a mapping completes, the kernel worker puts its

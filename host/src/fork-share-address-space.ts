@@ -5,6 +5,12 @@ import { ProcessAddressFault } from "./process-address-space";
 export const PAGE_TABLE_BYTES = 4 * 65536;
 /** Byte offset of the free-page list head inside a group header. */
 const GROUP_FREE_OFFSET = 8;
+/** Byte offset, in a rooted group header, of the page count of the root. */
+const GROUP_ROOT_END_OFFSET = 16;
+/** Request of the root form of `wasm-memory-instrument` for `rootFault`. */
+export const ROOT_FAULT_SYSCALL = 0x7ffffff0;
+/** Echo word of a thread that has not started: it holds no translation. */
+export const STOP_QUIET = -1;
 /** Byte offset of the per-page sharer counts inside a group header. */
 export const GROUP_SHARERS_OFFSET = WASM_PAGE_SIZE;
 /** Byte size of a group header: allocator page, then one count per page. */
@@ -88,7 +94,44 @@ export interface PageTableLocation {
    * location: the physical offset of the thread's stop words.
    */
   readonly stop?: number;
+  /**
+   * Set for a process of a group whose first process, the root, keeps each
+   * page at its own address. The root grows from page 0 up; the other
+   * processes of the group take pages from `maximumPages` down.
+   */
+  readonly rooted?: { readonly root: boolean; readonly maximumPages: number };
 }
+
+/** The echo word of the thread that this Worker runs, when it has stop words. */
+let threadEcho: { words: Int32Array; index: number } | undefined;
+
+/** Name the stop words of the thread that this Worker runs. */
+export function bindThreadStopWords(memory: WebAssembly.Memory, stop: number): void {
+  threadEcho = { words: new Int32Array(memory.buffer), index: stop / 4 + 1 };
+  Atomics.compareExchange(threadEcho.words, threadEcho.index, STOP_QUIET, 0);
+}
+
+/**
+ * Run `wait`, which blocks this Worker outside a syscall and reads no guest
+ * memory.
+ *
+ * WHY: the kernel worker waits for each thread of a rooted group to answer
+ * its stop words. A thread that blocks in JavaScript reaches no poll, so it
+ * marks itself as a thread that holds no translation.
+ */
+export function waitQuietly(wait: () => void): void {
+  if (!threadEcho) return wait();
+  Atomics.store(threadEcho.words, threadEcho.index, STOP_QUIET);
+  Atomics.notify(threadEcho.words, threadEcho.index);
+  try {
+    wait();
+  } finally {
+    Atomics.store(threadEcho.words, threadEcho.index, 0);
+  }
+}
+
+/** The address spaces of each rooted group, as the kernel worker holds them. */
+const rootedGroups = new WeakMap<WebAssembly.Memory, Set<ForkShareAddressSpace>>();
 
 /**
  * Store the place of the page tables, of the group header and of the stop
@@ -135,6 +178,13 @@ export class ForkShareAddressSpace {
   #pool: PageRun[] = [];
   #pages = 0;
   #stopped: Uint8Array | null = null;
+  /**
+   * Set by the kernel worker on a root: wait until no thread of `moved`
+   * holds a translation that it loaded before the call.
+   */
+  gracePeriod?: (moved: readonly ForkShareAddressSpace[]) => void;
+  /** Set by the Worker of a root: ask the kernel worker for `rootFault`. */
+  requestRootFault?: (address: number) => void;
 
   /**
    * `owner` names the realm that creates the space. The kernel worker is the
@@ -149,7 +199,19 @@ export class ForkShareAddressSpace {
     this.#pages = intrinsicTypedArrayLength(this.#byteView()) / WASM_PAGE_SIZE;
     // WHY: a new group owns every page of its Memory. The first process
     // starts the allocator there; a zero allocator would hand out page 0.
-    intrinsicAtomicsCompareExchange(this.#view(), location.group / 4, 0, this.#pages);
+    const rooted = location.rooted;
+    if (!rooted) {
+      intrinsicAtomicsCompareExchange(this.#view(), location.group / 4, 0, this.#pages);
+      return;
+    }
+    if (owner !== "host") return;
+    if (rooted.root) {
+      intrinsicAtomicsStore(this.#view(), location.group / 4, rooted.maximumPages);
+      intrinsicAtomicsStore(this.#view(), (location.group + GROUP_ROOT_END_OFFSET) / 4, this.#pages);
+    }
+    let group = rootedGroups.get(memory);
+    if (!group) rootedGroups.set(memory, group = new Set());
+    group.add(this);
   }
 
   /** Byte size of the guest-virtual address space. */
@@ -170,6 +232,20 @@ export class ForkShareAddressSpace {
   grow(endOffset: number): void {
     const pages = intrinsicMathCeil(endOffset / WASM_PAGE_SIZE);
     if (pages <= this.#pages) return;
+    if (this.location.rooted?.root) {
+      const words = this.#view();
+      const rootEnd = (this.location.group + GROUP_ROOT_END_OFFSET) / 4;
+      // The end moves before the test, and a member tests after it takes a
+      // page, so one of the two sees the other.
+      intrinsicAtomicsStore(words, rootEnd, pages);
+      if (intrinsicAtomicsLoad(words, this.location.group / 4) < pages) {
+        intrinsicAtomicsStore(words, rootEnd, this.#pages);
+        throw new RangeError("fork group memory is full");
+      }
+      this.#growPhysical(pages);
+      this.#pages = pages;
+      return;
+    }
     let page = this.#pages;
     for (; page < pages; page++) {
       const reused = this.#pop();
@@ -212,6 +288,7 @@ export class ForkShareAddressSpace {
     }
     this.#owned = [];
     this.#pages = 0;
+    rootedGroups.get(this.memory)?.delete(this);
   }
 
   /**
@@ -225,6 +302,10 @@ export class ForkShareAddressSpace {
    */
   privateRun(page: number, count: number): number {
     this.grow((page + count) * WASM_PAGE_SIZE);
+    if (this.location.rooted?.root) {
+      for (let index = 0; index < count; index++) this.writable((page + index) << PAGE_SHIFT);
+      return page;
+    }
     const first = this.#view()[this.#slot(page << PAGE_SHIFT, PAGE_TABLE_BYTES)];
     let kept = (first & (COW_BIT | BUSY_BIT)) === 0;
     for (let index = 1; kept && index < count; index++) {
@@ -324,6 +405,8 @@ export class ForkShareAddressSpace {
     let privateCount = 0;
     for (let run = 0; run < privateRuns.length; run++) privateCount += privateRuns[run].count;
     this.#stopped = null;
+    const rooted = this.location.rooted;
+    if (rooted) this.#growPhysical(rooted.maximumPages);
     const fresh = this.#takeRun(tablePages + privateCount);
     const childTable = fresh << PAGE_SHIFT;
     const bytes = this.#byteView();
@@ -332,7 +415,11 @@ export class ForkShareAddressSpace {
       table,
       table + 2 * PAGE_TABLE_BYTES,
     ]);
-    const child = new ForkShareAddressSpace(this.memory, { table: childTable, group });
+    const child = new ForkShareAddressSpace(this.memory, {
+      table: childTable,
+      group,
+      rooted: rooted && { root: false, maximumPages: rooted.maximumPages },
+    });
     child.#pages = this.#pages;
     child.#pool = this.#pool;
     child.#owned = [{ page: fresh, count: tablePages + privateCount, free: 0 }];
@@ -560,6 +647,17 @@ export class ForkShareAddressSpace {
   /** Take `count` contiguous new physical pages from the group allocator. */
   #bump(count: number): number {
     const allocator = this.location.group / 4;
+    if (this.location.rooted) {
+      const rootEnd = (this.location.group + GROUP_ROOT_END_OFFSET) / 4;
+      for (;;) {
+        const low = intrinsicAtomicsLoad(this.#view(), allocator);
+        if (intrinsicAtomicsCompareExchange(this.#view(), allocator, low, low - count) !== low) continue;
+        if (low - count < intrinsicAtomicsLoad(this.#view(), rootEnd)) {
+          throw new RangeError("fork group memory is full");
+        }
+        return low - count;
+      }
+    }
     for (;;) {
       const fresh = intrinsicAtomicsLoad(this.#view(), allocator);
       // Grow before the allocator moves: a refused grow then leaks no pages.
@@ -637,11 +735,77 @@ export class ForkShareAddressSpace {
   }
 
   /**
+   * Make the page of `address` writable for the root, in place.
+   *
+   * WHY: the root runs loads with no translation, so its pages cannot move.
+   * The members that share the page move to a copy. A member thread can
+   * hold the old place of the page between its table load and its data
+   * load, so the page stays shared until `gracePeriod` returns.
+   */
+  rootFault(address: number): number {
+    if (this.owner !== "host") {
+      this.requestRootFault!(address);
+      return 0;
+    }
+    const writeSlot = this.#slot(address, PAGE_TABLE_BYTES);
+    for (;;) {
+      const entry = intrinsicAtomicsLoad(this.#view(), writeSlot);
+      if ((entry & COW_BIT) === 0) return 0;
+      if (entry & BUSY_BIT) continue;
+      if (intrinsicAtomicsCompareExchange(this.#view(), writeSlot, entry, entry | BUSY_BIT) === entry) break;
+    }
+    const physical = address >>> PAGE_SHIFT;
+    const sharers = (this.location.group + GROUP_SHARERS_OFFSET) / 4 + physical;
+    if (intrinsicAtomicsLoad(this.#view(), sharers) !== 0) this.#evict(physical, sharers);
+    intrinsicAtomicsStore(this.#view(), writeSlot, 0);
+    return 0;
+  }
+
+  /** Move every member that maps the root page `physical` to one copy of it. */
+  #evict(physical: number, sharers: number): void {
+    const address = physical << PAGE_SHIFT;
+    const moved: ForkShareAddressSpace[] = [];
+    for (const member of rootedGroups.get(this.memory)!) {
+      if (member === this || physical >= member.#pages) continue;
+      const slot = member.#slot(address, PAGE_TABLE_BYTES);
+      for (;;) {
+        const entry = intrinsicAtomicsLoad(this.#view(), slot);
+        // A member with another delta has its own copy of the page.
+        if ((entry & ~BUSY_BIT) !== COW_BIT) break;
+        // A thread of the member copies the page; it ends with another delta.
+        if (entry & BUSY_BIT) continue;
+        if (intrinsicAtomicsCompareExchange(this.#view(), slot, entry, entry | BUSY_BIT) !== entry) continue;
+        moved[moved.length] = member;
+        break;
+      }
+    }
+    if (moved.length === 0) return;
+    let fresh = this.#pop();
+    if (fresh < 0) fresh = this.#bump(1);
+    intrinsicApply(intrinsicUint8ArrayCopyWithin, this.#byteView(), [
+      fresh << PAGE_SHIFT,
+      address,
+      address + WASM_PAGE_SIZE,
+    ]);
+    const words = this.#view();
+    const delta = (fresh - physical) << PAGE_SHIFT;
+    const shared = moved.length > 1 ? COW_BIT : 0;
+    intrinsicAtomicsStore(words, sharers - physical + fresh, moved.length - 1);
+    for (let index = 0; index < moved.length; index++) {
+      intrinsicAtomicsStore(words, moved[index].#slot(address, 0), delta);
+      intrinsicAtomicsStore(words, moved[index].#slot(address, PAGE_TABLE_BYTES), delta | shared);
+    }
+    this.gracePeriod!(moved);
+    intrinsicAtomicsSub(this.#view(), sharers, moved.length);
+  }
+
+  /**
    * WHY: this mirrors the guest helper emitted by `wasm-memory-instrument`
    * step for step, including the lock bit, because host writes and guest
    * threads can fault on the same page at the same time.
    */
   #copyOnWrite(address: number): number {
+    if (this.location.rooted?.root) return this.rootFault(address);
     const { group } = this.location;
     const readSlot = this.#slot(address, 0);
     const writeSlot = this.#slot(address, PAGE_TABLE_BYTES);

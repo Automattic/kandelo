@@ -1376,9 +1376,11 @@ function* instantiateSharedLibrarySteps(
       );
     }
     requirePassiveDataSegments(wasmBytes, name, "a process with page tables");
+    const rootedForm = pageTable.rooted?.root ? "root" : "member";
     instanceModuleBytes = instrumentSideModule(
       options.memoryInstrumenter,
       startlessModuleBytes!,
+      pageTable.rooted ? rootedForm : "tables",
     );
   }
   const module = instanceModuleBytes

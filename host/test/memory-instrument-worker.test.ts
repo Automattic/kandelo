@@ -28,7 +28,7 @@ describe("program rewrite in a real Node worker", () => {
   it("rewrites a marked program and records the hash of its plain form", async () => {
     const program = marked(readFileSync(resolve(import.meta.dirname, "../../abi/program-fixtures/v56/raw-fork.wasm")));
 
-    const rewritten = await rewriter().rewritten(program);
+    const rewritten = await rewriter().rewritten(program, "tables");
 
     expect(WebAssembly.Module.customSections(rewritten!.module, MEMORY_REWRITE_AT_EXEC_SECTION)).toEqual([]);
     expect(WebAssembly.Module.customSections(rewritten!.module, MEMORY_PLAIN_FORM_SECTION).map((section) => Buffer.from(section)))
@@ -38,6 +38,6 @@ describe("program rewrite in a real Node worker", () => {
   it("reports why the instrumenter refuses a marked program", async () => {
     const program = marked(Uint8Array.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]));
 
-    await expect(rewriter().rewritten(program)).rejects.toThrow(/memory instrumentation failed: /);
+    await expect(rewriter().rewritten(program, "tables")).rejects.toThrow(/memory instrumentation failed: /);
   });
 });

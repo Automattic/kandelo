@@ -25,6 +25,7 @@ const programs = [
     ],
   },
   { name: "moved", linkArgs: [], stdout: ["first=41 second=42 kept=1"] },
+  { name: "root-writes", linkArgs: [], stdout: ["parent good=4 kept=1"] },
   { name: "dumb-buffer", linkArgs: [], stdout: ["parent child=42 failed=0"] },
   { name: "framebuffer", linkArgs: [], stdout: ["parent child=42 failed=0"] },
   {

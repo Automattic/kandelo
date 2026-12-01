@@ -12,7 +12,7 @@ import { DeferredWorkerHandle } from "./deferred-worker-handle";
 import type { ThreadAllocation } from './thread-allocator';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
-import { ForkShareAddressSpace, type PageRun, type PageTableLocation } from "./fork-share-address-space";
+import { ForkShareAddressSpace, ROOT_FAULT_SYSCALL, STOP_QUIET, type PageRun, type PageTableLocation } from "./fork-share-address-space";
 import { captureProcessRead, processDataView, readProcessBytes, writeProcessBytes, borrowOrCopyProcessBytes,
   fillProcessBytes, checkProcessWriteRange, processMemoryByteLength, prepareProcessNativeObservationI32, isVirtualProcessAddressSpace,
   type CapturedProcessRead,
@@ -379,6 +379,7 @@ const VFS_IMAGE_HEADER_SIZE = 16;
 const FORK_STOP_INDEX = channelStopOffset(0) / 4;
 /** How long a fork waits for the running threads of its process to park. */
 const FORK_STOP_WAIT_MS = 10;
+const EVICT_GRACE_WAIT_MS = 5000;
 
 
 // WHY: callers already hold the KernelEntryGate token for the exact process
@@ -1757,6 +1758,8 @@ interface ChannelInfo {
   channelOffset: number;
   /** Legacy native-only view; virtual channels never expose a physical view. */
   i32View?: Int32Array;
+  /** True after the completion of an exit: the thread runs no more guest code. */
+  exited?: boolean;
   /** @deprecated Kept for compat — no longer used after relistenChannel simplification. */
   consecutiveSyscalls: number;
   /** True while this channel is being handled by handleSyscall or an async
@@ -10152,6 +10155,9 @@ export class CentralizedKernelWorker {
 
     const source = grouped?.source ?? options?.addressSpace
       ?? (options?.pageTable ? new ForkShareAddressSpace(memory, options.pageTable) : memory);
+    if (source instanceof ForkShareAddressSpace && source.location.rooted?.root) {
+      source.gracePeriod = (moved) => this.#evictGracePeriod(moved);
+    }
     if (grouped) {
       if (ptrWidth !== 4 || metadataPtrWidth !== 4 || options?.borrowedAddressSpace === true) {
         throw new Error("Grouped registration requires wasm32 and an owned image");
@@ -15070,6 +15076,7 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
   ): void {
+    if (this.#handleRootFault(channel)) return;
     if (!this.#captureChannelRequest(channel, entry)) return;
     if (this.#completeTerminalTeardownChannel(channel, entry)) return;
     if (this.handleExitedProcessChannel(channel, entry)) return;
@@ -19883,6 +19890,7 @@ export class CentralizedKernelWorker {
     }
     this.#releaseBlockingRetrySnapshot(channel, entry);
     this.#finishChannelRequest(channel);
+    if (exitHandshake !== false) channel.exited = true;
     const testHook = this.#scratchBoundaryTestHooks?.completeChannelRaw;
     if (testHook) {
       testHook(channel, retVal, errVal);
@@ -31743,6 +31751,62 @@ export class CentralizedKernelWorker {
       Atomics.notify(channel.i32View!, FORK_STOP_INDEX);
     }
     return child;
+  }
+
+  /**
+   * Serve the request of a root thread that stores to a shared page.
+   *
+   * WHY: the request uses the channel of the thread, outside any libc
+   * syscall. The thread restores the channel header after the completion,
+   * so this path writes the status word only.
+   */
+  #handleRootFault(channel: ChannelInfo): boolean {
+    const source = channel.source;
+    const words = channel.i32View;
+    if (!(source instanceof ForkShareAddressSpace) || !words) return false;
+    if (Atomics.load(words, CH_SYSCALL / 4) !== ROOT_FAULT_SYSCALL) return false;
+    source.rootFault(words[CH_ARGS / 4] >>> 0);
+    Atomics.store(words, CH_STATUS / 4, CH_COMPLETE);
+    Atomics.notify(words, CH_STATUS / 4);
+    this.relistenChannel(channel);
+    return true;
+  }
+
+  /**
+   * Wait until no thread of the processes of `moved` holds a translation
+   * that it loaded before this call: each thread has a pending syscall, has
+   * not started, or answers its stop words at its next poll.
+   */
+  #evictGracePeriod(moved: readonly ForkShareAddressSpace[]): void {
+    const running: ChannelInfo[] = [];
+    for (const registration of this.processes.values()) {
+      if (!moved.includes(registration.source as ForkShareAddressSpace)) continue;
+      for (const channel of registration.channels) {
+        if (channel.exited) continue;
+        if (Atomics.load(channel.i32View!, CH_STATUS / 4) === CH_PENDING) continue;
+        if (Atomics.load(channel.i32View!, FORK_STOP_INDEX + 1) === STOP_QUIET) continue;
+        running.push(channel);
+      }
+    }
+    if (running.length === 0) return;
+    const request = this.#forkStopRequest = this.#forkStopRequest % 0x7fffffff + 1;
+    for (const channel of running) Atomics.store(channel.i32View!, FORK_STOP_INDEX, request);
+    const deadline = performance.now() + EVICT_GRACE_WAIT_MS;
+    for (const channel of running) {
+      for (;;) {
+        if (Atomics.load(channel.i32View!, CH_STATUS / 4) === CH_PENDING) break;
+        const echo = Atomics.load(channel.i32View!, FORK_STOP_INDEX + 1);
+        if (echo === request || echo === STOP_QUIET) break;
+        if (performance.now() > deadline) {
+          throw new Error(`pid ${channel.pid} did not answer an evict request: status=${Atomics.load(channel.i32View!, CH_STATUS / 4)} syscall=${channel.i32View![CH_SYSCALL / 4]} request=${Atomics.load(channel.i32View!, FORK_STOP_INDEX)}/${request} echo=${echo} handling=${channel.handling}`);
+        }
+        Atomics.wait(channel.i32View!, FORK_STOP_INDEX + 1, echo, 1);
+      }
+    }
+    for (const channel of running) {
+      Atomics.store(channel.i32View!, FORK_STOP_INDEX, 0);
+      Atomics.notify(channel.i32View!, FORK_STOP_INDEX);
+    }
   }
 
   /**

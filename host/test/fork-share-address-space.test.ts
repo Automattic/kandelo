@@ -455,3 +455,92 @@ describe("ForkShareAddressSpace", () => {
     ]).toEqual([8 * PAGE, 4 * PAGE, 3 * PAGE - 8]);
   });
 });
+
+function rootedGroup() {
+  const memory = new WebAssembly.Memory({ initial: 16, maximum: 64, shared: true });
+  const groupBase = 4 * PAGE;
+  const root = new ForkShareAddressSpace(memory, {
+    table: groupBase + GROUP_HEADER_BYTES,
+    group: groupBase,
+    rooted: { root: true, maximumPages: 64 },
+  });
+  const graces: ForkShareAddressSpace[][] = [];
+  root.gracePeriod = (moved) => { graces.push([...moved]); };
+  return { memory, groupBase, root, graces };
+}
+
+describe("ForkShareAddressSpace of a rooted group", () => {
+  it("gives a fork child pages from the top of the memory down", () => {
+    const { memory, groupBase, root } = rootedGroup();
+
+    const foo = root.fork([{ page: 2, count: 2 }]);
+
+    expect(memory.buffer.byteLength).toBe(64 * PAGE);
+    expect(foo.location).toEqual({
+      table: 54 * PAGE,
+      group: groupBase,
+      rooted: { root: false, maximumPages: 64 },
+    });
+    expect(new Int32Array(memory.buffer)[groupBase / 4]).toBe(54);
+    foo.writeBytes(100, new Uint8Array([9]));
+    expect(foo.readable(100)).toBe(53 * PAGE + 100);
+  });
+
+  it("keeps a page of the root in place and moves each member to one copy", () => {
+    const { groupBase, memory, root, graces } = rootedGroup();
+    root.writeBytes(100, new Uint8Array([1]));
+    const foo = root.fork([{ page: 2, count: 2 }]);
+    const bar = root.fork([{ page: 2, count: 2 }]);
+
+    root.writeBytes(100, new Uint8Array([7]));
+
+    expect(root.readable(100)).toBe(100);
+    expect([foo.readable(100), bar.readable(100)]).toEqual([43 * PAGE + 100, 43 * PAGE + 100]);
+    expect([root, foo, bar].map((space) => space.readBytes(100, 1)[0])).toEqual([7, 1, 1]);
+    expect(graces).toEqual([[foo, bar]]);
+    const sharers = (groupBase + GROUP_SHARERS_OFFSET) / 4;
+    expect([0, 43].map((page) => new Int32Array(memory.buffer)[sharers + page])).toEqual([0, 1]);
+  });
+
+  it("holds the lock of the page and keeps its bytes until the grace period ends", () => {
+    const { memory, root } = rootedGroup();
+    root.writeBytes(100, new Uint8Array([1]));
+    const foo = root.fork([{ page: 2, count: 2 }]);
+    const seen: number[] = [];
+    root.gracePeriod = () => {
+      const words = new Int32Array(memory.buffer);
+      seen.push(
+        words[(root.location.table + PAGE_TABLE_BYTES) / 4] & 3,
+        foo.readable(100),
+        new Uint8Array(memory.buffer)[100],
+      );
+    };
+
+    root.writeBytes(100, new Uint8Array([7]));
+
+    expect(seen).toEqual([3, 53 * PAGE + 100, 1]);
+  });
+
+  it("starts no grace period for a member that has its own copy", () => {
+    const { root, graces } = rootedGroup();
+    const foo = root.fork([{ page: 2, count: 2 }]);
+    foo.writeBytes(100, new Uint8Array([9]));
+
+    root.writeBytes(100, new Uint8Array([7]));
+
+    expect(graces).toEqual([]);
+    expect(root.readable(100)).toBe(100);
+    expect([root.readBytes(100, 1)[0], foo.readBytes(100, 1)[0]]).toEqual([7, 9]);
+  });
+
+  it("refuses a growth of the root into the pages of a member", () => {
+    const { root } = rootedGroup();
+    root.fork([{ page: 2, count: 2 }]);
+
+    root.grow(54 * PAGE);
+
+    expect(root.byteLength).toBe(54 * PAGE);
+    expect(() => root.grow(55 * PAGE)).toThrow("fork group memory is full");
+    expect(root.byteLength).toBe(54 * PAGE);
+  });
+});

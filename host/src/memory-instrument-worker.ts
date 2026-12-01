@@ -1,8 +1,9 @@
-import { instrumentProgram } from "./memory-instrument.ts";
+import { instrumentProgram, type ProgramForm } from "./memory-instrument.ts";
 
 export interface ProgramRewriteRequest {
   instrumenter: WebAssembly.Module;
   program: ArrayBuffer;
+  form: ProgramForm;
 }
 
 export type ProgramRewriteResponse =
@@ -11,7 +12,7 @@ export type ProgramRewriteResponse =
 
 export function rewriteProgramInWorker(request: ProgramRewriteRequest): ProgramRewriteResponse {
   try {
-    const rewritten = instrumentProgram(request.instrumenter, new Uint8Array(request.program));
+    const rewritten = instrumentProgram(request.instrumenter, new Uint8Array(request.program), request.form);
     return { kind: "rewritten", program: rewritten.buffer as ArrayBuffer };
   } catch (error) {
     return { kind: "failure", detail: error instanceof Error ? error.message : String(error) };
