@@ -286,8 +286,9 @@ impl Driver {
             // The surface is live (its metadata answered), so libgbm could
             // not allocate a GPU frame for it. A kgpu GPU frame exists only
             // on a kgpu display machine; on any other the kernel's GPU BOs
-            // are the old stack's (Rust GPU slice 6 ruling H2). Said once,
-            // naming that boundary, rather than failing silently.
+            // are the old stack's (Rust GPU slice 6 ruling H2). Each such
+            // failed call says so in one line naming that boundary, rather
+            // than failing silently.
             _ => {
                 crate::diag(format_args!(
                     "eglCreateWindowSurface: the GBM surface has no kgpu frame ({}): kgpu windows draw only on a \
