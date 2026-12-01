@@ -21,13 +21,14 @@ const controls = (page: Page) => page.locator(".kdemo-surface-controls")
   .filter({ has: page.locator(".kdemo-surface-title", { hasText: /MODESET/ }) }).first();
 const presents = async (page: Page) => Number(await surface(page).getAttribute("data-kms-present-count") ?? 0);
 
-/** The sink canvas drawn into a 2D canvas (64 x 64), as RGBA bytes. */
-async function sinkPixels(canvas: Locator): Promise<number[]> {
-  return canvas.evaluate((element: HTMLCanvasElement) => {
-    const context = new OffscreenCanvas(64, 64).getContext("2d")!;
-    context.drawImage(element, 0, 0, 64, 64);
-    return Array.from(context.getImageData(0, 0, 64, 64).data);
-  });
+/** The sink canvas drawn into a 2D canvas (`size` x `size`), as RGBA
+ * bytes. 256 keeps a cursor or a highlighted button visible. */
+async function sinkPixels(canvas: Locator, size = 64): Promise<number[]> {
+  return canvas.evaluate((element: HTMLCanvasElement, size: number) => {
+    const context = new OffscreenCanvas(size, size).getContext("2d")!;
+    context.drawImage(element, 0, 0, size, size);
+    return Array.from(context.getImageData(0, 0, size, size).data);
+  }, size);
 }
 
 /** How many of the 64 x 64 pixels differ from the first by more than 8. */
@@ -103,24 +104,29 @@ const INPUTS: Record<string, Input> = {
     await expect(page.getByRole("button", { name: "Terminal", exact: true }))
       .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
   },
-  // The client's main menu highlights the entry under the pointer.
+  // A click on the main menu's Client Options entry opens its dialog. The
+  // menu sits at the mode's bottom right (kandelo-freeciv.spec.ts
+  // `menuPosition`), and the status line names the mode.
   freeciv: async (page, canvas) => {
     const before = await sinkPixels(canvas);
-    await expect.poll(async () => {
-      await sweep(page, canvas, 0.5, 0.3, 0.7);
-      await sweep(page, canvas, 0.6, 0.7, 0.3);
-      return changed(before, await sinkPixels(canvas));
-    }, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(4);
+    const [, w, h] = (await controls(page).innerText()).match(/(\d+)×(\d+)/)!;
+    const box = (await canvas.boundingBox())!;
+    const width = Number(w), height = Number(h);
+    await page.mouse.click(box.x + box.width * (width - 100) / width, box.y + box.height * (height - 55) / height);
+    await expect.poll(async () => changed(before, await sinkPixels(canvas)),
+      { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(16);
   },
-  // A click in the launcher's game list, and the pointer over its buttons.
+  // The pointer moves ScummVM's cursor and highlights the launcher's
+  // buttons under it; a click lands in the game list.
   scummvm: async (page, canvas) => {
-    const before = await sinkPixels(canvas);
+    const before = await sinkPixels(canvas, 256);
     const box = (await canvas.boundingBox())!;
     await expect.poll(async () => {
       await page.mouse.click(box.x + box.width * 0.4, box.y + box.height * 0.4);
       await sweep(page, canvas, 0.3, 0.75, 0.95);
-      return changed(before, await sinkPixels(canvas));
-    }, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(4);
+      await sweep(page, canvas, 0.6, 0.95, 0.75);
+      return changed(before, await sinkPixels(canvas, 256));
+    }, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThan(16);
   },
 };
 
@@ -150,16 +156,19 @@ for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
 
     // The surface controls name the kgpu presenter, and frames arrive.
     await expect(controls(page)).toBeVisible({ timeout: 240_000 });
-    await expect.poll(() => controls(page).innerText(), { timeout: 240_000 }).toMatch(/·\s*kgpu\b/);
+    await expect.poll(() => controls(page).innerText(), { timeout: 240_000 }).toMatch(/·\s*kgpu\b/i);
     const canvas = sinkCanvas(page);
     await expect(canvas).toBeVisible({ timeout: 60_000 });
     await expect.poll(() => presents(page), { timeout: 240_000 }).toBeGreaterThan(0);
     const first = await presents(page);
     const firstAt = Date.now();
-    // A still scene presents once (the presenter redraws only on change),
-    // so every program here animates or is driven: the count must rise.
-    await expect.poll(() => presents(page), { timeout: 30_000 }).toBeGreaterThanOrEqual(first + 30);
-    info.annotations.push({ type: "presents", description: `+30 in ${Date.now() - firstAt} ms` });
+    // The presenter redraws only on change, so a still scene (ScummVM's
+    // idle launcher) presents once; it must present again after its input
+    // (below). The animated programs must keep presenting.
+    if (profile !== "scummvm") {
+      await expect.poll(() => presents(page), { timeout: 30_000 }).toBeGreaterThanOrEqual(first + 30);
+      info.annotations.push({ type: "presents", description: `+30 in ${Date.now() - firstAt} ms` });
+    }
 
     // The sink canvas shows a picture, not one flat color.
     await expect.poll(async () => nonUniform(await sinkPixels(canvas)), { timeout: 60_000 }).toBeGreaterThan(16);
@@ -170,13 +179,17 @@ for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
     expect(await groupProcesses(page)).toBeGreaterThan(0);
     const workersBefore = gpuWorkers(page);
     info.annotations.push({ type: "gpu-workers-visible", description: String(workersBefore) });
+    console.log(`[kgpu-smoke] ${info.project.name} ${profile}: ${workersBefore} GPU worker(s) listed before the switch`);
 
     // One input it visibly acts on.
+    const beforeInput = await presents(page);
     await INPUTS[profile]!(page, sinkCanvas(page));
+    if (profile === "scummvm") expect(await presents(page)).toBeGreaterThan(beforeInput);
 
     // A machine switch retires the GPU worker with the machine.
     await switchToShell(page);
     if (workersBefore > 0) await expect.poll(() => gpuWorkers(page), { timeout: 30_000 }).toBe(0);
+    console.log(`[kgpu-smoke] ${info.project.name} ${profile}: ${gpuWorkers(page)} GPU worker(s) listed after the switch`);
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
