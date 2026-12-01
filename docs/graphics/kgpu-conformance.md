@@ -30,6 +30,37 @@ attempts (default 8).
 
 ## Current results
 
+### Slice 6: half-float textures and color buffers (Firefox only)
+
+Rust GPU slice 6 adds `GL_OES_texture_half_float`,
+`GL_OES_texture_half_float_linear` and `GL_EXT_color_buffer_half_float`
+(stream version 21; `docs/architecture.md`, "Half floats"). dEQP-GLES2
+`functional.texture`, `functional.fbo` and `capability.extensions` ran on
+Firefox 155 at `db9d6013e2` (25-case chunks, 1,765 cases), against the
+slice 4b Task 7 Firefox results for the same cases:
+
+| Families | Slice 4b P / F / NS / C | Slice 6 P / F / NS / C |
+|---|---|---|
+| `functional.texture`, `functional.fbo`, `capability.extensions` | 1,323 / 29 / 413 / 0 | 1,362 / 35 / 368 / 0 |
+
+- 45 cases that were NotSupported now pass: every half-float case of
+  `texture.specification` (`basic_teximage2d`, `basic_texsubimage2d` and
+  `texsubimage2d_empty_tex` for `rgba16f`, `rgb16f`, `la16f`, `l16f` and
+  `a16f`, 2D and cube, and 11 `random_teximage2d` cases) and four
+  `capability.extensions` cases, the three new extensions and
+  `GL_EXT_robustness`.
+- 6 cases that passed now fail:
+  `fbo.completeness.renderable.renderbuffer.{color0,depth,stencil}.{r16f,rg16f}`.
+  dEQP's shared format table makes `R16F` and `RG16F` valid renderbuffer
+  formats with `GL_EXT_color_buffer_half_float` alone; the extension says
+  to ignore them unless `GL_EXT_texture_rg` is supported, which the driver
+  does not expose, so `glRenderbufferStorage` answers `GL_INVALID_ENUM`.
+- Every other case has the slice 4b result. A first run at `0594be2526`
+  lost the context on RGB, luminance and alpha half-float images (WebGL 2
+  takes half floats only sized), which `db9d6013e2` fixed.
+
+Evidence: `.context/s6t2/` (summary and both runs' `cases.tsv`).
+
 ### Slice 5 Task 11: dEQP-EGL, and dEQP-GLES2 after the slice
 
 Run 2026-11-30 on Playwright headless Firefox 155.0, WebKit 26.6 and
