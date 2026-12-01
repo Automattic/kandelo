@@ -34,11 +34,21 @@ or page errors.
 | WebKit | pass | pass | pass | pass |
 | Chromium | pass | pass | pass | pass |
 
-- **Inputs.** modeset: a held drag splats dye. sdl2: Escape quits to the
-  terminal. Freeciv: a click on the main menu's Client Options entry
-  changes the frame. ScummVM: the pointer moves its cursor and highlights
-  the launcher's buttons. (The plan named a key opening a Freeciv dialog;
-  the click is the input used.)
+- **Inputs.** modeset: a held drag splats dye, checked after the startup
+  dye has faded (Task 4 review I2; before that fix the step passed
+  without input). sdl2: Escape quits to the terminal. Freeciv: a click on
+  the main menu's Options entry, aimed at its mode pixel through the
+  pane's published geometry, opens the Options dialog, whose titlebar is
+  checked the same way (review m2). ScummVM: the pointer moves its cursor
+  and highlights the launcher's buttons. (The plan named a key opening a
+  Freeciv dialog; the click is the input used.)
+- **Re-run after the Task 4 review fixes (slice 6 Task 5, 2026-12-01):**
+  4/4 on Firefox, WebKit and Chromium, on the rebuilt partial image. The
+  first re-run failed modeset's tightened step on WebKit (no dye after a
+  minute of dragging, with WebKit's pointer-lock denial toast); driving
+  the drag as `kandelo-modeset.spec.ts` does (focus, keep moving while
+  frames present, read a screenshot) passes. Which difference WebKit
+  needed was not isolated.
 - **Presents.** The presenter redraws only on change. modeset, sdl2 and
   Freeciv present at least 30 frames within 30 s of the first. ScummVM's
   idle launcher is a still scene and presents once, so it is held to
