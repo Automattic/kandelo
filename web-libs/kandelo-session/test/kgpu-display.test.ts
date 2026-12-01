@@ -95,14 +95,24 @@ describe("display_request_without_executor_fails_boot", () => {
     expect(construct).toHaveBeenCalledWith(null);
   });
   it("closes both ends when construction throws", () => {
-    let port1: MessagePort | undefined;
-    expect(() => constructMachineKernel(runtime, { gpuExecutorUrl: "/e.wasm", memoryGroup: true }, (kgpu) => {
-      port1 = kgpu!.gpuDisplay.port;
-      throw new Error("constructor refused");
-    })).toThrow("constructor refused");
-    const close = vi.spyOn(port1!, "close");
-    port1!.close();
-    expect(close).toHaveBeenCalled();
+    const close = vi.spyOn(MessagePort.prototype, "close");
+    try {
+      let port1: MessagePort | undefined;
+      expect(() => constructMachineKernel(runtime, { gpuExecutorUrl: "/e.wasm", memoryGroup: true }, (kgpu) => {
+        port1 = kgpu!.gpuDisplay.port;
+        throw new Error("constructor refused");
+      })).toThrow("constructor refused");
+      // Two closes, on two distinct ports: the kernel's end and the session's.
+      expect(close).toHaveBeenCalledTimes(2);
+      // Identity checks only: Node's MessagePort is circular, so a deep
+      // matcher's diff would recurse without end.
+      const closed = close.mock.contexts as MessagePort[];
+      expect(closed.every((port) => port instanceof MessagePort)).toBe(true);
+      expect(closed[0] !== closed[1]).toBe(true);
+      expect(closed.includes(port1!)).toBe(true);
+    } finally {
+      close.mockRestore();
+    }
   });
 });
 
