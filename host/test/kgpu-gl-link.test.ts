@@ -362,10 +362,20 @@ describe('kandelo-gl package (slice 6 H1)', () => {
     // review M1): inside an import's kind byte, inside a name, and a
     // section whose size runs past the end.
     const whole = moduleWithImports([['kernel', 'kernel_syscall'], ['kandelo.kgpu.v2', '__kandelo_kgpu_v2']]);
+    // An import section whose declared size matches the bytes present, so
+    // only the name and kind-byte guards can catch the cut (Task 2 review
+    // m2): one import whose field name claims 10 bytes and has 3, and one
+    // whose name is whole and whose kind byte is missing.
+    const header = whole.subarray(0, 8);
+    const typeSection = [1, 4, 1, 0x60, 0, 0];
+    const str = (s: string) => [s.length, ...new TextEncoder().encode(s)];
+    const imports = (body: number[]) => Uint8Array.from([...header, ...typeSection, 2, body.length, ...body]);
     const cuts: [string, Uint8Array][] = [
       ['kind', whole.subarray(0, whole.length - 2)],
       ['name', whole.subarray(0, whole.length - 6)],
       ['section', Uint8Array.from([...whole.subarray(0, 8), 2, 0x7f, 1])],
+      ['name-guard', imports([1, ...str('env'), 10, 0x61, 0x62, 0x63])],
+      ['kind-guard', imports([1, ...str('env'), ...str('f')])],
     ];
     for (const [name, bytes] of cuts) {
       const path = join(directory, `truncated-${name}.wasm`);
@@ -373,6 +383,8 @@ describe('kandelo-gl package (slice 6 H1)', () => {
       const r = spawnSync('python3', [join(root, 'scripts/check-kgpu-gl-imports.py'), path], { encoding: 'utf8' });
       expect(r.status, `${name}: ${r.stderr}`).toBe(2);
       expect(r.stderr, name).toMatch(/cannot check imports: /);
+      if (name === 'name-guard') expect(r.stderr).toMatch(/truncated name/);
+      if (name === 'kind-guard') expect(r.stderr).toMatch(/truncated module/);
       expect(r.stderr, name).not.toMatch(/Traceback/);
     }
   });
