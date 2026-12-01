@@ -34988,7 +34988,9 @@ libs = ["lib/libF3b.a"]
     /// Packages outside kandelo-gl's dependents, measured in both tests
     /// below: the SDL library the moved programs share, and the desktop
     /// programs that stay on the old stack until slice 7.
-    const NOT_KANDELO_GL_DEPENDENTS: &[&str] = &["sdl2", "sway", "foot"];
+    const NOT_KANDELO_GL_DEPENDENTS: &[&str] = &["sdl2", "sway", "foot", "scummvm"];
+    /// The packages slice 6 moves to kandelo-gl (ruling H1).
+    const KANDELO_GL_DEPENDENTS: &[&str] = &["graphics-cts-kgpu", "modeset", "sdl2-demo", "freeciv", "scummvm-static"];
 
     #[test]
     fn sysroot_key_unchanged() {
@@ -35011,8 +35013,8 @@ libs = ["lib/libF3b.a"]
             global_package_build_input_digests_for(root, GLOBAL_PACKAGE_TOOLCHAIN_INPUTS).unwrap()
                 .into_iter().map(|d| (d.label, d.digest)).collect()
         };
-        let packages = ["kandelo-gl", "graphics-cts-kgpu", NOT_KANDELO_GL_DEPENDENTS[0],
-            NOT_KANDELO_GL_DEPENDENTS[1], NOT_KANDELO_GL_DEPENDENTS[2]];
+        let packages: Vec<&str> = ["kandelo-gl", "graphics-cts-kgpu"].into_iter()
+            .chain(NOT_KANDELO_GL_DEPENDENTS.iter().copied()).collect();
         let digest_before = sysroot_digest(&tmp);
         let before = keys_in(&tmp, &packages);
         append_to(&tmp.join("scripts/kandelo-gl-sysroot.sh"), "\n# sysroot-key probe\n");
@@ -35038,15 +35040,41 @@ libs = ["lib/libF3b.a"]
         // own key computation; nothing is built.
         let tmp = checkout_copy_for_key_measurement("s6-driver-edit");
         let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
-        let packages = ["kandelo-gl", "graphics-cts-kgpu", NOT_KANDELO_GL_DEPENDENTS[0],
-            NOT_KANDELO_GL_DEPENDENTS[1], NOT_KANDELO_GL_DEPENDENTS[2]];
+        let packages: Vec<&str> = std::iter::once("kandelo-gl").chain(KANDELO_GL_DEPENDENTS.iter().copied())
+            .chain(NOT_KANDELO_GL_DEPENDENTS.iter().copied()).collect();
         let before = keys_in(&tmp, &packages);
         append_to(&tmp.join("crates/kandelo-gl/src/lib.rs"), "\n");
         let after = keys_in(&tmp, &packages);
         assert_ne!(before["kandelo-gl"], after["kandelo-gl"], "a driver edit must re-key kandelo-gl");
-        assert_ne!(before["graphics-cts-kgpu"], after["graphics-cts-kgpu"], "and its dependent");
+        for name in KANDELO_GL_DEPENDENTS {
+            assert_ne!(before[*name], after[*name], "{name} depends on kandelo-gl and must re-key");
+        }
         for name in NOT_KANDELO_GL_DEPENDENTS {
             assert_eq!(before[*name], after[*name], "{name} re-keyed on a driver edit");
+        }
+        drop(_repo_root);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scummvm_key_unchanged() {
+        // Rust GPU slice 6, ruling H7: scummvm-static moves to kandelo-gl
+        // in its own wrapper, and the plugin scummvm package, which shares
+        // ../scummvm/build-scummvm.sh, stays an old-stack program. Edits to
+        // the wrapper, the helper and the driver re-key scummvm-static and
+        // leave the plugin package's key where it was.
+        let tmp = checkout_copy_for_key_measurement("s6-scummvm-key");
+        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        let packages = ["scummvm", "scummvm-static"];
+        let mut before = keys_in(&tmp, &packages);
+        for path in ["packages/registry/scummvm-static/build-scummvm-static.sh", "scripts/kandelo-gl-sysroot.sh",
+            "crates/kandelo-gl/src/lib.rs"]
+        {
+            append_to(&tmp.join(path), "\n");
+            let after = keys_in(&tmp, &packages);
+            assert_eq!(before["scummvm"], after["scummvm"], "the plugin scummvm package re-keyed on {path}");
+            assert_ne!(before["scummvm-static"], after["scummvm-static"], "scummvm-static did not re-key on {path}");
+            before = after;
         }
         drop(_repo_root);
         let _ = fs::remove_dir_all(&tmp);
