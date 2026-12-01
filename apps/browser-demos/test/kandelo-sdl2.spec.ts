@@ -304,7 +304,16 @@ test("SDL's default cursor follows the pointer on the kgpu display", async ({ pa
     const at = { x: box.x + point.x, y: box.y + point.y };
     const around = () => square(at.x - 16, at.y - 16, 32);
     // Away from the point, then onto it: the cursor's pixels arrive there.
-    await page.mouse.move(at.x + 120, at.y + 120);
+    // The baseline is read only once the cursor is seen at the away point,
+    // so it holds no cursor pixels (Task 5 review m8): the shader keeps
+    // the background changing, so a stability poll cannot say so, but the
+    // arrow's tip arriving there can, and the cursor is in one place.
+    const away = { x: at.x + 120, y: at.y + 120 };
+    const aroundAway = () => square(away.x - 16, away.y - 16, 32);
+    const awayBefore = await aroundAway();
+    await page.mouse.move(away.x, away.y);
+    await expect.poll(async () => changes(awayBefore, await aroundAway())
+      .some(([x, y]) => Math.abs(x - 16) <= 1 && Math.abs(y - 16) <= 1), { timeout: 30_000 }).toBe(true);
     const without = await around();
     await page.mouse.move(at.x, at.y);
     let moved: [number, number][] = [];
