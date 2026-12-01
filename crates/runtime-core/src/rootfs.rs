@@ -4695,7 +4695,10 @@ where
 /// Whole-archive fetch and member inflation for ephemeral read/copy-on-write.
 /// Persistent reads use the separately bounded positioned archive path.
 /// Fetch/decode runs outside the store lock; partial or rejected fetches are
-/// not cached. These ephemeral buffers remain live until reset or rejection.
+/// not cached. These ephemeral buffers remain live until reset or rejection,
+/// except that a member materialized into its inode leaves the member cache
+/// ([`take_archive_member`]). A member that does not fit in memory fails
+/// with `ENOMEM` ([`crate::zip::extract`]).
 fn ensure_archive_member<F>(
     archive_id: u32,
     source_path: &[u8],
@@ -4933,16 +4936,51 @@ where
             if !crate::sdef::digest_accepts(&expected, &bytes) {
                 return Err(Errno::EIO);
             }
+            let data = take_archive_member(archive_id, &source_path, bytes)?;
             ROOTFS.with(|state| {
                 state.persistent_allocated_blocks = None;
                 if let Some(inode) = state.get_mut(idx) {
                     // Re-check: only convert if still a lazy member.
                     if matches!(inode.kind, InodeKind::LazyMember { .. }) {
-                        inode.kind = InodeKind::Regular(bytes.as_ref().clone());
+                        inode.kind = InodeKind::Regular(data);
                     }
                 }
             });
             Ok(())
+        }
+    }
+}
+
+/// Move a decoded member out of its archive's member cache, to become an
+/// inode's own bytes.
+///
+/// WHY a move and not a copy: once the inode holds the bytes, the cached
+/// copy serves nothing the inode does not, so keeping both doubled the
+/// kernel memory a materialized member costs (two 34.6 MB copies for a
+/// grouped `scummvm-static` image). The copy was also an infallible
+/// allocation, and in the kernel an allocation that cannot be served traps
+/// the whole instance instead of failing the read with `ENOMEM`. A member
+/// still shared elsewhere (never the case in the single-threaded kernel,
+/// but not assumed) is copied with a fallible reservation.
+fn take_archive_member(
+    archive_id: u32,
+    source_path: &[u8],
+    bytes: Arc<Vec<u8>>,
+) -> Result<Vec<u8>, Errno> {
+    ROOTFS.with(|state| {
+        if let Some(entry) = state.archives.get_mut(&archive_id) {
+            if entry.members.get(source_path).is_some_and(|cached| Arc::ptr_eq(cached, &bytes)) {
+                entry.members.remove(source_path);
+            }
+        }
+    });
+    match Arc::try_unwrap(bytes) {
+        Ok(data) => Ok(data),
+        Err(shared) => {
+            let mut data = Vec::new();
+            data.try_reserve_exact(shared.len()).map_err(|_| Errno::ENOMEM)?;
+            data.extend_from_slice(&shared);
+            Ok(data)
         }
     }
 }

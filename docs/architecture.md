@@ -4348,8 +4348,13 @@ bytes with `host_fetch_deferred(uri, ...)`; the host fetches the URI through
 its lazy transport (`buildRootfsLazyWiring`), answers `EAGAIN` while the fetch
 is in flight, and the guest's ordinary retry finishes the read once the bytes
 land. Ephemeral roots check an archive's digest before caching its whole body
-and extracted members in kernel memory, without eviction. Persistent roots use
-the bounded positioned path below. Archives may be sealed into atomic
+and extracted members in kernel memory, without eviction. A digest-declared
+member moves out of that cache into its file when the file is materialized,
+so one copy of the member stays resident, not two. When the kernel heap cannot
+hold the archive, the extracted member or the materialized file, the read
+fails with `ENOMEM`; the kernel survives and a later read can succeed once
+memory is free. Persistent roots use the bounded
+positioned path below. Archives may be sealed into atomic
 activation cohorts (`seal.rs`); the kernel verifies the cohort digests when it
 loads the image.
 
