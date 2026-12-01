@@ -19,7 +19,8 @@ import { useExchangeDrop } from "../app/exchange-drop";
 import { ExchangeDropOverlay, ExchangePickControl } from "../app/ExchangeToasts";
 import { useFittedCanvasStyle } from "./canvasFit";
 import { kmsStatusLabel } from "./kms-status";
-import { gpuDeviceNotice, type GpuDeviceState } from "../../../../../web-libs/kandelo-session/src/gpu-device-state";
+import { type GpuDeviceState } from "../../../../../web-libs/kandelo-session/src/gpu-device-state";
+import { GpuDeviceToast } from "./GpuDeviceToast";
 
 // modeset.c hardcodes 1920×1080 (CANVAS_W/CANVAS_H). The kernel-side
 // auto-attach resizes the OffscreenCanvas drawing buffer to match the
@@ -124,8 +125,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     setGpuState(host.getGpuDeviceState());
     return host.subscribeGpuDeviceState(setGpuState);
   }, [host]);
-  const [gpuRestartError, setGpuRestartError] = React.useState<string | null>(null);
-  const gpuNotice = gpuDeviceNotice(gpuState, () => host.restartGpu());
+  const restartGpu = React.useCallback(() => host.restartGpu(), [host]);
   // The flip counter tells a dock action when its replacement is drawing.
   const readPresentCount = React.useCallback(() => {
     const counters = handleRef.current?.stats;
@@ -581,20 +581,7 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
               : <>Waiting for the kernel to reach 'running'.</>}
           </div>
         )}
-        {gpuNotice && (
-          <div className="kdemo-toast" data-error={gpuNotice.action ? "true" : undefined}
-            data-testid="kms-gpu-state" role="status" aria-live="polite">
-            {gpuNotice.text}
-            {gpuNotice.action && (
-              <button type="button" data-testid="kms-gpu-restart" onClick={() => {
-                setGpuRestartError(null);
-                gpuNotice.action!.run().catch((err: unknown) =>
-                  setGpuRestartError(err instanceof Error ? err.message : String(err)));
-              }}>{gpuNotice.action.label}</button>
-            )}
-            {gpuRestartError && <> · restart failed: {gpuRestartError}</>}
-          </div>
-        )}
+        <GpuDeviceToast state={gpuState} restart={restartGpu} />
         {dockActions.toasts}
         {pointerLocked && (
           <div className="kdemo-toast kmodeset-pointer-hint" role="status" data-testid="kms-pointer-hint">
