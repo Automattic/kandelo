@@ -18,7 +18,7 @@ async function boot(page: Page) {
   await expect(terminal(page)).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 180_000 });
 }
 
-async function drop(page: Page, name: string, bytes: Uint8Array) {
+async function drop(page: Page, name: string, bytes: Uint8Array, target = ".kshell-surface, .kframebuffer-surface") {
   const transfer = await page.evaluateHandle(({ name, base64 }) => {
     const binary = atob(base64);
     const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
@@ -26,7 +26,7 @@ async function drop(page: Page, name: string, bytes: Uint8Array) {
     transfer.items.add(new File([bytes], name, { type: "application/octet-stream" }));
     return transfer;
   }, { name, base64: Buffer.from(bytes).toString("base64") });
-  const surface = page.locator(".kshell-surface, .kframebuffer-surface").first();
+  const surface = page.locator(target).first();
   await surface.dispatchEvent("dragover", { dataTransfer: transfer });
   await surface.dispatchEvent("drop", { dataTransfer: transfer });
   await transfer.dispose();
@@ -117,4 +117,28 @@ test("ScummVM identifies a ZIP using its own detection database @slow", async ({
     const badge = await page.locator(".kdemo-surface-badge").first().innerText();
     return Number(/(\d+) flips/i.exec(badge)?.[1] ?? 0);
   }, { timeout: 120_000 }).toBeGreaterThan(1);
+});
+
+test("a game ZIP dropped on the ScummVM computer fails visibly with ENOEXEC @slow", async ({ page, request }) => {
+  // Known gap until slice 8 (docs/architecture.md, "The game importer
+  // cannot tell a display machine"): the importer prefers the plugin
+  // engine, and on the ScummVM computer, a kgpu display machine, the
+  // display terminal launches it grouped (ruling H6). The plugin package
+  // has no grouped output, so its exec fails with ENOEXEC. Review focus 1
+  // asks for that one visible failure, never a hang or a blank pane: the
+  // launcher must hand over the display (slice 6 Task 8 fixed a stale
+  // owner that made this wait out a deadline instead).
+  test.setTimeout(600_000);
+  const response = await request.get("https://downloads.scummvm.org/frs/extras/Mystery%20House/MYSTHOUS.zip");
+  expect(response.ok()).toBe(true);
+  const archive = await response.body();
+  expect(createHash("sha256").update(archive).digest("hex")).toBe("ada412228a149394489b28c6c7f9ebab0722b52e04732fd0aa22949673cfa3a0");
+  await gotoMachineOrSkip(page, "scummvm");
+  await expect.poll(() => page.locator(".kmodeset-surface").first().getAttribute("data-kms-present-count").then(Number),
+    { timeout: 240_000 }).toBeGreaterThan(0);
+  await drop(page, "mystery.zip", archive, ".kmodeset-surface");
+  await expect.poll(() => batchStatus(page), { timeout: 240_000 }).toMatch(/^opened a terminal: scummvm /);
+  await expect(page.locator(".xterm-rows:visible").first())
+    .toContainText("/usr/libexec/scummvm: cannot execute binary file: Exec format error", { timeout: 120_000 });
+  await expect(page.locator(".xterm-rows:visible").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 30_000 });
 });
