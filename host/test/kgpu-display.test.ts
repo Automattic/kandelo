@@ -49,6 +49,7 @@ beforeAll(async () => {
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-kms-dumb', grouped(new URL('../../programs/kgpu-kms-dumb.c', import.meta.url)), 0o755);
+    fs.writeFile('/bin/kgpu-drop-master', grouped(new URL('./fixtures/kgpu-drop-master.c', import.meta.url)), 0o755);
     fs.writeFile('/bin/kgpu-park-signal', grouped(new URL('./fixtures/kgpu-park-signal.c', import.meta.url),
       [`-I${join(root, 'crates/kgpu-stream/include')}`]), 0o755);
     // EGL on GBM (slice 5 Task 9) and on Wayland (Task 10), as
@@ -276,8 +277,26 @@ describe('the presenter and the display sink (Task 8b)', () => {
     const r = await scenario('run-display', { sink: 'ack', displaySize: [800, 450], ownerTrace: true });
     expect(r.code, r.stdout).toBe(0);
     const stats = r.stats as number[];
-    expect((r.ownersSeen as number[]).some(pid => pid > 0), JSON.stringify(r.ownersSeen)).toBe(true);
+    expect((r.ownerChanges as { pid: number }[]).some(c => c.pid > 0), JSON.stringify(r.ownerChanges)).toBe(true);
     expect(stats[8], JSON.stringify(stats)).toBe(0);
+  }, 240_000);
+
+  it('display_owner_is_released_at_drop_master (Task 8 review minor 3)', async () => {
+    // A master that drops master and keeps running with no flip pending:
+    // the slot clears at the drop, about a second before the program
+    // exits, not at its exit and not at a vblank.
+    const r = await scenario('run-display', {
+      program: '/bin/kgpu-drop-master', sink: 'ack', displaySize: [800, 450], ownerTrace: true,
+    });
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.stdout).toContain('dropped');
+    const changes = r.ownerChanges as { pid: number; ms: number }[];
+    const detail = JSON.stringify({ changes, exitMs: r.exitMs });
+    const set = changes.findIndex(c => c.pid > 0);
+    expect(set, detail).toBeGreaterThanOrEqual(0);
+    const cleared = changes.slice(set).find(c => c.pid === 0);
+    expect(cleared, detail).toBeDefined();
+    expect((r.exitMs as number) - cleared!.ms, detail).toBeGreaterThan(500);
   }, 240_000);
 
   it('hidden_page_keeps_vblank_rate', async () => {

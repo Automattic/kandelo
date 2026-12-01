@@ -203,14 +203,25 @@ async function execute() {
       kernel.attachKmsStats(1, stats.buffer as SharedArrayBuffer);
     }
     // `ownerTrace`: sample stats slot 8 (the DRM master's pid) while the
-    // program runs, so a test can tell the slot was set before it cleared.
-    const ownersSeen: number[] = [];
-    const sampler = workerData.ownerTrace && stats
-      ? setInterval(() => { const pid = Atomics.load(stats!, 8); if (!ownersSeen.includes(pid)) ownersSeen.push(pid); }, 5)
-      : undefined;
+    // program runs. Each change is kept with its time from launch, and the
+    // exit's time too, so a test can tell when the slot was set and when
+    // it cleared.
+    const ownerChanges: { pid: number; ms: number }[] = [];
+    const started = performance.now();
+    const sample = () => {
+      const pid = Atomics.load(stats!, 8);
+      if (ownerChanges.at(-1)?.pid !== pid) ownerChanges.push({ pid, ms: performance.now() - started });
+    };
+    const sampler = workerData.ownerTrace && stats ? setInterval(sample, 5) : undefined;
     const p = await launch(...(workerData.args ?? []));
     result.code = await within(p.exited, 60_000, 'exit');
-    if (sampler) { clearInterval(sampler); result.ownersSeen = ownersSeen; }
+    if (sampler) {
+      const exitMs = performance.now() - started;
+      sample();
+      clearInterval(sampler);
+      result.ownerChanges = ownerChanges;
+      result.exitMs = exitMs;
+    }
     result.stdout = p.out();
     // A program that forks prints from each process; the launched one
     // first, then its children in pid order.
