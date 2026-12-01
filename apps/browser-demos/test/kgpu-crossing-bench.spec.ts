@@ -30,11 +30,18 @@ import { join, resolve } from 'node:path';
 import { resolveBinary } from '../../../host/src/binary-resolver';
 import { assertFreshGpuExecutor } from '../../../host/test/support/kgpu-executor-fresh';
 
-/** crates/kgpu-stream KGPU_STREAM_VERSION, which every hand-made stream
- * here carries; the executor refuses any other. Passed into the page. */
-const STREAM_VERSION = 20;
-
 const root = resolve(import.meta.dirname, '../../..');
+
+/** crates/kgpu-stream KGPU_STREAM_VERSION, which every hand-made stream
+ * here carries; the executor refuses any other. Read from the header
+ * `cargo xtask dump-abi` derives from the crate, so a version bump cannot
+ * leave the benchmarks stale. Passed into the page. */
+const STREAM_VERSION = (() => {
+    const header = readFileSync(join(root, 'crates/kgpu-stream/include/kandelo/kgpu_stream.h'), 'utf8');
+    const found = /#define KGPU_STREAM_VERSION \((0x[0-9a-f]+)u\)/.exec(header);
+    if (!found) throw new Error('kgpu_stream.h names no KGPU_STREAM_VERSION');
+    return Number(found[1]);
+})();
 const PAIRS = 10_000;
 const WARMUP = 3;
 const REPEATS = 20;
@@ -152,6 +159,10 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                     get_parameter: (pname: number, index: number) => backend.getParameter(pname >>> 0, index >>> 0),
                     clear: (ctx: number, mask: number) => backend.clear(ctx >>> 0, mask >>> 0),
                     read_pixels: () => -abi.ERRNO.EINVAL,
+                    // Executor interface 12: required renderer extensions
+                    // (`REQUIRED_EXTENSIONS`) are enabled by name.
+                    extension: (ptr: number, len: number) =>
+                        backend.extension(new TextDecoder().decode(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0).slice())) ? 1 : 0,
                     // The benchmark's streams use no textures.
                     create_texture: () => -abi.ERRNO.EINVAL,
                     destroy_texture: () => {},
@@ -733,7 +744,9 @@ self.postMessage('loaded');
         // (ruling G5), and the posted readback must not be it.
         new Uint8Array(groupMemory.buffer, DEST_AT, 64).fill(0xee);
         const clearLen = writeStream(STREAM_AT, [[3, [0x4000]]]);
-        const readLen = writeStream(READ_AT, [[3, [0x4000]], [4, [0, 0, 4, 4, 0]]]);
+        // ReadPixels: x, y, w, h, the read's type (UNSIGNED_BYTE, stream
+        // version 21), then the buffer.
+        const readLen = writeStream(READ_AT, [[3, [0x4000]], [4, [0, 0, 4, 4, 0x1401, 0]]]);
         const record = (kind: number, seqno: number, stream?: [number, number], write?: [number, number]) => {
             const size = abi.KGPU_SUBMISSION_HEADER_SIZE + (stream ? abi.KGPU_EXTENT_SIZE : 0)
                 + (write ? abi.KGPU_BUFFER_HEADER_SIZE + abi.KGPU_EXTENT_SIZE : 0);
