@@ -74,9 +74,10 @@ cmake --build "$build" --target deqp-gles2 deqp-egl --parallel "$build_jobs"
 # Each linked program reaches the GPU only through the Rust driver: its
 # imports are the kernel's, the C runtime's env imports, and the one
 # kandelo.kgpu.v2 entry point (the driver's interface since Rust GPU slice
-# 5), and no import names GL or EGL. kandelo.kgpu.v1 is refused too.
+# 5), and no import names GL or EGL. kandelo.kgpu.v1 is refused too, as
+# is any module the program-extension registry does not list.
 for program in "$build/modules/gles2/deqp-gles2.wasm" "$build/modules/egl/deqp-egl.wasm"; do
-python3 - "$program" <<'PY'
+python3 - "$program" "$repo_root/abi/program-extensions.json" <<'PY'
 import os
 import re
 import sys
@@ -127,7 +128,13 @@ while at < len(data):
             imports.append((module, field))
     at += size
 modules = {module for module, _ in imports}
-bad = sorted(modules - {"env", "kernel", "kandelo.kgpu.v2"})
+# Other registered program extensions (stat cache, stack, klog, memory
+# groups) are not GPU paths and may appear as the platform adds them;
+# every other kgpu version, and any unregistered module, is refused.
+import json
+registered = {e["module"] for e in json.load(open(sys.argv[2]))["extensions"]}
+allowed = {"env", "kernel", "kandelo.kgpu.v2"} | {m for m in registered if not m.startswith("kandelo.kgpu.")}
+bad = sorted(modules - allowed)
 gl = sorted(f"{m}.{f}" for m, f in imports if re.search(r"(^|[._])e?gl", f, re.I) and m != "kandelo.kgpu.v2")
 kgpu = sorted(f for m, f in imports if m == "kandelo.kgpu.v2")
 program = os.path.basename(sys.argv[1])
