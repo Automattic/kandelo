@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createWasmPosixKernelTestHarness, getKernelGraphicsAccess, WasmPosixKernel } from "../src/kernel";
+import { runCentralizedProgram } from "./centralized-test-helper";
+import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
+import { loggingGraphicsGl } from "./support/logging-graphics-gl";
 
 /**
  * The KMS GL canvas auto-attach must not depend on whether the DRM-master
@@ -383,4 +386,44 @@ it("creates a render-file context without granting another file's scanout author
   expect(claims).toBe(0);
   expect(kernel.kms.getMasterFileId()).toBe(1n);
   expect(kernel.kms.isMasterFile(binding.displayFileId)).toBe(false);
+});
+
+describe("old-stack GL and machine kinds (Rust GPU slice 6 ruling H10)", () => {
+  // The cases above drive the old stack's host GL directly; they are
+  // ordinary-machine behavior and take no display switch. A program that
+  // uses the old stack stays on an ordinary machine: on a kgpu display
+  // machine the kernel refuses its context with ENODEV and one diagnostic
+  // (slice 5 ruling G1; runtime-core `old_stack_gl_refused_on_display_machine`
+  // pins the ioctl), before the host GL is asked.
+  async function contextOn(kgpuDisplay: boolean) {
+    const { programPath, cleanup } = compileSdkFixture(new URL("./fixtures/old-stack-gl-context.c", import.meta.url),
+      ["-lEGL", "-lGLESv2", "-lgbm", "-ldrm"]);
+    try {
+      const { gl } = loggingGraphicsGl();
+      return await runCentralizedProgram({
+        programPath, argv: ["old-stack-gl-context"], kgpuDisplay, useDefaultRootfs: false,
+        onKernelReady(kernel, pid) { kernel.gl.attachCanvas(pid, { getContext: () => gl } as unknown as OffscreenCanvas); },
+      });
+    } finally { cleanup(); }
+  }
+
+  it("old_stack_gl_context_on_ordinary_machine", async () => {
+    const result = await contextOn(false);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toBe("display ok\ncontext ok\n");
+  }, 60_000);
+
+  it("old_stack_gl_refused_on_display_machine", async () => {
+    const result = await contextOn(true);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    const lines = result.stdout.split("\n");
+    expect(lines[0]).toBe("display ok");
+    // The context is refused, never half made: EGL_BAD_ALLOC, and errno
+    // is the kernel's ENODEV (19).
+    expect(lines[1]).toBe("context refused 0x3003 errno 19");
+    // One kernel diagnostic names the boundary.
+    const named = lines.filter(line => line.startsWith("kmsg ")
+      && line.endsWith("kandelo: old-stack GL is not served on a kgpu display machine (pid 100)"));
+    expect(named, result.stdout).toHaveLength(1);
+  }, 60_000);
 });

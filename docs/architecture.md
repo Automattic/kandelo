@@ -8814,6 +8814,27 @@ presenter ever sees a kgpu BO.
   `kms_dumb_flips_at_the_gpu_workers_vblanks` (`programs/kgpu-kms-dumb.c`),
   `flip_completes_while_device_down` and
   `vblank_scheduler_skips_raf_on_webkit`.
+- **The KMS test suites on a display machine (slice 6 ruling H10).**
+  `KANDELO_TEST_KGPU_DISPLAY=1`, or a test's `kgpuDisplay: true`, makes
+  the shared Node test helper (`host/test/centralized-test-helper.ts`)
+  boot a display machine with a memory group and run each wasm32 test
+  program, and each of its exec targets, grouped: the SDK translator
+  converts them as the resolver makes a package's `shared_memory_from`
+  output, and the image holds every target's grouped module at the path
+  the shell composer uses. The GPU worker then has the group's backing,
+  so its vblanks complete the programs' flips; a display run whose worker
+  was refused for want of that backing fails. The `dri-kms-*` and other
+  `dri-*` suites pass that way. Two kinds of program keep an ordinary
+  machine: wasm64 programs (memory groups and kgpu are memory32 only),
+  and old-stack GL programs, which a display machine refuses.
+  `vblanks_from_live_gpu_worker` (`dri-kms-pageflip.test.ts`) pins the
+  source: 60 flips of `programs/kgpu-kms-dumb.c` complete while one GPU
+  worker runs with no reset, and their median interval per vblank is
+  within 0.5 ms of 60 Hz. `old_stack_gl_refused_on_display_machine`
+  (`dri-kms-gl-attach-ordering.test.ts`) pins G1's refusal end to end: an
+  old-stack `eglCreateContext` fails with `EGL_BAD_ALLOC`, errno `ENODEV`,
+  and one kernel log record. The same program makes its context on an
+  ordinary machine.
 
 ### The presenter and the display sink
 
@@ -10214,11 +10235,6 @@ develop merge
 - **A CPU scanout without group storage is black.** A display machine's
   CPU scanout whose BO has no memory-group storage names no buffer, so
   the presenter shows black for it.
-- **A live GPU worker needs a memory-group program.** The worker needs
-  the machine's memory-group backing, so a display machine running only
-  ordinary modules (the `dri-kms-*` tests with
-  `KANDELO_TEST_KGPU_DISPLAY=1`) keeps its device down and completes
-  flips from the down-mode timer, presenting nothing.
 
 ## Signal Subsystem
 
