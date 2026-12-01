@@ -1525,6 +1525,12 @@ fn texture_regions_and_copies_past_the_limits_fault() {
         ("copy-sub from a luminance buffer", Box::new(move |e| {
             e.texture_copy_sub(&pairs(tex::LUMINANCE, tex::UNSIGNED_BYTE, tex::LUMINANCE, tex::UNSIGNED_BYTE)).unwrap()
         })),
+        ("copy-sub into half floats", Box::new(move |e| {
+            e.texture_copy_sub(&pairs(tex::RGBA, tex::HALF_FLOAT_OES, tex::RGBA, tex::UNSIGNED_BYTE)).unwrap()
+        })),
+        ("copy-sub from half floats", Box::new(move |e| {
+            e.texture_copy_sub(&pairs(tex::RGBA, tex::UNSIGNED_BYTE, tex::RGBA, tex::HALF_FLOAT_OES)).unwrap()
+        })),
     ];
     for (what, last) in &cases {
         assert_eq!(outcome(last.as_ref()), faulted, "{what}: faults before anything runs");

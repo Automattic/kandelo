@@ -829,6 +829,10 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
                 || tex::bytes_per_pixel(t.format, t.type_).is_none()
                 || tex::bytes_per_pixel(t.source_format, t.source_type).is_none()
                 || !matches!(t.source_format, tex::RGB | tex::RGBA)
+                // The driver copies no half floats (Known gaps), and the
+                // copy steps would hand WebGL the unlowered type.
+                || t.type_ == tex::HALF_FLOAT_OES
+                || t.source_type == tex::HALF_FLOAT_OES
             {
                 return Err(EINVAL);
             }
