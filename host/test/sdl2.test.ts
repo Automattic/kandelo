@@ -1,61 +1,60 @@
 /**
- * Node has no GLES renderer (D-37). Exercise the ordinary SDL playground's
- * clean refusal at EGL admission; a headless fake cannot validate its editor,
- * shaders or rendered audio. Real rendering lives in kandelo-sdl2.spec.ts,
- * and sdl2-editor-unit.test.ts retains the native editor-logic checks.
+ * Node has no WebGL 2 of its own (D-37), so a Node kgpu display machine
+ * without an embedder's renderer factory has no renderer. Exercise the SDL
+ * playground's clean refusal at EGL admission there: the package's grouped
+ * output (Rust GPU slice 6 Task 2a, ruling H1), launched as the app
+ * launches it, initializes SDL, then kandelo-gl's eglInitialize finds no
+ * renderer (kgpu answers -ENODEV) and SDL fails window creation before
+ * the editor starts. A headless fake cannot validate the editor, shaders
+ * or rendered audio; host/test/kgpu-demos.test.ts runs the playground to
+ * its first frame over the WebGL 2 double, kandelo-sdl2.spec.ts renders it
+ * in browsers, and sdl2-editor-unit.test.ts keeps the native editor-logic
+ * checks.
  */
 import { expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
+import { sharedMemoryProgramPath } from "../src/shared-memory-program";
+import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
 
 it("SDL2 playground reports the Node renderer boundary before editor startup", async () => {
-  let callbackStdout = "", callbackStderr = "";
-  const jobId = "sdl2-node-renderer-boundary";
+  const ordinary = new Uint8Array(readFileSync(resolveBinary("programs/sdl2-demo/sdl2.wasm")));
+  const archive = new Uint8Array(readFileSync(resolveBinary("programs/sdl2-demo/sdl2-shared.zip")));
+  const [entry] = parseZipCentralDirectory(archive);
+  const fs = KandeloImageFs.create();
+  for (const path of ["/tmp", "/usr", "/usr/bin"]) fs.mkdir(path, 0o755);
+  fs.writeFile("/usr/bin/sdl2", ordinary, 0o755);
+  const variant = sharedMemoryProgramPath(createHash("sha256").update(ordinary).digest("hex"));
+  ensureDirRecursive(fs, variant.slice(0, variant.lastIndexOf("/")));
+  fs.writeFile(variant, extractZipEntry(archive, entry!), 0o755);
+  const rootfsImage = await fs.saveImage(); fs.reset();
+
+  let stdout = "", stderr = "";
   const diagnostics: string[] = [];
   const host = new NodeKernelHost({
-    onStdout: (_pid, bytes) => { callbackStdout += new TextDecoder().decode(bytes); },
-    onStderr: (_pid, bytes) => { callbackStderr += new TextDecoder().decode(bytes); },
+    rootfsImage, maxPages: 16384, kernelMaxPages: 1024,
+    experimentalMemoryGroup: { maximumPages: 16384 },
+    kgpuDisplay: {},
+    onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+    onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
   });
   try {
-    await host.init();
+    await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
     host.setInputCanvasDims(1280, 720);
-    const bytes = readFileSync(resolveBinary("programs/sdl2.wasm"));
-    const code = await host.spawn(
-      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-      ["sdl2"],
-      { ownedJob: { id: jobId, timeoutMs: 15_000 } },
-    );
-    // Owned commands isolate output from interactive callbacks. Observe the
-    // family's retirement before reading/releasing its retained output slot.
-    await expect.poll(async () => {
-      const read = await host.readOwnedJob(jobId, 0, 65536);
-      if (read.expired) throw new Error("SDL boundary output expired");
-      return read.terminationObserved;
-    }, { timeout: 15_000, interval: 20 }).toBe(true);
-    const output = await host.readOwnedJob(jobId, 0, 65536);
-    if (output.expired) throw new Error("SDL boundary output expired");
-    expect(output.status).toBe("completed");
-    expect(output.exitCode).toBe(code);
-    expect(callbackStdout).toBe("");
-    expect(callbackStderr).toBe("");
-    const decode = (stream: "stdout" | "stderr") => {
-      const decoder = new TextDecoder();
-      let text = "";
-      for (const chunk of output.chunks) {
-        if (chunk.stream === stream) text += decoder.decode(chunk.bytes, { stream: true });
-      }
-      return text + decoder.decode();
-    };
-    const stdout = decode("stdout"), stderr = decode("stderr");
+    const { exit } = await host.spawnFromVfs("/usr/bin/sdl2", ["sdl2"], { executionBackend: "memory-group" });
+    const code = await exit;
     expect(code, `${stdout}\n${stderr}`).toBe(1);
     expect(stdout).toContain("sdl2: SDL_Init OK");
-    expect(stderr).toContain("eglInitialize: no GLES renderer is available on this host");
-    expect(stderr).toContain("FAIL: SDL_CreateWindow: Can't load EGL/GL library on window creation.");
+    expect(stderr).toContain("FAIL: SDL_CreateWindow: ");
     expect(stdout).not.toContain("sdl2: editor loaded");
     expect(stdout).not.toContain("sdl2: OK frames=");
+    // No renderer: no GPU worker was ever started.
+    expect(await host.getGpuStatus()).toMatchObject({ workersStarted: 0 });
     expect(diagnostics).toEqual([]);
-    await host.releaseOwnedJob(jobId);
   } finally { await host.destroy(); }
-}, 30_000);
+}, 60_000);

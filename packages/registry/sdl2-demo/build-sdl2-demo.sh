@@ -27,18 +27,24 @@ if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]
 fi
 
 # The resolver builds the sdl2 library first (depends_on) and hands its
-# staged prefix over; libgbm / libdrm / libEGL / libGLESv2 are sysroot
-# libraries scripts/build-musl.sh installs.
+# staged prefix over; libgbm and libdrm are sysroot libraries
+# scripts/build-musl.sh installs. libEGL and libGLESv2 are the kandelo-gl
+# dependency's.
 SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?WASM_POSIX_DEP_SDL2_DIR must name the staged sdl2 prefix (resolve sdl2-demo through cargo xtask build-deps)}"
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+# The private sysroot is this build's own copy of the SDK sysroot, with
+# kandelo-gl's libEGL.a and libGLESv2.a in place of the old-stack ones
+# (scripts/kandelo-gl-sysroot.sh, Rust GPU slice 6 ruling H1), so every
+# GL and EGL symbol, the program's and libSDL2's, can only come from the
+# Rust driver.
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/kandelo-gl-sysroot.sh"
+kandelo_package_use_kandelo_gl sdl2-demo
 
 if [ ! -f "$WASM_POSIX_SYSROOT/lib/libdrm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libEGL.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libGLESv2.a" ]; then
-    echo "ERROR: DRI/EGL/GLES sysroot libraries are missing." >&2
+   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ]; then
+    echo "ERROR: DRI sysroot libraries are missing." >&2
     echo "Run: scripts/dev-shell.sh bash scripts/build-musl.sh" >&2
     exit 1
 fi
@@ -102,6 +108,11 @@ wasm32posix-cc \
     $PKG_LIBS \
     -lm \
     -o "$OUT_BIN"
+
+# The program reaches the GPU only through the Rust driver: one
+# kandelo.kgpu.v2 import, no GL or EGL import, and no other module but
+# registered program extensions (ruling H1).
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$OUT_BIN"
 
 cd "$REPO_ROOT"
 source "$REPO_ROOT/scripts/install-local-binary.sh"

@@ -528,7 +528,7 @@ export const SHELL_LAZY_BINARY_SPECS = [
   {
     id: "sdl2",
     dependency: "sdl2-demo",
-    resolverPath: "programs/sdl2.wasm",
+    resolverPath: "programs/sdl2-demo/sdl2.wasm",
     vfsPath: "/usr/bin/sdl2", symlinks: [],
   },
   // fbDOOM's engine, its launch wrapper (/usr/bin/fbdoom), the machine command
@@ -538,7 +538,7 @@ export const SHELL_LAZY_BINARY_SPECS = [
   { id: "doom-launch", dependency: "fbdoom", resolverPath: "programs/fbdoom/doom-launch", vfsPath: "/usr/bin/doom-launch", symlinks: [], mode: 0o755 },
   { id: "doom-activity", dependency: "fbdoom", resolverPath: "programs/fbdoom/doom-activity", vfsPath: "/usr/bin/doom-activity", symlinks: [], mode: 0o755 },
   { id: "doom-load-wad", dependency: "fbdoom", resolverPath: "programs/fbdoom/doom-load-wad", vfsPath: "/usr/libexec/kandelo/doom-load-wad", symlinks: [], mode: 0o755 },
-  { id: "modeset", resolverPath: "programs/modeset.wasm", vfsPath: "/usr/bin/modeset", symlinks: [] },
+  { id: "modeset", resolverPath: "programs/modeset/modeset.wasm", vfsPath: "/usr/bin/modeset", symlinks: [] },
   {
     id: "espeak-ng",
     resolverPath: "programs/espeak-ng/espeak-ng.wasm",

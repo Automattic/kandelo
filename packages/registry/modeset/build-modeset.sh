@@ -25,13 +25,18 @@ if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]
 fi
 
 source "$REPO_ROOT/sdk/activate.sh"
-export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+# The private sysroot is this build's own copy of the SDK sysroot, with
+# kandelo-gl's libEGL.a and libGLESv2.a in place of the old-stack ones
+# (scripts/kandelo-gl-sysroot.sh, Rust GPU slice 6 ruling H1), so every
+# GL and EGL symbol can only come from the Rust driver. libgbm and libdrm
+# are the SDK sysroot's.
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/kandelo-gl-sysroot.sh"
+kandelo_package_use_kandelo_gl modeset
 
 if [ ! -f "$WASM_POSIX_SYSROOT/lib/libdrm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libEGL.a" ] ||
-   [ ! -f "$WASM_POSIX_SYSROOT/lib/libGLESv2.a" ]; then
-    echo "ERROR: DRI/EGL/GLES sysroot libraries are missing." >&2
+   [ ! -f "$WASM_POSIX_SYSROOT/lib/libgbm.a" ]; then
+    echo "ERROR: DRI sysroot libraries are missing." >&2
     echo "Run: scripts/dev-shell.sh bash scripts/build-musl.sh" >&2
     exit 1
 fi
@@ -52,6 +57,11 @@ wasm32posix-cc \
     $PKG_LIBS \
     -lm \
     -o "$OUT_BIN"
+
+# The program reaches the GPU only through the Rust driver: one
+# kandelo.kgpu.v2 import, no GL or EGL import, and no other module but
+# registered program extensions (ruling H1).
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$OUT_BIN"
 
 cd "$REPO_ROOT"
 source "$REPO_ROOT/scripts/install-local-binary.sh"

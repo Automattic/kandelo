@@ -1,0 +1,223 @@
+// The modeset and SDL2 playground packages on kandelo-gl (Rust GPU slice 6
+// Task 2a, rulings H1 and H2), on a Node kgpu display machine whose GPU
+// worker renders with the WebGL 2 test double, as an embedder's factory
+// supplies one (host/test/kgpu-host.test.ts).
+//
+// The machine is built the way the app builds one: the ordinary package
+// output at its guest path, the package's grouped output where the shell
+// composer installs it (sharedMemoryProgramPath(sha256(ordinary))), and
+// the launch by path with executionBackend "memory-group". The programs
+// are the packages' own outputs, never converted in the test, so a recipe
+// that did not move a program to kandelo-gl fails here.
+//
+// What Node cannot show: pixels (the double rasterizes only trivial
+// programs, so the presenter's frames carry no bitmap) and the device's
+// pinned frames, which NodeKernelHost does not expose; kgpu-host.test.ts
+// pins those on the kernel worker directly. The browser specs show the
+// pixels (slice 6 Task 4).
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
+import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
+import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
+import { resolveBinary } from '../src/binary-resolver';
+import { NodeKernelHost } from '../src/node-kernel-host';
+import { sharedMemoryProgramPath } from '../src/shared-memory-program';
+import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
+import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
+
+const root = resolve(import.meta.dirname, '../..');
+const SIGTERM = 15;
+const EV_SYN = 0, EV_KEY = 1, SYN_REPORT = 0, KEY_ESC = 1;
+/** The presenter's stats slots (kernel-worker.ts `#kgpuFrameStats` and
+ * `#afterDisplayVblank`): frames presented, KMS commits, presenter id. */
+const FRAMES = 0, COMMITS = 5, PRESENTER = 7, KGPU_PRESENTER = 4;
+
+let directory: string, rootfsImage: Uint8Array;
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+/** A package's ordinary output and its grouped output (the `-shared.zip`
+ * the resolver derives with the SDK translator, holding `program.wasm`). */
+function packageProgram(ordinaryPath: string, sharedPath: string): { ordinary: Uint8Array; grouped: Uint8Array } {
+  const ordinary = new Uint8Array(readFileSync(resolveBinary(ordinaryPath)));
+  const archive = new Uint8Array(readFileSync(resolveBinary(sharedPath)));
+  const entries = parseZipCentralDirectory(archive);
+  expect(entries.map(entry => entry.fileName)).toEqual(['program.wasm']);
+  return { ordinary, grouped: extractZipEntry(archive, entries[0]!) };
+}
+
+beforeAll(async () => {
+  assertFreshGpuExecutor(root);
+  mkdirSync(join(root, '.scratch'), { recursive: true });
+  directory = mkdtempSync(join(root, '.scratch/kgpu-demos-'));
+  const fs = KandeloImageFs.create();
+  try {
+    for (const path of ['/tmp', '/usr', '/usr/bin']) fs.mkdir(path, path === '/tmp' ? 0o1777 : 0o755);
+    for (const [guest, ordinaryPath, sharedPath] of [
+      ['/usr/bin/modeset', 'programs/modeset/modeset.wasm', 'programs/modeset/modeset-shared.zip'],
+      ['/usr/bin/sdl2', 'programs/sdl2-demo/sdl2.wasm', 'programs/sdl2-demo/sdl2-shared.zip'],
+    ] as const) {
+      const { ordinary, grouped } = packageProgram(ordinaryPath, sharedPath);
+      fs.writeFile(guest, ordinary, 0o755);
+      const variant = sharedMemoryProgramPath(sha256(ordinary));
+      ensureDirRecursive(fs, variant.slice(0, variant.lastIndexOf('/')));
+      fs.writeFile(variant, grouped, 0o755);
+    }
+    rootfsImage = await fs.saveImage();
+  } finally { fs.reset(); }
+}, 300_000);
+afterAll(() => { if (directory) rmSync(directory, { recursive: true, force: true }); });
+
+interface Machine {
+  host: NodeKernelHost;
+  stats: Int32Array;
+  stdout: () => string;
+  stderr: () => string;
+  diagnostics: string[];
+  /** Frames the presenter relayed to the display port (display machines). */
+  sinkFrames: number[];
+  /** Settles when the display port's far end closes. */
+  sinkClosed: Promise<void> | null;
+}
+
+/** A Node machine with a memory group and the WebGL 2 double; `display`
+ * makes it a kgpu display machine whose presenter relays to a port this
+ * test acknowledges, as `attachKgpuDisplaySink` does. */
+async function machine(display: boolean): Promise<Machine> {
+  let stdout = '', stderr = '';
+  const diagnostics: string[] = [], sinkFrames: number[] = [];
+  let port: NodeMessagePort | undefined, sinkClosed: Promise<void> | null = null;
+  if (display) {
+    const channel = new MessageChannel();
+    port = channel.port1;
+    sinkClosed = new Promise(resolve => channel.port2.once('close', () => resolve()));
+    channel.port2.on('message', (m: { sequence: number }) => {
+      sinkFrames.push(m.sequence);
+      channel.port2.postMessage({ type: 'frame-ack', sequence: m.sequence });
+    });
+    channel.port2.unref();
+  }
+  const host = new NodeKernelHost({
+    rootfsImage, maxPages: 16384, kernelMaxPages: 1024,
+    experimentalMemoryGroup: { maximumPages: 16384 },
+    kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
+    ...(display ? { kgpuDisplay: { port: port as unknown as MessagePort } } : {}),
+    onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+    onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    onHostDiagnostic: event => diagnostics.push(event.message),
+  });
+  await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+  const sab = new SharedArrayBuffer(64);
+  host.kmsSetDisplaySize(1, 640, 480);
+  host.kmsAttachStats(1, sab);
+  return { host, stats: new Int32Array(sab), stdout: () => stdout, stderr: () => stderr, diagnostics, sinkFrames, sinkClosed };
+}
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+/** Waits for `ready()`, failing with `detail()` at the deadline. */
+async function until(ready: () => boolean, ms: number, detail: () => string): Promise<void> {
+  for (const deadline = Date.now() + ms; !ready();) {
+    if (Date.now() > deadline) throw Error(`timed out: ${detail()}`);
+    await sleep(20);
+  }
+}
+const within = <T>(promise: Promise<T>, ms: number, what: string) => Promise.race([promise,
+  sleep(ms).then((): never => { throw Error(`${what} did not happen within ${ms} ms`); })]);
+
+describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () => {
+  it('modeset_presents_on_kgpu_display', async () => {
+    const m = await machine(true);
+    try {
+      const { pid, exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset'], { executionBackend: 'memory-group' });
+      const detail = () => JSON.stringify({ stats: [...m.stats], frames: m.sinkFrames.length, stderr: m.stderr(), diagnostics: m.diagnostics });
+      // A group member: the launch is the grouped output, not a fallback.
+      expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
+      // 30 KMS commits (a modeset, then page flips each completed at a
+      // GPU worker vblank), each frame drawn by kandelo-gl into a kgpu BO
+      // and presented by the kgpu presenter (stats slot 7).
+      await until(() => Atomics.load(m.stats, COMMITS) >= 30, 180_000, detail);
+      expect(Atomics.load(m.stats, PRESENTER), detail()).toBe(KGPU_PRESENTER);
+      expect(Atomics.load(m.stats, FRAMES), detail()).toBeGreaterThan(0);
+      expect(m.sinkFrames.length, detail()).toBeGreaterThan(0);
+      expect(m.stderr()).toContain('fluid: simulation ready');
+      expect(m.stderr()).toContain('fluid: modesetting rendered front');
+      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', workersStarted: 1, resets: 0 });
+      // It runs until it is killed.
+      expect(await m.host.signalProcess(pid, SIGTERM)).toBe(true);
+      await within(exit, 30_000, 'modeset exit after SIGTERM');
+      // Retirement follows the exit's publication: the group empties.
+      await expect.poll(async () => {
+        const usage = await m.host.getMemoryGroupUsage();
+        return [usage?.admission.processes, usage?.admission.tasks, usage?.admission.images];
+      }, { timeout: 10_000, interval: 50 }).toEqual([0, 0, 0]);
+      expect(m.diagnostics).toEqual([]);
+    } finally {
+      await m.host.destroy();
+    }
+    // Destroying the machine retires its GPU worker, which owned the
+    // display port's near end.
+    await within(m.sinkClosed!, 10_000, 'display port close at machine destroy');
+  }, 300_000);
+
+  it('sdl2_first_swap_and_escape', async () => {
+    const m = await machine(true);
+    try {
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/sdl2', ['sdl2'], { executionBackend: 'memory-group' });
+      const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout(), stderr: m.stderr(), diagnostics: m.diagnostics });
+      // SDL's KMSDRM video driver, its EGL window on kandelo-gl, and the
+      // first eglSwapBuffers presented through KMS.
+      await until(() => Atomics.load(m.stats, FRAMES) > 0 && m.stdout().includes('sdl2: editor loaded'), 180_000, detail);
+      expect(Atomics.load(m.stats, PRESENTER), detail()).toBe(KGPU_PRESENTER);
+      expect(m.stdout()).toContain('sdl2: SDL_Init OK (video=KMSDRM');
+      // ESC on the evdev keyboard ends the playground cleanly.
+      m.host.injectInputEventBatch([
+        { device: 0, ev_type: EV_KEY, code: KEY_ESC, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+      m.host.injectInputEventBatch([
+        { device: 0, ev_type: EV_KEY, code: KEY_ESC, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+      expect(await within(exit, 60_000, 'sdl2 exit after ESC'), detail()).toBe(0);
+      expect(m.stdout()).toMatch(/sdl2: OK frames=\d+ elapsed=\d+ ms exit=esc/);
+      expect(m.diagnostics).toEqual([]);
+    } finally {
+      await m.host.destroy();
+    }
+  }, 300_000);
+
+  it('ordinary_output_fails_loudly', async () => {
+    // Ruling H2: the ordinary output's GL reaches only kandelo.kgpu.v2,
+    // which answers a task outside a memory group -EOPNOTSUPP. EGL stays
+    // uninitialized, the program says so and exits nonzero: no fallback,
+    // no frame.
+    const m = await machine(true);
+    try {
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset'], { executionBackend: 'ordinary' });
+      const code = await within(exit, 60_000, 'ordinary modeset exit');
+      expect(code, m.stderr()).not.toBe(0);
+      expect(m.stderr()).toContain('fluid: eglInitialize failed (EGL error 0x3001)');
+      expect(m.stderr()).not.toContain('fluid: simulation ready');
+      expect(Atomics.load(m.stats, FRAMES)).toBe(0);
+      expect(await m.host.getGpuStatus()).toMatchObject({ workersStarted: 0 });
+    } finally {
+      await m.host.destroy();
+    }
+  }, 120_000);
+
+  it('grouped_on_old_machine_loses_context', async () => {
+    // Ruling H2: a group machine that is not a kgpu display machine keeps
+    // the old GPU tier, so the GBM surface's frames are not kgpu BOs and
+    // the driver cannot render into them. modeset fails at its first
+    // frame with the driver's diagnostic and exits; it never presents.
+    const m = await machine(false);
+    try {
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset'], { executionBackend: 'memory-group' });
+      const code = await within(exit, 120_000, 'grouped modeset exit on an old machine');
+      expect(code, m.stderr()).not.toBe(0);
+      expect(m.stderr()).toMatch(/GBM window frame unavailable|eglCreateWindowSurface failed/);
+      expect(m.stderr()).not.toContain('fluid: modesetting rendered front');
+      expect(Atomics.load(m.stats, FRAMES)).toBe(0);
+    } finally {
+      await m.host.destroy();
+    }
+  }, 180_000);
+});

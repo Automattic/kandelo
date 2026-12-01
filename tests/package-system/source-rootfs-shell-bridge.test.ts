@@ -900,8 +900,8 @@ describe("canonical source-rootfs shell", () => {
     // image at browser boot; the image must not depend on that.)
     for (const [guest, url] of [
       ["/usr/libexec/fbdoom", "kandelo-lazy:programs/fbdoom/fbdoom.wasm"],
-      ["/usr/bin/modeset", "kandelo-lazy:programs/modeset.wasm"],
-      ["/usr/bin/sdl2", "kandelo-lazy:programs/sdl2.wasm"],
+      ["/usr/bin/modeset", "kandelo-lazy:programs/modeset/modeset.wasm"],
+      ["/usr/bin/sdl2", "kandelo-lazy:programs/sdl2-demo/sdl2.wasm"],
       ["/usr/bin/espeak-ng", "kandelo-lazy:programs/espeak-ng/espeak-ng.wasm"],
     ]) {
       const spec = SHELL_LAZY_BINARY_SPECS.find((entry) => entry.vfsPath === guest);

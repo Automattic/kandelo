@@ -1444,6 +1444,12 @@ PY
             exit 1
         fi
         echo "  Skipping sdl2: package resolver owns wasm32/sdl2.wasm"
+    elif package_owns_program_output wasm32 sdl2.wasm; then
+        # The sdl2-demo package has more than one output (its grouped
+        # sdl2-shared, Rust GPU slice 6), so it publishes
+        # sdl2-demo/sdl2.wasm. A local old-stack build at the flat path
+        # would be a second model of the same program.
+        echo "  Skipping sdl2: a package publishes sdl2.wasm"
     else
         echo "  Compiling sdl2 (multi-source: ${#sdl2_sources[@]} file(s))..."
         "${WASM32_CC[@]}" "${CFLAGS[@]}" -I"$REPO_ROOT/third_party" "${sdl2_sources[@]}" \

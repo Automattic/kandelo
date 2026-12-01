@@ -2,7 +2,9 @@ kind = "program"
 name = "modeset"
 version = "0.1.0"
 kernel_abi = 15
-depends_on = []
+# kandelo-gl is the Rust GL driver modeset links as -lEGL and -lGLESv2
+# (Rust GPU slice 6, ruling H1). libgbm and libdrm stay the SDK sysroot's.
+depends_on = ["kandelo-gl@0.1.0"]
 arches = ["wasm32"]
 
 [source]
@@ -17,6 +19,23 @@ url = "https://github.com/Automattic/kandelo/blob/main/COPYING"
 [build]
 script_path = "packages/registry/modeset/build-modeset.sh"
 
+# scripts/check-kgpu-gl-imports.py checks the linked program.
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
 [[outputs]]
 name = "modeset"
 wasm = "modeset.wasm"
+
+# The memory-group program a kgpu display machine launches (ruling H1):
+# its GL reaches the GPU only through kandelo.kgpu.v2, which answers only
+# a group member. The ordinary output stays at its path; outside a group
+# its eglInitialize fails (ruling H2).
+[[outputs]]
+name = "modeset-shared"
+wasm = "modeset-shared.zip"
+shared_memory_from = "modeset"
+fork_instrumentation = "disabled"
