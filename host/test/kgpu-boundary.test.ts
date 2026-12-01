@@ -154,9 +154,12 @@ it('issues request 602 only for an op and size from the generated table', () => 
     });
     return 1;
   };
+  // Positional: ..., forkSideModuleContract, stackProgramBytes,
+  // statLeaseBinding, groupedWait32. A grouped channel refuses to build
+  // without its translated wait, so wait32 must land in the last slot.
   const support = buildDlopenImports(source, channel, 128, () => undefined, () => undefined, () => undefined,
     4, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 100,
-    'copied', undefined, undefined, wait32);
+    'copied', undefined, undefined, undefined, wait32);
   const kgpu = (support.extensionImports[KGPU_MODULE] as Record<string, (arg: number, size: number, op: number) => number>)[KGPU_IMPORT]!;
   const EINVAL = -22;
   for (const op of [1, 2, 3, 4]) {
