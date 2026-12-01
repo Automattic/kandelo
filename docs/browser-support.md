@@ -3568,8 +3568,9 @@ declare these blocks.
   computes `kandelo:shell@abi<N>` from the ABI it was built with, and real
   ABI compatibility is enforced by the `__abi_version` check on binaries.
 - `runtime` — what the machine needs: `features` (any of `framebuffer`,
-  `kms`, `kms-gl-scanout`, `kgpu-display`, `evdev-input`, `clipboard`) and `requests`
-  (`memoryPages`, `maxWorkers`) which the host clamps to its own policy.
+  `kms`, `kms-gl-scanout`, `kgpu-display`, `evdev-input`, `clipboard`) and
+  `requests` (`memoryPages`, `maxWorkers`) which the host clamps to its own
+  policy.
   `clipboard` says the image runs an agent on `/dev/kandelo/clipboard`
   (kclipd), so the host turns a browser paste over the machine into an
   offer on it, and a copy chord over the machine into a copy-out from it;
@@ -3585,9 +3586,10 @@ declare these blocks.
   requires `kms` and `executionBackend: "memory-group"` and excludes
   `kms-gl-scanout`. The app grants it only when the deployment serves the
   GPU executor and enables a memory group, and otherwise fails the boot
-  (docs/architecture.md, "The presenter and the display sink"). There is no `network` flag: it gated no
-  socket syscall, and a field that reads like a sandbox control without
-  being one is a trap for third-party images.
+  (docs/architecture.md, "The presenter and the display sink"). There is
+  no `network` flag: it gated no socket syscall, and a field that reads
+  like a sandbox control without being one is a trap for third-party
+  images.
 - `init` — what this machine runs. Exactly one of three mutually exclusive
   shapes, so the exclusivity is structural rather than a cross-block rule:
   - `{ "target": "<name>" }` — a bare dinit service name matching
