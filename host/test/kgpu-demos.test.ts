@@ -320,8 +320,9 @@ describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () 
 // DEFLATE member of a lazy archive; reading it under kernelMaxPages 1280
 // or 2048 cannot fit the kernel heap. (At 1024 pages this partial image
 // does not load at all: the kernel refuses it with ENOMEM, as its
-// metadata passes the 8 MiB rootfs budget, so no exec is reached.) The exec must fail with ENOMEM
-// ("Out of memory" from the wrapper's exec), never trap the kernel
+// metadata passes the 8 MiB rootfs budget, so no exec is reached.) The
+// exec must fail with ENOMEM ("Out of memory" from the wrapper's exec),
+// never trap the kernel
 // (D6-1: miniz's infallible inflate became a Wasm unreachable) and never
 // report another errno (D6-2: a second image-token cancel turned ENOMEM
 // into EINVAL). The kernel must stay usable: a later spawn runs, which a
@@ -329,7 +330,8 @@ describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () 
 // Gated on the partial image like the first-swap cases above.
 describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', () => {
   for (const kernelMaxPages of [1280, 2048]) {
-    it.skipIf(without('scummvm-static'))(`grouped_exec_fails_enomem_at_${kernelMaxPages}_pages${without('scummvm-static') ? ` (${PARTIAL_COMMAND})` : ''}`, async () => {
+    const skipNote = without('scummvm-static') ? ` (${PARTIAL_COMMAND})` : '';
+    it.skipIf(without('scummvm-static'))(`grouped_exec_fails_enomem_at_${kernelMaxPages}_pages${skipNote}`, async () => {
       let stdout = '', stderr = '';
       const diagnostics: string[] = [];
       const image = new Uint8Array(readFileSync(join(partialDir, partial!.file)));
