@@ -1,0 +1,303 @@
+// kgpu display machines in the session (Rust GPU slice 6 Task 3, rulings
+// H3-H6): the image's request and the embedder's grant, the display sink on
+// the KMS pane's canvas, and launches and Activities by machine kind.
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const sink = vi.hoisted(() => ({
+  attach: vi.fn(),
+  detach: vi.fn(),
+}));
+vi.mock("../../../host/src/kgpu/display-sink", () => ({
+  attachKgpuDisplaySink: (...args: unknown[]) => {
+    sink.attach(...args);
+    return sink.detach;
+  },
+}));
+
+import { LiveKernelHost, type KernelHost, type TerminalSessionPolicy } from "../src/kernel-host";
+import { validateKandeloDemoConfig, type KandeloDemoConfig } from "../src/demo-config";
+import { imageActivity } from "../src/image-activities";
+import { runDemoDockAction } from "../src/demo-dock-action";
+import { parseTerminalRequest } from "../src/terminal-request";
+import {
+  activityUnavailableOnMachine,
+  applyMachineTerminalBackend,
+  constructMachineKernel,
+  KGPU_ACTIVITY_NEEDS_DISPLAY_MACHINE,
+  KGPU_EXECUTOR_NOT_SERVED,
+  KGPU_MEMORY_GROUP_NOT_ENABLED,
+  launchBackendOnMachine,
+  OLD_STACK_ACTIVITY_ON_DISPLAY_MACHINE,
+} from "../src/kgpu-display";
+
+afterEach(() => {
+  sink.attach.mockReset();
+  sink.detach.mockReset();
+});
+
+const withRuntime = (runtime: unknown): KandeloDemoConfig =>
+  ({ version: 1, profiles: { m: { runtime } } }) as unknown as KandeloDemoConfig;
+
+describe("kgpu_display_feature_validation", () => {
+  it("accepts kgpu-display with kms and the memory-group backend", () => {
+    expect(() => validateKandeloDemoConfig(withRuntime({
+      executionBackend: "memory-group", features: ["kms", "kgpu-display", "evdev-input"],
+    }))).not.toThrow();
+  });
+  it("refuses it without kms", () => {
+    expect(() => validateKandeloDemoConfig(withRuntime({
+      executionBackend: "memory-group", features: ["kgpu-display"],
+    }))).toThrow(/"kgpu-display" requires "kms"/);
+  });
+  it("refuses it without the memory-group backend", () => {
+    for (const executionBackend of [undefined, "ordinary"]) {
+      expect(() => validateKandeloDemoConfig(withRuntime({
+        ...(executionBackend === undefined ? {} : { executionBackend }), features: ["kms", "kgpu-display"],
+      }))).toThrow(/"kgpu-display" requires executionBackend "memory-group"/);
+    }
+  });
+  it("refuses it with kms-gl-scanout, whose presenter a display machine does not have", () => {
+    expect(() => validateKandeloDemoConfig(withRuntime({
+      executionBackend: "memory-group", features: ["kms", "kms-gl-scanout", "kgpu-display"],
+    }))).toThrow(/"kgpu-display" excludes "kms-gl-scanout"/);
+  });
+});
+
+describe("display_request_without_executor_fails_boot", () => {
+  const runtime = { features: ["kms", "kgpu-display"] as const } as unknown as { features: ["kms", "kgpu-display"] };
+
+  it("fails with H3's message and constructs no kernel when the executor is not served", () => {
+    const construct = vi.fn(() => ({}));
+    expect(() => constructMachineKernel(runtime, { memoryGroup: true }, construct)).toThrow(KGPU_EXECUTOR_NOT_SERVED);
+    expect(KGPU_EXECUTOR_NOT_SERVED).toBe("this computer needs the kgpu GPU executor, which this deployment does not serve");
+    expect(construct).not.toHaveBeenCalled();
+  });
+  it("fails and constructs no kernel when no memory group is enabled", () => {
+    const construct = vi.fn(() => ({}));
+    expect(() => constructMachineKernel(runtime, { gpuExecutorUrl: "/executor.wasm", memoryGroup: false }, construct))
+      .toThrow(KGPU_MEMORY_GROUP_NOT_ENABLED);
+    expect(construct).not.toHaveBeenCalled();
+  });
+  it("grants a display machine with the deployment's executor and one end of a display channel", () => {
+    const construct = vi.fn((_kgpu: unknown) => ({ kernel: true }));
+    const machine = constructMachineKernel(runtime, { gpuExecutorUrl: "/executor.wasm", memoryGroup: true }, construct);
+    const options = construct.mock.calls[0]![0] as { gpuExecutorUrl: string; gpuDisplay: { port: MessagePort } };
+    expect(options.gpuExecutorUrl).toBe("/executor.wasm");
+    expect(options.gpuDisplay.port).toBeInstanceOf(MessagePort);
+    expect(machine.kgpuDisplay?.port).toBeInstanceOf(MessagePort);
+    expect(machine.kgpuDisplay?.port).not.toBe(options.gpuDisplay.port);
+    options.gpuDisplay.port.close();
+    machine.kgpuDisplay!.port.close();
+  });
+  it("constructs an ordinary machine when the profile does not ask, executor or not", () => {
+    const construct = vi.fn((_kgpu: unknown) => ({}));
+    expect(constructMachineKernel({ features: ["kms"] }, { memoryGroup: false }, construct).kgpuDisplay).toBeNull();
+    expect(construct).toHaveBeenCalledWith(null);
+  });
+  it("closes both ends when construction throws", () => {
+    let port1: MessagePort | undefined;
+    expect(() => constructMachineKernel(runtime, { gpuExecutorUrl: "/e.wasm", memoryGroup: true }, (kgpu) => {
+      port1 = kgpu!.gpuDisplay.port;
+      throw new Error("constructor refused");
+    })).toThrow("constructor refused");
+    const close = vi.spyOn(port1!, "close");
+    port1!.close();
+    expect(close).toHaveBeenCalled();
+  });
+});
+
+describe("sink_attached_once_per_canvas", () => {
+  class FakeResizeObserver {
+    static instances: FakeResizeObserver[] = [];
+    target: unknown;
+    constructor(readonly cb: (entries: any[]) => void) { FakeResizeObserver.instances.push(this); }
+    observe(target: unknown): void { this.target = target; }
+    disconnect(): void {}
+    fire(width: number, height: number): void {
+      this.cb([{ target: this.target, devicePixelContentBoxSize: [{ inlineSize: width, blockSize: height }],
+        contentRect: { width, height } }]);
+    }
+  }
+  const withResizeObserver = (fn: () => void) => {
+    const real = (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+    (globalThis as { ResizeObserver?: unknown }).ResizeObserver = FakeResizeObserver;
+    FakeResizeObserver.instances = [];
+    try { fn(); } finally { (globalThis as { ResizeObserver?: unknown }).ResizeObserver = real; }
+  };
+  const kgpuKernel = () => ({
+    kmsAttachCanvas: vi.fn(),
+    kmsAttachStats: vi.fn(),
+    kmsSetDisplaySize: vi.fn(),
+  });
+
+  it("shows the display with one sink across remounts, never transferring the canvas", () => {
+    withResizeObserver(() => {
+      const host = new LiveKernelHost();
+      const kernel = kgpuKernel();
+      const channel = new MessageChannel();
+      const close = vi.spyOn(channel.port2, "close");
+      host.attachKernel(kernel as any, { kgpuDisplay: { port: channel.port2 } });
+      expect(host.kmsDisplayKind()).toBe("kgpu");
+      expect(host.getSurfaceAvailability().kms).toBe(true);
+      const transferControlToOffscreen = vi.fn();
+      const canvas = { transferControlToOffscreen } as unknown as HTMLCanvasElement;
+      const viewport = {} as HTMLElement;
+
+      // StrictMode: mount, cleanup, mount.
+      const first = host.attachKmsDisplay(canvas, 1, { displayViewport: viewport })!;
+      first.close();
+      const second = host.attachKmsDisplay(canvas, 1, { displayViewport: viewport })!;
+      expect(second).toBe(first);
+      expect(sink.attach).toHaveBeenCalledTimes(1);
+      expect(sink.attach).toHaveBeenCalledWith(canvas, channel.port2);
+      expect(kernel.kmsAttachCanvas).not.toHaveBeenCalled();
+      expect(transferControlToOffscreen).not.toHaveBeenCalled();
+      // The pane's stats SAB is registered for KgpuHost's and the kernel's slots.
+      expect(kernel.kmsAttachStats).toHaveBeenCalledTimes(1);
+      expect(kernel.kmsAttachStats.mock.calls[0]![0]).toBe(1);
+      expect(kernel.kmsAttachStats.mock.calls[0]![1]).toBeInstanceOf(SharedArrayBuffer);
+
+      // The ResizeObserver path forwards the size, so the GPU worker draws at it.
+      FakeResizeObserver.instances.at(-1)!.fire(1280, 720);
+      expect(kernel.kmsSetDisplaySize).toHaveBeenCalledWith(1, 1280, 720, expect.any(Object));
+
+      // close() keeps the sink for a remount; a fresh kernel retires it.
+      second.close();
+      expect(sink.detach).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      host.attachKernel({ kmsAttachCanvas: vi.fn() } as any);
+      expect(sink.detach).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(host.kmsDisplayKind()).toBe("kms");
+    });
+  });
+
+  it("detaches the sink and closes the port when the kernel is detached or halted", async () => {
+    for (const end of ["detach", "halt"] as const) {
+      sink.detach.mockReset();
+      const host = new LiveKernelHost();
+      const channel = new MessageChannel();
+      const close = vi.spyOn(channel.port2, "close");
+      host.attachKernel(kgpuKernel() as any, { kgpuDisplay: { port: channel.port2 } });
+      host.attachKmsDisplay({} as HTMLCanvasElement);
+      if (end === "detach") host.detachKernel();
+      else await host.halt();
+      expect(sink.detach).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(host.kmsDisplayKind()).toBeNull();
+    }
+  });
+
+  it("keeps the kernel-worker presenter on a machine that is not a display machine", () => {
+    const host = new LiveKernelHost();
+    const kernel = kgpuKernel();
+    host.attachKernel(kernel as any);
+    expect(host.kmsDisplayKind()).toBe("kms");
+    host.attachKmsDisplay({ transferControlToOffscreen: () => ({}) } as unknown as HTMLCanvasElement);
+    expect(kernel.kmsAttachCanvas).toHaveBeenCalledTimes(1);
+    expect(sink.attach).not.toHaveBeenCalled();
+  });
+});
+
+describe("activities_respect_machine_kind", () => {
+  const config: KandeloDemoConfig = { version: 1, profiles: {
+    shell: {},
+    fluid: { init: { shellCommand: "modeset" }, runtime: { executionBackend: "memory-group", features: ["kms", "kgpu-display"] } },
+    oldgl: { init: { shellCommand: "old-gl-demo" }, runtime: { features: ["kms", "kms-gl-scanout"] } },
+    doom: { init: { shellCommand: "fbdoom" }, runtime: { features: ["framebuffer"] } },
+  } };
+  validateKandeloDemoConfig(config);
+
+  it("refuses a kgpu-display Activity on a machine that is not a display machine", () => {
+    const activity = imageActivity(config, "fluid", "shell", { kgpuDisplay: false });
+    expect(activity.unavailable).toBe(KGPU_ACTIVITY_NEEDS_DISPLAY_MACHINE);
+    expect(activity.unavailable).toMatch(/kgpu display computer.*slice 8/);
+  });
+  it("refuses an old-stack KMS Activity on a display machine", () => {
+    const activity = imageActivity(config, "oldgl", "fluid", { kgpuDisplay: true });
+    expect(activity.unavailable).toBe(OLD_STACK_ACTIVITY_ON_DISPLAY_MACHINE);
+    expect(activity.unavailable).toMatch(/old GL stack.*refuses.*slice 8/);
+  });
+  it("offers each kind on its own machine, and framebuffer Activities on both", () => {
+    expect(imageActivity(config, "fluid", "fluid", { kgpuDisplay: true }).unavailable).toBeUndefined();
+    expect(imageActivity(config, "oldgl", "shell", { kgpuDisplay: false }).unavailable).toBeUndefined();
+    expect(imageActivity(config, "oldgl", "shell").unavailable).toBeUndefined();
+    for (const kgpuDisplay of [false, true]) {
+      expect(imageActivity(config, "doom", "shell", { kgpuDisplay }).unavailable).toBeUndefined();
+    }
+    expect(activityUnavailableOnMachine({ features: [] }, true)).toBeUndefined();
+  });
+});
+
+describe("display_launches_are_grouped", () => {
+  const terminalPolicy = (): TerminalSessionPolicy => ({
+    initial: { programPath: "/bin/sh", argv: ["sh", "-l"], env: [] },
+    afterExit: { programPath: "/bin/sh", argv: ["sh", "-l"], env: [] },
+    shortRunThresholdMs: 1000, initialRestartDelayMs: 0, maximumRestartDelayMs: 0,
+  });
+
+  it("starts the boot command's terminal and the after-exit terminal grouped", async () => {
+    const policy = terminalPolicy();
+    applyMachineTerminalBackend(policy, { executionBackend: "memory-group" }, true);
+    expect(policy.initial.executionBackend).toBe("memory-group");
+    expect(policy.afterExit?.executionBackend).toBe("memory-group");
+    expect(() => applyMachineTerminalBackend(terminalPolicy(), { executionBackend: "memory-group" }, false))
+      .toThrow("does not allow the requested memory-group backend");
+
+    // The terminal really starts with that backend, and reports it.
+    const host = new LiveKernelHost();
+    const exits: Array<(code: number) => void> = [];
+    const spawnFromVfs = vi.fn(async () => ({ pid: 40 + exits.length, exit: new Promise<number>((resolve) => { exits.push(resolve); }) }));
+    const channel = new MessageChannel();
+    host.attachKernel({
+      spawnFromVfs, onPtyOutput: () => {}, ptyWrite: () => {}, ptyResize: () => {},
+      isAlive: async () => true, terminateProcess: async () => {},
+    } as any, { kgpuDisplay: { port: channel.port2 } });
+    host.setTerminalSessionPolicy(policy);
+    (await host.attachPty()).close();
+    expect(spawnFromVfs.mock.calls[0]![2]).toMatchObject({ executionBackend: "memory-group" });
+    expect(host.terminalExecutionBackend()).toBe("memory-group");
+    channel.port1.close();
+    host.detachKernel();
+  });
+
+  it("refuses a dock restart in a terminal that is not grouped on a display machine", async () => {
+    const action = { id: "play", label: "Play", restart: "/usr/bin/play" };
+    const dispatchShellCommand = vi.fn(async () => {});
+    const interruptShellForeground = vi.fn(async () => {});
+    const machine = (backend: "ordinary" | "memory-group" | null) => ({
+      kmsDisplayKind: () => "kgpu",
+      terminalExecutionBackend: vi.fn(() => backend),
+      dispatchShellCommand, interruptShellForeground,
+    }) as unknown as KernelHost;
+
+    await expect(runDemoDockAction(machine("ordinary"), action)).rejects.toThrow(/kgpu display machine.*memory group/);
+    await expect(runDemoDockAction(machine(null), action)).rejects.toThrow(/not running/);
+    expect(interruptShellForeground).not.toHaveBeenCalled();
+    expect(dispatchShellCommand).not.toHaveBeenCalled();
+
+    const grouped = machine("memory-group");
+    await runDemoDockAction(grouped, action, { terminalPath: "/dev/pts/3", stop: async () => {} });
+    expect(grouped.terminalExecutionBackend).toHaveBeenCalledWith("/dev/pts/3");
+    expect(dispatchShellCommand).toHaveBeenCalledWith("/usr/bin/play", expect.objectContaining({ path: "/dev/pts/3" }));
+  });
+
+  it("groups a --display terminal request and a display Activity on a display machine", () => {
+    const request = parseTerminalRequest(new TextEncoder().encode(JSON.stringify({
+      version: 1, command: "retro-play game.nes", title: "game.nes", display: "framebuffer",
+    })));
+    const procedure = { surface: "display" as const, display: request.display };
+    expect(launchBackendOnMachine("kgpu", procedure)).toBe("memory-group");
+    expect(launchBackendOnMachine("kms", procedure)).toBe("ordinary");
+    expect(launchBackendOnMachine(null, procedure)).toBe("ordinary");
+    // A terminal launch keeps what it asked for, on any machine.
+    expect(launchBackendOnMachine("kgpu", { surface: "terminal" })).toBe("ordinary");
+    expect(launchBackendOnMachine("kms", { surface: "display", executionBackend: "memory-group" })).toBe("memory-group");
+
+    const config: KandeloDemoConfig = { version: 1, profiles: {
+      doom: { init: { shellCommand: "fbdoom" }, runtime: { features: ["framebuffer"] } },
+    } };
+    expect(imageActivity(config, "doom", "doom", { kgpuDisplay: true }).launch).toMatchObject({ executionBackend: "memory-group" });
+    expect(imageActivity(config, "doom", "doom", { kgpuDisplay: false }).launch).not.toHaveProperty("executionBackend");
+  });
+});

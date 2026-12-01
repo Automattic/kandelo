@@ -46,6 +46,7 @@ import { ExchangeToasts, useExchangePicker } from "./ExchangeToasts";
 import { ActivitiesPanel } from "./ActivitiesPanel";
 import { activityConflicts } from "./activity-launcher";
 import { stopDeviceOwner } from "../../../../../web-libs/kandelo-session/src/device-owner";
+import { launchBackendOnMachine } from "../../../../../web-libs/kandelo-session/src/kgpu-display";
 import { useExchangeConsumer } from "../kernel-host/react";
 
 /** What an activity launch needs to know about where its command shows. */
@@ -445,7 +446,11 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     setOpenActivities([...activityTerminals.current.values()]);
     // Own the fresh login/PTY before it can fork. The worker's existing job
     // ledger follows every descendant across exec, reparenting and setsid.
-    const pty = await host.attachPty(terminal.path, undefined, { id: activity.job, timeoutMs: 0 }, { executionBackend: procedure.executionBackend ?? "ordinary" });
+    // On a kgpu display machine every display-bound launch is grouped (Rust
+    // GPU slice 6 ruling H6): an Activity, a package session, and a
+    // `kandelo-page-terminal --display` request alike.
+    const executionBackend = launchBackendOnMachine(host.kmsDisplayKind(), procedure);
+    const pty = await host.attachPty(terminal.path, undefined, { id: activity.job, timeoutMs: 0 }, { executionBackend });
     pty.close(); assertCurrent();
     flushSync(() => {
       setTerminals(previous => [...previous, terminal]);

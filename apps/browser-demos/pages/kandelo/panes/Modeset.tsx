@@ -17,6 +17,7 @@ import { useDockActions } from "./DockActions";
 import { useExchangeDrop } from "../app/exchange-drop";
 import { ExchangeDropOverlay, ExchangePickControl } from "../app/ExchangeToasts";
 import { useFittedCanvasStyle } from "./canvasFit";
+import { kmsStatusLabel } from "./kms-status";
 
 // modeset.c hardcodes 1920×1080 (CANVAS_W/CANVAS_H). The kernel-side
 // auto-attach resizes the OffscreenCanvas drawing buffer to match the
@@ -54,10 +55,11 @@ interface KmsStats {
   commitCount: number;
   presentCount: number;
   lastFrameUs: number;
-  /** Vblank-pump presenter id from stats slot 7: 1 = legacy 2d blit,
-   *  2 = WebGL2 scanout presenter, 3 = program-owned WebGL2 (the app —
-   *  e.g. a GPU compositor — renders the canvas itself; pump stood
-   *  down), 0 = pump not painting this canvas. */
+  /** Presenter id from stats slot 7: 1 = legacy 2d blit, 2 = WebGL2
+   *  scanout presenter, 3 = program-owned WebGL2 (the app — e.g. a GPU
+   *  compositor — renders the canvas itself; pump stood down), 4 = the
+   *  kgpu GPU worker's presenter (a kgpu display machine), 0 = nothing
+   *  painting this canvas. See kms-status.ts. */
   renderer: number;
 }
 
@@ -70,8 +72,6 @@ const ZERO_STATS: KmsStats = {
   lastFrameUs: 0,
   renderer: 0,
 };
-
-const RENDERER_LABELS: Record<number, string> = { 1: "2d", 2: "webgl2", 3: "webgl2-gl" };
 
 export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PRIMARY_CRTC, onDockControlsChange, onOwnerChange, activityTerminalPath }) => {
   const host = useKernelHost();
@@ -141,10 +141,16 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     const display = host.kmsDisplayCanvas(crtcId, { width: MODESET_FB_W, height: MODESET_FB_H });
     display.classList.add("kmodeset-canvas");
     display.tabIndex = 0;
-    const cursor = host.kmsCursorCanvas(crtcId);
-    cursor.classList.add("kmodeset-cursor");
-    cursor.setAttribute("aria-hidden", "true");
-    if (display.parentNode !== slot) slot.replaceChildren(display, cursor);
+    // A kgpu display machine has no cursor plane here: its GPU worker
+    // composites the cursor into each frame (Rust GPU slice 6 ruling H4).
+    if (host.kmsDisplayKind() === "kgpu") {
+      if (display.parentNode !== slot || slot.childElementCount !== 1) slot.replaceChildren(display);
+    } else {
+      const cursor = host.kmsCursorCanvas(crtcId);
+      cursor.classList.add("kmodeset-cursor");
+      cursor.setAttribute("aria-hidden", "true");
+      if (display.parentNode !== slot) slot.replaceChildren(display, cursor);
+    }
     setCanvas(display);
   }, [host, status, crtcId]);
 
@@ -505,14 +511,12 @@ export const Modeset: React.FC<ModesetProps> = ({ active = true, crtcId = KMS_PR
     // the guest's cursor and the OS pointer disagree. A guest that draws
     // no cursor declares `hostPointer` so the browser keeps drawing one.
     canvas.style.cursor = presentation.hostPointer ? "default" : "none";
+    if (host.kmsDisplayKind() === "kgpu") return;
     const cursor = host.kmsCursorCanvas(crtcId);
     cursor.style.width = canvas.style.width;
     cursor.style.height = canvas.style.height;
   }, [canvas, canvasStyle, presentation.hostPointer, host, crtcId]);
-  const statusLabel = hasFrame
-    ? `${stats.width}×${stats.height} · ${stats.commitCount} flips · ${stats.lastFrameUs}µs` +
-      (RENDERER_LABELS[stats.renderer] ? ` · ${RENDERER_LABELS[stats.renderer]}` : "")
-    : "waiting for PAGE_FLIP";
+  const statusLabel = kmsStatusLabel(stats);
 
 
   const dockControls = React.useMemo(() => (

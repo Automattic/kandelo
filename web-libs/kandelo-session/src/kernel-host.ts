@@ -1,5 +1,7 @@
 import { connectorModeSize } from "../../../host/src/dri/kms-registry";
 import { absolutePointerValue, type InputEvent } from "../../../host/src/input/input-source.js";
+import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
+import type { ExecutionBackend, KmsDisplayKind } from "./kgpu-display";
 import type {
   DemoDockActionConfig,
   DemoGuideConfig,
@@ -1205,8 +1207,22 @@ export interface KernelHost {
   ): HTMLCanvasElement;
 
   /** The virtual hardware cursor plane; mount over the scanout with the
-   * same fitted dimensions and pointer-events disabled. */
+   * same fitted dimensions and pointer-events disabled. A kgpu display
+   * machine has none: its GPU worker composites the cursor into the frame. */
   kmsCursorCanvas(crtcId?: number): HTMLCanvasElement;
+  /**
+   * Who draws this machine's KMS display: the GPU worker's presenter on a
+   * kgpu display machine ("kgpu", Rust GPU slice 6 ruling H4), the kernel
+   * worker ("kms"), or nobody, because no kernel with a KMS display is
+   * attached (null).
+   */
+  kmsDisplayKind(): KmsDisplayKind;
+  /**
+   * The execution backend the program now running on terminal `path` was
+   * started with, or null when no program runs there. A dock action checks
+   * it: on a kgpu display machine every display launch is grouped (H6).
+   */
+  terminalExecutionBackend(path?: string): ExecutionBackend | null;
 
   // web preview — service demos can expose an HTTP bridge endpoint.
   openWebPreview?(target: WebPreviewTarget): Promise<void>;
@@ -1279,6 +1295,8 @@ interface LivePtySession {
   rows: number;
   supervised: boolean;
   ownedJob?: { id: string; timeoutMs: number };
+  /** The backend the current program was started with. */
+  runningBackend?: "ordinary" | "memory-group";
 }
 
 function clampPendingRequestCount(count: number): number {
@@ -1568,6 +1586,13 @@ export class LiveKernelHost implements KernelHost {
    * drop naturally when the canvas itself is GC'd.
    */
   private kmsHandles = new WeakMap<HTMLCanvasElement, KmsDisplayHandle>();
+  /** A kgpu display machine's end of the display channel
+   *  (`constructMachineKernel`), or null on any other machine. Scoped to
+   *  the kernel: replacing or detaching it closes the port. */
+  private kgpuDisplay: { port: MessagePort } | null = null;
+  /** The display sink attached per canvas on the current kgpu kernel, with
+   *  its detach. Once per canvas: a pane remount reuses the cached handle. */
+  private kgpuSinks = new Map<HTMLCanvasElement, () => void>();
   private kmsOwnerStats = new Map<number, Int32Array>();
   /** The one display canvas per CRTC for the current kernel
    *  (kmsDisplayCanvas). Scoped to the kernel: detachKernel clears it. */
@@ -1632,7 +1657,9 @@ export class LiveKernelHost implements KernelHost {
   // ── owner-facing wiring helpers ──────────────────────────────────────────
 
   /** Replace the wrapped KernelLike. Used after `boot` resolves. */
-  attachKernel(kernel: KernelLike): void {
+  attachKernel(kernel: KernelLike, opts: { kgpuDisplay?: { port: MessagePort } } = {}): void {
+    this.retireKgpuDisplay();
+    this.kgpuDisplay = opts.kgpuDisplay ?? null;
     this.referenceFiles = undefined;
     this.vfsReadGeneration++;
     this.services = undefined;
@@ -1687,6 +1714,7 @@ export class LiveKernelHost implements KernelHost {
     this.referenceFiles = undefined;
     this.vfsReadGeneration++;
     const detachedKernel = this.kernel;
+    this.retireKgpuDisplay();
     this.imageActivities = undefined;
     this.kmsOwnerStats.clear();
     this.webPreviewHandler?.dispose();
@@ -2099,8 +2127,30 @@ export class LiveKernelHost implements KernelHost {
    */
   private refreshKmsAvailability(): void {
     this.setSurfaceAvailability({
-      kms: Boolean(this.kernel?.kmsAttachCanvas),
+      kms: this.kmsDisplayKind() !== null,
     });
+  }
+
+  kmsDisplayKind(): KmsDisplayKind {
+    if (!this.kernel) return null;
+    if (this.kgpuDisplay) return "kgpu";
+    return this.kernel.kmsAttachCanvas ? "kms" : null;
+  }
+
+  /** Detach every display sink of the current kgpu kernel and close the
+   *  session's port, so the main thread holds nothing of a retired GPU
+   *  worker's display. The kernel worker's end closes with that worker. */
+  private retireKgpuDisplay(): void {
+    for (const detach of this.kgpuSinks.values()) detach();
+    this.kgpuSinks.clear();
+    this.kgpuDisplay?.port.close();
+    this.kgpuDisplay = null;
+  }
+
+  terminalExecutionBackend(path: string = "/dev/pts/0"): ExecutionBackend | null {
+    const session = this.ptySessions.get(path || "/dev/pts/0");
+    if (!session || session.closed || session.pid <= 0) return null;
+    return session.runningBackend ?? null;
   }
 
   // ── KernelHost: status ───────────────────────────────────────────────────
@@ -2146,6 +2196,7 @@ export class LiveKernelHost implements KernelHost {
     this.setDemoGuide(null);
     this.setDemoExchange(null);
     this.setDemoDockActions([]);
+    this.retireKgpuDisplay();
     const kernel = this.kernel;
     this.invalidatePtySessions(kernel);
     this.kernel = undefined;
@@ -2394,9 +2445,11 @@ export class LiveKernelHost implements KernelHost {
     const processGeneration = ++session.processGeneration;
     let pid: number;
     let exitPromise: Promise<number>;
+    let runningBackend: "ordinary" | "memory-group" = "ordinary";
     if (program.programPath && kernel.spawnFromVfs) {
+      const executionBackend = session.executionBackend ?? program.executionBackend;
       const spawned = await kernel.spawnFromVfs(program.programPath, program.argv, {
-        executionBackend: session.executionBackend ?? program.executionBackend,
+        executionBackend,
         pty: true,
         ...(ownedJob ? { ownedJob } : {}),
         env: program.env,
@@ -2408,6 +2461,7 @@ export class LiveKernelHost implements KernelHost {
       });
       pid = spawned.pid;
       exitPromise = spawned.exit;
+      runningBackend = executionBackend ?? "ordinary";
     } else {
       if (ownedJob || session.executionBackend === "memory-group" || program.executionBackend === "memory-group") throw new Error("Owned or grouped terminals require VFS process-family support");
       if (!program.programBytes) {
@@ -2447,6 +2501,7 @@ export class LiveKernelHost implements KernelHost {
     }
 
     session.pid = pid;
+    session.runningBackend = runningBackend;
     session.closed = false;
     session.startedAt = nowMs();
     this.shellPids.set(pid, sessionKey);
@@ -3351,7 +3406,8 @@ export class LiveKernelHost implements KernelHost {
    * size to the current kernel (at once if it already has), or with
    * `undefined` after `timeoutMs` or when the kernel detaches first.
    *
-   * Only a `"webgl2-scanout"` pane reports a size. A boot flow awaits this
+   * Only a `"webgl2-scanout"` pane, or any pane on a kgpu display machine,
+   * reports a size. A boot flow awaits this
    * before starting a client that picks a video mode, so the connector
    * already advertises the pane's aspect when the client asks. The bound
    * keeps a pane that never lays out (no display, a headless host) from
@@ -3442,8 +3498,10 @@ export class LiveKernelHost implements KernelHost {
     crtcId: number = KMS_PRIMARY_CRTC,
     opts: KmsDisplayAttachOptions = {},
   ): KmsDisplayHandle | null {
-    if (!this.kernel?.kmsAttachCanvas) return null;
-    if (typeof canvas.transferControlToOffscreen !== "function") return null;
+    const kind = this.kmsDisplayKind();
+    const kernel = this.kernel;
+    if (kind === null || !kernel) return null;
+    if (kind === "kms" && typeof canvas.transferControlToOffscreen !== "function") return null;
     // A canvas can itself be an embedder's physical surface. An aspect-fitted
     // canvas instead needs an explicit containing viewport: guest backing or
     // fit changes must not mutate the connector mode it already selected.
@@ -3473,24 +3531,41 @@ export class LiveKernelHost implements KernelHost {
     const stats = new Int32Array(statsSab);
     this.kmsOwnerStats.set(crtcId, stats);
     const mode = rendererOptions.mode ?? this.kmsDisplayModeDefault ?? "webgl2";
-    const offscreen = canvas.transferControlToOffscreen();
-    this.kernel.kmsAttachCanvas(crtcId, offscreen, statsSab, {
-      // DOM layout authority is not a transferable renderer option.
-      ...rendererOptions,
-      mode,
-      ...(globalThis.document ? {
-        cursorCanvas: this.kmsCursorCanvas(crtcId).transferControlToOffscreen(),
-      } : {}),
-    });
-    const kernel = this.kernel;
+    if (kind === "kgpu") {
+      // A kgpu display machine (Rust GPU slice 6 ruling H4): the GPU
+      // worker's presenter draws each frame and KgpuHost relays it as an
+      // ImageBitmap on the display port. The sink shows it with a
+      // `bitmaprenderer` context on THIS canvas, so the canvas is never
+      // transferred and no kernel-worker presenter or cursor plane is
+      // involved (the executor composites the cursor). Only ImageBitmaps
+      // reach the main thread, never guest memory. The stats SAB is the
+      // pane's own: KgpuHost writes the presenter's slots (0-4, and 7 = 4,
+      // kgpu) and the kernel worker its own (5, 6, 8, 9) at each vblank.
+      if (!this.kgpuSinks.has(canvas)) {
+        this.kgpuSinks.set(canvas, attachKgpuDisplaySink(canvas, this.kgpuDisplay!.port));
+      }
+      kernel.kmsAttachStats?.(crtcId, statsSab);
+    } else {
+      const offscreen = canvas.transferControlToOffscreen();
+      kernel.kmsAttachCanvas!(crtcId, offscreen, statsSab, {
+        // DOM layout authority is not a transferable renderer option.
+        ...rendererOptions,
+        mode,
+        ...(globalThis.document ? {
+          cursorCanvas: this.kmsCursorCanvas(crtcId).transferControlToOffscreen(),
+        } : {}),
+      });
+    }
     // The webgl2-scanout presenter renders at display resolution: track
     // the physical/layout viewport's device-pixel size and forward it. The
     // guest canvas may fit a different aspect and must not feed back into
     // connector identity when its own backing dimensions change.
     // `devicePixelContentBoxSize` gives exact device pixels where
     // supported; fall back to CSS size × devicePixelRatio.
+    // A kgpu display machine always forwards it: KgpuHost hands the size to
+    // the GPU worker, whose presenter draws at display resolution (G2).
     if (
-      mode === "webgl2-scanout" &&
+      (kind === "kgpu" || mode === "webgl2-scanout") &&
       kernel.kmsSetDisplaySize &&
       typeof ResizeObserver !== "undefined"
     ) {

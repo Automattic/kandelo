@@ -3568,7 +3568,7 @@ declare these blocks.
   computes `kandelo:shell@abi<N>` from the ABI it was built with, and real
   ABI compatibility is enforced by the `__abi_version` check on binaries.
 - `runtime` — what the machine needs: `features` (any of `framebuffer`,
-  `kms`, `kms-gl-scanout`, `evdev-input`, `clipboard`) and `requests`
+  `kms`, `kms-gl-scanout`, `kgpu-display`, `evdev-input`, `clipboard`) and `requests`
   (`memoryPages`, `maxWorkers`) which the host clamps to its own policy.
   `clipboard` says the image runs an agent on `/dev/kandelo/clipboard`
   (kclipd), so the host turns a browser paste over the machine into an
@@ -3580,7 +3580,12 @@ declare these blocks.
   claims the canvas as the steady state, but the presenter has to cover
   boot before that claim and the permanent CPU fallback if the GLES probe
   or a GL frame fails. It refines a KMS display, so the parser rejects it
-  without `kms`. There is no `network` flag: it gated no
+  without `kms`. `kgpu-display` asks for a kgpu display machine, whose GPU
+  worker draws the KMS display and whose programs link the kgpu driver; it
+  requires `kms` and `executionBackend: "memory-group"` and excludes
+  `kms-gl-scanout`. The app grants it only when the deployment serves the
+  GPU executor and enables a memory group, and otherwise fails the boot
+  (docs/architecture.md, "The presenter and the display sink"). There is no `network` flag: it gated no
   socket syscall, and a field that reads like a sandbox control without
   being one is a trap for third-party images.
 - `init` — what this machine runs. Exactly one of three mutually exclusive

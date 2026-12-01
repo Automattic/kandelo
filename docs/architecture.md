@@ -8806,6 +8806,36 @@ and `ImageBitmap` effects only.
   (`host/src/kgpu/display-sink.ts`) shows each frame newer than the last
   with a `bitmaprenderer` context and acknowledges it; a stale one is
   closed unseen.
+- **Display machines in the session and app (Rust GPU slice 6 Task 3,
+  rulings H3 to H6).** A profile asks for a display machine with the
+  `kgpu-display` runtime feature, which needs `kms` and
+  `executionBackend: "memory-group"` and excludes `kms-gl-scanout`. The
+  request is the image's; the grant is the embedder's:
+  `constructMachineKernel` (`web-libs/kandelo-session/src/kgpu-display.ts`)
+  builds `BrowserKernel` with `gpuExecutorUrl` and `gpuDisplay` only when
+  the deployment serves the executor (the app's
+  `@kandelo-gpu-executor32-wasm` module, which a build without
+  `kandelo_gpu_executor32.wasm` cannot resolve) and enables a memory
+  group, and otherwise fails the boot before any kernel exists ("this
+  computer needs the kgpu GPU executor, which this deployment does not
+  serve"). The session keeps the channel's other port
+  (`LiveKernelHost.attachKernel(kernel, { kgpuDisplay })`, then
+  `kmsDisplayKind()` is `"kgpu"`). `attachKmsDisplay` attaches the sink to
+  the pane's canvas once per canvas, never transfers it and mounts no
+  cursor plane (the executor composites the cursor); it registers the
+  pane's stats with `kmsAttachStats` and always forwards the pane's size,
+  which the boot waits for as a `kms-gl-scanout` boot does. Replacing,
+  detaching or halting the kernel detaches the sink and closes the port.
+  Every display-bound launch there is grouped (`launchBackendOnMachine`:
+  the boot and after-exit terminals, Activities, package sessions and
+  `kandelo-page-terminal --display` requests; a dock action refuses a
+  terminal that is not grouped). Activities do not cross machine kinds: a
+  `kgpu-display` profile's Activity on another machine, and an old-stack
+  `kms` profile's Activity on a display machine, are unavailable with the
+  reason; framebuffer Activities stay available everywhere (not tested on
+  display machines in slice 6). The Modeset pane labels presenter 4
+  `kgpu`. Tests: `web-libs/kandelo-session/test/kgpu-display.test.ts`,
+  `apps/browser-demos/pages/kandelo/panes/kms-status.test.ts`.
 - **Node and the null backend (G13).** The null backend draws nothing
   but counts a present as a frame with no bitmap, so the whole frame
   path runs on Node. A WebGL 2 factory with no presentable canvas (the

@@ -218,10 +218,14 @@ A profile may also declare:
 - `identity` — `title`, `summary`, `accent` (`#rrggbb`), `glyph` (1–4
   characters), and optionally `packages`.
 - `runtime` — `features` (`framebuffer`, `kms`, `kms-gl-scanout`,
-  `evdev-input`) and `requests` (`memoryPages`, `maxWorkers`), which the
-  host clamps to its own policy. `kms-gl-scanout` presents the KMS display
-  through a WebGL2 scanout presenter, so it requires `kms`; an image that
-  declares it without `kms` is rejected.
+  `kgpu-display`, `evdev-input`) and `requests` (`memoryPages`,
+  `maxWorkers`), which the host clamps to its own policy. `kms-gl-scanout`
+  presents the KMS display through a WebGL2 scanout presenter, so it
+  requires `kms`; an image that declares it without `kms` is rejected.
+  `kgpu-display` asks for a machine whose GPU worker draws the display for
+  programs linked with the kgpu GL driver. It requires `kms` and
+  `executionBackend: "memory-group"`, excludes `kms-gl-scanout`, and boots
+  only where the deployment serves the GPU executor.
 - `init` — what this machine runs, in exactly one of three shapes:
   `{ "target": "<dinit service>" }` for a bare service name matching
   `/etc/dinit.d/<name>`; `{ "program", "args", "cwd"?, "uid", "gid" }` to

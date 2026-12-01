@@ -46,6 +46,21 @@ export async function runDemoDockAction(
   if (options.terminalPath !== undefined && options.terminalPath !== "/dev/pts/0" && !stop) {
     throw new Error("A non-primary activity terminal requires its own stop handler");
   }
+  // A kgpu display machine serves GL only to memory-group processes, so a
+  // display program started from an ordinary terminal would lose its GL
+  // (Rust GPU slice 6 ruling H6). The terminal's backend was fixed when its
+  // shell started; refuse before stopping anything rather than replace a
+  // working program with one that cannot draw.
+  if (host.kmsDisplayKind?.() === "kgpu") {
+    const terminal = options.terminalPath ?? "/dev/pts/0";
+    const backend = host.terminalExecutionBackend?.(terminal) ?? null;
+    if (backend !== "memory-group") {
+      throw new Error(
+        `This computer is a kgpu display machine, which runs display programs only in a memory group, `
+        + `and the terminal ${terminal} is ${backend === null ? "not running" : `${backend}, not grouped`}.`,
+      );
+    }
+  }
   await onPhase("stopping");
   if (stop) await stop();
   else await host.interruptShellForeground({ timeoutMs: stopTimeoutMs });
