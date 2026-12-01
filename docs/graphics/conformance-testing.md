@@ -93,7 +93,8 @@ worker, rendering into hidden 512x512 GBM windows
 (`KANDELO_CTS_KGPU_SURFACE=pbuffer` selects the earlier pbuffers). A
 launch that is not a group participant fails the run. It runs in browsers
 only (Node has no WebGL 2 renderer) and cannot be combined with
-`KANDELO_GL_AUDIT`, which audits the legacy stack's host translation. `--stack legacy`, the default, is the
+`KANDELO_GL_AUDIT`, which audits the legacy stack's host translation.
+`--stack legacy`, the default, is the
 path described above. Results are recorded in
 [the kgpu conformance record](kgpu-conformance.md).
 
