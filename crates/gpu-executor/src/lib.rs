@@ -2521,6 +2521,7 @@ impl<B: Backend> Executor<B> {
                 return completion(CompletionKind::ContextLost, h, EIO);
             }
         }
+        let mut cause = PlanCause::Stream;
         let planned = match self.contexts.get(&h.context) {
             None => return completion(CompletionKind::ContextLost, h, ENOENT),
             Some(State::Lost) => return completion(CompletionKind::ContextLost, h, EIO),
@@ -2529,7 +2530,7 @@ impl<B: Backend> Executor<B> {
                 let contexts = &self.contexts;
                 let live_context = |c: u32| matches!(contexts.get(&c), Some(State::Live(_)));
                 let device = images::Device { images: &self.gl_images, offers: &self.offers, live: &live_context };
-                plan(view, stream, live, &self.bos, &device, self.next_image_key)
+                plan(view, stream, live, &self.bos, &device, self.next_image_key, &mut cause)
             }
         };
         let Planned {
@@ -2537,7 +2538,18 @@ impl<B: Backend> Executor<B> {
             writes, depth, images, image_effects,
         } = match planned {
             Ok(planned) => planned,
-            Err(status) => return self.fail(h.context, h.seqno, status),
+            Err(status) => {
+                // The guest learns only that its context faulted, so the
+                // stream's fault is named where the driver's developer looks
+                // (an EIO here is the renderer's loss, reported elsewhere).
+                if status != EIO {
+                    self.backend.diag(&alloc::format!(
+                        "kgpu: context {} seqno {} refused its stream before running: {}: {}",
+                        h.context, h.seqno, cause, errno_name(status)
+                    ));
+                }
+                return self.fail(h.context, h.seqno, status);
+            }
         };
         let interfaces = match self.read_interfaces(view, &commands) {
             Ok(interfaces) => interfaces,
@@ -3489,6 +3501,42 @@ fn changed<T: Clone>(table: Cow<'_, T>) -> Option<T> {
     }
 }
 
+/// What part of a stream `plan` refused, for the executor's diagnostic
+/// (the guest sees only a faulted context, slice 6 Task 5).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PlanCause {
+    /// Before planning began.
+    Stream,
+    /// The stream is longer than `KGPU_MAX_STREAM`.
+    Length,
+    /// The record's stream extents do not describe the stream's length.
+    Extents,
+    /// The stream header: undecodable, or a reserved field, context or
+    /// length that disagrees with the submission.
+    Header(Option<kgpu_stream::StreamError>),
+    /// More records than `kgpu_stream::MAX_RECORDS`.
+    Records,
+    /// Record `index` (from 0): undecodable, or refused by validation.
+    Record { index: u32, error: Option<kgpu_stream::StreamError> },
+}
+
+impl core::fmt::Display for PlanCause {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            PlanCause::Stream => f.write_str("the stream"),
+            PlanCause::Length => f.write_str("the stream is longer than KGPU_MAX_STREAM"),
+            PlanCause::Extents => f.write_str("the stream extents do not add up to the stream's length"),
+            PlanCause::Header(Some(error)) => write!(f, "the stream header does not decode ({error:?})"),
+            PlanCause::Header(None) => {
+                f.write_str("the stream header's reserved field, context or length disagrees with the submission")
+            }
+            PlanCause::Records => f.write_str("the stream has more records than MAX_RECORDS"),
+            PlanCause::Record { index, error: Some(error) } => write!(f, "record {index} does not decode ({error:?})"),
+            PlanCause::Record { index, error: None } => write!(f, "record {index} was refused"),
+        }
+    }
+}
+
 /// Decode and validate a whole stream into commands, or refuse it.
 /// `live` holds the context's tables before the stream; the tables the
 /// stream leaves are returned for the caller to keep once it has run.
@@ -3499,6 +3547,7 @@ fn plan(
     bos: &BTreeMap<u32, Bo>,
     device: &images::Device<'_>,
     next_key: u32,
+    cause: &mut PlanCause,
 ) -> Result<Planned, i32> {
     let mut image_plan = images::ImagePlan {
         table: Cow::Borrowed(&live.images),
@@ -3525,9 +3574,11 @@ fn plan(
     let mut framebuffers = Cow::Borrowed(&live.framebuffers);
     let mut programs = Cow::Borrowed(&live.programs);
     let mut interface_bytes = 0;
+    *cause = PlanCause::Length;
     if stream.len() > KGPU_MAX_STREAM as usize {
         return Err(EPROTO);
     }
+    *cause = PlanCause::Extents;
     let mut described: u64 = 0;
     for i in 0..view.stream_extent_count() {
         let extent = view.stream_extent(i).ok_or(EPROTO)?;
@@ -3536,7 +3587,11 @@ fn plan(
     if described != stream.len() as u64 {
         return Err(EPROTO);
     }
-    let decoded = kgpu_stream::decode(stream).map_err(|_| EPROTO)?;
+    let decoded = kgpu_stream::decode(stream).map_err(|error| {
+        *cause = PlanCause::Header(Some(error));
+        EPROTO
+    })?;
+    *cause = PlanCause::Header(None);
     // `decode` has checked the header is present, so these reads succeed.
     let reserved = le_u16(stream, 6).ok_or(EPROTO)?;
     let record_bytes = le_u32(stream, 12).ok_or(EPROTO)?;
@@ -3552,12 +3607,17 @@ fn plan(
         // Stream version 20: the plan of a stream is bounded by its record
         // count (`kgpu_stream::MAX_RECORDS`), so it fits executor memory.
         records += 1;
+        *cause = PlanCause::Record { index: records - 1, error: None };
         if records > kgpu_stream::MAX_RECORDS {
+            *cause = PlanCause::Records;
             return Err(EPROTO);
         }
         // `decode` refuses every record flag but `COPY_FLIP_Y` on the two
         // copies (stream version 18), which the command carries.
-        let command = item.map_err(|_| EPROTO)?;
+        let command = item.map_err(|error| {
+            *cause = PlanCause::Record { index: records - 1, error: Some(error) };
+            EPROTO
+        })?;
         check(view, &command)?;
         surfaces.apply(&command, framebuffers.bound != 0)?;
         apply_texture(&mut textures, &command)?;

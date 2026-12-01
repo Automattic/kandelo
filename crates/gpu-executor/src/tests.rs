@@ -359,6 +359,33 @@ fn nonzero_reserved_or_record_flags_fault() {
 }
 
 #[test]
+fn refused_stream_names_its_cause() {
+    // Slice 6 Task 5: a stream refused before it runs faults its context
+    // with no WebGL error to report, so the executor's diagnostic names
+    // where the stream was refused. One line per refusal.
+    let dst = [ext(0x2000, 64)];
+    let cases: [(&dyn Fn(&mut Vec<u8>), i32, &str); 3] = [
+        (&|s: &mut Vec<u8>| s[6] = 1, EPROTO,
+            "the stream header's reserved field, context or length disagrees with the submission: EPROTO"),
+        (&|s: &mut Vec<u8>| { let last = s.len() - (8 + 24); s[last + 2] = 0x80; }, EPROTO,
+            "record 5 does not decode (BadField { op: 4 }): EPROTO"),
+        (&|s: &mut Vec<u8>| s[4] = 0, EPROTO, "the stream header does not decode (BadVersion): EPROTO"),
+    ];
+    for (break_it, status, cause) in cases {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let mut s = clear_and_read(7);
+        break_it(&mut s);
+        let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
+        assert_eq!(exec.answer(&r, &s), completion(CompletionKind::ContextLost, 7, 1, status), "{cause}");
+        assert_eq!(
+            exec.backend().diags,
+            vec![std::format!("kgpu: context 7 seqno 1 refused its stream before running: {cause}")]
+        );
+    }
+}
+
+#[test]
 fn stream_length_must_match_record_and_header() {
     let dst = [ext(0x2000, 64)];
     let s = clear_and_read(7);
