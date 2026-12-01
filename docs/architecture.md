@@ -10121,6 +10121,14 @@ develop merge
   their desktop browser checks are marked expected failures naming slice
   7. The plugin `scummvm`
   package stays an old-stack program (ruling H7).
+- **The game importer cannot tell a display machine.** The shell image's
+  game-content handler serves every computer, and the guest has no fact
+  that says whether its machine is a kgpu display machine. So the
+  importer prefers the plugin `scummvm`, which renders on the shell, DOS
+  and retro computers, and offers `scummvm-static` only on images without
+  it. A SCUMM drop on the ScummVM computer starts the plugin engine, whose
+  old-stack GL that display machine refuses with `ENODEV`. Slice 8, which
+  makes every machine a display machine, removes the choice.
 - **wasm32 only (an initial limitation, maintainer decision 2026-11-28).**
   kgpu needs a memory group, and groups are memory32 only; there is no
   wasm64 Kandelo Rust target either. No package that builds for wasm64

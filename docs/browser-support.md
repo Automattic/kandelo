@@ -1873,8 +1873,12 @@ machine therefore runs the `scummvm-static` build, every engine linked
 in: `/usr/bin/scummvm-static` and `/usr/bin/scummvm-static-play`. The
 program (`/usr/libexec/scummvm-static`) and the GUI data the package
 declares as runtime files (themes, icons and fonts under
-`/usr/share/scummvm`) are lazy files in the shell image, fetched on first
-use. The shared game importer prefers the static engine too.
+`/usr/share/scummvm-static`) are lazy files in the shell image, fetched on
+first use. The shared game importer prefers the plugin engine, which
+renders on the computers that are not display machines; a SCUMM zip
+dropped on the ScummVM computer therefore starts the plugin engine, which
+that machine refuses (Known gaps in `docs/architecture.md`). Load game
+data, inside ScummVM's own launcher, is unaffected.
 
 The plugin `scummvm` package, described next, stays an ordinary
 old-stack program for ordinary terminals; no profile uses it. Each of its

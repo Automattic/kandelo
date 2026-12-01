@@ -239,10 +239,15 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
                 raise ImportRejected('ROM detection failed: ' + result.stderr[-500:])
     # Smaller images can omit engines. Offer only installed runtimes rather
     # than launching a missing command or treating its absence as bad content.
-    # The static engine comes first: the ScummVM computer and the desktops
-    # run it, since a grouped program cannot dlopen plugins (Rust GPU
-    # slice 6 ruling H7); the plugin engine serves images without it.
-    engine = next((name for name in ('scummvm-static', 'scummvm')
+    # The plugin engine comes first: it is an ordinary old-stack program and
+    # renders on every computer that is not a kgpu display machine, which is
+    # every computer this handler runs on but the ScummVM one. The static
+    # engine (Rust GPU slice 6 ruling H7) draws only on a display machine,
+    # and nothing the guest can observe says which machine this is, so it
+    # serves only images without the plugin engine (a Known gap: a drop on
+    # the ScummVM computer launches the plugin engine, which kandelo-gl's
+    # display machine refuses, until slice 8 makes every machine one).
+    engine = next((name for name in ('scummvm', 'scummvm-static')
                    if available('/usr/libexec/' + name) and available('/usr/bin/' + name)), None)
     if engine is None:
         return candidates
