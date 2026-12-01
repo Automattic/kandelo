@@ -39,7 +39,7 @@ const backend = {
   clear_color: "function", clear: "function", read_pixels: "function", is_lost: "function",
   scissor: "function", set_enabled: "function", color_mask: "function", depth_mask: "function",
   stencil_mask: "function", clear_depth: "function", clear_stencil: "function",
-  get_parameter: "function", create_texture: "function", destroy_texture: "function",
+  get_parameter: "function", extension: "function", create_texture: "function", destroy_texture: "function",
   texture_image: "function", texture_sub_image: "function", texture_copy: "function",
   texture_copy_sub: "function", texture_blit_sub: "function", read_rgba8: "function",
   texture_sub_image_bytes: "function", texture_param: "function", generate_mipmap: "function",
