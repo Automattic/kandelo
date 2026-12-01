@@ -9900,7 +9900,10 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   WordPress image outgrew it before this branch's merge base, so the
   failure already happens there. A Node reproduction without slice 5 code
   confirms it. Develop's `4b69740302` raises that budget.
-  [PENDING: the rerun after merging develop.] Its suite
+  After merging develop (`05c6ecc455`) and fixing two develop-side
+  defects the run exposed, the final run at `5d0cfc4946` passed in full:
+  every vitest suite (1,440, 19, 3 and 7 tests) and 18 of 18 Playwright
+  tests on three engines. Its suite
   (`scripts/check-browser-memory.sh`) opens no kgpu device, since no
   shipped image does, so it shows that slice 5 left the existing machines'
   memory behavior intact; the kgpu specs check the same boundary with
@@ -9931,9 +9934,9 @@ likely mechanism is the buffer table, not the stream size: each staging
 copy took a table entry, so client-array draws submitted every 32 draws,
 and past the throttle's count each submit waited for the GPU while dEQP
 was still issuing. With the staging arena and the record bound (slice
-review S1), all five cases pass on Firefox and Chromium, and WebKit keeps
-one warning, `finish`, whose wait now grows with the work but under
-dEQP's threshold
+review S1), all five cases pass on Firefox and Chromium. WebKit kept one
+warning, `finish`, in the first rerun, and passed all five after the
+develop merge
 ([conformance](graphics/kgpu-conformance.md)).
 - **No preserved swaps on windows (ruling G11).** Each window frame
   renders into another BO, so `EGL_SWAP_BEHAVIOR` is

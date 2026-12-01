@@ -211,6 +211,11 @@ Every status that changed from Slice 4b Task 7:
     native measurement: 128 bytes a decoded record, in a vector that
     doubles); with the record bound no engine lost its context.
     Evidence: `.context/s5slice/ff-<engine>` and `ff-<engine>-arena-only`.
+  - **After merging develop** (`60ddce55f1`, 2026-11-30): all five cases
+    Pass on all three engines, WebKit's `finish` included. dEQP-EGL on
+    Firefox gave the same totals as Task 12 (Pass 552, Fail 10,
+    NotSupported 1,046, QualityWarning 1, without `reset_context`).
+    Evidence: `.context/s5postmerge/`.
   - These cases are a performance heuristic, not a conformance failure.
     `glFinish` still returns only after the work completes (ES 2.0.25
     §5.1).
