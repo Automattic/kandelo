@@ -8884,7 +8884,12 @@ and `ImageBitmap` effects only.
   through them to mode pixels (`kmsPointerGeometry`,
   `kmsClientToModePixel` in `web-libs/kandelo-session/src/kms-pointer.ts`)
   and the Modeset pane's status names the mode, so TypeScript never
-  re-derives the letterbox. The shell tells the executor whether the last frame was
+  re-derives the letterbox. The slots carry no generation: an event read
+  while a resize or mode change is being written can pair a new frame
+  with the old rectangle (or the reverse) and land a few pixels off. The
+  next event reads them whole, so this is a known one-event race, left
+  without a seqlock (the 64-byte stats buffer has no free slot; Task 4
+  review Minor 1). The shell tells the executor whether the last frame was
   acknowledged, and the executor draws none until it is: frames are
   skipped, never queued, and vblanks go on (review focus 4). A machine
   with no display port acknowledges each frame at once.
