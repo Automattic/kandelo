@@ -1370,7 +1370,8 @@ describe("canonical source-rootfs shell", () => {
   it("refuses a GL computer that keeps kgpu-display but drops the memory group (Task 5 review m5)", () => {
     // The other branch of the pin: a profile, the base-owned sdl2 one
     // included, that still asks for a display machine but runs ungrouped.
-    // Validation refuses it before composition's own check.
+    // Validation refuses it, with its own message, before composition's
+    // own check (whose message the feature case above pins).
     const root = tempRoot();
     const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
     let checked = 0;
@@ -1386,7 +1387,7 @@ describe("canonical source-rootfs shell", () => {
         writeFileSync(basePath, JSON.stringify(base));
         writeFileSync(mutatedOverlay, JSON.stringify(overlay));
         expect(() => composeSourceRootfsDemoConfig(basePath, mutatedOverlay), `${id} in the ${where}`)
-          .toThrow(/"kgpu-display" requires executionBackend "memory-group"|must be a kgpu display machine/);
+          .toThrow(/"kgpu-display" requires executionBackend "memory-group"/);
         checked++;
       }
     }
