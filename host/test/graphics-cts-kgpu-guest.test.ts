@@ -8,12 +8,16 @@
 // machine, and refuses a run whose process is not a group participant.
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { join, resolve } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { resolveBinary } from '../src/binary-resolver';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
 import { CTS_STACKS } from '../../tests/graphics/cts-plan.mjs';
+
+const root = resolve(import.meta.dirname, '../..');
 
 // The runner must never convert a program itself: running the SDK
 // translator (which the harness once did) fails this file.
@@ -99,6 +103,17 @@ describe('kgpu dEQP from its packaged grouped executables (slice 6 Task 6)', () 
     expect(ctsKgpuSurface({})).toBe('window');
     expect(ctsKgpuSurface({ KANDELO_CTS_KGPU_SURFACE: 'pbuffer' })).toBe('pbuffer');
     expect(() => ctsKgpuSurface({ KANDELO_CTS_KGPU_SURFACE: 'pixmap' })).toThrow(/KANDELO_CTS_KGPU_SURFACE/);
+    // Set but empty is refused here and by run-graphics-cts.sh alike
+    // (Tasks 6-7 review m5).
+    expect(() => ctsKgpuSurface({ KANDELO_CTS_KGPU_SURFACE: '' })).toThrow(/KANDELO_CTS_KGPU_SURFACE/);
+    const script = (surface: string, stack: string) => spawnSync('bash',
+      [join(root, 'scripts/run-graphics-cts.sh'), 'gles2', 'firefox', 'info', '--stack', stack],
+      { env: { ...process.env, KANDELO_CTS_KGPU_SURFACE: surface }, encoding: 'utf8' });
+    for (const [surface, stack] of [['', 'kgpu'], ['', 'legacy'], ['pixmap', 'kgpu'], ['pbuffer', 'legacy']]) {
+      const run = script(surface!, stack!);
+      expect(run.status, `${JSON.stringify(surface)} ${stack}: ${run.stderr}`).toBe(2);
+      expect(run.stderr).toMatch(/KANDELO_CTS_KGPU_SURFACE/);
+    }
     // EGL takes no surface switch.
     expect(ctsArguments('egl', 'kgpu', 'pbuffer')).toEqual(ctsArguments('egl', 'kgpu', 'window'));
   });

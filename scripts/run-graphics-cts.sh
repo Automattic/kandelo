@@ -66,10 +66,12 @@ if [[ "$stack" == kgpu && -n "${KANDELO_GL_AUDIT:-}" ]]; then
     exit 2
 fi
 # The kgpu GLES2 surface switch (tests/graphics/cts-guest.ts, ctsKgpuSurface).
-case "${KANDELO_CTS_KGPU_SURFACE:-window}" in window|pbuffer) ;; *)
+# Unset means window; set, even empty, it must name one, as ctsKgpuSurface
+# requires (Tasks 6-7 review m5).
+case "${KANDELO_CTS_KGPU_SURFACE-window}" in window|pbuffer) ;; *)
     echo "KANDELO_CTS_KGPU_SURFACE must be window or pbuffer." >&2; exit 2 ;;
 esac
-if [[ "$stack" != kgpu && -n "${KANDELO_CTS_KGPU_SURFACE:-}" ]]; then
+if [[ "$stack" != kgpu && -n "${KANDELO_CTS_KGPU_SURFACE+set}" ]]; then
     echo "KANDELO_CTS_KGPU_SURFACE applies to the kgpu stack only." >&2
     exit 2
 fi
