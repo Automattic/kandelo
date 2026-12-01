@@ -243,50 +243,45 @@ test("KMS primary scanout stays opaque between shader page flips and vblank", as
   await expect(canvas).toBeHidden({ timeout: 30_000 });
 });
 
-test("SDL's default cursor uses the shared KMS cursor plane", async ({ page, browserName }) => {
+test("SDL's default cursor follows the pointer on the kgpu display", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "cursor plane acceptance targets Chromium");
   test.setTimeout(180_000);
   await gotoMachineOrSkip(page, "sdl2");
   const canvas = page.locator(".kmodeset-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 90_000 });
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 90_000 });
-  const worker = page.workers().find(worker => /browser-kernel-worker-entry/.test(worker.url()));
-  expect(worker).toBeTruthy();
-  await worker!.evaluate(() => {
-    const proto = OffscreenCanvasRenderingContext2D.prototype;
-    const put = proto.putImageData;
-    // Parameters<> selects only the final overload. Preserve both actual
-    // call shapes, including the three-argument cursor upload, unchanged.
-    proto.putImageData = function (...args:
-      [ImageData, number, number] | [ImageData, number, number, number, number, number, number]) {
-      const image = args[0];
-      if (image.width <= 64 && image.height <= 64) {
-        let opaque = 0;
-        for (let i = 3; i < image.data.length; i += 4) if (image.data[i]) opaque++;
-        (globalThis as any).__kmsCursorProbe = { x: args[1], y: args[2], opaque };
-      }
-      return Reflect.apply(put, this, args);
-    };
-  });
+  // Display-path facts (Rust GPU slice 6 ruling H4): the sdl2 computer is a
+  // kgpu display machine, so the GPU worker's presenter draws the frame
+  // (label kgpu, not webgl2-gl) and composites SDL's cursor plane into it.
+  // There is no kernel-worker cursor canvas to probe; the cursor is
+  // observed in the sink canvas's own pixels at the pointer.
   const scanout = page.getByText(/\d+×\d+ · \d+ flips/);
-  await expect(scanout).toContainText(/webgl2-gl/i);
-  const [, width, height] = (await scanout.innerText()).match(/(\d+)×(\d+)/)!;
-  // The pane initially fits a placeholder. Observe the fitted live scanout
-  // before deriving page-space pointer coordinates from its bounds.
-  await expect.poll(async () => {
-    const bounds = (await canvas.boundingBox())!;
-    return Math.abs(bounds.width * Number(height) / Number(width) - bounds.height);
-  }).toBeLessThan(1);
+  await expect(scanout).toContainText(/kgpu/i);
+  await expect(page.locator(".kmodeset-cursor")).toHaveCount(0);
   const box = (await canvas.boundingBox())!;
+  /** The sink's pixels in a 24 x 24 CSS-pixel square at a page point. */
+  const square = (x: number, y: number) => canvas.evaluate((element: HTMLCanvasElement, at: number[]) => {
+    const rect = element.getBoundingClientRect();
+    const sx = element.width / rect.width, sy = element.height / rect.height;
+    const context = new OffscreenCanvas(24, 24).getContext("2d")!;
+    context.drawImage(element, (at[0]! - rect.left) * sx, (at[1]! - rect.top) * sy, 24 * sx, 24 * sy, 0, 0, 24, 24);
+    return Array.from(context.getImageData(0, 0, 24, 24).data);
+  }, [x, y]);
+  const differing = (a: number[], b: number[]) => {
+    let count = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      if (Math.max(Math.abs(a[i]! - b[i]!), Math.abs(a[i + 1]! - b[i + 1]!), Math.abs(a[i + 2]! - b[i + 2]!)) > 24) count++;
+    }
+    return count;
+  };
   for (const point of [{ x: 180, y: 90 }, { x: 320, y: 160 }]) {
-    await page.mouse.move(box.x + point.x, box.y + point.y);
-    const expected = { x: point.x * Number(width) / box.width,
-      y: point.y * Number(height) / box.height };
-    await expect.poll(async () => {
-      const cursor = await worker!.evaluate(() => (globalThis as any).__kmsCursorProbe);
-      return cursor && Math.abs(cursor.x - expected.x) <= 1 && Math.abs(cursor.y - expected.y) <= 1;
-    }).toBe(true);
-    expect((await worker!.evaluate(() => (globalThis as any).__kmsCursorProbe)).opaque).toBeGreaterThan(20);
+    const at = { x: box.x + point.x, y: box.y + point.y };
+    // Away from the point, then onto it: the cursor's pixels arrive there.
+    await page.mouse.move(at.x + 120, at.y + 120);
+    await expect.poll(async () => differing(await square(at.x, at.y), await square(at.x, at.y)), { timeout: 5_000 }).toBe(0);
+    const without = await square(at.x, at.y);
+    await page.mouse.move(at.x, at.y);
+    await expect.poll(async () => differing(without, await square(at.x, at.y)), { timeout: 30_000 }).toBeGreaterThan(20);
   }
-  await page.screenshot({ path: test.info().outputPath("sdl-shared-kms-cursor.png"), scale: "css", clip: box });
+  await page.screenshot({ path: test.info().outputPath("sdl-kgpu-cursor.png"), scale: "css", clip: box });
 });
