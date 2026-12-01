@@ -571,7 +571,7 @@ describe('kgpu record assembly', () => {
 // does with an upload's extents (`#gather`) and a readback's size.
 describe('GPU worker uploads', () => {
   /** kgpu-stream's KGPU_STREAM_VERSION. */
-  const STREAM_VERSION = 20;
+  const STREAM_VERSION = 21;
   const OP_TEXTURE_CREATE = 9, OP_TEXTURE_IMAGE = 11, OP_SURFACE_CREATE = 5, OP_SURFACE_BIND = 7, OP_READ_PIXELS = 4;
   const TEXTURE_2D = 0x0de1, RGB = 0x1907, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, US_565 = 0x8363;
   const EFAULT = 14, ENOMEM = 12, EINVAL = 22;
@@ -686,7 +686,7 @@ describe('GPU worker uploads', () => {
     expect(await w.upload(3, RGBA, UNSIGNED_BYTE, 4096, 4096, [[0, third], [third, third], [2 * third, 64 * 1024 * 1024 - 2 * third]]))
       .toEqual([KGPU_COMPLETION_RETIRED, 3, 0]);
     const readback = (width: number) => w.submit(4, [[OP_SURFACE_CREATE, [1, 4, 4, 0]], [OP_SURFACE_BIND, [1]],
-      [OP_READ_PIXELS, [0, 0, width, 4096, 0]]], KGPU_ACCESS_WRITE, [[0, 34 * 1024 * 1024], [0, 34 * 1024 * 1024]]);
+      [OP_READ_PIXELS, [0, 0, width, 4096, UNSIGNED_BYTE, 0]]], KGPU_ACCESS_WRITE, [[0, 34 * 1024 * 1024], [0, 34 * 1024 * 1024]]);
     expect(await readback(4097)).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 4, -ENOMEM]);
     // Buffer stores are gathered the same way: a whole store, then a
     // region of it; one reaching past the backing faults with EFAULT.
@@ -803,7 +803,7 @@ describe('GPU worker uploads', () => {
 // double keeps GL's real bindings apart from the backend's `held` cache,
 // so a refused bind shows what GL really sampled (review C1).
 describe('kgpu run checks', () => {
-  const STREAM_VERSION = 20;
+  const STREAM_VERSION = 21;
   const f = KGPU_RECORD_FIELDS;
   const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, FLOAT = 0x1406, SAMPLER_2D = 0x8b5e;
   const ARRAY_BUFFER = 0x8892, STATIC_DRAW = 0x88e4, TRIANGLES = 4, EPROTO = 71;
@@ -937,7 +937,7 @@ describe('kgpu run checks', () => {
         [15, [5, 0x2801, 0x2600]], [37, [0, TEXTURE_2D, 5]],
       ];
     };
-    const drawAndRead: [number, number[]][] = [[38, [TRIANGLES, 0, 3]], [4, [0, 0, 4, 4, 5]]];
+    const drawAndRead: [number, number[]][] = [[38, [TRIANGLES, 0, 3]], [4, [0, 0, 4, 4, 0x1401, 5]]];
     return { double, group, posted, create, submit, boCreate, pump, setup, drawAndRead, close: () => { channel.port1.close(); channel.port2.close(); } };
   }
 
@@ -1217,7 +1217,7 @@ describe('kgpu run checks', () => {
     // A read, then a refused call in the same run: the read's bytes are
     // never posted, and aux does not advance.
     w.double.gl.refuseNext('drawArrays');
-    const seq = w.submit(1, [[4, [0, 0, 4, 4, 5]], [38, [TRIANGLES, 0, 3]]]);
+    const seq = w.submit(1, [[4, [0, 0, 4, 4, 0x1401, 5]], [38, [TRIANGLES, 0, 3]]]);
     expect(await w.pump()).toEqual([[KGPU_COMPLETION_CONTEXT_LOST, 1, seq, -EPROTO, 0]]);
     expect(w.posted).toEqual([]);
     w.close();
