@@ -35,7 +35,13 @@ A package that moves to the kgpu stack:
 4. links as before: `egl.pc`, `glesv2.pc`, `-lEGL`, `-lGLESv2` and the
    Khronos headers are unchanged;
 5. runs `scripts/check-kgpu-gl-imports.py PROGRAM.wasm` on each linked GL
-   program (`--no-gpu` for a program in the package that draws nothing).
+   program (`--no-gpu` for a program in the package that draws nothing),
+   and declares the check and `abi/program-extensions.json`, the registry
+   it reads, as build inputs.
+
+Each of the three inputs must be declared: an undeclared one is a gate the
+cache key does not cover, so a tightened rule or a new registered
+extension would not re-check a cached output.
 
 The SDK sysroot is not changed, so only packages that depend on
 `kandelo-gl` re-key. The helper is a file of its own because

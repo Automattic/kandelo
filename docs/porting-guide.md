@@ -263,7 +263,10 @@ package moved to the Rust driver (Rust GPU slice 6) depends on the
 `scripts/kandelo-gl-sysroot.sh` before configuring. Its link line stays
 `-lEGL -lGLESv2` (or `pkg-config egl glesv2`): the helper's private sysroot
 makes those two names the driver. Run `scripts/check-kgpu-gl-imports.py`
-on each linked GL program. See `packages/registry/kandelo-gl/README.md`.
+on each linked GL program. Declare the helper, the check and
+`abi/program-extensions.json` (which the check reads) as build inputs, so
+a change to any of them re-keys the package. See
+`packages/registry/kandelo-gl/README.md`.
 Slice 8 puts the driver in the sysroot and replaces this note.
 
 ### Step 3: Test it
