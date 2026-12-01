@@ -30,7 +30,8 @@ engine's one GPU import is `kandelo.kgpu.v2`
 (`scripts/check-kgpu-gl-imports.py`).
 
 The engine therefore draws only as a memory-group member on a kgpu display
-machine (its grouped output, `scummvm-static-shared`). Its ordinary output,
-and a grouped engine inside Sway or Cage, which are not display machines
-until slice 7, fail EGL initialization or lose the context with the
-driver's diagnostic (ruling H2).
+machine (its grouped output, `scummvm-static-shared`). Its ordinary
+output fails `eglInitialize` with the driver's diagnostic (ruling H2). A
+grouped engine inside Sway or Cage, which are not display machines until
+slice 7, is expected to fail too; that has not been observed yet, and the
+desktop checks are marked expected failures.

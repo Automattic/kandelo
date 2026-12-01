@@ -66,7 +66,7 @@ test("trusted Cage accepts physical Foot input and retires its graphical process
 
 test("trusted Cage runs a packaged Freeciv local game after quit and relaunch", async ({ page }, info) => {
   test.fail(true, "Rust GPU slice 6 (Open decision 1): the Freeciv client links kandelo-gl, and Cage is not a kgpu "
-    + "display machine until slice 7, so the client cannot draw there (ruling H2). Slice 7 moves the desktops to kgpu "
+    + "display machine until slice 7, so the client is expected to fail to draw there (ruling H2). Slice 7 moves the desktops to kgpu "
     + "and removes this mark; an unexpected pass is reported.");
   await check(page, info, async session => {
     await session.playFreeciv();

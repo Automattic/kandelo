@@ -214,17 +214,20 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
     }
   }, 120_000);
 
-  it('grouped_on_old_machine_loses_context', async () => {
+  it('grouped_on_old_machine_refuses_the_window', async () => {
     // Ruling H2: a group machine that is not a kgpu display machine keeps
-    // the old GPU tier, so the GBM surface's frames are not kgpu BOs and
-    // the driver cannot render into them. modeset fails at its first
-    // frame with the driver's diagnostic and exits; it never presents.
+    // the old GPU tier, so the GBM surface's frames are not kgpu BOs. The
+    // driver refuses the surface at eglCreateWindowSurface
+    // (EGL_BAD_NATIVE_WINDOW, observed 2026-12-01), before any frame;
+    // modeset reports it and exits, and nothing is ever committed. (The
+    // plan named this case for a context lost at the first frame; it
+    // never gets that far.)
     const m = await machine(false);
     try {
       const { exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset'], { executionBackend: 'memory-group' });
       const code = await within(exit, 120_000, 'grouped modeset exit on an old machine');
       expect(code, m.stderr()).not.toBe(0);
-      expect(m.stderr()).toMatch(/GBM window frame unavailable|eglCreateWindowSurface failed/);
+      expect(m.stderr()).toContain('fluid: eglCreateWindowSurface failed (EGL error 0x300b)\n');
       expect(m.stderr()).not.toContain('fluid: modesetting rendered front');
       expect(Atomics.load(m.stats, COMMITS)).toBe(0);
     } finally {

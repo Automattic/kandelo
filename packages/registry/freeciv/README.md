@@ -87,9 +87,10 @@ the driver, and the build checks that the client's one GPU import is
 
 The client therefore draws only as a memory-group member on a kgpu
 display machine (its grouped output, `freeciv-client-shared`). Its
-ordinary output, and a grouped client inside Sway or Cage, which are not
-display machines until slice 7, fail EGL initialization or lose the
-context with the driver's diagnostic (ruling H2).
+ordinary output fails `eglInitialize` with the driver's diagnostic
+(ruling H2). A grouped client inside Sway or Cage, which are not display
+machines until slice 7, is expected to fail too; that has not been
+observed yet, and the desktop checks are marked expected failures.
 
 The helper seeds the private sysroot from this checkout's `sysroot/`.
 Before slice 6 the recipe seeded it from an inherited `WASM_POSIX_SYSROOT`

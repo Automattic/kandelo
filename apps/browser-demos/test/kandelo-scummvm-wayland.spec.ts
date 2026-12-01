@@ -24,7 +24,7 @@ test.describe("ScummVM's static Wayland GLES launcher inside shared Sway", () =>
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 1000 } });
 
   test("paints the launcher, handles its dialog and quits without taking the compositor's DRM master", async ({ page }) => {
-    test.fail(true, "Rust GPU slice 6 (Open decision 1): scummvm-static links kandelo-gl, and Sway is not a kgpu display machine until slice 7, so the engine loses its GL context at its first frame (ruling H2). Slice 7 moves the desktops to kgpu and removes this mark; an unexpected pass is reported.");
+    test.fail(true, "Rust GPU slice 6 (Open decision 1): scummvm-static links kandelo-gl, and Sway is not a kgpu display machine until slice 7, so the engine is expected to fail to draw there (ruling H2). Slice 7 moves the desktops to kgpu and removes this mark; an unexpected pass is reported.");
     test.setTimeout(480_000);
     await gotoMachine(page, "sway");
     await showDemo(page);

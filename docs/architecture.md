@@ -10043,12 +10043,17 @@ develop merge
   `scummvm-static` link `kandelo-gl` with no old-stack variant beside them
   (ruling H2). Each package's grouped output draws as a memory-group
   member on a kgpu display machine. The ordinary output finds no GPU
-  outside a group (`-EOPNOTSUPP`, so `eglInitialize` fails and the program
-  reports it), and a grouped one on a machine that is not a display
-  machine gets old-stack GBM frames and fails at its first frame. That
-  includes Freeciv and ScummVM inside Sway or Cage, which stay old-stack
-  machines until slice 7 (Open decision 1); their desktop browser checks
-  are marked expected failures naming slice 7. The plugin `scummvm`
+  outside a group (`-EOPNOTSUPP`): `eglInitialize` fails with one
+  `kandelo-gl` diagnostic naming the boundary, as it does with `-ENODEV`
+  on a machine with no renderer. A grouped one on a group machine that is
+  not a display machine gets old-stack GBM frames, and the driver refuses
+  the window at `eglCreateWindowSurface` (`EGL_BAD_NATIVE_WINDOW`, with no
+  driver diagnostic; observed for modeset on Node), before any frame.
+  Freeciv and ScummVM inside Sway or Cage, which stay old-stack machines
+  until slice 7 (Open decision 1), draw through Wayland EGL instead; they
+  are expected to fail there too, which has not been observed yet, and
+  their desktop browser checks are marked expected failures naming slice
+  7. The plugin `scummvm`
   package stays an old-stack program (ruling H7).
 - **wasm32 only (an initial limitation, maintainer decision 2026-11-28).**
   kgpu needs a memory group, and groups are memory32 only; there is no
