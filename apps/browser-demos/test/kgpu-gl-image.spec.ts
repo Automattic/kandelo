@@ -90,6 +90,11 @@ test('gl_object_images_alias_across_contexts', async ({ page }, info) => {
     expect(result.stdout).toContain('kgpu-gl-image texture: 0 255 0 255\n');
     expect(result.stdout).toContain('kgpu-gl-image written: 0 0 255 255\n');
     expect(result.stdout).toContain('kgpu-gl-image renderbuffer: 255 0 255 255\n');
+    // Stream version 23 (slice 6 Task 8): a RED texture's image and an
+    // RGBA16F renderbuffer's image, sampled through siblings in the other
+    // context; the program allows the half-float read one step per byte.
+    expect(result.stdout).toContain('kgpu-gl-image red: 128 0 0 255\n');
+    expect(result.stdout).toMatch(/kgpu-gl-image half float: \d+ \d+ \d+ 255\n/);
     expect(result.stdout).toContain('kgpu-gl-image: gl image ok\n');
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);
