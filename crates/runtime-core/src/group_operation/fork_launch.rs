@@ -147,11 +147,31 @@ impl ProcessTable {
             .entries
             .get(&key)
             .ok_or(Errno::ESRCH)?;
-        if operation.receipt != receipt
-            || operation.request.kind != kind::FORK
-            || operation.phase != Phase::ForkLaunch
-            || operation.launch.is_none()
-        {
+        if operation.receipt != receipt || operation.request.kind != kind::FORK {
+            return Err(Errno::ESRCH);
+        }
+        // A cancellation that arrives before any native effect was entered
+        // moves the operation straight out of ForkLaunch (poll_group_operation
+        // and advance_group_operation), keeping its untouched launch. The
+        // native driver may still poll, or enter the effect it already polled.
+        // Tell it that the kernel cancelled this fork, as the entered case's
+        // FORK_FAILED does, rather than answering as for an unknown operation.
+        // Its setup-failure report then joins the kernel's cancellation.
+        if operation.phase != Phase::ForkLaunch {
+            let Some(launch) = operation.launch.as_ref() else {
+                return Err(Errno::ESRCH);
+            };
+            if !launch.untouched() || operation.failure.is_none() {
+                return Err(Errno::ESRCH);
+            }
+            if (command == C::FORK_NATIVE_POLL) != (sequence == 0) {
+                return Err(Errno::EINVAL);
+            }
+            let mut reply = Self::group_operation_reply(operation, E::FORK_FAILED);
+            reply.length = launch.sequence;
+            return Ok(reply);
+        }
+        if operation.launch.is_none() {
             return Err(Errno::ESRCH);
         }
         let mut entry = self
@@ -2865,6 +2885,69 @@ mod tests {
             if parent_exits {
                 assert_eq!(late.flags & flags::DELIVER, 0);
             }
+        }
+    }
+    #[test]
+    fn cancellation_before_native_entry_answers_the_native_driver_with_fork_failed() {
+        // Machine teardown and parent channel retirement cancel a running
+        // fork with this reason. Before the first native effect is entered,
+        // Rust leaves ForkLaunch at once; the native driver may still poll
+        // (or enter the effect it already polled) and must learn that the
+        // kernel cancelled the fork, not that the operation is unknown.
+        let cancel = Errno::ESRCH as u32 | W::TRANSPORT_GONE;
+        for polled_first in [false, true] {
+            let mut f = fixture();
+            let first = polled_first.then(|| f.poll());
+            if let Some(first) = &first {
+                assert_eq!(first.effect, E::FORK_OBJECTS);
+            }
+            let cancelled = f
+                .process
+                .table
+                .poll_group_operation(f.parent, f.token, Some(cancel), &mut f.host)
+                .unwrap();
+            assert_eq!(
+                (cancelled.effect, cancelled.errno),
+                (E::FORK_REMOVE_TRANSPORT, Errno::ESRCH as u32)
+            );
+            let mut answers = alloc::vec::Vec::new();
+            if let Some(first) = &first {
+                answers.push(f.call(C::FORK_NATIVE_ENTERED, first.length));
+            }
+            answers.push(f.poll());
+            for native in answers {
+                assert_eq!(
+                    (native.effect, native.errno),
+                    (E::FORK_FAILED, Errno::ESRCH as u32),
+                    "polled_first={polled_first}"
+                );
+                assert_eq!(native.flags & flags::NATIVE_EXECUTE, 0);
+            }
+            // The host's setup-failure report still reaches the kernel's
+            // own cancellation cleanup.
+            let setup = f
+                .process
+                .table
+                .report_group_fork_setup_failure(f.parent, f.token, false, &mut f.host)
+                .unwrap();
+            assert_eq!(
+                (setup.effect, setup.errno),
+                (E::FORK_REMOVE_TRANSPORT, Errno::ESRCH as u32)
+            );
+            // An operation the kernel does not hold is still unknown.
+            assert_eq!(
+                f.process
+                    .table
+                    .group_fork_launch_control(
+                        f.parent,
+                        f.token + 1,
+                        C::FORK_NATIVE_POLL,
+                        0,
+                        &mut f.host
+                    )
+                    .map(|_| ()),
+                Err(Errno::ESRCH)
+            );
         }
     }
     #[test]

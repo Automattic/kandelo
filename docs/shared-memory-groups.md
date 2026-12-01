@@ -628,7 +628,11 @@ control record. Its blocking wait is a normal stateless Rust SDK primitive.
 The actual fork operation retains native effect sequence IDs, chooses startup,
 replay commit, cancellation, stop/join and reference-detachment progression, and
 ignores late native completions without granting the next effect. Native waits
-can be cancelled while outstanding. Before any child Worker effect, Rust clears
+can be cancelled while outstanding. A cancellation that arrives before the
+first native effect is entered still answers the native driver with the failed
+fork effect and its errno, as a later cancellation does, rather than the
+refusal used for an unknown operation; its setup-failure report then joins the
+kernel's cleanup. Before any child Worker effect, Rust clears
 the child's copied syscall mailbox using the actual caller's kernel-owned
 channel/control slot, preserving the parent and surrounding continuation bytes.
 Exact task liveness distinguishes process exit from a stopped parent without
