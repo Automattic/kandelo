@@ -21,7 +21,7 @@
 // worker's vblanks. The browser specs show the frames (slice 6 Task 4).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
@@ -226,4 +226,59 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       await m.host.destroy();
     }
   }, 180_000);
+});
+
+// Task 2b Step 3, bounded: Freeciv and ScummVM are too large to drive on
+// the WebGL 2 double in useful time, so each runs only to its first swap,
+// the first KMS commit SDL makes, on the worktree's partial shell image
+// (`./run.sh partial shell freeciv-browser-bundle scummvm-static`), which
+// has their wrappers, data and grouped outputs where the composer puts
+// them. Launched as a profile's command is: bash, grouped, execs the
+// wrapper, which execs the engine in the same group.
+const partialDir = join(root, 'local-binaries/partial');
+const partial: { file: string; packages: string[] } | null = existsSync(join(partialDir, 'partial.json'))
+  ? JSON.parse(readFileSync(join(partialDir, 'partial.json'), 'utf8')) : null;
+describe.skipIf(partial === null)('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () => {
+  async function firstSwap(command: string) {
+    let stdout = '', stderr = '';
+    const diagnostics: string[] = [];
+    const host = new NodeKernelHost({
+      rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxWorkers: 16,
+      experimentalMemoryGroup: { maximumPages: 16384 },
+      kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
+      kgpuDisplay: {},
+      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+      onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+      onHostDiagnostic: event => diagnostics.push(event.message),
+    });
+    try {
+      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+      const sab = new SharedArrayBuffer(64), stats = new Int32Array(sab);
+      host.kmsSetDisplaySize(1, 640, 480);
+      host.kmsAttachStats(1, sab);
+      // The image's ordinary account (Freeciv refuses to run as root).
+      const { exit } = await host.spawnFromVfs('/bin/bash', ['bash', '-c', `exec ${command}`], {
+        executionBackend: 'memory-group', uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
+        stdin: new Uint8Array() });
+      let exited: number | null = null;
+      void exit.then(code => { exited = code; }, () => { exited = -1; });
+      const detail = () => JSON.stringify({ exited, stats: [...stats], stdout: stdout.slice(-4000), stderr: stderr.slice(-4000), diagnostics });
+      await until(() => Atomics.load(stats, COMMITS) >= 1 || exited !== null, 240_000, detail);
+      expect(exited, detail()).toBeNull();
+      expect(Atomics.load(stats, SCANNING), detail()).toBe(1);
+      expect(await host.getGpuStatus(), detail()).toMatchObject({ state: 'running', resets: 0 });
+      expect(stderr, detail()).not.toMatch(/kandelo-gl: .*(lost|failed)/);
+      return { stdout, stderr };
+    } finally {
+      await host.destroy();
+    }
+  }
+
+  it.skipIf(!partial?.packages.includes('freeciv-browser-bundle'))('freeciv_reaches_its_first_swap', async () => {
+    await firstSwap('/usr/bin/freeciv');
+  }, 360_000);
+
+  it.skipIf(!partial?.packages.includes('scummvm-static'))('scummvm_static_reaches_its_first_swap', async () => {
+    await firstSwap('/usr/bin/scummvm-static');
+  }, 360_000);
 });
