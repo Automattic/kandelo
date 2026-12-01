@@ -31,5 +31,8 @@ export function gpuDeviceNotice(
   if (state.state === "restarting") {
     return { text: `GPU reset ${state.resets}; restarting`, action: null };
   }
-  return { text: GPU_DOWN_TEXT, action: { label: "Restart", run: restartGpu } };
+  // A reset whose kernel entry failed decided no restart: say so, not the
+  // restart limit (slice 6 Task 5 review m3).
+  const text = state.resetFailed === undefined ? GPU_DOWN_TEXT : `GPU stopped: its reset failed (${state.resetFailed})`;
+  return { text, action: { label: "Restart", run: restartGpu } };
 }

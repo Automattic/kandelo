@@ -340,6 +340,23 @@ describe("KgpuHost lifecycle", () => {
     ]);
   });
 
+  it("reset_entry_throw_is_reported_as_such (Task 5 review m3)", async () => {
+    // A kernel reset entry that throws decided no restart: the device is
+    // down with the error, the reset is not counted, and the restart-limit
+    // diagnostic is not said.
+    const { host, workers, states, kernel, diagnostics } = harness();
+    kernel.reset = () => { throw new Error("kernel trapped"); };
+    host.onKick();
+    await settle();
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await settle();
+    expect(states).toEqual([{ state: "down", resets: 0, resetFailed: "Error: kernel trapped" }]);
+    expect(diagnostics.some(d => /restart limit/.test(d))).toBe(false);
+    expect(diagnostics.some(d => /reset failed: Error: kernel trapped/.test(d))).toBe(true);
+    expect(host.status()).toMatchObject({ state: "down", resets: 0 });
+  });
+
   it("a_retried_set_renderer_skips_a_failed_session (Task 4 review M2)", async () => {
     // The kernel is busy when the restarted worker is ready, so
     // setRenderer is retried on a later turn; by then that worker has

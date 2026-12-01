@@ -359,6 +359,12 @@ describe("pane_shows_down_and_restarts (slice 6 Task 5, H9)", () => {
     expect(restartGpu).toHaveBeenCalledTimes(1);
   });
 
+  it("names a failed reset entry, not the restart limit (Task 5 review m3)", () => {
+    const notice = gpuDeviceNotice({ state: "down", resets: 0, resetFailed: "Error: kernel trapped" }, async () => {});
+    expect(notice?.text).toBe("GPU stopped: its reset failed (Error: kernel trapped)");
+    expect(notice?.action?.label).toBe("Restart");
+  });
+
   it("shows no control while restarting, and nothing while up", () => {
     const restart = vi.fn(async () => {});
     expect(gpuDeviceNotice({ state: "restarting", resets: 2, delayMs: 100 }, restart))

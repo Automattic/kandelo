@@ -154,14 +154,21 @@ export interface KgpuHostOptions extends KgpuHostConfig {
  * `NodeKernelHostOptions.onGpuDeviceState`). TypeScript only reports it:
  * - `restarting`: `kernel_kgpu_reset` answered a delay, `delayMs`, after
  *   which a new GPU worker starts;
- * - `down`: it answered -1 (the restart limit, ruling G6); the device
- *   stays down until the embedder calls `restartGpu()`;
+ * - `down`: it answered -1 (the restart limit, ruling G6), or the reset
+ *   entry itself failed (`resetFailed`, with no restart decided and the
+ *   reset not counted); the device stays down until the embedder calls
+ *   `restartGpu()`;
  * - `up`: a worker the restart started is serving again.
- * `resets` counts the device resets so far. */
+ * `resets` counts the device resets the kernel performed so far. */
 export interface GpuDeviceState {
   state: "up" | "restarting" | "down";
   resets: number;
   delayMs?: number;
+  /** Set on `down` when the kernel's reset entry threw rather than
+   * answering: the error, so a down device is never reported as the
+   * kernel's restart limit when the kernel decided nothing (slice 6 Task
+   * 5 review m3). */
+  resetFailed?: string;
 }
 
 export interface KgpuHostStatus {
@@ -416,16 +423,24 @@ export class KgpuHost {
 
   async #reset(): Promise<void> {
     let delay = -1;
+    let resetFailed: string | null = null;
     try {
       delay = await retryKernelEntryResult(() => this.#options.kernel.reset());
       this.#stats.resets++;
     } catch (error) {
-      this.#diagnostic(`kgpu device reset failed: ${String(error)}`);
+      resetFailed = String(error);
+      this.#diagnostic(`kgpu device reset failed: ${resetFailed}`);
     }
     if (this.#state === "resetting") this.#setState("down");
     this.#resetting = null;
     // The kernel's restart policy (ruling G6); this host only obeys it.
     if (this.#state !== "down" || !this.#workerRunnable) return;
+    if (resetFailed !== null) {
+      // The kernel decided nothing: the device is down because its reset
+      // entry failed, which is said as such, not as the restart limit.
+      this.#options.onDeviceState?.({ state: "down", resets: this.#stats.resets, resetFailed });
+      return;
+    }
     if (typeof delay !== "number" || delay < 0) {
       this.#diagnostic("kgpu: the device stays down (the kernel's restart limit was reached); restart() starts it");
       this.#options.onDeviceState?.({ state: "down", resets: this.#stats.resets });

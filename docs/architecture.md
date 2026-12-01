@@ -8269,7 +8269,12 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   (`setGpuDeviceState`, `getGpuDeviceState`, `restartGpu`), and the KMS
   pane shows "GPU stopped after repeated resets" with a Restart control
   that calls `restartGpu()` while the device is down
-  (`gpuDeviceNotice`). The policy stays in Rust; TypeScript reports it.
+  (`gpuDeviceNotice`, rendered by the pane's `GpuDeviceToast`; a failed
+  restart's error is cleared by the next state). If the kernel's reset
+  entry throws instead of answering, the kernel decided nothing: the
+  device is `down` with `resetFailed` (the error), the reset is not
+  counted, and the pane says the reset failed rather than naming the
+  restart limit. The policy stays in Rust; TypeScript reports it.
 - **The GPU hang watchdog (ruling F17).** A GPU worker that hangs without
   failing would otherwise hold every waiter on its submissions forever.
   (A submission parked on another source's fence is not its waiter: that
