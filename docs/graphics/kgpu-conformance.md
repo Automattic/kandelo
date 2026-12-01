@@ -44,6 +44,13 @@ surface's frames are kgpu BOs. A crash is attributed to the open case and the
 chunk resumes after it in a fresh kernel, up to `KANDELO_CTS_MAX_ATTEMPTS`
 attempts (default 8).
 
+Since slice 6 Task 6, a chunk record's `artifacts.program` is the digest of
+the ordinary program the runner writes at `/bin`, and `groupedProgram` and
+`groupedArchive` name the packaged grouped output and its archive. In slice
+5 kgpu records, `artifacts.program` was the digest of the grouped module the
+harness converted, with `ordinaryProgram` beside it. Compare records across
+the two by these fields' meanings, not their names.
+
 ## Current results
 
 ### Slice 6 Task 6: the packaged grouped executables, GLES2 on windows (Firefox only)
@@ -56,9 +63,10 @@ hidden GBM windows (see above). Firefox 155 ran a window subset at
 `depth_stencil_clear`, `depth_range`, `clip_control`,
 `fragment_ops.{scissor,depth,stencil,interaction,random}`, `multisample`,
 `dither`, `clipping`, `texture.specification`, `shaders.fragdata`,
-`shaders.discard`, `implementation_limits` and `draw`, 1,713 cases. Every
-one of these draws into or reads the default framebuffer, so each goes
-through the window's y-flip. The baseline is the slice 5 Task 11 Firefox
+`shaders.discard`, `implementation_limits` and `draw`, 1,713 cases. The
+rendering families among them draw into or read the default framebuffer,
+so they go through the window's y-flip; `implementation_limits` and most
+of `info` are `glGet` queries, which do not. The baseline is the slice 5 Task 11 Firefox
 pbuffer run, with the `texture` and `fbo` families taken from the Task 4
 run above.
 
