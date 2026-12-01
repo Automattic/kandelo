@@ -1367,6 +1367,33 @@ describe("canonical source-rootfs shell", () => {
     }
   });
 
+  it("refuses a GL computer that keeps kgpu-display but drops the memory group (Task 5 review m5)", () => {
+    // The other branch of the pin: a profile, the base-owned sdl2 one
+    // included, that still asks for a display machine but runs ungrouped.
+    // Validation refuses it before composition's own check.
+    const root = tempRoot();
+    const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
+    let checked = 0;
+    for (const id of SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES) {
+      for (const where of ["base", "overlay"] as const) {
+        const base = JSON.parse(readFileSync(join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo.json"), "utf8"));
+        const overlay = JSON.parse(readFileSync(overlayPath, "utf8"));
+        const owner = where === "base" ? base : overlay;
+        if (owner.profiles[id] === undefined) continue;
+        expect(owner.profiles[id].runtime.features).toContain("kgpu-display");
+        delete owner.profiles[id].runtime.executionBackend;
+        const basePath = join(root, `base-nogroup-${id}.json`), mutatedOverlay = join(root, `overlay-nogroup-${id}.json`);
+        writeFileSync(basePath, JSON.stringify(base));
+        writeFileSync(mutatedOverlay, JSON.stringify(overlay));
+        expect(() => composeSourceRootfsDemoConfig(basePath, mutatedOverlay), `${id} in the ${where}`)
+          .toThrow(/"kgpu-display" requires executionBackend "memory-group"|must be a kgpu display machine/);
+        checked++;
+      }
+    }
+    // sdl2 from the base, and the three overlay profiles.
+    expect(checked).toBe(SOURCE_ROOTFS_KGPU_DISPLAY_PROFILES.length);
+  });
+
   it("adds an image-owned overlay profile that is absent from the base", () => {
     const root = tempRoot();
     const base = JSON.parse(readFileSync(
