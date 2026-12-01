@@ -2606,6 +2606,35 @@ see the [May 2026 design record](history/2026-05-30-process-memory-allocation.md
 
 ### Shared mapping coherence
 
+Rust assigns anonymous shared mappings an object ID when they are created.
+Fragments carry their offset in that object, so a split or move preserves
+the identity of each surviving byte. Fork copies those identities from the
+live parent without adding fields to the fork record. Private memory has an
+address-space identity that vfork borrows and exec replaces. Grouped mappings
+use the owning image's virtual mapping metadata for the same lookup.
+
+For shared regular files, Rust records device, inode and file offset.
+Kernel-owned inode namespaces assign new inode numbers or an allocation
+generation when a slot can be reused. For host-mounted regular files the
+host must keep the identity reported by stat valid while Rust retains the
+backing reference. Node satisfies this through the live native file handle,
+which keeps an unlinked inode allocated. The kernel owns the reference
+lifetime and the host owns the filesystem guarantee. No identity is carried
+between kernel sessions.
+
+SysV segment identities include a generation. `IPC_RMID` hides the key
+immediately, while the segment's bytes and public ID remain live until the
+last attachment detaches. An authorized caller can attach by ID while the
+segment is retained, matching Linux.
+When an address-range edit splits an attachment, each surviving mirror range
+keeps its offset into the segment. The VM syscall implementation in
+`runtime-core` publishes writes before changing the address range and commits
+the mirror update after the change succeeds. The Wasm adapter supplies the
+byte transfers. `shmdt` removes the attachment's remaining ranges and
+releases its segment reference once, so it leaves replacement mappings alone.
+Growing a SysV fragment with `mremap` returns `EOPNOTSUPP`. The coherence
+mirror represents the fixed segment bytes and cannot extend the backing.
+
 `/proc/kandelo/shared_mapping_failures` retains the first eight failed
 publication, refresh or fork-inheritance operations, plus total and dropped
 counts. Records

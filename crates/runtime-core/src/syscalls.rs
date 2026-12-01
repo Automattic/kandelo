@@ -13101,6 +13101,14 @@ pub fn sys_mremap(
         }
     }
     let old_end = old_addr.checked_add(aligned_old).ok_or(Errno::EFAULT)?;
+    // A SysV mirror tracks backed bytes only. Growing it would leave part
+    // of the mapping outside the segment.
+    if aligned_new > aligned_old
+        && unsafe { crate::memory::global_shared_mapping_table() }
+            .sysv_overlaps(proc.pid, old_addr as u64, old_end as u64)
+    {
+        return Err(Errno::EOPNOTSUPP);
+    }
     let original = proc.memory.mappings().iter().find(|mapping| {
         mapping.addr <= old_addr && mapping.addr.checked_add(mapping.len).is_some_and(|end| old_end <= end)
     }).cloned().ok_or(Errno::EFAULT)?;
@@ -13157,14 +13165,18 @@ pub fn sys_mremap(
     //
     // A moved subrange can add the destination plus a source fragment.
     proc.memory.reserve_mapping_slots(2)?;
-    let file_offset = original
-        .file_offset
-        .saturating_add((old_addr - original.addr) as u64);
-    let moved = if fixed {
+    let (moved, sysv_edit) = if fixed {
         // Replace whatever was mapped at the destination, as MAP_FIXED does:
         // the same device retirement and kernel shared-mapping cleanup.
         let cleanup = unsafe { crate::memory::global_shared_mapping_table() }
             .stage_cleanup_mappings(proc.pid, new_addr as u64, aligned_new as u64)?;
+        let sysv_edit = unsafe { crate::memory::global_shared_mapping_table() }
+            .prepare_sysv_fixed_remap(
+                proc.pid,
+                old_addr as u64..old_end as u64,
+                new_addr as u64..(new_addr + aligned_new) as u64,
+                &mut SysvVmIo(host),
+            )?;
         let allocation = DeviceMapAllocation::prepare_reporting(
             proc, host, new_addr, aligned_new, original.prot, original.flags | MAP_FIXED,
         )?;
@@ -13175,7 +13187,7 @@ pub fn sys_mremap(
         let moved = allocation.addr;
         allocation.commit(proc, host, false);
         unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
-        moved
+        (moved, sysv_edit)
     } else {
         let moved = proc.memory.mmap_anonymous(
             0, aligned_new, original.prot, original.flags & !MAP_FIXED,
@@ -13184,12 +13196,18 @@ pub fn sys_mremap(
             return Err(Errno::ENOMEM);
         }
         proc.memory.munmap(old_addr, aligned_old)?;
-        moved
+        (moved, None)
     };
-    // A moved file mapping still maps the same object from the offset the old
-    // address mapped.
-    if let Some(file) = original.file {
-        proc.memory.set_mapping_file(moved, file_offset, file);
+    let delta = old_addr - original.addr;
+    proc.memory.preserve_remapped_backing(moved, original, delta);
+    commit_sysv_unmap(proc, sysv_edit);
+    if fixed && proc.shm_mapping_at(moved).is_none() {
+        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
+        if mappings.rebase_moved_sysv_attachment(
+            proc.pid, old_addr as u64, (moved + aligned_new) as u64, moved as u64,
+        ) {
+            proc.rebase_shm_mapping(old_addr, moved);
+        }
     }
     Ok(moved)
 }
@@ -13319,15 +13337,25 @@ pub fn sys_mmap(
     offset: i64,
 ) -> Result<usize, Errno> {
     validate_ordinary_memory_mutation(proc)?;
-    let cleanup = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
+    let (cleanup, sysv_edit) = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
         let aligned = len.checked_add(0xFFFF).ok_or(Errno::EINVAL)? & !0xFFFF;
-        Some(unsafe { crate::memory::global_shared_mapping_table() }.stage_cleanup_mappings(proc.pid, addr as u64, aligned as u64)?)
-    } else { None };
+        let table = unsafe { crate::memory::global_shared_mapping_table() };
+        let cleanup = table.stage_cleanup_mappings(proc.pid, addr as u64, aligned as u64)?;
+        let sysv_edit = if addr & 0xFFFF == 0 {
+            table.prepare_sysv_unmap(proc.pid, addr as u64, aligned as u64, &mut SysvVmIo(host))?
+        } else {
+            None
+        };
+        (Some(cleanup), sysv_edit)
+    } else {
+        (None, None)
+    };
     let result = sys_mmap_prepared(proc, host, addr, len, prot, flags, fd, offset);
     if result.is_ok() {
         if let Some(cleanup) = cleanup {
             unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
         }
+        commit_sysv_unmap(proc, sysv_edit);
     }
     result
 }
@@ -13342,18 +13370,16 @@ fn sys_mmap_prepared(
     fd: i32,
     offset: i64,
 ) -> Result<usize, Errno> {
+    let file = if flags & MAP_ANONYMOUS == 0 {
+        let file = mapping_file_for_fd(proc, host, fd, flags & wasm_posix_shared::mmap::MAP_SHARED != 0)?;
+        Some(alloc::rc::Rc::try_new(file).map_err(|_| Errno::ENOMEM)?)
+    } else {
+        None
+    };
     let mapped = mmap_region(proc, host, addr, len, prot, flags, fd, offset)?;
-    if flags & MAP_ANONYMOUS == 0 {
-        // Record what the new mapping maps while the descriptor still names
-        // it; /proc/<pid>/maps reports it after the descriptor is closed.
-        if let Some(file) = mapping_file_for_fd(proc, host, fd) {
-            // The offset column is the one the caller passed, as Linux
-            // reports `vm_pgoff`: a file offset, or the fake offset
-            // DRM_IOCTL_MODE_MAP_DUMB handed out for a dumb buffer.
-            let file_offset = u64::try_from(offset).unwrap_or(0);
-            proc.memory
-                .set_mapping_file(mapped, file_offset, alloc::rc::Rc::new(file));
-        }
+    if let Some(file) = file {
+        let file_offset = u64::try_from(offset).unwrap_or(0);
+        proc.memory.set_mapping_file(mapped, file_offset, file);
     }
     Ok(mapped)
 }
@@ -13367,26 +13393,39 @@ fn mapping_file_for_fd(
     proc: &Process,
     host: &mut dyn HostIO,
     fd: i32,
-) -> Option<crate::memory::MappingFile> {
-    let index = proc.fd_table.get(fd).ok()?.ofd_ref.0;
-    mapping_file_for_ofd(proc, host, index)
-}
-
-fn mapping_file_for_ofd(proc:&Process,host:&mut dyn HostIO,index:usize)->Option<crate::memory::MappingFile> {
-    let ofd = proc.ofd_table.get(index)?;
-    let name = if ofd.file_type == FileType::MemFd {
-        let mut name = Vec::with_capacity(ofd.path.len() + 11);
+    shared: bool,
+) -> Result<crate::memory::MappingFile, Errno> {
+    let index = proc.fd_table.get(fd)?.ofd_ref.0;
+    let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
+    let mut name = Vec::new();
+    let extra = if ofd.file_type == FileType::MemFd { 11 } else { 0 };
+    name.try_reserve_exact(ofd.path.len().checked_add(extra).ok_or(Errno::ENOMEM)?)
+        .map_err(|_| Errno::ENOMEM)?;
+    if ofd.file_type == FileType::MemFd {
         name.push(b'/');
         name.extend_from_slice(&ofd.path);
         name.extend_from_slice(b" (deleted)");
-        name
     } else {
-        ofd.path.to_vec()
-    };
-    let (dev, ino) = fstat_ofd(proc, host, index)
+        name.extend_from_slice(&ofd.path);
+    }
+    let stat = fstat_ofd(proc, host, index).ok();
+    let (dev, ino) = stat.as_ref()
         .map(|st| (st.st_dev, st.st_ino))
         .unwrap_or((0, 0));
-    Some(crate::memory::MappingFile { dev, ino, name, private_source: None, group_shared: None })
+    let psync_backing = if shared && stat.is_some_and(|st| st.st_mode & S_IFMT == S_IFREG) {
+        use crate::memory::PsyncFileBacking;
+        if let Some(handle) = crate::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle) {
+            crate::kernel_file_mapping::inode_generation(handle)
+                .map(|generation| PsyncFileBacking::Kernel { generation })
+        } else if ofd.file_type == FileType::Regular && ofd.host_handle >= 0 {
+            Some(PsyncFileBacking::Host(crate::private_mapping::Source::retain_host_inode(ofd.host_handle)?))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(crate::memory::MappingFile { dev, ino, name, private_source: None, group_shared: None, psync_backing })
 }
 
 /// Reserve the address range for `sys_mmap` and bind any device to it.
@@ -14020,13 +14059,61 @@ pub fn sys_munmap(
     proc.memory.prepare_munmap(addr, aligned_len)?;
     let cleanup = unsafe { crate::memory::global_shared_mapping_table() }
         .stage_cleanup_mappings(proc.pid, addr as u64, aligned_len as u64)?;
+    let sysv_edit = unsafe { crate::memory::global_shared_mapping_table() }
+        .prepare_sysv_unmap(proc.pid, addr as u64, aligned_len as u64, &mut SysvVmIo(host))?;
     DeviceUnmapPlan::prepare(proc, addr, aligned_len)?.commit(proc, host);
 
     // Linux munmap succeeds (returns 0) even if no mappings overlap the range,
     // as long as the address is valid and page-aligned.
     proc.memory.munmap(addr, aligned_len)?;
     unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
+    commit_sysv_unmap(proc, sysv_edit);
     Ok(())
+}
+
+/// Detach the remaining fragments of an exact SysV attachment.
+pub fn sys_shmdt(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> Result<(), Errno> {
+    let table = unsafe { crate::memory::global_shared_mapping_table() };
+    let edit = table.prepare_sysv_detach(proc.pid, addr as u64, &mut SysvVmIo(host))?;
+    proc.memory.unmap_sysv_fragments(&edit)?;
+    commit_sysv_unmap(proc, Some(edit));
+    Ok(())
+}
+
+fn commit_sysv_unmap(proc: &mut Process, edit: Option<crate::memory::SysvUnmap>) {
+    if let Some(edit) = edit {
+        let ipc = unsafe { crate::ipc::global_ipc_table() };
+        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
+        mappings.commit_sysv_unmap(proc.pid, edit, |attachment, shmid| {
+            let record = proc.remove_shm_mapping(attachment as usize)
+                .expect("live SysV mirror has an attachment record");
+            assert_eq!(record.shmid, shmid);
+            ipc.shmdt(shmid, proc.pid).expect("live SysV attachment has a segment");
+        });
+    }
+}
+
+struct SysvVmIo<'a>(&'a mut dyn HostIO);
+
+impl crate::memory::SysvMappingIo for SysvVmIo<'_> {
+    fn read_sysv_process(&mut self, pid: u32, addr: u64, len: usize) -> Result<crate::IoBuffer<u8>, Errno> {
+        self.0.proc_read_bytes_owned(pid, addr, len)
+    }
+
+    fn write_sysv_process(&mut self, pid: u32, addr: u64, src: &[u8]) -> Result<(), Errno> {
+        if self.0.proc_write_bytes(pid as i32, addr, src) != 0 {
+            return Err(Errno::EIO);
+        }
+        Ok(())
+    }
+
+    fn read_sysv_segment(&mut self, seg_id: i32, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        unsafe { crate::ipc::global_ipc_table() }.read_mapping_bytes(seg_id, offset, dst)
+    }
+
+    fn write_sysv_segment(&mut self, seg_id: i32, offset: u64, src: &[u8]) -> Result<(), Errno> {
+        unsafe { crate::ipc::global_ipc_table() }.write_mapping_bytes(seg_id, offset, src)
+    }
 }
 
 /// brk -- set/get the program break.
@@ -53220,13 +53307,97 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
+    fn psync_anonymous_keys_follow_split_and_move_but_not_replacement() {
+        use wasm_posix_shared::mmap::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let page = 0x10000;
+        let flags = MAP_SHARED | MAP_ANONYMOUS;
+        let prot = PROT_READ | PROT_WRITE;
+        let base = sys_mmap(&mut proc, &mut host, 0, 3 * page, prot, flags, -1, 0).unwrap();
+        let tail = base + 2 * page;
+        let key = proc.memory.psync_mapping_key(tail + 8);
+        assert!(matches!(key, crate::memory::PsyncKey::Anonymous { offset, .. } if offset == (2 * page + 8) as u64));
+        sys_munmap(&mut proc, &mut host, base + page, page).unwrap();
+        assert_eq!(proc.memory.psync_mapping_key(tail + 8), key);
+
+        let moved = sys_mremap(&mut proc, &mut host, tail, page, page, 3, base + 4 * page).unwrap();
+        assert_eq!(proc.memory.psync_mapping_key(moved + 8), key);
+        assert_ne!(proc.memory.psync_mapping_key(tail + 8), key);
+        sys_mmap(&mut proc, &mut host, moved, page, prot, flags | MAP_FIXED, -1, 0).unwrap();
+        assert_ne!(proc.memory.psync_mapping_key(moved + 8), key);
+    }
+
+    #[test]
+    fn psync_kernel_file_keys_follow_offsets_and_survive_descriptor_close() {
+        use wasm_posix_shared::mmap::*;
+
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/tmp/psync-file-keys", O_CREAT | O_RDWR, 0o600).unwrap();
+        let page = 0x10000;
+        let prot = PROT_READ | PROT_WRITE;
+        let a = sys_mmap(&mut proc, &mut host, 0, 2 * page, prot, MAP_SHARED, fd, 0).unwrap();
+        let b = sys_mmap(&mut proc, &mut host, 0, page, prot, MAP_SHARED, fd, page as i64).unwrap();
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        let key = proc.memory.psync_mapping_key(a + page + 8);
+        assert!(matches!(key, crate::memory::PsyncKey::File { offset, .. } if offset == (page + 8) as u64));
+        assert_eq!(proc.memory.psync_mapping_key(b + 8), key);
+        assert_ne!(proc.memory.psync_mapping_key(a + 8), key);
+    }
+
+    #[test]
+    fn psync_host_identity_hold_survives_close_and_unmap() {
+        use wasm_posix_shared::mmap::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/psync-mounted-file", O_CREAT | O_RDWR, 0o600).unwrap();
+        let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        let handle = proc.ofd_table.get(index).unwrap().host_handle;
+        let page = 0x10000;
+        let addr = sys_mmap(&mut proc, &mut host, 0, page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0).unwrap();
+        let file = proc.memory.mappings()[0].file.as_ref().unwrap();
+        let Some(crate::memory::PsyncFileBacking::Host(inode)) = &file.psync_backing else {
+            panic!("host mapping did not retain its native inode");
+        };
+        let inode = inode.clone();
+        assert!(matches!(proc.memory.psync_mapping_key(addr), crate::memory::PsyncKey::HostFile { .. }));
+
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        assert!(!host.closed_handles.contains(&handle));
+        sys_munmap(&mut proc, &mut host, addr, page).unwrap();
+        crate::private_mapping::drain_releases(&mut host).unwrap();
+        assert!(!host.closed_handles.contains(&handle));
+        drop(inode);
+        crate::private_mapping::drain_releases(&mut host).unwrap();
+        assert_eq!(host.closed_handles.iter().filter(|&&closed| closed == handle).count(), 1);
+    }
+
+    #[test]
+    fn psync_exec_replaces_private_identity_and_discards_mappings() {
+        use wasm_posix_shared::mmap::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let shared = proc.memory.mmap_anonymous(0, 0x10000, PROT_READ, MAP_SHARED | MAP_ANONYMOUS);
+        let private = proc.memory.psync_mapping_key(0x20000);
+        let shared_key = proc.memory.psync_mapping_key(shared);
+        commit_exec_state(&mut proc, &mut host, 1).unwrap();
+        assert_ne!(proc.memory.psync_mapping_key(0x20000), private);
+        assert_ne!(proc.memory.psync_mapping_key(shared), shared_key);
+    }
+
+    #[test]
     fn test_mremap_does_not_grow_a_private_file_mapping() {
         use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ};
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let page = 0x10000;
         let addr = proc.memory.mmap_anonymous(0, 2 * page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS);
-        let file = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None });
+        let file = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None, psync_backing: None });
         assert!(proc.memory.set_mapping_file(addr, 0, file));
         assert_eq!(sys_mremap(&mut proc, &mut host, addr, 2 * page, 3 * page, 1, 0), Err(Errno::EFAULT));
         assert_eq!(proc.memory.mappings()[0].len, 2 * page);
@@ -53277,7 +53448,7 @@ impl HostIO for RelSymlinkMock {
         let shared = proc.memory.mmap_anonymous(3 * page, page, rw, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED);
         let file = proc.memory.mmap_anonymous(4 * page, page, rw, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED);
         assert_eq!((private, shared, file), (page, 3 * page, 4 * page));
-        let name = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None });
+        let name = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None, psync_backing: None });
         assert!(proc.memory.set_mapping_file(file, 0, name));
 
         // A private file mapping cannot be reread: refused, nothing changes.

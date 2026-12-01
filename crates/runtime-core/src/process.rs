@@ -744,6 +744,15 @@ pub trait HostIO {
         -(Errno::ENOSYS as i32)
     }
 
+    /// Snapshot the current process into an owned, fully initialized buffer.
+    fn proc_read_bytes_owned(&mut self, pid: u32, addr: u64, len: usize) -> Result<crate::IoBuffer<u8>, Errno> {
+        let mut bytes = crate::IoBuffer::try_filled(len, 0)?;
+        if self.proc_read_bytes(pid as i32, addr, &mut bytes) != 0 {
+            return Err(Errno::EIO);
+        }
+        Ok(bytes)
+    }
+
     /// Check the current dispatching process's whole range for the requested
     /// guest access without copying bytes or allocating payload storage. Does
     /// not grant future access: transfers and resumed input must revalidate.
@@ -2247,6 +2256,25 @@ impl Process {
     /// Find a SysV shared-memory attachment by its process address.
     pub fn shm_mapping_at(&self, addr: usize) -> Option<ShmMapping> {
         self.shm_mappings.iter().copied().find(|m| m.addr == addr)
+    }
+
+    pub fn rebase_shm_mapping(&mut self, old: usize, new: usize) {
+        assert!(self.shm_mapping_at(new).is_none(), "remap target is still attached");
+        self.shm_mappings.iter_mut().find(|mapping| mapping.addr == old)
+            .expect("moved SysV mirror has an attachment record").addr = new;
+    }
+
+    pub(crate) fn psync_key(
+        &self,
+        ipc: &crate::ipc::IpcTable,
+        mirrors: &crate::memory::SharedMappingTable,
+        address: usize,
+    ) -> Result<crate::memory::PsyncKey, Errno> {
+        if let Some((shmid, offset)) = mirrors.sysv_backing_at(self.pid, address as u64) {
+            let generation = ipc.shm_generation(shmid).ok_or(Errno::EINVAL)?;
+            return Ok(crate::memory::PsyncKey::Sysv { shmid, generation, offset });
+        }
+        Ok(self.memory.psync_mapping_key(address))
     }
 
     /// Remove and return a SysV shared-memory attachment by its process address.

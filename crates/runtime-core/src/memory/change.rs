@@ -58,7 +58,7 @@ impl PreparedMemoryChange {
         name.try_reserve_exact(14).map_err(|_| Errno::ENOMEM)?;
         name.extend_from_slice(b"/dev/dri/card0");
         let mut file = alloc::rc::Rc::try_new(super::MappingFile { dev: 0, ino: bo as u64, name,
-            private_source: None, group_shared: None }).map_err(|_| Errno::ENOMEM)?;
+            private_source: None, group_shared: None, psync_backing: None }).map_err(|_| Errno::ENOMEM)?;
         let object = crate::dri::with_registry(|r| r.prepare_group_storage(bo, group, self.serial))?;
         if len > object.length() {
             crate::dri::with_registry(|r| r.cancel_group_storage(bo, self.serial));
@@ -113,7 +113,7 @@ impl PreparedMemoryChange {
                 name.try_reserve_exact(19).map_err(|_| Errno::ENOMEM)?;
                 name.extend_from_slice(b"/dev/zero (deleted)");
                 let file = alloc::rc::Rc::try_new(super::MappingFile { dev: 0, ino: self.serial, name,
-                    private_source: None, group_shared: Some(object) }).map_err(|_| Errno::ENOMEM)?;
+                    private_source: None, group_shared: Some(object), psync_backing: None }).map_err(|_| Errno::ENOMEM)?;
                 if !self.proposed.set_mapping_file(addr, 0, file) { return Err(Errno::EIO); }
                 }
             }
@@ -201,7 +201,12 @@ fn interval(addr: usize, len: usize) -> Result<usize, Errno> {
 fn append_protection_fragment(regions: &mut IoBuffer<MappedRegion>, next: MappedRegion) {
     if let Some(previous) = regions.last_mut() {
         let same_backing = match (&previous.file, &next.file) {
-            (None, None) => previous.file_offset == 0 && next.file_offset == 0,
+            (None, None) => match (previous.anonymous_backing, next.anonymous_backing) {
+                (None, None) => true,
+                (Some((left, offset)), Some((right, next_offset))) =>
+                    left == right && offset.checked_add(previous.len as u64) == Some(next_offset),
+                _ => false,
+            },
             (Some(a), Some(b)) => alloc::rc::Rc::ptr_eq(a, b)
                 && previous.file_offset.checked_add(previous.len as u64) == Some(next.file_offset),
             _ => false,
@@ -286,6 +291,7 @@ impl MemoryManager {
         for region in &self.reserved_regions { reserved_regions.push(*region); }
         let grouped_linear = match &self.grouped_linear { Some(linear) => Some(linear.copy()?), None => None };
         Ok(Self { mappings, reserved_regions, grouped_linear, pending_change: None,
+            address_space_id: self.address_space_id,
             last_exact_mapping_id: self.last_exact_mapping_id,
             program_break: self.program_break, max_addr: self.max_addr,
             mmap_base: self.mmap_base, reserved_until: self.reserved_until,
@@ -396,9 +402,8 @@ impl MemoryManager {
                     self.reserve_mapping_slots(2)?;
                     let target = self.try_mmap_anonymous(0, new_len, original.prot, original.flags & !mmap::MAP_FIXED)
                         .map_err(|_| Errno::ENOMEM)?;
-                    if let Some(file) = original.file.clone() {
-                        self.set_mapping_file(target, original.offset_after(addr - original.addr), file);
-                    }
+                    let delta = addr - original.addr;
+                    self.preserve_remapped_backing(target, original.clone(), delta);
                     self.munmap(addr, old_len)?;
                     target
                 } else { return Err(Errno::ENOMEM); };
@@ -446,7 +451,7 @@ impl MemoryManager {
                 if base >= limit { continue; }
                 let mut fragment: MappedRegion = mapping.clone();
                 fragment.addr = base; fragment.len = limit - base; fragment.prot = rights;
-                fragment.file_offset = mapping.offset_after(base - mapping.addr);
+                fragment.advance_backing(base - mapping.addr);
                 append_protection_fragment(&mut replacement, fragment);
             }
         }
@@ -522,7 +527,7 @@ mod tests {
     fn split_protection_keeps_exact_file_identity_and_byte_offsets() {
         let mut mm = manager();
         let base = mm.mmap_anonymous(0, 3 * PAGE, 3, ANON);
-        let file = Rc::new(MappingFile { dev: 7, ino: 9, name: vec![b'x'], private_source: None, group_shared: None });
+        let file = Rc::new(MappingFile { dev: 7, ino: 9, name: vec![b'x'], private_source: None, group_shared: None, psync_backing: None });
         mm.set_mapping_file(base, 4096, file.clone());
         let plan = mm.prepare_memory_change(MemoryChange::Protect { addr: base + PAGE, len: PAGE, prot: 0 }).unwrap();
         assert_eq!(mm.mappings().len(), 1);
@@ -557,7 +562,7 @@ mod tests {
     fn protection_fragments_rejoin_only_with_contiguous_identical_backing() {
         let mut mm = manager();
         let base = mm.mmap_anonymous(0, 3 * PAGE, 3, ANON);
-        let file = Rc::new(MappingFile { dev: 7, ino: 9, name: vec![b'x'], private_source: None, group_shared: None });
+        let file = Rc::new(MappingFile { dev: 7, ino: 9, name: vec![b'x'], private_source: None, group_shared: None, psync_backing: None });
         mm.set_mapping_file(base, 4096, file.clone());
         for prot in [0, 3] {
             let plan = mm.prepare_memory_change(MemoryChange::Protect { addr: base + PAGE, len: PAGE, prot }).unwrap();
@@ -677,10 +682,10 @@ mod tests {
     fn equal_file_labels_and_consumed_mapping_ids_do_not_forge_baseline_identity() {
         let mut mm = manager();
         let base = mm.mmap_anonymous(0, PAGE, 3, ANON);
-        let file = Rc::new(MappingFile { dev: 7, ino: 9, name: vec![b'x'], private_source: None, group_shared: None });
+        let file = Rc::new(MappingFile { dev: 7, ino: 9, name: vec![b'x'], private_source: None, group_shared: None, psync_backing: None });
         mm.set_mapping_file(base, 0, file);
         let plan = mm.prepare_memory_change(map(PAGE)).unwrap();
-        mm.set_mapping_file(base, 0, Rc::new(MappingFile { dev: 7, ino: 9, name: vec![b'x'], private_source: None, group_shared: None }));
+        mm.set_mapping_file(base, 0, Rc::new(MappingFile { dev: 7, ino: 9, name: vec![b'x'], private_source: None, group_shared: None, psync_backing: None }));
         assert_eq!(mm.validate_memory_change(&plan), Err(Errno::EAGAIN));
         mm.cancel_memory_change(plan).unwrap();
         let plan = mm.prepare_memory_change(map(PAGE)).unwrap();
@@ -709,7 +714,7 @@ mod tests {
     fn moving_and_shrinking_remap_plans_keep_backing_offsets() {
         let mut mm = manager();
         let base = mm.mmap_anonymous(0, 3 * PAGE, 1, ANON);
-        let file = Rc::new(MappingFile { dev: 3, ino: 5, name: vec![], private_source: None, group_shared: None });
+        let file = Rc::new(MappingFile { dev: 3, ino: 5, name: vec![], private_source: None, group_shared: None, psync_backing: None });
         mm.set_mapping_file(base, 4096, file.clone());
         mm.mmap_anonymous(base + 3 * PAGE, PAGE, 3, ANON | mmap::MAP_FIXED);
         let plan = mm.prepare_memory_change(MemoryChange::Remap { addr: base, old_len: 3 * PAGE, new_len: 4 * PAGE, flags: 1 }).unwrap();

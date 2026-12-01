@@ -36,6 +36,14 @@ Grouped-memory programs use the ordinary stat syscall.
 the quiescent volume through the positioned target storage imports. It
 returns zero or a negative errno.
 
+## Kernel-owned SysV detach
+
+Host-adapter 43 sends `shmdt` through the ordinary syscall channel. Rust
+publishes and detaches the surviving fragments, including after a partial
+unmap or fixed replacement. The old host sequence unmaps the original
+contiguous range and could remove replacement mappings. The kernel and host
+must be rebuilt together. Program ABI 56 and its digest stay unchanged.
+
 ## Integrated grouped and ordinary host contracts
 
 Host-adapter 38 combines the grouped ownership interfaces below with develop's
