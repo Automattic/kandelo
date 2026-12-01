@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x16u)
+#define KGPU_STREAM_VERSION (0x17u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_STREAM_MAX_RECORDS (0x4000u)
 #define KGPU_OP_VIEWPORT (1u)

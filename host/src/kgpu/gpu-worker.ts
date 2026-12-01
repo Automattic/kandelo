@@ -108,7 +108,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 12;
+const GE_INTERFACE_VERSION = 13;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -459,9 +459,9 @@ export class GpuShell {
         b.renderbufferFromImage(context >>> 0, renderbuffer >>> 0, key >>> 0),
       texture_orphan: (context: number, texture: number) => b.textureOrphan(context >>> 0, texture >>> 0),
       texture_keep: (context: number, texture: number, face: number, level: number, width: number, height: number,
-        format: number, type: number) =>
-        b.textureKeep(context >>> 0, texture >>> 0, face >>> 0, level | 0, width | 0, height | 0, format >>> 0,
-          type >>> 0),
+        internalFormat: number, format: number, type: number) =>
+        b.textureKeep(context >>> 0, texture >>> 0, face >>> 0, level | 0, width | 0, height | 0,
+          internalFormat >>> 0, format >>> 0, type >>> 0),
       scanout_upload: (extents: number, count: number, internalFormat: number, format: number, type: number,
         bytesPerPixel: number, x: number, y: number, w: number, h: number, pitch: number, offset: number) =>
         this.#scanoutUpload(extents >>> 0, count >>> 0, internalFormat >>> 0, format >>> 0, type >>> 0,

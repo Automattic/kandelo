@@ -106,19 +106,15 @@ fn check_desc(desc: &ImageDesc, max: i32) -> Result<(), i32> {
     if !(1..=max).contains(&desc.width) || !(1..=max).contains(&desc.height) {
         return Err(EINVAL);
     }
-    // Half-float images are not EGLImages (stream version 21): the guest
-    // driver refuses them with EGL_BAD_MATCH, since a BO sibling and the
-    // image copies are RGBA8 (Known gaps).
-    // Nor are GL_EXT_texture_rg's images (stream version 22), which the
-    // driver refuses the same way.
+    // Every renderbuffer format and texture pair the executor stores
+    // makes an image (stream version 23), red, red-green and half-float
+    // ones included: the image's storage is the object's own, and its
+    // zero storage and kept copies take the stored format
+    // (`tex::executor_format`).
     let known = if desc.type_ == 0 {
         fb::RENDERBUFFER_FORMATS.contains(&desc.format)
-            && !fb::is_float(desc.format)
-            && !matches!(desc.format, fb::R8 | fb::RG8)
     } else {
-        desc.type_ != tex::HALF_FLOAT_OES
-            && !matches!(desc.format, tex::RED | tex::RG)
-            && tex::bytes_per_pixel(desc.format, desc.type_).is_some()
+        tex::bytes_per_pixel(desc.format, desc.type_).is_some()
     };
     if known { Ok(()) } else { Err(EINVAL) }
 }

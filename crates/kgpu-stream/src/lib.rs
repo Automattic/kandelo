@@ -18,6 +18,14 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 23 makes red, red-green and half-float images EGLImages (Rust
+//! GPU slice 6 Task 8): `ImageCreate`, `ImageImport` and `TextureKeep`
+//! take every texture pair and renderbuffer format the executor stores,
+//! and `img::texture_pair` and `img::renderbuffer_format` map the
+//! `R8`, `RG8`, `R16F`, `RG16F` and `RGBA16F` renderbuffers to and from
+//! their texture pairs. Version 22 streams are refused, since their
+//! executor refused those images.
+//!
 //! Version 22 adds `GL_EXT_texture_rg` (Rust GPU slice 6 Task 4): the
 //! `tex::RED` and `tex::RG` formats in `tex::PIXEL_FORMATS`, of bytes and
 //! of half floats, which the executor stores as `R8`, `RG8`, `R16F` and
@@ -191,7 +199,7 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 22;
+pub const KGPU_STREAM_VERSION: u16 = 23;
 
 /// `SurfaceCreate`'s color formats (stream version 18).
 pub const SURFACE_RGBA8: u8 = 0;
@@ -651,6 +659,15 @@ pub mod tex {
     /// model. RED and RG half floats have WebGL 2 formats of their own.
     pub const fn executor_pair(format: u32, type_: u32) -> bool {
         type_ != HALF_FLOAT_OES || matches!(format, RGBA | RED | RG)
+    }
+
+    /// The format the executor stores a valid pair's image as: its own,
+    /// or RGBA for the half-float images `executor_pair` refuses, which
+    /// the guest driver sends expanded (stream version 23: an EGLImage's
+    /// description keeps the image's own pair, and the executor gives its
+    /// zero storage and kept copies this format).
+    pub const fn executor_format(format: u32, type_: u32) -> u32 {
+        if executor_pair(format, type_) { format } else { RGBA }
     }
 
     /// IEEE binary16 bits of `v`, rounded to nearest even, with overflow to
@@ -1772,6 +1789,10 @@ pub mod img {
     /// The texture pair an image's storage samples as: its own, or a color
     /// renderbuffer format's unsized equivalent (the texture a color
     /// renderbuffer's storage moves into); `None` for depth and stencil.
+    /// The red, red-green and RGBA16F renderbuffers' pairs are
+    /// `GL_EXT_texture_rg`'s and the half-float extensions' (stream
+    /// version 23), which the executor stores sized
+    /// (`tex::internal_format`), so the moved storage keeps its format.
     pub fn texture_pair(desc: &ImageDesc) -> Option<(u32, u32)> {
         if desc.type_ != 0 {
             return Some((desc.format, desc.type_));
@@ -1782,14 +1803,21 @@ pub mod img {
             fb::RGBA4 => Some((tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4)),
             fb::RGB5_A1 => Some((tex::RGBA, tex::UNSIGNED_SHORT_5_5_5_1)),
             fb::RGB565 => Some((tex::RGB, tex::UNSIGNED_SHORT_5_6_5)),
+            fb::R8 => Some((tex::RED, tex::UNSIGNED_BYTE)),
+            fb::RG8 => Some((tex::RG, tex::UNSIGNED_BYTE)),
+            fb::R16F => Some((tex::RED, tex::HALF_FLOAT_OES)),
+            fb::RG16F => Some((tex::RG, tex::HALF_FLOAT_OES)),
+            fb::RGBA16F => Some((tex::RGBA, tex::HALF_FLOAT_OES)),
             _ => None,
         }
     }
 
     /// The renderbuffer format a renderbuffer sibling of the storage has,
     /// if it can be one: a renderbuffer's own, or a color-renderable
-    /// texture pair's (luminance and alpha are renderable at no attachment
-    /// point).
+    /// texture pair's. Luminance and alpha are renderable at no attachment
+    /// point, and neither is a half-float RGB, luminance or alpha image
+    /// (`GL_EXT_color_buffer_half_float` names only RGBA, and with
+    /// `GL_EXT_texture_rg` RED and RG, half-float textures renderable).
     pub fn renderbuffer_format(desc: &ImageDesc) -> Option<u32> {
         if desc.type_ == 0 {
             return Some(desc.format);
@@ -1800,6 +1828,11 @@ pub mod img {
             (tex::RGBA, tex::UNSIGNED_SHORT_4_4_4_4) => Some(fb::RGBA4),
             (tex::RGBA, tex::UNSIGNED_SHORT_5_5_5_1) => Some(fb::RGB5_A1),
             (tex::RGB, tex::UNSIGNED_SHORT_5_6_5) => Some(fb::RGB565),
+            (tex::RED, tex::UNSIGNED_BYTE) => Some(fb::R8),
+            (tex::RG, tex::UNSIGNED_BYTE) => Some(fb::RG8),
+            (tex::RED, tex::HALF_FLOAT_OES) => Some(fb::R16F),
+            (tex::RG, tex::HALF_FLOAT_OES) => Some(fb::RG16F),
+            (tex::RGBA, tex::HALF_FLOAT_OES) => Some(fb::RGBA16F),
             _ => None,
         }
     }
@@ -3541,7 +3574,42 @@ mod tests {
         let mut v21 = buf[..n].to_vec();
         v21[4..6].copy_from_slice(&21u16.to_le_bytes());
         assert_eq!(decode(&v21).err(), Some(StreamError::BadVersion));
-        assert_eq!(KGPU_STREAM_VERSION, 22);
+    }
+
+    #[test]
+    fn rejects_version_22_stream() {
+        // v23 makes red, red-green and half-float images EGLImages, which
+        // a v22 executor refused.
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        let mut v22 = buf[..n].to_vec();
+        v22[4..6].copy_from_slice(&22u16.to_le_bytes());
+        assert_eq!(decode(&v22).err(), Some(StreamError::BadVersion));
+        assert_eq!(KGPU_STREAM_VERSION, 23);
+    }
+
+    #[test]
+    fn red_green_and_half_float_images_map_both_ways() {
+        // Stream version 23: each color renderbuffer format a texture
+        // sibling can share has a texture pair, and that pair maps back
+        // to the format; half-float RGB, luminance and alpha images make
+        // no renderbuffer sibling. The executor stores those as RGBA.
+        for format in [fb::RGBA8, fb::RGB8, fb::RGBA4, fb::RGB5_A1, fb::RGB565, fb::R8, fb::RG8, fb::R16F, fb::RG16F, fb::RGBA16F] {
+            let rb = ImageDesc { width: 4, height: 4, format, type_: 0 };
+            let (f, t) = img::texture_pair(&rb).expect("color renderbuffer");
+            let texture = ImageDesc { width: 4, height: 4, format: f, type_: t };
+            assert_eq!(img::renderbuffer_format(&texture), Some(format), "{format:#x}");
+        }
+        for format in [fb::DEPTH_COMPONENT16, fb::STENCIL_INDEX8] {
+            assert_eq!(img::texture_pair(&ImageDesc { width: 4, height: 4, format, type_: 0 }), None);
+        }
+        for format in [tex::RGB, tex::LUMINANCE, tex::LUMINANCE_ALPHA, tex::ALPHA] {
+            let half = ImageDesc { width: 4, height: 4, format, type_: tex::HALF_FLOAT_OES };
+            assert_eq!(img::renderbuffer_format(&half), None, "{format:#x}");
+            assert_eq!(tex::executor_format(format, tex::HALF_FLOAT_OES), tex::RGBA);
+            assert_eq!(tex::executor_format(format, tex::UNSIGNED_BYTE), format);
+        }
+        assert_eq!(tex::executor_format(tex::RG, tex::HALF_FLOAT_OES), tex::RG);
     }
 
     #[test]

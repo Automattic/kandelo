@@ -8164,7 +8164,27 @@ only); a `glCopyTexImage2D` into RED or RG goes through executor memory,
 since WebGL 2 copies into a sized image only from a buffer of the same
 component sizes. `glReadPixels` takes RGBA and the buffer's own pair
 (`GL_IMPLEMENTATION_COLOR_READ_FORMAT` is `GL_RED_EXT` or `GL_RG_EXT`).
-These images are no EGLImages (Known gaps).
+
+**Red, red-green and half-float EGLImages (stream version 23, executor
+interface 13, Rust GPU slice 6 Task 8).** A texture image of any pair,
+and a renderbuffer of any format but `GL_RGB16F_EXT`, makes an EGLImage
+of a GL object that aliases the GPU worker's object, as an RGBA one does.
+The image's description keeps its own pair or format. A color
+renderbuffer's storage moves into a texture of its own sized format
+(`R8`, `RG8`, `R16F`, `RG16F`, `RGBA16F`; `img::texture_pair`), so one
+blit copies it. A texture sibling of a red or red-green image samples
+(R, 0, 0, 1) or (R, G, 0, 1), and a renderbuffer sibling takes the
+matching format (`img::renderbuffer_format`). A half-float RGB, luminance
+or alpha image is stored as RGBA16F; its siblings share that storage and
+sample as the source does, but it makes no renderbuffer sibling, since
+`GL_EXT_color_buffer_half_float` names only RGBA (and with
+`GL_EXT_texture_rg` RED and RG) half-float textures color-renderable. The
+executor gives a kept copy and a dead import's zero storage the format it
+stores (`tex::executor_format`), spelled as WebGL 2 takes it, and the
+shell's `texture_keep` takes the internal format (interface 13). A kept
+red, red-green or half-float level is copied with one blit; luminance and
+alpha bytes still go through a draw. dma-buf images keep their four
+32-bit formats. A `GL_RGB16F_EXT` renderbuffer is refused (Known gaps).
 
 **Readbacks travel through the kernel worker (ruling G5).** The GPU worker
 never writes guest memory. A `ReadPixels` or `BufferRead` names its table
@@ -10005,10 +10025,11 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   `copyTexSubImage2D` on RGBA16F and `blitFramebuffer` between fixed and
   floating point (ES 3.0.6 §4.3.3 refuses only integer to non-integer)
   are the route to closing it.
-- **Half-float and red-green images are no EGLImages.** A half-float
-  texture or renderbuffer, or a `GL_EXT_texture_rg` one, is refused with
-  `EGL_BAD_MATCH` and one diagnostic: a BO sibling and the executor's
-  image copies are fixed-point RGB or RGBA.
+- **A `GL_RGB16F_EXT` renderbuffer is no EGLImage.** It is refused with
+  `EGL_BAD_MATCH` and one diagnostic. WebGL 2 cannot render to RGB16F, so
+  the executor stores it as RGBA16F, and a framebuffer with it is
+  unsupported. Red, red-green and every other half-float texture or
+  renderbuffer is an EGLImage (stream version 23, slice 6 Task 8).
 - **`GL_RGB16F_EXT` renderbuffers are unsupported.** WebGL 2 cannot
   render to RGB16F, so a framebuffer with one is
   `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any combination).

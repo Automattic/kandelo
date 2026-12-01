@@ -142,6 +142,18 @@ const GL = {
   RGBA_INTEGER: 0x8d99,
   RED_INTEGER: 0x8d94,
   R16UI: 0x8234,
+  // Red, red-green, half-float and luminance formats (EGLImage storage
+  // moves and kept copies, stream version 23).
+  RED: 0x1903,
+  RG: 0x8227,
+  R8: 0x8229,
+  RG8: 0x822b,
+  R16F: 0x822d,
+  RG16F: 0x822f,
+  RGBA16F: 0x881a,
+  ALPHA: 0x1906,
+  LUMINANCE: 0x1909,
+  LUMINANCE_ALPHA: 0x190a,
   UNSIGNED_SHORT: 0x1403,
   TEXTURE_MAG_FILTER: 0x2800,
   TEXTURE_WRAP_S: 0x2802,
@@ -153,14 +165,24 @@ const GL = {
 /** `ImageCreate`'s kinds (`kgpu_stream::img`). */
 const IMAGE_TEXTURE = 1;
 
-/** The texture pair a color renderbuffer format's storage moves into
- * (stream version 19); depth and stencil formats have none. */
-const RENDERBUFFER_TEXTURE_PAIRS = new Map<number, [number, number]>([
-  [GL.RGBA8, [GL.RGBA, GL.UNSIGNED_BYTE]],
-  [GL.RGB8, [GL.RGB, GL.UNSIGNED_BYTE]],
-  [GL.RGBA4, [GL.RGBA, GL.UNSIGNED_SHORT_4_4_4_4]],
-  [GL.RGB5_A1, [GL.RGBA, GL.UNSIGNED_SHORT_5_5_5_1]],
-  [GL.RGB565, [GL.RGB, GL.UNSIGNED_SHORT_5_6_5]],
+/** The texture a color renderbuffer format's storage moves into (stream
+ * version 19): its internal format, format and type in WebGL 2's
+ * spelling, as `kgpu_stream::img::texture_pair` and
+ * `tex::internal_format` give them. Red, red-green and half-float ones are
+ * sized (stream version 23), so the texture keeps the renderbuffer's
+ * format exactly and one blit copies it. Depth and stencil formats have
+ * none. */
+const RENDERBUFFER_TEXTURES = new Map<number, [number, number, number]>([
+  [GL.RGBA8, [GL.RGBA, GL.RGBA, GL.UNSIGNED_BYTE]],
+  [GL.RGB8, [GL.RGB, GL.RGB, GL.UNSIGNED_BYTE]],
+  [GL.RGBA4, [GL.RGBA, GL.RGBA, GL.UNSIGNED_SHORT_4_4_4_4]],
+  [GL.RGB5_A1, [GL.RGBA, GL.RGBA, GL.UNSIGNED_SHORT_5_5_5_1]],
+  [GL.RGB565, [GL.RGB, GL.RGB, GL.UNSIGNED_SHORT_5_6_5]],
+  [GL.R8, [GL.R8, GL.RED, GL.UNSIGNED_BYTE]],
+  [GL.RG8, [GL.RG8, GL.RG, GL.UNSIGNED_BYTE]],
+  [GL.R16F, [GL.R16F, GL.RED, GL.HALF_FLOAT]],
+  [GL.RG16F, [GL.RG16F, GL.RG, GL.HALF_FLOAT]],
+  [GL.RGBA16F, [GL.RGBA16F, GL.RGBA, GL.HALF_FLOAT]],
 ]);
 
 /** The level copy's program (`keepByDraw`): a full-screen triangle that
@@ -2043,8 +2065,8 @@ ${fragment}`);
       // refuses it.
       const renderbuffer = state.renderbuffers.get(object);
       if (!renderbuffer) return -ENOENT;
-      const pair = RENDERBUFFER_TEXTURE_PAIRS.get(format);
-      if (!pair) {
+      const moved = RENDERBUFFER_TEXTURES.get(format);
+      if (!moved) {
         // Depth or stencil: the renderbuffer's own object is the storage.
         let shared = state.renderbufferShared.get(object);
         if (!shared) {
@@ -2063,7 +2085,7 @@ ${fragment}`);
       if (!texture) return -ENOMEM;
       bindTextureObject(GL.TEXTURE_2D, texture);
       gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(GL.TEXTURE_2D, 0, pair[0], width, height, 0, pair[0], pair[1], null);
+      gl.texImage2D(GL.TEXTURE_2D, 0, moved[0], width, height, 0, moved[1], moved[2], null);
       gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
       const shared: Shared = { object: texture, kind: "texture", refs: 2 };
       const storage = { shared, face: GL.TEXTURE_2D, level: 0 };
@@ -2139,20 +2161,23 @@ ${fragment}`);
       for (const [pname, value] of texture.params) gl.texParameteri(texture.target, pname, value);
       return 0;
     },
-    textureKeep(context, name, face, level, width, height, format, type) {
+    textureKeep(context, name, face, level, width, height, internalFormat, format, type) {
       const texture = contexts.get(context)?.textures.get(name);
       if (!texture || !pendingOrphan) return -ENOENT;
       if (isLost()) return -EIO;
       bindTextureObject(texture.target, texture.texture);
       gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(face, level, format, width, height, 0, format, type, null);
+      gl.texImage2D(face, level, internalFormat, width, height, 0, format, type, null);
       const to = { shared: { object: texture.texture, kind: "texture" as const, refs: 1 }, face, level };
-      // RGB and RGBA of every type are color-renderable: one blit.
-      // Luminance and alpha are not, so they go through a draw.
-      if (format === GL.RGB || format === GL.RGBA) {
-        return blitImage({ shared: pendingOrphan.shared, face, level }, to, width, height);
+      // Luminance and alpha bytes are not color-renderable, so they go
+      // through a draw. Every other image the executor keeps is: RGB and
+      // RGBA of every byte or packed type, R8 and RG8, and the half-float
+      // RGBA16F, R16F and RG16F (`EXT_color_buffer_float`, which the
+      // executor requires). One blit copies each, float to float.
+      if (format === GL.LUMINANCE || format === GL.ALPHA || format === GL.LUMINANCE_ALPHA) {
+        return keepByDraw(pendingOrphan.shared.object, pendingOrphan.target, face, level, width, height, texture);
       }
-      return keepByDraw(pendingOrphan.shared.object, pendingOrphan.target, face, level, width, height, texture);
+      return blitImage({ shared: pendingOrphan.shared, face, level }, to, width, height);
     },
     scanoutUpload(pixels, internalFormat, format, type, width, height) {
       if (isLost()) return -EIO;

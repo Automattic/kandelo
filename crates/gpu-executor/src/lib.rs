@@ -1471,7 +1471,20 @@ struct Run {
 /// the read's type (`tex::UNSIGNED_BYTE` or `tex::FLOAT`), and the
 /// `extension` import enables a WebGL 2 extension by name and answers
 /// whether the renderer has it (`REQUIRED_EXTENSIONS`).
-pub const GE_INTERFACE_VERSION: u32 = 12;
+/// 13: stream version 23 (slice 6 Task 8, red, red-green and half-float
+/// EGLImages): `texture_keep` takes the internal format, and its format
+/// and type are WebGL 2's, as `texture_image`'s are.
+pub const GE_INTERFACE_VERSION: u32 = 13;
+
+/// A texture image description (a pair, `type_` nonzero) in WebGL 2's
+/// spelling: the internal format to give it, and the format and type it is
+/// stored and uploaded as (`tex::internal_format`,
+/// `tex::executor_format`, `tex::webgl_type`).
+fn webgl_image(desc: &kgpu_stream::ImageDesc) -> (u32, kgpu_stream::ImageDesc) {
+    let format = tex::executor_format(desc.format, desc.type_);
+    let internalformat = tex::internal_format(format, desc.type_);
+    (internalformat, kgpu_stream::ImageDesc { format, type_: tex::webgl_type(desc.type_), ..*desc })
+}
 
 /// The one CRTC display records name (the kernel's `dri::kms::CRTC_ID`).
 pub const DISPLAY_CRTC: u32 = 1;
@@ -3090,9 +3103,12 @@ impl<B: Backend> Executor<B> {
                             self.backend.texture_orphan(context, texture).map_err(errno)?;
                         }
                         let (format, type_) = images::texture_pair(&image.desc).ok_or(EPROTO)?;
+                        let pair = kgpu_stream::ImageDesc { format, type_, ..image.desc };
+                        let (internalformat, stored) = webgl_image(&pair);
                         let zero = TextureImage {
-                            texture, face: tex::TEXTURE_2D, level: 0, internalformat: format,
-                            width: image.desc.width, height: image.desc.height, format, type_,
+                            texture, face: tex::TEXTURE_2D, level: 0, internalformat,
+                            width: image.desc.width, height: image.desc.height, format: stored.format,
+                            type_: stored.type_,
                             buffer: tex::NO_BUFFER,
                             buffer_offset: 0,
                         };
@@ -3112,7 +3128,15 @@ impl<B: Backend> Executor<B> {
                     }
                 }
                 Command::TextureOrphan { texture } => self.backend.texture_orphan(context, texture).map_err(errno)?,
-                Command::TextureKeep(k) => self.backend.texture_keep(context, &k).map_err(errno)?,
+                // The kept image in WebGL 2's spelling, as for a
+                // `TextureImage` (stream version 23: a half-float RGB,
+                // luminance or alpha image is stored RGBA, and a red,
+                // red-green or half-float one sized).
+                Command::TextureKeep(k) => {
+                    let (internalformat, desc) = webgl_image(&k.desc);
+                    let k = kgpu_stream::TextureKeep { desc, ..k };
+                    self.backend.texture_keep(context, &k, internalformat).map_err(errno)?
+                }
                 Command::RenderbufferFromBo { renderbuffer, buffer } => {
                     let bo = view.buffer(buffer).ok_or(EPROTO)?.bo;
                     match *self.bos.get(&bo).ok_or(EPROTO)? {

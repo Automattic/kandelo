@@ -523,7 +523,11 @@ pub trait Backend {
     fn texture_orphan(&mut self, context: u32, texture: u32) -> Result<(), i32>;
     /// Copy image (`keep.face`, `keep.level`) of `keep.desc` into the
     /// storage `texture_orphan` just gave `keep.texture`, from its old one.
-    fn texture_keep(&mut self, context: u32, keep: &TextureKeep) -> Result<(), i32>;
+    /// `keep.desc` is in WebGL 2's spelling, as a `TextureImage` reaches
+    /// `texture_image`: the format the executor stores
+    /// (`tex::executor_format`), its type (`tex::webgl_type`), and the
+    /// internal format to give it (`tex::internal_format`).
+    fn texture_keep(&mut self, context: u32, keep: &TextureKeep, internalformat: u32) -> Result<(), i32>;
     /// Upload a CPU scanout's `rect` (x, y, w, h, in pixels) straight from
     /// the group-backing extents `src` of its BO, whose plane starts at
     /// byte `offset` with rows `pitch` bytes apart, to the presenter's
@@ -734,7 +738,7 @@ impl Backend for NullBackend {
     fn texture_orphan(&mut self, _: u32, _: u32) -> Result<(), i32> {
         Err(-(Errno::ENODEV as i32))
     }
-    fn texture_keep(&mut self, _: u32, _: &TextureKeep) -> Result<(), i32> {
+    fn texture_keep(&mut self, _: u32, _: &TextureKeep, _: u32) -> Result<(), i32> {
         Err(-(Errno::ENODEV as i32))
     }
     // The presenter runs over the null backend too (G13, review M1): it
@@ -1100,6 +1104,7 @@ pub enum Call {
     TextureKeep {
         context: u32,
         keep: TextureKeep,
+        internalformat: u32,
     },
 }
 
@@ -1543,8 +1548,8 @@ impl Backend for RecordingBackend {
     fn texture_orphan(&mut self, context: u32, texture: u32) -> Result<(), i32> {
         self.record(Call::TextureOrphan { context, texture })
     }
-    fn texture_keep(&mut self, context: u32, keep: &TextureKeep) -> Result<(), i32> {
-        self.record(Call::TextureKeep { context, keep: *keep })
+    fn texture_keep(&mut self, context: u32, keep: &TextureKeep, internalformat: u32) -> Result<(), i32> {
+        self.record(Call::TextureKeep { context, keep: *keep, internalformat })
     }
     fn scanout_upload(&mut self, src: &[Extent], decode: ScanoutDecode, rect: [u32; 4], pitch: u32, offset: u32)
         -> Result<(), i32> {

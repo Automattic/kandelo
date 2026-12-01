@@ -1105,7 +1105,8 @@ fn gl_image_target(
             return c.gl.set_error(GL_INVALID_OPERATION);
         }
         if rb_format.is_none() {
-            refuse_once(&RENDERBUFFER_REFUSED, call, "a luminance or alpha image cannot be a renderbuffer");
+            refuse_once(&RENDERBUFFER_REFUSED, call,
+                "an image that is not color-renderable (luminance, alpha, or half-float RGB) cannot be a renderbuffer");
             return c.gl.set_error(GL_INVALID_OPERATION);
         }
         let (rb, names) = c.gl.renderbuffer_and_names(name);

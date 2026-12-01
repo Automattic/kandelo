@@ -26,11 +26,17 @@
 //! (`ImageExport`, flushed at once) and then imports it (`ImageImport`),
 //! the handshake that keeps two processes' contexts from aliasing.
 //!
+//! Every texture pair and renderbuffer format makes an image, red,
+//! red-green (`GL_EXT_texture_rg`) and half-float ones included (stream
+//! version 23), except a `GL_RGB16F_EXT` renderbuffer, which WebGL 2
+//! cannot render to (`EGL_BAD_MATCH` and one diagnostic).
+//!
 //! What WebGL 2 cannot alias is refused with `GL_INVALID_OPERATION` (as
 //! OES_EGL_image allows) and one diagnostic: a texture sibling of a cube
 //! face or of a level above 0 (WebGL 2 has no texture views), of a depth
-//! or stencil renderbuffer, and a renderbuffer sibling of a luminance or
-//! alpha image. A color renderbuffer's storage moves into a texture at
+//! or stencil renderbuffer, and a renderbuffer sibling of an image that is
+//! not color-renderable (luminance or alpha, or a half-float RGB,
+//! luminance or alpha one). A color renderbuffer's storage moves into a texture at
 //! creation, so texture siblings can share it. An image whose every
 //! holding context has been destroyed or lost has no storage left, and a
 //! sibling made from it is refused the same way (Known gaps).
@@ -305,28 +311,17 @@ impl Driver {
             let texture_ok = object_target == GL_TEXTURE_2D && level == 0;
             (desc, texture_ok, kgpu_stream::img::TEXTURE, exec, face_target, level as i32)
         };
-        // A half-float image is no EGLImage (Rust GPU slice 6, Known
-        // gaps): a BO sibling and the executor's image copies are fixed
-        // point, and EGL_KHR_gl_image lets an implementation refuse a
-        // resource it cannot share (EGL_BAD_MATCH).
-        if desc.type_ == crate::gles::GL_HALF_FLOAT_OES
-            || matches!(desc.format, crate::gles::GL_RGBA16F_EXT | crate::gles::GL_RGB16F_EXT)
-        {
-            crate::diag(format_args!("eglCreateImage: half-float GL images are not supported"));
-            return Err(EGL_BAD_MATCH);
-        }
-        // Nor is a GL_EXT_texture_rg image (Known gaps): the executor's
-        // image copies and a BO sibling are RGB or RGBA.
-        if matches!(
-            desc.format,
-            crate::gles::GL_RED_EXT
-                | crate::gles::GL_RG_EXT
-                | crate::gles::GL_R8_EXT
-                | crate::gles::GL_RG8_EXT
-                | crate::gles::GL_R16F_EXT
-                | crate::gles::GL_RG16F_EXT
-        ) {
-            crate::diag(format_args!("eglCreateImage: GL_EXT_texture_rg GL images are not supported"));
+        // Red, red-green and half-float images alias the GPU worker's
+        // object as every other image does (stream version 23). Only a
+        // GL_RGB16F_EXT renderbuffer is refused (Known gaps): WebGL 2
+        // cannot render to RGB16F, so the executor stores it as RGBA16F
+        // and nothing is ever drawn into it, and EGL_KHR_gl_image lets an
+        // implementation refuse a resource it cannot share
+        // (EGL_BAD_MATCH).
+        if renderbuffer && desc.format == crate::gles::GL_RGB16F_EXT {
+            crate::diag(format_args!(
+                "eglCreateImage: a GL_RGB16F_EXT renderbuffer is no EGLImage (WebGL 2 cannot render to RGB16F)"
+            ));
             return Err(EGL_BAD_MATCH);
         }
         let mut counter = handle_counter;

@@ -481,3 +481,107 @@ fn each_level_of_a_texture_is_its_own_source() {
     // No longer a source anywhere: level 0 may make a new image.
     assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, full, &level(0)), NO_HANDLE);
 }
+
+/// A bound 2D texture with an 8x8 level 0 of `format` and `type_`.
+fn texture_of(g: &mut Gl, format: GLenum, type_: GLenum) -> GLuint {
+    let mut name = 0;
+    unsafe { gen_textures(g, 1, &mut name) };
+    state(g, |s| s.bind_texture(GL_TEXTURE_2D, name)).unwrap();
+    unsafe { tex_image_2d(g, GL_TEXTURE_2D, 0, format as GLint, 8, 8, 0, format, type_, core::ptr::null()) };
+    assert_eq!(get_error(g), GL_NO_ERROR);
+    name
+}
+
+#[test]
+fn red_green_and_half_float_objects_are_images() {
+    // Slice 6 Task 8 ruling (stream version 23): GL_EXT_texture_rg and
+    // half-float textures and renderbuffers make EGLImages that alias the
+    // GPU worker's object, described by their own pair or format; dEQP-EGL
+    // image.api.create_image_gles2_tex2d_{red,rg} expect success.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, kgpu) = current(&mut g);
+    let pairs = [
+        (GL_RED_EXT, GL_UNSIGNED_BYTE),
+        (GL_RG_EXT, GL_UNSIGNED_BYTE),
+        (GL_RED_EXT, GL_HALF_FLOAT_OES),
+        (GL_RG_EXT, GL_HALF_FLOAT_OES),
+        (GL_RGBA, GL_HALF_FLOAT_OES),
+        (GL_RGB, GL_HALF_FLOAT_OES),
+        (GL_LUMINANCE, GL_HALF_FLOAT_OES),
+    ];
+    let before = diags().len();
+    for (format, type_) in pairs {
+        let name = texture_of(&mut g, format, type_);
+        let image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, name, &[]);
+        assert_ne!(image, NO_HANDLE, "{format:#x}/{type_:#x}");
+        assert_eq!(egl::eglGetError(), egl::EGL_SUCCESS);
+    }
+    for format in [GL_R8_EXT, GL_RG8_EXT, GL_R16F_EXT, GL_RG16F_EXT, GL_RGBA16F_EXT] {
+        let rb = renderbuffer(&mut g, format);
+        assert_ne!(create(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[]), NO_HANDLE, "{format:#x}");
+    }
+    assert_eq!(diags().len(), before, "{:?}", &diags()[before..]);
+    flush(&mut g);
+    let descs: Vec<ImageDesc> = commands_of(&g, kgpu)
+        .iter()
+        .filter_map(|c| match c {
+            Command::ImageCreate(c) => Some(c.desc),
+            _ => None,
+        })
+        .collect();
+    let mut want: Vec<ImageDesc> =
+        pairs.iter().map(|&(format, type_)| ImageDesc { width: 8, height: 8, format, type_ }).collect();
+    want.extend(
+        [GL_R8_EXT, GL_RG8_EXT, GL_R16F_EXT, GL_RG16F_EXT, GL_RGBA16F_EXT]
+            .map(|format| ImageDesc { width: 64, height: 64, format, type_: 0 }),
+    );
+    assert_eq!(descs, want);
+}
+
+#[test]
+fn an_rgb16f_renderbuffer_is_no_image() {
+    // WebGL 2 cannot render to RGB16F: the executor stores it as RGBA16F
+    // and nothing is drawn into it, so it is refused, with one diagnostic.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, _) = current(&mut g);
+    let rb = renderbuffer(&mut g, GL_RGB16F_EXT);
+    let before = diags().len();
+    refused(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[], egl::EGL_BAD_MATCH);
+    let said = diags()[before..].to_vec();
+    assert!(said.len() == 1 && said[0].contains("RGB16F"), "{said:?}");
+}
+
+#[test]
+fn red_green_and_half_float_siblings_take_their_pairs() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let (ctx, _) = current(&mut g);
+    // An R8 renderbuffer's image samples as a RED byte texture.
+    let r8 = renderbuffer(&mut g, GL_R8_EXT);
+    let r8_image = create(&mut g, ctx, EGL_GL_RENDERBUFFER, r8, &[]);
+    let rg = texture_of(&mut g, GL_RG_EXT, GL_UNSIGNED_BYTE);
+    let rg_image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, rg, &[]);
+    let half = texture_of(&mut g, GL_RGB, GL_HALF_FLOAT_OES);
+    let half_image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, half, &[]);
+    let mut t = 0;
+    unsafe { gen_textures(&mut g, 1, &mut t) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, t)).unwrap();
+    egl_image_target(&mut g, GL_TEXTURE_2D, r8_image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let level = state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).level(0, 0)).unwrap().unwrap();
+    assert_eq!((level.format, level.type_, level.width), (GL_RED_EXT, GL_UNSIGNED_BYTE, 64));
+    // An RG byte texture's image makes an RG8 renderbuffer.
+    let rb = renderbuffer(&mut g, GL_RGBA4);
+    egl_image_target(&mut g, GL_RENDERBUFFER, rg_image, true);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(state(&mut g, |s| s.renderbuffer(rb).format).unwrap(), GL_RG8_EXT);
+    // A half-float RGB image samples. It is renderable at no attachment
+    // (`img::renderbuffer_format` is None, kgpu-stream's
+    // red_green_and_half_float_images_map_both_ways); its renderbuffer
+    // refusal is not exercised here, since that diagnostic is said once
+    // per process and what_webgl_2_cannot_alias_is_invalid_operation_said_once
+    // counts it.
+    egl_image_target(&mut g, GL_TEXTURE_2D, half_image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let level = state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).level(0, 0)).unwrap().unwrap();
+    assert_eq!((level.format, level.type_), (GL_RGB, GL_HALF_FLOAT_OES));
+}

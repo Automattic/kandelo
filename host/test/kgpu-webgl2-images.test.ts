@@ -9,6 +9,8 @@ import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, RGBA4 = 0x8056, DEPTH_COMPONENT16 = 0x81a5;
+/** WebGL 2's half-float spelling: the sized format and its type. */
+const RGBA16F = 0x881a, HALF_FLOAT = 0x140b;
 const TEXTURE_MAX_LOD = 0x813b;
 /** `ImageCreate`'s kinds (`kgpu_stream::img`). */
 const TEXTURE = 1, RENDERBUFFER = 2;
@@ -98,6 +100,36 @@ describe('kgpu WebGL 2 backend: EGLImage storage', () => {
     expect((lods[0]![0] as { params: Map<number, number> }).params.get(TEXTURE_MAX_LOD)).toBe(0);
   });
 
+  it('half_float_images_move_and_keep_by_blit', () => {
+    // Stream version 23: an RGBA16F renderbuffer's image moves into an
+    // RGBA16F texture, and a half-float source's kept level is given its
+    // sized format, each copied by one float-to-float blit (not the
+    // luminance draw), with its value intact.
+    const t = counted(), b = t.backend, gl = t.gl;
+    expect(b.extension('EXT_color_buffer_float')).toBe(true);
+    const blits: unknown[] = [];
+    const blit = gl.blitFramebuffer!.bind(gl);
+    gl.blitFramebuffer = (...args: unknown[]) => { blits.push(args); return blit(...args); };
+    const images: number[][] = [];
+    const image = gl.texImage2D!.bind(gl);
+    gl.texImage2D = (...args: unknown[]) => { images.push(args.slice(2, 8) as number[]); return image(...args); };
+    b.createContext(1);
+    expect(b.createRenderbuffer(1, 5)).toBe(0);
+    expect(b.renderbufferStorage(1, 5, RGBA16F, 4, 4)).toBe(0);
+    expect(b.imageCreate(1, 102, RENDERBUFFER, 5, 0, 0, 4, 4, RGBA16F, 0)).toBe(0);
+    expect(images.at(-1)).toEqual([RGBA16F, 4, 4, 0, RGBA, HALF_FLOAT]);
+    expect(blits).toHaveLength(1);
+    expect(b.createTexture(1, 4, TEXTURE_2D)).toBe(0);
+    expect(b.textureImage(1, 4, TEXTURE_2D, 0, RGBA16F, 2, 2, RGBA, HALF_FLOAT, null)).toBe(0);
+    expect(b.imageCreate(1, 103, TEXTURE, 4, TEXTURE_2D, 0, 2, 2, RGBA, HALF_FLOAT)).toBe(0);
+    expect(b.textureOrphan(1, 4)).toBe(0);
+    expect(b.textureKeep(1, 4, TEXTURE_2D, 0, 2, 2, RGBA16F, RGBA, HALF_FLOAT)).toBe(0);
+    expect(images.at(-1)).toEqual([RGBA16F, 2, 2, 0, RGBA, HALF_FLOAT]);
+    expect(blits).toHaveLength(2);
+    expect(gl.getError!()).toBe(0);
+    b.releaseBindings();
+  });
+
   it('each_shared_object_is_deleted_exactly_once', () => {
     // Task 12 review I3: the image, its source and each sibling hold the
     // shared WebGL object; whichever lets go last deletes it, once, across
@@ -128,7 +160,7 @@ describe('kgpu WebGL 2 backend: EGLImage storage', () => {
     expect(b.createTexture(2, 11, TEXTURE_2D)).toBe(0);
     expect(b.textureFromImage(2, 11, 101)).toBe(0);
     const [fresh4] = t.during(() => b.textureOrphan(1, 4));
-    expect(b.textureKeep(1, 4, TEXTURE_2D, 1, 2, 2, RGBA, UNSIGNED_BYTE)).toBe(0);
+    expect(b.textureKeep(1, 4, TEXTURE_2D, 1, 2, 2, RGBA, RGBA, UNSIGNED_BYTE)).toBe(0);
     b.releaseBindings();
     b.imageDestroy(101);
     expect(t.deleted(t4)).toBe(0);

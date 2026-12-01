@@ -5245,6 +5245,86 @@ fn luminance_image_has_no_renderbuffer_sibling() {
 }
 
 #[test]
+fn red_green_and_half_float_objects_make_images() {
+    // Stream version 23 (slice 6 Task 8): texture images of every valid
+    // pair and renderbuffers of every stored format make images; a
+    // half-float RGB source is kept, and a dead half-float import is
+    // zeroed, in the format the executor stores it (RGBA16F), as WebGL 2
+    // spells it.
+    let image = |format, type_| {
+        let desc = kgpu_stream::ImageDesc { width: 8, height: 8, format, type_ };
+        let mut s = vec![
+            Command::TextureCreate { texture: 3, target: tex::TEXTURE_2D },
+            Command::TextureImage(kgpu_stream::TextureImage {
+                texture: 3, face: tex::TEXTURE_2D, level: 0, internalformat: tex::executor_format(format, type_),
+                width: 8, height: 8, format: tex::executor_format(format, type_), type_, buffer: tex::NO_BUFFER,
+                buffer_offset: 0,
+            }),
+        ];
+        s.push(Command::ImageCreate(kgpu_stream::ImageCreate {
+            image: 1, kind: kgpu_stream::img::TEXTURE, object: 3, face: tex::TEXTURE_2D, level: 0, desc,
+        }));
+        s
+    };
+    for (format, type_) in [
+        (tex::RED, tex::UNSIGNED_BYTE), (tex::RG, tex::UNSIGNED_BYTE), (tex::RED, tex::HALF_FLOAT_OES),
+        (tex::RG, tex::HALF_FLOAT_OES), (tex::RGBA, tex::HALF_FLOAT_OES), (tex::RGB, tex::HALF_FLOAT_OES),
+        (tex::LUMINANCE, tex::HALF_FLOAT_OES),
+    ] {
+        let mut exec = two_contexts();
+        assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &image(format, type_))), retired(1, 1), "{format:#x}/{type_:#x}");
+    }
+    for format in [fb::R8, fb::RG8, fb::R16F, fb::RG16F, fb::RGBA16F] {
+        let mut exec = two_contexts();
+        let s = [
+            Command::RenderbufferCreate { renderbuffer: 4 },
+            Command::RenderbufferStorage { renderbuffer: 4, internalformat: format, width: 64, height: 64 },
+            image_of_renderbuffer(1, 4, format),
+            Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+            Command::TextureFromImage { texture: 9, image: 1 },
+        ];
+        assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1), "{format:#x}");
+    }
+    // A kept half-float RGB level: RGBA16F, RGBA, HALF_FLOAT.
+    let mut exec = two_contexts();
+    let mut s = image(tex::RGB, tex::HALF_FLOAT_OES);
+    s.push(Command::TextureOrphan { texture: 3 });
+    s.push(Command::TextureKeep(kgpu_stream::TextureKeep {
+        texture: 3, face: tex::TEXTURE_2D, level: 0,
+        desc: kgpu_stream::ImageDesc { width: 8, height: 8, format: tex::RGB, type_: tex::HALF_FLOAT_OES },
+    }));
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    let kept = exec.backend().calls.iter().find_map(|c| match *c {
+        Call::TextureKeep { keep, internalformat, .. } => Some((internalformat, keep.desc.format, keep.desc.type_)),
+        _ => None,
+    });
+    assert_eq!(kept, Some((fb::RGBA16F, tex::RGBA, tex::HALF_FLOAT)));
+    // A kept R8 level: R8, RED, UNSIGNED_BYTE.
+    let mut exec = two_contexts();
+    let mut s = image(tex::RED, tex::UNSIGNED_BYTE);
+    s.push(Command::TextureOrphan { texture: 3 });
+    s.push(Command::TextureKeep(kgpu_stream::TextureKeep {
+        texture: 3, face: tex::TEXTURE_2D, level: 0,
+        desc: kgpu_stream::ImageDesc { width: 8, height: 8, format: tex::RED, type_: tex::UNSIGNED_BYTE },
+    }));
+    assert_eq!(run(&mut exec, 1, 1, &encode_for(1, &s)), retired(1, 1));
+    assert!(exec.backend().calls.iter().any(|c| matches!(*c,
+        Call::TextureKeep { internalformat: fb::R8, keep, .. } if keep.desc.format == tex::RED)));
+    // A dead import of a half-float luminance image: zero RGBA16F storage.
+    let mut exec = two_contexts();
+    let lum = kgpu_stream::ImageDesc { width: 8, height: 8, format: tex::LUMINANCE, type_: tex::HALF_FLOAT_OES };
+    let s = [
+        Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D },
+        Command::ImageImport { image: 5, from: 1, source: 1, desc: lum },
+        Command::TextureFromImage { texture: 9, image: 5 },
+    ];
+    assert_eq!(run(&mut exec, 2, 1, &encode_for(2, &s)), retired(2, 1));
+    assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::TextureImage { context: 2, image, .. }
+        if image.texture == 9 && image.internalformat == fb::RGBA16F && image.format == tex::RGBA
+            && image.type_ == tex::HALF_FLOAT)), "{:?}", exec.backend().calls);
+}
+
+#[test]
 fn color_renderbuffer_image_moves_and_is_attached_again() {
     // ImageCreate of an attached color renderbuffer moves its storage into
     // a texture, so the framebuffer point naming it is attached again

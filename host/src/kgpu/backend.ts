@@ -267,9 +267,11 @@ export interface KgpuBackend {
    * `textureKeep`s that follow (in the same run) copy from it. */
   textureOrphan(context: number, texture: number): number;
   /** Copy image (`face`, `level`), `width` x `height` of `format`/`type`,
-   * into the storage `textureOrphan` just gave `texture`, from its old one. */
+   * into the storage `textureOrphan` just gave `texture`, from its old one,
+   * giving it `internalFormat` (the executor spells all three as WebGL 2
+   * takes them, as for `textureImage`; stream version 23). */
   textureKeep(context: number, texture: number, face: number, level: number, width: number, height: number,
-    format: number, type: number): number;
+    internalFormat: number, format: number, type: number): number;
   /** The presenter (slice 5 Task 8b; the executor's `presenter.rs` decides
    * every argument). Upload a CPU scanout's `width` x `height` pixels in
    * tight rows (`pixels`, the type WebGL 2 needs for `type`) as the plane

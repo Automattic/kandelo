@@ -317,8 +317,8 @@ unsafe extern "C" {
     #[link_name = "texture_orphan"]
     fn import_texture_orphan(context: u32, texture: u32) -> i32;
     #[link_name = "texture_keep"]
-    fn import_texture_keep(context: u32, texture: u32, face: u32, level: i32, width: i32, height: i32, format: u32,
-        type_: u32) -> i32;
+    fn import_texture_keep(context: u32, texture: u32, face: u32, level: i32, width: i32, height: i32,
+        internal_format: u32, format: u32, type_: u32) -> i32;
     #[link_name = "scanout_upload"]
     fn import_scanout_upload(extents: u32, count: u32, internal_format: u32, format: u32, type_: u32,
         bytes_per_pixel: u32, x: u32, y: u32, w: u32, h: u32, pitch: u32, offset: u32) -> i32;
@@ -723,10 +723,11 @@ impl Backend for ImportBackend {
     fn texture_orphan(&mut self, context: u32, texture: u32) -> Result<(), i32> {
         status(unsafe { import_texture_orphan(context, texture) })
     }
-    fn texture_keep(&mut self, context: u32, keep: &TextureKeep) -> Result<(), i32> {
+    fn texture_keep(&mut self, context: u32, keep: &TextureKeep, internalformat: u32) -> Result<(), i32> {
         let d = keep.desc;
         status(unsafe {
-            import_texture_keep(context, keep.texture, keep.face, keep.level, d.width, d.height, d.format, d.type_)
+            import_texture_keep(context, keep.texture, keep.face, keep.level, d.width, d.height, internalformat,
+                d.format, d.type_)
         })
     }
     fn scanout_upload(&mut self, src: &[Extent], decode: crate::scanout::ScanoutDecode, rect: [u32; 4], pitch: u32,
