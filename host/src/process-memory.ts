@@ -6,6 +6,10 @@ import {
   WASM_PAGE_SIZE,
 } from "./constants";
 import {
+  CHANNEL_STATUS_PENDING,
+  CH_ARGS,
+  CH_STATUS,
+  CH_SYSCALL,
   PROCESS_MEMORY_DEFAULT_INITIAL_PAGES,
   PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
   PROCESS_MEMORY_FALLBACK_BRK_BASE,
@@ -17,6 +21,14 @@ import {
   PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE,
   PROCESS_MEMORY_THREAD_SLOTS_USE_HOST_DEFAULT,
 } from "./generated/abi";
+import {
+  ForkShareAddressSpace,
+  GROUP_HEADER_BYTES,
+  ROOT_FAULT_SYSCALL,
+  bindThreadStopWords,
+  STOP_WORDS_BYTES,
+  type PageTableLocation,
+} from "./fork-share-address-space";
 
 /** Legacy Kernel MemoryManager::MMAP_BASE. Compact hosts override this per process. */
 export const PROCESS_MMAP_BASE = PROCESS_MEMORY_LEGACY_MMAP_BASE;
@@ -35,6 +47,62 @@ export const PROCESS_THREAD_SLOTS_USE_HOST_DEFAULT =
 export const FORK_SAVE_BUFFER_SIZE = PROCESS_MEMORY_FORK_SAVE_BUFFER_SIZE;
 export const FORK_SAVE_CONTROL_PREFIX_SIZE = PROCESS_MEMORY_FORK_SAVE_CONTROL_PREFIX_SIZE;
 export const CHANNEL_PAGES = Math.ceil(CH_TOTAL_SIZE / WASM_PAGE_SIZE);
+
+/**
+ * Guest address of the stop words of the thread that owns the channel at
+ * `channelOffset`: the end of its channel pages, which the channel leaves
+ * free. A fork that shares pages parks the thread through them; see
+ * `ForkShareAddressSpace.stopWrites`.
+ */
+export function channelStopOffset(channelOffset: number): number {
+  return channelOffset + CHANNEL_PAGES * WASM_PAGE_SIZE - STOP_WORDS_BYTES;
+}
+
+/**
+ * The address space of a process with page tables, for the Worker of the
+ * thread whose stop words `location` names.
+ *
+ * WHY: the kernel worker takes a thread that has not started as a thread
+ * that holds no translation, so the Worker clears that mark before its first
+ * access. A root cannot move its pages, so its Worker asks the kernel worker
+ * to move the other processes; the request uses the channel of the thread
+ * and restores its header.
+ */
+export function workerAddressSpace(memory: WebAssembly.Memory, location: PageTableLocation): ForkShareAddressSpace {
+  if (location.rooted) bindThreadStopWords(memory, location.stop!);
+  const space = new ForkShareAddressSpace(memory, location, "worker");
+  if (!location.rooted?.root) return space;
+  const channel = (location.stop! + STOP_WORDS_BYTES) / 4 - CHANNEL_PAGES * WASM_PAGE_SIZE / 4;
+  space.requestRootFault = (address) => {
+    const words = new Int32Array(memory.buffer);
+    const status = Atomics.load(words, channel + CH_STATUS / 4);
+    const header = [words[channel + CH_SYSCALL / 4], words[channel + CH_ARGS / 4], words[channel + CH_ARGS / 4 + 1]];
+    words[channel + CH_SYSCALL / 4] = ROOT_FAULT_SYSCALL;
+    words[channel + CH_ARGS / 4] = address;
+    words[channel + CH_ARGS / 4 + 1] = 0;
+    Atomics.store(words, channel + CH_STATUS / 4, CHANNEL_STATUS_PENDING);
+    Atomics.notify(words, channel + CH_STATUS / 4);
+    while (Atomics.load(words, channel + CH_STATUS / 4) === CHANNEL_STATUS_PENDING) {
+      Atomics.wait(words, channel + CH_STATUS / 4, CHANNEL_STATUS_PENDING);
+    }
+    [words[channel + CH_SYSCALL / 4], words[channel + CH_ARGS / 4], words[channel + CH_ARGS / 4 + 1]] = header;
+    Atomics.store(words, channel + CH_STATUS / 4, status);
+  };
+  return space;
+}
+
+/**
+ * Page tables for the Worker of the thread whose channel is at the Memory
+ * offset `channelOffset`, with the place of its stop words. Undefined for a
+ * process without page tables.
+ */
+export function workerPageTable(
+  pageTable: PageTableLocation | null,
+  channelOffset: number,
+): PageTableLocation | undefined {
+  if (pageTable === null) return undefined;
+  return { ...pageTable, stop: channelStopOffset(channelOffset) };
+}
 
 export interface ProcessMemoryLayout {
   /** Initial WebAssembly.Memory pages required before user code starts. */
@@ -65,6 +133,11 @@ export interface ProcessMemoryLayout {
   threadArenaEndPage: number;
   /** Maximum concurrent pthread slots for this process. */
   threadSlotCount: number;
+  /**
+   * Page tables and group header of a program rewritten by
+   * `wasm-memory-instrument`; the header ends the control slab.
+   */
+  pageTable: PageTableLocation | null;
 }
 
 export interface ProcessMemoryLayoutOptions {
@@ -79,6 +152,10 @@ export interface ProcessMemoryLayoutOptions {
   threadSlots?: number;
   /** Preallocate the full pthread control slab. Defaults to dynamic slots. */
   preallocateThreadSlots?: boolean;
+  /** `__memory_table_base` of a program rewritten by `wasm-memory-instrument`. */
+  pageTable?: number;
+  /** The program is the root form: the first process of a rooted group. */
+  rootForm?: boolean;
   /** @deprecated brk and mmap are coordinated by the kernel allocator. */
   brkReservePages?: number;
 }
@@ -271,9 +348,19 @@ export function computeProcessMemoryLayout(
       options.preallocateThreadSlots ? threadSlotCount * PROCESS_MEMORY_PAGES_PER_THREAD_SLOT : 0
     );
 
+  const pageTable = options.pageTable === undefined
+    ? null
+    : {
+      table: options.pageTable,
+      group: threadArenaEndPage * WASM_PAGE_SIZE,
+      ...(options.rootForm ? { rooted: { root: true, maximumPages } } : {}),
+    };
+  const controlEndPage = threadArenaEndPage
+    + (pageTable === null ? 0 : GROUP_HEADER_BYTES / WASM_PAGE_SIZE);
+
   const initialPages = Math.max(
     minPages,
-    threadArenaEndPage,
+    controlEndPage,
   );
 
   if (initialPages > maximumPages) {
@@ -282,7 +369,7 @@ export function computeProcessMemoryLayout(
     );
   }
 
-  const brkBase = threadArenaEndPage * WASM_PAGE_SIZE;
+  const brkBase = controlEndPage * WASM_PAGE_SIZE;
   const maxAddr = maximumPages * WASM_PAGE_SIZE;
 
   return {
@@ -300,6 +387,7 @@ export function computeProcessMemoryLayout(
     firstThreadBasePage,
     threadArenaEndPage,
     threadSlotCount,
+    pageTable,
   };
 }
 
@@ -487,9 +575,26 @@ export interface ProcessMemoryLease {
   /**
    * Retain one additional explicit host ownership token for this exact
    * backing. This does not create a new POSIX address space and must never be
-   * used to implement ordinary fork, which requires an independent Memory.
+   * used to implement ordinary fork: a `"copy"` fork requires an independent
+   * Memory and a `"share"` fork uses `retainAddressSpace()`.
    */
   retainAlias(): ProcessMemoryLease;
+  /**
+   * Retain one ownership token for a `"share"` fork child, which uses this
+   * backing through its own page tables.
+   *
+   * Unlike `retainAlias()`, this succeeds after a forced termination. A
+   * terminated Worker writes only pages that its own tables map without the
+   * copy-on-write bit, and no other process maps those pages. The backing
+   * still retires as forced.
+   */
+  retainAddressSpace(): ProcessMemoryLease;
+  /**
+   * Name the address space of the `"share"` fork child that holds this
+   * lease. `release()` gives its pages back to the group. A forced release
+   * keeps them: a terminated Worker can still write its own pages.
+   */
+  ownAddressSpace(space: ForkShareAddressSpace): void;
   /**
    * Release this alias after its Worker and channel have crossed their exact
    * quiescence fence. The backing retires only after every retained alias is
@@ -685,11 +790,14 @@ type ProcessMemoryRecord = {
 
 class OwnedProcessMemoryLease implements ProcessMemoryLease {
   private ownedMemory: WebAssembly.Memory | undefined;
-  private retainOwnedRecord: (() => ProcessMemoryLease) | undefined;
+  private retainOwnedRecord:
+    | ((afterForcedTermination: boolean) => ProcessMemoryLease)
+    | undefined;
   private consumeOwnedRecord:
     | ((retirementMode: "quiescent" | "forced") => void)
     | undefined;
   private writerReservation: WriterReservationState | undefined;
+  private addressSpace: ForkShareAddressSpace | undefined;
   readonly executionOwner: ProcessMemoryExecutionOwner;
 
   constructor(
@@ -697,7 +805,7 @@ class OwnedProcessMemoryLease implements ProcessMemoryLease {
     readonly ptrWidth: 4 | 8,
     readonly maximumPages: number,
     private readonly executionState: ExecutionOwnerState,
-    retainOwnedRecord: () => ProcessMemoryLease,
+    retainOwnedRecord: (afterForcedTermination: boolean) => ProcessMemoryLease,
     consumeOwnedRecord: (retirementMode: "quiescent" | "forced") => void,
   ) {
     this.executionOwner = executionState.handle;
@@ -804,10 +912,22 @@ class OwnedProcessMemoryLease implements ProcessMemoryLease {
   }
 
   retainAlias(): ProcessMemoryLease {
+    return this.retain(false);
+  }
+
+  retainAddressSpace(): ProcessMemoryLease {
+    return this.retain(true);
+  }
+
+  ownAddressSpace(space: ForkShareAddressSpace): void {
+    this.addressSpace = space;
+  }
+
+  private retain(afterForcedTermination: boolean): ProcessMemoryLease {
     if (!this.retainOwnedRecord || !this.ownedMemory) {
       throw new Error("Process memory lease was already consumed");
     }
-    return this.retainOwnedRecord();
+    return this.retainOwnedRecord(afterForcedTermination);
   }
 
   release(): void {
@@ -823,6 +943,8 @@ class OwnedProcessMemoryLease implements ProcessMemoryLease {
     if (!consumeOwnedRecord || !this.ownedMemory) {
       throw new Error("Process memory lease was already consumed");
     }
+    if (retirementMode === "quiescent") this.addressSpace?.release();
+    this.addressSpace = undefined;
     consumeOwnedRecord(retirementMode);
     if (this.writerReservation) {
       this.writerReservation.phase = "consumed-lease";
@@ -1012,7 +1134,30 @@ export class ProcessMemoryAllocator {
       ptrWidth,
       initialPages: source.byteLength / WASM_PAGE_SIZE,
       maximumPages,
-    }, source);
+    }, {
+      byteLength: source.byteLength,
+      capture: (snapshot) => this.copyForkAddressSpace(snapshot, source),
+    });
+  }
+
+  /**
+   * Capture the guest-virtual pages of a fork parent before the first yield,
+   * for a child that leaves the group of its parent. See
+   * `acquireForkMemoryCopy`.
+   */
+  acquireForkCopy(
+    parentSpace: ForkShareAddressSpace,
+    ptrWidth: 4 | 8,
+    maximumPages: number,
+  ): Promise<ProcessMemoryLease> {
+    return this.acquireAsynchronously({
+      ptrWidth,
+      initialPages: parentSpace.byteLength / WASM_PAGE_SIZE,
+      maximumPages,
+    }, {
+      byteLength: parentSpace.byteLength,
+      capture: (snapshot) => copyGuestVirtualPages(snapshot, parentSpace),
+    });
   }
 
   /**
@@ -1112,7 +1257,7 @@ export class ProcessMemoryAllocator {
 
   private acquireAsynchronously(
     request: ProcessMemoryAllocationRequest,
-    source?: ArrayBufferLike,
+    source?: { byteLength: number; capture(snapshot: ArrayBuffer): void },
   ): Promise<ProcessMemoryLease> {
     // Copy the descriptor too: callers cannot alter an admitted request
     // while another worker is constructing its memory.
@@ -1126,7 +1271,7 @@ export class ProcessMemoryAllocator {
     try {
       if (source !== undefined) {
         snapshot = new ArrayBuffer(source.byteLength);
-        this.copyForkAddressSpace(snapshot, source);
+        source.capture(snapshot);
       }
     } catch (error) {
       this.releaseAllocationReservation(reservedBytes);
@@ -1226,12 +1371,15 @@ export class ProcessMemoryAllocator {
       record.ptrWidth,
       record.maximumPages,
       record.executionOwner,
-      () => this.retainRecord(record),
+      (afterForcedTermination) => this.retainRecord(record, afterForcedTermination),
       (retirementMode) => this.releaseRecord(record, retirementMode),
     );
   }
 
-  private retainRecord(record: ProcessMemoryRecord): ProcessMemoryLease {
+  private retainRecord(
+    record: ProcessMemoryRecord,
+    afterForcedTermination: boolean,
+  ): ProcessMemoryLease {
     if (
       this.records.get(record.allocationId) !== record
       || record.state !== "leased"
@@ -1240,7 +1388,7 @@ export class ProcessMemoryAllocator {
     ) {
       throw new Error("Process memory record is not an active lease");
     }
-    if (record.forcedTerminationObserved) {
+    if (record.forcedTerminationObserved && !afterForcedTermination) {
       throw new Error("Cannot retain process memory after forced termination");
     }
     if (record.activeAliases === Number.MAX_SAFE_INTEGER) {
@@ -1698,6 +1846,46 @@ export function acquireForkMemoryClone(
     // safely retired immediately.
     lease.release();
     throw error;
+  }
+}
+
+/**
+ * Acquire a private Memory for a fork child that leaves the group of its
+ * parent, and copy the guest-virtual pages of the parent into it.
+ *
+ * WHY: the child runs the plain form of the program, so each page must sit
+ * at its guest-virtual address. The copy is synchronous for the same reason
+ * as in `acquireForkMemoryClone`. The Memory is new and all zero, so a zero
+ * page of the parent needs no copy in either `forkCopy` mode.
+ */
+export function acquireForkMemoryCopy(
+  allocator: ProcessMemoryAllocator,
+  parentSpace: ForkShareAddressSpace,
+  ptrWidth: 4 | 8,
+  maximumPages: number,
+): ProcessMemoryLease {
+  const lease = allocator.acquire({
+    ptrWidth,
+    initialPages: parentSpace.byteLength / WASM_PAGE_SIZE,
+    maximumPages,
+  });
+  try {
+    copyGuestVirtualPages(lease.memory.buffer, parentSpace);
+    return lease;
+  } catch (error) {
+    lease.release();
+    throw error;
+  }
+}
+
+function copyGuestVirtualPages(destination: ArrayBufferLike, parentSpace: ForkShareAddressSpace): void {
+  const source = parentSpace.memory.buffer;
+  for (let address = 0; address < parentSpace.byteLength; address += WASM_PAGE_SIZE) {
+    const physical = parentSpace.readable(address);
+    if (isZeroChunk(source, physical, WASM_PAGE_SIZE)) continue;
+    new Uint8Array(destination, address, WASM_PAGE_SIZE).set(
+      new Uint8Array(source, physical, WASM_PAGE_SIZE),
+    );
   }
 }
 

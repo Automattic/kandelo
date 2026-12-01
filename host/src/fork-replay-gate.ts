@@ -1,3 +1,4 @@
+import { waitQuietly } from "./fork-share-address-space";
 import type { WorkerHandle } from "./worker-adapter";
 import type { WorkerToHostMessage } from "./worker-protocol";
 
@@ -77,7 +78,7 @@ export function waitForForkReplayCommit(
     if (state !== FORK_REPLAY_PENDING) {
       throw new Error(`${context}: invalid fork replay gate state ${state}`);
     }
-    Atomics.wait(gate, 0, FORK_REPLAY_PENDING);
+    waitQuietly(() => Atomics.wait(gate, 0, FORK_REPLAY_PENDING));
   }
 }
 
