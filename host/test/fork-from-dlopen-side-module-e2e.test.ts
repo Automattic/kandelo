@@ -29,12 +29,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "../..");
 const sysroot = join(repoRoot, "sysroot");
 const glueDir = join(repoRoot, "libc", "glue");
-// Every artifact in this file is built by the SDK driver. The SDK owns both
-// link contracts involved: link_flags() for the main program and
-// shared_link_flags() for the side modules. This file used to carry its own
-// copy of each, and the main-program copy had drifted -- no
-// -z stack-size=8388608, so the program ran on wasm-ld's ~64 KiB default
-// shadow stack instead of the SDK's 8 MiB.
+// Use the SDK's link contracts for the main program and side modules,
+// including its shadow stack size.
 //
 // Absolute path, never a bare `wasm32posix-cc`: a bare name resolves through
 // PATH and can pick up a different worktree's SDK.
@@ -121,7 +117,7 @@ function buildSharedLibrary(
   return libraryPath;
 }
 
-function buildMainProgram(source: string, exportFlag = "-Wl,--export-all"): string {
+function linkMainProgram(source: string, exportFlag: string, linkFlags: string[] = []): string {
   const sourcePath = join(buildDir, "fork-from-side-main.c");
   const wasmPath = join(buildDir, "fork-from-side-main.wasm");
   writeFileSync(sourcePath, source);
@@ -133,11 +129,35 @@ function buildMainProgram(source: string, exportFlag = "-Wl,--export-all"): stri
     "-ldl",
     sourcePath,
     exportFlag,
+    ...linkFlags,
     "-o",
     wasmPath,
   ], { stdio: "pipe" });
+  return wasmPath;
+}
+
+function buildMainProgram(source: string, exportFlag = "-Wl,--export-all"): string {
+  const wasmPath = linkMainProgram(source, exportFlag);
   instrumentInPlace(wasmPath);
   return wasmPath;
+}
+
+function encodeLegacyLoaderImports(wasmPath: string): void {
+  // The SDK refuses to link retired loader imports. Introduce them into the
+  // linked fixture so it presents the original ABI to the fork instrumenter.
+  const watPath = `${wasmPath}.wat`;
+  const features = [
+    "--enable-threads", "--enable-exceptions", "--enable-tail-call", "--enable-annotations",
+  ];
+  execFileSync("wasm2wat", [...features, wasmPath, "-o", watPath], { stdio: "pipe" });
+  let wat = readFileSync(watPath, "utf8");
+  for (const name of ["dlopen", "dlsym"]) {
+    const placeholder = `(import "env" "__fixture_${name}" `;
+    expect(wat.split(placeholder)).toHaveLength(2);
+    wat = wat.replace(placeholder, `(import "env" "__wasm_${name}" `);
+  }
+  writeFileSync(watPath, wat);
+  execFileSync("wat2wasm", [...features, watPath, "-o", wasmPath], { stdio: "pipe" });
 }
 
 describe.skipIf(!hasPrerequisites)("fork from a dlopened side module", () => {
@@ -315,8 +335,7 @@ describe.skipIf(!hasPrerequisites)("fork from a dlopened side module", () => {
         return constructor_child;
       }
     `, "liblegacy-constructor-fork");
-    const programPath = buildMainProgram(`
-      #include <dlfcn.h>
+    const programPath = linkMainProgram(`
       #include <fcntl.h>
       #include <stdio.h>
       #include <stdlib.h>
@@ -325,8 +344,10 @@ describe.skipIf(!hasPrerequisites)("fork from a dlopened side module", () => {
       #include <sys/wait.h>
       #include <unistd.h>
 
-      __attribute__((import_module("env"), import_name("__wasm_dlopen")))
+      __attribute__((import_module("env"), import_name("__fixture_dlopen")))
       extern int legacy_host_dlopen(const void *, int);
+      __attribute__((import_module("env"), import_name("__fixture_dlsym")))
+      extern int legacy_host_dlsym(int, const char *, int);
 
       static int legacy_open(const char *path) {
         struct stat st;
@@ -357,11 +378,12 @@ describe.skipIf(!hasPrerequisites)("fork from a dlopened side module", () => {
       int main(int argc, char **argv) {
         int handle = legacy_open(argv[1]);
         if (handle <= 0) {
-          fprintf(stderr, "legacy loader failed: %s\\n", dlerror());
+          fputs("legacy loader failed\\n", stderr);
           return 2;
         }
-        child_pid_fn child_pid = (child_pid_fn)dlsym(
-          (void *)(long)handle, "legacy_constructor_child_pid");
+        const char *symbol = "legacy_constructor_child_pid";
+        child_pid_fn child_pid = (child_pid_fn)(long)legacy_host_dlsym(
+          handle, symbol, (int)strlen(symbol));
         if (!child_pid) return 3;
         int pid = child_pid();
         if (pid <= 0) return 4;
@@ -371,7 +393,14 @@ describe.skipIf(!hasPrerequisites)("fork from a dlopened side module", () => {
         puts("lowered legacy constructor fork ok");
         return 0;
       }
-    `);
+    `, "-Wl,--export-all", ["-Wl,--undefined=fork"]);
+    encodeLegacyLoaderImports(programPath);
+    const linked = new WebAssembly.Module(readFileSync(programPath));
+    expect(WebAssembly.Module.imports(linked)).toEqual(expect.arrayContaining([
+      { module: "env", name: "__wasm_dlopen", kind: "function" },
+      { module: "env", name: "__wasm_dlsym", kind: "function" },
+    ]));
+    instrumentInPlace(programPath);
 
     const programModule = new WebAssembly.Module(
       new Uint8Array(readFileSync(programPath)) as unknown as BufferSource,
