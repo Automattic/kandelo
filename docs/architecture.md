@@ -10197,9 +10197,16 @@ develop merge
   that says whether its machine is a kgpu display machine. So the
   importer prefers the plugin `scummvm`, which renders on the shell, DOS
   and retro computers, and offers `scummvm-static` only on images without
-  it. A SCUMM drop on the ScummVM computer starts the plugin engine, whose
-  old-stack GL that display machine refuses with `ENODEV`. Slice 8, which
-  makes every machine a display machine, removes the choice.
+  it. On the ScummVM computer a dropped game ZIP is detected by the plugin
+  engine (a non-graphical run, which works there), and the importer asks
+  for a display terminal. The app stops the running launcher and opens a
+  terminal for `scummvm`, which a display machine launches grouped (H6).
+  The plugin package has no grouped output, so the wrapper's exec of
+  `/usr/libexec/scummvm` fails with `ENOEXEC`, and the terminal shows
+  "cannot execute binary file: Exec format error" (observed on Firefox,
+  slice 6 Task 8, with Mystery House). Old-stack GL is never reached.
+  Slice 8, which makes every machine a display machine, removes the
+  choice.
 - **wasm32 only (an initial limitation, maintainer decision 2026-11-28).**
   kgpu needs a memory group, and groups are memory32 only; there is no
   wasm64 Kandelo Rust target either. No package that builds for wasm64

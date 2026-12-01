@@ -246,9 +246,10 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
     # and no fact the guest can query without attempting GL says which
     # machine this is (an old-stack GL context would be refused with
     # ENODEV there, but that probe logs a kernel diagnostic), so it
-    # serves only images without the plugin engine (a Known gap: a drop on
-    # the ScummVM computer launches the plugin engine, which kandelo-gl's
-    # display machine refuses, until slice 8 makes every machine one).
+    # serves only images without the plugin engine. A Known gap until slice
+    # 8 makes every machine a display machine: on the ScummVM computer the
+    # display terminal launches the plugin engine grouped, and its exec
+    # fails with ENOEXEC (the plugin package has no grouped output).
     engine = next((name for name in ('scummvm', 'scummvm-static')
                    if available('/usr/libexec/' + name) and available('/usr/bin/' + name)), None)
     if engine is None:

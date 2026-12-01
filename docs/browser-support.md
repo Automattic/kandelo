@@ -1875,10 +1875,14 @@ program (`/usr/libexec/scummvm-static`) and the GUI data the package
 declares as runtime files (themes, icons and fonts under
 `/usr/share/scummvm-static`) are lazy files in the shell image, fetched on
 first use. The shared game importer prefers the plugin engine, which
-renders on the computers that are not display machines; a SCUMM zip
-dropped on the ScummVM computer therefore starts the plugin engine, which
-that machine refuses (Known gaps in `docs/architecture.md`). Load game
-data, inside ScummVM's own launcher, is unaffected.
+renders on the computers that are not display machines. A game zip
+dropped on the ScummVM computer is detected, the launcher is stopped,
+and a terminal opens for the plugin engine, whose exec fails there with
+"cannot execute binary file: Exec format error": a display machine
+launches it grouped, and the plugin package has no grouped output (Known
+gaps in `docs/architecture.md`). Load game data sends a zip through the
+same exchange; adding a game from inside ScummVM's own launcher was not
+tried.
 
 The plugin `scummvm` package, described next, stays an ordinary
 old-stack program for ordinary terminals; no profile uses it. Each of its
