@@ -1059,8 +1059,8 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | network | bash + GNU Netcat + curl | `kernel.boot` x 3 | Boots multiple local Kandelo machines and verifies UDP datagrams, TCP streams, and HTTP over virtual TCP |
 | doom | fbDOOM | legacy spawn | `/dev/fb0` framebuffer + canvas renderer + keyboard via stdin + mouse via `/dev/input/mice` (pointer-locked) + SFX **and** OPL2-synthesized music via `/dev/dsp` → AudioContext. The shareware `doom1.wad` is **fetched at page load** from a commit-pinned CDN URL (SHA-256 verified, Cache API cached); no IWAD ships in the package archive. The image's `/usr/bin/fbdoom` is a launch wrapper around the lazy `/usr/libexec/fbdoom`: on first launch it writes `screenblocks 10` (the full-width view with the status bar, rather than Doom's default view inset in a tiled border) into a missing `~/.fdoom.tar/default.cfg`, Doom's own per-user config (fbDOOM reads it at startup and saves its settings there when it quits, as every Doom does; doomgeneric had compiled both out), because Doom has no system-wide config. The managed shareware WAD is installed at `/usr/share/doom/doom1.wad`; custom exchange WADs use `/var/games/doom/user.wad`. Saves live in `$HOME/.fdoom.tar/savegame/doomsav0.dsg` through `doomsav5.dsg`, and persist on saved or temporary disk-backed computers. Doom does not autosave on quit: use Save Game (F2), then Load Game (F3) after restarting. Doom's Screen Size option still changes it. |
 | sdl2 | SDL2 GLSL playground | dinit | Live-coding shader editor on SDL2's KMSDRM backend: gap-buffer editor left, GLES2 fragment shader on `/dev/dri/card0` right, chip synth / sound shader through `/dev/dsp`. The binary comes from the `sdl2-demo` package as a lazy file in the image, fetched when the profile first runs it; its shader presets are baked into the image. A `BrowserInputSource` feeds the keyboard and wheel into `/dev/input/event{0,1}`; the Modeset pane owns the pointer and injects framebuffer-absolute coordinates via `sendPointerAbs`. |
-| modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through the host's WebGL2 bridge, swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane bridges the CRTC to an OffscreenCanvas and shows a live PAGE_FLIP counter chip. |
-| scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
+| modeset | modeset.c | dinit | GLES2/EGL port of Pavel's WebGL fluid simulation (bloom, sun rays, shading), steered by the mouse through `/dev/input/mice`: each frame renders through `kandelo-gl` on the kgpu GPU worker (a grouped program on a kgpu display machine, Rust GPU slice 6), swaps, and waits on a real `drmModePageFlip` on `/dev/dri/card0`. The binary comes from the `modeset` package as a lazy file in the image, fetched when the profile first runs it; the image's `init.shellCommand` (`/usr/bin/modeset`) starts it. The Modeset pane bridges the CRTC to an OffscreenCanvas and shows a live PAGE_FLIP counter chip. |
+| scummvm | ScummVM 2026.3.0 (`scummvm-static`) | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio, as a grouped program on a kgpu display machine — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm-static`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
 | freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation, and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
 | love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output is verified in Chromium. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
 | omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
@@ -1866,12 +1866,19 @@ AudioWorklet intentionally exposes transport cursors, not rendered samples.
 The ScummVM machine (`?vfs=<shell image>&profile=scummvm`) runs unmodified
 upstream ScummVM fullscreen on `/dev/dri/card0`: SDL2's
 KMSDRM backend takes DRM master and renders GLES2 straight to the display,
-and audio goes through OSS on `/dev/dsp`. The program
-(`/usr/libexec/scummvm`) and the GUI data the package declares as runtime files
-(themes, icons and fonts under `/usr/share/scummvm`) are lazy files in the
-shell image, fetched on first use.
+and audio goes through OSS on `/dev/dsp`. It is a kgpu display machine
+(Rust GPU slice 6): its GL is `kandelo-gl`, so the engine runs as a
+memory-group program, and a grouped program cannot `dlopen` plugins. The
+machine therefore runs the `scummvm-static` build, every engine linked
+in: `/usr/bin/scummvm-static` and `/usr/bin/scummvm-static-play`. The
+program (`/usr/libexec/scummvm-static`) and the GUI data the package
+declares as runtime files (themes, icons and fonts under
+`/usr/share/scummvm`) are lazy files in the shell image, fetched on first
+use. The shared game importer prefers the static engine too.
 
-Each engine is a separate plugin, `/usr/lib/scummvm/lib<engine>.so`, and
+The plugin `scummvm` package, described next, stays an ordinary
+old-stack program for ordinary terminals; no profile uses it. Each of its
+engines is a separate plugin, `/usr/lib/scummvm/lib<engine>.so`, and
 also a lazy file: the SCUMM engine (with its `scumm-7-8` sub-engine) plus
 the engine of every freeware game below (Sky, Drascula, DreamWeb, Queen,
 God of Thunder, Griffon, Lure, ADL, Parallaction, CGE, CGE2, SLUDGE and
@@ -1883,8 +1890,9 @@ downloads the program plus the one engine of the game it plays. SDL2's
 `SDL_LoadObject` is the real loader (the `sdl2` package builds with
 `--enable-loadso`), and the program links with `--export-all` so a plugin
 resolves every function it imports against it; the package build fails if
-any plugin import has no export to bind to. The machine's command is
-`/usr/bin/scummvm`, a small wrapper in the image that:
+any plugin import has no export to bind to. Both builds' commands
+(`/usr/bin/scummvm`, `/usr/bin/scummvm-static`) are small wrappers in the
+image that:
 
 - names SDL's backends in the environment. The `sdl2` package is built
   with `--disable-libudev`, so SDL's evdev layer only finds the kernel's
@@ -1920,7 +1928,7 @@ ScummVM project publishes beside it; the image builder writes it to
 profile's dock menu does not list exactly its games. Each button and menu
 entry is a `dockActions` command: it ends the running ScummVM (the
 framebuffer pane signals the `/dev/fb0` owner, described below), then runs
-`/usr/bin/scummvm-play <game>` in the machine's shell. That script
+`/usr/bin/scummvm-static-play <game>` in the machine's shell. That script
 downloads the archive with the machine's own `curl` — in the browser that
 goes through the CORS proxy described below, because the site grants no CORS
 — reporting a percentage against the catalog size (the guest receives

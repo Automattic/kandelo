@@ -155,8 +155,15 @@ class ImportTests(unittest.TestCase):
             (metadata / 'scummvm.ini').write_text('[known-game]\ngameid=known\npath=' + str(root) + '\ndescription=Known title\n')
             return game.subprocess.CompletedProcess(argv, 0, '', '')
         choices = game.detect(root, metadata, run, available=lambda _path: True)
+        # The static engine first (ruling H7): it is the one grouped kgpu
+        # machines can run.
         self.assertEqual([c['argv'][0] for c in choices],
-                         ['/usr/bin/dos-play', '/usr/bin/retro-run', '/usr/bin/scummvm'])
+                         ['/usr/bin/dos-play', '/usr/bin/retro-run', '/usr/bin/scummvm-static'])
+        self.assertEqual(calls[1][0], '/usr/libexec/scummvm-static')
+        # Without it, the plugin engine.
+        calls.clear()
+        plugin = game.detect(root, metadata, run, available=lambda path: 'scummvm-static' not in path)
+        self.assertEqual(plugin[-1]['argv'][0], '/usr/bin/scummvm')
         self.assertIn('--identify', calls[0])
         self.assertIn('--recursive', calls[1])
         self.assertEqual(choices[-1]['argv'][-1], 'known-game')

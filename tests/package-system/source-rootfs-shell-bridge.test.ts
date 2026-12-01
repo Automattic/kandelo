@@ -668,7 +668,8 @@ describe("canonical source-rootfs shell", () => {
         "rootfs", "bash", "ncurses", "ca-certificates", ...ROOTFS_LAZY_IDS,
         "sdl2-demo", "desktop-data", "sway", "swaybg", "foot",
         "bibata-cursor-theme", "freeciv-browser-bundle", "modeset",
-        "scummvm", "curl", "unzip", "python-browser-bundle",
+        // The ScummVM computer runs the static engine (ruling H7).
+        "scummvm-static", "curl", "unzip", "python-browser-bundle",
       ]),
       outFile: join(root, "graphical-partial.vfs.zst"),
       sourceDateEpoch: "0",

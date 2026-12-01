@@ -312,9 +312,12 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
     executable: "/usr/bin/dos-play",
     command: "/usr/bin/dos-play keen1",
   },
+  // The four standalone GL computers are grouped kgpu display machines
+  // (Rust GPU slice 6 rulings H3 and H6): their programs link kandelo-gl.
   freeciv: {
     executable: "/usr/bin/freeciv-play",
     command: "/usr/bin/freeciv-play",
+    executionBackend: "memory-group",
   },
   love: {
     executable: "/usr/bin/love",
@@ -327,14 +330,18 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
   modeset: {
     executable: "/usr/bin/modeset",
     command: "/usr/bin/modeset",
+    executionBackend: "memory-group",
   },
   quake: {
     executable: "/usr/bin/quake",
     command: "/usr/bin/quake",
   },
+  // Grouped dlopen fails, so the ScummVM computer runs the static engine
+  // (ruling H7); the plugin scummvm stays an ordinary old-stack program.
   scummvm: {
-    executable: "/usr/bin/scummvm",
-    command: "/usr/bin/scummvm",
+    executable: "/usr/bin/scummvm-static",
+    command: "/usr/bin/scummvm-static",
+    executionBackend: "memory-group",
   },
   "ffmpeg-fbdev": {
     executable: "/usr/bin/ffmpeg",
@@ -582,7 +589,8 @@ const SCUMMVM_LAUNCH_SCRIPT = scummvmLaunchScript("scummvm");
 const SCUMMVM_FREEWARE_CATALOG_SOURCE = fileURLToPath(
   new URL("../../../packages/registry/shell/scummvm-freeware-games.json", import.meta.url),
 );
-const SCUMMVM_PLAY_COMMAND = "/usr/bin/scummvm-play";
+// The ScummVM computer's dock actions run the static engine (ruling H7).
+const SCUMMVM_PLAY_COMMAND = "/usr/bin/scummvm-static-play";
 /** The dock action whose menu lists the catalog. */
 const SCUMMVM_FREEWARE_MENU_ACTION = "freeware";
 
@@ -725,7 +733,7 @@ function scummvmPlayCatalogTsv(catalog: ScummvmFreewareCatalog): string {
 }
 
 /**
- * `/usr/bin/scummvm-play GAME`, the ScummVM machine's dock actions:
+ * `/usr/bin/scummvm-static-play GAME`, the ScummVM machine's dock actions:
  * fetch a catalog game, verify it, unpack it, and start it. `--list` prints
  * the catalog, so the same games are a command away in the terminal.
  *
@@ -795,7 +803,7 @@ export function composeSourceRootfsDemoConfig(
   }
   for (const [id, expected] of Object.entries(SOURCE_ROOTFS_DEMO_COMMANDS)) {
     if ("executionBackend" in expected && resolveDemoRuntime(overlay, id).executionBackend !== expected.executionBackend) {
-      throw new Error(`source-rootfs desktop profile ${id} must request the memory-group backend`);
+      throw new Error(`source-rootfs profile ${id} must request the memory-group backend`);
     }
   }
   const composedProfiles = { ...baseProfiles };

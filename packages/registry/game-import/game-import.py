@@ -239,12 +239,17 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
                 raise ImportRejected('ROM detection failed: ' + result.stderr[-500:])
     # Smaller images can omit engines. Offer only installed runtimes rather
     # than launching a missing command or treating its absence as bad content.
-    if not available('/usr/libexec/scummvm') or not available('/usr/bin/scummvm'):
+    # The static engine comes first: the ScummVM computer and the desktops
+    # run it, since a grouped program cannot dlopen plugins (Rust GPU
+    # slice 6 ruling H7); the plugin engine serves images without it.
+    engine = next((name for name in ('scummvm-static', 'scummvm')
+                   if available('/usr/libexec/' + name) and available('/usr/bin/' + name)), None)
+    if engine is None:
         return candidates
     config = metadata / 'scummvm.ini'
     # Detection is a non-graphical engine command. The interactive wrapper
     # publishes a running-game PID file, which a probe must not replace.
-    result = run(['/usr/libexec/scummvm', '--config=' + str(config), '--add', '--recursive', '--path=' + str(root)],
+    result = run(['/usr/libexec/' + engine, '--config=' + str(config), '--add', '--recursive', '--path=' + str(root)],
                  capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         raise ImportRejected('ScummVM detection failed: ' + result.stderr[-500:])
@@ -258,7 +263,7 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
         if not resolved.is_relative_to(root.resolve()):
             raise ImportRejected('ScummVM target escapes the imported game directory')
         candidates.append({'label': 'ScummVM: ' + section.get('description', target),
-                           'argv': ['/usr/bin/scummvm', '--config=' + str(config), target], 'choice': False})
+                           'argv': ['/usr/bin/' + engine, '--config=' + str(config), target], 'choice': False})
     return candidates
 
 
