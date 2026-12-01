@@ -51,9 +51,9 @@ export async function runDemoDockAction(
   // (Rust GPU slice 6 ruling H6). The terminal's backend was fixed when its
   // shell started; refuse before stopping anything rather than replace a
   // working program with one that cannot draw.
-  if (host.kmsDisplayKind?.() === "kgpu") {
+  if (host.kmsDisplayKind() === "kgpu") {
     const terminal = options.terminalPath ?? "/dev/pts/0";
-    const backend = host.terminalExecutionBackend?.(terminal) ?? null;
+    const backend = host.terminalExecutionBackend(terminal);
     if (backend !== "memory-group") {
       throw new Error(
         `This computer is a kgpu display machine, which runs display programs only in a memory group, `
