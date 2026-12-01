@@ -8850,8 +8850,12 @@ presenter ever sees a kgpu BO.
   so its vblanks complete the programs' flips. A grouped display run
   fails if any kgpu or GPU worker diagnostic is said, or if the GPU host
   reset or kept down a worker it started. The `dri-kms-*` and other
-  `dri-*` suites pass that way. A wasm64 program runs ordinary on the
-  display machine with its device down (memory groups and kgpu are
+  `dri-*` suites pass that way. That is worker-thread mode only: in
+  main-thread mode (a test's `io` or `onKernelReady`) the helper still
+  runs the program ordinary on a display machine with no memory group,
+  so the device stays down and the kernel worker's down-mode timer
+  completes flips, as before slice 6. A wasm64 program also runs ordinary
+  on the display machine with its device down (memory groups and kgpu are
   memory32 only), keeping slice 5's coverage of wasm64 KMS programs
   there. Old-stack GL programs keep an ordinary machine, since a display
   machine refuses them.
