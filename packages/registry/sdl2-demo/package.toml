@@ -6,7 +6,7 @@ kind = "program"
 # building the local test fixture, the same split modeset uses.
 name = "sdl2-demo"
 version = "0.1.0"
-kernel_abi = 43
+kernel_abi = 56
 # kandelo-gl is the Rust GL driver the program and libSDL2 link as -lEGL
 # and -lGLESv2 (Rust GPU slice 6, ruling H1).
 depends_on = ["kandelo-gl@0.1.0", "sdl2@2.32.10", "libwayland@1.26.0", "libxkbcommon@1.13.2", "libffi@0.1.0"]
