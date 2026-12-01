@@ -10,11 +10,15 @@
 // are the packages' own outputs, never converted in the test, so a recipe
 // that did not move a program to kandelo-gl fails here.
 //
-// What Node cannot show: pixels (the double rasterizes only trivial
-// programs, so the presenter's frames carry no bitmap) and the device's
-// pinned frames, which NodeKernelHost does not expose; kgpu-host.test.ts
-// pins those on the kernel worker directly. The browser specs show the
-// pixels (slice 6 Task 4).
+// What Node cannot show: frames. The double has no canvas, so the GPU
+// worker's presenter draws nothing and relays no frame to the display
+// port (webgl2-backend.ts `present`), and the presenter's stats slots
+// (frames, size, presenter id) stay 0; the double also rasterizes only
+// trivial programs. Nor does NodeKernelHost expose the device's pinned
+// frames; kgpu-host.test.ts pins those on the kernel worker directly.
+// What Node does show: the program's EGL display, context and window on
+// kandelo-gl, its swaps, and its KMS commits completed at the GPU
+// worker's vblanks. The browser specs show the frames (slice 6 Task 4).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -31,9 +35,9 @@ import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 const root = resolve(import.meta.dirname, '../..');
 const SIGTERM = 15;
 const EV_SYN = 0, EV_KEY = 1, SYN_REPORT = 0, KEY_ESC = 1;
-/** The presenter's stats slots (kernel-worker.ts `#kgpuFrameStats` and
- * `#afterDisplayVblank`): frames presented, KMS commits, presenter id. */
-const FRAMES = 0, COMMITS = 5, PRESENTER = 7, KGPU_PRESENTER = 4;
+/** The kernel's stats slots, written at each vblank (kernel-worker.ts
+ * `#afterDisplayVblank`): KMS commits and whether the CRTC scans out. */
+const COMMITS = 5, SCANNING = 9;
 
 let directory: string, rootfsImage: Uint8Array;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -134,13 +138,12 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       const detail = () => JSON.stringify({ stats: [...m.stats], frames: m.sinkFrames.length, stderr: m.stderr(), diagnostics: m.diagnostics });
       // A group member: the launch is the grouped output, not a fallback.
       expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
-      // 30 KMS commits (a modeset, then page flips each completed at a
-      // GPU worker vblank), each frame drawn by kandelo-gl into a kgpu BO
-      // and presented by the kgpu presenter (stats slot 7).
+      // 30 KMS commits: a modeset, then page flips, each a frame
+      // kandelo-gl rendered into the GBM surface's kgpu BO, and each flip
+      // completed at a GPU worker vblank (the program waits for its event
+      // before the next frame).
       await until(() => Atomics.load(m.stats, COMMITS) >= 30, 180_000, detail);
-      expect(Atomics.load(m.stats, PRESENTER), detail()).toBe(KGPU_PRESENTER);
-      expect(Atomics.load(m.stats, FRAMES), detail()).toBeGreaterThan(0);
-      expect(m.sinkFrames.length, detail()).toBeGreaterThan(0);
+      expect(Atomics.load(m.stats, SCANNING), detail()).toBe(1);
       expect(m.stderr()).toContain('fluid: simulation ready');
       expect(m.stderr()).toContain('fluid: modesetting rendered front');
       expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', workersStarted: 1, resets: 0 });
@@ -166,10 +169,13 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
     try {
       const { exit } = await m.host.spawnFromVfs('/usr/bin/sdl2', ['sdl2'], { executionBackend: 'memory-group' });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout(), stderr: m.stderr(), diagnostics: m.diagnostics });
-      // SDL's KMSDRM video driver, its EGL window on kandelo-gl, and the
-      // first eglSwapBuffers presented through KMS.
-      await until(() => Atomics.load(m.stats, FRAMES) > 0 && m.stdout().includes('sdl2: editor loaded'), 180_000, detail);
-      expect(Atomics.load(m.stats, PRESENTER), detail()).toBe(KGPU_PRESENTER);
+      // SDL's KMSDRM video driver, its EGL window on kandelo-gl, and its
+      // swaps: SDL commits each swapped frame to KMS (the first with a
+      // modeset), so three commits are three swaps.
+      await until(() => Atomics.load(m.stats, COMMITS) >= 3 && m.stdout().includes('sdl2: editor loaded'), 180_000, detail);
+      expect(Atomics.load(m.stats, SCANNING), detail()).toBe(1);
+      expect(m.stderr(), detail()).not.toContain('ERROR');
+      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
       expect(m.stdout()).toContain('sdl2: SDL_Init OK (video=KMSDRM');
       // ESC on the evdev keyboard ends the playground cleanly.
       m.host.injectInputEventBatch([
@@ -196,7 +202,7 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       expect(code, m.stderr()).not.toBe(0);
       expect(m.stderr()).toContain('fluid: eglInitialize failed (EGL error 0x3001)');
       expect(m.stderr()).not.toContain('fluid: simulation ready');
-      expect(Atomics.load(m.stats, FRAMES)).toBe(0);
+      expect(Atomics.load(m.stats, COMMITS)).toBe(0);
       expect(await m.host.getGpuStatus()).toMatchObject({ workersStarted: 0 });
     } finally {
       await m.host.destroy();
@@ -215,7 +221,7 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       expect(code, m.stderr()).not.toBe(0);
       expect(m.stderr()).toMatch(/GBM window frame unavailable|eglCreateWindowSurface failed/);
       expect(m.stderr()).not.toContain('fluid: modesetting rendered front');
-      expect(Atomics.load(m.stats, FRAMES)).toBe(0);
+      expect(Atomics.load(m.stats, COMMITS)).toBe(0);
     } finally {
       await m.host.destroy();
     }

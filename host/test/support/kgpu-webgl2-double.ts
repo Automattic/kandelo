@@ -92,6 +92,32 @@ const PIXEL_FORMATS: Record<string, number> = {
   [`${RGBA}/${US_5551}`]: 2, [`${RGB}/${US_565}`]: 2, [`${LUMINANCE_ALPHA}/${UNSIGNED_BYTE}`]: 2,
   [`${LUMINANCE}/${UNSIGNED_BYTE}`]: 1, [`${ALPHA}/${UNSIGNED_BYTE}`]: 1,
 };
+/** The sized internal formats the kgpu presenter keeps its own textures
+ * in (host/src/kgpu/webgl2-backend.ts `ownTexture`: a CPU scanout plane,
+ * the cursor, the gamma table; crates/gpu-executor `scanout::Upload`),
+ * each with its one (format, type) pair, bytes per pixel and the typed
+ * array WebGL 2 takes for that type. They are stored, never sampled or
+ * rendered here: the double has no presenter (Node has nothing to show
+ * on), so it only accepts the uploads as WebGL 2 does. */
+const PRESENTER_FORMATS: Record<number, [format: number, type: number, bpp: number]> = {
+  0x8d7c: [0x8d99, UNSIGNED_BYTE, 4], // RGBA8UI, RGBA_INTEGER
+  0x8d76: [0x8d99, 0x1403, 8], // RGBA16UI, RGBA_INTEGER, UNSIGNED_SHORT
+  0x8234: [0x8d94, 0x1403, 2], // R16UI, RED_INTEGER, UNSIGNED_SHORT
+  0x8236: [0x8d94, 0x1405, 4], // R32UI, RED_INTEGER, UNSIGNED_INT
+  0x8229: [0x1903, UNSIGNED_BYTE, 1], // R8, RED
+  0x822b: [0x8227, UNSIGNED_BYTE, 2], // RG8, RG
+};
+/** Bytes per pixel of an upload's (format, type), unsized or presenter. */
+function uploadPixelSize(format: number, type: number): number | undefined {
+  return PIXEL_FORMATS[`${format}/${type}`]
+    ?? Object.values(PRESENTER_FORMATS).find(([f, t]) => f === format && t === type)?.[2];
+}
+/** Whether `pixels` is the typed array WebGL 2 takes for `type`. */
+function typedFor(pixels: ArrayBufferView, type: number): boolean {
+  if (type === UNSIGNED_BYTE) return pixels instanceof Uint8Array;
+  if (type === 0x1405) return pixels instanceof Uint32Array;
+  return pixels instanceof Uint16Array;
+}
 /** Sampler level-of-detail clamps (ES 3.0 Table 3.24), floats. */
 const TEXTURE_MIN_LOD = 0x813a, TEXTURE_MAX_LOD = 0x813b;
 const PARAM_VALUES: Record<number, number[]> = {
@@ -686,14 +712,17 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       format: number, type: number, pixels: ArrayBufferView | null) {
       const [texture, face] = boundFor(target);
       if (!texture) return fail(face === 0 ? INVALID_ENUM : INVALID_OPERATION);
-      const bpp = PIXEL_FORMATS[`${format}/${type}`];
+      const presenter = PRESENTER_FORMATS[internalformat];
+      const bpp = presenter ? (presenter[0] === format && presenter[1] === type ? presenter[2] : undefined)
+        : PIXEL_FORMATS[`${format}/${type}`];
       // An unsized format, or RGBA8/RGB8 with its unsized format (kgpu BO
-      // storage, slice 5 ruling G9), as WebGL 2 accepts them.
-      const sized = internalformat === 0x8058 ? 0x1908 : internalformat === 0x8051 ? 0x1907 : internalformat;
+      // storage, slice 5 ruling G9), as WebGL 2 accepts them, or one of
+      // the presenter's sized formats with its own pair.
+      const sized = internalformat === 0x8058 ? 0x1908 : internalformat === 0x8051 ? 0x1907
+        : presenter ? format : internalformat;
       if (bpp === undefined || sized !== format) return fail(INVALID_OPERATION);
       if (width < 0 || height < 0 || border !== 0) return fail(INVALID_VALUE);
-      const packed = type !== UNSIGNED_BYTE;
-      if (pixels && (packed ? !(pixels instanceof Uint16Array) : !(pixels instanceof Uint8Array))) return fail(INVALID_OPERATION);
+      if (pixels && !typedFor(pixels, type)) return fail(INVALID_OPERATION);
       const data = new Uint8Array(width * height * bpp);
       if (pixels && !gl.unpack(pixels, width, height, bpp, data)) return fail(INVALID_OPERATION);
       texture.images.set(`${face}:${level}`, { width, height, format, type, data });
@@ -711,12 +740,11 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       const [texture, face] = boundFor(target);
       const image = texture?.images.get(`${face}:${level}`);
       if (!texture || !image) return fail(INVALID_OPERATION);
-      const bpp = PIXEL_FORMATS[`${format}/${type}`];
+      const bpp = uploadPixelSize(format, type);
       // WebGL 2 takes the image's own format and type.
       if (bpp === undefined || format !== image.format || type !== image.type) return fail(INVALID_OPERATION);
       if (x < 0 || y < 0 || x + width > image.width || y + height > image.height) return fail(INVALID_VALUE);
-      const packed = type !== UNSIGNED_BYTE;
-      if (packed ? !(pixels instanceof Uint16Array) : !(pixels instanceof Uint8Array)) return fail(INVALID_OPERATION);
+      if (!typedFor(pixels, type)) return fail(INVALID_OPERATION);
       const tight = new Uint8Array(width * height * bpp);
       if (!gl.unpack(pixels, width, height, bpp, tight)) return fail(INVALID_OPERATION);
       for (let r = 0; r < height; r++) {
