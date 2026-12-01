@@ -1,6 +1,7 @@
 // Measures what the executor-to-renderer crossing costs in each browser
 // engine: the real GPU executor module (crates/gpu-executor) handles one
-// submission of 10,000 viewport-and-clear pairs against the real WebGL 2
+// submission of 8,191 viewport-and-clear pairs (the most one stream may
+// hold, KGPU_STREAM_MAX_RECORDS) against the real WebGL 2
 // backend (host/src/kgpu/webgl2-backend.ts) on an OffscreenCanvas, making
 // one `kgpu_backend` import call per command, and the spec reports the
 // median time per backend call.
@@ -36,13 +37,18 @@ const root = resolve(import.meta.dirname, '../../..');
  * here carries; the executor refuses any other. Read from the header
  * `cargo xtask dump-abi` derives from the crate, so a version bump cannot
  * leave the benchmarks stale. Passed into the page. */
-const STREAM_VERSION = (() => {
-    const header = readFileSync(join(root, 'crates/kgpu-stream/include/kandelo/kgpu_stream.h'), 'utf8');
-    const found = /#define KGPU_STREAM_VERSION \((0x[0-9a-f]+)u\)/.exec(header);
-    if (!found) throw new Error('kgpu_stream.h names no KGPU_STREAM_VERSION');
+const STREAM_HEADER = readFileSync(join(root, 'crates/kgpu-stream/include/kandelo/kgpu_stream.h'), 'utf8');
+const headerConstant = (name: string) => {
+    const found = new RegExp(`#define ${name} \\((0x[0-9a-f]+)u\\)`).exec(STREAM_HEADER);
+    if (!found) throw new Error(`kgpu_stream.h names no ${name}`);
     return Number(found[1]);
-})();
-const PAIRS = 10_000;
+};
+const STREAM_VERSION = headerConstant('KGPU_STREAM_VERSION');
+/** Viewport-and-clear pairs per timed stream: as many as one stream may
+ * hold after its ClearColor. Since stream version 20 the executor refuses
+ * a stream of more than KGPU_STREAM_MAX_RECORDS records (EPROTO, naming
+ * the cause); the former 10,000 pairs (20,001 records) exceeded it. */
+const PAIRS = Math.floor((headerConstant('KGPU_STREAM_MAX_RECORDS') - 1) / 2);
 const WARMUP = 3;
 const REPEATS = 20;
 let out: string;
