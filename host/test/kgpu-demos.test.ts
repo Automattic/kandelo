@@ -258,6 +258,7 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
 const partialDir = join(root, 'local-binaries/partial');
 const partial: { file: string; sha256: string; packages: string[] } | null =
   existsSync(join(partialDir, 'partial.json')) ? JSON.parse(readFileSync(join(partialDir, 'partial.json'), 'utf8')) : null;
+const without = (pkg: string) => !partial?.packages.includes(pkg);
 const PARTIAL_COMMAND = 'needs ./run.sh partial shell freeciv-browser-bundle scummvm-static (developer-local; CI does not run it)';
 describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () => {
   async function firstSwap(command: string) {
@@ -303,7 +304,6 @@ describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () 
     }
   }
 
-  const without = (pkg: string) => !partial?.packages.includes(pkg);
   it.skipIf(without('freeciv-browser-bundle'))(`freeciv_reaches_its_first_swap${without('freeciv-browser-bundle') ? ` (${PARTIAL_COMMAND})` : ''}`, async () => {
     await firstSwap('/usr/bin/freeciv');
   }, 360_000);
@@ -311,4 +311,51 @@ describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () 
   it.skipIf(without('scummvm-static'))(`scummvm_static_reaches_its_first_swap${without('scummvm-static') ? ` (${PARTIAL_COMMAND})` : ''}`, async () => {
     await firstSwap('/usr/bin/scummvm-static');
   }, 360_000);
+});
+
+// D6-1 and D6-2 (slice 6 Task 5 re-check): the grouped scummvm-static
+// exec under a small kernel heap. Its SDK group image is a 34.6 MB
+// DEFLATE member of a lazy archive; reading it under kernelMaxPages 1280
+// or 2048 cannot fit the kernel heap. (At 1024 pages this partial image
+// does not load at all: the kernel refuses it with ENOMEM, as its
+// metadata passes the 8 MiB rootfs budget, so no exec is reached.) The exec must fail with ENOMEM
+// ("Out of memory" from the wrapper's exec), never trap the kernel
+// (D6-1: miniz's infallible inflate became a Wasm unreachable) and never
+// report another errno (D6-2: a second image-token cancel turned ENOMEM
+// into EINVAL). The kernel must stay usable: a later spawn runs, which a
+// trapped kernel instance could not do.
+// Gated on the partial image like the first-swap cases above.
+describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', () => {
+  for (const kernelMaxPages of [1280, 2048]) {
+    it.skipIf(without('scummvm-static'))(`grouped_exec_fails_enomem_at_${kernelMaxPages}_pages${without('scummvm-static') ? ` (${PARTIAL_COMMAND})` : ''}`, async () => {
+      let stdout = '', stderr = '';
+      const diagnostics: string[] = [];
+      const image = new Uint8Array(readFileSync(join(partialDir, partial!.file)));
+      expect(sha256(image), 'partial image digest').toBe(partial!.sha256);
+      const host = new NodeKernelHost({
+        rootfsImage: image, maxWorkers: 16, kernelMaxPages,
+        experimentalMemoryGroup: { maximumPages: 16384 },
+        onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+        onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+        onHostDiagnostic: event => diagnostics.push(event.message),
+      });
+      try {
+        await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+        const spawn = (command: string) => host.spawnFromVfs('/bin/bash', ['bash', '-c', command], {
+          executionBackend: 'memory-group', uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
+          stdin: new Uint8Array() });
+        const detail = () => JSON.stringify({ stdout, stderr, diagnostics });
+        const code = await within((await spawn('exec /usr/bin/scummvm-static')).exit, 120_000, 'the exec failure');
+        expect(stderr, detail()).toMatch(/\/usr\/libexec\/scummvm-static: Out of memory\n/);
+        expect(code, detail()).toBe(126);
+        expect(diagnostics.join('\n'), detail()).not.toMatch(/unreachable|Invalid argument/);
+        stdout = '';
+        const alive = await within((await spawn('echo kernel-alive')).exit, 60_000, 'the follow-up spawn');
+        expect(alive, detail()).toBe(0);
+        expect(stdout, detail()).toBe('kernel-alive\n');
+      } finally {
+        await host.destroy().catch(() => {});
+      }
+    }, 300_000);
+  }
 });
