@@ -198,6 +198,19 @@ describe("sink_attached_once_per_canvas", () => {
     }
   });
 
+  it("refuses a second CRTC, so the one display port never gets a second sink", () => {
+    const host = new LiveKernelHost();
+    const kernel = kgpuKernel();
+    const channel = new MessageChannel();
+    host.attachKernel(kernel as any, { kgpuDisplay: { port: channel.port2 } });
+    host.attachKmsDisplay({} as HTMLCanvasElement, 1);
+    expect(() => host.attachKmsDisplay({} as HTMLCanvasElement, 2)).toThrow(/one display, on CRTC 1; CRTC 2 has none/);
+    expect(sink.attach).toHaveBeenCalledTimes(1);
+    expect(kernel.kmsAttachStats).toHaveBeenCalledTimes(1);
+    host.detachKernel();
+    channel.port1.close();
+  });
+
   it("keeps the kernel-worker presenter on a machine that is not a display machine", () => {
     const host = new LiveKernelHost();
     const kernel = kgpuKernel();

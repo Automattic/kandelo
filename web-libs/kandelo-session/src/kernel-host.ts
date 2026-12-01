@@ -3502,6 +3502,13 @@ export class LiveKernelHost implements KernelHost {
     const kernel = this.kernel;
     if (kind === null || !kernel) return null;
     if (kind === "kms" && typeof canvas.transferControlToOffscreen !== "function") return null;
+    // A kgpu display machine has one display: KgpuHost serves CRTC 1 only,
+    // and its one display port carries that CRTC's frames. A second sink on
+    // the same port would acknowledge every frame twice and show a bitmap
+    // another sink already took.
+    if (kind === "kgpu" && crtcId !== KMS_PRIMARY_CRTC) {
+      throw new Error(`a kgpu display machine has one display, on CRTC ${KMS_PRIMARY_CRTC}; CRTC ${crtcId} has none`);
+    }
     // A canvas can itself be an embedder's physical surface. An aspect-fitted
     // canvas instead needs an explicit containing viewport: guest backing or
     // fit changes must not mutate the connector mode it already selected.
