@@ -483,13 +483,19 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   let gpuStatus: KgpuHostStatus | null | undefined;
   try {
     exitCode = await Promise.race([exitPromise, timeoutPromise]);
-    if (options.captureGpuStatus) gpuStatus = await host.getGpuStatus();
-    // A display run exists to give the GPU worker the group's backing; a
-    // worker refused for want of it is the device-kept-down state this
-    // mode replaces, so the run must not pass as a live-worker one.
-    const unbacked = display
-      && hostDiagnostics.find(d => d.message.startsWith("kgpu: no single memory-group backing"));
-    if (unbacked) throw new Error(`kgpu display run had no GPU worker: ${unbacked.message}`);
+    if (options.captureGpuStatus || display) gpuStatus = await host.getGpuStatus();
+    // A grouped display run exists to give the GPU worker the group's
+    // backing; a worker refused for it, one that failed or reset, or a
+    // device kept down is the state this mode replaces, so the run must
+    // not pass as a live-worker one (Tasks 6-7 review m1). Any kgpu or GPU
+    // worker diagnostic says so, as does the GPU host's status.
+    if (display) {
+      const said = hostDiagnostics.find(d => /^kgpu[: ]|GPU worker/.test(d.message));
+      if (said) throw new Error(`kgpu display run had no live GPU worker: ${said.message}`);
+      if (gpuStatus && (gpuStatus.resets > 0 || (gpuStatus.workersStarted > 0 && gpuStatus.state === "down"))) {
+        throw new Error(`kgpu display run's GPU worker did not stay live: ${JSON.stringify(gpuStatus)}`);
+      }
+    }
     if (options.captureForkCount) {
       forkCountSamples = await Promise.all(forkCountSamplePromises);
       if (forkCountSamples.length === 0) {

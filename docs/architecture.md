@@ -8847,8 +8847,9 @@ presenter ever sees a kgpu BO.
   converts them as the resolver makes a package's `shared_memory_from`
   output, and the image holds every target's grouped module at the path
   the shell composer uses. The GPU worker then has the group's backing,
-  so its vblanks complete the programs' flips; a display run whose worker
-  was refused for want of that backing fails. The `dri-kms-*` and other
+  so its vblanks complete the programs' flips. A grouped display run
+  fails if any kgpu or GPU worker diagnostic is said, or if the GPU host
+  reset or kept down a worker it started. The `dri-kms-*` and other
   `dri-*` suites pass that way. Two kinds of program keep an ordinary
   machine: wasm64 programs (memory groups and kgpu are memory32 only),
   and old-stack GL programs, which a display machine refuses.
