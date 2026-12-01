@@ -137,6 +137,7 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
             if (!rendered) throw new Error('no WebGL 2 on OffscreenCanvas');
             const backend = createWebgl2Backend(rendered);
             const memory = new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES });
+            const diags: string[] = [];
             const { instance } = await WebAssembly.instantiate(bytes, {
                 env: { memory },
                 kgpu_backend: {
@@ -232,7 +233,10 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
                     cursor_upload: () => -abi.ERRNO.EINVAL,
                     gamma_upload: () => -abi.ERRNO.EINVAL,
                     present: () => -abi.ERRNO.EINVAL,
-                    diag: () => {},
+                    // The executor's own diagnostics name a refused call.
+                    diag: (ptr: number, len: number) => {
+                        diags.push(new TextDecoder().decode(new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0).slice()));
+                    },
                 },
             });
             const e = instance.exports as unknown as {
@@ -261,7 +265,9 @@ test('kgpu executor crossing cost per backend call @slow', async ({ page }, info
             const check = (expected: number) => {
                 const done = new DataView(memory.buffer, outPtr, abi.KGPU_COMPLETION_SIZE);
                 const kind = done.getUint32(F.completion.kind, true), status = done.getInt32(F.completion.status, true);
-                if (kind !== expected || status !== 0) throw new Error(`completion kind ${kind} status ${status}`);
+                if (kind !== expected || status !== 0) {
+                    throw new Error(`completion kind ${kind} (expected ${expected}) status ${status}: ${diags.join('; ')}`);
+                }
             };
             // A control record answers at once; a submit that ran answers
             // nothing until its fence signals.
