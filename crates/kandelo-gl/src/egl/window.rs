@@ -283,13 +283,25 @@ impl Driver {
             // A surface another EGL surface holds (§3.5.1), or no free slot.
             EBUSY => EGL_BAD_ALLOC,
             EOPNOTSUPP => EGL_BAD_MATCH,
-            EINVAL => EGL_BAD_NATIVE_WINDOW,
-            _ => EGL_BAD_NATIVE_WINDOW,
+            // The surface is live (its metadata answered), so libgbm could
+            // not allocate a GPU frame for it. A kgpu GPU frame exists only
+            // on a kgpu display machine; on any other the kernel's GPU BOs
+            // are the old stack's (Rust GPU slice 6 ruling H2). Said once,
+            // naming that boundary, rather than failing silently.
+            _ => {
+                crate::diag(format_args!(
+                    "eglCreateWindowSurface: the GBM surface has no kgpu frame ({}): kgpu windows draw only on a \
+                     kgpu display machine",
+                    crate::Errno(-errno)
+                ));
+                EGL_BAD_NATIVE_WINDOW
+            }
         })?;
         let capsule = native::capsule_for(lease) as usize;
         // Its frames must name BOs of this display's device file.
         if anchor.fd != device_fd {
             native::request_release(capsule as *mut GbmRetirement);
+            crate::diag(format_args!("eglCreateWindowSurface: the GBM surface belongs to another device than the display"));
             return Err(EGL_BAD_NATIVE_WINDOW);
         }
         let depth_stencil = config.depth_stencil();

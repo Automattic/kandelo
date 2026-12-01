@@ -245,6 +245,17 @@ fn window_config_visual_mismatch_bad_match() {
     assert_eq!(w.drv.initialize(&mut w.dev, DISPLAY, None, None), T);
     assert_eq!(w.drv.create_window_surface(&mut w.dev, DISPLAY, config_handle(1), WINDOW, &[]), NO_HANDLE);
     assert_eq!(thread::get_error(), EGL_BAD_NATIVE_WINDOW);
+    // A live surface libgbm cannot give a GPU frame (a machine that is not
+    // a kgpu display machine, ruling H2): EGL_BAD_NATIVE_WINDOW, with one
+    // diagnostic naming the boundary.
+    let _ = crate::sys::take_diagnostics();
+    w.dev.gbm.acquire_errno = Some(19);
+    assert_eq!(w.drv.create_window_surface(&mut w.dev, dpy, window::window_config(4), WINDOW, &[]), NO_HANDLE);
+    assert_eq!(thread::get_error(), EGL_BAD_NATIVE_WINDOW);
+    assert_eq!(crate::sys::take_diagnostics(), [
+        "kandelo-gl: eglCreateWindowSurface: the GBM surface has no kgpu frame (ENODEV): kgpu windows draw only on a kgpu display machine\n",
+    ]);
+    w.dev.gbm.acquire_errno = None;
     // The matching config takes the lease; a second surface on the same
     // window is EGL_BAD_ALLOC (§3.5.1).
     let s = w.window(dpy, window::window_config(4));

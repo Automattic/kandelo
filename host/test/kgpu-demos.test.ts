@@ -228,6 +228,10 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       const code = await within(exit, 120_000, 'grouped modeset exit on an old machine');
       expect(code, m.stderr()).not.toBe(0);
       expect(m.stderr()).toContain('fluid: eglCreateWindowSurface failed (EGL error 0x300b)\n');
+      // The driver names the boundary in one line (slice 6 Task 4, H2).
+      const driver = m.stderr().split('\n').filter(line => line.startsWith('kandelo-gl: '));
+      expect(driver, m.stderr()).toEqual([expect.stringMatching(
+        /^kandelo-gl: eglCreateWindowSurface: the GBM surface has no kgpu frame \(E[A-Z]+\): kgpu windows draw only on a kgpu display machine$/)]);
       expect(m.stderr()).not.toContain('fluid: modesetting rendered front');
       expect(Atomics.load(m.stats, COMMITS)).toBe(0);
     } finally {

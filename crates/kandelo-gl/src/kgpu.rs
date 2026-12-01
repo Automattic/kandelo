@@ -620,6 +620,10 @@ mod fake {
         /// (`retired` set), as libgbm's `retire_surface_pending` does when
         /// it cannot finish yet; the next release completes it.
         pub stall_retirements: u32,
+        /// The errno every window acquire fails with, as libgbm's does
+        /// when it cannot allocate a GPU frame (a machine that is not a
+        /// kgpu display machine).
+        pub acquire_errno: Option<i32>,
         pub devices: alloc::collections::BTreeMap<usize, (i32, u64)>,
         pub surfaces: alloc::collections::BTreeMap<usize, FakeGbmSurface>,
     }
@@ -1095,6 +1099,9 @@ mod fake {
 
         fn gbm_window_acquire(&mut self, window: usize) -> Result<(usize, crate::egl::native::GbmFrame), i32> {
             self.log.push(Call::GbmAcquire { window });
+            if let Some(errno) = self.gbm.acquire_errno {
+                return Err(errno);
+            }
             let s = self.gbm.surfaces.get_mut(&window).ok_or(crate::egl::native::EINVAL)?;
             if s.owned {
                 return Err(crate::egl::native::EBUSY);
