@@ -354,4 +354,26 @@ describe('kandelo-gl package (slice 6 H1)', () => {
     expect(gpu.status).toBe(1);
     expect(gpu.stderr).toMatch(/kandelo\.kgpu\.v2/);
   });
+
+  it('import_check_reports_truncated_modules', () => {
+    // A module cut short anywhere is "not a WebAssembly module" (exit 2,
+    // one line), never a traceback that exits 1 like a refusal (Task 1
+    // review M1): inside an import's kind byte, inside a name, and a
+    // section whose size runs past the end.
+    const whole = moduleWithImports([['kernel', 'kernel_syscall'], ['kandelo.kgpu.v2', '__kandelo_kgpu_v2']]);
+    const cuts: [string, Uint8Array][] = [
+      ['kind', whole.subarray(0, whole.length - 2)],
+      ['name', whole.subarray(0, whole.length - 6)],
+      ['section', Uint8Array.from([...whole.subarray(0, 8), 2, 0x7f, 1])],
+    ];
+    for (const [name, bytes] of cuts) {
+      const path = join(directory, `truncated-${name}.wasm`);
+      writeFileSync(path, bytes);
+      const r = spawnSync('python3', [join(root, 'scripts/check-kgpu-gl-imports.py'), path], { encoding: 'utf8' });
+      expect(r.status, `${name}: ${r.stderr}`).toBe(2);
+      expect(r.stderr, name).toMatch(/cannot check imports: /);
+      expect(r.stderr, name).not.toMatch(/Traceback/);
+    }
+  });
+
 });

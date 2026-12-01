@@ -58,18 +58,27 @@ def imports(data):
 
     def name(at):
         n, at = leb(at)
+        if at + n > len(data):
+            raise NotWasm("truncated name")
         return data[at:at + n].decode(), at + n
+
+    def byte(at):
+        if at >= len(data):
+            raise NotWasm("truncated module")
+        return data[at]
 
     at, found = 8, []
     while at < len(data):
         section, at = data[at], at + 1
         size, at = leb(at)
+        if at + size > len(data):
+            raise NotWasm(f"section {section} runs past the end of the module")
         if section == 2:
             count, p = leb(at)
             for _ in range(count):
                 module, p = name(p)
                 field, p = name(p)
-                kind, p = data[p], p + 1
+                kind, p = byte(p), p + 1
                 if kind == 0:  # function: type index
                     _, p = leb(p)
                 elif kind == 1:  # table: reftype, limits
