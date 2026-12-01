@@ -1887,6 +1887,12 @@ const auditAllowances: AuditAllowance[] = [
     why: "This exact no-argument export returns the start of the versioned PCM transport; the claim path immediately applies lossless pointer conversion plus a complete current-memory range check before publishing the descriptor.",
   },
   {
+    key: "host/src/kernel.ts::WasmPosixKernel.#bindDeferredTransferSize::kernel-export-direct-use::address()",
+    disposition: "kernel-read",
+    count: 1,
+    why: "This exact no-argument export returns a pointer, not a scalar: the address of Rust's static little-endian u64 deferred-transfer size word. The bind path applies export-result pointer normalization, rejects null and range-checks all 8 bytes against the current kernel buffer before retaining the address. #hostFetchDeferred only reads those 8 bytes, range-checked again, during Rust's synchronous host_fetch_deferred import; nothing writes through it, re-enters the kernel or borrows scratch.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-memory-escape::kernelEntryIntrinsicApply( kernelEntryIntrinsicMemoryBuffer, this.#kernelMemory!, [], )",
     disposition: "kernel-control",
     why: "The trusted Node/browser audio driver must retain the shared backing for the checked PCM control-and-ring range; the exact claim entry validates the pointer, length, shared backing, and transport header before this machine-level descriptor is published.",

@@ -110,6 +110,7 @@ import { buildVirtualConnectorMode, connectorModeSize } from "./dri/kms-registry
 import { DEFAULT_KERNEL_MAX_PAGES, detectPtrWidth, WASM_PAGE_SIZE } from "./constants";
 import {
   allocateKernelScratchRegion,
+  checkedKernelExportPointer,
   checkedMemoryRange,
   checkedWasmImportMemoryRange,
   checkedWasmPointer,
@@ -4908,13 +4909,31 @@ export class WasmPosixKernel {
     return result;
   }
 
+  /**
+   * Bind the address of Rust's deferred-transfer size word for this kernel
+   * generation.
+   *
+   * WHY: the export returns a kernel pointer, not a scalar. Normalize it as an
+   * export result (a wasm32 address at or above 2 GiB arrives as a negative
+   * i32), reject null, and prove the whole 8-byte word lies in the current
+   * kernel buffer before retaining it. `#hostFetchDeferred` reads only these
+   * 8 bytes, range-checked again, while Rust's synchronous
+   * `host_fetch_deferred` import is active. The read needs no second kernel
+   * entry and borrows no scratch, so a KernelScratchLease does not apply.
+   */
   #bindDeferredTransferSize(): void {
     const address = this.#instance?.exports.kernel_rootfs_deferred_transfer_size_address;
     if (typeof address !== "function") return;
-    const pointer = this.toKernelPtr(address());
-    if (pointer === 0 || pointer === 0n) {
+    const offset = checkedKernelExportPointer(
+      address(),
+      this.#kernelPtrWidth,
+      "deferred transfer size address",
+    );
+    if (offset === 0) {
       throw new Error("Kernel returned a null deferred transfer descriptor");
     }
+    const pointer: KernelPointer =
+      this.#kernelPtrWidth === 8 ? BigInt(offset) : offset;
     this.#readKernelBytes(pointer, 8);
     this.#deferredTransferSizeAddress = pointer;
   }
