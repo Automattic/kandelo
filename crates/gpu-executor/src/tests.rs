@@ -1755,6 +1755,28 @@ fn refused_stream_names_length_extents_and_validation() {
 }
 
 #[test]
+fn a_pending_webgl_refusal_is_the_one_diagnostic() {
+    // Task 5 review m4: a refused stream in a context whose open run
+    // already holds a WebGL refusal faults with that refusal, so only its
+    // line is said, not the stream's.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    exec.backend_mut().raise_on = Some(|call| match call {
+        Call::Clear { context: 1, .. } => Some(GL_INVALID_OPERATION),
+        _ => None,
+    });
+    let a = first_clear(1);
+    handle(&mut exec, &submit(1, 10, a.len(), &[]), &a);
+    let mut bad = clear_again(1);
+    bad[4] = 0;
+    assert_eq!(handle(&mut exec, &submit(1, 11, bad.len(), &[]), &bad),
+        vec![completion(CompletionKind::ContextLost, 1, 11, EPROTO)]);
+    let diags = &exec.backend().diags;
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].starts_with("kgpu: context 1 refused a call in seqno 10..11"), "{diags:?}");
+}
+
+#[test]
 fn buffer_sub_data_out_of_range_faults() {
     let src = [ext(0x3000, 64)];
     let outcome = |offset: u32, size: u32| {

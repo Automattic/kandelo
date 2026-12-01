@@ -1987,13 +1987,26 @@ impl<B: Backend> Executor<B> {
     /// and its status wins), drop the run's readbacks, release the
     /// bindings, and fault the context.
     fn fail(&mut self, context: u32, seqno: u64, status: i32) -> Completion {
+        self.fail_with(context, seqno, status, None)
+    }
+
+    /// `fail`, with the diagnostic `line` that names `status`'s cause. It
+    /// is said only when the context faults with `status`: if its open run
+    /// already holds a WebGL refusal, the fault reports that one, and so
+    /// does the one diagnostic.
+    fn fail_with(&mut self, context: u32, seqno: u64, status: i32, line: Option<alloc::string::String>) -> Completion {
         let Some(run) = self.run.filter(|run| run.owner == RunOwner::Context(context)) else {
+            if let Some(line) = line {
+                self.backend.diag(&line);
+            }
             self.end_run();
             return self.fault(context, seqno, status);
         };
         let check = self.check();
         if check != 0 {
             self.refusal_diag(check);
+        } else if let Some(line) = line {
+            self.backend.diag(&line);
         }
         self.run = None;
         self.backend.release_bindings();
@@ -2555,13 +2568,14 @@ impl<B: Backend> Executor<B> {
                 // The guest learns only that its context faulted, so the
                 // stream's fault is named where the driver's developer looks
                 // (an EIO here is the renderer's loss, reported elsewhere).
-                if status != EIO {
-                    self.backend.diag(&alloc::format!(
-                        "kgpu: context {} seqno {} refused its stream before running: {}: {}",
-                        h.context, h.seqno, cause, errno_name(status)
-                    ));
-                }
-                return self.fail(h.context, h.seqno, status);
+                // `fail` says it only if this refusal is what the context
+                // faults with: a WebGL refusal its open run already holds
+                // is reported instead (Task 5 review m4).
+                let line = (status != EIO).then(|| alloc::format!(
+                    "kgpu: context {} seqno {} refused its stream before running: {}: {}",
+                    h.context, h.seqno, cause, errno_name(status)
+                ));
+                return self.fail_with(h.context, h.seqno, status, line);
             }
         };
         let interfaces = match self.read_interfaces(view, &commands) {
