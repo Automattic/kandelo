@@ -19,6 +19,7 @@ export * from "./demo-guides";
 export * from "./experimental-terminal-session";
 export * from "./device-owner";
 export * from "./kgpu-display";
+export * from "./gpu-device-state";
 export * from "./kms-pointer";
 export * from "./deployment-scope";
 export * from "./vfs-asset-group";

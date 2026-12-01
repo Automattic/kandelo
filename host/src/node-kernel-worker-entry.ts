@@ -1263,6 +1263,7 @@ async function handleInit(msg: InitMessage) {
         console.error(diagnostic.message);
         post({ type: "host_diagnostic", ...diagnostic });
       },
+      onGpuDeviceState: (state) => post({ type: "gpu_device_state", state }),
       onFork: ({
         parentPid,
         childPid,

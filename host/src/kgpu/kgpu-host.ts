@@ -143,6 +143,25 @@ export interface KgpuHostOptions extends KgpuHostConfig {
    * writes the presenter's stats slots (0-4 and 7) from it, and the mode
    * and the rectangle it fills (slots 10-15, slice 6 Task 4). */
   onFrame?: (frame: KgpuFrameStats) => void;
+  /** The device's state changed after a reset (`GpuDeviceState`): the
+   * kernel's answer to each reset, and each restart's completion. */
+  onDeviceState?: (state: GpuDeviceState) => void;
+}
+
+/** The kgpu device's state as the kernel's restart policy decided it
+ * (Rust GPU slice 6 ruling H9), relayed to the embedder
+ * (`BrowserKernelOptions.onGpuDeviceState`,
+ * `NodeKernelHostOptions.onGpuDeviceState`). TypeScript only reports it:
+ * - `restarting`: `kernel_kgpu_reset` answered a delay, `delayMs`, after
+ *   which a new GPU worker starts;
+ * - `down`: it answered -1 (the restart limit, ruling G6); the device
+ *   stays down until the embedder calls `restartGpu()`;
+ * - `up`: a worker the restart started is serving again.
+ * `resets` counts the device resets so far. */
+export interface GpuDeviceState {
+  state: "up" | "restarting" | "down";
+  resets: number;
+  delayMs?: number;
 }
 
 export interface KgpuHostStatus {
@@ -279,7 +298,10 @@ export class KgpuHost {
       if (this.rendererAvailable) this.#options.kernel.setRenderer(true);
       else this.#options.kernel.executorReady();
     });
-    if (this.#isLive(session)) this.#options.onUp?.();
+    if (this.#isLive(session)) {
+      this.#options.onUp?.();
+      this.#options.onDeviceState?.({ state: "up", resets: this.#stats.resets });
+    }
   }
 
   /** Whether `session` is still the one serving (TypeScript cannot see
@@ -360,8 +382,10 @@ export class KgpuHost {
       ...(this.#options.display === true ? { display: true, kernelTimeOrigin: performance.timeOrigin } : {}),
       ...(this.#options.webgl2Factory === undefined ? {} : { webgl2Factory: this.#options.webgl2Factory }),
       // Specs only: the hooks go to the first worker alone, so the worker
-      // a restart starts shows the device recovered.
-      ...(this.#options.testHooks === undefined || this.#stats.workersStarted !== 1
+      // a restart starts shows the device recovered, unless they ask for
+      // every worker (to reach the kernel's restart limit).
+      ...(this.#options.testHooks === undefined
+        || (this.#stats.workersStarted !== 1 && this.#options.testHooks.everyWorker !== true)
         ? {} : { testHooks: this.#options.testHooks }),
     };
     try {
@@ -404,8 +428,10 @@ export class KgpuHost {
     if (this.#state !== "down" || !this.#workerRunnable) return;
     if (typeof delay !== "number" || delay < 0) {
       this.#diagnostic("kgpu: the device stays down (the kernel's restart limit was reached); restart() starts it");
+      this.#options.onDeviceState?.({ state: "down", resets: this.#stats.resets });
       return;
     }
+    this.#options.onDeviceState?.({ state: "restarting", resets: this.#stats.resets, delayMs: delay });
     this.#restartTimer = setTimeout(() => {
       this.#restartTimer = null;
       this.restart().catch(error => this.#diagnostic(`kgpu restart failed: ${String(error)}`));

@@ -85,8 +85,11 @@ export interface GpuWorkerInit {
    * hold a commit (and its out-fence) pending. `stalledFrames` gives the
    * worker a `requestAnimationFrame` that never calls back, as a hidden
    * page's is (Task 8b, review M1), so the clock's absent-frame timer
-   * must keep vblanks at the mode's rate. */
-  testHooks?: { loseContextAfter?: number; stopVblanks?: boolean; stalledFrames?: boolean };
+   * must keep vblanks at the mode's rate. `everyWorker` gives the hooks to
+   * every worker, not only the first, so each restarted worker loses its
+   * context too and the kernel's restart limit is reached (slice 6 Task 5).
+   * The host reads it; the worker ignores it. */
+  testHooks?: { loseContextAfter?: number; stopVblanks?: boolean; stalledFrames?: boolean; everyWorker?: boolean };
 }
 
 export type GpuWorkerReport =

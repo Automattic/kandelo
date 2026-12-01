@@ -29,7 +29,7 @@ import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
 import type { ImageBuildDeterminism } from "./types";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
-import type { KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
 import { readFileSync } from "node:fs";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -188,6 +188,11 @@ export interface NodeKernelHostOptions {
   onStderr?: (pid: number, data: Uint8Array) => void;
   /** Called for host-runtime diagnostics that are not guest stderr. */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /**
+   * The kgpu device's state after a reset (Rust GPU slice 6 ruling H9).
+   * Mirrors `BrowserKernelOptions.onGpuDeviceState`.
+   */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
   /** Called as lazy VFS files or trees are fetched on demand. */
   onLazyDownload?: (event: LazyDownloadEvent) => void;
   /** Called when a process writes PTY output */
@@ -1668,6 +1673,13 @@ export class NodeKernelHost {
         break;
       case "stderr":
         this.options.onStderr?.(msg.pid, msg.data);
+        break;
+      case "gpu_device_state":
+        try {
+          this.options.onGpuDeviceState?.({ ...msg.state });
+        } catch (callbackError) {
+          console.error("[NodeKernelHost] onGpuDeviceState callback failed:", callbackError);
+        }
         break;
       case "host_diagnostic": {
         this.options.onHostDiagnostic?.({

@@ -274,6 +274,51 @@ describe('kgpu host', () => {
     }
   }, 120_000);
 
+  it('device_state_follows_rust_policy (slice 6 Task 5, H9)', async () => {
+    // Every GPU worker's WebGL 2 double loses its context at its first
+    // clear, so each run of kgpu-egl-robust costs the device one reset.
+    // The kernel's policy (ruling G6, Rust) restarts the device after each
+    // of three resets in 60 s and keeps it down after the fourth; the
+    // embedder hears exactly that through onGpuDeviceState, and its
+    // restartGpu() brings the device up.
+    const states: { state: string; resets: number; delayMs?: number }[] = [];
+    const host = new NodeKernelHost({
+      rootfsImage: new Uint8Array(readFileSync(image)), maxWorkers: 8, maxPages: 2048,
+      experimentalMemoryGroup: { maximumPages: 2048 },
+      kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts?lose=first-clear', import.meta.url).href,
+      onGpuDeviceState: state => states.push(state),
+    });
+    const settled = async (count: number) => {
+      for (const deadline = Date.now() + 30_000; states.length < count;) {
+        if (Date.now() > deadline) throw Error(`device states: ${JSON.stringify(states)}`);
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+    };
+    try {
+      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+      for (let loss = 1; loss <= 4; loss++) {
+        const { exit } = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '3'],
+          { executionBackend: 'memory-group', stdin: new Uint8Array() });
+        await exit;
+        // A restart is one restarting and one up; the fourth loss is down.
+        await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
+      }
+      const restarted = { state: 'restarting', delayMs: 100 };
+      expect(states).toEqual([
+        { ...restarted, resets: 1 }, { state: 'up', resets: 1 },
+        { ...restarted, resets: 2 }, { state: 'up', resets: 2 },
+        { ...restarted, resets: 3 }, { state: 'up', resets: 3 },
+        { state: 'down', resets: 4 },
+      ]);
+      await host.restartGpu();
+      await settled(8);
+      expect(states.at(-1)).toEqual({ state: 'up', resets: 4 });
+      expect(await host.getGpuStatus()).toMatchObject({ state: 'running', resets: 4, workersStarted: 5 });
+    } finally {
+      await host.destroy().catch(() => {});
+    }
+  }, 240_000);
+
   it('attach_kms_canvas_throws_on_display_machine', async () => {
     const r = await scenario('display-attach', 'null');
     expect(r.attach).toBe('Error: a kgpu display machine presents through gpuDisplay');

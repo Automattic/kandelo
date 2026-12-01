@@ -4,7 +4,7 @@
 // the kernel device is reset only after the failed worker is proven gone,
 // since a worker that may still run could write frames the reset releases.
 import { describe, expect, it, vi } from "vitest";
-import { KgpuHost, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
+import { KgpuHost, type GpuDeviceState, type KgpuKernelPort } from "../src/kgpu/kgpu-host";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { ByteRing } from "../src/device-worker/ring";
@@ -112,6 +112,8 @@ function harness(memory: () => WebAssembly.Memory | null = (() => { const m = ba
   const calls: string[] = [];
   const workers: MockWorkerHandle[] = [];
   const diagnostics: string[] = [];
+  /** The device states the host reported (`onDeviceState`). */
+  const states: GpuDeviceState[] = [];
   /** Each completion batch the kernel received, with a copy of the group
    * backing taken when it arrived. */
   const completed: { bytes: Uint8Array; group: Uint8Array }[] = [];
@@ -137,8 +139,9 @@ function harness(memory: () => WebAssembly.Memory | null = (() => { const m = ba
     groupMemory: memory,
     kernel,
     onDiagnostic: message => diagnostics.push(message),
+    onDeviceState: state => states.push(state),
   });
-  return { host, calls, workers: workers as HeldWorker[], diagnostics, completed, kernel };
+  return { host, calls, workers: workers as HeldWorker[], diagnostics, completed, kernel, states };
 }
 
 
@@ -302,6 +305,39 @@ describe("KgpuHost lifecycle", () => {
     workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
     await restarted;
     expect(calls.at(-1)).toBe("renderer true");
+  });
+
+  it("reports_the_device_state_the_kernel_decided (slice 6 H9)", async () => {
+    // A reset the kernel answers with a delay is "restarting" with that
+    // delay, then "up" once the new worker serves; one it answers -1 is
+    // "down", until the embedder's restart brings it "up". Nothing before
+    // the first reset.
+    const delays = [20, -1];
+    const { host, workers, states, kernel } = harness();
+    kernel.reset = () => delays.shift() ?? -1;
+    host.onKick();
+    await settle();
+    expect(states).toEqual([]);
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await settle();
+    expect(states).toEqual([{ state: "restarting", resets: 1, delayMs: 20 }]);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
+    await settle();
+    expect(states.at(-1)).toEqual({ state: "up", resets: 1 });
+    workers[1]!.simulateExit(1);
+    workers[1]!.gone();
+    await settle();
+    expect(states.at(-1)).toEqual({ state: "down", resets: 2 });
+    const restarted = host.restart();
+    await settle();
+    workers[2]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
+    await restarted;
+    expect(states).toEqual([
+      { state: "restarting", resets: 1, delayMs: 20 }, { state: "up", resets: 1 },
+      { state: "down", resets: 2 }, { state: "up", resets: 2 },
+    ]);
   });
 
   it("a_retried_set_renderer_skips_a_failed_session (Task 4 review M2)", async () => {

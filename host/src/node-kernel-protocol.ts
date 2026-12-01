@@ -20,6 +20,7 @@ export type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -68,6 +69,7 @@ import type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -463,6 +465,7 @@ export type KernelToMainMessage =
   | StdoutMessage
   | StderrMessage
   | HostDiagnosticMessage
+  | GpuDeviceStateMessage
   | PtyOutputMessage
   | ProcEventMessage
   | LazyDownloadMessage

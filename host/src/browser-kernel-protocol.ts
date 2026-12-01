@@ -23,6 +23,7 @@ export type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -71,6 +72,7 @@ import type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
@@ -233,7 +235,7 @@ export interface InitMessage {
      * context creation answers ENODEV. */
     gpuExecutorUrl?: string;
     /** Specs only: `BrowserKernelOptions.gpuTestHooks`. */
-    gpuTestHooks?: { loseContextAfter?: number };
+    gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean };
     /** `BrowserKernelOptions.gpuDisplay` was given: a kgpu display machine. */
     gpuDisplay?: boolean;
     /** Its `port` (transferred): where the presenter's frames go (Task 8b). */
@@ -683,6 +685,7 @@ export type KernelToMainMessage =
   | StdoutMessage
   | StderrMessage
   | HostDiagnosticMessage
+  | GpuDeviceStateMessage
   | PtyOutputMessage
   | ListenTcpMessage
   | FbBindMessage

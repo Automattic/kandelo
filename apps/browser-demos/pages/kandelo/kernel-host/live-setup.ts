@@ -2018,6 +2018,11 @@ async function bootProfile(
       onProcessEvent: (event) => {
         if (isCurrent()) host.emitProcessEvent(event);
       },
+      // The kgpu device's state as the kernel decided it (Rust GPU slice
+      // 6 ruling H9), for the KMS pane's notice and Restart control.
+      onGpuDeviceState: (state) => {
+        if (isCurrent()) host.setGpuDeviceState(state);
+      },
       onHttpBridgePendingRequests: (count) => {
         if (isCurrent()) host.setWebPreviewPendingRequests(count);
       },

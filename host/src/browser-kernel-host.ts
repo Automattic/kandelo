@@ -27,7 +27,7 @@ import { createOwnedJobLifetime } from "./owned-job-lifetime";
 
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
-import type { KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
@@ -117,9 +117,10 @@ export interface BrowserKernelOptions {
   /**
    * Browser specs only: hooks the kgpu GPU worker runs
    * (`GpuWorkerInit.testHooks`), such as losing its WebGL context after a
-   * number of records. Not for embedders.
+   * number of records, in every worker with `everyWorker`. Not for
+   * embedders.
    */
-  gpuTestHooks?: { loseContextAfter?: number };
+  gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean };
   /**
    * Make this a kgpu display machine (Rust GPU slice 5 ruling G1): GPU
    * buffers are kgpu buffers the GPU worker stores, old-stack GL is
@@ -198,6 +199,14 @@ export interface BrowserKernelOptions {
   onProcessStderr?: (pid: number, data: Uint8Array) => void;
   /** Called for host-runtime diagnostics that are not guest stderr. */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /**
+   * The kgpu device's state after a reset (Rust GPU slice 6 ruling H9):
+   * `restarting` with the delay the kernel chose, `down` when the kernel's
+   * restart limit keeps it down until `restartGpu()`, and `up` once a
+   * restarted GPU worker serves. The kernel decides; this only reports.
+   * Mirrors `NodeKernelHostOptions.onGpuDeviceState`.
+   */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
   /** Called when a process requests a TCP listener (for service worker bridging) */
   onListenTcp?: (pid: number, fd: number, port: number) => void;
   /** Called when the service-worker HTTP bridge gains or completes preview requests. */
@@ -2460,6 +2469,13 @@ export class BrowserKernel {
       case "stderr":
         this.options.onStderr?.(msg.data);
         this.options.onProcessStderr?.(msg.pid, msg.data);
+        break;
+      case "gpu_device_state":
+        try {
+          this.options.onGpuDeviceState?.({ ...msg.state });
+        } catch (callbackError) {
+          console.error("[BrowserKernel] onGpuDeviceState callback failed:", callbackError);
+        }
         break;
       case "host_diagnostic": {
         if (msg.source === "gl-audit") glAuditTestHook()?.report?.(msg.message);

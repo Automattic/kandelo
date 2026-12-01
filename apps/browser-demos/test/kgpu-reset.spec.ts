@@ -137,3 +137,63 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
     expect(pageErrors).toEqual([]);
     expect(await memoryBoundaryFailures(page)).toEqual([]);
 });
+
+// Rust GPU slice 6 Task 5 (ruling H9): the device state reaches the
+// embedder. Every GPU worker loses its context (`everyWorker`), so each run
+// costs one reset; the kernel restarts the device after three resets in
+// 60 s and keeps it down after the fourth (ruling G6, Rust). The page
+// hears exactly that through `onGpuDeviceState`, as Node does
+// (host/test/kgpu-host.test.ts `device_state_follows_rust_policy`), and
+// `restartGpu()` brings the device up.
+test('device_state_reaches_the_embedder', async ({ page }, info) => {
+    test.setTimeout(180000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    await installBrowserMemoryBoundaryProbe(page);
+    await page.goto(`/@fs${out}/index.html`);
+    const result = await page.evaluate(async ({ root, out, loseAfter }) => {
+        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
+            .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
+        const states: { state: string; resets: number; delayMs?: number }[] = [];
+        const host = new BrowserKernel({
+            experimentalMemoryGroup: { maximumPages: 512 },
+            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
+            gpuTestHooks: { loseContextAfter: loseAfter, everyWorker: true },
+            onGpuDeviceState: (state: { state: string; resets: number; delayMs?: number }) => states.push(state),
+        });
+        const settled = async (count: number) => {
+            for (const deadline = Date.now() + 30_000; states.length < count;) {
+                if (Date.now() > deadline) throw new Error(`device states: ${JSON.stringify(states)}`);
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+        };
+        try {
+            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+            for (let loss = 1; loss <= 4; loss++) {
+                const child = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
+                    { executionBackend: 'memory-group', stdin: new Uint8Array() });
+                await child.exit;
+                await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
+            }
+            const down = states.slice();
+            await host.restartGpu();
+            await settled(down.length + 1);
+            return { down, states, gpu: await host.getGpuStatus() };
+        } finally {
+            await host.destroy();
+        }
+    }, { root, out, loseAfter: LOSE_AFTER });
+    writeFileSync(info.outputPath('device-state.json'), JSON.stringify({ engine: info.project.name, result, pageErrors }, null, 2) + '\n');
+    const restarting = { state: 'restarting', delayMs: 100 };
+    expect(result.down).toEqual([
+        { ...restarting, resets: 1 }, { state: 'up', resets: 1 },
+        { ...restarting, resets: 2 }, { state: 'up', resets: 2 },
+        { ...restarting, resets: 3 }, { state: 'up', resets: 3 },
+        { state: 'down', resets: 4 },
+    ]);
+    expect(result.states.at(-1)).toEqual({ state: 'up', resets: 4 });
+    expect(result.gpu).toMatchObject({ resets: 4, workersStarted: 5 });
+    expect(pageErrors).toEqual([]);
+    expect(await memoryBoundaryFailures(page)).toEqual([]);
+});

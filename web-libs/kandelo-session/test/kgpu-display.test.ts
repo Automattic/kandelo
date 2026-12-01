@@ -15,6 +15,7 @@ vi.mock("../../../host/src/kgpu/display-sink", () => ({
 }));
 
 import { LiveKernelHost, type KernelHost, type TerminalSessionPolicy } from "../src/kernel-host";
+import { GPU_DOWN_TEXT, gpuDeviceNotice } from "../src/gpu-device-state";
 import { validateKandeloDemoConfig, type KandeloDemoConfig } from "../src/demo-config";
 import { imageActivity } from "../src/image-activities";
 import { runDemoDockAction } from "../src/demo-dock-action";
@@ -342,5 +343,44 @@ describe("display_launches_are_grouped", () => {
     } };
     expect(imageActivity(config, "doom", "doom", { kgpuDisplay: true }).launch).toMatchObject({ executionBackend: "memory-group" });
     expect(imageActivity(config, "doom", "doom", { kgpuDisplay: false }).launch).not.toHaveProperty("executionBackend");
+  });
+});
+
+describe("pane_shows_down_and_restarts (slice 6 Task 5, H9)", () => {
+  it("shows the down text with a Restart control that calls restartGpu()", async () => {
+    const restartGpu = vi.fn(async () => {});
+    // A mocked KernelHost: the pane reads only these two members.
+    const host = { getGpuDeviceState: () => ({ state: "down", resets: 4 }), restartGpu } as unknown as KernelHost;
+    const notice = gpuDeviceNotice(host.getGpuDeviceState(), () => host.restartGpu());
+    expect(notice?.text).toBe("GPU stopped after repeated resets");
+    expect(notice?.text).toBe(GPU_DOWN_TEXT);
+    expect(notice?.action?.label).toBe("Restart");
+    await notice!.action!.run();
+    expect(restartGpu).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no control while restarting, and nothing while up", () => {
+    const restart = vi.fn(async () => {});
+    expect(gpuDeviceNotice({ state: "restarting", resets: 2, delayMs: 100 }, restart))
+      .toEqual({ text: "GPU reset 2; restarting", action: null });
+    expect(gpuDeviceNotice({ state: "up", resets: 2 }, restart)).toBeNull();
+    expect(gpuDeviceNotice(null, restart)).toBeNull();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("relays the embedder's state, restarts through the attached kernel, and forgets the state with it", async () => {
+    const host = new LiveKernelHost();
+    const seen: unknown[] = [];
+    host.subscribeGpuDeviceState(state => seen.push(state));
+    await expect(host.restartGpu()).rejects.toThrow("no attached kernel can restart its GPU");
+    const restartGpu = vi.fn(async () => {});
+    host.attachKernel({ restartGpu });
+    host.setGpuDeviceState({ state: "down", resets: 4 });
+    expect(host.getGpuDeviceState()).toEqual({ state: "down", resets: 4 });
+    await host.restartGpu();
+    expect(restartGpu).toHaveBeenCalledTimes(1);
+    host.detachKernel();
+    expect(host.getGpuDeviceState()).toBeNull();
+    expect(seen).toEqual([null, { state: "down", resets: 4 }, null]);
   });
 });

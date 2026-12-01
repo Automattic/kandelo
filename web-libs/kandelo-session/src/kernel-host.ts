@@ -1,3 +1,4 @@
+import type { GpuDeviceState } from "./gpu-device-state";
 import { connectorModeSize } from "../../../host/src/dri/kms-registry";
 import { absolutePointerValue, type InputEvent } from "../../../host/src/input/input-source.js";
 import { kmsPointerGeometry } from "./kms-pointer";
@@ -261,6 +262,9 @@ export interface KernelLike {
   getOwnedJobLifetime?(): { readonly closed: boolean };
   /** Optional copied group counters; reading never creates a group or backing. */
   getMemoryGroupUsage?(): Promise<MemoryGroupUsage | null>;
+  /** Start a new kgpu GPU worker after the kernel kept the device down
+   * (`BrowserKernel.restartGpu`, Rust GPU slice 6 ruling H9). */
+  restartGpu?(): Promise<void>;
   // WHY there is no synchronous VFS handle here: the kernel worker owns the
   // filesystem, and the main thread must never hold worker-shared memory —
   // on WebKit only Worker.terminate() reclaims it. Every read below is an
@@ -1253,6 +1257,17 @@ export interface KernelHost {
   /** Paste gestures that could not reach the guest (`clipboard` feature). */
   subscribeClipboardPasteFailures(cb: (failure: ClipboardPasteFailure) => void): () => void;
   /**
+   * The kgpu device's state as the kernel last decided it (Rust GPU slice
+   * 6 ruling H9), or null when the attached kernel has not reset its
+   * device. The embedder reports it (`setGpuDeviceState`); a KMS pane shows
+   * it (`gpuDeviceNotice`).
+   */
+  getGpuDeviceState(): GpuDeviceState | null;
+  subscribeGpuDeviceState(cb: (state: GpuDeviceState | null) => void): () => void;
+  /** The embedder's restart of a device the kernel keeps down: the
+   * attached kernel's `restartGpu()`. Rejects with no kernel attached. */
+  restartGpu(): Promise<void>;
+  /**
    * Kandelo exchange for the attached machine: its consumer state, offered
    * batches and the output tray. Follows the kernel: empty until one is
    * attached, and reset when it is replaced or detached.
@@ -1542,6 +1557,8 @@ export class LiveKernelHost implements KernelHost {
   private demoExchangeListeners = new ListenerSet<DemoExchangeConfig | null>();
   private demoDockActionListeners = new ListenerSet<DemoDockActionConfig[]>();
   private clipboardPasteFailureListeners = new ListenerSet<ClipboardPasteFailure>();
+  private gpuDeviceState: GpuDeviceState | null = null;
+  private gpuDeviceStateListeners = new ListenerSet<GpuDeviceState | null>();
   private audioStateListeners = new ListenerSet<MachineAudioState>();
   private audioActivityListeners = new ListenerSet<boolean>();
 
@@ -1698,6 +1715,7 @@ export class LiveKernelHost implements KernelHost {
     this.offAudioActivity = null;
     this.invalidatePtySessions(previousKernel);
     this.kernel = kernel;
+    this.setGpuDeviceState(null);
     this.exchange.attach(kernel.exchange);
     if (kernel.framebuffers) {
       this.offFramebufferAvailability = kernel.framebuffers.onChange(() => {
@@ -1748,6 +1766,7 @@ export class LiveKernelHost implements KernelHost {
     this.offAudioActivity = null;
     this.invalidatePtySessions(detachedKernel);
     this.kernel = undefined;
+    this.setGpuDeviceState(null);
     this.exchange.detach();
     this.audioStateListeners.emit("unavailable");
     this.audioActivityListeners.emit(false);
@@ -3779,6 +3798,26 @@ export class LiveKernelHost implements KernelHost {
     cb: (failure: ClipboardPasteFailure) => void,
   ): () => void {
     return this.clipboardPasteFailureListeners.add(cb);
+  }
+
+  getGpuDeviceState(): GpuDeviceState | null {
+    return this.gpuDeviceState === null ? null : { ...this.gpuDeviceState };
+  }
+
+  subscribeGpuDeviceState(cb: (state: GpuDeviceState | null) => void): () => void {
+    return this.gpuDeviceStateListeners.add(cb);
+  }
+
+  /** Owner wiring: the attached kernel's `onGpuDeviceState`. */
+  setGpuDeviceState(state: GpuDeviceState | null): void {
+    this.gpuDeviceState = state === null ? null : { ...state };
+    this.gpuDeviceStateListeners.emit(this.getGpuDeviceState());
+  }
+
+  async restartGpu(): Promise<void> {
+    const kernel = this.kernel;
+    if (!kernel?.restartGpu) throw new Error("no attached kernel can restart its GPU");
+    await kernel.restartGpu();
   }
 
   subscribeDemoGuide(cb: (state: DemoGuideConfig | null) => void): () => void {

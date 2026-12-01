@@ -22,6 +22,7 @@
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { RemoteSegmentPeer } from "./networking/remote-segment-port";
+import type { GpuDeviceState } from "./kgpu/kgpu-host";
 
 export type { HttpRequest, HttpResponse };
 
@@ -72,6 +73,14 @@ export interface GetWasmModuleCacheStatsRequestMessage {
 export interface RestartGpuRequestMessage {
   type: "restart_gpu";
   requestId: number;
+}
+
+/** The kgpu device's state changed (Rust GPU slice 6 ruling H9): the
+ * kernel worker relays what `kernel_kgpu_reset` and the restart decided
+ * (`GpuDeviceState`) to the host's `onGpuDeviceState`. */
+export interface GpuDeviceStateMessage {
+  type: "gpu_device_state";
+  state: GpuDeviceState;
 }
 
 /** Read the kernel worker's kgpu GPU host counters (`getGpuStatus`): its

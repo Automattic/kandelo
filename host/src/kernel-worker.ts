@@ -64,7 +64,7 @@ import type { VfsChangeEvent } from "./vfs/types";
  * explanatory only and generated-file drift tests cover the live values.
  */
 import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
-import { KgpuHost, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
+import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsJournalStateBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
@@ -2488,6 +2488,9 @@ export interface CentralizedKernelCallbacks {
   ) => void;
   /** Kernel-realm host diagnostics (for example a lost GBM writeback). */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /** The kgpu device's state after a reset, as the kernel decided it
+   * (`GpuDeviceState`, Rust GPU slice 6 ruling H9). */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
   /**
    * Called exactly once when the kernel instance can no longer be used
    * safely by any process.
@@ -3993,6 +3996,7 @@ export class CentralizedKernelWorker {
       onDown: () => this.#startKgpuDownVblanks(),
       onUp: () => this.#stopKgpuDownVblanks(),
       onFrame: frame => this.#kgpuFrameStats(frame),
+      onDeviceState: state => this.callbacks.onGpuDeviceState?.(state),
     });
     this.#schedulerReceiver = globalThis;
     this.#scheduleImmediate = setImmediate;

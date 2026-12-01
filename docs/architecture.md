@@ -8238,6 +8238,18 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   never leaves the flag claiming it. `getGpuStatus()` on both embedders
   reports the GPU host's state, workers started and resets, for
   inspection.
+- **The device's state reaches the user (slice 6 ruling H9).** `KgpuHost`
+  relays each decision to the embedder as a `GpuDeviceState`:
+  `restarting` with the delay `kernel_kgpu_reset()` answered, `down` when
+  it answered -1, and `up` once a restarted worker serves, each with the
+  resets so far. The kernel worker posts it (`gpu_device_state`) to
+  `BrowserKernelOptions.onGpuDeviceState` and
+  `NodeKernelHostOptions.onGpuDeviceState` alike; nothing is reported
+  before the first reset. The session keeps it on `KernelHost`
+  (`setGpuDeviceState`, `getGpuDeviceState`, `restartGpu`), and the KMS
+  pane shows "GPU stopped after repeated resets" with a Restart control
+  that calls `restartGpu()` while the device is down
+  (`gpuDeviceNotice`). The policy stays in Rust; TypeScript reports it.
 - **The GPU hang watchdog (ruling F17).** A GPU worker that hangs without
   failing would otherwise hold every waiter on its submissions forever.
   (A submission parked on another source's fence is not its waiter: that
@@ -9910,12 +9922,11 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
 
 ### Known gaps
 
-- **A device kept down needs the embedder.** After more than three resets
-  in 60 s the kernel keeps the device down
-  ([Loss, status and restart](#loss-status-and-restart)) until
-  `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. No shipped
-  page calls either yet. (The former "Restart is not public" and
-  "Lost-context status" gaps are closed by slice 5 Task 4.)
+- (Closed by slice 6 Task 5: "A device kept down needs the embedder". The
+  KMS pane shows a device the kernel keeps down and restarts it on
+  request; see "The device's state reaches the user". The former "Restart
+  is not public" and "Lost-context status" gaps were closed by slice 5
+  Task 4.)
 - **One backing.** Records name backing offsets, not groups, so the device
   works only while the machine has a single memory-group backing.
 - **Exit waits for the GPU.** A process's exit is not published until its
