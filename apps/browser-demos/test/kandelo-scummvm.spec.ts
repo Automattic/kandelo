@@ -3,8 +3,7 @@ import { setInternalsOpen } from "./support/dock";
 //
 // The demo carries no game data, so what these tests prove is the plumbing:
 // the scummvm-static package's [[runtime_files]] reach /usr/share/scummvm-static
-// as the
-// shell image's lazy files, the guest owns the pointer, the config lands somewhere
+// as the shell image's lazy files, the guest owns the pointer, the config lands somewhere
 // ScummVM can rewrite, and uploads pass through the shared content detector.
 // Unknown archives stay ordinary downloads while the launcher keeps running.
 // Reading the guest filesystem through the
