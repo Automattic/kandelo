@@ -413,8 +413,10 @@ describe('kandelo-gl on the kgpu host', () => {
 
   it('egl_without_renderer_reports_not_initialized', async () => {
     // kgpu context creation answers -ENODEV, which eglInitialize reports
-    // as EGL_NOT_INITIALIZED with no diagnostic.
-    const r = await scenario('run', 'null', { program: '/bin/kgpu-egl-clear' });
+    // as EGL_NOT_INITIALIZED with one diagnostic naming the boundary (Rust
+    // GPU slice 6, ruling H2).
+    const r = await scenario('run', 'null', { program: '/bin/kgpu-egl-clear', stderr: 'any' });
+    expect(r.stderr).toBe('kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)\n');
     expect(r.stdout).toBe('kgpu-egl-clear: eglInitialize failed: 0x3001\n');
     expect(r.code).toBe(1);
     expect(r.status.workersStarted).toBe(0);

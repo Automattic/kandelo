@@ -16,7 +16,7 @@
 //! kgpu context, waits for an empty submission on it, and destroys it. A
 //! machine without a renderer answers the create `-ENODEV`, a task outside
 //! a memory group `-EOPNOTSUPP`, and either leaves EGL uninitialized,
-//! truthfully. The wait is what learns that the renderer refused the
+//! truthfully, with one diagnostic naming the boundary. The wait is what learns that the renderer refused the
 //! context: the executor refuses every context of a renderer that cannot
 //! meet the driver's fixed limits (`kgpu_stream::REQUIRED_LIMITS`, answered
 //! `ENOTSUP`), and the kernel reports that loss to the wait as `-EIO`, so
@@ -249,9 +249,21 @@ impl Driver {
 /// destroys it, to learn whether the machine can render at all and whether
 /// its renderer accepts contexts.
 fn probe(dev: &mut impl Device) -> Result<()> {
+    // One diagnostic for each refusal, naming the boundary (Rust GPU slice
+    // 6, ruling H2): a program linked to this driver draws only as a
+    // memory-group member on a machine with a renderer, and anywhere else
+    // its eglInitialize fails rather than falling back.
     let context = dev.context_create().map_err(|errno| {
-        if -errno != ENODEV && -errno != EOPNOTSUPP {
-            crate::diag(format_args!("eglInitialize: kgpu context create failed: {}", crate::Errno(errno)));
+        match -errno {
+            EOPNOTSUPP => crate::diag(format_args!(
+                "eglInitialize: the GPU serves only memory-group programs, and this process is not one ({})",
+                crate::Errno(errno)
+            )),
+            ENODEV => crate::diag(format_args!(
+                "eglInitialize: this machine has no GPU renderer ({})",
+                crate::Errno(errno)
+            )),
+            _ => crate::diag(format_args!("eglInitialize: kgpu context create failed: {}", crate::Errno(errno))),
         }
         EGL_NOT_INITIALIZED
     })?;

@@ -112,9 +112,14 @@ fn initialize_reports_1_5() {
 
 #[test]
 fn initialize_without_renderer_is_not_initialized() {
-    // -ENODEV (no renderer) and -EOPNOTSUPP (outside a memory group) are
-    // quiet; -EINVAL is a driver defect, reported, with the same answer.
-    for (errno, line) in [(-19, None), (-95, None), (-22, Some("kandelo-gl: eglInitialize: kgpu context create failed: EINVAL\n"))] {
+    // -ENODEV (no renderer) and -EOPNOTSUPP (outside a memory group) each
+    // name their boundary in one diagnostic (Rust GPU slice 6, ruling H2);
+    // -EINVAL is a driver defect, reported, with the same answer.
+    for (errno, line) in [
+        (-19, Some("kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)\n")),
+        (-95, Some("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP)\n")),
+        (-22, Some("kandelo-gl: eglInitialize: kgpu context create failed: EINVAL\n")),
+    ] {
         diags();
         let mut e = Egl::new();
         e.dev.fail_next(FakeOp::ContextCreate, errno);
