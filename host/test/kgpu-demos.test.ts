@@ -200,6 +200,11 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       const { exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset'], { executionBackend: 'ordinary' });
       const code = await within(exit, 60_000, 'ordinary modeset exit');
       expect(code, m.stderr()).not.toBe(0);
+      // One diagnostic from the driver naming the boundary, then the
+      // program's own report.
+      expect(m.stderr()).toContain('kandelo-gl: eglInitialize: the GPU serves only memory-group programs, '
+        + 'and this process is not one (EOPNOTSUPP)\n');
+      expect(m.stderr().match(/^kandelo-gl: /gm)).toHaveLength(1);
       expect(m.stderr()).toContain('fluid: eglInitialize failed (EGL error 0x3001)');
       expect(m.stderr()).not.toContain('fluid: simulation ready');
       expect(Atomics.load(m.stats, COMMITS)).toBe(0);
@@ -229,16 +234,25 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
 });
 
 // Task 2b Step 3, bounded: Freeciv and ScummVM are too large to drive on
-// the WebGL 2 double in useful time, so each runs only to its first swap,
-// the first KMS commit SDL makes, on the worktree's partial shell image
+// the WebGL 2 double in useful time, so each runs only until SDL's swapped
+// frame is scanned out, on the worktree's partial shell image
 // (`./run.sh partial shell freeciv-browser-bundle scummvm-static`), which
 // has their wrappers, data and grouped outputs where the composer puts
 // them. Launched as a profile's command is: bash, grouped, execs the
-// wrapper, which execs the engine in the same group.
+// wrapper, which execs the engine in the same group. The machine is then
+// destroyed (not SIGTERMed: a wrapper's supervisor would outlive the
+// signal, and destroy is how the app retires a machine).
+//
+// WHY gated on the partial image: it is a developer-local product, not a
+// supported build output, and CI builds none, so CI never runs these
+// cases. Without it each case is reported skipped with the command that
+// enables it, never silently passed; an image whose manifest digest does
+// not match its file fails.
 const partialDir = join(root, 'local-binaries/partial');
-const partial: { file: string; packages: string[] } | null = existsSync(join(partialDir, 'partial.json'))
-  ? JSON.parse(readFileSync(join(partialDir, 'partial.json'), 'utf8')) : null;
-describe.skipIf(partial === null)('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () => {
+const partial: { file: string; sha256: string; packages: string[] } | null =
+  existsSync(join(partialDir, 'partial.json')) ? JSON.parse(readFileSync(join(partialDir, 'partial.json'), 'utf8')) : null;
+const PARTIAL_COMMAND = 'needs ./run.sh partial shell freeciv-browser-bundle scummvm-static (developer-local; CI does not run it)';
+describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () => {
   async function firstSwap(command: string) {
     let stdout = '', stderr = '';
     const diagnostics: string[] = [];
@@ -252,6 +266,7 @@ describe.skipIf(partial === null)('Freeciv and scummvm-static to their first swa
       onHostDiagnostic: event => diagnostics.push(event.message),
     });
     try {
+      expect(sha256(new Uint8Array(readFileSync(join(partialDir, partial!.file)))), 'partial image digest').toBe(partial!.sha256);
       await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
       const sab = new SharedArrayBuffer(64), stats = new Int32Array(sab);
       host.kmsSetDisplaySize(1, 640, 480);
@@ -263,10 +278,17 @@ describe.skipIf(partial === null)('Freeciv and scummvm-static to their first swa
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
       const detail = () => JSON.stringify({ exited, stats: [...stats], stdout: stdout.slice(-4000), stderr: stderr.slice(-4000), diagnostics });
-      await until(() => Atomics.load(stats, COMMITS) >= 1 || exited !== null, 240_000, detail);
+      // A frame scanned out: a probe window's teardown can commit (SDL's
+      // restore SetCrtc) without scanning anything, so both are waited for.
+      await until(() => (Atomics.load(stats, COMMITS) >= 1 && Atomics.load(stats, SCANNING) === 1) || exited !== null,
+        240_000, detail);
       expect(exited, detail()).toBeNull();
-      expect(Atomics.load(stats, SCANNING), detail()).toBe(1);
-      expect(await host.getGpuStatus(), detail()).toMatchObject({ state: 'running', resets: 0 });
+      // Rendered through the group: the GPU worker completed work, and the
+      // engine is a group member.
+      const status = await host.getGpuStatus();
+      expect(status, detail()).toMatchObject({ state: 'running', resets: 0 });
+      expect(status!.completions, detail()).toBeGreaterThan(0);
+      expect((await host.getMemoryGroupUsage())?.admission.processes, detail()).toBeGreaterThanOrEqual(1);
       expect(stderr, detail()).not.toMatch(/kandelo-gl: .*(lost|failed)/);
       return { stdout, stderr };
     } finally {
@@ -274,11 +296,12 @@ describe.skipIf(partial === null)('Freeciv and scummvm-static to their first swa
     }
   }
 
-  it.skipIf(!partial?.packages.includes('freeciv-browser-bundle'))('freeciv_reaches_its_first_swap', async () => {
+  const without = (pkg: string) => !partial?.packages.includes(pkg);
+  it.skipIf(without('freeciv-browser-bundle'))(`freeciv_reaches_its_first_swap${without('freeciv-browser-bundle') ? ` (${PARTIAL_COMMAND})` : ''}`, async () => {
     await firstSwap('/usr/bin/freeciv');
   }, 360_000);
 
-  it.skipIf(!partial?.packages.includes('scummvm-static'))('scummvm_static_reaches_its_first_swap', async () => {
+  it.skipIf(without('scummvm-static'))(`scummvm_static_reaches_its_first_swap${without('scummvm-static') ? ` (${PARTIAL_COMMAND})` : ''}`, async () => {
     await firstSwap('/usr/bin/scummvm-static');
   }, 360_000);
 });

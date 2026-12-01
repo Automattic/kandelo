@@ -26,12 +26,15 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
   const archive = new Uint8Array(readFileSync(resolveBinary("programs/sdl2-demo/sdl2-shared.zip")));
   const [entry] = parseZipCentralDirectory(archive);
   const fs = KandeloImageFs.create();
-  for (const path of ["/tmp", "/usr", "/usr/bin"]) fs.mkdir(path, 0o755);
-  fs.writeFile("/usr/bin/sdl2", ordinary, 0o755);
-  const variant = sharedMemoryProgramPath(createHash("sha256").update(ordinary).digest("hex"));
-  ensureDirRecursive(fs, variant.slice(0, variant.lastIndexOf("/")));
-  fs.writeFile(variant, extractZipEntry(archive, entry!), 0o755);
-  const rootfsImage = await fs.saveImage(); fs.reset();
+  let rootfsImage: Uint8Array;
+  try {
+    for (const path of ["/tmp", "/usr", "/usr/bin"]) fs.mkdir(path, path === "/tmp" ? 0o1777 : 0o755);
+    fs.writeFile("/usr/bin/sdl2", ordinary, 0o755);
+    const variant = sharedMemoryProgramPath(createHash("sha256").update(ordinary).digest("hex"));
+    ensureDirRecursive(fs, variant.slice(0, variant.lastIndexOf("/")));
+    fs.writeFile(variant, extractZipEntry(archive, entry!), 0o755);
+    rootfsImage = await fs.saveImage();
+  } finally { fs.reset(); }
 
   let stdout = "", stderr = "";
   const diagnostics: string[] = [];
@@ -50,11 +53,17 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
     const code = await exit;
     expect(code, `${stdout}\n${stderr}`).toBe(1);
     expect(stdout).toContain("sdl2: SDL_Init OK");
-    expect(stderr).toContain("FAIL: SDL_CreateWindow: ");
+    // One diagnostic from the driver naming the boundary (ruling H2),
+    // then SDL's own failure.
+    expect(stderr).toContain("kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)\n");
+    expect(stderr.match(/^kandelo-gl: /gm)).toHaveLength(1);
+    expect(stderr).toContain("FAIL: SDL_CreateWindow: Can't load EGL/GL library on window creation.\n");
     expect(stdout).not.toContain("sdl2: editor loaded");
     expect(stdout).not.toContain("sdl2: OK frames=");
     // No renderer: no GPU worker was ever started.
     expect(await host.getGpuStatus()).toMatchObject({ workersStarted: 0 });
     expect(diagnostics).toEqual([]);
   } finally { await host.destroy(); }
-}, 60_000);
+  // The first launch after a rebuild compiles the kernel and the 2 MiB
+  // grouped program cold, which took over 60 s twice under load.
+}, 180_000);
