@@ -2235,8 +2235,10 @@ async function bootProfile(
       } });
     setWebMcpSession(host, agentIdentity());
     const terminalPolicy = experimentalTerminalSessionPolicy(terminalSession);
-    // The boot command's terminal and the one after it exits run grouped on
-    // a memory-group machine, and so on every kgpu display machine (H6).
+    // Terminals run grouped on a memory-group desktop. On a kgpu display
+    // machine only the machine's own terminal, which runs its command and
+    // dock actions, is grouped; every other terminal is ordinary
+    // (`applyMachineTerminalBackend`).
     if (!deferActivityLaunch) {
       applyMachineTerminalBackend(terminalPolicy, machine.runtime, experimentalMemoryGroup !== undefined);
     }

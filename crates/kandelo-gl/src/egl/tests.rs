@@ -117,7 +117,8 @@ fn initialize_without_renderer_is_not_initialized() {
     // -EINVAL is a driver defect, reported, with the same answer.
     for (errno, line) in [
         (-19, Some("kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)\n")),
-        (-95, Some("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP)\n")),
+        (-95, Some("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP); \
+                    on a kgpu display computer, start it from the dock or with `kandelo-page-terminal --display=kms COMMAND`\n")),
         (-22, Some("kandelo-gl: eglInitialize: kgpu context create failed: EINVAL\n")),
     ] {
         diags();

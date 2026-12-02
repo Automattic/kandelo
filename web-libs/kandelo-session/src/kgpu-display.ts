@@ -123,18 +123,36 @@ export function launchBackendOnMachine(
 }
 
 /**
- * Give the machine's terminal the backend its runtime asks for: on a
- * memory-group machine, and so on every kgpu display machine, the boot
- * command's terminal and the one that replaces it after the command exits
- * both start grouped (H6). Mutates `policy`.
+ * Give the machine's terminals the backend its runtime asks for. Mutates
+ * `policy`.
+ *
+ * On a memory-group machine that is not a kgpu display machine (the Sway,
+ * Cage and SFWBar desktops) every terminal starts grouped: the boot one,
+ * the one after it exits, and each new one.
+ *
+ * On a kgpu display machine only the machine's own terminal, `/dev/pts/0`,
+ * is grouped: it runs the machine's command and its dock actions, whose
+ * programs link the kgpu driver. Every other terminal is ordinary, so every
+ * package works there; a GL program typed in one fails with the driver's
+ * one diagnostic, which names the dock and `kandelo-page-terminal
+ * --display=kms` as the ways to start it grouped. Activities and
+ * `--display=kms` terminal requests get their own grouped terminals
+ * (`launchBackendOnMachine`). (Rust GPU slice 6, maintainer ruling
+ * 2026-12-02, revising H6, which grouped every terminal: a grouped
+ * terminal can exec only programs with a grouped output, and most shell
+ * packages have none.)
  */
 export function applyMachineTerminalBackend(
   policy: TerminalSessionPolicy,
-  runtime: Pick<DemoRuntimeConfig, "executionBackend">,
+  runtime: Pick<DemoRuntimeConfig, "executionBackend" | "features">,
   memoryGroup: boolean,
 ): void {
   if (runtime.executionBackend !== "memory-group") return;
   if (!memoryGroup) throw new Error("This host does not allow the requested memory-group backend");
+  if (wantsKgpuDisplay(runtime)) {
+    policy.machineTerminalExecutionBackend = "memory-group";
+    return;
+  }
   policy.initial.executionBackend = "memory-group";
   if (policy.afterExit) policy.afterExit.executionBackend = "memory-group";
 }

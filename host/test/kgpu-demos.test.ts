@@ -203,7 +203,8 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       // One diagnostic from the driver naming the boundary, then the
       // program's own report.
       expect(m.stderr()).toContain('kandelo-gl: eglInitialize: the GPU serves only memory-group programs, '
-        + 'and this process is not one (EOPNOTSUPP)\n');
+        + 'and this process is not one (EOPNOTSUPP); on a kgpu display computer, start it from the dock or with '
+        + '`kandelo-page-terminal --display=kms COMMAND`\n');
       expect(m.stderr().match(/^kandelo-gl: /gm)).toHaveLength(1);
       expect(m.stderr()).toContain('fluid: eglInitialize failed (EGL error 0x3001)');
       expect(m.stderr()).not.toContain('fluid: simulation ready');

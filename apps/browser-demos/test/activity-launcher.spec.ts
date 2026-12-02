@@ -237,7 +237,8 @@ test("a plain shell runs the kgpu modeset program and reports that it needs a di
   const result = await runTerminalCommand(page,
     "status=0; /usr/bin/modeset 2>&1 || status=$?; printf 'modeset exit %s\\n' \"$status\"",
     /modeset exit \d+/);
-  expect(result.output).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP)");
+  expect(result.output).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP); "
+    + "on a kgpu display computer, start it from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
   // The terminal's rows join without newlines, so count the prefix.
   expect(result.output.split("kandelo-gl: ")).toHaveLength(2);
   expect(result.output).toContain("fluid: eglInitialize failed");

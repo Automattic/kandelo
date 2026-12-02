@@ -671,6 +671,14 @@ export interface TerminalProgram {
 export interface TerminalSessionPolicy {
   initial: TerminalProgram;
   afterExit?: TerminalProgram;
+  /**
+   * The backend of the machine's own terminal, `/dev/pts/0`, for every
+   * program it runs (initial and after exit), over the programs' own. On a
+   * kgpu display machine that terminal runs the machine's command and its
+   * dock actions, which must be grouped, while every other terminal stays
+   * ordinary (Rust GPU slice 6, maintainer ruling 2026-12-02).
+   */
+  machineTerminalExecutionBackend?: "ordinary" | "memory-group";
   shortRunThresholdMs: number;
   initialRestartDelayMs: number;
   maximumRestartDelayMs: number;
@@ -1811,6 +1819,9 @@ export class LiveKernelHost implements KernelHost {
       ...(policy.afterExit === undefined
         ? {}
         : { afterExit: cloneTerminalProgram(policy.afterExit) }),
+      ...(policy.machineTerminalExecutionBackend === undefined
+        ? {}
+        : { machineTerminalExecutionBackend: policy.machineTerminalExecutionBackend }),
       shortRunThresholdMs: policy.shortRunThresholdMs,
       initialRestartDelayMs: policy.initialRestartDelayMs,
       maximumRestartDelayMs: policy.maximumRestartDelayMs,
@@ -2425,7 +2436,8 @@ export class LiveKernelHost implements KernelHost {
 
     if (!session) {
       session = {
-        executionBackend: launch?.executionBackend,
+        executionBackend: launch?.executionBackend
+          ?? (sessionKey === "/dev/pts/0" ? policy?.machineTerminalExecutionBackend : undefined),
         path: sessionKey,
         pid: 0,
         logicalGeneration: 1,

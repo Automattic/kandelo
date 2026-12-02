@@ -258,8 +258,16 @@ fn probe(dev: &mut impl Device) -> Result<()> {
     // its eglInitialize fails rather than falling back.
     let context = dev.context_create().map_err(|errno| {
         match -errno {
+            // The line also says how to start the program grouped: on a
+            // kgpu display machine an ordinary terminal is where a user
+            // meets this (maintainer ruling 2026-12-02), and the dock or a
+            // `--display=kms` terminal request is the way in. The kernel
+            // checks group membership before the renderer, so on a display
+            // machine this, not ENODEV, is what an ordinary process sees.
             EOPNOTSUPP => crate::diag(format_args!(
-                "eglInitialize: the GPU serves only memory-group programs, and this process is not one ({})",
+                "eglInitialize: the GPU serves only memory-group programs, and this process is not one ({}); \
+                 on a kgpu display computer, start it from the dock or with \
+                 `kandelo-page-terminal --display=kms COMMAND`",
                 crate::Errno(errno)
             )),
             ENODEV => crate::diag(format_args!(

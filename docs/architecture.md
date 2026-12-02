@@ -8976,10 +8976,20 @@ and `ImageBitmap` effects only.
   pane's stats with `kmsAttachStats` and always forwards the pane's size,
   which the boot waits for as a `kms-gl-scanout` boot does. Replacing,
   detaching or halting the kernel detaches the sink and closes the port.
-  The boot and after-exit terminals start grouped, and every KMS launch
-  there is grouped (`launchBackendOnMachine`: Activities, package
-  sessions and `kandelo-page-terminal --display=kms` requests; a dock
-  action refuses a terminal that is not grouped). A framebuffer
+  The machine's own terminal (`/dev/pts/0`), which runs the machine's
+  command and its dock actions, is grouped, before and after its shell
+  exits, and every KMS launch there is grouped (`launchBackendOnMachine`:
+  Activities, package sessions and `kandelo-page-terminal --display=kms`
+  requests; a dock action refuses a terminal that is not grouped). Every
+  other terminal is ordinary (maintainer ruling 2026-12-02, revising H6,
+  which grouped every terminal): a grouped terminal can exec only programs
+  with a grouped output, so `find`, `less`, `tar` and most other packages
+  failed there with `ENOEXEC`. A GL program typed in an ordinary terminal
+  fails `eglInitialize` with the driver's one `EOPNOTSUPP` line, which
+  names the dock and `kandelo-page-terminal --display=kms COMMAND` as the
+  ways to start it grouped (`TerminalSessionPolicy.machineTerminalExecutionBackend`,
+  `applyMachineTerminalBackend`). Slice 7 is to let an exec of a GL
+  program join a group by itself. A framebuffer
   (`/dev/fb0`) launch uses no GL and stays ordinary: fbdoom, DOSBox, the
   retro emulators and FFmpeg's fbdev output have no grouped output, and a
   grouped exec of them fails with `ENOEXEC` (slice 6 review I2). The

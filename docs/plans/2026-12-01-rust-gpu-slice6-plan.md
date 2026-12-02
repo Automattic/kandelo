@@ -112,6 +112,7 @@ The slice 1–5 plans and ledgers hold rulings R1–R22, S1–S17b, E1–E13, F1
     - dock actions;
     - an Activity;
     - a `kandelo-page-terminal --display` request.
+  - **Revised as built.** Slice review I2 kept framebuffer launches ordinary. The maintainer's ruling of 2026-12-02, made at Task 9 after `find` failed with `ENOEXEC` in the ScummVM computer's terminal, makes every terminal on a display machine ordinary except the machine's own (`/dev/pts/0`), which runs the boot command and dock actions and stays grouped. The driver's `EOPNOTSUPP` line names the dock and `kandelo-page-terminal --display=kms COMMAND`. Slice 7 lets an exec of a GL program join a group by itself.
   - **Activities on another kind of machine are unavailable**, with a reason that names the boundary and says that slice 8 removes it:
     - a `kgpu-display` profile's Activity in a computer that is not a display machine;
     - on a display machine, the Activity of a `kms` profile without `kgpu-display`, whose GL is the old stack and is refused there.
