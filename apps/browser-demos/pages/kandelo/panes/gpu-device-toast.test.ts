@@ -31,7 +31,7 @@ test("a restarting device shows its reset count and no button; an up one nothing
 });
 
 test("restart_error_clears_on_a_new_state: a failure shows only under the state it failed in", () => {
-  const down = { state: "down", resets: 4 };
+  const down: GpuDeviceState = { state: "down", resets: 4 };
   const failure = { state: down, message: "no kernel attached" };
   assert.equal(restartErrorFor(failure, down), "no kernel attached");
   // The kernel reports again (a new object, even for the same state).
