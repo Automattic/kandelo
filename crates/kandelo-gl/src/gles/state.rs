@@ -2129,15 +2129,41 @@ impl State {
         (name, if name == 0 { &self.default_textures[slot] } else { &self.textures[&name] })
     }
 
+    /// The executor storage of the bound framebuffer object's color image
+    /// (`Storage`), empty for the default framebuffer or no color image.
+    fn color_storage(&self) -> Vec<Storage> {
+        if self.framebuffer == 0 {
+            return Vec::new();
+        }
+        let Some(a) = self.framebuffers[&self.framebuffer].points[0] else { return Vec::new() };
+        let orphan = (a.orphan != 0).then(|| &self.orphans[&a.orphan].0);
+        match (a.kind, orphan) {
+            (GL_RENDERBUFFER, Some(Orphan::Renderbuffer(rb))) => rb.storage(),
+            (GL_RENDERBUFFER, _) => self.renderbuffers.get(&a.name).map_or_else(Vec::new, |rb| rb.storage()),
+            (_, Some(Orphan::Texture(t))) => t.storage(),
+            _ => self.textures.get(&a.name).map_or_else(Vec::new, |t| t.storage()),
+        }
+    }
+
     /// The `TextureBind` records that make each unit the executable's
     /// samplers read hold what the model binds there (§3.8.2): the
     /// texture's executor texture if it is complete for sampling, else 0,
     /// a black (0, 0, 0, 1) texture. Only what differs from what the
     /// executor holds is encoded. `Err` with the unit's texture name if an
-    /// active sampler would read the color image the draw writes (a
-    /// feedback loop: undefined in GLES 2.0 §4.4.3, refused by WebGL 2).
+    /// active sampler would read the storage of the color image the draw
+    /// writes (a feedback loop: undefined in GLES 2.0 §4.4.3, refused by
+    /// WebGL 2, which the executor would report as a context loss).
+    ///
+    /// The check is by storage, not by name (slice 7 Task 1 review M1):
+    /// an EGLImage sibling, of a GL object or of a dma-buf's BO, shares
+    /// one WebGL object with its source and every other sibling, so
+    /// sampling one while another is the color image is the same loop.
+    /// An external texture is always a sibling. A texture is compared
+    /// whole, as WebGL 2 compares an object, whichever of its images is
+    /// attached.
     pub fn sync_samplers(&mut self) -> Result<Vec<Command>, GLuint> {
         let Some(uniforms) = self.programs.executable_uniforms() else { return Ok(Vec::new()) };
+        let color = self.color_storage();
         let mut want: Vec<(usize, GLenum, u32)> = Vec::new();
         for (ty, unit) in uniforms.sampler_units() {
             let target = match ty {
@@ -2148,17 +2174,9 @@ impl State {
             let (name, texture) = self.unit_texture(unit as usize, target);
             let complete = texture.sampling_complete();
             let exec = texture.exec().filter(|_| complete).unwrap_or(0);
-            if complete && name != 0 {
-                // An external texture is never attached: it has no image
-                // a framebuffer can name (GL_OES_EGL_image_external).
-                let faces: &[GLenum] = match target {
-                    GL_TEXTURE_2D => &[GL_TEXTURE_2D],
-                    GL_TEXTURE_CUBE_MAP => &[0x8515, 0x8516, 0x8517, 0x8518, 0x8519, 0x851A],
-                    _ => &[],
-                };
-                if faces.iter().any(|&f| self.color_attachment_is(name, f)) {
-                    return Err(name);
-                }
+            // An incomplete texture samples the executor's black texture.
+            if complete && !color.is_empty() && texture.storage().iter().any(|s| color.contains(s)) {
+                return Err(name);
             }
             // The executor's texture for an external one is a 2D texture
             // (`Texture::exec_target`), sampled through the unit's 2D
@@ -2343,4 +2361,16 @@ pub(crate) fn texture_slot(target: GLenum) -> usize {
         GL_TEXTURE_EXTERNAL_OES => 2,
         _ => 0,
     }
+}
+
+/// Executor storage an object's images live in (slice 7 Task 1 review
+/// M1): an object's own executor texture or renderbuffer, a dma-buf's BO
+/// by GEM handle, or a GL-object EGLImage by its EGL handle. Objects that
+/// share one share a WebGL object in the executor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Storage {
+    Texture(u32),
+    Renderbuffer(u32),
+    Bo(u32),
+    Image(usize),
 }

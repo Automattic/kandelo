@@ -87,10 +87,10 @@ pub struct Texture {
     /// its level 0 is the BO's storage. The texture holds one reference
     /// until it is re-specified (orphaned) or destroyed.
     sibling: Option<u32>,
-    /// Its level 0 is an EGLImage of a GL object's storage (stream version
-    /// 19, `glEGLImageTargetTexture2DOES`): a sibling of no BO, which holds
-    /// no handle reference.
-    gl_sibling: bool,
+    /// Its level 0 is the EGLImage of that handle, of a GL object's
+    /// storage (stream version 19, `glEGLImageTargetTexture2DOES`): a
+    /// sibling of no BO, which holds no handle reference.
+    gl_sibling: Option<usize>,
     /// The images that are sources of GL-object EGLImages (`egl::image`),
     /// one bit per level for each face. EGL 1.5 §3.9.1's resource is the
     /// (face, level) image, so each has its own mark (Task 12 review M3).
@@ -98,6 +98,9 @@ pub struct Texture {
     /// deleted; destroying the image leaves it, since siblings may still
     /// share the storage (Task 12 review I1).
     sources: [u16; 6],
+    /// The handles of the images it is the source of while any mark
+    /// stands: they share its storage (`storage`).
+    source_images: Vec<usize>,
 }
 
 const _: () = assert!(LEVELS <= 16, "a source mark holds one bit per level");
@@ -125,24 +128,39 @@ impl Texture {
         let params = if target == GL_TEXTURE_EXTERNAL_OES { EXTERNAL_PARAMS } else { INITIAL_PARAMS };
         Self {
             target, images: [[None; LEVELS]; 6], params, exec: None, sent: INITIAL_PARAMS, sibling: None,
-            gl_sibling: false, sources: [0; 6],
+            gl_sibling: None, sources: [0; 6], source_images: Vec::new(),
         }
     }
 
     /// An EGLImage sibling, of a BO or of a GL object's image.
     pub fn is_sibling(&self) -> bool {
-        self.sibling.is_some() || self.gl_sibling
+        self.sibling.is_some() || self.gl_sibling.is_some()
+    }
+
+    /// The executor storage its images live in (slice 7 Task 1 review
+    /// M1): its own executor texture, the BO it is a sibling of, the
+    /// GL-object image it is a sibling of, and the images whose source it
+    /// is. Two objects that share any of these share storage, whatever
+    /// their names.
+    pub(crate) fn storage(&self) -> Vec<super::state::Storage> {
+        use super::state::Storage;
+        let mut out: Vec<Storage> = self.source_images.iter().map(|&i| Storage::Image(i)).collect();
+        out.extend(self.exec.map(Storage::Texture));
+        out.extend(self.sibling.map(Storage::Bo));
+        out.extend(self.gl_sibling.map(Storage::Image));
+        out
     }
 
     /// Makes this 2D texture a sibling of a GL-object EGLImage whose
     /// storage is `level0`, as `become_sibling` does for a BO; it is no
     /// longer any image's source. Returns the BO reference an earlier
     /// relation held.
-    pub(crate) fn become_gl_sibling(&mut self, level0: Level) -> Option<u32> {
+    pub(crate) fn become_gl_sibling(&mut self, level0: Level, image: usize) -> Option<u32> {
         self.images = [[None; LEVELS]; 6];
         self.images[0][0] = Some(level0);
-        self.gl_sibling = true;
+        self.gl_sibling = Some(image);
         self.sources = [0; 6];
+        self.source_images.clear();
         self.sibling.take()
     }
 
@@ -167,9 +185,10 @@ impl Texture {
         self.sources[face] & (1 << level) != 0
     }
 
-    /// Marks image (`face`, `level`) as an EGLImage's source.
-    pub(crate) fn mark_source(&mut self, face: usize, level: usize) {
+    /// Marks image (`face`, `level`) as the source of EGLImage `image`.
+    pub(crate) fn mark_source(&mut self, face: usize, level: usize, image: usize) {
         self.sources[face] |= 1 << level;
+        self.source_images.push(image);
     }
 
     /// If this texture is an image's source: the commands that orphan it
@@ -181,6 +200,7 @@ impl Texture {
     /// gaps).
     fn orphan_source(&mut self, skip: Option<(usize, usize)>) -> Vec<Command> {
         let marked = core::mem::take(&mut self.sources) != [0; 6];
+        self.source_images.clear();
         let (true, Some(exec)) = (marked, self.exec) else { return Vec::new() };
         let mut out = alloc::vec![Command::TextureOrphan { texture: exec }];
         for face in 0..self.faces() {
@@ -209,7 +229,7 @@ impl Texture {
     /// of exactly that image (KHR_gl_image issue 2), and ends a GL-object
     /// sibling relation (the executor gives it fresh storage itself).
     fn respecify(&mut self, face: usize, level: usize) -> Vec<Command> {
-        self.gl_sibling = false;
+        self.gl_sibling = None;
         if self.is_source(face, level) { self.orphan_source(Some((face, level))) } else { Vec::new() }
     }
 
@@ -231,8 +251,9 @@ impl Texture {
     pub(crate) fn become_sibling(&mut self, handle: u32, level0: Level) -> Option<u32> {
         self.images = [[None; LEVELS]; 6];
         self.images[0][0] = Some(level0);
-        self.gl_sibling = false;
+        self.gl_sibling = None;
         self.sources = [0; 6];
+        self.source_images.clear();
         self.sibling.replace(handle)
     }
 
@@ -1192,14 +1213,14 @@ fn gl_image_target(
         let bound = c.gl.renderbuffer_binding();
         let (rb, names) = c.gl.renderbuffer_and_names(bound);
         let format = rb_format.expect("checked");
-        let (old, exec) = rb.become_gl_sibling(format, gl.desc.width, gl.desc.height, names, &mut commands);
+        let (old, exec) = rb.become_gl_sibling(format, gl.desc.width, gl.desc.height, image, names, &mut commands);
         commands.push(Command::RenderbufferFromImage { renderbuffer: exec, image: name });
         old
     } else {
         let (texture, names) = c.gl.bound_texture_and_names(target);
         let exec = texture.ensure_exec(names, &mut commands);
         let (format, type_) = kgpu_stream::img::texture_pair(&gl.desc).expect("texture_ok");
-        let old = texture.become_gl_sibling(Level { width: gl.desc.width, height: gl.desc.height, format, type_ });
+        let old = texture.become_gl_sibling(Level { width: gl.desc.width, height: gl.desc.height, format, type_ }, image);
         commands.push(Command::TextureFromImage { texture: exec, image: name });
         old
     };

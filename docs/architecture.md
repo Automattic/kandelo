@@ -9628,9 +9628,13 @@ never fails a draw whose own indices fit.
 A sampled texture that is not complete for sampling (§3.8.2)
 binds texture 0, for which the executor binds a 1x1 (0, 0, 0, 1) texture of
 the target; a destroyed texture leaves its units black in both the model of
-what was sent and the backend. A sampled texture that is the color image
+what was sent and the backend. A sampled texture whose storage is the color image
 drawn to (a feedback loop, undefined in GLES, refused by WebGL) skips the
-draw with a diagnostic. After a draw, the current values of the arrays it
+draw with a diagnostic. Storage is compared, not names: an EGLImage
+sibling of a GL object or of a dma-buf's BO shares one WebGL object with
+its source and every other sibling, so sampling one while another is the
+color image is the same loop (slice 7 Task 1 review M1; an external
+texture is always such a sibling). After a draw, the current values of the arrays it
 read are treated as unknown by the driver and the backend and sent again
 before they are next read. The WebGL 2 backend applies each draw's program,
 vertex array object (holding its element twin, which a destroy detaches

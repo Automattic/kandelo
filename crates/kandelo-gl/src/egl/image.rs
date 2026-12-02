@@ -340,7 +340,7 @@ impl Driver {
             c.gl.renderbuffer_mut(name).expect("checked").source_of = Some(handle);
         } else {
             let face_index = if target == EGL_GL_TEXTURE_2D { 0 } else { (target - EGL_GL_TEXTURE_CUBE_MAP_POSITIVE_X) as usize };
-            c.gl.texture_mut(name).expect("checked").mark_source(face_index, level as usize);
+            c.gl.texture_mut(name).expect("checked").mark_source(face_index, level as usize, handle);
         }
         let image = c.image_names.take();
         let create = kgpu_stream::ImageCreate { image, kind, object, face, level, desc };
