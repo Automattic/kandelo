@@ -1875,14 +1875,21 @@ program (`/usr/libexec/scummvm-static`) and the GUI data the package
 declares as runtime files (themes, icons and fonts under
 `/usr/share/scummvm-static`) are lazy files in the shell image, fetched on
 first use. The shared game importer prefers the plugin engine, which
-renders on the computers that are not display machines. A game zip
-dropped on the ScummVM computer is detected, the launcher is stopped,
-and a terminal opens for the plugin engine, whose exec fails there with
-"cannot execute binary file: Exec format error": a display machine
-launches it grouped, and the plugin package has no grouped output (Known
-gaps in `docs/architecture.md`). **Load game data** in the display's dock
-takes the same path (observed on Firefox with the canonical image, slice 6
-Task 8). Adding a game from inside ScummVM's own launcher was not tried.
+renders on the computers that are not display machines, unless the
+booted profile's image metadata prefers another: the ScummVM profile
+declares `exchange.prefer: ["scummvm-static"]` in
+`/etc/kandelo/demo.json`, and the importer reads it for the profile the
+session records in `/run/kandelo/profile`. A game zip dropped on the
+ScummVM computer is detected by `scummvm-static`, the launcher is
+stopped, and a terminal opens running `scummvm-static` on the game; its
+request names the KMS display (`kandelo-page-terminal --display=kms`),
+so the display machine starts it grouped. Mystery House dropped this way
+starts and presents frames (Firefox, partial image,
+`game-content-drop.spec.ts`; slice 6 review I3). Before, the importer
+chose the plugin engine there, whose grouped exec failed with `ENOEXEC`.
+**Load game data** in the display's dock sends the zip the same way, but
+was not driven separately after the change. Adding a game from inside
+ScummVM's own launcher was not tried.
 
 The plugin `scummvm` package, described next, stays an ordinary
 old-stack program for ordinary terminals; no profile uses it. Each of its
@@ -1957,10 +1964,8 @@ it again starts it without downloading; nothing persists across a reboot.
 
 No other game ships with the machine: no Kandelo package carries a commercial
 SCUMM title. Sending a `.zip` to the machine (**Load game data** in the
-display's dock, or a drop) currently fails there: the game importer detects
-the game, the launcher is stopped, and the plugin engine's exec fails with
-`ENOEXEC` in a terminal, as described above (Known gaps in
-`docs/architecture.md`, until slice 8). The pointer is a real absolute device (`/dev/input/event1`
+display's dock, or a drop) hands it to the game importer, which detects
+the game and starts it on `scummvm-static`, as described above. The pointer is a real absolute device (`/dev/input/event1`
 reports `EV_ABS` positions), and the browser hides its own cursor over the
 display because ScummVM draws one.
 
@@ -2194,15 +2199,21 @@ are covered by `web-libs/kandelo-session/test/terminal-request.test.ts` and
 #### Terminal requests
 
 A program in the machine can ask the page for a terminal running a
-command: `kandelo-page-terminal [--display] [--title TITLE] COMMAND-LINE`
-(`/usr/bin/kandelo-page-terminal` in the shell image). It publishes a Kandelo
-exchange output of type `application/x-kandelo-terminal-command`, a small
-JSON object `{"version": 1, "command": …, "title": …, "display":
-"framebuffer"}` (`web-libs/kandelo-session/src/terminal-request.ts`).
+command: `kandelo-page-terminal [--display[=framebuffer|kms]] [--title
+TITLE] COMMAND-LINE` (`/usr/bin/kandelo-page-terminal` in the shell image).
+It publishes a Kandelo exchange output of type
+`application/x-kandelo-terminal-command`, a small JSON object
+`{"version": 1, "command": …, "title": …, "display": "framebuffer" |
+"kms"}` (`web-libs/kandelo-session/src/terminal-request.ts`).
 `ExchangeSession` hands such outputs to the app's handler instead of the
 output tray, and the app opens them as an activity: a new terminal tab
 labelled with the title, the command typed at its prompt, and for
-`--display` the display owner stopped and the display shown. The command
+`--display` the display owner stopped and the display shown. `--display`
+alone means the framebuffer. `--display=kms` is for a program that draws
+on the KMS display through the kgpu driver: on a kgpu display machine
+the terminal starts in the machine's memory group, as the driver
+requires (a framebuffer request stays ordinary there), and a computer
+without a KMS display refuses it. The command
 runs as that terminal's login user, the same account a guest publisher
 already is, so a request grants nothing a program in the machine could not
 do itself.
@@ -3625,6 +3636,17 @@ declare these blocks.
 - `defaultProfile` (top level) — which profile a bare `?vfs=` URL boots.
   An image with exactly one profile needs no declaration; an image with
   several must name one.
+
+A profile's `exchange` block holds the file picker's `label` and
+`accept` hints, which shape only the page, and optionally `prefer`: up to
+16 `/usr/bin` command names that the machine's exchange handlers start
+first when more than one installed program could open a drop. `prefer`
+is for the guest: a handler reads it from `/etc/kandelo/demo.json` for
+the profile the session records in `/run/kandelo/profile` (the profile
+id and a newline, written into the fresh `/run` at each boot, like the
+boot inputs; absent on the Node host). The shell image's ScummVM profile
+prefers `scummvm-static`, and the image builder refuses a `prefer` name
+that no selected package installs.
 
 Files reach a machine through Kandelo exchange (`docs/architecture.md`,
 "Kandelo exchange"), not through the profile. Dropping files or folders on
