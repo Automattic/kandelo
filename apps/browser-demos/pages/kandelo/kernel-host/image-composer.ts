@@ -420,13 +420,9 @@ export async function composeKandeloImage(
   // computer's `exchange.prefer`). The image holds every profile's
   // metadata, and nothing else in the guest says which one is running.
   // Like the boot inputs, it goes into the fresh /run after the kernel
-  // mounts it. A frozen image cannot gain the directory, so one composed
-  // without it boots without the fact, and its guest programs see no
-  // profile, as on the Node host.
-  if (job.frozenImageBytes === undefined) ensureDirRecursive(buildFs, dirname(KANDELO_MACHINE_PROFILE_PATH));
-  if (vfsPathExists(buildFs, dirname(KANDELO_MACHINE_PROFILE_PATH))) {
-    bootInputFiles.push({ path: KANDELO_MACHINE_PROFILE_PATH, bytes: new TextEncoder().encode(`${profileId}\n`), mode: 0o644 });
-  }
+  // mounts it; the kernel's scratch layout always has /run/kandelo
+  // (docs/filesystem-layout.md).
+  bootInputFiles.push({ path: KANDELO_MACHINE_PROFILE_PATH, bytes: new TextEncoder().encode(`${profileId}\n`), mode: 0o644 });
 
   // The image's lazy URLs are NOT rewritten here: the image keeps its
   // canonical addresses and the page hands the deployment's lazy-asset directory to the

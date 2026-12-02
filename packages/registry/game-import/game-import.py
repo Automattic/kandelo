@@ -16,8 +16,8 @@ import zlib
 
 DEMO_CONFIG = Path('/etc/kandelo/demo.json')
 # The session records the booted profile here (KANDELO_MACHINE_PROFILE_PATH
-# in web-libs/kandelo-session/src/demo-config.ts). Absent on the Node host
-# and on images composed before it existed: then no profile prefers anything.
+# in web-libs/kandelo-session/src/demo-config.ts). Absent on the Node host,
+# which boots no profile: then no profile prefers anything.
 MACHINE_PROFILE = Path('/run/kandelo/profile')
 SCUMMVM_ENGINES = ('scummvm', 'scummvm-static')
 # The display each engine draws on, as a terminal request names it. The
