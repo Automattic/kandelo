@@ -337,7 +337,12 @@ function registerObservedProcess(pid: number, info: ProcessInfo): void {
   // Prepare before publication/start. Only this exact handle may later prove
   // no main realm ever existed; observers record absence separately from ACK.
   prepareProcessWorkerAbsence(info, () => generationObservations.mainAbsent(info));
+  // An exec replaces the pid's generation: its old image lost a user.
+  const replaced = processes.get(pid);
   processes.set(pid, info);
+  if (replaced && replaced.programModule !== info.programModule) {
+    kernelWorker.wasmModules.released(replaced.programModule);
+  }
   if (!observeProcessGenerations) return;
   // Correlation is never lifecycle authority. An unauthenticated/uncertain
   // observation stays absent; it must not change the existing admission.
@@ -574,6 +579,8 @@ const processGenerationDetaches =
       if (current !== exactGeneration) return;
       vmInterruptTimers.clear(pid, current);
       processes.delete(pid);
+      // Restart the module's retention window from the process's end.
+      kernelWorker.wasmModules.released(current.programModule);
       threadModuleCache.delete(pid);
       ptyByPid.delete(pid);
     },

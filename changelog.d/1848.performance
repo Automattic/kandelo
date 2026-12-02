@@ -1,0 +1,8 @@
+**Build C and C++ projects without recompiling the compiler for every
+file.** When a build runs a large program again and again, such as the
+guest `clang` once per source file, Kandelo keeps that program's compiled
+code for 30 seconds after each run, so the next launch reuses it instead
+of compiling the whole program again. This covers programs over 16 MiB
+that run at least twice within that window, up to 128 MiB of them at a
+time.
+[How compiled programs are shared](https://github.com/Automattic/kandelo/blob/main/docs/architecture.md#compiled-module-sharing).
