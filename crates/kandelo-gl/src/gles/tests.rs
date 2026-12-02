@@ -2514,30 +2514,52 @@ fn khr_robustness_after_loss() {
 fn bgra_read_converts() {
     // GL_EXT_read_format_bgra: BGRA bytes and the two reversed packed
     // types, converted from the RGBA8 the executor reads, under the
-    // caller's pack alignment.
+    // caller's pack alignment. Every pixel and component differs
+    // (review M4), so a conversion that reuses a pixel, misplaces one in
+    // its row or swaps components fails.
     let (mut g, _) = Gl::current_pbuffer(4, 4);
-    g.dev.fill_reads([0x12, 0x34, 0x56, 0xFF]);
-    // (type, bytes per pixel, one pixel). 4444_REV: B, G, R, A in bits
-    // 0, 4, 8, 12 = 5, 3, 1, 15. 1555_REV: B, G, R in bits 0, 5, 10 = 10,
-    // 6, 2, and A in bit 15. Each rounds to nearest (Table 4.4).
-    let cases: [(GLenum, usize, &[u8]); 3] = [
-        (GL_UNSIGNED_BYTE, 4, &[0x56, 0x34, 0x12, 0xFF]),
-        (GL_UNSIGNED_SHORT_4_4_4_4_REV_EXT, 2, &0xF135u16.to_le_bytes()),
-        (GL_UNSIGNED_SHORT_1_5_5_5_REV_EXT, 2, &0x88CAu16.to_le_bytes()),
+    fn pattern(i: usize) -> [u8; 4] {
+        let i = i as u8;
+        [17 + 40 * i, 200 - 30 * i, 3 + 50 * i, 250 - 45 * i]
+    }
+    g.dev.pattern_reads(pattern);
+    // Round to nearest into `bits` (Table 4.4).
+    let q = |v: u8, bits: u32| (u32::from(v) * ((1 << bits) - 1) * 2 + 255) / 510;
+    // The reversed types put the first component (blue) in the lowest
+    // bits (OpenGL 1.2 Table 3.11): 4444_REV has B, G, R, A at bits 0,
+    // 4, 8, 12, and 1555_REV B, G, R at 0, 5, 10 and A at 15.
+    let bgra = |p: [u8; 4]| vec![p[2], p[1], p[0], p[3]];
+    let rev4444 = move |p: [u8; 4]| {
+        ((q(p[2], 4) | q(p[1], 4) << 4 | q(p[0], 4) << 8 | q(p[3], 4) << 12) as u16).to_le_bytes().to_vec()
+    };
+    let rev1555 = move |p: [u8; 4]| {
+        ((q(p[2], 5) | q(p[1], 5) << 5 | q(p[0], 5) << 10 | q(p[3], 1) << 15) as u16).to_le_bytes().to_vec()
+    };
+    // The REV constants checked by hand once: (0x12, 0x34, 0x56, 0xFF)
+    // is 0xF135 and 0x88CA.
+    assert_eq!(rev4444([0x12, 0x34, 0x56, 0xFF]), 0xF135u16.to_le_bytes());
+    assert_eq!(rev1555([0x12, 0x34, 0x56, 0xFF]), 0x88CAu16.to_le_bytes());
+    type Pack = Box<dyn Fn([u8; 4]) -> Vec<u8>>;
+    let cases: [(GLenum, usize, Pack); 3] = [
+        (GL_UNSIGNED_BYTE, 4, Box::new(bgra)),
+        (GL_UNSIGNED_SHORT_4_4_4_4_REV_EXT, 2, Box::new(rev4444)),
+        (GL_UNSIGNED_SHORT_1_5_5_5_REV_EXT, 2, Box::new(rev1555)),
     ];
-    for (type_, bpp, pixel) in cases {
+    for (type_, bpp, pack) in &cases {
         for alignment in [1usize, 4, 8] {
             state(&mut g, |s| s.pixel_store(GL_PACK_ALIGNMENT, alignment as GLint)).unwrap();
-            // A 3x2 read: rows of 3 pixels, padded to the alignment.
+            // A 3x2 read: rows of 3 pixels, padded to the alignment. A
+            // pbuffer is stored bottom row first, as GL reads it, so
+            // pixel (x, y) is the executor's pixel y * 3 + x.
             let row = 3 * bpp;
             let stride = row.next_multiple_of(alignment);
             let mut pixels = vec![0xEEu8; stride + row];
-            read(&mut g, 0, 0, 3, 2, GL_BGRA_EXT, type_, &mut pixels);
+            read(&mut g, 0, 0, 3, 2, GL_BGRA_EXT, *type_, &mut pixels);
             assert_eq!(get_error(&mut g), GL_NO_ERROR, "{type_:#x} align {alignment}");
             let mut want = vec![0xEEu8; stride + row];
-            for r in 0..2 {
-                for p in 0..3 {
-                    want[r * stride + p * bpp..r * stride + (p + 1) * bpp].copy_from_slice(pixel);
+            for y in 0..2 {
+                for x in 0..3 {
+                    want[y * stride + x * bpp..y * stride + (x + 1) * bpp].copy_from_slice(&pack(pattern(y * 3 + x)));
                 }
             }
             assert_eq!(pixels, want, "{type_:#x} align {alignment}");
