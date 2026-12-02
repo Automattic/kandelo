@@ -113,14 +113,17 @@ public:
 // ---------------------------------------------------------------------------
 // GBM
 
-// The driver takes a gbm_device through both eglGetDisplay and the core
-// eglGetPlatformDisplay (EGL_KHR_platform_gbm). EGL_EXT_platform_base is
-// not offered, so CAPABILITY_GET_DISPLAY_PLATFORM_EXT is not claimed.
+// The driver takes a gbm_device through eglGetDisplay, the core
+// eglGetPlatformDisplay and, since Rust GPU slice 7 Task 1,
+// EGL_EXT_platform_base's eglGetPlatformDisplayEXT (EGL_KHR_platform_gbm
+// for all three).
 constexpr eglu::NativeDisplay::Capability gbmDisplayCaps = static_cast<eglu::NativeDisplay::Capability>(
-    eglu::NativeDisplay::CAPABILITY_GET_DISPLAY_LEGACY | eglu::NativeDisplay::CAPABILITY_GET_DISPLAY_PLATFORM);
+    eglu::NativeDisplay::CAPABILITY_GET_DISPLAY_LEGACY | eglu::NativeDisplay::CAPABILITY_GET_DISPLAY_PLATFORM |
+    eglu::NativeDisplay::CAPABILITY_GET_DISPLAY_PLATFORM_EXT);
 
-// A window is a gbm_surface, passed as the native window to both
-// eglCreateWindowSurface and the core eglCreatePlatformWindowSurface
+// A window is a gbm_surface, passed as the native window to
+// eglCreateWindowSurface, the core eglCreatePlatformWindowSurface and
+// EGL_EXT_platform_base's eglCreatePlatformWindowSurfaceEXT
 // (EGL_KHR_platform_gbm). Its size is fixed at creation, so it can be read
 // but not changed: GBM has no resize, and a test that needs one gets
 // upstream's NotSupportedError. A gbm_surface is not a window on a screen;
@@ -128,7 +131,7 @@ constexpr eglu::NativeDisplay::Capability gbmDisplayCaps = static_cast<eglu::Nat
 // dEQP does not do, so no screen size or screen readback is claimed.
 constexpr eglu::NativeWindow::Capability gbmWindowCaps = static_cast<eglu::NativeWindow::Capability>(
     eglu::NativeWindow::CAPABILITY_CREATE_SURFACE_LEGACY | eglu::NativeWindow::CAPABILITY_CREATE_SURFACE_PLATFORM |
-    eglu::NativeWindow::CAPABILITY_GET_SURFACE_SIZE);
+    eglu::NativeWindow::CAPABILITY_CREATE_SURFACE_PLATFORM_EXTENSION | eglu::NativeWindow::CAPABILITY_GET_SURFACE_SIZE);
 
 // The size of a window the test leaves to the platform (SIZE_DONT_CARE). GBM
 // needs a concrete size, and nothing else chooses one here.
@@ -158,6 +161,7 @@ public:
     eglw::EGLNativeDisplayType getLegacyNative() override {
         return reinterpret_cast<eglw::EGLNativeDisplayType>(m_device);
     }
+    // dEQP passes this to eglGetPlatformDisplayEXT too.
     void *getPlatformNative() override { return m_device; }
     // EGL_KHR_platform_gbm defines no display attributes.
     const eglw::EGLAttrib *getPlatformAttributes() const override { return nullptr; }
@@ -185,6 +189,8 @@ public:
         return reinterpret_cast<eglw::EGLNativeWindowType>(m_surface);
     }
     void *getPlatformNative() override { return m_surface; }
+    // The EXT entry point takes the same gbm_surface (EGL_KHR_platform_gbm).
+    void *getPlatformExtension() override { return m_surface; }
     tcu::IVec2 getSurfaceSize() const override { return m_size; }
 private:
     gbm_surface *m_surface = nullptr;

@@ -53,6 +53,37 @@ the two by these fields' meanings, not their names.
 
 ## Current results
 
+### Slice 7 Task 1: wlroots' extensions, Firefox
+
+Run 2026-12-02 on Playwright headless Firefox 155.0, `--stack kgpu`, after
+slice 7 Task 1 added `EGL_EXT_platform_base`,
+`GL_EXT_texture_format_BGRA8888`, `GL_EXT_unpack_subimage`,
+`GL_EXT_read_format_bgra`, `GL_KHR_robustness` and
+`GL_OES_EGL_image_external` to the driver (tree `00ab127326` plus the
+harness change below). Only these families were run; the other families
+and engines keep their slice 6 Task 9 results. Evidence:
+`.context/s7t1b/cts/` and the comparisons `.context/s7t1b/cmp-*.txt`,
+case by case against `.context/s6t9/cts/`.
+
+- **dEQP-GLES2 `functional.texture`, `functional.fbo`,
+  `capability.extensions`, `functional.read_pixels`** (1,773 cases): Pass
+  1,435, Fail 37, NotSupported 300, QualityWarning 1, against slice 6's
+  1,368 / 37 / 367 / 1. The only movement is 67 NotSupported to Pass: the
+  three new `capability.extensions` rows (`GL_EXT_read_format_bgra`,
+  `GL_EXT_unpack_subimage`, `GL_EXT_texture_format_BGRA8888`) and 64
+  `functional.fbo.render.*_bgra*` cases, which dEQP runs only with
+  `GL_EXT_texture_format_BGRA8888`. No case went from Pass to anything
+  else, and the 37 Fails are the same cases with the same reasons.
+- **dEQP-EGL `create_surface`, `get_proc_address`, `client_extensions`**
+  (359 cases): Pass 235, NotSupported 123, QualityWarning 1, against 229 /
+  129 / 1. The six `create_surface.platform_ext_window.*` cases now pass:
+  the `graphics-cts-kgpu` harness claims the GBM window's
+  `eglCreatePlatformWindowSurfaceEXT` and the display's
+  `eglGetPlatformDisplayEXT` (revision 5). Before that change they stayed
+  NotSupported ("Native window doesn't support
+  eglCreatePlatformWindowSurfaceEXT()"), as the harness, not the driver,
+  declared.
+
 ### Slice 6 Task 9: the whole round on windows, three engines
 
 Run 2026-12-02 at `02c328e030` on Playwright headless Firefox 155.0, WebKit
@@ -339,7 +370,7 @@ Expected NotSupported, each with dEQP's reason:
   RGB5_A1, and ES 1, ES 3 or VG mixes), reported as "No compatible
   configs found". `swap_buffers` window cases read the screen, and
   `create_surface`'s 6 `eglCreatePlatformWindowSurfaceEXT` cases need
-  `EGL_EXT_platform_base`.
+  `EGL_EXT_platform_base` (they pass since slice 7 Task 1, above).
 
 Task 11's triage of the QPA logs confirmed each reason.
 
