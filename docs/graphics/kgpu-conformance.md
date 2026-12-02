@@ -53,6 +53,83 @@ the two by these fields' meanings, not their names.
 
 ## Current results
 
+### Slice 6 Task 9: the whole round on windows, three engines
+
+Run 2026-12-02 at `02c328e030` on Playwright headless Firefox 155.0, WebKit
+26.6 and Chromium 153.0.8010.12, one run at a time, in the slice 5 Task 11
+order: dEQP-GLES2 Firefox, WebKit, Chromium; the F13 set; `flush_finish`;
+dEQP-EGL main families; `robustness.reset_context` last, each engine in a
+fresh browser. Every dEQP process was the packaged grouped program, a
+memory-group participant, on a kgpu display machine, and GLES2 rendered
+into hidden 512x512 GBM windows (above). The baseline is the slice 5 Task
+11 pbuffer run (and Task 12's `image` rerun for EGL). Only the wording of
+the driver's `EOPNOTSUPP` diagnostic changed after this build
+(`d778e40c50`), and no dEQP process, always a group member, reaches it.
+Evidence:
+`.context/s6t9/cts/` (one directory per run with `summary.json` and
+`cases.tsv`; `runs.tsv`), comparisons `.context/s6t9/cmp-*.txt`.
+
+**dEQP-GLES2, slice 5's selection (18,155 cases per engine)**, Pass / Fail
+/ NotSupported / Crash:
+
+| Engine | Slice 6 Task 9 (windows) | Slice 5 (pbuffers) |
+|---|---|---|
+| Firefox | 17,601 / 50 / 501 / 0 (3 QW) | 17,560 / 42 / 548 / 0 (3 CW, 2 QW) |
+| WebKit | 17,621 / 29 / 501 / 0 (1 CW, 3 QW) | 17,578 / 23 / 548 / 0 (3 CW, 2 QW, 1 Timeout) |
+| Chromium | 17,621 / 29 / 501 / 0 (1 CW, 3 QW) | 17,579 / 23 / 548 / 0 (3 CW, 2 QW) |
+
+Every status that changed from slice 5:
+- **47 NotSupported to Pass on every engine:** cases slice 6 Tasks 2 and
+  4 enabled: 41 half-float `texture.specification` cases, 2
+  `stress.special_float.framebuffer`, and the extension checks for
+  `GL_EXT_color_buffer_half_float`, `GL_OES_texture_half_float(_linear)`
+  and `GL_EXT_texture_rg`.
+- **6 Pass to Fail on every engine:**
+  `fbo.completeness.renderable.texture.{color0,depth,stencil}.{r8,rg8}`,
+  "Expected no error but got GL_INVALID_VALUE". These are the sized
+  `R8`/`RG8` `glTexImage2D` disagreement ruled at Task 4: the driver
+  follows `EXT_texture_rg`, which takes only unsized `RED_EXT`/`RG_EXT`
+  internal formats, and dEQP passes the sized ones. In slice 5, before
+  the driver listed the extension, they passed. Recorded for slice 7
+  (whether dEQP gates them on `OES_required_internalformat`).
+- **1 Pass to QualityWarning on every engine:**
+  `fbo.completeness.renderable.texture.color0.rgb_half_float_oes`, "could
+  have checked as complete but did not". The driver makes an RGB
+  half-float color attachment incomplete (WebGL 2 cannot render to
+  RGB16F; half-float review I2), which the spec allows.
+- **2 Pass to Fail on Firefox only:**
+  `texture.mipmap.2d.projected.linear_linear_repeat` and
+  `texture.mipmap.cube.projected.nearest_nearest` (4 and 5 invalid
+  pixels). They join the suspected Firefox projected-mipmap family
+  (Known gaps; 9 cases in slice 5, 11 here); WebKit and Chromium pass
+  all of them. These cases had not run on windows before; whether the
+  surface or the engine moved them was not separated.
+- **CompatibilityWarning to Pass:** `flush_finish` 3 on Firefox, 2 on
+  WebKit and Chromium; one warning remains on each of WebKit
+  (`finish`) and Chromium (`finish_wait`) in the full run. WebKit's
+  `performance.api` Timeout of slice 5 passes.
+
+**F13 set:** Chromium `performance.blend#000` then `performance.texture#000`
+in one browser, 38 Pass; WebKit `performance.texture#000` then
+`stress.draw` in one browser, 47 Pass. No context was lost. The five
+`performance` `#000` chunks passed 113/113 on each engine.
+
+**`functional.flush_finish` alone:** Firefox 5 Pass; WebKit 4 Pass and 1
+CompatibilityWarning (`flush`); Chromium 3 Pass and 2 CompatibilityWarning
+(`finish_wait`, `flush`), "Suspicious performance behavior". These are
+timing heuristics; the machine carried other worktrees' builds (load
+average 40 to 65 that day).
+
+**dEQP-EGL**, the slice 5 families without `reset_context`, 1,609 cases:
+Pass 554, Fail 10, NotSupported 1,044, QualityWarning 1 on each engine,
+the same case for case on all three. Against slice 5 only
+`image.api.create_image_gles2_tex2d_{red,rg}` changed (NotSupported to
+Pass, Task 8). The 10 Fails are slice 5's boundaries.
+
+**`functional.robustness.reset_context`**, last and alone per engine: 52
+NotSupported on each, as in slice 5 (the robustness cases need an ES 3
+config).
+
 ### Slice 6 Task 8: red, red-green and half-float EGLImages (Firefox only)
 
 The driver now makes EGLImages of red, red-green and half-float GL objects
@@ -1337,10 +1414,11 @@ These are open limits of the stack or of this record, not results.
   flush makes one blocking `kgpu wait`, on the newest held submission
   whose retirement brings both limits back under. It has not been
   benchmarked, so no performance claim is made.
-- **`./run.sh test browser-memory` is waived** for slice 3 (Ruling R20):
-  no shipped image opens the kgpu device yet. Slice 3 added GPU-worker
-  objects with their own lifetimes, so it is due when slice 6 moves the
-  demos.
+- **`./run.sh test browser-memory`** was waived for slice 3 (Ruling R20),
+  when no shipped image opened the kgpu device. Slice 6 moved the demos,
+  and the gate now boots a kgpu display machine and passes on three
+  engines ([architecture](../architecture.md), Known gaps, "Evidence not
+  yet gathered").
 - **Draw states WebGL 2 refuses are emulated (slice 4b).** A
   constant-color blend factor (`CONSTANT_COLOR`,
   `ONE_MINUS_CONSTANT_COLOR`) against a constant-alpha one

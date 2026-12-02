@@ -197,6 +197,8 @@ The shell image carries ordinary executables at their normal paths and SDK-prepa
 
 The Cage, Sway and Sway/SFWBar shell profiles request this backend in image-owned runtime metadata. That request does not grant capability to an arbitrary custom image: the embedding host must configure the catalog and group budget. Desktop activities use a fresh PTY with this explicit selection, while unrelated terminals retain ordinary execution. ScummVM inside a desktop uses the static engine’s distinct `scummvm-static` command; ordinary ScummVM remains available separately.
 
+Since Rust GPU slice 6 the Freeciv, ScummVM, SDL2 and modeset computers request a memory group too, with the `kgpu-display` runtime feature: each is a kgpu display machine whose program links the Rust GL driver (`kandelo-gl`), runs grouped, and draws through the kernel's GPU worker ([architecture](architecture.md#kernel-gpu-execution-kgpu)). The ScummVM computer runs `scummvm-static`, because grouped `dlopen` is unsupported; a game dropped on it or fetched from its dock starts on that engine. On those computers only the machine's own terminal, which runs the computer's command and its dock actions, is grouped; every other terminal is ordinary, so packages without a grouped output work there (maintainer ruling 2026-12-02). Sway, Cage and Sway/SFWBar stay old-stack machines until Rust GPU slice 7. The shell image has one Freeciv client and one `scummvm-static`, both now linked to `kandelo-gl`, so inside those desktops they cannot draw; the desktop checks that start them are marked expected failures naming slice 7.
+
 Filesystem persistence is independent of the process memory backend. Normal shell storage policy remains applicable to ordinary files; persistent writable shared mappings and changing shared-object sizes remain unsupported. As with ordinary computers, use `fsync` or `sync` before relying on an abrupt browser reload to preserve file data. These integration changes require same-image ordinary/grouped Node and browser evidence before delivery.
 
 ## In-memory shared objects and graphics
@@ -409,7 +411,7 @@ the normal partial manifest and image, without manufacturing another desktop
 image at launch. The old standalone desktop recipe and eager preparation
 tool are archived at the pinned revision above.
 
-Run `freeciv` or `scummvm-static` from Foot. `scummvm-static-play GAME` uses the
+Until Rust GPU slice 7 moves the desktops onto kgpu, Freeciv and `scummvm-static` started from Foot fail before their first frame (see above); the rest of this paragraph describes the path slice 7 restores. Run `freeciv` or `scummvm-static` from Foot. `scummvm-static-play GAME` uses the
 existing SHA-256-pinned freeware catalog through guest curl and unzip.
 ScummVM retains the ordinary package's fourteen-engine selection, including
 SCUMM v7/v8, using upstream static engines because grouped dynamic side modules

@@ -497,8 +497,137 @@ reviewed series.
    [kgpu conformance](../graphics/kgpu-conformance.md). browser-memory: see
    the architecture's slice 5 notes.
 6. **Programs into the group:** demos and conformance runner.
+   *As built (2026-12-02):* the plan is
+   `docs/plans/2026-12-01-rust-gpu-slice6-plan.md` (rulings H0–H12); the
+   current behavior is `docs/architecture.md` "Kernel GPU execution
+   (kgpu)". H0 drew the line with slice 7: a moved program links the
+   driver through its package, boots grouped on a kgpu display machine,
+   creates its EGL display, context and window, presents, takes one
+   input it acts on, and retires its GPU worker at a machine switch;
+   every defect before the first frame was fixed here, everything after
+   it is recorded for slice 7 below.
+   - **Linking (H1, H2).** A `kandelo-gl` library package builds the
+     driver once and publishes it as `lib/libEGL.a` and `lib/libGLESv2.a`;
+     `modeset`, `sdl2-demo`, `freeciv` and `scummvm-static` depend on it
+     and link in a private sysroot (`scripts/kandelo-gl-sysroot.sh`),
+     with no old-stack variant beside them, and
+     `scripts/check-kgpu-gl-imports.py` checks every linked program. The
+     SDK sysroot is unchanged (F16 stays in slice 8). Each package
+     declares a `shared_memory_from` output that the shell composer
+     installs. Outside a group the ordinary output fails `eglInitialize`
+     with one diagnostic; a grouped one on a machine that is not a
+     display machine fails before its first frame.
+   - **Display machines (H3–H6).** The image asks with the `kgpu-display`
+     runtime feature, and the app grants it only when it serves the
+     executor (`@kandelo-gpu-executor32-wasm`, H5) and enables a memory
+     group. The session attaches the display sink to the KMS pane's
+     canvas. Every KMS launch on a display machine is grouped and every
+     framebuffer launch ordinary (slice review I2 narrowed H6's "every
+     display-bound launch"). Only the machine's own terminal, which runs
+     its command and dock actions, is grouped; every other terminal is
+     ordinary, and a GL program typed there fails with the driver's one
+     diagnostic naming the dock and `kandelo-page-terminal --display=kms`
+     (maintainer ruling 2026-12-02, revising H6, after `find` failed with
+     `ENOEXEC` in a grouped terminal). Activities do not cross machine
+     kinds.
+     The four profiles became display machines with no user-facing
+     choice (Open decision 5); the ScummVM computer runs
+     `scummvm-static` (H7), and its image metadata (`exchange.prefer`)
+     with the session's `/run/kandelo/profile` makes a dropped game start
+     on that engine.
+   - **Pointer geometry.** Input on a display machine maps through the
+     mode and the letterbox rectangle Rust publishes in the pane's stats
+     (slots 10–15), not the canvas.
+   - **Device state (H9).** `KgpuHost` relays the state Rust decides
+     (`up`, `restarting`, `down`) to the embedder on both hosts; the KMS
+     pane shows a device kept down with a Restart control.
+   - **Runner (H8, H10).** `graphics-cts-kgpu` takes the driver from the
+     package and declares grouped outputs; the runner launches those with
+     `executionBackend: "memory-group"` and fails a launch that is not a
+     group participant. dEQP-GLES2 moved from pbuffers to hidden 512x512
+     GBM windows (Open decision 4). The `dri-kms-*` suites run against a
+     live GPU worker with `KANDELO_TEST_KGPU_DISPLAY=1`.
+   - **Driver changes the programs needed:** half-float textures and
+     color buffers (`GL_OES_texture_half_float(_linear)`,
+     `GL_EXT_color_buffer_half_float`, with `EXT_color_buffer_float` now a
+     renderer requirement), `GL_EXT_texture_rg`, and EGLImages of red,
+     red-green and half-float GL objects. Stream version 23, GPU worker
+     interface 13; `ABI_VERSION` 56, the program digest and
+     `HOST_ADAPTER_VERSION` 44 unchanged (H11).
+   - **Platform defects found and fixed:** a grouped exec of a large
+     program trapped on an infallible allocation while inflating its
+     archive member, and its `ENOMEM` surfaced as `EINVAL` (now `ENOMEM`
+     both ways); a display machine published its DRM master's release
+     only on the next vblank, so a dead client's pid kept the next display
+     request waiting (`0173143926`).
+   - **Deviations,** each accepted by the controller: the session writes
+     `/run/kandelo/profile`, a boot fact for the game importer, and the
+     terminal-request format gained `--display=kms` (slice review I3);
+     framebuffer launches on a display machine stay ordinary (I2); the
+     private-sysroot helper is its own script; sized `R8`/`RG8`
+     `glTexImage2D` follows the `EXT_texture_rg` text against dEQP (six
+     cases); no display-machine budget gate (Open decision 7).
+   - **Validation** (Playwright Firefox 155.0, WebKit 26.6 and Chromium
+     153.0.8010.12, canonical products). dEQP-GLES2 on hidden GBM windows
+     with slice 5's selection: Pass / Fail / NotSupported 17,601 / 50 / 501
+     on Firefox and 17,621 / 29 / 501 on WebKit and Chromium. Against slice
+     5, 47 cases moved from NotSupported to Pass (half-float and
+     `GL_EXT_texture_rg`), and the only new Fails are the six sized
+     `R8`/`RG8` cases below and two Firefox-only projected-mipmap cases of
+     the suspected Firefox family. dEQP-EGL: 554 / 10 / 1,044 on each
+     engine, the same case for case, the 10 Fails slice 5's boundaries.
+     The F13 chunks lost no context. `./run.sh test browser-memory`
+     passed (18 of 18 Playwright tests), with the GPU worker retired at
+     every Freeciv switch. The smoke (each computer presents, acts on an
+     input and retires its GPU worker; a framebuffer Activity on a display
+     machine) passed 5 of 5 on each engine
+     ([conformance](../graphics/kgpu-conformance.md),
+     [smoke note](../measurements/2026-12-01-kgpu-demos-smoke.md)).
 7. **Bring-up** of Sway+Foot, ScummVM, Freeciv, SDL2 and modeset in Firefox,
    then WebKit (including group defects found there), then Chromium.
+
+   *Recorded by slice 6 for this slice* (each with program, engine and
+   symptom; [smoke note](../measurements/2026-12-01-kgpu-demos-smoke.md)):
+   - **The Freeciv spec aims in mode pixels across the canvas.** On a
+     display machine the canvas shows the GPU worker's display-sized frame
+     with the mode letterboxed inside it, so `kandelo-freeciv.spec.ts`'s
+     clicks and samples land up to 35 CSS pixels off. Retarget the spec
+     through `data-kms-geometry` (`kmsModePixelToClient`, about 200
+     coordinate sites) and drop its canvas-fit expectation, then re-triage
+     the Chromium panel and game-start cases one by one. An aimed Quit
+     exits the client on every engine; no client stall remains.
+   - **Freeciv's main menu shows vertical shade bands** (Firefox and
+     Chromium screenshots), not yet compared with the old stack.
+   - **SDL2 on WebKit, `KMS primary scanout stays opaque between shader
+     page flips and vblank`:** recorded at slice 6 Task 4 (the translucent
+     shader's samples were right, but Escape after typing did not quit
+     within 30 s). After the master-slot fix (`0173143926`) it passed on
+     WebKit, and again at Task 9 against the canonical products; slice 7
+     reopens it if it returns.
+   - **Sized `R8`/`RG8` `glTexImage2D`:** six dEQP-GLES2 cases expect a
+     sized internal format to be accepted; the driver follows the
+     `EXT_texture_rg` text (`GL_INVALID_VALUE`). Check whether dEQP gates
+     them on `OES_required_internalformat`.
+   - **The desktops:** Freeciv and `scummvm-static` inside Sway and Cage
+     cannot draw until those become display machines; their checks are
+     `test.fail()` naming this slice, and at slice 6 Task 9 each failed
+     because the program never drew. Which driver diagnostic ends them
+     was not captured.
+   - **A GL program exec'd from an ordinary terminal joins no group.** On
+     a display machine only the machine's own terminal is grouped; slice
+     7 is to let an exec of a GL program join the machine's group by
+     itself, so a user can start one from any terminal.
+   - **Open decision 10, for the maintainer:** GL programs outside the
+     design's list (LÖVE, part of the browser-memory cycle; `ffplay`; the
+     retro emulators; the plugin `scummvm`; `labwc`; `gtk3`;
+     `wayland-demo`; Cage) get `kandelo-gl` at slice 8's switch with no
+     bring-up, and those that run outside a group lose GL until iteration
+     1b. Should slice 7 bring them up, or should slice 8 accept and
+     document the loss?
+   - Already carried: the E10/E11 link-rule refusals, CPU-tier dma-buf
+     EGLImages, the dropped mid-frame Wayland resize, FBO flips sharing a
+     run with a pre-flushed stream, alpha configs on Wayland windows, and
+     the regression replays (Open decision 9).
 8. **Switch:** delete `host/src/webgl`, the synchronous `host_gl_*` imports
    and the C GL/EGL libraries; bump versions; update `docs/architecture.md`,
    `docs/browser-support.md`, `docs/graphics/compatibility-v1.md` and

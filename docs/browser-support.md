@@ -855,6 +855,23 @@ Playwright headless Firefox 155, WebKit 26.6 and Chromium 153
 display; [conformance](graphics/kgpu-conformance.md)). Native
 Safari and iOS are unverified.
 
+**The four demo computers (Rust GPU slice 6).** The Freeciv, ScummVM
+(`scummvm-static`), SDL2 and modeset computers are kgpu display machines
+whose programs run grouped on the Rust driver. On Playwright headless
+Firefox 155, WebKit 26.6 and Chromium 153 against the canonical products,
+each boots, presents through the sink, takes one input it acts on and
+retires its GPU worker at a machine switch, and a framebuffer Activity
+runs on the modeset computer (`kandelo-kgpu-demos.spec.ts`, 5 of 5 on
+each engine); the ScummVM dock fetches and starts Mystery House and
+Beneath a Steel Sky on each engine; and the browser-memory gate's machine
+switch boots the Freeciv computer four times on each, retiring its GPU
+worker each time (on WebKit, which lists no nested workers, inferred from
+the host's `terminate()` and the realm's end). A Playwright-driven pass
+through `./run.sh browser` is recorded in the
+[smoke note](measurements/2026-12-01-kgpu-demos-smoke.md). What the older
+demo specs find after the first frame is slice 7's (same note). Native
+Safari and iOS are unverified.
+
 ### Mouse input (`/dev/input/mice`)
 - Demo pages attach `mousemove` / `mousedown` / `mouseup` listeners to the canvas and call `BrowserKernel.injectMouseEvent(dx, dy, buttons)`. The main thread posts a `mouse_inject` message to the kernel worker, which calls the kernel's `kernel_inject_mouse_event` export. The kernel encodes a 3-byte PS/2 frame and queues it on a global ring; user processes drain the queue via `read("/dev/input/mice", …)`.
 - **Pointer Lock recommended.** The DOOM demo calls `canvas.requestPointerLock()` on first click so the browser delivers unbounded relative motion (`MouseEvent.movementX/Y`). Without pointer lock, `clientX/Y` deltas clamp at the canvas edges and feel sluggish for first-person controls. Press `Esc` to release the lock.

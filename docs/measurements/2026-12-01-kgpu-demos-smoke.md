@@ -130,8 +130,8 @@ ran the main-menu Quit both ways on all three engines:
 
 At the default viewport the pane is close to 16:9, nothing is
 letterboxed, and the same Quit exits the client 5 of 5 times on Firefox.
-So the "quit stall" recorded before was the stale owner slot (fixed) plus
-this aim; no stall of the client itself remains in these runs.
+So the failure first recorded here as a client that did not quit was the
+stale owner slot (fixed) plus this aim; the client itself does quit.
 
 ### Fixed here (display path or this slice's change)
 
@@ -169,7 +169,7 @@ Freeciv client process was running after the step (`/proc` scan).
 | Program | Engine | Case | Symptom | Client |
 |---|---|---|---|---|
 | Freeciv (spec) | all three | `quit the main menu returns to the shell` (1x, 2x); Chromium also `quit an active game …` (1x, 2x) and `quitting returns focus …` (2x) | The spec's Quit click lands below Quit on the letterboxed frame (above); the Terminal is never shown. Aimed through `data-kms-geometry`, Quit exits the client on every engine. | Running after the spec's click; exited after an aimed click |
-| Freeciv (spec) | Chromium | 9 cases at each density that wait for a native panel or for a game to start, e.g. `New Game shows filtered nations …`, `pointer capture beyond display edges …`, `pointer lock pans the map …`, `map navigation and orders …`, `game cursor and unit panel …`, `cursor rendering reuses the scene texture`, `font settings accept typed digits`, `screen resolution choices …`; plus `fresh profile uses CSS resolution …` at 1x | The expected panel's pixels never appear, or `rules the` is never printed, after clicks aimed the same way. Consistent with the aim above, but each case was not checked separately. | Running (not a quit) |
+| Freeciv (spec) | Chromium | 10 cases at each density (9 in this table before the Task 9 count) that wait for a native panel or for a game to start, e.g. `New Game shows filtered nations …`, `pointer capture beyond display edges …`, `pointer lock pans the map …`, `map navigation and orders …`, `game cursor and unit panel …`, `cursor rendering reuses the scene texture`, `font settings accept typed digits`, `screen resolution choices …`; plus `fresh profile uses CSS resolution …` at 1x | The expected panel's pixels never appear, or `rules the` is never printed, after clicks aimed the same way. Consistent with the aim above, but each case was not checked separately. | Running (not a quit) |
 | Freeciv (spec) | Chromium | `cursor pixels and menu targets stay aligned as the viewport fits down and up` (1x, 2x) | It requires the canvas's box to fit the mode's aspect (line 681). On a kgpu display machine the canvas is the display and the mode is letterboxed inside it. | Running (not a quit) |
 | Freeciv | all three | rendering, seen in screenshots | The main menu's background shows vertical bands of different shade (Firefox and Chromium screenshots in both runs); not yet compared with the old stack. | Running |
 
@@ -179,3 +179,103 @@ published geometry, as `kandelo-kgpu-demos.spec.ts` does
 display-path retarget the Global constraints allow. It touches about 200
 coordinate sites in the spec, so this round records it rather than
 making it; the remaining Chromium cases can only be triaged after it.
+
+## Slice 6 Task 9: the canonical products (2026-12-02)
+
+Tree `02c328e030` for the first round, then `d778e40c50` (the terminal
+ruling below) and its rebuild for the reruns; the full shell image and
+browser products (`./run.sh build-browser`), not a partial image.
+Playwright headless Firefox 155.0, WebKit 26.6 and Chromium
+153.0.8010.12, one run at a time, one worker. Logs: `.context/s6t9/pw/`
+(first round), `.context/s6t9/pw2/` and `pw3/` (reruns).
+
+| Check | Firefox | WebKit | Chromium |
+|---|---|---|---|
+| Smoke (`kandelo-kgpu-demos.spec.ts`), both rounds | 5/5 | 5/5 | 5/5 |
+| Every `kgpu-*.spec.ts` (11 files, 21 tests), after the rebuild | 21/21 | 21/21 | 21/21 |
+| `activity-launcher.spec.ts` (retargeted, below) | 6/6 | 6/6 | 6/6 |
+| ScummVM `Beneath a Steel Sky` (`@slow`), after the ruling | 1/1 | 1/1 | 1/1 |
+| `kandelo-scummvm.spec.ts` without `@slow`, after the ruling | 3/3 | – | – |
+| Four demo specs, first round (`@slow` included) | 9 pass / 3 fail / 34 skip | 9 / 3 / 34 | 16 pass / 30 fail |
+| `kandelo-freeciv.spec.ts`, after the ruling | 1 pass / 2 fail / 33 skip | 1 / 2 / 33 | 7 pass / 29 fail |
+
+**Every demo-spec failure against the slice 7 table.** The Firefox and
+WebKit Freeciv failures are the two `quit the main menu` cases (row 1).
+In both Chromium rounds the Freeciv failures include the same 28 cases,
+by name, as the fix round's rerun: 5 quit cases (row 1), 20 panel and game-start cases, 10 at
+each density, and `fresh profile uses CSS resolution` at 1x (row 2; the
+fix round's table said 9 at each density, and both runs count 10), and
+the canvas-fit case at 1x and 2x (row 3). Three other failures were new:
+
+- **`Beneath a Steel Sky from the freeware menu …` (all three engines,
+  first round).** The game downloaded and `scummvm-static` took the
+  display; the spec's probe then ran `find` in a new terminal tab, which
+  failed with `Exec format error`. H6 had made every terminal of a
+  display machine grouped, and a grouped terminal can exec only programs
+  with a grouped output (`findutils` has none). The maintainer ruled
+  (2026-12-02) that only the machine's own terminal, which runs its
+  command and dock actions, stays grouped and every other terminal is
+  ordinary (`d778e40c50`); the case then passed on all three engines.
+  `kandelo-freeciv.spec.ts`'s setup relaunched the client by typing
+  `/usr/bin/freeciv` in such a second terminal; it now asks for a grouped
+  display terminal with `kandelo-page-terminal --display=kms`, as the
+  driver's diagnostic tells a user to.
+- **`Freeciv at 1x display density › quitting returns focus …`
+  (Chromium, rerun after the ruling).** It passed in the first round. In
+  the rerun the client quit, the shell took the keyboard, and
+  `/usr/bin/freeciv` typed in the machine's own (grouped) terminal
+  started a new client that presented; the second Quit click then missed
+  and the client kept running (its status line named a 960x594 mode).
+  This is row 1's aim, now met at 1x as well; it was not rerun.
+- **`local Freeciv peer routing › two Freeciv clients start a game over a
+  network session` (Chromium, first round).** The game session worked
+  (the host printed "Bob has connected from 10.89.0.2"); the spec's check
+  that the browser's selected ICE pair is loopback failed within 15 s.
+  The recorded stats show a mixed pair (host 192.168.1.242 to joiner
+  127.0.0.1); this machine has Wi-Fi, Tailscale and two IPv6 interfaces.
+  No kgpu code is on that path. In the Chromium rerun after the ruling it
+  passed, so it did not repeat.
+
+**The shared desktop on WebKit.** `shell-shared-desktop.check.ts` ›
+`normal shell image boots grouped Sway, accepts input and reloads
+ordinary files` failed once in the first round: after `page.reload()` the
+temporary computer failed to boot 90 ms in with `NotFoundError: The object
+can not be found here.` (WebKit's error for a missing OPFS entry). That
+run kept no trace. Four reruns on WebKit (one with `--trace on`, three
+with `--repeat-each 3`) passed, so which lookup failed is not known. Sway
+is not a display machine and no slice 6 code is on that boot path. The
+desktop checks marked `test.fail()` (Open decision 1) failed as expected
+on every engine where they run, each because the program never drew.
+
+**Step 6: a Playwright-driven pass, no person at the page.** The plan's
+manual check was run as a Playwright script
+(`.scratch/s6t9/zz-s6t9-manual.spec.ts`, not committed) through the shared
+silent fixture: open the modeset computer, then switch to the SDL2,
+Freeciv and ScummVM computers through the Library in the same page; on
+each, a minute of input on Firefox and 20 s on WebKit and Chromium
+(drags on modeset, typing in SDL2's editor, pointer movement over
+Freeciv's and ScummVM's menus, no clicks), a screenshot after the input
+and one two seconds into each switch. It first ran against the server
+`./run.sh browser --port 5491` started, after its prepare step, but the
+page's dependency modules failed to load
+(`NS_ERROR_CORRUPTED_CONTENT` on `node_modules/.vite/deps/*.js`), and
+that server logged "Re-optimizing dependencies because vite config has
+changed": most likely the Vite server Playwright starts in the same app
+directory rewrote those modules for its own configuration (not
+confirmed). The pass that counts therefore
+used the Vite dev server Playwright starts, which runs the same `npx vite`
+over the same source-only products `./run.sh browser` serves.
+
+| Engine | modeset presents | SDL2 | Freeciv | ScummVM | Device-state banner | Page errors |
+|---|---|---|---|---|---|---|
+| Firefox | 12 to 3,585 | 1 to 3,496 | 1 to 3,522 | 2 to 1,047 | none | none |
+| WebKit | 4 to 1,191 | 1 to 1,115 | 1 to 1,221 | 2 to 302 | none (WebKit's pointer-lock denial toast on each) | none |
+| Chromium | 16 to 1,223 | 1 to 1,133 | 1 to 1,199 | 2 to 346 | none | none |
+
+The screenshots (`.context/s6t9/manual/`) show the fluid with dye, the
+playground's editor and shader, Freeciv's main menu with the shade bands
+of the slice 7 table, and ScummVM's launcher with its cursor; each switch
+shot shows the next computer's boot log. Every computer's status line
+named the kgpu presenter. SDL2 exited at the Escape the script sends to
+release pointer lock before switching, which is the program's own Escape
+handling.

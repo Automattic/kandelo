@@ -7766,22 +7766,29 @@ green through the rewrite).
 ## Kernel GPU execution (kgpu)
 
 kgpu is the foundation of the Rust GPU driver
-([design](plans/2026-11-27-rust-gpu-driver-design.md)). This section
-describes slices 1 and 2, the parts that are implemented. A guest program
+([design](plans/2026-11-27-rust-gpu-driver-design.md)). A guest program
 in a memory group creates a kernel GPU context and submits a low-level
 command stream. The kernel pins the memory the submission names and queues
 it. A kernel-owned GPU worker then runs it through a Rust executor on
-WebGL 2, and the kernel retires it. The commands are surface create, bind
-and destroy, viewport, clear color, the clear-time state (`SetState`),
-clear, read pixels, texture objects with their images, copies,
-parameters and mipmaps, and buffer objects with their stores (stream
-version 5). Slice 2 adds a userspace EGL 1.5 and GLES 2.0 driver skeleton over
-kgpu, `crates/kandelo-gl`, which only its own test programs link (see
-[the userspace driver](#userspace-driver-slice-2)). There is no
-presentation and no fences from kgpu work. No shipped program, image or
-demo uses kgpu. GL programs still use the existing graphics devices
-described under
-[Linux-compatible graphics devices](#linux-compatible-graphics-devices).
+WebGL 2, and the kernel retires it when the GPU has finished it. Programs
+draw through the userspace EGL 1.5 and GLES 2.0 driver, `crates/kandelo-gl`
+(see [the userspace driver](#userspace-driver-slice-2)).
+
+Since Rust GPU slice 6 four shipped programs use kgpu: `modeset`, the
+SDL2 playground (`sdl2-demo`), the Freeciv client and `scummvm-static`.
+Each links the driver through the `kandelo-gl` package (Known gaps, "Not
+in the sysroot") and runs as a grouped program on a kgpu display machine,
+whose GPU worker presents the KMS display. A shell image profile asks for
+such a machine with the `kgpu-display` runtime feature. The app grants it
+only when the deployment serves the GPU executor and enables a memory
+group, and the KMS pane then shows the GPU worker's frames and the
+device's state (see "Display machines in the session and app" and "The
+device's state reaches the user" under
+[The presenter and the display sink](#the-presenter-and-the-display-sink)).
+Every other machine, and every other GL program, still uses the existing
+graphics devices described under
+[Linux-compatible graphics devices](#linux-compatible-graphics-devices),
+until slice 8 makes every machine a display machine.
 
 ### Who owns what
 
@@ -10131,6 +10138,11 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   WordPress image outgrew it before this branch's merge base, so the
   failure already happens there. A Node reproduction without slice 5 code
   confirms it. Develop's `4b69740302` raises that budget.
+  Slice 6 Task 9 ran it again at `8a76e1b79c` against the canonical
+  products: every vitest suite (1,440, 19, 3 and 7 tests) and 18 of 18
+  Playwright tests on three engines passed, with the memory switch's
+  Freeciv display machine retiring its GPU worker in each of four cycles
+  per engine.
   After merging develop (`05c6ecc455`) and fixing two develop-side
   defects the run exposed, the final run at `5d0cfc4946` passed in full:
   every vitest suite (1,440, 19, 3 and 7 tests) and 18 of 18 Playwright
@@ -10234,13 +10246,41 @@ develop merge
     Cage). libgbm hands out an old-stack GPU BO, and the kernel refuses
     it in the first submission that lists it: the context is lost with
     the submit's diagnostic (the bullet "A non-kgpu GBM frame loses the
-    context" above). Expected, not yet observed.
+    context" above). Expected; not yet observed with its diagnostic.
   Freeciv and ScummVM inside Sway or Cage, which stay old-stack machines
-  until slice 7 (Open decision 1), draw through Wayland EGL instead; they
-  are expected to fail there too, which has not been observed yet, and
-  their desktop browser checks are marked expected failures naming slice
-  7. The plugin `scummvm`
-  package stays an old-stack program (ruling H7).
+  until slice 7 (Open decision 1), draw through Wayland EGL instead.
+  Their desktop browser checks are marked expected failures naming slice
+  7, and at slice 6 Task 9 each failed because the program never drew:
+  `trusted-cage` Freeciv (no frame within 120 s) and `trusted-scummvm` on
+  Chromium, and `kandelo-scummvm-wayland` (the launcher never painted)
+  on Firefox, WebKit and Chromium. Those checks capture no guest
+  output, so which `kandelo-gl` diagnostic ends them was not seen. The
+  plugin `scummvm` package stays an old-stack program (ruling H7).
+- **Activities do not cross machine kinds (slice 6 ruling H6).** A
+  `kgpu-display` profile's Activity (modeset, SDL2, Freeciv, ScummVM) on a
+  computer that is not a display machine, and an old-stack `kms`
+  profile's Activity (LÖVE, ffplay, the FFmpeg video demo) on a display
+  machine, are listed but cannot start: the Activities panel disables
+  Start and shows the reason, which says to start it as its own computer
+  and that slice 8 removes the boundary. Framebuffer Activities start on
+  both kinds. On a shell computer, `/usr/bin/modeset` typed in a terminal
+  runs the ordinary output, which prints the driver's one `EOPNOTSUPP`
+  line and exits (`activity-launcher.spec.ts`, Firefox, WebKit and
+  Chromium).
+- **Ordinary terminals on a display machine cannot start GL programs.**
+  Only the machine's own terminal is grouped (maintainer ruling
+  2026-12-02). A GL program typed in any other terminal fails
+  `eglInitialize` with the driver's `EOPNOTSUPP` line, which names the
+  dock and `kandelo-page-terminal --display=kms COMMAND`. Slice 7 is to let
+  an exec of a GL program join a group by itself.
+- **A display machine's footprint is not budgeted (Open decision 7).** A
+  display machine adds the executor's 16 MiB declared ceiling, a WebGL 2
+  context in the GPU worker and at most one unacknowledged ImageBitmap in
+  the sink. Slice 6 measured it (Chromium RSS about 850 MiB above a shell
+  computer, Firefox about 704 MiB; no WebKit footprint;
+  [kgpu display memory](measurements/2026-12-01-kgpu-display-memory.md))
+  and added no gate: no production code checks any machine kind's
+  declared reservation, so a gate for kgpu alone would be uneven.
 - **wasm32 only (an initial limitation, maintainer decision 2026-11-28).**
   kgpu needs a memory group, and groups are memory32 only; there is no
   wasm64 Kandelo Rust target either. No package that builds for wasm64
