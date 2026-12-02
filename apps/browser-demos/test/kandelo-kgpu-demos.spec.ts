@@ -15,6 +15,7 @@ import { setInternalsOpen } from "./support/dock";
 import { expect, type Locator, type Page } from "../playwright-test";
 import { gotoMachine } from "./support/kandelo-machine";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
+import { runTerminalCommand } from "./support/terminal-command";
 
 const surface = (page: Page) => page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
 const sinkCanvas = (page: Page) => surface(page).locator(".kmodeset-canvas").first();
@@ -296,5 +297,47 @@ test("a framebuffer Activity runs on a kgpu display machine", async ({ page }) =
   }), { timeout: 180_000 }).toBeGreaterThan(8);
   await expect(page.locator(".kdemo-surface-title").filter({ hasText: "/DEV/FB0" })).toContainText(/pid \d+/, { timeout: 60_000 });
   await expect(page.locator(".xterm-rows").filter({ hasText: "Exec format error" })).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
+// Maintainer ruling 2026-12-02: the terminal a user lands in after the
+// machine's command exits is ordinary, so any package runs there, and a GL
+// program typed there fails with the driver's one diagnostic naming how to
+// start it grouped. The command itself ran grouped in its own right.
+test("the shell after the Freeciv client quits is ordinary", async ({ page }) => {
+  test.setTimeout(600_000);
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  await gotoMachine(page, "freeciv");
+  await expect.poll(() => presents(page), { timeout: 240_000 }).toBeGreaterThan(30);
+  let g: KmsPointerGeometry | null = null;
+  await expect.poll(async () => (g = parseKmsGeometry(await surface(page).getAttribute("data-kms-geometry"))) !== null)
+    .toBe(true);
+  // The main menu's Quit entry, 100 mode px left of the right edge and 32
+  // above the bottom (kandelo-freeciv.spec.ts `menuPosition`), aimed through
+  // the geometry the pane publishes.
+  const box = (await sinkCanvas(page).boundingBox())!;
+  const quit = kmsModePixelToClient({ left: box.x, top: box.y, width: box.width, height: box.height }, g!,
+    g!.mode.width - 100, g!.mode.height - 32);
+  await page.mouse.click(quit.x, quit.y);
+  await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
+    .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
+  // The KMS pane is hidden behind the terminal now; it still reports its
+  // (absent) owner.
+  const display = page.locator(".kmodeset-surface").first();
+  await expect(display).toHaveAttribute("data-kms-owner-pid", "0");
+  await expect.poll(() => page.locator(".kshell-host:visible .xterm-rows").first().textContent(), { timeout: 60_000 })
+    .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
+  // findutils has no grouped output: in a grouped terminal its exec failed
+  // with ENOEXEC (Task 9).
+  const listing = await runTerminalCommand(page, "find /usr/share -maxdepth 1 > /tmp/share-list && wc -l < /tmp/share-list");
+  expect(Number(listing.output.trim().split(/\s+/).pop())).toBeGreaterThan(1);
+  const client = await runTerminalCommand(page,
+    "status=0; freeciv 2>&1 || status=$?; printf 'freeciv exit %s\\n' \"$status\"", /freeciv exit \d+/);
+  expect(client.output).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP); "
+    + "on a kgpu display computer, start it from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
+  // The terminal's rows join without newlines, so count the prefix.
+  expect(client.output.split("kandelo-gl: ")).toHaveLength(2);
+  await expect(display).toHaveAttribute("data-kms-owner-pid", "0");
   expect(pageErrors).toEqual([]);
 });

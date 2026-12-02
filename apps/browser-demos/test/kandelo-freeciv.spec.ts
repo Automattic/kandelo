@@ -110,8 +110,8 @@ async function gotoMachine(...args: Parameters<typeof gotoDefaultMachine>) {
   // With no display owner the Demo tab is correctly unavailable. Relaunch
   // from the real shell rather than trying to open the old preview's controls.
   // This second terminal also verifies relaunches follow the actual display
-  // owner instead of assuming the primary terminal owns every game. It is
-  // an ordinary terminal on a kgpu display machine (maintainer ruling
+  // owner instead of assuming the primary terminal owns every game. Every
+  // terminal is ordinary on a kgpu display machine (maintainer ruling
   // 2026-12-02), where the client's GL needs a memory group, so it asks the
   // page for a grouped display terminal, the way the driver's diagnostic
   // tells a user to.
@@ -270,7 +270,9 @@ async function relaunch(page: Page, mode: "host" | "join" | "local") {
   await expect.poll(() => slot.locator(".xterm-rows").innerText(), { timeout: 30_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
   await slot.locator(".xterm-screen").click();
-  await page.keyboard.insertText(`freeciv-play ${mode}`);
+  // TTY1 is an ordinary shell on a kgpu display machine (maintainer ruling
+  // 2026-12-02); the client starts grouped through a display terminal.
+  await page.keyboard.insertText(`kandelo-page-terminal --display=kms freeciv-play ${mode}`);
   await page.keyboard.press("Enter");
   // The new client owns the display once it presents its first frame.
   await expect(graphics).toBeEnabled({ timeout: 60_000 });
@@ -656,7 +658,10 @@ for (const density of [1, 2]) {
       await canvas(page).click({ position: await menuPosition(page, "quit") });
       const terminal = await expectTerminalHandoff();
       const releasedFrame = Number(await display.getAttribute("data-kms-present-count"));
-      await page.keyboard.insertText('printf "FIRST_FREECIV_EXIT=%s\\n" "$?"; /usr/bin/freeciv');
+      // The shell the quit hands back is ordinary (maintainer ruling
+      // 2026-12-02), so the new client starts grouped through a display
+      // terminal, and that terminal is the one the second quit hands back.
+      await page.keyboard.insertText('printf "FIRST_FREECIV_EXIT=%s\\n" "$?"; kandelo-page-terminal --display=kms /usr/bin/freeciv');
       await page.keyboard.press("Enter");
       await expect.poll(() => terminal.innerText()).toMatch(/^FIRST_FREECIV_EXIT=0$/m);
       await expect(canvas(page)).toBeVisible({ timeout: 60_000 });

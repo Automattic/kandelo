@@ -2236,9 +2236,8 @@ async function bootProfile(
     setWebMcpSession(host, agentIdentity());
     const terminalPolicy = experimentalTerminalSessionPolicy(terminalSession);
     // Terminals run grouped on a memory-group desktop. On a kgpu display
-    // machine only the machine's own terminal, which runs its command and
-    // dock actions, is grouped; every other terminal is ordinary
-    // (`applyMachineTerminalBackend`).
+    // machine every terminal is ordinary, and the machine's command starts
+    // grouped in its own right below (`applyMachineTerminalBackend`).
     if (!deferActivityLaunch) {
       applyMachineTerminalBackend(terminalPolicy, machine.runtime, experimentalMemoryGroup !== undefined);
     }
@@ -2496,7 +2495,12 @@ async function bootProfile(
     } else if (machineShellCommand !== null) {
       const autoCommand = machineShellCommand;
       tick(`running ${autoCommand}...`);
-      void host.runShellCommand(autoCommand).then(
+      // On a kgpu display machine the command is the machine terminal's
+      // grouped program, not a child of its (ordinary) shell.
+      const started = kgpuDisplay !== null
+        ? host.startMachineProgram(autoCommand, { executionBackend: "memory-group", untilExit: true })
+        : host.runShellCommand(autoCommand);
+      void started.then(
         () => tick(`${autoCommand} exited`),
         (err) => {
           const message = err instanceof Error ? err.message : String(err);

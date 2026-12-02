@@ -130,17 +130,17 @@ export function launchBackendOnMachine(
  * Cage and SFWBar desktops) every terminal starts grouped: the boot one,
  * the one after it exits, and each new one.
  *
- * On a kgpu display machine only the machine's own terminal, `/dev/pts/0`,
- * is grouped: it runs the machine's command and its dock actions, whose
- * programs link the kgpu driver. Every other terminal is ordinary, so every
- * package works there; a GL program typed in one fails with the driver's
- * one diagnostic, which names the dock and `kandelo-page-terminal
- * --display=kms` as the ways to start it grouped. Activities and
- * `--display=kms` terminal requests get their own grouped terminals
- * (`launchBackendOnMachine`). (Rust GPU slice 6, maintainer ruling
- * 2026-12-02, revising H6, which grouped every terminal: a grouped
- * terminal can exec only programs with a grouped output, and most shell
- * packages have none.)
+ * On a kgpu display machine every terminal is ordinary, so every package
+ * works there (Rust GPU slice 6, maintainer ruling 2026-12-02, revising H6,
+ * which grouped them: a grouped terminal can exec only programs with a
+ * grouped output, and most shell packages have none). The machine's command
+ * and its dock actions start grouped in their own right instead
+ * (`KernelHost.startMachineProgram`), and when one exits the terminal's
+ * after-exit program is the same automatic login as a new terminal's, so the
+ * user lands in an ordinary shell. A GL program typed there fails with the
+ * driver's one diagnostic, which names the dock and `kandelo-page-terminal
+ * --display=kms`; Activities and those requests get their own grouped
+ * terminals (`launchBackendOnMachine`).
  */
 export function applyMachineTerminalBackend(
   policy: TerminalSessionPolicy,
@@ -150,7 +150,11 @@ export function applyMachineTerminalBackend(
   if (runtime.executionBackend !== "memory-group") return;
   if (!memoryGroup) throw new Error("This host does not allow the requested memory-group backend");
   if (wantsKgpuDisplay(runtime)) {
-    policy.machineTerminalExecutionBackend = "memory-group";
+    policy.afterExit = {
+      ...policy.initial,
+      argv: policy.initial.argv.slice(),
+      ...(policy.initial.env ? { env: policy.initial.env.slice() } : {}),
+    };
     return;
   }
   policy.initial.executionBackend = "memory-group";

@@ -671,14 +671,6 @@ export interface TerminalProgram {
 export interface TerminalSessionPolicy {
   initial: TerminalProgram;
   afterExit?: TerminalProgram;
-  /**
-   * The backend of the machine's own terminal, `/dev/pts/0`, for every
-   * program it runs (initial and after exit), over the programs' own. On a
-   * kgpu display machine that terminal runs the machine's command and its
-   * dock actions, which must be grouped, while every other terminal stays
-   * ordinary (Rust GPU slice 6, maintainer ruling 2026-12-02).
-   */
-  machineTerminalExecutionBackend?: "ordinary" | "memory-group";
   shortRunThresholdMs: number;
   initialRestartDelayMs: number;
   maximumRestartDelayMs: number;
@@ -1084,6 +1076,26 @@ export interface KernelHost {
     beforeWrite?: () => void | Promise<void>;
   }): Promise<void>;
   runShellCommand(command: string): Promise<void>;
+  /**
+   * Run `command` as the program of the machine's own terminal
+   * (`/dev/pts/0`), started with `executionBackend` in its own right: the
+   * terminal's login shell is spawned with that backend and execs the
+   * command, so no shell stays behind it. When the program exits, the
+   * terminal session's after-exit program starts with its own backend. A
+   * process still running on the terminal (a program, or the shell left
+   * after one exited) is ended first. Resolves once the command is written.
+   * A kgpu display machine starts its command and its dock actions this way,
+   * grouped, so the shell a user lands in afterwards is ordinary (Rust GPU
+   * slice 6, maintainer ruling 2026-12-02). With `untilExit` it resolves
+   * once the after-exit program prints its prompt, i.e. once the command's
+   * program has exited, as `runShellCommand` does.
+   */
+  startMachineProgram(command: string, opts: {
+    executionBackend: "ordinary" | "memory-group";
+    /** Awaited after the shell is ready, immediately before writing. */
+    beforeWrite?: () => void | Promise<void>;
+    untilExit?: boolean;
+  }): Promise<void>;
   /**
    * Show `text` on the terminal attached at `path` without sending anything
    * to the guest: the bytes reach the terminal's output listeners and its
@@ -1819,9 +1831,6 @@ export class LiveKernelHost implements KernelHost {
       ...(policy.afterExit === undefined
         ? {}
         : { afterExit: cloneTerminalProgram(policy.afterExit) }),
-      ...(policy.machineTerminalExecutionBackend === undefined
-        ? {}
-        : { machineTerminalExecutionBackend: policy.machineTerminalExecutionBackend }),
       shortRunThresholdMs: policy.shortRunThresholdMs,
       initialRestartDelayMs: policy.initialRestartDelayMs,
       maximumRestartDelayMs: policy.maximumRestartDelayMs,
@@ -1943,6 +1952,67 @@ export class LiveKernelHost implements KernelHost {
   async runShellCommand(command: string): Promise<void> {
     const { completion } = await this.startShellCommand(command);
     await completion;
+  }
+
+  async startMachineProgram(command: string, opts: {
+    executionBackend: "ordinary" | "memory-group";
+    beforeWrite?: () => void | Promise<void>;
+    untilExit?: boolean;
+  }): Promise<void> {
+    const kernel = this.kernel;
+    const policy = this.terminalSessions;
+    if (!kernel) throw new Error("LiveKernelHost.startMachineProgram: no kernel attached");
+    if (!policy) throw new Error("LiveKernelHost.startMachineProgram: no terminal session policy");
+    if (/[\r\n]/.test(command)) throw new Error("LiveKernelHost.startMachineProgram: the command must be one line");
+    const sessionKey = "/dev/pts/0";
+    const prompt = shellPrompt(policy.initial);
+    let freshPrompt: Promise<void> = Promise.resolve();
+    await this.withPtyAttachLock(sessionKey, async () => {
+      // Create the terminal without starting its login: the program below
+      // is its first.
+      let session = this.ptySessions.get(sessionKey);
+      if (!session) {
+        session = await this.ensurePtySession(sessionKey, kernel, undefined, undefined, undefined);
+        session.supervised = true;
+        session.restartDelayMs = policy.initialRestartDelayMs;
+      }
+      if (session.restartTimer !== null) {
+        clearTimeout(session.restartTimer);
+        session.restartTimer = null;
+      }
+      if (!session.closed && session.pid > 0) {
+        // WHY: the process this replaces must not start the after-exit
+        // program when it ends; a new process generation makes its exit and
+        // output stale.
+        const pid = session.pid;
+        session.processGeneration++;
+        this.shellPids.delete(pid);
+        session.pid = 0;
+        session.closed = true;
+        await kernel.terminateProcess(pid).catch(() => {});
+      }
+      session.autologinConsumed = true;
+      // WHY: the command must be written after the new shell's first prompt,
+      // or that prompt would read as the command having already exited
+      // (`untilExit`, a dock action's progress). The terminal's history
+      // still ends in the previous shell's prompt, so wait for a fresh one.
+      const target = session;
+      freshPrompt = new Promise<void>((resolve) => {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        const timer = setTimeout(() => { off(); resolve(); }, 10_000);
+        const off = target.dataListeners.add((bytes) => {
+          buffer += decoder.decode(bytes, { stream: true });
+          if (ptyBufferEndsWithPrompt(buffer, prompt)) { clearTimeout(timer); off(); resolve(); }
+        });
+      });
+      await this.startPtyProgram(sessionKey, session, kernel, policy.initial, undefined, opts.executionBackend);
+      return session;
+    });
+    await freshPrompt;
+    // The login shell runs the command with exec: the program replaces it.
+    const { completion } = await this.startShellCommand(`exec ${command}`, opts.beforeWrite);
+    if (opts.untilExit) await completion;
   }
 
   injectPtyOutput(path: string, text: string): boolean {
@@ -2436,8 +2506,7 @@ export class LiveKernelHost implements KernelHost {
 
     if (!session) {
       session = {
-        executionBackend: launch?.executionBackend
-          ?? (sessionKey === "/dev/pts/0" ? policy?.machineTerminalExecutionBackend : undefined),
+        executionBackend: launch?.executionBackend,
         path: sessionKey,
         pid: 0,
         logicalGeneration: 1,
@@ -2488,6 +2557,8 @@ export class LiveKernelHost implements KernelHost {
     kernel: KernelLike,
     program: NonNullable<LiveKernelHostOptions["shell"]>,
     ownedJob?: { id: string; timeoutMs: number },
+    /** This start's backend, over the program's own (startMachineProgram). */
+    backendOverride?: "ordinary" | "memory-group",
   ): Promise<void> {
     const logicalGeneration = session.logicalGeneration;
     const processGeneration = ++session.processGeneration;
@@ -2495,7 +2566,7 @@ export class LiveKernelHost implements KernelHost {
     let exitPromise: Promise<number>;
     let runningBackend: "ordinary" | "memory-group" = "ordinary";
     if (program.programPath && kernel.spawnFromVfs) {
-      const executionBackend = session.executionBackend ?? program.executionBackend;
+      const executionBackend = session.executionBackend ?? backendOverride ?? program.executionBackend;
       const spawned = await kernel.spawnFromVfs(program.programPath, program.argv, {
         executionBackend,
         pty: true,
@@ -2511,7 +2582,7 @@ export class LiveKernelHost implements KernelHost {
       exitPromise = spawned.exit;
       runningBackend = executionBackend ?? "ordinary";
     } else {
-      if (ownedJob || session.executionBackend === "memory-group" || program.executionBackend === "memory-group") throw new Error("Owned or grouped terminals require VFS process-family support");
+      if (ownedJob || session.executionBackend === "memory-group" || backendOverride === "memory-group" || program.executionBackend === "memory-group") throw new Error("Owned or grouped terminals require VFS process-family support");
       if (!program.programBytes) {
         throw new Error(
           "LiveKernelHost.attachPty: the configured terminal program is VFS-only, " +
