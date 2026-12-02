@@ -73,8 +73,13 @@ const VERSION: i32 = 100;
 /// shaders.
 pub const STANDARD_DERIVATIVES: &str = "GL_OES_standard_derivatives";
 
+/// `GL_OES_EGL_image_external`: the `samplerExternalOES` type and its
+/// three texture lookups (slice 7 Task 1), which the translator emits as
+/// `sampler2D` (`emit::stage`).
+pub const EGL_IMAGE_EXTERNAL: &str = "GL_OES_EGL_image_external";
+
 /// The extensions `#extension` accepts by name.
-const SUPPORTED_EXTENSIONS: &[&str] = &[STANDARD_DERIVATIVES];
+const SUPPORTED_EXTENSIONS: &[&str] = &[STANDARD_DERIVATIVES, EGL_IMAGE_EXTERNAL];
 
 /// What preprocessing one compilation unit produced.
 #[derive(Clone, Debug)]
@@ -375,6 +380,9 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         predefine("GL_ES", vec![one], None);
         predefine("GL_FRAGMENT_PRECISION_HIGH", vec![one], None);
         predefine(STANDARD_DERIVATIVES, vec![one], None);
+        // GLSL ES 1.00 §3.4: each supported extension's name is a macro
+        // defined to 1.
+        predefine(EGL_IMAGE_EXTERNAL, vec![one], None);
         Self {
             lexer: Lexer::new(sources),
             diags,

@@ -615,7 +615,8 @@ impl Linker {
                     location += leaf.size;
                 }
                 let sampler = leaf.ty == crate::reflect::gl::SAMPLER_2D
-                    || leaf.ty == crate::reflect::gl::SAMPLER_CUBE;
+                    || leaf.ty == crate::reflect::gl::SAMPLER_CUBE
+                    || leaf.ty == crate::reflect::gl::SAMPLER_EXTERNAL_OES;
                 for (stage, used) in [in_vertex, in_fragment].into_iter().enumerate() {
                     if !used || var.builtin {
                         continue;

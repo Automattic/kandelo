@@ -595,6 +595,56 @@ fn standard_derivatives_extension() {
 }
 
 #[test]
+fn egl_image_external_extension() {
+    // GL_OES_EGL_image_external (slice 7 Task 1): `samplerExternalOES` is
+    // a type where the extension is enabled, with texture2D and the two
+    // texture2DProj, and lowp by default in both languages. WebGL 2 has
+    // no external textures: it is emitted as a sampler2D, with no
+    // directive.
+    let fs = |head: &str| {
+        format!(
+            "{head}precision mediump float;\nvarying vec2 v;\nuniform samplerExternalOES tex;\n\
+             void main() {{ gl_FragColor = texture2D(tex, v) + texture2DProj(tex, vec3(v, 1.0)) \
+             + texture2DProj(tex, vec4(v, 0.0, 1.0)); }}\n"
+        )
+    };
+    for behavior in ["enable", "require", "warn"] {
+        let head = format!("#extension GL_OES_EGL_image_external : {behavior}\n");
+        let c = compile(Stage::Fragment, &[&fs(&head)]);
+        assert!(c.ok(), "{behavior}: {}", c.log());
+    }
+    // Without it the word is an ordinary identifier: the declaration is a
+    // syntax error, and a shader may name a variable so.
+    assert!(!compile(Stage::Fragment, &[&fs("")]).ok());
+    let own = "precision mediump float;\nfloat samplerExternalOES = 1.0;\n\
+               void main() { gl_FragColor = vec4(samplerExternalOES); }\n";
+    assert!(compile(Stage::Fragment, &[own]).ok(), "{}", compile(Stage::Fragment, &[own]).log());
+    // The macro is defined to 1.
+    let macro_check = "#if GL_OES_EGL_image_external != 1\n#error\n#endif\n";
+    assert!(compile(Stage::Fragment, &[&format!("{macro_check}{FS}")]).ok());
+    // A default precision statement takes it; no bias or LOD forms exist.
+    let head = "#extension GL_OES_EGL_image_external : require\n";
+    let precision = format!("{head}precision highp samplerExternalOES;\nprecision mediump float;\n\
+                             uniform samplerExternalOES t;\nvoid main() {{ gl_FragColor = texture2D(t, vec2(0.0)); }}\n");
+    assert!(compile(Stage::Fragment, &[&precision]).ok());
+    let bias = format!("{head}precision mediump float;\nuniform samplerExternalOES t;\n\
+                        void main() {{ gl_FragColor = texture2D(t, vec2(0.0), 1.0); }}\n");
+    assert!(!compile(Stage::Fragment, &[&bias]).ok());
+    let v = "attribute vec2 p;\nvarying vec2 v;\nvoid main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }\n";
+    let e = emitted(v, &fs(head));
+    has(&e.fragment, "sampler2D");
+    lacks(&e.fragment, "samplerExternalOES");
+    lacks(&e.fragment, "#extension");
+    // Reflection names the extension's type.
+    let vs = shader(Stage::Vertex, v);
+    let fsc = shader(Stage::Fragment, &fs(head));
+    let p = link(LinkInput { vertex: &vs, fragment: &fsc, attrib_bindings: &[] });
+    assert!(p.ok(), "{}", p.log());
+    let tex = p.uniforms.iter().find(|u| u.name == "tex").expect("an active uniform");
+    assert_eq!(tex.ty, crate::reflect::gl::SAMPLER_EXTERNAL_OES);
+}
+
+#[test]
 fn emission_is_bounded_on_a_small_stack() {
     // Close to the deepest nesting the parser allows (each level is a
     // parenthesis and a unary operator), emitted on a 256 KiB stack.

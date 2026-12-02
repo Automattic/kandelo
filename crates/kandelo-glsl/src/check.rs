@@ -258,6 +258,8 @@ impl Checker<'_> {
         }
         self.scopes.set_builtin_precision(P::Sampler2D, Low);
         self.scopes.set_builtin_precision(P::SamplerCube, Low);
+        // GL_OES_EGL_image_external's changes to §4.5.3.
+        self.scopes.set_builtin_precision(P::SamplerExternal, Low);
 
         let vec4 = Type::basic(BasicType::Vec4);
         // §7.1, §7.2.
@@ -539,6 +541,7 @@ impl Checker<'_> {
                     TypeKind::Basic(BasicType::Int) => Some(PrecisionClass::Int),
                     TypeKind::Basic(BasicType::Sampler2D) => Some(PrecisionClass::Sampler2D),
                     TypeKind::Basic(BasicType::SamplerCube) => Some(PrecisionClass::SamplerCube),
+                    TypeKind::Basic(BasicType::SamplerExternalOes) => Some(PrecisionClass::SamplerExternal),
                     _ => None,
                 };
                 match class {

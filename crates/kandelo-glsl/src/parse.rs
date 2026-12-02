@@ -66,10 +66,26 @@ pub fn parse(
     symbols: Symbols,
     diags: &mut Diagnostics,
 ) -> Option<TranslationUnit> {
+    parse_with(stage, tokens, symbols, false, diags)
+}
+
+/// [`parse`], with GL_OES_EGL_image_external enabled or not: where it is,
+/// `samplerExternalOES` is a type keyword, and elsewhere an identifier,
+/// as Mesa's lexer treats it (the extension adds the keyword to §3.7
+/// only for shaders that enable it).
+pub fn parse_with(
+    stage: Stage,
+    tokens: Vec<Token>,
+    symbols: Symbols,
+    external_image: bool,
+    diags: &mut Diagnostics,
+) -> Option<TranslationUnit> {
     if !lex::check(&tokens, &symbols, diags) {
         return None;
     }
+    let external = if external_image { symbols.lookup("samplerExternalOES") } else { None };
     let mut parser = Parser {
+        external,
         tokens: &tokens,
         symbols: &symbols,
         diags,
@@ -99,6 +115,9 @@ type PResult<T> = Result<T, Abort>;
 
 struct Parser<'a, 'd> {
     tokens: &'a [Token],
+    /// `samplerExternalOES`'s symbol, when GL_OES_EGL_image_external is
+    /// enabled: its identifier is then the keyword.
+    external: Option<crate::symbol::Symbol>,
     symbols: &'a Symbols,
     diags: &'d mut Diagnostics,
     pos: usize,
@@ -129,6 +148,7 @@ fn is_basic_type(k: Keyword) -> Option<BasicType> {
         Keyword::Mat4 => BasicType::Mat4,
         Keyword::Sampler2D => BasicType::Sampler2D,
         Keyword::SamplerCube => BasicType::SamplerCube,
+        Keyword::SamplerExternalOes => BasicType::SamplerExternalOes,
         _ => return None,
     })
 }
@@ -138,7 +158,7 @@ fn is_basic_type(k: Keyword) -> Option<BasicType> {
 fn is_constructor(t: BasicType) -> bool {
     !matches!(
         t,
-        BasicType::Void | BasicType::Sampler2D | BasicType::SamplerCube
+        BasicType::Void | BasicType::Sampler2D | BasicType::SamplerCube | BasicType::SamplerExternalOes
     )
 }
 
@@ -215,7 +235,10 @@ impl Parser<'_, '_> {
     }
 
     fn peek_at(&self, ahead: usize) -> Option<Lexeme> {
-        self.tokens.get(self.pos + ahead).map(lex::classify)
+        self.tokens.get(self.pos + ahead).map(|t| match lex::classify(t) {
+            Lexeme::Identifier if Some(t.sym) == self.external => Lexeme::Keyword(Keyword::SamplerExternalOes),
+            other => other,
+        })
     }
 
     fn peek(&self) -> Option<Lexeme> {

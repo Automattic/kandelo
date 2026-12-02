@@ -217,6 +217,8 @@ pub enum BasicType {
     Mat4,
     Sampler2D,
     SamplerCube,
+    /// GL_OES_EGL_image_external.
+    SamplerExternalOes,
 }
 
 #[derive(Clone, Debug, PartialEq)]
