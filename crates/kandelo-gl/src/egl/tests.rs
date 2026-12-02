@@ -1736,3 +1736,39 @@ fn platform_base_ext_entry_points() {
     assert_eq!(e.drv.get_platform_display(&mut e.dev, surfaceless, NO_HANDLE, &bad), NO_HANDLE);
     assert_eq!(error(), EGL_BAD_ATTRIBUTE);
 }
+
+#[test]
+fn platform_base_ext_entry_point_bodies() {
+    // The exported bodies, over the process's driver (review M2): each
+    // walks its EGLint attribute list to EGL_NONE and hands it on. The
+    // surfaceless platform needs no device, so this runs natively; no
+    // test initializes the process's surfaceless display, so it stays
+    // uninitialized here.
+    let surfaceless = EGL_PLATFORM_SURFACELESS_MESA as EGLenum;
+    let null = core::ptr::null_mut();
+    let none = [EGL_NONE, EGL_WIDTH];
+    let display = unsafe { entry::eglGetPlatformDisplayEXT(surfaceless, null, none.as_ptr()) };
+    assert_eq!(display as usize, DISPLAY, "{{EGL_NONE}}, wlroots' list, is empty");
+    assert_eq!(error(), EGL_SUCCESS);
+    assert_eq!(unsafe { entry::eglGetPlatformDisplayEXT(surfaceless, null, core::ptr::null()) } as usize, DISPLAY);
+    // An attribute before EGL_NONE is read as one EGLint pair: the
+    // platform defines none, so it is EGL_BAD_ATTRIBUTE.
+    let one = [EGL_WIDTH, 1, EGL_NONE];
+    assert_eq!(unsafe { entry::eglGetPlatformDisplayEXT(surfaceless, null, one.as_ptr()) } as usize, NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_ATTRIBUTE);
+    // A platform EGL does not know is EGL_BAD_PARAMETER.
+    assert_eq!(unsafe { entry::eglGetPlatformDisplayEXT(0x1234, null, none.as_ptr()) } as usize, NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_PARAMETER);
+    // The surface forms reach the driver with their EGLint lists: on the
+    // uninitialized display both are EGL_NOT_INITIALIZED, and on a handle
+    // that is no display EGL_BAD_DISPLAY, before anything else.
+    let dpy = DISPLAY as *mut core::ffi::c_void;
+    let window = unsafe { entry::eglCreatePlatformWindowSurfaceEXT(dpy, null, null, one.as_ptr()) };
+    assert!(window.is_null());
+    assert_eq!(error(), EGL_NOT_INITIALIZED);
+    assert!(entry::eglCreatePlatformPixmapSurfaceEXT(dpy, null, null, one.as_ptr()).is_null());
+    assert_eq!(error(), EGL_NOT_INITIALIZED);
+    let bad = 7usize as *mut core::ffi::c_void;
+    assert!(unsafe { entry::eglCreatePlatformWindowSurfaceEXT(bad, null, null, none.as_ptr()) }.is_null());
+    assert_eq!(error(), EGL_BAD_DISPLAY);
+}
