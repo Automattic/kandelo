@@ -71,7 +71,7 @@ describe.skipIf(!available)("Meson and Ninja inside Kandelo (Node host, build im
     expect(setup).toMatch(/^Checking for size of "long" : 4 *$/m);
 
     // The executable has no .js suffix (Meson's Emscripten convention).
-    expect(read("calc-version.out")).toBe("calc 1.0 (wasm-posix wasm32, long is 4 bytes)\n");
+    expect(read("calc-version.out")).toBe("calc 1.0 (kandelo wasm32, long is 4 bytes)\n");
     expect(read("test.log")).toMatch(/^Ok: +3 *$/m);
     expect(read("test.log")).toMatch(/^Fail: +0 *$/m);
     expect(read("stage/usr/local/bin/calc").length).toBeGreaterThan(0);

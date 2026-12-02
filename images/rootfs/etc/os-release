@@ -1,4 +1,4 @@
-NAME="kandelo"
-ID=wasm-posix
-PRETTY_NAME="kandelo"
+NAME="Kandelo"
+ID=kandelo
+PRETTY_NAME="Kandelo"
 HOME_URL="https://github.com/Automattic/kandelo"

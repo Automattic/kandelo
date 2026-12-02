@@ -22548,33 +22548,96 @@ pub fn sys_umask(proc: &mut Process, mask: u32) -> u32 {
     old
 }
 
+/// Bytes in one `struct utsname` field, terminating NUL included.
+const UTSNAME_FIELD_LEN: usize = 65;
+
 /// uname — get system identification
+///
 /// Writes 5 null-terminated strings of 65 bytes each (325 bytes total):
-/// sysname, nodename, release, version, machine
-pub fn sys_uname(buf: &mut [u8]) -> Result<(), Errno> {
-    if buf.len() < 325 {
+/// sysname, nodename, release, version, machine, plus an empty domainname
+/// when the caller's buffer holds musl's 6-field (390-byte) layout.
+///
+/// WHY these values: each field reports a fact the kernel actually has, so
+/// portable software that branches on `uname` sees the real system rather
+/// than an imitation of Linux.
+/// - sysname is the operating system's name.
+/// - release identifies the interfaces this kernel serves, as
+///   `<program ABI>.<host adapter>-<extensions>` (see [`uname_release`]).
+///   Kandelo has no release numbering of its own; these three versions are
+///   what actually changes when the system a program runs on changes.
+/// - version spells the same three components out for people.
+/// - machine is the calling process's architecture: one kernel serves both
+///   wasm32 and wasm64 images, so it comes from the process's pointer width.
+/// nodename stays "localhost" until sethostname is implemented.
+pub fn sys_uname(buf: &mut [u8], pointer_width: u8) -> Result<(), Errno> {
+    if buf.len() < 5 * UTSNAME_FIELD_LEN {
         return Err(Errno::EINVAL);
     }
     // Zero out buffer (up to 6 fields for _GNU_SOURCE domainname)
-    let fill_len = buf.len().min(390);
+    let fill_len = buf.len().min(6 * UTSNAME_FIELD_LEN);
     for b in buf[..fill_len].iter_mut() {
         *b = 0;
     }
+    let extensions = uname_extension_digest(
+        wasm_posix_shared::program_extensions::EXTENSIONS
+            .iter()
+            .map(|(module, _)| *module),
+    );
+    let release = uname_release(
+        wasm_posix_shared::ABI_VERSION,
+        wasm_posix_shared::abi::HOST_ADAPTER_VERSION,
+        extensions,
+    );
+    let version = alloc::format!(
+        "ABI {}, host adapter {}, extensions {:08x}",
+        wasm_posix_shared::ABI_VERSION,
+        wasm_posix_shared::abi::HOST_ADAPTER_VERSION,
+        extensions,
+    );
+    let machine: &[u8] = if pointer_width == 8 { b"wasm64" } else { b"wasm32" };
     let fields: [&[u8]; 6] = [
-        b"wasm-posix", // sysname
-        b"localhost",  // nodename
-        b"1.0.0",      // release
-        b"kandelo",    // version
-        b"wasm32",     // machine
-        b"",           // domainname (empty)
+        b"Kandelo",         // sysname
+        b"localhost",       // nodename
+        release.as_bytes(), // release
+        version.as_bytes(), // version
+        machine,            // machine
+        b"",                // domainname (empty)
     ];
-    let num_fields = if buf.len() >= 390 { 6 } else { 5 };
+    let num_fields = if buf.len() >= 6 * UTSNAME_FIELD_LEN { 6 } else { 5 };
     for (i, field) in fields[..num_fields].iter().enumerate() {
-        let offset = i * 65;
-        let len = field.len().min(64);
+        let offset = i * UTSNAME_FIELD_LEN;
+        let len = field.len().min(UTSNAME_FIELD_LEN - 1);
         buf[offset..offset + len].copy_from_slice(&field[..len]);
     }
     Ok(())
+}
+
+/// The `uname` release: `<program ABI>.<host adapter>-<extensions>`, e.g.
+/// `56.44-0123abcd`. The leading `major.minor` stays numeric so scripts that
+/// split a release on dots keep working.
+fn uname_release(abi: u32, host_adapter: u32, extensions: u32) -> alloc::string::String {
+    alloc::format!("{abi}.{host_adapter}-{extensions:08x}")
+}
+
+/// Identifies the set of program extensions the kernel serves.
+///
+/// WHY a digest: each extension is versioned by its own module name
+/// (`kandelo.klog.v1`, ...) and there is no set-wide version, while the
+/// names together already outgrow a 64-byte `uname` field. FNV-1a (32-bit)
+/// over the module names, sorted and each followed by a newline, gives a
+/// fixed-width value that changes whenever an extension is added, removed or
+/// re-versioned, and that anyone can recompute from the list.
+fn uname_extension_digest<'a>(modules: impl Iterator<Item = &'a str>) -> u32 {
+    let mut modules: Vec<&str> = modules.collect();
+    modules.sort_unstable();
+    let mut hash: u32 = 0x811c_9dc5;
+    for module in modules {
+        for &byte in module.as_bytes().iter().chain(b"\n") {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+    }
+    hash
 }
 
 /// sysconf — get configurable system variables
@@ -41194,21 +41257,62 @@ mod tests {
     #[test]
     fn test_uname_returns_fields() {
         let mut buf = [0u8; 325];
-        let result = sys_uname(&mut buf);
+        let result = sys_uname(&mut buf, 4);
         assert!(result.is_ok());
-        // sysname at offset 0
-        assert_eq!(&buf[0..10], b"wasm-posix");
-        assert_eq!(buf[10], 0); // null terminated
-                                // nodename at offset 65
-        assert_eq!(&buf[65..74], b"localhost");
-        // machine at offset 260
-        assert_eq!(&buf[260..266], b"wasm32");
+        let field = |i: usize| {
+            let f = &buf[i * 65..(i + 1) * 65];
+            let end = f.iter().position(|&b| b == 0).expect("NUL-terminated");
+            core::str::from_utf8(&f[..end]).unwrap().to_owned()
+        };
+        let abi = wasm_posix_shared::ABI_VERSION;
+        let host = wasm_posix_shared::abi::HOST_ADAPTER_VERSION;
+        let extensions = uname_extension_digest(
+            wasm_posix_shared::program_extensions::EXTENSIONS.iter().map(|(m, _)| *m),
+        );
+        assert_eq!(field(0), "Kandelo");
+        assert_eq!(field(1), "localhost");
+        assert_eq!(field(2), alloc::format!("{abi}.{host}-{extensions:08x}"));
+        assert_eq!(
+            field(3),
+            alloc::format!("ABI {abi}, host adapter {host}, extensions {extensions:08x}")
+        );
+        assert_eq!(field(4), "wasm32");
+        // Every field fits without truncation.
+        assert!(field(3).len() < 65);
+    }
+
+    #[test]
+    fn test_uname_extension_digest_tracks_the_set_not_its_order() {
+        let base = ["kandelo.stack.v1", "kandelo.klog.v1"];
+        let digest = uname_extension_digest(base.iter().copied());
+        // FNV-1a 32 over "kandelo.klog.v1\nkandelo.stack.v1\n".
+        let mut expected: u32 = 0x811c_9dc5;
+        for &b in b"kandelo.klog.v1\nkandelo.stack.v1\n" {
+            expected = (expected ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        }
+        assert_eq!(digest, expected);
+        assert_eq!(uname_extension_digest(base.iter().rev().copied()), digest);
+        assert_ne!(
+            uname_extension_digest(["kandelo.stack.v1", "kandelo.klog.v2"].into_iter()),
+            digest
+        );
+        assert_ne!(uname_extension_digest(["kandelo.stack.v1"].into_iter()), digest);
+        assert_eq!(uname_release(56, 44, 0xabc), "56.44-00000abc");
+    }
+
+    #[test]
+    fn test_uname_machine_follows_process_pointer_width() {
+        let mut buf = [0xffu8; 390];
+        sys_uname(&mut buf, 8).unwrap();
+        assert_eq!(&buf[260..267], b"wasm64\0");
+        // The 6-field layout gets an empty, NUL-filled domainname.
+        assert!(buf[325..390].iter().all(|&b| b == 0));
     }
 
     #[test]
     fn test_uname_buffer_too_small() {
         let mut buf = [0u8; 100];
-        let result = sys_uname(&mut buf);
+        let result = sys_uname(&mut buf, 4);
         assert_eq!(result, Err(Errno::EINVAL));
     }
 

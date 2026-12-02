@@ -10,13 +10,13 @@ archive at `/usr/`; the build image holds them resident
 
 ## Platform identity
 
-Inside Kandelo, `uname` reports sysname `wasm-posix` and version `kandelo`.
-Upstream CMake would take `wasm-posix` as `CMAKE_SYSTEM_NAME`, find no
-platform module and fall back to generic defaults that assume shared
-libraries work. `patches/0001-kandelo-platform.patch` names the machine
-`Kandelo`, the name cross builds already use (`sdk/cmake/`), takes
-`CMAKE_SYSTEM_PROCESSOR` from `uname -m` (`wasm32`), and adds
-`Modules/Platform/Kandelo.cmake` for native builds:
+Inside Kandelo, `uname` reports the sysname `Kandelo`, which CMake takes
+as `CMAKE_SYSTEM_NAME`: the name cross builds already use (`sdk/cmake/`).
+Upstream CMake has no platform module for it and would fall back to
+generic defaults that assume shared libraries work.
+`patches/0001-kandelo-platform.patch` takes `CMAKE_SYSTEM_PROCESSOR` from
+`uname -m` (`wasm32`) and adds `Modules/Platform/Kandelo.cmake` for native
+builds:
 
 - **Modules, not shared libraries.** A Kandelo executable cannot be
   linked against a shared library, but its `dlopen` loads the side

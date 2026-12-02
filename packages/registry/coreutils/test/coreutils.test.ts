@@ -219,12 +219,19 @@ describe.skipIf(!hasCoreutils)("GNU coreutils", () => {
       expect(result.exitCode).toBe(0);
       return result.stdout.trim();
     };
-    expect(await uname("-s")).toBe("wasm-posix");
+    expect(await uname("-s")).toBe("Kandelo");
     expect(await uname("-o")).toBe("Kandelo");
+    // <program ABI>.<host adapter>-<extension-set digest>, and the same
+    // three spelled out.
+    const release = await uname("-r");
+    const version = await uname("-v");
+    const [, abi, host, extensions] = release.match(/^(\d+)\.(\d+)-([0-9a-f]{8})$/) ?? [];
+    expect(abi, release).toBeDefined();
+    expect(version).toBe(`ABI ${abi}, host adapter ${host}, extensions ${extensions}`);
     // sysname nodename release version machine, then the OS; -a omits
     // the processor and hardware platform because both are "unknown".
     expect(await uname("-a")).toBe(
-      "wasm-posix localhost 1.0.0 kandelo wasm32 Kandelo",
+      `Kandelo localhost ${release} ${version} wasm32 Kandelo`,
     );
   }, 60_000);
 
