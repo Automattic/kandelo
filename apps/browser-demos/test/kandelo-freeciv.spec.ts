@@ -110,8 +110,12 @@ async function gotoMachine(...args: Parameters<typeof gotoDefaultMachine>) {
   // With no display owner the Demo tab is correctly unavailable. Relaunch
   // from the real shell rather than trying to open the old preview's controls.
   // This second terminal also verifies relaunches follow the actual display
-  // owner instead of assuming the primary terminal owns every game.
-  await page.keyboard.insertText("/usr/bin/freeciv");
+  // owner instead of assuming the primary terminal owns every game. It is
+  // an ordinary terminal on a kgpu display machine (maintainer ruling
+  // 2026-12-02), where the client's GL needs a memory group, so it asks the
+  // page for a grouped display terminal, the way the driver's diagnostic
+  // tells a user to.
+  await page.keyboard.insertText("kandelo-page-terminal --display=kms /usr/bin/freeciv");
   await page.keyboard.press("Enter");
   await expect(canvas(page)).toBeVisible({ timeout: 60_000 });
   // Dispatch completion can leave the previous menu on screen. Observe
