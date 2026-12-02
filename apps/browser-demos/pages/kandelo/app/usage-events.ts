@@ -52,7 +52,8 @@ export function classifyEntry(facts: PageLoadFacts): PageEntry {
 export function engineOf(userAgent: string): "blink" | "webkit" | "gecko" | "other" {
   if (/\bFirefox\//.test(userAgent) && !/\bSeamonkey\//.test(userAgent)) return "gecko";
   // iOS browsers are WebKit whatever their brand; their UAs omit "Chrome/".
-  if (/\b(?:Chrome|Chromium|Edg)\//.test(userAgent)) return "blink";
+  // Headless Chromium reports "HeadlessChrome/".
+  if (/(?:Chrome|Chromium|Edg)\//.test(userAgent)) return "blink";
   if (/\bAppleWebKit\//.test(userAgent)) return "webkit";
   return "other";
 }
@@ -302,9 +303,15 @@ export function trackBoots(host: KernelHost): () => void {
     // showBootError clears progress before reporting the error; keep the last.
     if (!activeBoot || !progress) return;
     activeBoot.progress = progress;
+    // A new computer downloads its image and then mounts its saved
+    // filesystem; only a boot with no download opened an existing one.
     if (progress.phase === "image" && progress.unit === "bytes") {
-      activeBoot.imageOperation = progress.operation ?? activeBoot.imageOperation;
-      activeBoot.imageBytes = progress.total ?? progress.completed;
+      if ((progress.operation ?? "download") === "download") {
+        activeBoot.imageOperation = "download";
+        activeBoot.imageBytes = progress.total ?? progress.completed;
+      } else {
+        activeBoot.imageOperation ??= "mount";
+      }
     }
   });
   const offLazy = host.subscribeLazyDownloads?.(event => {

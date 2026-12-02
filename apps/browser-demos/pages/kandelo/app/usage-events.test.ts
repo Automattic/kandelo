@@ -44,6 +44,7 @@ test("browser engine and device classes", () => {
   assert.equal(engineOf(safari), "webkit");
   assert.equal(engineOf(iosChrome), "webkit");
   assert.equal(engineOf(firefox), "gecko");
+  assert.equal(engineOf("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0 Safari/537.36"), "blink");
   assert.equal(engineOf("curl/8.0"), "other");
   assert.equal(deviceOf(iosChrome, 5), "mobile");
   assert.equal(deviceOf(safari, 5), "mobile", "iPadOS identifies as a Mac with touch");
@@ -128,6 +129,8 @@ test("boots, computers and their template are counted from host state", () => {
   noteComputerCreated("page_load", { retention: "temporary", descriptor: { mounts: [{ path: "/", source: "image" }, { path: "/tmp", source: "scratch" }, { path: "/x", source: "image" }] } as never });
   h.progress({ phase: "image", label: "", completed: 50_000_000, total: 60_000_000, unit: "bytes", status: "loading", operation: "download" });
   noteBootImage("browser-wordpress", "https://kandelo.example/wordpress.vfs.zst");
+  // The new computer's saved filesystem is mounted after the download.
+  h.progress({ phase: "image", label: "", completed: 0, unit: "bytes", status: "complete", operation: "mount" });
   h.progress(null);
   h.setStatus("running");
   assert.equal(builtInIdOrCustom("nginx"), "nginx", "a built-in computer's IDs are reported");
