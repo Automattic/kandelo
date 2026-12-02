@@ -1752,6 +1752,13 @@ fn platform_base_ext_entry_point_bodies() {
     assert_eq!(display as usize, DISPLAY, "{{EGL_NONE}}, wlroots' list, is empty");
     assert_eq!(error(), EGL_SUCCESS);
     assert_eq!(unsafe { entry::eglGetPlatformDisplayEXT(surfaceless, null, core::ptr::null()) } as usize, DISPLAY);
+    // Slice 7 Task 2 review M4: the walk stops at the EGLint EGL_NONE
+    // whatever follows it. A walk at EGLAttrib width would read the word
+    // after EGL_NONE into the first attribute natively (64-bit EGLAttrib);
+    // a non-zero word there makes such a walk fail every time.
+    let garbage_after = [EGL_NONE, 0xdead_beef_u32 as EGLint];
+    assert_eq!(unsafe { entry::eglGetPlatformDisplayEXT(surfaceless, null, garbage_after.as_ptr()) } as usize, DISPLAY);
+    assert_eq!(error(), EGL_SUCCESS);
     // An attribute before EGL_NONE is read as one EGLint pair: the
     // platform defines none, so it is EGL_BAD_ATTRIBUTE.
     let one = [EGL_WIDTH, 1, EGL_NONE];
