@@ -8983,20 +8983,27 @@ and `ImageBitmap` effects only.
   pane's stats with `kmsAttachStats` and always forwards the pane's size,
   which the boot waits for as a `kms-gl-scanout` boot does. Replacing,
   detaching or halting the kernel detaches the sink and closes the port.
-  The machine's own terminal (`/dev/pts/0`), which runs the machine's
-  command and its dock actions, is grouped, before and after its shell
-  exits, and every KMS launch there is grouped (`launchBackendOnMachine`:
-  Activities, package sessions and `kandelo-page-terminal --display=kms`
-  requests; a dock action refuses a terminal that is not grouped). Every
-  other terminal is ordinary (maintainer ruling 2026-12-02, revising H6,
-  which grouped every terminal): a grouped terminal can exec only programs
-  with a grouped output, so `find`, `less`, `tar` and most other packages
-  failed there with `ENOEXEC`. A GL program typed in an ordinary terminal
+  Every terminal is ordinary, including the one a user lands in after the
+  machine's command exits (maintainer ruling 2026-12-02, revising H6, which
+  grouped the terminals: a grouped terminal can exec only programs with a
+  grouped output, so `find`, `less`, `tar` and most other packages failed
+  there with `ENOEXEC`). The machine's command and its dock actions start
+  grouped in their own right instead: `KernelHost.startMachineProgram`
+  spawns the machine terminal's login shell with the memory-group backend
+  and has it `exec` the command, so no shell stays behind the program, and
+  when the program exits the terminal's after-exit program, on a display
+  machine the same automatic login as a new terminal's, starts ordinary
+  (`applyMachineTerminalBackend`). A dock action on the machine terminal
+  stops the display's owner and starts its command that way, ending the
+  shell left there if the program had already exited. Every other KMS
+  launch is grouped too (`launchBackendOnMachine`: Activities, package
+  sessions and `kandelo-page-terminal --display=kms` requests, each in a
+  grouped terminal of its own; a dock action on such a terminal refuses
+  one that is not grouped). A GL program typed in an ordinary terminal
   fails `eglInitialize` with the driver's one `EOPNOTSUPP` line, which
   names the dock and `kandelo-page-terminal --display=kms COMMAND` as the
-  ways to start it grouped (`TerminalSessionPolicy.machineTerminalExecutionBackend`,
-  `applyMachineTerminalBackend`). Slice 7 is to let an exec of a GL
-  program join a group by itself. A framebuffer
+  ways to start it grouped. Slice 7 is to let an exec of a GL program join
+  a group by itself. A framebuffer
   (`/dev/fb0`) launch uses no GL and stays ordinary: fbdoom, DOSBox, the
   retro emulators and FFmpeg's fbdev output have no grouped output, and a
   grouped exec of them fails with `ENOEXEC` (slice 6 review I2). The
@@ -10268,11 +10275,13 @@ develop merge
   line and exits (`activity-launcher.spec.ts`, Firefox, WebKit and
   Chromium).
 - **Ordinary terminals on a display machine cannot start GL programs.**
-  Only the machine's own terminal is grouped (maintainer ruling
-  2026-12-02). A GL program typed in any other terminal fails
-  `eglInitialize` with the driver's `EOPNOTSUPP` line, which names the
-  dock and `kandelo-page-terminal --display=kms COMMAND`. Slice 7 is to let
-  an exec of a GL program join a group by itself.
+  Every terminal of a display machine is ordinary, including the one left
+  after the machine's command exits (maintainer ruling 2026-12-02). A GL
+  program typed there fails `eglInitialize` with the driver's `EOPNOTSUPP`
+  line, which names the dock and `kandelo-page-terminal --display=kms
+  COMMAND`. Slice 7 is to let an exec of a GL program join a group by
+  itself. A dock action on the machine terminal ends the shell left there
+  after the program exited before it starts its command.
 - **A display machine's footprint is not budgeted (Open decision 7).** A
   display machine adds the executor's 16 MiB declared ceiling, a WebGL 2
   context in the GPU worker and at most one unacknowledged ImageBitmap in

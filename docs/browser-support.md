@@ -861,8 +861,9 @@ whose programs run grouped on the Rust driver. On Playwright headless
 Firefox 155, WebKit 26.6 and Chromium 153 against the canonical products,
 each boots, presents through the sink, takes one input it acts on and
 retires its GPU worker at a machine switch, and a framebuffer Activity
-runs on the modeset computer (`kandelo-kgpu-demos.spec.ts`, 5 of 5 on
-each engine); the ScummVM dock fetches and starts Mystery House and
+runs on the modeset computer, and the shell left after the Freeciv
+client quits is ordinary (`kandelo-kgpu-demos.spec.ts`, 6 of 6 on each
+engine); the ScummVM dock fetches and starts Mystery House and
 Beneath a Steel Sky on each engine; and the browser-memory gate's machine
 switch boots the Freeciv computer four times on each, retiring its GPU
 worker each time (on WebKit, which lists no nested workers, inferred from

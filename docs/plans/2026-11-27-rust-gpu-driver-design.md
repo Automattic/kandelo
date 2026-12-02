@@ -523,12 +523,14 @@ reviewed series.
      group. The session attaches the display sink to the KMS pane's
      canvas. Every KMS launch on a display machine is grouped and every
      framebuffer launch ordinary (slice review I2 narrowed H6's "every
-     display-bound launch"). Only the machine's own terminal, which runs
-     its command and dock actions, is grouped; every other terminal is
-     ordinary, and a GL program typed there fails with the driver's one
-     diagnostic naming the dock and `kandelo-page-terminal --display=kms`
-     (maintainer ruling 2026-12-02, revising H6, after `find` failed with
-     `ENOEXEC` in a grouped terminal). Activities do not cross machine
+     display-bound launch"). Every terminal is ordinary, including the
+     one a user lands in after the machine's command exits; the command
+     and the dock actions start grouped in their own right
+     (`startMachineProgram`: a grouped login shell that execs them), and a
+     GL program typed in a terminal fails with the driver's one diagnostic
+     naming the dock and `kandelo-page-terminal --display=kms` (maintainer
+     ruling 2026-12-02, revising H6, after `find` failed with `ENOEXEC` in
+     a grouped terminal). Activities do not cross machine
      kinds.
      The four profiles became display machines with no user-facing
      choice (Open decision 5); the ScummVM computer runs
@@ -580,7 +582,8 @@ reviewed series.
      passed (18 of 18 Playwright tests), with the GPU worker retired at
      every Freeciv switch. The smoke (each computer presents, acts on an
      input and retires its GPU worker; a framebuffer Activity on a display
-     machine) passed 5 of 5 on each engine
+     machine; after the terminal change, the ordinary shell after Freeciv
+     quits) passed on each engine, 6 of 6
      ([conformance](../graphics/kgpu-conformance.md),
      [smoke note](../measurements/2026-12-01-kgpu-demos-smoke.md)).
 7. **Bring-up** of Sway+Foot, ScummVM, Freeciv, SDL2 and modeset in Firefox,
@@ -614,9 +617,9 @@ reviewed series.
      because the program never drew. Which driver diagnostic ends them
      was not captured.
    - **A GL program exec'd from an ordinary terminal joins no group.** On
-     a display machine only the machine's own terminal is grouped; slice
-     7 is to let an exec of a GL program join the machine's group by
-     itself, so a user can start one from any terminal.
+     a display machine every terminal is ordinary; slice 7 is to let an
+     exec of a GL program join the machine's group by itself, so a user can
+     start one from any terminal.
    - **Open decision 10, for the maintainer:** GL programs outside the
      design's list (LÖVE, part of the browser-memory cycle; `ffplay`; the
      retro emulators; the plugin `scummvm`; `labwc`; `gtk3`;

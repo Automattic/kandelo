@@ -213,9 +213,12 @@ the canvas-fit case at 1x and 2x (row 3). Three other failures were new:
   failed with `Exec format error`. H6 had made every terminal of a
   display machine grouped, and a grouped terminal can exec only programs
   with a grouped output (`findutils` has none). The maintainer ruled
-  (2026-12-02) that only the machine's own terminal, which runs its
-  command and dock actions, stays grouped and every other terminal is
-  ordinary (`d778e40c50`); the case then passed on all three engines.
+  (2026-12-02) that every terminal is ordinary, including the one a user
+  lands in after the machine's command exits, and that the command and
+  the dock actions start grouped in their own right. A first version
+  (`d778e40c50`, only the machine terminal grouped) made the case pass on
+  all three engines; the final one (`startMachineProgram`) is checked by
+  the reruns under "After the ordinary-terminal change".
   `kandelo-freeciv.spec.ts`'s setup relaunched the client by typing
   `/usr/bin/freeciv` in such a second terminal; it now asks for a grouped
   display terminal with `kandelo-page-terminal --display=kms`, as the
@@ -279,3 +282,38 @@ shot shows the next computer's boot log. Every computer's status line
 named the kgpu presenter. SDL2 exited at the Escape the script sends to
 release pointer lock before switching, which is the program's own Escape
 handling.
+
+### After the ordinary-terminal change (`4ecd9d59b6`)
+
+Every terminal of a display machine is ordinary, and the machine's
+command and dock actions start grouped in their own right
+(`KernelHost.startMachineProgram`). Rerun on the canonical products
+through Playwright's dev server, one run at a time. Logs:
+`.context/s6t9/pw6/` and `pw7/`.
+
+| Check | Firefox | WebKit | Chromium |
+|---|---|---|---|
+| Smoke with the new case, below | 6/6 | 6/6 | 6/6 |
+| `kandelo-sdl2.spec.ts` and `kandelo-modeset.spec.ts` without `@slow` | 3/3 (1 Chromium-only skip) | – | – |
+| ScummVM `Beneath a Steel Sky` (`@slow`) | 1/1 | – | – |
+| `kandelo-scummvm.spec.ts` without `@slow` | 3/3 | – | – |
+| `kandelo-freeciv.spec.ts` | 1 pass / 2 fail / 33 skip (the two `quit the main menu` cases, row 1) | – | – |
+| `activity-launcher.spec.ts` | 6/6 | – | – |
+| `image-families.spec.ts`, modeset on the nginx computer (expects the diagnostic) | 1/1 | – | – |
+| `Freeciv at 1x … quitting returns focus …` | – | – | 1/1 |
+
+The new smoke case quits the Freeciv client with an aimed click. It
+lands in the machine terminal's new, ordinary shell, where `find
+/usr/share -maxdepth 1` succeeds, and `freeciv` typed there prints the
+driver's one `EOPNOTSUPP` line naming the dock and `kandelo-page-terminal
+--display=kms COMMAND`, with no display owner. The terminal showed the
+sequence: `exec /usr/bin/freeciv-play`, the client's output, then the
+automatic login of the shell after it.
+
+The first rerun of `kandelo-sdl2.spec.ts` failed its check that the boot
+log says `/usr/bin/sdl2 exited`: the boot path logged the command when it
+was written. `startMachineProgram`'s `untilExit` now waits for the shell
+after the program, and the case passes. One Firefox smoke run's Freeciv
+case timed out switching to a shell computer from the Library (the
+computer never changed in 240 s); the next two runs passed, and the
+cause was not found.
