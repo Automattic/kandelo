@@ -65,9 +65,13 @@ or page errors.
 Other checks run with this tree: `kgpu-egl-float.spec.ts` (an RGBA16F draw
 keeps 2, -1, 0.5 and 3; RGBA8 clamps) passes on all three engines.
 `kgpu-crossing-bench.spec.ts` on Firefox: the draw-cost and fence-latency
-benches pass; the per-call bench loses its context at its setup submit with
-`EPROTO` and no executor diagnostic (not investigated; it is a measurement
-spec, not a program).
+benches pass; the per-call bench lost its context at its setup submit with
+`EPROTO` and no executor diagnostic. Slice 6 Task 5 found the cause: the
+bench's timed stream held 20,001 records, over the executor's 16,384-record
+cap, so planning refused it before the run. The executor now names a
+refusal made before the run (`18a8ef0038`), and the bench reads the cap
+from the generated `kgpu_stream.h` and stays under it (`a8cba7b05f`); the
+bench passes on Firefox.
 
 ## Existing demo specs
 
