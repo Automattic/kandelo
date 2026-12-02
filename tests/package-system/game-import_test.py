@@ -31,14 +31,20 @@ class ImportTests(unittest.TestCase):
         command = "scummvm 'Imported game'"
         with patch.object(game.subprocess, 'run') as run:
             run.return_value.returncode = 0
-            self.assertTrue(game.request_terminal(command, True))
+            self.assertTrue(game.request_terminal(command, 'framebuffer'))
             run.assert_called_once_with([
                 '/usr/bin/kandelo-page-terminal', '--title', 'Imported games',
-                '--display', command,
+                '--display=framebuffer', command,
+            ])
+            run.reset_mock()
+            self.assertTrue(game.request_terminal(command, 'kms'))
+            run.assert_called_once_with([
+                '/usr/bin/kandelo-page-terminal', '--title', 'Imported games',
+                '--display=kms', command,
             ])
             run.reset_mock()
             run.return_value.returncode = 1
-            self.assertFalse(game.request_terminal(command, False))
+            self.assertFalse(game.request_terminal(command, None))
             run.assert_called_once_with([
                 '/usr/bin/kandelo-page-terminal', '--title', 'Imported games',
                 command,
@@ -154,16 +160,24 @@ class ImportTests(unittest.TestCase):
                 return game.subprocess.CompletedProcess(argv, 0, 'nes\n', '')
             (metadata / 'scummvm.ini').write_text('[known-game]\ngameid=known\npath=' + str(root) + '\ndescription=Known title\n')
             return game.subprocess.CompletedProcess(argv, 0, '', '')
-        choices = game.detect(root, metadata, run, available=lambda _path: True)
+        choices = game.detect(root, metadata, run, available=lambda _path: True, prefer=[])
         # The plugin engine first (Task 4 review I3): it renders on the
         # shell, DOS and retro computers, which are not display machines.
         self.assertEqual([c['argv'][0] for c in choices],
                          ['/usr/bin/dos-play', '/usr/bin/retro-run', '/usr/bin/scummvm'])
+        self.assertEqual([c['display'] for c in choices], ['framebuffer'] * 3)
         self.assertEqual(calls[1][0], '/usr/libexec/scummvm')
         # Without it, the static engine.
         calls.clear()
-        static = game.detect(root, metadata, run, available=lambda path: not path.endswith('/scummvm'))
+        static = game.detect(root, metadata, run, available=lambda path: not path.endswith('/scummvm'), prefer=[])
         self.assertEqual(static[-1]['argv'][0], '/usr/bin/scummvm-static')
+        self.assertEqual(calls[1][0], '/usr/libexec/scummvm-static')
+        # A profile that prefers the static engine gets it with both
+        # installed, on the KMS display (slice 6 review I3).
+        calls.clear()
+        preferred = game.detect(root, metadata, run, available=lambda _path: True, prefer=['scummvm-static'])
+        self.assertEqual(preferred[-1]['argv'][0], '/usr/bin/scummvm-static')
+        self.assertEqual(preferred[-1]['display'], 'kms')
         self.assertEqual(calls[1][0], '/usr/libexec/scummvm-static')
         self.assertIn('--identify', calls[0])
         self.assertIn('--recursive', calls[1])
@@ -197,21 +211,43 @@ class ImportTests(unittest.TestCase):
         argv = ['/usr/bin/dos-play', "/home/player/game's $(touch bad)/play.exe"]
         self.assertEqual(game.shlex.split(game.command_for({'argv': argv})), ['dos-play', argv[1]])
         source = self.archive([('PLAY.EXE', mz())])
-        choices = [{'label': 'DOS', 'argv': argv, 'choice': False},
-                   {'label': 'ROM', 'argv': ['retro-run', '/a'], 'choice': False}]
+        choices = [{'label': 'DOS', 'argv': argv, 'choice': False, 'display': 'framebuffer'},
+                   {'label': 'ROM', 'argv': ['retro-run', '/a'], 'choice': False, 'display': 'framebuffer'}]
+        static = {'label': 'ScummVM: x', 'argv': ['/usr/bin/scummvm-static', 'x'], 'choice': False, 'display': 'kms'}
         with patch.dict(os.environ, {'XDG_DATA_HOME': str(self.root / 'data')}), patch.object(game, 'status'):
             with patch.object(game, 'detect', return_value=choices), patch.object(game, 'request_terminal', return_value=True) as request:
                 self.assertEqual(game.main(['exchange', str(source)]), 0)
-                self.assertFalse(request.call_args.args[1])
+                self.assertIsNone(request.call_args.args[1])
                 self.assertTrue(request.call_args.args[0].startswith('game-play '))
             with patch.object(game, 'detect', return_value=choices[:1]), patch.object(game, 'request_terminal', return_value=True) as request:
                 self.assertEqual(game.main(['exchange', str(source)]), 0)
-                self.assertTrue(request.call_args.args[1])
+                self.assertEqual(request.call_args.args[1], 'framebuffer')
                 self.assertEqual(game.shlex.split(request.call_args.args[0]), ['dos-play', argv[1]])
+            # The static engine's terminal asks for the KMS display, which a
+            # display machine starts grouped.
+            with patch.object(game, 'detect', return_value=[static]), patch.object(game, 'request_terminal', return_value=True) as request:
+                self.assertEqual(game.main(['exchange', str(source)]), 0)
+                self.assertEqual(request.call_args.args, ('scummvm-static x', 'kms'))
 
     def test_missing_page_terminal_is_a_refusal_not_a_crash(self):
         with patch.object(game.subprocess, 'run', side_effect=FileNotFoundError):
-            self.assertFalse(game.request_terminal('dos-play /a', True))
+            self.assertFalse(game.request_terminal('dos-play /a', 'framebuffer'))
+
+    def test_the_booted_profile_names_the_preferred_engines(self):
+        config, profile = self.root / 'demo.json', self.root / 'profile'
+        config.write_text('{"version": 1, "profiles": {"shell": {}, "scummvm": {"exchange": '
+                          '{"label": "Load game data", "prefer": ["scummvm-static"]}}}}')
+        # No recorded profile (the Node host, an older image): no preference.
+        self.assertEqual(game.preferred_engines(config, profile), [])
+        profile.write_text('scummvm\n')
+        self.assertEqual(game.preferred_engines(config, profile), ['scummvm-static'])
+        profile.write_text('shell\n')
+        self.assertEqual(game.preferred_engines(config, profile), [])
+        # A profile the image does not have is a broken machine, not a
+        # reason to guess.
+        profile.write_text('missing\n')
+        with self.assertRaises(game.ImportRejected):
+            game.preferred_engines(config, profile)
 
     def test_directory_detection_reuses_one_metadata_directory(self):
         games = self.root / 'games'

@@ -24,11 +24,16 @@ export interface TerminalRequest {
   /** The terminal tab's label. */
   readonly title: string;
   /**
-   * The command draws on the framebuffer: whatever holds the display is
-   * stopped first and the display view is brought forward, as for a
-   * graphical activity.
+   * The command draws on a display: whatever holds the display is stopped
+   * first and the display view is brought forward, as for a graphical
+   * activity. "framebuffer" is `/dev/fb0` (and, on a computer that is not
+   * a kgpu display machine, an old-stack KMS program, whose pane the page
+   * shows once it takes the display). "kms" is the KMS display of a
+   * computer that has one: on a kgpu display machine the command runs in a
+   * memory group, as a kgpu program must (Rust GPU slice 6 ruling H6), and
+   * a computer without a KMS display refuses it.
    */
-  readonly display?: "framebuffer";
+  readonly display?: "framebuffer" | "kms";
 }
 
 /** Why a request was refused, in words the user can be shown. */
@@ -79,12 +84,12 @@ export function parseTerminalRequest(bytes: Uint8Array): TerminalRequest {
   }
   const label = [...text(record.title, "title")];
   const title = label.length > MAX_TITLE_LENGTH ? `${label.slice(0, MAX_TITLE_LENGTH - 1).join("")}…` : label.join("");
-  if (record.display !== undefined && record.display !== "framebuffer") {
+  if (record.display !== undefined && record.display !== "framebuffer" && record.display !== "kms") {
     throw new InvalidTerminalRequestError(`the request names an unknown display "${String(record.display)}"`);
   }
   return {
     command,
     title,
-    ...(record.display === "framebuffer" ? { display: "framebuffer" as const } : {}),
+    ...(record.display === "framebuffer" || record.display === "kms" ? { display: record.display } : {}),
   };
 }

@@ -1,6 +1,7 @@
 """Guest-side game import and dispatch. Never executes an archive to identify it."""
 import configparser
 import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -12,6 +13,20 @@ import sys
 import tempfile
 import zipfile
 import zlib
+
+DEMO_CONFIG = Path('/etc/kandelo/demo.json')
+# The session records the booted profile here (KANDELO_MACHINE_PROFILE_PATH
+# in web-libs/kandelo-session/src/demo-config.ts). Absent on the Node host
+# and on images composed before it existed: then no profile prefers anything.
+MACHINE_PROFILE = Path('/run/kandelo/profile')
+SCUMMVM_ENGINES = ('scummvm', 'scummvm-static')
+# The display each engine draws on, as a terminal request names it. The
+# static engine links the kgpu driver, which draws only on a kgpu display
+# machine's KMS display, in a memory group; naming kms is what makes the
+# page start it grouped there (Rust GPU slice 6 ruling H6). The plugin
+# engine is an old-stack program: it asks for the framebuffer view, as
+# before, and the page shows its KMS pane once it takes the display.
+ENGINE_DISPLAY = {'scummvm': 'framebuffer', 'scummvm-static': 'kms'}
 
 MAX_ENTRIES = 1024
 MAX_DEPTH = 16
@@ -219,7 +234,31 @@ def installed_command(path):
     return os.access(path, os.X_OK)
 
 
-def detect(root, metadata, run=subprocess.run, available=installed_command):
+def preferred_engines(config=DEMO_CONFIG, profile=MACHINE_PROFILE):
+    """The commands the booted profile's image metadata asks handlers to
+    start first (`exchange.prefer` in /etc/kandelo/demo.json)."""
+    try:
+        profile_id = profile.read_text(encoding='utf-8').strip()
+    except FileNotFoundError:
+        return []
+    try:
+        document = json.loads(config.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return []
+    # The page validated this file when it booted the machine; anything
+    # unexpected here is a broken image, so it fails the import loudly.
+    profiles = document.get('profiles') if isinstance(document, dict) else None
+    entry = profiles.get(profile_id) if isinstance(profiles, dict) else None
+    if entry is None:
+        raise ImportRejected(f'{config} has no profile {profile_id!r}, which {profile} names')
+    exchange = entry.get('exchange') if isinstance(entry, dict) else None
+    prefer = exchange.get('prefer', []) if isinstance(exchange, dict) else []
+    if not isinstance(prefer, list) or not all(isinstance(name, str) for name in prefer):
+        raise ImportRejected(f'profiles.{profile_id}.exchange.prefer in {config} is not a list of names')
+    return prefer
+
+
+def detect(root, metadata, run=subprocess.run, available=installed_command, prefer=None):
     candidates = []
     has_dos = available('/usr/bin/dos-play')
     has_rom = available('/usr/bin/retro-run')
@@ -229,28 +268,31 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
         dos = dos_kind(path, head, path.stat().st_size)
         if dos and has_dos:
             candidates.append({'label': f'{dos}: {path.relative_to(root)}',
-                               'argv': ['/usr/bin/dos-play', str(path)], 'choice': dos.endswith('?')})
+                               'argv': ['/usr/bin/dos-play', str(path)], 'choice': dos.endswith('?'),
+                               'display': 'framebuffer'})
         if has_rom and might_be_rom(head):
             result = run(['/usr/bin/retro-run', '--identify', str(path)], capture_output=True, text=True, timeout=120)
             if result.returncode == 0:
                 candidates.append({'label': f'ROM ({result.stdout.strip()}): {path.relative_to(root)}',
-                                   'argv': ['/usr/bin/retro-run', str(path)], 'choice': False})
+                                   'argv': ['/usr/bin/retro-run', str(path)], 'choice': False,
+                                   'display': 'framebuffer'})
             elif result.returncode != 1:
                 raise ImportRejected('ROM detection failed: ' + result.stderr[-500:])
     # Smaller images can omit engines. Offer only installed runtimes rather
     # than launching a missing command or treating its absence as bad content.
-    # The plugin engine comes first: it is an ordinary old-stack program and
-    # renders on every computer that is not a kgpu display machine, which is
-    # every computer this handler runs on but the ScummVM one. The static
-    # engine (Rust GPU slice 6 ruling H7) draws only on a display machine,
-    # and no fact the guest can query without attempting GL says which
-    # machine this is (an old-stack GL context would be refused with
-    # ENODEV there, but that probe logs a kernel diagnostic), so it
-    # serves only images without the plugin engine. A Known gap until slice
-    # 8 makes every machine a display machine: on the ScummVM computer the
-    # display terminal launches the plugin engine grouped, and its exec
-    # fails with ENOEXEC (the plugin package has no grouped output).
-    engine = next((name for name in ('scummvm', 'scummvm-static')
+    # The plugin engine comes first by default: it is an ordinary old-stack
+    # program and renders on every computer that is not a kgpu display
+    # machine. The static engine (Rust GPU slice 6 ruling H7) draws only on
+    # a display machine, and the guest cannot tell one without attempting
+    # GL. The image says instead: the ScummVM computer's profile prefers
+    # `scummvm-static` (`exchange.prefer`), so a game dropped there runs on
+    # the engine that draws there. Every other computer keeps the plugin
+    # engine, and an image without it offers the static one.
+    if prefer is None:
+        prefer = preferred_engines()
+    order = [name for name in prefer if name in SCUMMVM_ENGINES]
+    order += [name for name in SCUMMVM_ENGINES if name not in order]
+    engine = next((name for name in order
                    if available('/usr/libexec/' + name) and available('/usr/bin/' + name)), None)
     if engine is None:
         return candidates
@@ -271,7 +313,8 @@ def detect(root, metadata, run=subprocess.run, available=installed_command):
         if not resolved.is_relative_to(root.resolve()):
             raise ImportRejected('ScummVM target escapes the imported game directory')
         candidates.append({'label': 'ScummVM: ' + section.get('description', target),
-                           'argv': ['/usr/bin/' + engine, '--config=' + str(config), target], 'choice': False})
+                           'argv': ['/usr/bin/' + engine, '--config=' + str(config), target], 'choice': False,
+                           'display': ENGINE_DISPLAY[engine]})
     return candidates
 
 
@@ -364,11 +407,14 @@ def command_for(candidate):
 
 
 def request_terminal(command, display):
+    """Ask the page for a terminal running `command`. `display` is None for
+    a plain terminal, or the display the command draws on: 'framebuffer'
+    or 'kms'."""
     # This requests the page's terminal; the optional desktop helper launches
     # Foot and interprets different arguments, so it cannot share this command.
     argv = ['/usr/bin/kandelo-page-terminal', '--title', 'Imported games']
-    if display:
-        argv.append('--display')
+    if display is not None:
+        argv.append('--display=' + display)
     try:
         return subprocess.run([*argv, command]).returncode == 0
     except FileNotFoundError:
@@ -425,7 +471,7 @@ def main(argv):
             command = command_for(candidates[0]) if direct else 'game-play ' + shlex.quote(str(root))
             # A picker needs a visible terminal before it owns a display.
             # Only the selected game requests replacement of a display owner.
-            if not request_terminal(command, direct):
+            if not request_terminal(command, candidates[0]['display'] if direct else None):
                 # The Node host has no page to open a terminal. Retain the
                 # import and report the repeatable command instead of guessing
                 # a runtime or starting an invisible interactive picker.
@@ -438,7 +484,7 @@ def main(argv):
         selected = choose(candidates)
         if selected:
             print('Starting ' + selected['label'], flush=True)
-            if request_terminal(command_for(selected), True):
+            if request_terminal(command_for(selected), selected['display']):
                 return 0
             os.execv(selected['argv'][0], selected['argv'])
         return 0

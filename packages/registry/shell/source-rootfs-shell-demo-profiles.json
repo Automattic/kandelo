@@ -267,7 +267,7 @@
       "requires": ["scummvm-static", "curl", "unzip", "python-browser-bundle"],
       "identity": {
         "title": "ScummVM",
-        "summary": "ScummVM fullscreen on /dev/dri/card0: SDL2's KMSDRM backend takes the display as DRM master and renders GLES2 directly, with OSS audio on /dev/dsp. Play a freeware game fetches any of the freeware adventures the ScummVM project distributes, from inside the machine, and starts it; Load game data takes your own zipped SCUMM title, which you then add from the launcher.",
+        "summary": "ScummVM fullscreen on /dev/dri/card0: SDL2's KMSDRM backend takes the display as DRM master and renders GLES2 directly, with OSS audio on /dev/dsp. Play a freeware game fetches any of the freeware adventures the ScummVM project distributes, from inside the machine, and starts it; Load game data takes your own zipped game, which ScummVM's detection identifies and starts.",
         "accent": "#c46a3c",
         "glyph": "G",
         "packages": [
@@ -468,7 +468,7 @@
           ]
         }
       ],
-      "exchange": {"label": "Load game data", "accept": [".zip"]}
+      "exchange": {"label": "Load game data", "accept": [".zip"], "prefer": ["scummvm-static"]}
     },
     "love": {
       "requires": ["love"],

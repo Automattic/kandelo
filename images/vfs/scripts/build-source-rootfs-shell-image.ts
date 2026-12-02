@@ -16,6 +16,7 @@ import {
   MAX_KANDELO_DEMO_CONFIG_BYTES,
   parseKandeloDemoConfig,
   resolveDemoDockActions,
+  resolveDemoExchange,
   resolveDemoInit,
   resolveDemoRuntime,
   validateKandeloDemoConfig,
@@ -413,27 +414,30 @@ export const SUPERVISE_FUNCTION = `supervise() {
  * handler uses it so a dropped game is a visible, repeatable command.
  */
 const KANDELO_PAGE_TERMINAL_SCRIPT = `#!/bin/sh
-# kandelo-page-terminal [--display] [--title TITLE] COMMAND-LINE
+# kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE
 #
 # Ask the page showing this machine to open a terminal and type COMMAND-LINE
 # at its prompt, as the user would, so the command is visible and can be run
 # again from that terminal's history. COMMAND-LINE is one shell command line,
-# used as written. --display: the command draws on the framebuffer, so the
-# page stops whatever holds the display and shows it.
+# used as written. --display: the command draws on a display, so the page
+# stops whatever holds the display and shows it. The display is the
+# framebuffer unless it is kms: a kgpu program draws on the KMS display, and
+# on a kgpu display machine the page runs it in the memory group it needs.
 #
 # The request is a Kandelo exchange output of type
 # application/x-kandelo-terminal-command. Publishing it fails, and so does
 # this command (exit 1), when nothing outside the machine takes outputs; a
 # page that does not open terminals keeps it as an ordinary output.
 usage() {
-    echo "usage: kandelo-page-terminal [--display] [--title TITLE] COMMAND-LINE" >&2
+    echo "usage: kandelo-page-terminal [--display[=framebuffer|kms]] [--title TITLE] COMMAND-LINE" >&2
     exit 2
 }
 display=""
 title=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        --display) display=1; shift ;;
+        --display|--display=framebuffer) display=framebuffer; shift ;;
+        --display=kms) display=kms; shift ;;
         --title) [ $# -ge 2 ] || usage; title=$2; shift 2 ;;
         --) shift; break ;;
         -*) usage ;;
@@ -450,7 +454,7 @@ json_string() {
 file=$(mktemp "\${KANDELO_WORK:-\${TMPDIR:-/tmp}}/terminal-request.XXXXXX") || exit 1
 {
     printf '{"version":1,"command":%s,"title":%s' "$(json_string "$command")" "$(json_string "$title")"
-    [ -z "$display" ] || printf ',"display":"framebuffer"'
+    [ -z "$display" ] || printf ',"display":"%s"' "$display"
     printf '}\\n'
 } > "$file" || { rm -f "$file"; exit 1; }
 kandelo-publish --mime application/x-kandelo-terminal-command \\
@@ -920,6 +924,35 @@ function requireOwnedDemoCommands(
       throw new Error(
         `source-rootfs demo profile ${profileId} does not own executable ${expected.executable}`,
       );
+    }
+  }
+}
+
+/**
+ * A profile's `exchange.prefer` names programs its machine's exchange
+ * handlers start first (the ScummVM computer's game importer reads it). A
+ * name no selected package installs in /usr/bin would steer nothing, so the
+ * image refuses it, as it refuses a demo command it does not own.
+ */
+function requirePreferredExchangePrograms(
+  fs: KandeloImageFs,
+  demoBytes: Uint8Array,
+  includedProfiles: ReadonlySet<string>,
+): void {
+  const config = parseKandeloDemoConfig(decodeUtf8(demoBytes, "composed demo config"));
+  if (config === null) throw new Error("composed demo config has an unsupported version");
+  for (const profileId of includedProfiles) {
+    for (const name of resolveDemoExchange(config, profileId)?.prefer ?? []) {
+      const executable = `/usr/bin/${name}`;
+      let stat;
+      try {
+        stat = fs.stat(executable);
+      } catch (error) {
+        throw new Error(`source-rootfs demo profile ${profileId} prefers ${name}, which no selected package installs`, { cause: error });
+      }
+      if ((stat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE || (stat.mode & EXECUTE_BITS) === 0) {
+        throw new Error(`source-rootfs demo profile ${profileId} prefers ${name}, and ${executable} is not an executable file`);
+      }
     }
   }
 }
@@ -1864,6 +1897,7 @@ export async function buildSourceRootfsShellImage(
   // Bind its extra profiles to executable bytes so a metadata-only edit cannot
   // advertise a demo that boots successfully but never launches its workload.
   requireOwnedDemoCommands(fs, demo, includedProfiles);
+  requirePreferredExchangePrograms(fs, demo, includedProfiles);
   if (includedProfiles.has("scummvm")) requireScummvmFreewareMenu(demo, scummvmCatalog);
   ensureDirRecursive(fs, "/etc/kandelo");
   writeVfsBinary(fs, KANDELO_DEMO_CONFIG_PATH, demo, 0o644);

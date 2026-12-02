@@ -667,4 +667,23 @@ describe("image-owned exchange hints", () => {
     }));
     expect(() => validateKandeloDemoConfig(config!)).toThrow('profiles.x.exchange.accept[0] must be an extension like ".wad"');
   });
+
+  it("resolves the engines a machine's handlers prefer, and refuses anything but command names", () => {
+    const config = parseKandeloDemoConfig(JSON.stringify({
+      version: 1,
+      profiles: { scummvm: { exchange: { label: "Load game data", accept: [".zip"], prefer: ["scummvm-static"] } } },
+    }))!;
+    validateKandeloDemoConfig(config);
+    expect(resolveDemoExchange(config, "scummvm")).toEqual({ label: "Load game data", accept: [".zip"], prefer: ["scummvm-static"] });
+    for (const [prefer, message] of [
+      [[], "profiles.x.exchange.prefer must be a non-empty array of at most 16 command names"],
+      ["scummvm-static", "profiles.x.exchange.prefer must be a non-empty array of at most 16 command names"],
+      [["/usr/bin/scummvm-static"], 'profiles.x.exchange.prefer[0] must be a command name like "scummvm-static"'],
+      [["scummvm; reboot"], 'profiles.x.exchange.prefer[0] must be a command name like "scummvm-static"'],
+      [["scummvm", "scummvm"], "profiles.x.exchange.prefer lists scummvm twice"],
+    ] as const) {
+      expect(() => validateKandeloDemoConfig({ version: 1, profiles: { x: { exchange: { prefer } } } } as unknown as KandeloDemoConfig))
+        .toThrow(message);
+    }
+  });
 });

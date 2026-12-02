@@ -83,7 +83,25 @@ export interface DemoExchangeConfig {
   label?: string;
   /** Extensions offered first in the file picker (".wad"); a filter, not a rule. */
   accept?: string[];
+  /**
+   * Programs, by their `/usr/bin` command name, that the machine's exchange
+   * handlers start first when more than one installed program could open a
+   * drop. This one is for the guest, not the page: a handler reads it from
+   * `/etc/kandelo/demo.json` for the profile the session records in
+   * `/run/kandelo/profile` (KANDELO_MACHINE_PROFILE_PATH). The ScummVM
+   * computer names `scummvm-static` here, the one engine that draws on
+   * its kgpu display machine (Rust GPU slice 6 ruling H7).
+   */
+  prefer?: string[];
 }
+
+/**
+ * Where the session records the profile a machine booted (its id and a
+ * newline), so guest programs can read their own profile's image metadata
+ * in `/etc/kandelo/demo.json`. It is under `/run`, so it describes this
+ * boot only.
+ */
+export const KANDELO_MACHINE_PROFILE_PATH = "/run/kandelo/profile";
 
 /**
  * A dock button that replaces the machine's foreground program.
@@ -1020,8 +1038,25 @@ function normalizeExchange(value: unknown, field: string): DemoExchangeConfig {
       return raw.toLowerCase();
     });
   }
+  if (value.prefer !== undefined) {
+    if (!Array.isArray(value.prefer) || value.prefer.length === 0 || value.prefer.length > 16) {
+      throw new Error(`${field}.prefer must be a non-empty array of at most 16 command names`);
+    }
+    const seen = new Set<string>();
+    exchange.prefer = value.prefer.map((name, index) => {
+      if (typeof name !== "string" || name.length > 64 || !COMMAND_NAME.test(name)) {
+        throw new Error(`${field}.prefer[${index}] must be a command name like "scummvm-static"`);
+      }
+      if (seen.has(name)) throw new Error(`${field}.prefer lists ${name} twice`);
+      seen.add(name);
+      return name;
+    });
+  }
   return exchange;
 }
+
+/** A program's name in `/usr/bin`: no path, no shell syntax. */
+const COMMAND_NAME = /^[a-z0-9][a-z0-9._+-]*$/;
 
 /**
  * The one place a machine field is looked up. Anything that is not a record

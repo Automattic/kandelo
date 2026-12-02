@@ -119,26 +119,32 @@ test("ScummVM identifies a ZIP using its own detection database @slow", async ({
   }, { timeout: 120_000 }).toBeGreaterThan(1);
 });
 
-test("a game ZIP dropped on the ScummVM computer fails visibly with ENOEXEC @slow", async ({ page, request }) => {
-  // Known gap until slice 8 (docs/architecture.md, "The game importer
-  // cannot tell a display machine"): the importer prefers the plugin
-  // engine, and on the ScummVM computer, a kgpu display machine, the
-  // display terminal launches it grouped (ruling H6). The plugin package
-  // has no grouped output, so its exec fails with ENOEXEC. Review focus 1
-  // asks for that one visible failure, never a hang or a blank pane: the
-  // launcher must hand over the display (slice 6 Task 8 fixed a stale
-  // owner that made this wait out a deadline instead).
+test("a game ZIP dropped on the ScummVM computer runs on its static engine @slow", async ({ page, request }) => {
+  // The ScummVM computer is a kgpu display machine, where only
+  // scummvm-static draws. Its profile says so in the image
+  // (`exchange.prefer`), the importer reads it for the booted profile
+  // (/run/kandelo/profile) and asks for a KMS terminal, which the display
+  // machine starts grouped (slice 6 review I3). Before, the importer chose
+  // the plugin engine, whose grouped exec failed with ENOEXEC.
   test.setTimeout(600_000);
   const response = await request.get("https://downloads.scummvm.org/frs/extras/Mystery%20House/MYSTHOUS.zip");
   expect(response.ok()).toBe(true);
   const archive = await response.body();
   expect(createHash("sha256").update(archive).digest("hex")).toBe("ada412228a149394489b28c6c7f9ebab0722b52e04732fd0aa22949673cfa3a0");
   await gotoMachineOrSkip(page, "scummvm");
-  await expect.poll(() => page.locator(".kmodeset-surface").first().getAttribute("data-kms-present-count").then(Number),
+  const surface = page.locator(".kmodeset-surface").first();
+  await expect.poll(() => surface.getAttribute("data-kms-present-count").then(Number),
     { timeout: 240_000 }).toBeGreaterThan(0);
+  const launcher = await surface.getAttribute("data-kms-owner-pid");
   await drop(page, "mystery.zip", archive, ".kmodeset-surface");
-  await expect.poll(() => batchStatus(page), { timeout: 240_000 }).toMatch(/^opened a terminal: scummvm /);
-  await expect(page.locator(".xterm-rows:visible").first())
-    .toContainText("/usr/libexec/scummvm: cannot execute binary file: Exec format error", { timeout: 120_000 });
-  await expect(page.locator(".xterm-rows:visible").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 30_000 });
+  await expect.poll(() => batchStatus(page), { timeout: 240_000 }).toMatch(/^opened a terminal: scummvm-static /);
+  // The game, a new DRM master, presents frames.
+  await expect.poll(async () => {
+    const owner = await page.locator(".kmodeset-surface").first().getAttribute("data-kms-owner-pid");
+    return owner !== null && owner !== "0" && owner !== launcher;
+  }, { timeout: 180_000 }).toBe(true);
+  const started = Number(await page.locator(".kmodeset-surface").first().getAttribute("data-kms-present-count"));
+  await expect.poll(() => page.locator(".kmodeset-surface").first().getAttribute("data-kms-present-count").then(Number),
+    { timeout: 180_000 }).toBeGreaterThan(started + 20);
+  await expect(page.locator(".xterm-rows").filter({ hasText: "Exec format error" })).toHaveCount(0);
 });

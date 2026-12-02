@@ -431,6 +431,19 @@ function fixturePaths(root: string) {
   };
 }
 
+/** Run the image's kandelo-page-terminal with a stand-in publisher and
+ * return the request it would publish. */
+function pageTerminalRequest(root: string, script: string, args: string[]): unknown {
+  const dir = mkdtempSync(join(root, "page-terminal-"));
+  writeFileSync(join(dir, "kandelo-page-terminal"), script, { mode: 0o755 });
+  writeFileSync(join(dir, "kandelo-publish"), '#!/bin/sh\nfor last; do :; done\ncp "$last" "$KANDELO_TEST_REQUEST"\n', { mode: 0o755 });
+  const out = join(dir, "request.json");
+  execFileSync("sh", [join(dir, "kandelo-page-terminal"), ...args], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, KANDELO_WORK: dir, KANDELO_TEST_REQUEST: out },
+  });
+  return JSON.parse(readFileSync(out, "utf8"));
+}
+
 describe("canonical source-rootfs shell", () => {
   it("classifies only the exact package-rootfs composition marker", () => {
     const sourceMetadata = {
@@ -684,10 +697,20 @@ describe("canonical source-rootfs shell", () => {
     expect(fs.isPathDeferred(pageTerminal)).toBe(false);
     expect(text(readVfsFile(fs, pageTerminal)))
       .toContain("application/x-kandelo-terminal-command");
+    // A request names the display its command draws on (slice 6 review
+    // I3): kms for a kgpu program, which a display machine starts grouped.
+    const script = text(readVfsFile(fs, pageTerminal));
+    expect(pageTerminalRequest(root, script, ["--display=kms", "--title", "Imported games", "scummvm-static x"]))
+      .toEqual({ version: 1, command: "scummvm-static x", title: "Imported games", display: "kms" });
+    expect(pageTerminalRequest(root, script, ["--display", "fbdoom"]))
+      .toEqual({ version: 1, command: "fbdoom", title: "fbdoom", display: "framebuffer" });
+    expect(pageTerminalRequest(root, script, ["ls"])).toEqual({ version: 1, command: "ls", title: "ls" });
     const config = parseKandeloDemoConfig(text(readVfsFile(fs, KANDELO_DEMO_CONFIG_PATH)))!;
     expect(Object.keys(config.profiles!)).toEqual(expect.arrayContaining([
       "freeciv", "scummvm", "modeset", "sdl2",
     ]));
+    // The ScummVM computer's importer starts the engine that draws there.
+    expect(config.profiles!.scummvm?.exchange?.prefer).toEqual(["scummvm-static"]);
     expect(config.profiles!.cage).toBeUndefined();
     expect(config.profiles!.sway?.runtime?.executionBackend).toBe("memory-group");
     expect(config.profiles!.labwc).toBeUndefined();
