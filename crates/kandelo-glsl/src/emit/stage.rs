@@ -505,6 +505,12 @@ impl Emitter<'_> {
             }
             Base::Sampler2D => out.push_str("sampler2D"),
             Base::SamplerCube => out.push_str("samplerCube"),
+            // WebGL 2 has no external textures: the driver makes every
+            // external texture a 2D texture of one RGBA plane
+            // (kandelo-gl `gles::texture::exec_target`), sampled as a
+            // sampler2D, which is all GL_OES_EGL_image_external's
+            // sampling of an RGB image is.
+            Base::SamplerExternal => out.push_str("sampler2D"),
             Base::Struct(id) => {
                 let name = &self.struct_names[id.0 as usize];
                 if name == DEPTH_STRUCT {

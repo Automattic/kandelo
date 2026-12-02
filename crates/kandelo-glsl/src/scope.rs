@@ -129,7 +129,7 @@ pub enum Entry {
 #[derive(Clone, Debug, Default)]
 struct Scope {
     names: BTreeMap<Symbol, Entry>,
-    precision: [Option<Precision>; 4],
+    precision: [Option<Precision>; 5],
 }
 
 /// The stack of open scopes.

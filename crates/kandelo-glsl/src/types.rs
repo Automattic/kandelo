@@ -42,6 +42,8 @@ pub enum Base {
     Matrix(u8),
     Sampler2D,
     SamplerCube,
+    /// GL_OES_EGL_image_external's `samplerExternalOES`.
+    SamplerExternal,
     Struct(StructId),
     /// The type of an expression whose checking already reported an
     /// error. It matches anything, so one mistake is reported once.
@@ -90,6 +92,7 @@ impl Type {
             B::Void => return Type::VOID,
             B::Sampler2D => return Type::of(Base::Sampler2D),
             B::SamplerCube => return Type::of(Base::SamplerCube),
+            B::SamplerExternalOes => return Type::of(Base::SamplerExternal),
             B::Mat2 => return Type::matrix(2),
             B::Mat3 => return Type::matrix(3),
             B::Mat4 => return Type::matrix(4),
@@ -172,7 +175,7 @@ impl Type {
     }
 
     pub fn is_sampler(self) -> bool {
-        matches!(self.base, Base::Sampler2D | Base::SamplerCube)
+        matches!(self.base, Base::Sampler2D | Base::SamplerCube | Base::SamplerExternal)
     }
 
     /// Whether the type takes a precision qualifier (§4.5.2, §4.5.3):
@@ -186,6 +189,7 @@ impl Type {
             Base::Scalar(Scalar::Int) | Base::Vector(Scalar::Int, _) => Some(PrecisionClass::Int),
             Base::Sampler2D => Some(PrecisionClass::Sampler2D),
             Base::SamplerCube => Some(PrecisionClass::SamplerCube),
+            Base::SamplerExternal => Some(PrecisionClass::SamplerExternal),
             _ => None,
         }
     }
@@ -198,14 +202,18 @@ pub enum PrecisionClass {
     Int,
     Sampler2D,
     SamplerCube,
+    /// GL_OES_EGL_image_external: `precision lowp samplerExternalOES` is
+    /// predeclared in both languages.
+    SamplerExternal,
 }
 
 impl PrecisionClass {
-    pub const ALL: [PrecisionClass; 4] = [
+    pub const ALL: [PrecisionClass; 5] = [
         PrecisionClass::Float,
         PrecisionClass::Int,
         PrecisionClass::Sampler2D,
         PrecisionClass::SamplerCube,
+        PrecisionClass::SamplerExternal,
     ];
 
     pub fn index(self) -> usize {
@@ -368,6 +376,7 @@ impl TypeTable {
             Base::Error => String::from("<error>"),
             Base::Sampler2D => String::from("sampler2D"),
             Base::SamplerCube => String::from("samplerCube"),
+            Base::SamplerExternal => String::from("samplerExternalOES"),
             Base::Matrix(n) => format!("mat{n}"),
             Base::Scalar(Scalar::Float) => String::from("float"),
             Base::Scalar(Scalar::Int) => String::from("int"),

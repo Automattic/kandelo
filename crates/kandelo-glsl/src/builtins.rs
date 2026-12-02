@@ -37,6 +37,8 @@ pub enum P {
     Mat,
     Sampler2D,
     SamplerCube,
+    /// GL_OES_EGL_image_external's `samplerExternalOES`.
+    SamplerExternal,
 }
 
 /// One function of §8, possibly generic.
@@ -185,6 +187,12 @@ pub static BUILTINS: &[Template] = &[
     only(V, "texture2DLod", Vec4, &[Sampler2D, Vec2, Float]),
     only(V, "texture2DProjLod", Vec4, &[Sampler2D, Vec3, Float]),
     only(V, "texture2DProjLod", Vec4, &[Sampler2D, Vec4, Float]),
+    // GL_OES_EGL_image_external's changes to §8.7: the three without bias
+    // or LOD, in both languages. The type exists only where the extension
+    // is enabled, so these resolve only there.
+    t("texture2D", Vec4, &[SamplerExternal, Vec2]),
+    t("texture2DProj", Vec4, &[SamplerExternal, Vec3]),
+    t("texture2DProj", Vec4, &[SamplerExternal, Vec4]),
     t("textureCube", Vec4, &[SamplerCube, Vec3]),
     only(F, "textureCube", Vec4, &[SamplerCube, Vec3, Float]),
     only(V, "textureCubeLod", Vec4, &[SamplerCube, Vec3, Float]),
@@ -209,6 +217,7 @@ pub fn instantiate(p: P, size: u8) -> Type {
         Mat => Type::matrix(size),
         Sampler2D => Type::of(Base::Sampler2D),
         SamplerCube => Type::of(Base::SamplerCube),
+        SamplerExternal => Type::of(Base::SamplerExternal),
     }
 }
 

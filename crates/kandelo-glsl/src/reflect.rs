@@ -28,6 +28,8 @@ pub mod gl {
     pub const FLOAT_MAT4: u32 = 0x8B5C;
     pub const SAMPLER_2D: u32 = 0x8B5E;
     pub const SAMPLER_CUBE: u32 = 0x8B60;
+    /// GL_OES_EGL_image_external.
+    pub const SAMPLER_EXTERNAL_OES: u32 = 0x8D66;
 }
 
 /// The GL enum of a basic type (an array's element type); 0 for a
@@ -43,6 +45,7 @@ pub fn gl_type(ty: Type) -> u32 {
         Base::Matrix(n) => gl::FLOAT_MAT2 + u32::from(n) - 2,
         Base::Sampler2D => gl::SAMPLER_2D,
         Base::SamplerCube => gl::SAMPLER_CUBE,
+        Base::SamplerExternal => gl::SAMPLER_EXTERNAL_OES,
         Base::Struct(_) | Base::Void | Base::Error => 0,
     }
 }

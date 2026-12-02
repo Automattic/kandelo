@@ -140,7 +140,13 @@ pub fn compile(stage: Stage, sources: &[&str]) -> CompiledShader {
     let mut checked = None;
     let failed = match preprocess(stage, sources, &mut diagnostics) {
         None => Some(Phase::Preprocess),
-        Some(pp) => match parse(stage, pp.tokens, pp.symbols, &mut diagnostics) {
+        Some(pp) => match {
+            // GL_OES_EGL_image_external's keyword exists where the shader
+            // enables it.
+            let external =
+                pp::extension_behavior(&pp.extensions, &pp.symbols, pp::EGL_IMAGE_EXTERNAL) != ExtensionBehavior::Disable;
+            parse::parse_with(stage, pp.tokens, pp.symbols, external, &mut diagnostics)
+        } {
             None => Some(Phase::Parse),
             Some(mut tu) => {
                 match check::check(&mut tu, &pp.pragmas, &pp.extensions, &mut diagnostics) {

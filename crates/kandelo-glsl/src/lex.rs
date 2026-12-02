@@ -65,6 +65,10 @@ pub enum Keyword {
     Sampler2D,
     SamplerCube,
     Struct,
+    /// `samplerExternalOES` (GL_OES_EGL_image_external): a keyword only
+    /// where the extension is enabled, so it is not in [`KEYWORDS`]; the
+    /// parser recognizes its identifier then (`parse::parse_with`).
+    SamplerExternalOes,
 }
 
 /// §3.7's keywords with their spellings, in symbol order.
