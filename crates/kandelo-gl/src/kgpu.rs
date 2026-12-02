@@ -676,6 +676,8 @@ mod fake {
         read_fill: Option<[u8; 4]>,
         /// `ramp_reads`.
         read_ramp: bool,
+        /// `pattern_reads`: pixel `i`'s RGBA8 value.
+        read_pattern: Option<fn(usize) -> [u8; 4]>,
         /// Readbacks to write when their submission retires: (context,
         /// seqno, address, length).
         pending_reads: Vec<(u32, u64, usize, usize)>,
@@ -840,6 +842,15 @@ mod fake {
         pub fn ramp_reads(&mut self) {
             self.read_fill = Some([0, 0, 0, 255]);
             self.read_ramp = true;
+        }
+
+        /// From now on a `ReadPixels` writes `pattern(i)` into pixel `i`
+        /// of its target, in the order the executor returns them: every
+        /// component of every pixel can differ, so a conversion that
+        /// mixes pixels or components shows.
+        pub fn pattern_reads(&mut self, pattern: fn(usize) -> [u8; 4]) {
+            self.read_fill = Some([0, 0, 0, 255]);
+            self.read_pattern = Some(pattern);
         }
 
         /// How many of `context`'s streams and uploads the GPU has not read
@@ -1270,6 +1281,9 @@ mod fake {
                         px.copy_from_slice(&rgba);
                         if self.read_ramp {
                             px[0] = i as u8;
+                        }
+                        if let Some(pattern) = self.read_pattern {
+                            px.copy_from_slice(&pattern(i));
                         }
                     }
                 }
