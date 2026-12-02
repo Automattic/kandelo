@@ -10018,12 +10018,14 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   branch on the OR being zero
   ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
   There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
-- **One fragment uniform vector is the driver's.** WebGL 2 refuses a
+- **Two fragment uniform vectors are the driver's.** WebGL 2 refuses a
   constant-color blend factor against a constant-alpha one in the RGB
   pair; the driver folds the source factor into the fragment shader (F12),
-  which takes one of WebGL's 224 fragment uniform vectors, so it reports
-  223. A reversed depth range is emulated the same way (F11), at one vertex
-  vector. Neither is a draw-time boundary.
+  which takes one of WebGL's 224 fragment uniform vectors, and the window
+  flip (slice 5 ruling G9) takes another, so it reports 222
+  (`limits::MAX_FRAGMENT_UNIFORM_VECTORS`). A reversed depth range is
+  emulated the same way (F11), at one vertex vector. Neither is a
+  draw-time boundary.
 - **Two-sided stencil is approximated.** A polygon draw whose front and
   back stencil references or masks differ, with culling off, is drawn in
   two passes, front faces then back faces (F10). Where front- and
