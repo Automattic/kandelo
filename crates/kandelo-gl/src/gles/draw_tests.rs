@@ -9,6 +9,7 @@ use crate::kgpu::Call;
 use core::ffi::c_char;
 use kgpu_stream::{AttribPointer, buf, vtx};
 use std::ffi::CString;
+use std::string::{String, ToString};
 use std::vec::Vec;
 
 const VS: &str = "attribute vec4 a_pos; attribute vec2 a_uv; attribute float a_w;\n\
@@ -2095,7 +2096,10 @@ fn external_texture_samples_as_a_2d_texture() {
     let mut name = [0 as c_char; 8];
     unsafe { get_active_uniform(&mut g, p, 0, 8, &mut len, &mut size, &mut ty, name.as_mut_ptr()) };
     assert_eq!((ty, size), (GL_SAMPLER_EXTERNAL_OES, 1));
-    // The program the executor gets names it a sampler2D.
+    // The program the executor gets names it a sampler2D: its interface
+    // table's type for the uniform is GL_SAMPLER_2D, which the stream
+    // knows (`uni::TYPES`), never the extension's 0x8D66 (review M5).
+    let reads = g.dev.reads().len();
     flush(&mut g);
     let created: Vec<_> = g
         .submits()
@@ -2106,7 +2110,14 @@ fn external_texture_samples_as_a_2d_texture() {
             _ => None,
         })
         .collect();
-    assert_eq!(created.len(), 1);
+    let [create] = created[..] else { panic!("one ProgramCreate: {created:?}") };
+    let uploaded = g.dev.reads()[reads..].to_vec();
+    let table = kgpu_stream::prog::Interface::parse(&uploaded[create.interface as usize], create.attributes, create.uniforms)
+        .expect("a well-formed interface table");
+    let types: Vec<(String, u32)> = table.uniforms().map(|(_, n, t)| (n.to_string(), t)).collect();
+    let driver = [kandelo_glsl::FLIP_UNIFORM, kandelo_glsl::BLEND_UNIFORM, kandelo_glsl::DEPTH_UNIFORM];
+    let samplers: Vec<u32> = types.iter().filter(|(n, _)| !driver.contains(&n.as_str())).map(|&(_, t)| t).collect();
+    assert_eq!(samplers, [GL_SAMPLER_2D], "{types:?}");
     use_program(&mut g, p);
     let s = unsafe { get_uniform_location(&mut g, p, c"s".as_ptr()) };
     uniform_i(&mut g, s, 1, [2, 0, 0, 0]);
