@@ -1,8 +1,9 @@
 script_path = "packages/registry/freeciv-browser-bundle/build-freeciv-browser-bundle.sh"
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 4
+revision = 5
 inputs = [
+  "images/vfs/scripts/extract-deterministic-zip.py",
   "packages/registry/freeciv-browser-bundle/sessions.json",
   "packages/registry/freeciv-browser-bundle/build-freeciv-browser-bundle.sh",
   "packages/registry/freeciv-browser-bundle/freeciv",

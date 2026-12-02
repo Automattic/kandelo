@@ -206,6 +206,13 @@ export interface VfsImageFilesystem {
     symlinkTargets?: Map<string, string>;
     integrity?: { sha256: string; bytes: number };
   }): number;
+  registerLazyZstdFile?(args: {
+    path: string;
+    url: string;
+    size: number;
+    mode: number;
+    integrity: { sha256: string; bytes: number };
+  }): number;
   /** A positional form of {@link registerLazyArchive}. Optional; no image-builder caller uses it. */
   registerLazyArchiveFromEntries?(
     url: string,

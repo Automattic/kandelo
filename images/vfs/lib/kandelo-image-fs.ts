@@ -1149,6 +1149,35 @@ export class KandeloImageFs {
     return archiveId;
   }
 
+  /** Register one compressed file using the same verified transport as an archive. */
+  registerLazyZstdFile(args: {
+    path: string;
+    url: string;
+    size: number;
+    mode: number;
+    integrity: { sha256: string; bytes: number };
+  }): number {
+    if (!args.url.endsWith(".zst")) {
+      throw new Error("A standalone Zstandard asset must have a .zst address");
+    }
+    const archiveDigest = sha256HexToBytes(args.integrity.sha256);
+    this.ensureDirRecursive(args.path);
+    this.refreshArchiveIds();
+    const archiveId = ++this.lastArchiveId;
+    this.registerArchiveMember({
+      path: args.path,
+      archiveId,
+      sourcePath: args.path.slice(1),
+      size: args.size,
+      mode: args.mode,
+      ino: this.nextStandaloneIno(),
+      archiveBytes: args.integrity.bytes,
+      archiveUri: args.url,
+      archiveDigest,
+    });
+    return archiveId;
+  }
+
   /** Archive ids are assigned here; 0 means "no archive" to the module. */
   private lastArchiveId = 0;
   private archiveIdsNeedRefresh = false;

@@ -38,6 +38,7 @@ use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
+use crate::kandelo_image_fs::BlockSource;
 use crate::persistent_overlay::{Mutation, OverlayJournal, OverlayKey, OverlayStorage};
 use crate::directory_entries::{DirectoryEntries, PreparedDirectoryName};
 use crate::metadata_budget::{MetadataReservation, ROOTFS_METADATA};
@@ -511,6 +512,10 @@ struct ArchiveEntry {
 }
 
 impl ArchiveEntry {
+    fn is_zstd_file(&self) -> bool {
+        self.uri.ends_with(b".zst")
+    }
+
     fn new(size: u64, uri: &[u8], digest: [u8; crate::sdef::DIGEST_LEN], payload: &[u8]) -> Result<Self, Errno> {
         let metadata = ROOTFS_METADATA.reserve(4096)?;
         let uri = own_metadata(uri)?;
@@ -4665,20 +4670,28 @@ fn read_streamed_archive_member<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    let (plan, raw, cached) = ROOTFS.with(|state| {
+    let (plan, raw, zstd_file, cached) = ROOTFS.with(|state| {
         let plan = state.archive_read_plan(archive)?;
         // An ordinary read may have already verified and retained the ZIP.
-        let raw = state.archives.get(&archive).and_then(|entry| entry.raw.clone());
+        let entry = state.archives.get(&archive).ok_or(Errno::ENOENT)?;
+        let (raw, zstd_file) = (entry.raw.clone(), entry.is_zstd_file());
         let capacity = 2usize.saturating_sub(state.archive_readers.len());
         state.archive_readers.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM)?;
         let cached = state.archive_readers.iter().position(|(id, reader)| *id == archive && reader.entry.name == path)
             .map(|index| state.archive_readers.remove(index).1);
-        Ok((plan, raw, cached))
+        Ok((plan, raw, zstd_file, cached))
     })?;
     let size = plan.size;
     let source = ArchiveByteSource { plan, raw, byte_source: core::cell::RefCell::new(byte_source) };
     let mut reader = match cached {
         Some(reader) => reader,
+        None if zstd_file => {
+            if size == 0 { return Err(Errno::EINVAL); }
+            // Even a zero-length probe must verify the same compressed
+            // object before accepting it as an archive member.
+            source.read_exact_at(0, &mut [0])?;
+            crate::zip_stream::MemberReader::from_zstd_file(path, size, expected_size)?
+        }
         None => {
             let entry = streamed_archive_entry(archive, size, path, &source)?;
             crate::zip_stream::MemberReader::new(&source, size, entry)?
@@ -4700,6 +4713,7 @@ where
 fn ensure_archive_member<F>(
     archive_id: u32,
     source_path: &[u8],
+    expected_size: u64,
     byte_source: &mut F,
 ) -> Result<Arc<Vec<u8>>, Errno>
 where
@@ -4715,6 +4729,7 @@ where
     let plan = ROOTFS.with(|state| {
         let entry = state.archives.get(&archive_id).ok_or(Errno::ENOENT)?;
         if let Some(bytes) = entry.members.get(source_path) {
+            if bytes.len() as u64 != expected_size { return Err(Errno::EIO); }
             return Ok(Plan::Member(bytes.clone()));
         }
         Ok(Plan::NeedRaw {
@@ -4730,12 +4745,12 @@ where
     // describe different archives. An archive with no address cannot be
     // fetched at all, and saying so here beats asking the host to resolve an
     // empty string.
-    let (uri, expected) = ROOTFS
+    let (uri, expected, zstd_file) = ROOTFS
         .with(|state| {
             state
                 .archives
                 .get(&archive_id)
-                .map(|entry| (entry.uri.clone(), entry.digest))
+                .map(|entry| (entry.uri.clone(), entry.digest, entry.is_zstd_file()))
         })
         .ok_or(Errno::ENOENT)?;
 
@@ -4784,28 +4799,35 @@ where
         .with(|state| state.archives.get(&archive_id).and_then(|e| e.raw.clone()))
         .ok_or(Errno::ENOENT)?;
 
-    let cached_directory =
-        ROOTFS.with(|state| state.archives.get(&archive_id).and_then(|e| e.directory.clone()));
-    let directory = match cached_directory {
-        Some(d) => d,
-        None => {
-            let parsed = Arc::new(crate::zip::read_central_directory(&raw)?);
-            ROOTFS.with(|state| {
-                if let Some(entry) = state.archives.get_mut(&archive_id) {
-                    if entry.directory.is_none() {
-                        entry.directory = Some(parsed.clone());
+    let decoded = if zstd_file {
+        let size = usize::try_from(expected_size).map_err(|_| Errno::EFBIG)?;
+        crate::zstd::decompress(&raw, size)?
+    } else {
+        let cached_directory =
+            ROOTFS.with(|state| state.archives.get(&archive_id).and_then(|e| e.directory.clone()));
+        let directory = match cached_directory {
+            Some(d) => d,
+            None => {
+                let parsed = Arc::new(crate::zip::read_central_directory(&raw)?);
+                ROOTFS.with(|state| {
+                    if let Some(entry) = state.archives.get_mut(&archive_id) {
+                        if entry.directory.is_none() {
+                            entry.directory = Some(parsed.clone());
+                        }
                     }
-                }
-            });
-            parsed
-        }
-    };
+                });
+                parsed
+            }
+        };
 
-    let zip_entry = directory
-        .iter()
-        .find(|e| e.name == source_path)
-        .ok_or(Errno::ENOENT)?;
-    let bytes = Arc::new(crate::zip::extract(&raw, zip_entry)?);
+        let zip_entry = directory
+            .iter()
+            .find(|e| e.name == source_path)
+            .ok_or(Errno::ENOENT)?;
+        if zip_entry.uncompressed_size as u64 != expected_size { return Err(Errno::EIO); }
+        crate::zip::extract(&raw, zip_entry)?
+    };
+    let bytes = Arc::new(decoded);
 
     ROOTFS.with(|state| {
         if let Some(entry) = state.archives.get_mut(&archive_id) {
@@ -4831,7 +4853,7 @@ where
         None,
         BaseRegular(u64),
         ImageRegular(u32, u64),
-        LazyMember(u32, Vec<u8>),
+        LazyMember(u32, Vec<u8>, u64),
     }
     // Read under the same lock as the kind, so the address and digest cannot
     // belong to a different inode than the bytes about to be fetched for it.
@@ -4859,8 +4881,8 @@ where
             InodeKind::LazyMember {
                 archive_id,
                 source_path,
-                ..
-            } => Ok(Base::LazyMember(*archive_id, source_path.to_vec())),
+                size,
+            } => Ok(Base::LazyMember(*archive_id, source_path.to_vec(), *size)),
         },
         None => Err(Errno::EBADF),
     })?;
@@ -4922,8 +4944,8 @@ where
             });
             Ok(())
         }
-        Base::LazyMember(archive_id, source_path) => {
-            let bytes = ensure_archive_member(archive_id, &source_path, byte_source)?;
+        Base::LazyMember(archive_id, source_path, size) => {
+            let bytes = ensure_archive_member(archive_id, &source_path, size, byte_source)?;
             // The member's own digest covers the INFLATED bytes, which the
             // archive's cannot: that one covers the archive, and an archive
             // that hashes correctly can still be unpacked wrongly — a zip entry
@@ -5929,7 +5951,7 @@ where
                     }
                 }
             } else {
-                ensure_archive_member(archive_id, &source_path, &mut byte_source)?
+                ensure_archive_member(archive_id, &source_path, size, &mut byte_source)?
             };
             // Defensive: clamp to the member's actual decoded length too, in
             // case it ever disagrees with the manifest-declared `size`.
@@ -6014,7 +6036,7 @@ where
             if positioned_reads_enabled() {
                 return read_streamed_archive_member(archive_id, &source_path, size, 0, &mut [], &mut byte_source).map(|_| ());
             }
-            ensure_archive_member(archive_id, &source_path, &mut byte_source).map(|_| ())
+            ensure_archive_member(archive_id, &source_path, size, &mut byte_source).map(|_| ())
         }
         Plan::Deferred(uri, size) => {
             let start = offset as u64;
@@ -13405,7 +13427,7 @@ mod tests {
         }).unwrap();
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
         let (mut source, _) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
-        ensure_archive_member(7, b"bin/big.txt", &mut source).unwrap();
+        ensure_archive_member(7, b"bin/big.txt", member.len() as u64, &mut source).unwrap();
         ROOTFS.with(|state| assert!(state.archives.get(&7).unwrap().raw.is_some()));
         enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
         let before = statfs(b"/").unwrap().f_bfree;

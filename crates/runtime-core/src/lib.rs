@@ -132,6 +132,7 @@ pub mod xattr;
 pub mod writeback_loss;
 pub mod zip;
 mod zip_stream;
+mod zstd;
 
 // The engine-agnostic capability contract. `HostCapabilities` is the forward
 // name for the Rust-first design; `HostIO` is kept as the primary name to

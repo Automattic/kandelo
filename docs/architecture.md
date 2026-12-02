@@ -2524,7 +2524,10 @@ coreutils 10–13 times with weak references only, and once with the window
 
 **Cost.** Each spawn or exec hashes its target bytes with WebCrypto SHA-256
 in the kernel worker. A thread lookup reuses the digest recorded for the
-process's own bytes buffer. Hashing 78 MB took 33–42 ms on Node 24, and
+process's own bytes buffer. The kernel worker also sends that digest to
+process and thread workers as the fork template ID of the original program.
+Those workers can use it without hashing their copies of the executable.
+Hashing 78 MB took 33–42 ms on Node 24, and
 34 ms in Chromium and 53 ms in WebKit inside a dedicated worker. That is less
 than the JavaScript byte-by-byte comparison it replaced on the spawn path
 (67–294 ms, 68 ms and 59 ms for the same bytes).

@@ -214,7 +214,7 @@ for launcher in wldesktop desktops/hyprdesktop desktops/omarchydesktop; do
 done
 # Deterministic: sorted entries, fixed timestamps and modes, so the archive's
 # bytes depend only on its inputs. The font is the one libwpkdraw vendors.
-python3 - "$HERE/desktops/data" "$SOURCE_ROOT/third_party/Inconsolata-Regular.ttf" \
+python3.14 - "$HERE/desktops/data" "$SOURCE_ROOT/third_party/Inconsolata-Regular.ttf" \
     "$WORK_DIR/kandelo-desktop-data.zip" <<'PY'
 import os, sys, zipfile
 data, font, out = sys.argv[1:4]
@@ -224,11 +224,12 @@ for root, _dirs, files in os.walk(data):
         path = os.path.join(root, name)
         entries.append((os.path.relpath(path, data), path))
 entries.append(("fonts/Inconsolata-Regular.ttf", font))
-with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+with zipfile.ZipFile(out, "w", zipfile.ZIP_ZSTANDARD) as z:
     for arcname, path in sorted(entries):
         info = zipfile.ZipInfo(arcname, date_time=(1980, 1, 1, 0, 0, 0))
         info.external_attr = 0o644 << 16
-        info.compress_type = zipfile.ZIP_DEFLATED
+        info.compress_type = zipfile.ZIP_ZSTANDARD
+        info.compress_level = 9
         with open(path, "rb") as f:
             z.writestr(info, f.read())
 PY
