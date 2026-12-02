@@ -19,6 +19,9 @@ demo specs found after the first frame, which slice 7 owns.
   the base image only.
 - Engines: Playwright's Firefox, WebKit and Chromium on macOS, one run at a
   time, one worker. Logs: `.context/s6t4/`.
+- **Rerun at stream version 23, executor interface 13** (slice 6 fix
+  round): tree `ce27fa3d0c`, the partial image of shell revision 115
+  described under "Existing demo specs". Logs: `.context/s6fix/smoke/`.
 
 ## Smoke (`apps/browser-demos/test/kandelo-kgpu-demos.spec.ts`)
 
@@ -33,6 +36,10 @@ or page errors.
 | Firefox | pass | pass | pass | pass |
 | WebKit | pass | pass | pass | pass |
 | Chromium | pass | pass | pass | pass |
+
+The rerun at stream version 23 passed the same 4 on each engine, and the
+case added in the fix round, a framebuffer Activity (Doom) started on the
+modeset computer, passed on each engine too (5/5 per engine).
 
 - **Inputs.** modeset: a held drag splats dye, checked after the startup
   dye has faded (Task 4 review I2; before that fix the step passed
@@ -75,15 +82,56 @@ bench passes on Firefox.
 
 ## Existing demo specs
 
-`kandelo-modeset`, `kandelo-sdl2`, `kandelo-freeciv` and `kandelo-scummvm`,
-without `@slow` cases (the freeware downloads were not run). Many Freeciv
-cases are Chromium-only, which is why Chromium runs more.
+### Rerun after the master-slot fix (slice 6 fix round, 2026-12-01)
+
+`kandelo-freeciv` and `kandelo-sdl2` without `@slow` cases, rerun after
+`0173143926` (a display machine publishes its DRM master's release at
+once, so the pane's owner slot no longer keeps a dead client's pid).
+
+- Tree: `ce27fa3d0c`; stream version 23, executor interface 13.
+- Image: the partial `shell` image (shell revision 115), built with
+  `./run.sh partial shell modeset sdl2-demo freeciv-browser-bundle
+  scummvm-static scummvm game-import curl unzip python-browser-bundle
+  sysklogd fbdoom`, served and opted in as above.
+- Engines as above, one at a time. Logs: `.context/s6fix/i1/`.
+
+Many Freeciv cases are Chromium-only, which is why Chromium runs more.
 
 | Engine | Passed | Failed | Skipped |
 |---|---|---|---|
-| Firefox | 6 | 3 | 34 |
-| WebKit | 6 | 3 | 34 |
-| Chromium | 12 | 31 | 0 |
+| Firefox | 3 | 2 | 34 |
+| WebKit | 3 | 2 | 34 |
+| Chromium | 11 | 28 | 0 |
+
+Since the first triage (Task 4, before the fix) the shared setup's Quit
+works on every engine, so the 11 Chromium cases that never started now
+run: the network-session game, the local server child, overlapping mouse
+buttons, menu music and the 1x "quitting returns focus" case pass. SDL2's
+WebKit "Escape after typing" case passes too (3/3 SDL2 cases on every
+engine where they run).
+
+**What the remaining failures are.** The spec aims its clicks and pixel
+samples at Freeciv's mode pixels scaled across the whole canvas
+(`nativePosition`, `waitForPanel` and the positions built from the
+canvas's bounding box). On the old stack the canvas was the mode. On a
+kgpu display machine the canvas shows the GPU worker's display-sized frame
+with the mode letterboxed inside, at the rectangle Rust publishes
+(`data-kms-geometry`, stats slots 10-15). The density blocks use a
+1440 x 1000 viewport, where the frame is 960 x 594 with the 960 x 540
+mode 27 rows down, so every aim lands up to 35 CSS pixels off. A
+diagnostic (`.context/s6fix/zz-s6fix-quit-diag.spec.ts`, not committed)
+ran the main-menu Quit both ways on all three engines:
+
+| Engine | The spec's Quit click (y 838) | Client after it (`/proc` scan) | Quit aimed through the geometry (y 803) | Client after it |
+|---|---|---|---|---|
+| Firefox | misses Quit; Terminal not shown | running | quits; Terminal shown | exited |
+| WebKit | misses Quit; Terminal not shown | running | quits; Terminal shown | exited |
+| Chromium | misses Quit; Terminal not shown | running | quits; Terminal shown | exited |
+
+At the default viewport the pane is close to 16:9, nothing is
+letterboxed, and the same Quit exits the client 5 of 5 times on Firefox.
+So the "quit stall" recorded before was the stale owner slot (fixed) plus
+this aim; no stall of the client itself remains in these runs.
 
 ### Fixed here (display path or this slice's change)
 
@@ -92,25 +140,42 @@ cases are Chromium-only, which is why Chromium runs more.
   `/usr/share/scummvm-static/*` and whose config is
   `~/scummvm-static.ini`. The probes now name those paths, and the case
   passes on Chromium. The steel-sky process check names
-  `/usr/libexec/scummvm-static` (`@slow`, not run).
+  `/usr/libexec/scummvm-static`.
 - `kandelo-sdl2` "SDL's default cursor …" (Chromium only): it probed the
   kernel worker's cursor canvas and the `webgl2-gl` label. On a kgpu
   display machine the executor composites the cursor into the frame (H4).
   It now checks the `kgpu` label, no cursor canvas, and the cursor's pixels
   at the pointer in the sink canvas, and passes on Chromium.
+- The stale DRM-master slot (`0173143926`, Task 8): the shared setup's
+  Quit and the WebKit SDL2 Escape case, above.
+
+### ScummVM's freeware dock path (slice 6 review I4)
+
+`kandelo-scummvm` "a freeware menu entry fetches its game and starts it"
+(`@slow`, Mystery House, 59 KB): the dock's grouped-terminal guard, the
+grouped after-exit shell, `scummvm-static-play`'s download, digest check
+and unzip, and the restart of `scummvm-static` on the game, which then
+presents more than 20 new frames. Firefox 1/1 (37 s), Chromium 1/1
+(27 s), WebKit 1/1 (38 s), on the partial image above
+(`.context/s6fix/i4-mystery-*.log`). The other freeware games were not
+run.
 
 ### Slice 7 (after the first frame)
 
-| Program | Engine | Case | Symptom |
-|---|---|---|---|
-| Freeciv | all three | `quit the main menu returns to the shell` (1x, 2x) | A click on Quit draws one black frame, and the client often does not exit within 20-30 s. A Chromium probe: the first client exited on 1 of 3 tries, a client relaunched from a terminal on 0 of 2. The input records injected for a quit that works and one that stalls are identical, so the click reaches the kernel. |
-| Freeciv | Chromium | 11 cases whose shared setup quits the first client (`gotoMachine` in `kandelo-freeciv.spec.ts`, line 103), e.g. `overlapping mouse buttons …`, `two Freeciv clients start a game over a network session` | The setup's Quit stalls as above, so the case never starts. |
-| Freeciv | Chromium | `quitting returns focus to the terminal …` (1x, 2x) | The same stall at its own quit. |
-| Freeciv | Chromium | 10 cases that wait for a native panel or dialog (`waitForPanel`, line 161/200/223), e.g. `New Game shows filtered nations …`, `pointer capture beyond display edges …`, `screen resolution choices …` | The expected panel's pixels never appear after the clicks that open it. Not separated from the quit stall in their setup. |
-| Freeciv | Chromium | 6 cases that start a game (`rules the` never printed), e.g. `pointer lock pans the map …`, `game cursor and unit panel remain readable`, `map navigation and orders …`, `quit an active game …` | The game never starts after the New Game clicks. |
-| Freeciv | all three | rendering, seen in screenshots | The main menu's background shows vertical bands of different shade (Firefox and Chromium screenshots); not yet compared with the old stack. |
-| SDL2 | WebKit | `KMS primary scanout stays opaque between shader page flips and vblank` | The translucent shader's samples are correct, but Escape after typing does not quit within 30 s. The plain Escape case passes on WebKit. |
-| ScummVM | all three | `@slow` freeware cases | Not run (downloads). |
+Every row below is after the first presented frame. None stops a program
+before it, so H0 leaves them to slice 7. "Client" says whether the
+Freeciv client process was running after the step (`/proc` scan).
 
-None of these stop a program before its first presented frame, so H0 leaves
-them to slice 7's bring-up, which follows the design's engine order.
+| Program | Engine | Case | Symptom | Client |
+|---|---|---|---|---|
+| Freeciv (spec) | all three | `quit the main menu returns to the shell` (1x, 2x); Chromium also `quit an active game …` (1x, 2x) and `quitting returns focus …` (2x) | The spec's Quit click lands below Quit on the letterboxed frame (above); the Terminal is never shown. Aimed through `data-kms-geometry`, Quit exits the client on every engine. | Running after the spec's click; exited after an aimed click |
+| Freeciv (spec) | Chromium | 9 cases at each density that wait for a native panel or for a game to start, e.g. `New Game shows filtered nations …`, `pointer capture beyond display edges …`, `pointer lock pans the map …`, `map navigation and orders …`, `game cursor and unit panel …`, `cursor rendering reuses the scene texture`, `font settings accept typed digits`, `screen resolution choices …`; plus `fresh profile uses CSS resolution …` at 1x | The expected panel's pixels never appear, or `rules the` is never printed, after clicks aimed the same way. Consistent with the aim above, but each case was not checked separately. | Running (not a quit) |
+| Freeciv (spec) | Chromium | `cursor pixels and menu targets stay aligned as the viewport fits down and up` (1x, 2x) | It requires the canvas's box to fit the mode's aspect (line 681). On a kgpu display machine the canvas is the display and the mode is letterboxed inside it. | Running (not a quit) |
+| Freeciv | all three | rendering, seen in screenshots | The main menu's background shows vertical bands of different shade (Firefox and Chromium screenshots in both runs); not yet compared with the old stack. | Running |
+
+The first three rows are one spec retarget: aim and sample through the
+published geometry, as `kandelo-kgpu-demos.spec.ts` does
+(`kmsModePixelToClient`), and drop the canvas-fit expectation. That is a
+display-path retarget the Global constraints allow. It touches about 200
+coordinate sites in the spec, so this round records it rather than
+making it; the remaining Chromium cases can only be triaged after it.
