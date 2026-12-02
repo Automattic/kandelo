@@ -165,8 +165,8 @@ fn query_strings_exact() {
     assert_eq!(
         q(&mut e, NO_HANDLE, EGL_EXTENSIONS),
         Some(
-            "EGL_EXT_client_extensions EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm EGL_MESA_platform_gbm \
-             EGL_KHR_platform_wayland EGL_EXT_platform_wayland"
+            "EGL_EXT_client_extensions EGL_EXT_platform_base EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm \
+             EGL_MESA_platform_gbm EGL_KHR_platform_wayland EGL_EXT_platform_wayland"
         )
     );
     assert_eq!(q(&mut e, NO_HANDLE, EGL_VERSION), Some("1.5 kandelo-gl"));
@@ -882,7 +882,7 @@ fn get_proc_address_known_and_unknown() {
     assert_eq!(get_error as usize, eglGetError as *const () as usize);
     // Defined nowhere in this library: EGL 1.5 functions the driver does
     // not define yet, an extension's suffixed name, and near misses.
-    for name in ["eglCreatePlatformPixmapSurface", "eglGetPlatformDisplayEXT", "", "eglgeterror", "egl"] {
+    for name in ["eglCreatePlatformPixmapSurface", "eglCreatePlatformWindowSurfaceKHR", "", "eglgeterror", "egl"] {
         assert!(get_proc_address(name.as_bytes()).is_none(), "{name}");
     }
 }
@@ -1017,6 +1017,8 @@ fn every_egl14_function_is_exported() {
         "eglQueryDmaBufFormatsEXT", "eglQueryDmaBufModifiersEXT",
         // EGL 1.5's platform window surfaces (slice 5 Task 9).
         "eglCreatePlatformWindowSurface",
+        // EGL_EXT_platform_base's three (slice 7 Task 1).
+        "eglGetPlatformDisplayEXT", "eglCreatePlatformWindowSurfaceEXT", "eglCreatePlatformPixmapSurfaceEXT",
     ];
     syncs.sort_unstable();
     assert_eq!(extra, syncs);
@@ -1700,4 +1702,37 @@ fn an_exporters_throttle_waits_only_on_its_own_thread() {
     let from = e.dev.log().len();
     assert_eq!(crate::gles::get_error(&mut *e), crate::gles::GL_NO_ERROR);
     assert_eq!(blocking_waits(&e, from), vec![a], "the exporter's next call waits");
+}
+
+#[test]
+fn platform_base_ext_entry_points() {
+    // EGL_EXT_platform_base is a client extension: listed before any
+    // display exists, so wlroots can test for it first.
+    let mut e = Egl::new();
+    let client = e.drv.query_string(NO_HANDLE, EGL_EXTENSIONS).unwrap().to_str().unwrap();
+    assert!(client.split(' ').any(|x| x == "EGL_EXT_platform_base"), "{client}");
+    // eglGetProcAddress finds each of its three entry points, and each is
+    // the exported function.
+    let names: [(&str, usize); 3] = [
+        ("eglGetPlatformDisplayEXT", entry::eglGetPlatformDisplayEXT as *const () as usize),
+        ("eglCreatePlatformWindowSurfaceEXT", entry::eglCreatePlatformWindowSurfaceEXT as *const () as usize),
+        ("eglCreatePlatformPixmapSurfaceEXT", entry::eglCreatePlatformPixmapSurfaceEXT as *const () as usize),
+    ];
+    for (name, addr) in names {
+        assert_eq!(get_proc_address(name.as_bytes()).map(|p| p as usize), Some(addr), "{name}");
+    }
+    // The EGLint attribute list becomes the core form's EGLAttrib list,
+    // sign-extended, so the EXT form names the same display as the core
+    // call: wlroots passes {EGL_NONE} (egl.c:384-398).
+    assert_eq!(entry::widen_attribs(&[]), Vec::<EGLAttrib>::new());
+    assert_eq!(entry::widen_attribs(&[EGL_WIDTH, -1]), vec![EGL_WIDTH as EGLAttrib, -1]);
+    let surfaceless = EGL_PLATFORM_SURFACELESS_MESA as EGLenum;
+    let core = e.drv.get_platform_display(&mut e.dev, surfaceless, NO_HANDLE, &[]);
+    let ext = e.drv.get_platform_display(&mut e.dev, surfaceless, NO_HANDLE, &entry::widen_attribs(&[]));
+    assert_eq!((core, ext), (DISPLAY, DISPLAY));
+    // An attribute the platform does not define is EGL_BAD_ATTRIBUTE in
+    // either form.
+    let bad = entry::widen_attribs(&[EGL_WIDTH, 1]);
+    assert_eq!(e.drv.get_platform_display(&mut e.dev, surfaceless, NO_HANDLE, &bad), NO_HANDLE);
+    assert_eq!(error(), EGL_BAD_ATTRIBUTE);
 }

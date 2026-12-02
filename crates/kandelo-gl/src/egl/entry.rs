@@ -48,6 +48,7 @@ use crate::gles::{
     glDrawElements,
 };
 use crate::gles::{glGetGraphicsResetStatusEXT, glGetnUniformfvEXT, glGetnUniformivEXT, glReadnPixelsEXT};
+use crate::gles::{glGetGraphicsResetStatusKHR, glGetnUniformfvKHR, glGetnUniformivKHR, glReadnPixelsKHR};
 use crate::kgpu::KgpuDevice;
 use alloc::vec::Vec;
 use core::ffi::{CStr, c_char, c_void};
@@ -302,6 +303,61 @@ pub extern "C" fn eglCreatePixmapSurface(
     dpy: Handle,
     _config: Handle,
     _pixmap: *mut c_void,
+    _attrib_list: *const EGLint,
+) -> Handle {
+    h(with_driver(|d, _| d.create_pixmap_surface(dpy as usize)))
+}
+
+/// An `EGLint` attribute list of `EGL_EXT_platform_base`'s entry points as
+/// the `EGLAttrib` list the core EGL 1.5 forms take: each name and value
+/// sign-extended, as `EGLAttrib` (`intptr_t`) holds every `EGLint`.
+pub(crate) fn widen_attribs(attribs: &[EGLint]) -> Vec<EGLAttrib> {
+    attribs.iter().map(|&a| a as EGLAttrib).collect()
+}
+
+/// `eglGetPlatformDisplayEXT` (EGL_EXT_platform_base): the extension form
+/// of EGL 1.5's `eglGetPlatformDisplay`, which defines it (§3.2) with
+/// `EGLint` attributes. wlroots requires the extension and loads this
+/// name through `eglGetProcAddress` (slice 7 ruling J3).
+///
+/// # Safety
+/// `attrib_list` is NULL or an `EGL_NONE`-terminated list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglGetPlatformDisplayEXT(
+    platform: EGLenum,
+    native_display: *mut c_void,
+    attrib_list: *const EGLint,
+) -> Handle {
+    let attribs = widen_attribs(unsafe { self::attrib_list(attrib_list, EGL_NONE) });
+    h(with_driver(|d, dev| d.get_platform_display(dev, platform, native_display as usize, &attribs)))
+}
+
+/// `eglCreatePlatformWindowSurfaceEXT` (EGL_EXT_platform_base): as
+/// `eglCreatePlatformWindowSurface`, whose `EGLint` attributes the window
+/// surface takes as they are.
+///
+/// # Safety
+/// `attrib_list` is NULL or `EGL_NONE`-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eglCreatePlatformWindowSurfaceEXT(
+    dpy: Handle,
+    config: Handle,
+    native_window: *mut c_void,
+    attrib_list: *const EGLint,
+) -> Handle {
+    let attribs = unsafe { self::attrib_list(attrib_list, EGL_NONE) };
+    h(with_driver(|d, dev| d.create_window_surface(dev, dpy as usize, config as usize, native_window as usize, attribs)))
+}
+
+/// `eglCreatePlatformPixmapSurfaceEXT` (EGL_EXT_platform_base): as
+/// `eglCreatePixmapSurface`, no platform has native pixmaps, so it is
+/// always `EGL_NO_SURFACE` with the core form's error
+/// (`Driver::create_pixmap_surface`).
+#[unsafe(no_mangle)]
+pub extern "C" fn eglCreatePlatformPixmapSurfaceEXT(
+    dpy: Handle,
+    _config: Handle,
+    _native_pixmap: *mut c_void,
     _attrib_list: *const EGLint,
 ) -> Handle {
     h(with_driver(|d, _| d.create_pixmap_surface(dpy as usize)))
@@ -650,7 +706,8 @@ macro_rules! procs {
 }
 
 procs! {
-    eglGetError, eglGetDisplay, eglGetPlatformDisplay, eglInitialize, eglTerminate, eglQueryString,
+    eglGetError, eglGetDisplay, eglGetPlatformDisplay, eglGetPlatformDisplayEXT,
+    eglCreatePlatformWindowSurfaceEXT, eglCreatePlatformPixmapSurfaceEXT, eglInitialize, eglTerminate, eglQueryString,
     eglGetConfigs, eglChooseConfig, eglGetConfigAttrib, eglCreatePbufferSurface, eglDestroySurface,
     eglQuerySurface, eglBindAPI, eglQueryAPI, eglCreateContext, eglDestroyContext, eglMakeCurrent,
     eglGetCurrentContext, eglGetCurrentSurface, eglGetCurrentDisplay, eglQueryContext, eglSwapBuffers,
@@ -689,6 +746,7 @@ procs! {
     glUniform3i, glUniform3iv, glUniform4f, glUniform4fv, glUniform4i, glUniform4iv, glUniformMatrix2fv,
     glUniformMatrix3fv, glUniformMatrix4fv, glDrawArrays, glDrawElements,
     glGetGraphicsResetStatusEXT, glReadnPixelsEXT, glGetnUniformfvEXT, glGetnUniformivEXT,
+    glGetGraphicsResetStatusKHR, glReadnPixelsKHR, glGetnUniformfvKHR, glGetnUniformivKHR,
 }
 
 /// `eglGetProcAddress` over a name without its terminator: the address of

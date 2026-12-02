@@ -46,6 +46,8 @@ mod tests;
 mod window_tests;
 #[cfg(test)]
 mod wayland_tests;
+#[cfg(test)]
+mod wlroots_tests;
 
 use crate::gles;
 use crate::kgpu::Device;

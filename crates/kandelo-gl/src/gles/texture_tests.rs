@@ -653,3 +653,289 @@ fn executor_texture_limit_is_out_of_memory() {
     rgba(&mut g, GL_TEXTURE_2D, 0, 1, 1);
     assert_eq!(error(&mut g), GL_NO_ERROR);
 }
+
+// ---- GL_EXT_texture_format_BGRA8888, GL_EXT_unpack_subimage and ----
+// ---- GL_OES_EGL_image_external (slice 7 Task 1, ruling J3) ----
+
+/// The (internalformat, format, type) of every image record in `commands`,
+/// and the (format, type) of every sub-image record, as the executor gets
+/// them.
+fn image_records(commands: &[Command]) -> Vec<(GLenum, GLenum, GLenum)> {
+    commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::TextureImage(TextureImage { internalformat, format, type_, .. }) => Some((*internalformat, *format, *type_)),
+            Command::TextureSubImage(TextureSubImage { format, type_, .. }) => Some((0, *format, *type_)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// BGRA pixels as the stream carries them: each one's blue and red swapped.
+fn swizzled(bgra: &[u8]) -> Vec<u8> {
+    bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect()
+}
+
+#[test]
+fn bgra_upload_swizzles_in_staging() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let name = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_2D, name);
+    flush(&mut g);
+    // A 3x2 image, 12-byte rows (already 4-aligned): pixel i is
+    // (B, G, R, A) = (4i, 4i+1, 4i+2, 4i+3).
+    let client: Vec<u8> = (0..24).collect();
+    let (calls, reads, from) = (g.dev.calls(), g.dev.reads().len(), g.dev.log().len());
+    image(&mut g, GL_TEXTURE_2D, 0, GL_BGRA_EXT, 3, 2, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, client.as_ptr());
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    assert_eq!(g.dev.calls(), calls, "a BGRA upload makes no kgpu call before a flush");
+    flush(&mut g);
+    assert_eq!(uploads(&g)[reads..], [swizzled(&client)]);
+    // The executor's image is RGBA bytes: WebGL 2 has no BGRA.
+    let rgba = (GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE);
+    assert_eq!(image_records(&commands_since(&g, from)), [rgba]);
+    // A sub-image of the BGRA image is swizzled the same way.
+    let px: [u8; 8] = [10, 20, 30, 40, 50, 60, 70, 80];
+    let (reads, from) = (g.dev.reads().len(), g.dev.log().len());
+    sub(&mut g, GL_TEXTURE_2D, 0, 1, 1, 2, 1, GL_BGRA_EXT, GL_UNSIGNED_BYTE, px.as_ptr());
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    assert_eq!(uploads(&g)[reads..], [vec![30, 20, 10, 40, 70, 60, 50, 80]]);
+    assert_eq!(image_records(&commands_since(&g, from)), [(0, GL_RGBA, GL_UNSIGNED_BYTE)]);
+    // Revision 1.4's sized internal format names the same image.
+    image(&mut g, GL_TEXTURE_2D, 0, GL_BGRA8_EXT, 1, 1, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, NULL);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    // The extension adds one pair: BGRA bytes. Its errors are §3.7.1's.
+    let cases: &[(&str, GLenum, GLenum, GLenum, GLenum)] = &[
+        ("BGRA with a packed type", GL_BGRA_EXT, GL_BGRA_EXT, GL_UNSIGNED_SHORT_4_4_4_4, GL_INVALID_OPERATION),
+        ("BGRA with half floats", GL_BGRA_EXT, GL_BGRA_EXT, GL_HALF_FLOAT_OES, GL_INVALID_OPERATION),
+        ("RGBA internal format, BGRA data", GL_RGBA, GL_BGRA_EXT, GL_UNSIGNED_BYTE, GL_INVALID_OPERATION),
+        ("BGRA internal format, RGBA data", GL_BGRA_EXT, GL_RGBA, GL_UNSIGNED_BYTE, GL_INVALID_OPERATION),
+        ("BGRA8 is no format", GL_BGRA8_EXT, GL_BGRA8_EXT, GL_UNSIGNED_BYTE, GL_INVALID_ENUM),
+    ];
+    for &(what, ifmt, format, type_, want) in cases {
+        image(&mut g, GL_TEXTURE_2D, 0, ifmt, 1, 1, 0, format, type_, NULL);
+        assert_eq!(error(&mut g), want, "{what}");
+    }
+    // A BGRA image takes only BGRA sub-images (§3.7.2: the format must be
+    // the image's).
+    image(&mut g, GL_TEXTURE_2D, 0, GL_BGRA_EXT, 2, 2, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, NULL);
+    sub(&mut g, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px.as_ptr());
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION);
+    // Re-specified as RGBA it is a new image, which takes no BGRA.
+    image(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    sub(&mut g, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_BGRA_EXT, GL_UNSIGNED_BYTE, px.as_ptr());
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION);
+    // The extension names TexImage2D only: a copy cannot make BGRA.
+    copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_BGRA_EXT, 0, 0, 1, 1, 0);
+    assert_eq!(error(&mut g), GL_INVALID_VALUE);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn bgra_texture_is_color_renderable() {
+    // Revision 1.3 of GL_EXT_texture_format_BGRA8888 adds BGRA_EXT to
+    // ES 2.0's Table 4.5 as color-renderable; wlroots reads a BGRA
+    // texture back through a framebuffer it attaches it to
+    // (render/gles2/texture.c `gles2_texture_bind`). The storage is RGBA8,
+    // so reads and copies see RGBA bytes.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let name = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_2D, name);
+    image(&mut g, GL_TEXTURE_2D, 0, GL_BGRA_EXT, 4, 4, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, NULL);
+    let mut fbo = 0;
+    unsafe { gen_framebuffers(&mut g, 1, &mut fbo) };
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    framebuffer_texture_2d(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, name, 0);
+    assert_eq!(check_framebuffer_status(&mut g, GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
+    assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_FORMAT), [GL_RGBA as i32]);
+    assert_eq!(ints(&mut g, GL_IMPLEMENTATION_COLOR_READ_TYPE), [GL_UNSIGNED_BYTE as i32]);
+    assert_eq!(ints(&mut g, GL_ALPHA_BITS), [8]);
+    // So are its renderbuffers, stored as RGBA8.
+    let mut rb = 0;
+    unsafe { gen_renderbuffers(&mut g, 1, &mut rb) };
+    state(&mut g, |s| s.bind_renderbuffer(GL_RENDERBUFFER, rb)).unwrap();
+    for format in [GL_BGRA_EXT, GL_BGRA8_EXT] {
+        let from = g.dev.log().len();
+        renderbuffer_storage(&mut g, GL_RENDERBUFFER, format, 4, 4);
+        framebuffer_renderbuffer(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+        assert_eq!(check_framebuffer_status(&mut g, GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
+        assert_eq!(get_renderbuffer_parameter(&mut g, GL_RENDERBUFFER, GL_RENDERBUFFER_INTERNAL_FORMAT), Some(format as GLint));
+        flush(&mut g);
+        let stored: Vec<GLenum> = commands_since(&g, from)
+            .iter()
+            .filter_map(|c| match c {
+                Command::RenderbufferStorage { internalformat, .. } => Some(*internalformat),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stored, [GL_RGBA8_OES]);
+    }
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+}
+
+/// The client bytes of `rows` rows of `stride` bytes: row r, byte b is
+/// r * 32 + b inside the first `used` bytes of a row, and 0xEE after.
+fn client_rows(rows: usize, stride: usize, used: usize) -> Vec<u8> {
+    let mut client = vec![0xEE_u8; rows * stride];
+    for r in 0..rows {
+        for b in 0..used {
+            client[r * stride + b] = (r * 32 + b) as u8;
+        }
+    }
+    client
+}
+
+#[test]
+fn unpack_subimage_repacks_rows() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let name = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_2D, name);
+    flush(&mut g);
+    // Setting and querying the three makes no kgpu call (model state).
+    let calls = g.dev.calls();
+    for (pname, value) in [(GL_UNPACK_ROW_LENGTH_EXT, 7), (GL_UNPACK_SKIP_ROWS_EXT, 1), (GL_UNPACK_SKIP_PIXELS_EXT, 2)] {
+        assert_eq!(ints(&mut g, pname), [0], "{pname:#x} starts at 0");
+        state(&mut g, |s| s.pixel_store(pname, value)).unwrap();
+        assert_eq!(ints(&mut g, pname), [value], "{pname:#x}");
+        // Its Table 3.1 range is [0, ∞).
+        state(&mut g, |s| s.pixel_store(pname, -1)).unwrap();
+        assert_eq!(error(&mut g), GL_INVALID_VALUE);
+        assert_eq!(ints(&mut g, pname), [value], "a refused value changes nothing");
+    }
+    assert_eq!(g.dev.calls(), calls, "pixel store is model state");
+    // With row length 7, skip rows 1 and skip pixels 2, a 3x2 upload
+    // stages exactly the texels it selects, tightly packed, under the
+    // default UNPACK_ALIGNMENT of 4: RGBA (28-byte rows) and RGB (21
+    // bytes, padded to 24).
+    for (format, bpp) in [(GL_RGBA, 4usize), (GL_RGB, 3)] {
+        let stride = (7 * bpp).next_multiple_of(4);
+        let client = client_rows(3, stride, 7 * bpp);
+        let want: Vec<u8> = (1..3).flat_map(|r| client[r * stride + 2 * bpp..r * stride + 5 * bpp].to_vec()).collect();
+        let reads = g.dev.reads().len();
+        image(&mut g, GL_TEXTURE_2D, 0, format, 3, 2, 0, format, GL_UNSIGNED_BYTE, client.as_ptr());
+        assert_eq!(error(&mut g), GL_NO_ERROR);
+        sub(&mut g, GL_TEXTURE_2D, 0, 0, 0, 3, 2, format, GL_UNSIGNED_BYTE, client.as_ptr());
+        assert_eq!(error(&mut g), GL_NO_ERROR);
+        flush(&mut g);
+        assert_eq!(uploads(&g)[reads..], [want.clone(), want], "{format:#x}");
+    }
+    // 3-byte pixels at UNPACK_ALIGNMENT 4, as wlroots uploads BGR888 shm
+    // buffers (ROW_LENGTH = stride / 3): row length 5 is 15 bytes, read
+    // at a 16-byte stride; a 1-wide RGB image is a 3-byte row at a
+    // 4-byte stride.
+    for (row_length, skip_rows, skip_pixels, width) in [(5, 1, 1, 3usize), (0, 0, 0, 1)] {
+        state(&mut g, |s| {
+            s.pixel_store(GL_UNPACK_ROW_LENGTH_EXT, row_length);
+            s.pixel_store(GL_UNPACK_SKIP_ROWS_EXT, skip_rows);
+            s.pixel_store(GL_UNPACK_SKIP_PIXELS_EXT, skip_pixels);
+        })
+        .unwrap();
+        let groups = if row_length > 0 { row_length as usize } else { width };
+        let stride = (groups * 3).next_multiple_of(4);
+        let rows = skip_rows as usize + 2;
+        let client = client_rows(rows, stride, groups * 3);
+        let at = |r: usize| (skip_rows as usize + r) * stride + skip_pixels as usize * 3;
+        let want: Vec<u8> = (0..2).flat_map(|r| client[at(r)..at(r) + width * 3].to_vec()).collect();
+        let reads = g.dev.reads().len();
+        image(&mut g, GL_TEXTURE_2D, 0, GL_RGB, width as i32, 2, 0, GL_RGB, GL_UNSIGNED_BYTE, client.as_ptr());
+        assert_eq!(error(&mut g), GL_NO_ERROR);
+        flush(&mut g);
+        assert_eq!(uploads(&g)[reads..], [want], "row length {row_length} width {width}");
+    }
+    // wlroots' damage upload: BGRA with all three set selects and
+    // swizzles in one staging copy.
+    state(&mut g, |s| {
+        s.pixel_store(GL_UNPACK_ROW_LENGTH_EXT, 4);
+        s.pixel_store(GL_UNPACK_SKIP_ROWS_EXT, 1);
+        s.pixel_store(GL_UNPACK_SKIP_PIXELS_EXT, 1);
+    })
+    .unwrap();
+    image(&mut g, GL_TEXTURE_2D, 0, GL_BGRA_EXT, 4, 3, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, NULL);
+    let client = client_rows(3, 16, 16);
+    let reads = g.dev.reads().len();
+    sub(&mut g, GL_TEXTURE_2D, 0, 1, 1, 2, 2, GL_BGRA_EXT, GL_UNSIGNED_BYTE, client.as_ptr());
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    flush(&mut g);
+    let selected: Vec<u8> = (1..3).flat_map(|r| client[r * 16 + 4..r * 16 + 12].to_vec()).collect();
+    assert_eq!(uploads(&g)[reads..], [swizzled(&selected)]);
+    // Reset to 0, as wlroots does after each upload, uploads are tight
+    // again.
+    state(&mut g, |s| {
+        s.pixel_store(GL_UNPACK_ROW_LENGTH_EXT, 0);
+        s.pixel_store(GL_UNPACK_SKIP_ROWS_EXT, 0);
+        s.pixel_store(GL_UNPACK_SKIP_PIXELS_EXT, 0);
+    })
+    .unwrap();
+    let reads = g.dev.reads().len();
+    sub(&mut g, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_BGRA_EXT, GL_UNSIGNED_BYTE, client.as_ptr());
+    flush(&mut g);
+    assert_eq!(uploads(&g)[reads..], [swizzled(&client[..4])]);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn external_texture_target_rules() {
+    // GL_OES_EGL_image_external §3.7.14 and its changes to §3.7.4,
+    // §3.7.11, §3.7.13 and §6.1.3.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    flush(&mut g);
+    let calls = g.dev.calls();
+    let name = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_EXTERNAL_OES, name);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    assert_eq!(ints(&mut g, GL_TEXTURE_BINDING_EXTERNAL_OES), [name as i32]);
+    assert_eq!(ints(&mut g, GL_TEXTURE_BINDING_2D), [0], "a third binding of the unit");
+    // It is and remains an external texture.
+    bind(&mut g, GL_TEXTURE_2D, name);
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION);
+    // Its initial state: LINEAR filters, CLAMP_TO_EDGE wraps, one unit.
+    let param = |g: &mut Gl, target, pname| get_tex_parameter(g, target, pname).unwrap().integers().0[0] as GLenum;
+    let ext = GL_TEXTURE_EXTERNAL_OES;
+    assert_eq!(param(&mut g, ext, GL_TEXTURE_MIN_FILTER), GL_LINEAR);
+    assert_eq!(param(&mut g, ext, GL_TEXTURE_MAG_FILTER), GL_LINEAR);
+    assert_eq!(param(&mut g, ext, GL_TEXTURE_WRAP_S), GL_CLAMP_TO_EDGE);
+    assert_eq!(param(&mut g, ext, GL_TEXTURE_WRAP_T), GL_CLAMP_TO_EDGE);
+    assert_eq!(param(&mut g, ext, GL_REQUIRED_TEXTURE_IMAGE_UNITS_OES), 1);
+    assert_eq!(param(&mut g, GL_TEXTURE_2D, GL_REQUIRED_TEXTURE_IMAGE_UNITS_OES), 1);
+    // Only NEAREST or LINEAR minification, only CLAMP_TO_EDGE wraps.
+    for (pname, value, want) in [
+        (GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR, GL_INVALID_ENUM),
+        (GL_TEXTURE_WRAP_S, GL_REPEAT, GL_INVALID_ENUM),
+        (GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT, GL_INVALID_ENUM),
+        (GL_TEXTURE_MIN_FILTER, GL_NEAREST, GL_NO_ERROR),
+        (GL_TEXTURE_MAG_FILTER, GL_NEAREST, GL_NO_ERROR),
+        (GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE, GL_NO_ERROR),
+    ] {
+        tex_parameter_i(&mut g, ext, pname, value as GLint);
+        assert_eq!(error(&mut g), want, "{pname:#x} = {value:#x}");
+    }
+    assert_eq!(param(&mut g, ext, GL_TEXTURE_MIN_FILTER), GL_NEAREST);
+    // No image call takes it, and GenerateMipmap refuses it.
+    image(&mut g, ext, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    let px = [0u8; 4];
+    sub(&mut g, ext, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px.as_ptr());
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    copy_tex_image_2d(&mut g, ext, 0, GL_RGBA, 0, 0, 1, 1, 0);
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    copy_tex_sub_image_2d(&mut g, ext, 0, 0, 0, 0, 0, 1, 1);
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    generate_mipmap_target(&mut g, ext);
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    // Nor can a framebuffer attach it.
+    let mut fbo = 0;
+    unsafe { gen_framebuffers(&mut g, 1, &mut fbo) };
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    framebuffer_texture_2d(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, ext, name, 0);
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    framebuffer_texture_2d(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, name, 0);
+    assert_eq!(error(&mut g), GL_INVALID_OPERATION);
+    // Deleting it unbinds it.
+    unsafe { delete_textures(&mut g, 1, &name) };
+    assert_eq!(ints(&mut g, GL_TEXTURE_BINDING_EXTERNAL_OES), [0]);
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 0)).unwrap();
+    flush(&mut g);
+    assert_eq!(g.dev.calls(), calls, "an external texture without an image has nothing to send");
+    assert!(diags().is_empty());
+}

@@ -2064,3 +2064,113 @@ fn client_array_draws_share_one_staging_entry_per_submission() {
     let uploads = commands.iter().filter(|c| matches!(c, Command::BufferSubData { .. })).count();
     assert_eq!(uploads, 200);
 }
+
+#[test]
+fn external_texture_samples_as_a_2d_texture() {
+    // GL_OES_EGL_image_external (slice 7 Task 1): a samplerExternalOES
+    // reads the unit's external binding. WebGL 2 has no external target,
+    // so the executor holds the texture as a 2D texture and binds it to the
+    // unit's 2D target; the stream names the uniform a sampler2D.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let vs = "attribute vec4 a_pos; void main() { gl_Position = a_pos; }";
+    let fs = "#extension GL_OES_EGL_image_external : require\n\
+              precision mediump float; uniform samplerExternalOES s;\n\
+              void main() { gl_FragColor = texture2D(s, vec2(0.5)) + texture2DProj(s, vec3(0.5)); }";
+    let shader = |g: &mut Gl, kind, text: &str| {
+        let s = create_shader(g, kind);
+        let text = CString::new(text).unwrap();
+        let ptr: *const c_char = text.as_ptr();
+        unsafe { shader_source(g, s, 1, &ptr, core::ptr::null()) };
+        compile_shader(g, s);
+        s
+    };
+    let (v, f) = (shader(&mut g, GL_VERTEX_SHADER, vs), shader(&mut g, GL_FRAGMENT_SHADER, fs));
+    let p = create_program(&mut g);
+    attach_shader(&mut g, p, v);
+    attach_shader(&mut g, p, f);
+    link_program(&mut g, p);
+    assert_eq!(get_program(&mut g, p, GL_LINK_STATUS), Some(1));
+    // glGetActiveUniform reports the extension's type.
+    let (mut size, mut ty, mut len) = (0, 0, 0);
+    let mut name = [0 as c_char; 8];
+    unsafe { get_active_uniform(&mut g, p, 0, 8, &mut len, &mut size, &mut ty, name.as_mut_ptr()) };
+    assert_eq!((ty, size), (GL_SAMPLER_EXTERNAL_OES, 1));
+    // The program the executor gets names it a sampler2D.
+    flush(&mut g);
+    let created: Vec<_> = g
+        .submits()
+        .into_iter()
+        .flat_map(|(c, _)| c)
+        .filter_map(|c| match c {
+            Command::ProgramCreate(pc) => Some(pc),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(created.len(), 1);
+    use_program(&mut g, p);
+    let s = unsafe { get_uniform_location(&mut g, p, c"s".as_ptr()) };
+    uniform_i(&mut g, s, 1, [2, 0, 0, 0]);
+    array_buffer(&mut g, &floats(&[0.0; 12]));
+    pointer(&mut g, 0, 4, GL_FLOAT, 0, 0);
+    enable(&mut g, 0, true);
+    // A dma-buf EGLImage sibling bound to unit 2's external target.
+    let fd = g.dev.add_dmabuf(7, false, false);
+    let image = super::image_tests::create(&mut g, fd, 0x3432_5241);
+    let mut tex = 0;
+    unsafe { gen_textures(&mut g, 1, &mut tex) };
+    state(&mut g, |s| {
+        s.active_texture(GL_TEXTURE0 + 2);
+        s.bind_texture(GL_TEXTURE_EXTERNAL_OES, tex);
+    })
+    .unwrap();
+    let from = g.dev.log().len();
+    super::texture::egl_image_target(&mut g, GL_TEXTURE_EXTERNAL_OES, image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let exec = with_context(&mut g, |c, _| c.gl.bound_texture(GL_TEXTURE_EXTERNAL_OES).exec().unwrap()).unwrap();
+    let sent = sent_since(&mut g, from);
+    // Created as a 2D texture, with the external parameters, then the BO's
+    // sibling.
+    assert_eq!(sent[0], Command::TextureCreate { texture: exec, target: GL_TEXTURE_2D });
+    let params: Vec<_> = sent
+        .iter()
+        .filter_map(|c| match *c {
+            Command::TextureParam { pname, value, .. } => Some((pname, value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(params, [(GL_TEXTURE_MIN_FILTER, GL_LINEAR), (GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE), (GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)]);
+    assert!(sent.iter().any(|c| matches!(c, Command::TextureFromBo { .. })), "{sent:?}");
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    let bound = Command::TextureBind { unit: 2, target: GL_TEXTURE_2D, texture: exec };
+    assert_eq!(draw_records(&sent), [bound, Command::Draw { mode: 4, first: 0, count: 3 }]);
+    let uploads: Vec<GLenum> = sent
+        .iter()
+        .filter_map(|c| match c {
+            Command::UniformData(u) if u.location == s as u32 => Some(u.type_),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(uploads, [GL_SAMPLER_2D], "the stream's uniform type is sampler2D");
+    // A sampler2D on the same unit is a conflict of two targets
+    // (§2.10.5 with the extension's third).
+    let fs2 = "#extension GL_OES_EGL_image_external : enable\n\
+               precision mediump float; uniform samplerExternalOES s; uniform sampler2D t;\n\
+               void main() { gl_FragColor = texture2D(s, vec2(0.5)) + texture2D(t, vec2(0.5)); }";
+    let f2 = shader(&mut g, GL_FRAGMENT_SHADER, fs2);
+    let p2 = create_program(&mut g);
+    attach_shader(&mut g, p2, v);
+    attach_shader(&mut g, p2, f2);
+    link_program(&mut g, p2);
+    use_program(&mut g, p2);
+    for (uniform, unit) in [(c"s", 1), (c"t", 1)] {
+        let at = unsafe { get_uniform_location(&mut g, p2, uniform.as_ptr()) };
+        uniform_i(&mut g, at, 1, [unit, 0, 0, 0]);
+    }
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    validate_program(&mut g, p2);
+    assert_eq!(get_program(&mut g, p2, GL_VALIDATE_STATUS), Some(0));
+}

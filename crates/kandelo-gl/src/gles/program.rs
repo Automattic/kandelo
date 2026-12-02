@@ -496,16 +496,21 @@ impl Objects {
         self.program(name)?;
         let mut diags = Diagnostics::new();
         if let Ok(uniforms) = self.program_uniforms(name) {
-            // A unit used by samplers of both types.
-            let mut units: BTreeMap<GLuint, [bool; 2]> = BTreeMap::new();
+            // A unit used by samplers of two types (sampler2D, samplerCube
+            // and GL_OES_EGL_image_external's samplerExternalOES).
+            let mut units: BTreeMap<GLuint, [bool; 3]> = BTreeMap::new();
             for (ty, unit) in uniforms.sampler_units() {
-                units.entry(unit).or_default()[usize::from(ty == GL_SAMPLER_CUBE)] = true;
+                units.entry(unit).or_default()[super::uniform::sampler_slot(ty)] = true;
             }
-            for (unit, _) in units.iter().filter(|(_, types)| types[0] && types[1]) {
-                diags.error(
-                    SourceLoc::default(),
-                    alloc::format!("a sampler2D and a samplerCube both use texture unit {unit} (§2.10.5)"),
-                );
+            const NAMES: [&str; 3] = ["sampler2D", "samplerCube", "samplerExternalOES"];
+            for (unit, types) in &units {
+                let used: Vec<&str> = (0..3).filter(|&i| types[i]).map(|i| NAMES[i]).collect();
+                if used.len() > 1 {
+                    diags.error(
+                        SourceLoc::default(),
+                        alloc::format!("a {} and a {} both use texture unit {unit} (§2.10.5)", used[0], used[1]),
+                    );
+                }
             }
         } else {
             diags.error(SourceLoc::default(), "the program is not linked successfully (§2.10.5)");
@@ -989,7 +994,7 @@ impl Context {
         // Each named location's GL type, which the executor checks
         // uploads against (kgpu stream version 13).
         for entry in &mut uniforms {
-            entry.2 = values.type_at(entry.0).expect("a location below the program's count has a type");
+            entry.2 = uniform::exec_type(values.type_at(entry.0).expect("a location below the program's count has a type"));
         }
         // The driver's blend uniform, which every emitted fragment shader
         // writing a color reads (ruling F12), and its depth uniform, which

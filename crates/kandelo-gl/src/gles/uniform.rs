@@ -96,7 +96,7 @@ fn class(ty: GLenum) -> Class {
         GL_INT | GL_INT_VEC2 | GL_INT_VEC3 | GL_INT_VEC4 => Class::Int,
         GL_BOOL | GL_BOOL_VEC2 | GL_BOOL_VEC3 | GL_BOOL_VEC4 => Class::Bool,
         GL_FLOAT_MAT2 | GL_FLOAT_MAT3 | GL_FLOAT_MAT4 => Class::Matrix,
-        GL_SAMPLER_2D | GL_SAMPLER_CUBE => Class::Sampler,
+        GL_SAMPLER_2D | GL_SAMPLER_CUBE | GL_SAMPLER_EXTERNAL_OES => Class::Sampler,
         _ => Class::Float,
     }
 }
@@ -176,7 +176,7 @@ impl Uniforms {
         u.named.resize(words, 0);
         let mut offset: u32 = 0;
         for a in linked.uniforms.iter().filter(|a| a.location_base >= 0) {
-            let components = uni::components(a.ty).ok_or(Some("an active uniform has no kgpu uniform type"))?;
+            let components = uni::components(exec_type(a.ty)).ok_or(Some("an active uniform has no kgpu uniform type"))?;
             let size = a.size.max(1) as u32;
             u.slots.try_reserve(1).map_err(|_| None)?;
             let slot = u.slots.len() as u32;
@@ -294,7 +294,7 @@ impl Uniforms {
                 let start = (s.offset + first * s.components) as usize;
                 let end = (s.offset + e * s.components) as usize;
                 runs.try_reserve(1).ok()?;
-                runs.push((s.location + first, e - first, s.ty, &self.values[start..end]));
+                runs.push((s.location + first, e - first, exec_type(s.ty), &self.values[start..end]));
             }
         }
         Some(runs)
@@ -310,15 +310,35 @@ impl Uniforms {
 /// The lowest texture unit two of these active samplers of different types
 /// share (§2.10.5), if any.
 pub(crate) fn sampler_conflict(units: impl Iterator<Item = (GLenum, u32)>) -> Option<GLuint> {
-    // Bit u of each: a sampler2D, a samplerCube on unit u (all units are
-    // below 32, `UNITS`, which `Uniforms::set` keeps).
-    let (mut flat, mut cube) = (0u64, 0u64);
+    // Bit u of each: a sampler2D, a samplerCube, a samplerExternalOES on
+    // unit u (all units are below 32, `UNITS`, which `Uniforms::set`
+    // keeps). GL_OES_EGL_image_external's external target is a third
+    // texture target of each unit.
+    let mut by_type = [0u64; 3];
     for (ty, unit) in units {
-        let b = 1u64 << unit.min(63);
-        if ty == GL_SAMPLER_CUBE { cube |= b } else { flat |= b }
+        by_type[sampler_slot(ty)] |= 1u64 << unit.min(63);
     }
-    let both = flat & cube;
-    (both != 0).then(|| both.trailing_zeros())
+    let [flat, cube, external] = by_type;
+    let shared = (flat & cube) | (flat & external) | (cube & external);
+    (shared != 0).then(|| shared.trailing_zeros())
+}
+
+/// The type the stream names a uniform of `ty` by (`kgpu_stream::uni`): a
+/// `samplerExternalOES` is a `sampler2D` there, as the shader translator
+/// emits it and the executor holds its texture (GL_OES_EGL_image_external,
+/// `texture::exec_target`); every other type is itself.
+pub(crate) fn exec_type(ty: GLenum) -> GLenum {
+    if ty == GL_SAMPLER_EXTERNAL_OES { GL_SAMPLER_2D } else { ty }
+}
+
+/// The index of a sampler type's texture target (`state::texture_slot`):
+/// 0 for `sampler2D`, 1 for `samplerCube`, 2 for `samplerExternalOES`.
+pub(crate) fn sampler_slot(ty: GLenum) -> usize {
+    match ty {
+        GL_SAMPLER_CUBE => 1,
+        GL_SAMPLER_EXTERNAL_OES => 2,
+        _ => 0,
+    }
 }
 
 impl program::Objects {

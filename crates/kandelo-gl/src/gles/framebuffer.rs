@@ -65,9 +65,10 @@ pub const GL_FRAMEBUFFER_UNDEFINED_OES: GLenum = 0x8219;
 /// The renderbuffer storage formats: Table 4.5, `GL_OES_rgb8_rgba8`,
 /// `GL_EXT_color_buffer_half_float`'s RGBA16F, `GL_EXT_texture_rg`'s R8
 /// and RG8 and, with both, R16F and RG16F, then the half-float extension's
-/// RGB16F. All but the last are also `fb::RENDERBUFFER_FORMATS`; RGB16F is
-/// stored as RGBA16F (`exec_renderbuffer_format`).
-const RENDERBUFFER_FORMATS: [GLenum; 13] = [
+/// RGB16F and `GL_EXT_texture_format_BGRA8888`'s two. The first twelve are
+/// also `fb::RENDERBUFFER_FORMATS`; RGB16F is stored as RGBA16F, and the
+/// BGRA ones as RGBA8 (`exec_renderbuffer_format`).
+const RENDERBUFFER_FORMATS: [GLenum; 15] = [
     GL_RGBA4,
     GL_RGB5_A1,
     GL_RGB565,
@@ -81,6 +82,10 @@ const RENDERBUFFER_FORMATS: [GLenum; 13] = [
     GL_R16F_EXT,
     GL_RG16F_EXT,
     GL_RGB16F_EXT,
+    // GL_EXT_texture_format_BGRA8888 (ES 2.0 interaction, Table 4.5),
+    // stored as RGBA8 (`exec_renderbuffer_format`).
+    GL_BGRA_EXT,
+    GL_BGRA8_EXT,
 ];
 const _: () = {
     let mut i = 0;
@@ -92,9 +97,15 @@ const _: () = {
 
 /// The executor storage of a renderbuffer of `format`: its own, except
 /// RGB16F, which WebGL 2 cannot render to, as RGBA16F (contents of a
-/// framebuffer with it are never drawn or read: it is unsupported).
+/// framebuffer with it are never drawn or read: it is unsupported), and
+/// BGRA, which WebGL 2 does not have, as RGBA8.
 pub(crate) fn exec_renderbuffer_format(format: GLenum) -> GLenum {
-    if format == GL_RGB16F_EXT { GL_RGBA16F_EXT } else { format }
+    match format {
+        GL_RGB16F_EXT => GL_RGBA16F_EXT,
+        // WebGL 2 has no BGRA: the components are the same, in RGBA8.
+        GL_BGRA_EXT | GL_BGRA8_EXT => GL_RGBA8_OES,
+        _ => format,
+    }
 }
 
 /// The attachment points, in `fb::ATTACHMENTS` order: color, depth,
@@ -203,7 +214,7 @@ impl Renderbuffer {
             GL_RGB5_A1 => [5, 5, 5, 1, 0, 0],
             GL_RGB565 => [5, 6, 5, 0, 0, 0],
             GL_RGB8_OES => [8, 8, 8, 0, 0, 0],
-            GL_RGBA8_OES => [8, 8, 8, 8, 0, 0],
+            GL_RGBA8_OES | GL_BGRA_EXT | GL_BGRA8_EXT => [8, 8, 8, 8, 0, 0],
             GL_RGBA16F_EXT => [16, 16, 16, 16, 0, 0],
             GL_RGB16F_EXT => [16, 16, 16, 0, 0, 0],
             GL_R8_EXT => [8, 0, 0, 0, 0, 0],
@@ -270,7 +281,9 @@ pub struct Image {
 /// `GL_EXT_texture_rg`), and RED and RG bytes (`GL_EXT_texture_rg`).
 pub(crate) fn texture_renderable(format: GLenum, type_: GLenum) -> Renderable {
     match color_texture(format, type_) {
-        Some(bits) => Renderable::Color { format, type_, bits },
+        // A BGRA image is RGBA8 storage: the framebuffer reads and copies
+        // it as RGBA bytes, as the executor holds it.
+        Some(bits) => Renderable::Color { format: super::format::desc_format(format), type_, bits },
         None => Renderable::Not,
     }
 }
@@ -279,6 +292,9 @@ pub(crate) fn texture_renderable(format: GLenum, type_: GLenum) -> Renderable {
 pub(crate) fn color_texture(format: GLenum, type_: GLenum) -> Option<[i32; 4]> {
     match (format, type_) {
         (GL_RGBA, GL_UNSIGNED_BYTE) => Some([8, 8, 8, 8]),
+        // GL_EXT_texture_format_BGRA8888 revision 1.3: color-renderable
+        // in ES 2.0 (Table 4.5).
+        (GL_BGRA_EXT, GL_UNSIGNED_BYTE) => Some([8, 8, 8, 8]),
         (GL_RGBA, GL_HALF_FLOAT_OES) => Some([16, 16, 16, 16]),
         (GL_RGB, GL_UNSIGNED_BYTE) => Some([8, 8, 8, 0]),
         (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4) => Some([4, 4, 4, 4]),
@@ -300,6 +316,9 @@ pub(crate) fn renderbuffer_renderable(format: GLenum) -> Renderable {
         GL_RGB565 => Renderable::Color { format: GL_RGB, type_: GL_UNSIGNED_SHORT_5_6_5, bits: [5, 6, 5, 0] },
         GL_RGB8_OES => Renderable::Color { format: GL_RGB, type_: GL_UNSIGNED_BYTE, bits: [8, 8, 8, 0] },
         GL_RGBA8_OES => Renderable::Color { format: GL_RGBA, type_: GL_UNSIGNED_BYTE, bits: [8; 4] },
+        // GL_EXT_texture_format_BGRA8888: RGBA8 storage, read and copied
+        // as RGBA bytes.
+        GL_BGRA_EXT | GL_BGRA8_EXT => Renderable::Color { format: GL_RGBA, type_: GL_UNSIGNED_BYTE, bits: [8; 4] },
         GL_RGBA16F_EXT => Renderable::Color { format: GL_RGBA, type_: GL_HALF_FLOAT_OES, bits: [16; 4] },
         GL_RGB16F_EXT => Renderable::UnsupportedColor,
         GL_R8_EXT => Renderable::Color { format: GL_RED_EXT, type_: GL_UNSIGNED_BYTE, bits: [8, 0, 0, 0] },

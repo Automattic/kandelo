@@ -49,17 +49,20 @@ pub const DISPLAY_EXTENSIONS: &CStr = c"EGL_KHR_surfaceless_context EGL_KHR_no_c
     EGL_EXT_create_context_robustness EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync \
     EGL_KHR_image_base EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers \
     EGL_KHR_gl_texture_2D_image EGL_KHR_gl_texture_cubemap_image EGL_KHR_gl_renderbuffer_image";
-/// The client extensions. `EGL_MESA_platform_surfaceless` needs EGL 1.5 or
-/// `EGL_EXT_platform_base`; the client version is 1.5, so the core
-/// `eglGetPlatformDisplay` serves it. `EGL_EXT_platform_base` is not
-/// listed because its entry points (`eglGetPlatformDisplayEXT` and the
-/// platform surface creators) are not defined.
+/// The client extensions. `EGL_EXT_platform_base` names the EXT forms of
+/// EGL 1.5's platform entry points, `eglGetPlatformDisplayEXT`,
+/// `eglCreatePlatformWindowSurfaceEXT` and
+/// `eglCreatePlatformPixmapSurfaceEXT`, which take `EGLint` attributes and
+/// otherwise do what the core forms do (`entry`). wlroots refuses to start
+/// without it and loads `eglGetPlatformDisplayEXT` by name (slice 7 ruling
+/// J3). `EGL_MESA_platform_surfaceless` needs EGL 1.5 or
+/// `EGL_EXT_platform_base`, and both serve it.
 /// `EGL_KHR_platform_gbm` and `EGL_MESA_platform_gbm` (the same token)
-/// likewise use the core platform entry points, `eglGetPlatformDisplay`
-/// and `eglCreatePlatformWindowSurface`, as do `EGL_KHR_platform_wayland`
-/// and `EGL_EXT_platform_wayland` (the same token too).
-pub const CLIENT_EXTENSIONS: &CStr = c"EGL_EXT_client_extensions EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm \
-    EGL_MESA_platform_gbm EGL_KHR_platform_wayland EGL_EXT_platform_wayland";
+/// use either form of the platform entry points, as do
+/// `EGL_KHR_platform_wayland` and `EGL_EXT_platform_wayland` (the same
+/// token too).
+pub const CLIENT_EXTENSIONS: &CStr = c"EGL_EXT_client_extensions EGL_EXT_platform_base EGL_MESA_platform_surfaceless \
+    EGL_KHR_platform_gbm EGL_MESA_platform_gbm EGL_KHR_platform_wayland EGL_EXT_platform_wayland";
 
 impl Driver {
     /// `eglGetDisplay`: `EGL_DEFAULT_DISPLAY` names the surfaceless
