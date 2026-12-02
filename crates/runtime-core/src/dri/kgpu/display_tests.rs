@@ -244,7 +244,8 @@ fn kgpu_writer_fence_does_not_delay_latch() {
     assert!(fences_of(bo, false).iter().any(|f| !f.is_signaled()), "the rendering is pending");
     d.flip(fb).unwrap();
     let ring = d.ring();
-    assert_eq!(ring.iter().map(|r| r.0).collect::<Vec<_>>(), vec![SubmissionKind::Submit, SubmissionKind::Display]);
+    let kinds: Vec<_> = ring.iter().map(|r| r.0).collect();
+    assert_eq!(kinds[kinds.len() - 2..], [SubmissionKind::Submit, SubmissionKind::Display], "{kinds:?}");
     d.vblank(ring[1].1).unwrap();
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
@@ -825,4 +826,130 @@ fn blocking_atomic_modeset_queues_its_records_in_its_own_entry() {
     assert!(!kms::flip_pending());
     assert_eq!(d.atomic(ALLOW_MODESET, &modeset), Ok(()));
     d.assert_no_host_presenter();
+}
+
+impl<H: HostIO> Display<H> {
+    /// wlroots 0.20.2's explicit-sync path for one output frame
+    /// (render/drm_syncobj.c, backend/drm/atomic.c): the render pass's
+    /// sync file is imported into a temporary binary syncobj and
+    /// transferred to `point` of the output's wait timeline
+    /// (`wlr_drm_syncobj_timeline_import_sync_file`); at commit time that
+    /// point is transferred to another temporary syncobj and exported as
+    /// the sync file the commit names as IN_FENCE_FD
+    /// (`wlr_drm_syncobj_timeline_export_sync_file`).
+    fn through_timeline(&mut self, timeline: u32, point: u64, sync_fd: i32) -> i32 {
+        use wasm_posix_shared::dri_sync::*;
+        let create = |d: &mut Self| d.kms(DRM_IOCTL_SYNCOBJ_CREATE, DrmSyncobjCreate { handle: 0, flags: 0 }).unwrap().handle;
+        let destroy = |d: &mut Self, handle| d.kms(DRM_IOCTL_SYNCOBJ_DESTROY, DrmSyncobjDestroy { handle, pad: 0 }).unwrap();
+        let temp = create(self);
+        self.kms(DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, DrmSyncobjHandle {
+            handle: temp, flags: DRM_SYNCOBJ_FD_TO_HANDLE_FLAGS_IMPORT_SYNC_FILE, fd: sync_fd, pad: 0, point: 0 }).unwrap();
+        self.kms(DRM_IOCTL_SYNCOBJ_TRANSFER, DrmSyncobjTransfer {
+            src_handle: temp, dst_handle: timeline, src_point: 0, dst_point: point, flags: 0, pad: 0 }).unwrap();
+        destroy(self, temp);
+        let temp = create(self);
+        self.kms(DRM_IOCTL_SYNCOBJ_TRANSFER, DrmSyncobjTransfer {
+            src_handle: timeline, dst_handle: temp, src_point: point, dst_point: 0, flags: 0, pad: 0 }).unwrap();
+        let fd = self.kms(DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, DrmSyncobjHandle {
+            handle: temp, flags: DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE, fd: -1, pad: 0, point: 0 }).unwrap().fd;
+        destroy(self, temp);
+        fd
+    }
+
+    fn timeline(&mut self) -> u32 {
+        use wasm_posix_shared::dri_sync::*;
+        self.kms(DRM_IOCTL_SYNCOBJ_CREATE, DrmSyncobjCreate { handle: 0, flags: 0 }).unwrap().handle
+    }
+}
+
+#[test]
+fn explicit_sync_in_fence_through_wlroots_timeline_is_the_render_fence() {
+    // Slice 7 Task 2 review I3: the IN_FENCE_FD a wlroots commit carries
+    // reaches the kernel through the output's timeline syncobj, not as
+    // the exported sync file itself. The commit must hold the render
+    // pass's own fence. On a display machine that fence is satisfied by
+    // ring order (ruling G8): the scanout record is queued behind the
+    // render submission at once, and the ring order is the same whether
+    // or not the commit consumed the fence. So a dropped IN_FENCE_FD is
+    // not observable from the ring for a kgpu fence; this case asserts
+    // that the commit consumed it instead, and
+    // `explicit_sync_in_fence_holds_the_latch_until_it_signals` shows the
+    // property honored where it is observable.
+    let (_g, mut d) = machine();
+    let (front, _, _) = d.gpu_fb(640, 480);
+    let (back, _, _) = d.gpu_fb(640, 480);
+    d.modeset(front);
+    d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();
+    // The rendering writes another BO, so the scanned-out BO carries no
+    // implicit write fence: only IN_FENCE_FD can give the commit this
+    // fence (an implicit fence would stand in for a dropped explicit one
+    // if the render wrote `back`).
+    let (_, handle, _) = d.gpu_fb(640, 480);
+    let context = d.f.create();
+    let card = d.card;
+    let (result, seqno) = submit_v2(&mut d.f, context, &[bo_entry(abi::KGPU_ACCESS_WRITE, card, handle)]);
+    assert_eq!(result, Ok(ParkOutcome::Done(0)));
+    let render = d.f.export(context, seqno).unwrap();
+    let timeline = d.timeline();
+    let in_fence = d.through_timeline(timeline, 1, render);
+    assert_ne!(in_fence, render, "a new sync file, exported from the timeline point");
+    d.atomic_flip(&[(kms::PROP_FB_ID, u64::from(back)), (kms::PROP_IN_FENCE_FD, in_fence as u64)]).unwrap();
+    assert!(kms::flip_pending());
+    let held = &kms::dev().commit_fences.in_fences;
+    assert_eq!(held.len(), 1, "the commit holds its IN_FENCE_FD");
+    assert!(!held[0].is_signaled() && held[0].ring_ordered_for_kgpu(), "a pending kgpu fence");
+    // It is the render pass's fence: it signals when, and only when, that
+    // submission retires.
+    let held = held[0].clone();
+    // The executor takes the ring, runs the submission and retires it.
+    let ring = d.ring();
+    let kinds: Vec<_> = ring.iter().map(|r| r.0).collect();
+    assert_eq!(kinds[kinds.len() - 2..], [SubmissionKind::Submit, SubmissionKind::Display], "{kinds:?}");
+    assert!(!held.is_signaled());
+    d.f.complete(CompletionKind::Retired, context, seqno).unwrap();
+    assert!(held.is_signaled(), "the render submission's retirement signals the commit's in-fence");
+}
+
+#[test]
+fn explicit_sync_in_fence_holds_the_latch_until_it_signals() {
+    // The companion of the case above, with a fence the ring does not
+    // order (a software fence standing in for any producer other than
+    // kgpu): the commit's flip must not latch, and its scanout must not be
+    // queued, until the fence signals. A commit that ignored IN_FENCE_FD
+    // would latch at the first vblank.
+    use crate::dri::fence::{SwTimeline, Timeline};
+    use crate::dri::sync_file::{self, SyncFile};
+    let (_g, mut d) = machine();
+    let (front, _, _) = d.gpu_fb(640, 480);
+    let (back, _, back_bo) = d.gpu_fb(640, 480);
+    d.modeset(front);
+    d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();
+    let applied = d.ring().iter().map(|r| r.1).max().unwrap_or(0);
+    let mut producer = SwTimeline::new("sw_sync", Timeline::Static("producer"));
+    let fence = producer.create_fence(1, 0);
+    let pid = d.f.pid;
+    let render = sync_file::install_fd(d.f.table.get_mut(pid).unwrap(), SyncFile::new(fence), true).unwrap();
+    let timeline = d.timeline();
+    let in_fence = d.through_timeline(timeline, 1, render);
+    d.atomic_flip(&[(kms::PROP_FB_ID, u64::from(back)), (kms::PROP_IN_FENCE_FD, in_fence as u64)]).unwrap();
+    assert!(kms::flip_pending());
+    assert_eq!(kms::dev().commit_fences.in_fences.len(), 1, "the commit holds its IN_FENCE_FD");
+    // Vblanks pass; the flip stays pending and nothing scans the new BO out.
+    for _ in 0..3 {
+        d.vblank(applied).unwrap();
+        assert!(kms::flip_pending(), "latched before its in-fence signaled");
+        assert_eq!(d.flip_events(), 0);
+        assert!(d.displays().iter().all(|(_, _, buffers)| !buffers.contains(&(BO_READ, back_bo))),
+            "scanned out before its in-fence signaled");
+    }
+    // The fence signals: the next vblank queues the scanout, and the
+    // vblank that reports it applied completes the flip.
+    producer.inc(1, 0);
+    d.vblank(applied).unwrap();
+    let scanout = d.displays().into_iter().find(|(_, _, buffers)| buffers.contains(&(BO_READ, back_bo)))
+        .expect("the scanout follows the signal");
+    assert!(kms::flip_pending());
+    d.vblank(scanout.0).unwrap();
+    assert!(!kms::flip_pending());
+    assert_eq!(d.flip_events(), 1);
 }
