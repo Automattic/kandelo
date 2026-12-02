@@ -5789,3 +5789,51 @@ fn texture_rg_copies_go_through_memory() {
     assert!(bytes, "{calls:?}");
     assert!(calls.iter().all(|c| !matches!(c, Call::TextureCopy { .. })));
 }
+
+#[test]
+fn fbo_flip_after_preflushed_next_frame() {
+    // wlroots' pattern (slice 5 Task 10 review M6, left to slice 7 Task
+    // 1): one context renders frame A into BO 3 through a framebuffer
+    // object whose color is a dma-buf renderbuffer sibling, and flushes
+    // (its native fence, with no swap to detach a window frame); it
+    // starts frame B in BO 4 and flushes again before the atomic commit's
+    // display record flipping A reaches the ring. Both submits share one
+    // context run. The display record ends that run with its check, so
+    // the flip shows A, and B's writes stay the context's own: nothing is
+    // zeroed or faulted.
+    use crate::backend::PresentSource;
+    let rw = KGPU_ACCESS_READ | KGPU_ACCESS_WRITE;
+    let frame = |rb: u32, framebuffer: u32| {
+        encode_for(1, &[
+            rb_create(rb),
+            Command::RenderbufferFromBo { renderbuffer: rb, buffer: 1 },
+            Command::FramebufferCreate { framebuffer },
+            attach(framebuffer, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, rb, fb::RENDERBUFFER),
+            Command::FramebufferBind { framebuffer },
+            Command::Clear { mask: CLEAR_COLOR_BIT },
+        ])
+    };
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4]);
+    let (a, b) = (frame(21, 31), frame(22, 32));
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &a, &[(rw, 3)]), &a), vec![]);
+    let checks = exec.backend().checked.len();
+    assert_eq!(handle(&mut exec, &submit_listing(1, 11, &b, &[(rw, 4)]), &b), vec![]);
+    assert_eq!(exec.backend().checked.len(), checks, "A and B share one open run");
+    let before = exec.backend().calls.len();
+    assert_eq!(exec.handle_record(&display_record(1, kgpu_scanout(1), &[3]), &[]), None);
+    // The display record ended the run, with its one check, which passed.
+    assert_eq!(exec.backend().checked.len(), checks + 1, "the display record ended the context run");
+    assert_eq!(exec.backend().checked.last().map(|&(_, ok)| ok), Some(true));
+    // The flip shows A.
+    exec.vblank(100, [0, 0], true);
+    let shown: Vec<_> = presents(&exec).iter().map(|p| p.source).collect();
+    assert_eq!(shown, vec![PresentSource::Kgpu(3)]);
+    // B's writes were neither zeroed nor faulted: both submits retire.
+    let done = end_pump(&mut exec);
+    assert!(exec.backend().calls[before..].iter().all(|c| !matches!(c, Call::ZeroBo { .. })), "nothing zeroed");
+    assert!(done.iter().all(|c| c.kind == CompletionKind::Retired), "{done:?}");
+    assert_eq!(done.iter().map(|c| c.seqno).max(), Some(11));
+    assert!(!exec.device_faulted());
+}
