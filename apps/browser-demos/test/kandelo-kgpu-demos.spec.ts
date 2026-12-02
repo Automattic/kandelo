@@ -265,3 +265,36 @@ for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
     expect(consoleErrors).toEqual([]);
   });
 }
+
+// Slice 6 review I2: a framebuffer Activity on a display machine. fbdoom
+// draws on /dev/fb0 with no GL and has no grouped output, so the display
+// machine starts it ordinary (`launchBackendOnMachine` groups only KMS
+// launches); grouped, its exec failed with ENOEXEC.
+test("a framebuffer Activity runs on a kgpu display machine", async ({ page }) => {
+  test.setTimeout(600_000);
+  const pageErrors: string[] = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
+  await gotoMachine(page, "modeset");
+  await expect.poll(() => presents(page), { timeout: 240_000 }).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Activities", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Installed activities" });
+  await panel.getByRole("button", { name: "Apps & Tools", exact: true }).click();
+  const doom = panel.locator('[data-image-activity="doom"]');
+  await expect(doom.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
+  await doom.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(panel).not.toBeVisible({ timeout: 120_000 });
+  const canvas = page.locator("canvas.kframebuffer-canvas").first();
+  await expect(canvas).toBeVisible({ timeout: 120_000 });
+  await expect.poll(() => canvas.evaluate((element: HTMLCanvasElement) => {
+    const pixels = element.getContext("2d")!.getImageData(0, 0, element.width, element.height).data;
+    const colors = new Set<number>();
+    for (let offset = 0; offset < pixels.length; offset += 4) {
+      colors.add((pixels[offset]! << 16) | (pixels[offset + 1]! << 8) | pixels[offset + 2]!);
+      if (colors.size > 8) break;
+    }
+    return colors.size;
+  }), { timeout: 180_000 }).toBeGreaterThan(8);
+  await expect(page.locator(".kdemo-surface-title").filter({ hasText: "/DEV/FB0" })).toContainText(/pid \d+/, { timeout: 60_000 });
+  await expect(page.locator(".xterm-rows").filter({ hasText: "Exec format error" })).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});

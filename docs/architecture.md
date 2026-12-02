@@ -8976,14 +8976,19 @@ and `ImageBitmap` effects only.
   pane's stats with `kmsAttachStats` and always forwards the pane's size,
   which the boot waits for as a `kms-gl-scanout` boot does. Replacing,
   detaching or halting the kernel detaches the sink and closes the port.
-  Every display-bound launch there is grouped (`launchBackendOnMachine`:
-  the boot and after-exit terminals, Activities, package sessions and
-  `kandelo-page-terminal --display` requests; a dock action refuses a
-  terminal that is not grouped). Activities do not cross machine kinds: a
+  The boot and after-exit terminals start grouped, and every KMS launch
+  there is grouped (`launchBackendOnMachine`: Activities, package
+  sessions and `kandelo-page-terminal --display=kms` requests; a dock
+  action refuses a terminal that is not grouped). A framebuffer
+  (`/dev/fb0`) launch uses no GL and stays ordinary: fbdoom, DOSBox, the
+  retro emulators and FFmpeg's fbdev output have no grouped output, and a
+  grouped exec of them fails with `ENOEXEC` (slice 6 review I2). The
+  Doom Activity runs on the modeset computer on Firefox, Chromium and
+  WebKit (`kandelo-kgpu-demos.spec.ts`, "a framebuffer Activity runs on a
+  kgpu display machine"). Activities do not cross machine kinds: a
   `kgpu-display` profile's Activity on another machine, and an old-stack
   `kms` profile's Activity on a display machine, are unavailable with the
-  reason; framebuffer Activities stay available everywhere (not tested on
-  display machines in slice 6). The Modeset pane labels presenter 4
+  reason; framebuffer Activities stay available everywhere. The Modeset pane labels presenter 4
   `kgpu`. Tests: `web-libs/kandelo-session/test/kgpu-display.test.ts`,
   `apps/browser-demos/pages/kandelo/panes/kms-status.test.ts`.
 - **Node and the null backend (G13).** The null backend draws nothing
