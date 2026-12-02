@@ -3582,8 +3582,7 @@ pub extern "C" fn kernel_psync_admit_image(pid: u32) -> i32 {
     if proc.exec_generation != 0 {
         return -(Errno::EINVAL as i32);
     }
-    proc.psync_admitted = true;
-    0
+    proc.admit_psync().map_or_else(|error| -(error as i32), |()| 0)
 }
 
 /// `brk(0)` returns a value above the program's data section and stack
@@ -16642,7 +16641,7 @@ fn channel_psync(args: &[i64; 6]) -> i32 {
     }
     let task = channel_guest_task(proc);
     let outcome = (|| {
-        let request = runtime_core::psync::SemaphoreRequest {
+        let request = runtime_core::psync::Request {
             opcode: args[0] as u32,
             address: usize::try_from(checked_channel_pointer_bits(args[1], u32::from(task.pointer_width) * 8)?)
                 .map_err(|_| Errno::EFAULT)?,
@@ -16651,7 +16650,7 @@ fn channel_psync(args: &[i64; 6]) -> i32 {
             deadline: checked_channel_pointer_bits(args[4], u32::from(task.pointer_width) * 8)?,
         };
         if args[5] != 0 { return Err(Errno::EINVAL); }
-        runtime_core::psync::semaphore_request(proc, &mut WasmHostIO, task, request)
+        runtime_core::psync::request(proc, &mut WasmHostIO, task, request)
     })();
     report_park(outcome)
 }

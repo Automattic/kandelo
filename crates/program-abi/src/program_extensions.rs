@@ -179,6 +179,68 @@ pub mod psync_v1 {
     pub const SEM_TIMEDWAIT: u32 = 5;
     pub const SEM_POST: u32 = 6;
     pub const SEM_GETVALUE: u32 = 7;
+    pub const MUTEX_INIT: u32 = 0x10;
+    pub const MUTEX_DESTROY: u32 = 0x11;
+    pub const MUTEX_LOCK: u32 = 0x12;
+    pub const MUTEX_TRYLOCK: u32 = 0x13;
+    pub const MUTEX_UNLOCK: u32 = 0x14;
+    pub const MUTEX_CONSISTENT: u32 = 0x15;
+    pub const COND_INIT: u32 = 0x20;
+    pub const COND_DESTROY: u32 = 0x21;
+    pub const COND_WAIT: u32 = 0x22;
+    pub const COND_SIGNAL: u32 = 0x23;
+    pub const COND_BROADCAST: u32 = 0x24;
+    pub const COND_SEQUENCE: u32 = 0x25;
+    pub const COND_WAIT_PRIVATE: u32 = 0x26;
+    pub const RWLOCK_INIT: u32 = 0x30;
+    pub const RWLOCK_DESTROY: u32 = 0x31;
+    pub const RWLOCK_RDLOCK: u32 = 0x32;
+    pub const RWLOCK_TRYRDLOCK: u32 = 0x33;
+    pub const RWLOCK_WRLOCK: u32 = 0x34;
+    pub const RWLOCK_TRYWRLOCK: u32 = 0x35;
+    pub const RWLOCK_UNLOCK: u32 = 0x36;
+    pub const BARRIER_INIT: u32 = 0x40;
+    pub const BARRIER_DESTROY: u32 = 0x41;
+    pub const BARRIER_WAIT: u32 = 0x42;
+    pub const SPIN_INIT: u32 = 0x50;
+    pub const SPIN_DESTROY: u32 = 0x51;
+    pub const SPIN_LOCK: u32 = 0x52;
+    pub const SPIN_TRYLOCK: u32 = 0x53;
+    pub const SPIN_UNLOCK: u32 = 0x54;
+    pub const MUTEX_TYPE_NORMAL: u32 = 0;
+    pub const MUTEX_TYPE_RECURSIVE: u32 = 1;
+    pub const MUTEX_TYPE_ERRORCHECK: u32 = 2;
+    pub const MUTEX_ATTR_ROBUST: u32 = 4;
+    pub const COND_WAIT_BYTES: u32 = 24;
+    pub const COND_WAIT_MUTEX_OFFSET: u32 = 0;
+    pub const COND_WAIT_MUTEX_ATTR_OFFSET: u32 = 8;
+    pub const COND_WAIT_DEADLINE_OFFSET: u32 = 16;
+    pub const COND_SEQUENCE_BYTES: u32 = 8;
+    pub const COND_WAIT_PRIVATE_BYTES: u32 = 16;
+    pub const COND_WAIT_PRIVATE_SEQUENCE_OFFSET: u32 = 0;
+    pub const COND_WAIT_PRIVATE_DEADLINE_OFFSET: u32 = 8;
+    pub const BARRIER_SERIAL: u32 = 1;
+    pub const ERRNO_EOWNERDEAD: u32 = 130;
+    pub const ERRNO_ENOTRECOVERABLE: u32 = 131;
+    pub const COND_USE_ATTRIBUTE_CLOCK: u32 = u32::MAX;
+    pub const PTHREAD_FIELDS: &[(&str, u32)] = &[
+        ("MUTEX_TYPE_NORMAL", MUTEX_TYPE_NORMAL),
+        ("MUTEX_TYPE_RECURSIVE", MUTEX_TYPE_RECURSIVE),
+        ("MUTEX_TYPE_ERRORCHECK", MUTEX_TYPE_ERRORCHECK),
+        ("MUTEX_ATTR_ROBUST", MUTEX_ATTR_ROBUST),
+        ("COND_WAIT_BYTES", COND_WAIT_BYTES),
+        ("COND_WAIT_MUTEX_OFFSET", COND_WAIT_MUTEX_OFFSET),
+        ("COND_WAIT_MUTEX_ATTR_OFFSET", COND_WAIT_MUTEX_ATTR_OFFSET),
+        ("COND_WAIT_DEADLINE_OFFSET", COND_WAIT_DEADLINE_OFFSET),
+        ("COND_SEQUENCE_BYTES", COND_SEQUENCE_BYTES),
+        ("COND_WAIT_PRIVATE_BYTES", COND_WAIT_PRIVATE_BYTES),
+        ("COND_WAIT_PRIVATE_SEQUENCE_OFFSET", COND_WAIT_PRIVATE_SEQUENCE_OFFSET),
+        ("COND_WAIT_PRIVATE_DEADLINE_OFFSET", COND_WAIT_PRIVATE_DEADLINE_OFFSET),
+        ("BARRIER_SERIAL", BARRIER_SERIAL),
+        ("ERRNO_EOWNERDEAD", ERRNO_EOWNERDEAD),
+        ("ERRNO_ENOTRECOVERABLE", ERRNO_ENOTRECOVERABLE),
+        ("COND_USE_ATTRIBUTE_CLOCK", COND_USE_ATTRIBUTE_CLOCK),
+    ];
     pub const OPERATIONS: &[(&str, u32)] = &[
         ("SEM_INIT", SEM_INIT),
         ("SEM_DESTROY", SEM_DESTROY),
@@ -187,10 +249,72 @@ pub mod psync_v1 {
         ("SEM_TIMEDWAIT", SEM_TIMEDWAIT),
         ("SEM_POST", SEM_POST),
         ("SEM_GETVALUE", SEM_GETVALUE),
+        ("MUTEX_INIT", MUTEX_INIT),
+        ("MUTEX_DESTROY", MUTEX_DESTROY),
+        ("MUTEX_LOCK", MUTEX_LOCK),
+        ("MUTEX_TRYLOCK", MUTEX_TRYLOCK),
+        ("MUTEX_UNLOCK", MUTEX_UNLOCK),
+        ("MUTEX_CONSISTENT", MUTEX_CONSISTENT),
+        ("COND_INIT", COND_INIT),
+        ("COND_DESTROY", COND_DESTROY),
+        ("COND_WAIT", COND_WAIT),
+        ("COND_SIGNAL", COND_SIGNAL),
+        ("COND_BROADCAST", COND_BROADCAST),
+        ("COND_SEQUENCE", COND_SEQUENCE),
+        ("COND_WAIT_PRIVATE", COND_WAIT_PRIVATE),
+        ("RWLOCK_INIT", RWLOCK_INIT),
+        ("RWLOCK_DESTROY", RWLOCK_DESTROY),
+        ("RWLOCK_RDLOCK", RWLOCK_RDLOCK),
+        ("RWLOCK_TRYRDLOCK", RWLOCK_TRYRDLOCK),
+        ("RWLOCK_WRLOCK", RWLOCK_WRLOCK),
+        ("RWLOCK_TRYWRLOCK", RWLOCK_TRYWRLOCK),
+        ("RWLOCK_UNLOCK", RWLOCK_UNLOCK),
+        ("BARRIER_INIT", BARRIER_INIT),
+        ("BARRIER_DESTROY", BARRIER_DESTROY),
+        ("BARRIER_WAIT", BARRIER_WAIT),
+        ("SPIN_INIT", SPIN_INIT),
+        ("SPIN_DESTROY", SPIN_DESTROY),
+        ("SPIN_LOCK", SPIN_LOCK),
+        ("SPIN_TRYLOCK", SPIN_TRYLOCK),
+        ("SPIN_UNLOCK", SPIN_UNLOCK),
     ];
     pub const SEMAPHORE_REQUEST_ARGS: &[&str] = &[
         "opcode:u32", "object:pointer", "initial_value:u32", "clock_id:i32",
         "absolute_deadline:timespec_pointer", "reserved:zero",
+    ];
+    pub const PTHREAD_REQUEST_ARGS: &[&str] = &[
+        "opcode:u32", "object:pointer", "attributes:u32", "clock_id:u32",
+        "payload:pointer", "reserved:zero",
+    ];
+    pub const PTHREAD_OPERATION_ERRORS: &[(&str, &[&str])] = &[
+        ("MUTEX_INIT", &["EBUSY"]),
+        ("MUTEX_DESTROY", &["EBUSY"]),
+        ("MUTEX_LOCK", &["EDEADLK", "EAGAIN", "ETIMEDOUT", "EOWNERDEAD", "ENOTRECOVERABLE"]),
+        ("MUTEX_TRYLOCK", &["EBUSY", "EAGAIN", "EOWNERDEAD", "ENOTRECOVERABLE"]),
+        ("MUTEX_UNLOCK", &["EPERM"]),
+        ("MUTEX_CONSISTENT", &["EPERM"]),
+        ("COND_INIT", &["EBUSY"]),
+        ("COND_DESTROY", &["EBUSY"]),
+        ("COND_WAIT", &["EPERM", "ETIMEDOUT", "EOWNERDEAD", "ENOTRECOVERABLE"]),
+        ("COND_SIGNAL", &[]),
+        ("COND_BROADCAST", &[]),
+        ("COND_SEQUENCE", &[]),
+        ("COND_WAIT_PRIVATE", &["EINTR", "ETIMEDOUT"]),
+        ("RWLOCK_INIT", &["EBUSY"]),
+        ("RWLOCK_DESTROY", &["EBUSY"]),
+        ("RWLOCK_RDLOCK", &["EAGAIN", "ETIMEDOUT"]),
+        ("RWLOCK_TRYRDLOCK", &["EBUSY", "EAGAIN"]),
+        ("RWLOCK_WRLOCK", &["ETIMEDOUT"]),
+        ("RWLOCK_TRYWRLOCK", &["EBUSY"]),
+        ("RWLOCK_UNLOCK", &["EPERM"]),
+        ("BARRIER_INIT", &["EBUSY"]),
+        ("BARRIER_DESTROY", &["EBUSY"]),
+        ("BARRIER_WAIT", &[]),
+        ("SPIN_INIT", &["EBUSY"]),
+        ("SPIN_DESTROY", &["EBUSY"]),
+        ("SPIN_LOCK", &[]),
+        ("SPIN_TRYLOCK", &["EBUSY"]),
+        ("SPIN_UNLOCK", &["EPERM"]),
     ];
     /// Request errors are negative values from the base ABI errno table.
     pub const REQUEST_COMMON_ERRORS: &[&str] = &["EINVAL", "EFAULT", "ENOMEM", "ENOSYS"];

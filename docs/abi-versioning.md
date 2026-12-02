@@ -393,7 +393,7 @@ unchanged. The kernel now answers 304 with `ENOSYS` rather than the old
 fake success. Together these are kernel-host changes, so
 `HOST_ADAPTER_VERSION` advances from 5 to 6.
 
-### Process-shared POSIX semaphore extension
+### Process-shared POSIX synchronization extension
 
 `kandelo.psync.v1` uses a required Wasm import to negotiate the request
 for process-shared POSIX synchronization. Libc sends operations over the
@@ -406,13 +406,15 @@ Direct-image admission, the request descriptor and the final
 `EAGAIN` classification are kernel-host surface. They advance
 `HOST_ADAPTER_VERSION` from 43 to 44. The base ABI remains 56 with the same
 program-contract digest and requests 400–414. Exec installs admission from
-the committed executable. See the packet and operation contract in [program extensions](program-extensions.md#process-shared-posix-synchronization-version-1).
+the committed executable. The pthread operations use the same descriptor,
+admission and completion transport, so they require no further adapter bump.
+See the packet and operation contract in [program extensions](program-extensions.md#process-shared-posix-synchronization-version-1).
 
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never
-digested. The ABI-56 libc overlay issues process-shared pthread requests
-400–414 (`libc/musl-overlay/src/thread/wasm32posix/pthread_*.c`), but the
+digested. Earlier ABI-56 libc builds issue process-shared pthread requests
+400–414, but the
 digested `syscalls` section does not list them. Adding them there would
 change the ABI-56 program digest and refuse every existing program. That
 would turn a missing record into a mass rebuild.
@@ -426,9 +428,8 @@ would turn a missing record into a mass rebuild.
 - **checked:** `dump-abi --check` regenerates it from its source and
   fails on drift. Its producer also verifies the record against the code
   that uses it. `program_legacy_requests` comes from
-  `shared::legacy_pshared`, which the kernel's dispatch arms use. The
-  producer also checks it against the overlay's `#define SYS_PSHARED_*`
-  lines;
+  `shared::legacy_pshared`, which the kernel's dispatch arms use. The frozen cohort exercises
+  older binaries against those request numbers;
 - **not hashed:** `local_abi_identity` leaves it out of the program
   digest, so recording it keeps every existing program valid;
 - **frozen:** its first appearance is additive. Any later change to it

@@ -25,6 +25,8 @@ describe.skipIf(!existsSync(binary))("kernel-owned futex waits", () => {
       programPath: binary,
       argv: ["futex-kernel-wait"],
       timeout: 30_000,
+      // This fixture exercises futexes and threads without filesystem inputs.
+      useDefaultRootfs: false,
     });
     for (const name of [
       "mismatch",

@@ -1060,6 +1060,8 @@ pub enum Errno {
     EHOSTUNREACH = 113,
     EALREADY = 114,
     EINPROGRESS = 115,
+    EOWNERDEAD = program_extensions::psync_v1::ERRNO_EOWNERDEAD,
+    ENOTRECOVERABLE = program_extensions::psync_v1::ERRNO_ENOTRECOVERABLE,
 }
 
 impl Errno {
@@ -1138,6 +1140,8 @@ impl Errno {
             113 => Some(Errno::EHOSTUNREACH),
             114 => Some(Errno::EALREADY),
             115 => Some(Errno::EINPROGRESS),
+            130 => Some(Errno::EOWNERDEAD),
+            131 => Some(Errno::ENOTRECOVERABLE),
             _ => None,
         }
     }

@@ -23,7 +23,7 @@ test.afterAll(() => {
 for (const executionBackend of ["ordinary", "memory-group"] as const) {
   test(`process-shared synchronization in the ${executionBackend} backend`, async ({ page, browserName }, info) => {
     const grouped = executionBackend === "memory-group";
-    test.skip(grouped && browserName === "webkit", "Shared-memory groups are supported on Chromium and Firefox");
+    test.skip(grouped && browserName === "webkit", "Grouped WebKit is experimental and outside this test matrix");
     test.setTimeout(300_000);
     const pageErrors: string[] = [];
     page.on("pageerror", error => pageErrors.push(error.message));
@@ -66,7 +66,7 @@ for (const executionBackend of ["ordinary", "memory-group"] as const) {
         }
         const probe = await host.spawnFromVfs(undeclared, [undeclared]);
         const undeclaredExit = await probe.exit;
-        const guest = await host.spawnFromVfs(program, [program, ...(grouped ? ["semaphores"] : [])], {
+        const guest = await host.spawnFromVfs(program, [program], {
           executionBackend,
         });
         const exitCode = await guest.exit;
@@ -78,7 +78,7 @@ for (const executionBackend of ["ordinary", "memory-group"] as const) {
     writeFileSync(info.outputPath("result.json"), JSON.stringify(result, null, 2) + "\n");
     expect(result.undeclaredExit).toBe(0);
     expect(result.exitCode, result.stdout + result.stderr).toBe(0);
-    expect(checkPsyncSemantics(result.stdout, grouped ? "sem-" : ""), result.stdout).toEqual([]);
+    expect(checkPsyncSemantics(result.stdout), result.stdout).toEqual([]);
     expect(result.stderr).toBe("");
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);

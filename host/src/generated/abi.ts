@@ -1860,6 +1860,8 @@ export const ERRNO = {
   EHOSTUNREACH: 113,
   EALREADY: 114,
   EINPROGRESS: 115,
+  EOWNERDEAD: 130,
+  ENOTRECOVERABLE: 131,
 } as const;
 
 export const ABI_SYSCALL_NAMES: Record<number, string> = {

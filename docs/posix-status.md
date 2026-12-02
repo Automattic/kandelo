@@ -422,24 +422,60 @@ keyed by process (see `futex()`). Shared mappings converge only at
 syscall boundaries (see "No immediate cross-process shared-memory or
 futex semantics" below), so a user-space atomic on a shared word is not
 atomic between processes outside a shared-memory group. Newly linked libc
-uses kernel semaphores through `kandelo.psync.v1` in both memory models.
+uses kernel objects through `kandelo.psync.v1` in both memory models.
 The ABI-56 libc's mutex, condition-variable and barrier requests 400–414
 use a separate kernel table recorded in `abi/snapshot.json` under
 `program_legacy_requests`.
 
 `examples/psync_semantics_test.c` checks each requirement below as a
 case. `host/test/fixtures/psync-semantics.ts` records the expected results.
-File-backed POSIX semaphore counts reset to the recorded initial value
-at machine restart. Linux keeps the count in the mapped file.
+At machine restart, file-backed objects retain their initialization
+attributes and get fresh state. Semaphores reset to their initial count,
+mutexes become unlocked and consistent, rwlocks and spin locks become
+unlocked, and conditions and barriers start with no waiters or arrivals.
+Linux holds this state in the mapped file.
 
 | Function | Status | Notes |
 |----------|--------|-------|
-| `pthread_mutexattr_setpshared()` | Partial | A process-shared mutex is a kernel object named by an ID that `pthread_mutex_init` stores in the mutex. Lock, unlock and trylock exclude processes and the threads of each process, and data protected by the mutex is coherent across processes, because every lock and unlock is a syscall boundary. A blocked lock parks in the kernel and is retried when the mutex is unlocked. Only the owning thread may unlock (`EPERM` otherwise). A mutex whose owner thread or process exits stays locked, as POSIX's default `PTHREAD_MUTEX_STALLED` requires. Gaps, all from the ABI-56 libc that programs link today: `pthread_mutex_timedlock` passes no deadline to the kernel and waits until it acquires the mutex; a caught signal's handler runs only once a blocked lock returns, because that libc cannot restart the request (the lock never fails with `EINTR`); robust process-shared mutexes do not use the kernel object (see below). |
-| `pthread_mutexattr_setrobust()` | Partial | Robust mutexes are process-local. A robust process-shared mutex uses musl's futex path, and `set_robust_list` is a no-op, so the death of its owner is never reported with `EOWNERDEAD`. The same holds for robust process-private mutexes whose owner thread exits. |
-| `pthread_condattr_setpshared()` | Partial | `pthread_cond_wait`, `pthread_cond_signal` and `pthread_cond_broadcast` on a process-shared condition go through kernel objects and work across processes and between threads of one process. A waiter parks in the kernel, and a caught signal runs its handler during the wait, after which the wait resumes. Gaps: `pthread_cond_timedwait` and `pthread_cond_clockwait` are not routed to the kernel object; a signal from another process does not wake them, and they fail with `EINVAL` at the deadline. The kernel path is not a cancellation point. |
-| `pthread_rwlockattr_setpshared()` | Unsupported across processes | The attribute is stored and the lock works between threads of one process. Between processes, a reader or writer blocked in one process is not woken by an unlock in another, and the lock word is not atomic across processes. |
-| `pthread_barrierattr_setpshared()` | Partial | Kernel barrier objects synchronize separate processes and the threads of one process; waiters park in the kernel until the round completes. Gap: a caught signal's handler runs only once the wait returns, because the ABI-56 libc cannot restart the request. |
-| `pthread_spin_init(PTHREAD_PROCESS_SHARED)` | Unsupported across processes | The `pshared` argument is accepted and ignored. A spin lock is a user-space word, not atomic across processes. |
+| `pthread_mutexattr_setpshared()` | Full | Selects the kernel path for subsequently initialized shared mutexes. |
+| `pthread_mutexattr_setrobust()` | Partial | Process-shared robust mutexes report owner death at thread exit, process exit and exec. Process-private robust mutexes retain musl's user-space thread-exit handling. The kernel does not implement process-private robust-list registration. |
+| `pthread_mutex_init()` | Full | Registers shared type and robustness attributes. |
+| `pthread_mutex_destroy()` | Full | Removes the shared object and can return `EBUSY` while acquired or referenced by waiters. For musl compatibility, an owner can destroy its robust mutex when it has no waiters. |
+| `pthread_mutex_lock()` | Full | Parks across processes. Unlock hands ownership to the oldest eligible waiter. A caught signal resumes the wait. |
+| `pthread_mutex_trylock()` | Full | Returns `EBUSY` immediately when ownership is unavailable. Recursive acquisition by the owner succeeds. |
+| `pthread_mutex_timedlock()` | Full | Uses an absolute `CLOCK_REALTIME` deadline when it has to wait. |
+| `pthread_mutex_clocklock()` | Full | Uses an absolute `CLOCK_REALTIME` or `CLOCK_MONOTONIC` deadline. |
+| `pthread_mutex_unlock()` | Full | Uses kernel TID ownership. The last recursive unlock releases the object. |
+| `pthread_mutex_consistent()` | Full | Repairs a robust mutex after `EOWNERDEAD`. Unlocking it first makes future acquisitions return `ENOTRECOVERABLE`. |
+| `pthread_condattr_setpshared()` | Full | Selects the kernel path for subsequently initialized shared conditions. |
+| `pthread_cond_init()` | Full | Registers the clock attribute for a shared condition. |
+| `pthread_cond_destroy()` | Full | Removes the shared object. Returns `EBUSY` while it has waiters. |
+| `pthread_cond_wait()` | Full | Waiters across processes use a shared mutex. Threads within one process can also pair a shared condition with a private mutex. The wait releases the mutex and reacquires it before returning or running cancellation cleanup. A caught signal can cause a spurious wakeup. |
+| `pthread_cond_timedwait()` | Full | Uses an absolute deadline on the condition clock. Reacquires the mutex before returning from a timeout. |
+| `pthread_cond_clockwait()` | Full | Uses an absolute deadline on the specified real-time or monotonic clock. |
+| `pthread_cond_signal()` | Full | Notifies one waiter. A waiter with a shared mutex moves to its kernel queue. |
+| `pthread_cond_broadcast()` | Full | Notifies all waiters. Waiters with shared mutexes move to their kernel queues. |
+| `pthread_rwlockattr_setpshared()` | Full | Selects the kernel path for subsequently initialized shared rwlocks. |
+| `pthread_rwlock_init()` | Full | Registers a shared rwlock in its unlocked state. |
+| `pthread_rwlock_destroy()` | Full | Removes the shared object and can return `EBUSY` for owners or waiters. |
+| `pthread_rwlock_rdlock()` | Full | Allows concurrent readers. A queued writer precedes new readers. Existing readers may acquire recursively. |
+| `pthread_rwlock_tryrdlock()` | Full | Returns immediately if a reader cannot acquire. |
+| `pthread_rwlock_timedrdlock()` | Full | Uses an absolute `CLOCK_REALTIME` deadline if a reader must wait. |
+| `pthread_rwlock_clockrdlock()` | Full | Accepts absolute real-time and monotonic deadlines. |
+| `pthread_rwlock_wrlock()` | Full | Parks writers until the rwlock is exclusive. |
+| `pthread_rwlock_trywrlock()` | Full | Returns immediately if exclusive acquisition is unavailable. |
+| `pthread_rwlock_timedwrlock()` | Full | Uses an absolute `CLOCK_REALTIME` deadline if a writer must wait. |
+| `pthread_rwlock_clockwrlock()` | Full | Accepts absolute real-time and monotonic deadlines. |
+| `pthread_rwlock_unlock()` | Full | Releases one read hold or the exclusive write hold. |
+| `pthread_barrierattr_setpshared()` | Full | Selects the kernel path for subsequently initialized shared barriers. |
+| `pthread_barrier_init()` | Full | Registers the participant count for a shared barrier. |
+| `pthread_barrier_destroy()` | Full | Removes the shared object and can return `EBUSY` during a round. |
+| `pthread_barrier_wait()` | Full | Parks arrivals and releases the round at the participant count. The final arrival gets `PTHREAD_BARRIER_SERIAL_THREAD`. |
+| `pthread_spin_init()` | Full | A process-shared spin lock registers a kernel object and records the shared marker in libc. |
+| `pthread_spin_destroy()` | Full | Removes the shared object and can return `EBUSY` while acquired. |
+| `pthread_spin_lock()` | Full | Parks for a shared lock held by another task. |
+| `pthread_spin_trylock()` | Full | Acquires immediately or returns `EBUSY`. |
+| `pthread_spin_unlock()` | Full | Hands the shared lock to the oldest eligible waiter or leaves it available. |
 | `sem_init()` | Full | A nonzero `pshared` registers the object's initial count in the kernel. Linking the initializer opts the image into `kandelo.psync.v1`. |
 | `sem_destroy()` | Full | Releases the kernel entry for a process-shared semaphore. Returns `EBUSY` while it has waiters. |
 | `sem_open()` | Full | Named semaphores are registered on their temporary inode before publication in `/dev/shm`. Independent opens of the same live inode share one kernel count. |
@@ -838,7 +874,7 @@ and `tls`/`https` keep-alive items listed there are now resolved.)
 | Gap | Subsystem | Reason |
 |-----|-----------|--------|
 | **No page protection** | memory | Wasm linear memory has no page-level protection. `mprotect()` is not linkable by default, and the opt-in `-lkandelo-mprotect` refuses requests that would remove access with `ENOTSUP` (see `mprotect()`); only a package that declares the `mprotect` fiction gets success without effect, within declared bounds. `mmap()` with restrictive protections (`PROT_READ` only, `PROT_NONE`, no `PROT_WRITE`) is likewise not enforced: the mapping is readable and writable, and the protection is recorded only for `/proc/<pid>/maps`. A raw `SYS_mprotect` call that would remove access succeeds without effect. |
-| **No immediate cross-process shared-memory or futex semantics** | memory | Anonymous, SysV, and regular-file shared mappings (host files with stable identity, and every file the kernel owns) merge and refresh across processes at syscall boundaries. They are not one physical linear memory: direct stores remain private until a syscall (for a file the kernel owns, until a syscall of a peer completes or the file is read through a descriptor), a peer spinning only on loads sees no update, and futex WAIT/WAKE targets only the caller's process `SharedArrayBuffer`. Process-shared synchronization is therefore limited; see [Process-Shared Synchronization](#process-shared-synchronization). PHP opcache's normal shared-memory locking model remains unsupported. The PHP package rejects its normal SHM mode and supports only explicitly configured `opcache.file_cache_only=1`; otherwise FPM workers would observe divergent cache and lock state. Linux `SIGBUS` on access beyond EOF, and detection of external host writes also remain gaps. |
+| **No immediate cross-process shared-memory or futex semantics** | memory | Anonymous, SysV, and regular-file shared mappings (host files with stable identity, and every file the kernel owns) merge and refresh across processes at syscall boundaries. They are not one physical linear memory: direct stores remain private until a syscall (for a file the kernel owns, until a syscall of a peer completes or the file is read through a descriptor), a peer spinning only on loads sees no update, and futex WAIT/WAKE targets only the caller's process `SharedArrayBuffer`. POSIX locks and semaphores synchronize across processes at kernel boundaries. Lock-free C11 atomics across processes require shared-memory groups. See [Process-Shared Synchronization](#process-shared-synchronization). PHP opcache's normal shared-memory locking model remains unsupported. The PHP package rejects its normal SHM mode and supports only explicitly configured `opcache.file_cache_only=1`; otherwise FPM workers would observe divergent cache and lock state. Linux `SIGBUS` on access beyond EOF, and detection of external host writes also remain gaps. |
 | **External raw UDP routes** | socket | AF_INET SOCK_DGRAM has POSIX-style in-kernel loopback/virtual semantics, but browsers cannot expose raw UDP and Node raw UDP is not yet wired behind HostIO. A datagram for beyond the machine fails with EHOSTUNREACH where the egress link exists, and ENETUNREACH on a loopback-only machine. A datagram sent to the machine's own eth0 address is also handed to the egress gateway (EHOSTUNREACH) instead of being delivered locally, which is a defect. |
 | **Stop is cooperative at a Wasm boundary** | process / signals | The kernel records stopped state immediately and the shared host withholds every exact channel completion until SIGCONT. This suspends code at syscall boundaries in both Node and browser, but a process executing CPU-bound Wasm without reaching a syscall cannot be stopped at an arbitrary instruction by current WebAssembly execution APIs. |
 | **Permission checks** | filesystem | Delegated to host. Kernel does not independently verify file permissions. |
