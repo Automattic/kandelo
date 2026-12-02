@@ -48,3 +48,23 @@ deployments may serve other encodings).
 - freeciv-server links no GL, so it is unchanged within noise.
 - The Freeciv and ScummVM before rows are older revisions (see Method); the
   differences mix the driver's cost with other changes since 2026-11-21.
+
+## Cage and Sway (Rust GPU slice 7, Task 2)
+
+Measured 2026-12-02 the same way. **After:** cage rev 5 and sway rev 5,
+published by `./run.sh partial shell … cage sway swaybg foot …` with the
+driver after slice 7 Task 1 (`099b9ce2a4`). **Before:** the newest cage
+rev 4 and sway rev 4 builds in the package cache
+(`~/.cache/kandelo/source-only/source-only-v1/compiled/programs/`), the
+old-stack links this task replaced. wlroots is the same build in both (its
+cache key did not change), so the difference is the driver against the old
+stack's EGL and GLESv2 archives.
+
+| Output | Before (B) | Before gzip | After (B) | After gzip | Change (gzip) |
+|---|---:|---:|---:|---:|---:|
+| `cage/cage.wasm` | 2,305,083 | 749,767 | 2,927,846 | 991,769 | +242,002 |
+| `cage/cage-shared.zip` | 787,080 | 770,398 | 1,038,224 | 1,021,195 | +250,797 |
+| `sway/sway.wasm` | 12,310,461 | 4,244,307 | 13,230,668 | 4,572,982 | +328,675 |
+| `sway/sway-shared.zip` | 4,441,306 | 4,395,151 | 4,785,580 | 4,738,659 | +343,508 |
+
+swaymsg, swaybar and swaynag link no GL and were not measured.

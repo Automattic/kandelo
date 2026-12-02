@@ -250,6 +250,96 @@ fn kgpu_writer_fence_does_not_delay_latch() {
     assert_eq!(d.flip_events(), 1);
 }
 
+/// `struct drm_mode_atomic` (include/uapi/drm/drm_mode.h).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct DrmModeAtomic {
+    flags: u32,
+    count_objs: u32,
+    objs_ptr: u64,
+    count_props_ptr: u64,
+    props_ptr: u64,
+    prop_values_ptr: u64,
+    reserved: u64,
+    user_data: u64,
+}
+
+impl<H: HostIO> Display<H> {
+    /// A nonblocking atomic page flip of the primary plane with `props`,
+    /// laid out in the caller's memory as libdrm's `drmModeAtomicCommit`
+    /// lays it out (`kms_atomic_tests.rs` does the same through IGT's eyes).
+    fn atomic_flip(&mut self, props: &[(u32, u64)]) -> Result<(), Errno> {
+        const IOCTL_MODE_ATOMIC: u32 = 0xc038_64bc;
+        const ATOMIC_NONBLOCK: u32 = 0x0200;
+        const OBJS: usize = 0x8000;
+        const COUNTS: usize = 0x8100;
+        const PROPS: usize = 0x8200;
+        const VALUES: usize = 0x8a00;
+        let memory = &mut self.m.proc_memory;
+        memory[OBJS..OBJS + 4].copy_from_slice(&kms::PRIMARY_PLANE_ID.to_le_bytes());
+        memory[COUNTS..COUNTS + 4].copy_from_slice(&(props.len() as u32).to_le_bytes());
+        for (i, &(prop, value)) in props.iter().enumerate() {
+            memory[PROPS + i * 4..][..4].copy_from_slice(&prop.to_le_bytes());
+            memory[VALUES + i * 8..][..8].copy_from_slice(&value.to_le_bytes());
+        }
+        self.kms(IOCTL_MODE_ATOMIC, DrmModeAtomic {
+            flags: ATOMIC_NONBLOCK | DRM_MODE_PAGE_FLIP_EVENT, count_objs: 1, objs_ptr: OBJS as u64,
+            count_props_ptr: COUNTS as u64, props_ptr: PROPS as u64, prop_values_ptr: VALUES as u64,
+            reserved: 0, user_data: 0x78,
+        }).map(drop)
+    }
+}
+
+#[test]
+fn explicit_sync_commit_waits_for_render_fence() {
+    // Rust GPU slice 7 Task 2 (ruling J4; Task 0 correction 2). On every
+    // output frame wlroots' render pass makes a native fence after its
+    // submission (eglDupNativeFenceFDANDROID, which kandelo-gl serves with
+    // KGPU2_OP_FENCE_EXPORT), and the commit names it as the primary
+    // plane's IN_FENCE_FD. On a display machine that fence is satisfied
+    // by ring order (ruling G8, `atomic::blocks_latch`): the commit queues
+    // its scanout record at once, behind the render submission, and the
+    // executor applies the record only after it has run that submission.
+    // So the flip latches after the rendering it shows, at the vblank that
+    // reports the record applied, and never earlier; the commit does not
+    // wait for the kernel to see the retirement as well, which would add a
+    // completion round trip to every frame. The implicit-fence twin is
+    // `kgpu_writer_fence_does_not_delay_latch`.
+    let (_g, mut d) = machine();
+    let (front, _, _) = d.gpu_fb(640, 480);
+    let (back, handle, bo) = d.gpu_fb(640, 480);
+    d.modeset(front);
+    d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();
+    let context = d.f.create();
+    let applied = d.ring().iter().map(|r| r.1).max().unwrap_or(0);
+    let card = d.card;
+    let (result, seqno) = submit_v2(&mut d.f, context, &[bo_entry(abi::KGPU_ACCESS_WRITE, card, handle)]);
+    assert_eq!(result, Ok(ParkOutcome::Done(0)));
+    let fence = d.f.export(context, seqno).unwrap();
+    assert!(!d.f.readable(fence), "the rendering is pending");
+    d.atomic_flip(&[(kms::PROP_FB_ID, u64::from(back)), (kms::PROP_IN_FENCE_FD, fence as u64)]).unwrap();
+    assert!(kms::flip_pending());
+    // The scanout of the rendered BO follows the render submission in the
+    // one ring the executor runs in order.
+    let ring = d.ring();
+    let kinds: Vec<_> = ring.iter().map(|r| r.0).collect();
+    assert_eq!(kinds, vec![SubmissionKind::Submit, SubmissionKind::Display], "{ring:?}");
+    assert_eq!(ring[1].2, Some(scanout(0)));
+    assert_eq!(ring[1].3, vec![(BO_READ, bo)]);
+    // A vblank that has not applied the record leaves the flip pending.
+    d.vblank(applied).unwrap();
+    assert!(kms::flip_pending());
+    assert_eq!(d.flip_events(), 0);
+    // The executor runs the submission, retires it, then applies the
+    // record; that vblank completes the flip.
+    d.f.complete(CompletionKind::Retired, context, seqno).unwrap();
+    assert!(d.f.readable(fence), "the fence signals at retirement");
+    d.vblank(ring[1].1).unwrap();
+    assert!(!kms::flip_pending());
+    assert_eq!(d.flip_events(), 1);
+    d.assert_no_host_presenter();
+}
+
 #[test]
 fn dark_crtc_queues_dark() {
     let (_g, mut d) = machine();

@@ -7,7 +7,12 @@ kind = "program"
 name = "cage"
 version = "0.3.1"
 kernel_abi = 56
+# kandelo-gl is the Rust GL driver that wlroots' GLES2 renderer reaches
+# through cage's -lEGL -lGLESv2 (Rust GPU slice 7, ruling J2). wlroots
+# itself is a static library built against the unchanged Khronos headers,
+# so only cage's final link changes.
 depends_on = [
+  "kandelo-gl@0.1.0",
   "wlroots@0.20.2",
   "libwayland@1.26.0",
   "wayland-protocols@1.47",

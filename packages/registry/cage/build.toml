@@ -1,23 +1,30 @@
 script_path = "packages/registry/cage/build-cage.sh"
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 4
+revision    = 5
 
+# The GL driver is the kandelo-gl dependency's output, so a driver edit
+# re-keys cage through that dependency's key (Rust GPU slice 7, ruling
+# J2). libgbm and libdrm are still the SDK sysroot's, built from the
+# sources below; the old-stack EGL and GLESv2 sources no longer reach the
+# program. build-gles-stubs.sh stays an input for the egl.pc and
+# glesv2.pc it writes. The import check reads the program-extension
+# registry.
 inputs = [
   "packages/registry/cage/build-cage.sh",
   "packages/registry/cage/patches/0001-initial-scale-from-connector-density.patch",
   "packages/registry/cage/tests/check-output-scale.sh",
   "packages/registry/cage/tests/output-scale.c",
   "libc/glue/libgbm_stub.c",
-  "libc/glue/libegl_stub.c",
-  "libc/glue/libglesv2_stub.c",
-  "libc/glue/gl_abi.h",
   "libc/glue/drm_format_info.h",
   "scripts/build-dri-stubs.sh",
   "scripts/build-gles-stubs.sh",
   "scripts/write-graphics-pkgconfig.sh",
   "sdk/meson/wasm32posix.ini",
   "scripts/package-build-roots.sh",
+  "scripts/kandelo-gl-sysroot.sh",
+  "scripts/check-kgpu-gl-imports.py",
+  "abi/program-extensions.json",
   "scripts/run-wasm-fork-instrument.sh",
   "scripts/install-local-binary.sh",
   "scripts/wasm-artifact-guards.sh",

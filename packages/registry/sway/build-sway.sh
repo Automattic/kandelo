@@ -39,6 +39,16 @@ if ! command -v wasm32posix-cc &>/dev/null; then
     exit 1
 fi
 
+# The private sysroot is this build's own copy of the SDK sysroot, with
+# kandelo-gl's libEGL.a and libGLESv2.a in place of the old-stack ones
+# (scripts/kandelo-gl-sysroot.sh, Rust GPU slice 6 ruling H1, slice 7
+# ruling J2). wlroots' pkg-config file names egl and glesv2, which the
+# SDK's pkg-config resolves in that sysroot, so sway's ordinary link line
+# reaches only the Rust driver. libgbm and libdrm are the SDK sysroot's.
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/kandelo-gl-sysroot.sh"
+kandelo_package_use_kandelo_gl sway
+
 DEP_PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve sway)}"
 # wlroots' public headers include <wayland-protocols/*-enum.h>. The
 # data-only wayland-protocols.pc carries no Cflags (distros install under
@@ -121,6 +131,18 @@ if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]
     export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
     export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 fi
+# sway reaches the GPU only through the Rust driver: one kandelo.kgpu.v2
+# import, no GL or EGL import, and no other module but registered program
+# extensions (ruling H1). The check is positive: a sway relinked against
+# the old stack has no kgpu import and fails here, which a --no-gpu check
+# could not see (slice 7 Task 0 correction 4). swaymsg, swaybar and
+# swaynag draw no GL, so they must have no GPU import at all. A refusal
+# fails the build, so the resolver discards the staged output.
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$BUILD_DIR/sway/sway"
+for program in swaymsg swaybar swaynag; do
+    python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" --no-gpu "$BUILD_DIR/$program/$program"
+done
+
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 for program in sway swaymsg swaybar swaynag; do
     cp "$BUILD_DIR/$program/$program" "$BUILD_DIR/$program.wasm"
