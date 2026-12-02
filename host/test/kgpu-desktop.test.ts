@@ -11,32 +11,42 @@
 // wlroots makes its automatic choice, the GLES2 renderer on the card's
 // render node, and that renderer's EGL and GL are kandelo-gl.
 //
-// What Node shows: wlroots' EGL start-up on the GBM display (its first EGL
-// call is eglGetPlatformDisplayEXT, Task 1 review M2), its GLES2 uploads of
+// What Node shows: wlroots' EGL start-up on the GBM display (after its
+// client-extension query and eglGetProcAddress, eglGetPlatformDisplayEXT
+// with an EGLint {EGL_NONE}; the attribute walk is pinned natively in
+// kandelo-gl `platform_base_ext_entry_point_bodies`), its GLES2 uploads of
 // Foot's wl_shm buffers (the double reports them on a BroadcastChannel,
 // `?trace=`), atomic commits completed at the GPU worker's vblanks, the
 // explicit-sync ioctls of each frame (slice 7 Task 0 correction 2: the
 // scene output's timelines, in Cage and in Sway), the device's pinned
 // frames after the compositor exits, Sway's pixman renderer scanning out
-// dumb buffers, and an SDL2 GL client's (ScummVM's) frames composited by
-// Sway, whose storage is gone once the client dies (the double numbers
-// each object it traces). What Node cannot show: frames (the double has
-// no canvas, so the presenter draws nothing) and the cursor plane's
-// contents. Task 3's browser spec shows those. The latch ordering of an
-// IN_FENCE_FD commit behind the render pass's fence is pinned in the
-// kernel, where it is decided (ring order, ruling G8): runtime-core
-// `kgpu::tests::bo_tests::display_tests::explicit_sync_commit_waits_for_render_fence`.
+// dumb buffers, and a Wayland EGL client's fronts composited by Sway
+// (fixtures/kgpu-wayland-client.c, built in the test): the double traces
+// the GPU worker's records and completions through the shell's factory
+// observer, so the case sees Sway's submissions name the client's BOs
+// READ only, the client's next frame reach the GPU worker while Sway's
+// read is outstanding (ruling F19), and every object made for the client
+// gone once it dies (the double numbers each object it traces). ScummVM
+// from a developer-local partial image is an extra GL client case. What
+// Node cannot show: frames (the double has no canvas, so the presenter
+// draws nothing) and the cursor plane's contents. Task 3's browser spec
+// shows those. The explicit-sync latch is pinned in the kernel, where it
+// is decided: runtime-core `display_tests::explicit_sync_*` run wlroots'
+// timeline sequence with a kgpu render fence and with a fence the ring
+// does not order.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BroadcastChannel, MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
 import { resolveBinary } from '../src/binary-resolver';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import type { SyscallTraceEvent } from '../src/kernel-worker';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
+import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import { sessionRootfs } from './wlroots-session';
 
@@ -108,6 +118,51 @@ function footFiles(): File[] {
   ];
 }
 const FOOT = `/usr/bin/foot --term=vt100 --override=main.workers=0 --override=colors.background=${FOOT_BACKGROUND} /bin/bash --norc`;
+/** fixtures/kgpu-wayland-client.c's clear color, as the double stores it. */
+const CLIENT_RGB = [0x40, 0x80, 0xc0, 0xff];
+// include/generated abi (kgpu v2 records)
+const KGPU_SUBMISSION_SUBMIT = 1, KGPU_COMPLETION_RETIRED = 1, KGPU_ACCESS_READ = 1, KGPU_ACCESS_WRITE = 2, KGPU_ACCESS_BO = 4;
+
+/** A dependency's install prefix as the resolver reports it (the
+ * libraries scripts/build-programs.sh links kgpu-egl-wayland with). A
+ * test never builds packages, so a missing one is a provisioning error. */
+function depPrefix(name: string): string {
+  const configured = process.env.WASM_POSIX_XTASK_BIN;
+  const host = configured ? '' : execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)![1]!;
+  const prefix = execFileSync(configured ?? 'cargo', [...(configured ? [] : ['run', '-p', 'xtask', '--target', host, '--quiet', '--']),
+    'build-deps', 'path', name], { cwd: root, encoding: 'utf8' }).trim();
+  if (!existsSync(prefix)) throw Error(`${name} is not resolved at ${prefix}; run scripts/build-programs.sh (or cargo xtask build-deps resolve ${name})`);
+  return prefix;
+}
+
+/** fixtures/kgpu-wayland-client.c, linked as kgpu-egl-wayland is
+ * (kandelo-gl, libwayland-client, libwayland's libwayland-egl, libffi,
+ * libgbm, libdrm) with the xdg-shell glue wayland-scanner generates from
+ * the resolved protocol XML, at its guest path and grouped. */
+function waylandClientFiles(): File[] {
+  const wayland = depPrefix('libwayland'), ffi = depPrefix('libffi');
+  const xml = join(depPrefix('wayland-protocols'), 'share/wayland-protocols/stable/xdg-shell/xdg-shell.xml');
+  mkdirSync(join(root, '.scratch'), { recursive: true });
+  const generated = mkdtempSync(join(root, '.scratch/kgpu-wayland-client-'));
+  try {
+    execFileSync('wayland-scanner', ['client-header', xml, join(generated, 'xdg-shell-client-protocol.h')]);
+    execFileSync('wayland-scanner', ['private-code', xml, join(generated, 'xdg-shell-protocol.c')]);
+    const fixture = compileSdkFixture(new URL('./fixtures/kgpu-wayland-client.c', import.meta.url), [
+      `-I${generated}`, `-I${join(wayland, 'include')}`, join(generated, 'xdg-shell-protocol.c'),
+      join(root, 'local-binaries/libkandelo_gl.a'), join(wayland, 'lib/libwayland-client.a'),
+      join(wayland, 'lib/libwayland-egl.a'), join(ffi, 'lib/libffi.a'),
+      join(root, 'sysroot/lib/libgbm.a'), join(root, 'sysroot/lib/libdrm.a'),
+    ], { forkInstrument: true });
+    try {
+      const out = fixture.programPath + '.grouped.wasm';
+      execFileSync(fileURLToPath(new URL('../../sdk/bin/wasm32posix-shared-memory', import.meta.url)),
+        [fixture.programPath, '-o', out], { stdio: 'pipe' });
+      const ordinary = new Uint8Array(readFileSync(fixture.programPath));
+      return [{ path: '/usr/bin/kgpu-wayland-client', bytes: ordinary, mode: 0o755 },
+        { path: sharedMemoryProgramPath(sha256(ordinary)), bytes: new Uint8Array(readFileSync(out)), mode: 0o755 }];
+    } finally { fixture.cleanup(); }
+  } finally { rmSync(generated, { recursive: true, force: true }); }
+}
 
 interface Upload { call: string; width: number; height: number; format: number; type: number; first: number[] }
 interface Machine {
@@ -117,8 +172,10 @@ interface Machine {
   err: () => string;
   diagnostics: string[];
   uploads: Upload[];
-  /** Every call the double traced, uploads and object lifetimes. */
-  events: { call: string }[];
+  /** Every call the double traced (uploads, object lifetimes, clears,
+   * draws, and the GPU worker's records and completions), with the
+   * double's clock (`at`, ms since the epoch). */
+  events: { call: string; at: number }[];
   syscalls: SyscallTraceEvent[];
   detail: () => string;
   close: () => Promise<void>;
@@ -131,20 +188,29 @@ interface Machine {
  * storage for kgpu BOs and GL objects, as the double saw them made and
  * deleted. */
 function liveObjects(m: Machine): number {
-  let live = 0;
-  for (const { call } of m.events) live += call.startsWith('create') ? 1 : call.startsWith('delete') ? -1 : 0;
-  return live;
+  const live = new Set<number>();
+  for (const e of m.events as { call: string; id?: number | null }[]) {
+    // delete*(null) and a second delete of one object delete nothing
+    // (Task 2 review M3).
+    if (e.id == null) continue;
+    if (e.call.startsWith('create')) live.add(e.id);
+    else if (e.call.startsWith('delete')) live.delete(e.id);
+  }
+  return live.size;
 }
 
-/** Objects made from event `from` (and before `from + to`) and never
- * deleted, each with the size and first pixel of the first upload into
- * it: whose storage outlived its owner. */
+/** Objects the double made at or after `from` and before `to` (its
+ * clock, ms since the epoch) and never deleted, each with the size and
+ * first pixel of the first upload into it: whose storage outlived its
+ * owner. The window is judged by the double's own timestamps, not by
+ * arrival, because the trace arrives late (Task 2 review M3). */
 function leftovers(m: Machine, from: number, to = Infinity): string[] {
   const made = new Map<number, string>();
-  m.events.slice(from).forEach((e, at) => {
-    const event = e as { call: string; id?: number; texture?: number; width?: number; height?: number; first?: number[] };
+  m.events.forEach(e => {
+    const event = e as { call: string; at: number; id?: number; texture?: number; width?: number; height?: number; first?: number[] };
+    if (event.at < from) return;
     if (event.call.startsWith('create') && event.id != null) {
-      if (at < to) made.set(event.id, event.call);
+      if (event.at < to) made.set(event.id, event.call);
     } else if (event.call.startsWith('delete') && event.id != null) made.delete(event.id);
     else if (event.call.startsWith('tex') && event.texture != null && made.get(event.texture) === 'createTexture') {
       made.set(event.texture, `createTexture ${event.width}x${event.height} ${event.first?.join(',') ?? ''}`);
@@ -153,13 +219,13 @@ function leftovers(m: Machine, from: number, to = Infinity): string[] {
   return [...made].map(([id, what]) => `${id}: ${what}`);
 }
 
-async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8Array): Promise<Machine> {
+async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8Array, doubleParams = ''): Promise<Machine> {
   let out = '', err = '';
-  const diagnostics: string[] = [], uploads: Upload[] = [], events: { call: string }[] = [], syscalls: SyscallTraceEvent[] = [];
+  const diagnostics: string[] = [], uploads: Upload[] = [], events: { call: string; at: number }[] = [], syscalls: SyscallTraceEvent[] = [];
   const traceName = `kgpu-desktop-${randomUUID()}`;
   const trace = new BroadcastChannel(traceName);
   trace.onmessage = (event: unknown) => {
-    const data = (event as { data: Upload }).data;
+    const data = (event as { data: Upload & { at: number } }).data;
     events.push(data);
     if (data.call.startsWith('tex')) uploads.push(data);
   };
@@ -169,7 +235,8 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
   const host = new NodeKernelHost({
     rootfsImage: image ?? await sessionRootfs(compositor, files), maxPages: 16384, ...(image ? {} : { kernelMaxPages: 2048 }), maxWorkers: 16,
     experimentalMemoryGroup: { maximumPages: 16384 },
-    kgpuWebGL2Factory: new URL(`./support/kgpu-webgl2-double.ts?trace=${traceName}`, import.meta.url).href,
+    kgpuWebGL2Factory: new URL(`./support/kgpu-webgl2-double.ts?trace=${traceName}${doubleParams ? `&${doubleParams}` : ''}`,
+      import.meta.url).href,
     kgpuDisplay: { port: channel.port1 as unknown as MessagePort },
     onStdout: (_pid, bytes) => { out += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { err += new TextDecoder().decode(bytes); },
@@ -188,17 +255,24 @@ async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8
     recent.push(event);
     if (recent.length > 64) recent.shift();
   });
-  let live = 0;
-  const detail = () => {
-    live = 0;
-    for (const { call } of events) live += call.startsWith('create') ? 1 : call.startsWith('delete') ? -1 : 0;
-    return JSON.stringify({ stats: [...stats], uploads: uploads.length, live, out: out.slice(-3000), err: err.slice(-6000), diagnostics,
-      recent: recent.map(e => e.decoded ?? `${e.pid} ${e.nr}`) });
-  };
-  return {
-    host, stats, out: () => out, err: () => err, diagnostics, uploads, events, syscalls, detail,
+  const machine: Machine = {
+    host, stats, out: () => out, err: () => err, diagnostics, uploads, events, syscalls,
+    detail: () => JSON.stringify({ stats: [...stats], uploads: uploads.length, live: liveObjects(machine), out: out.slice(-3000),
+      err: err.slice(-6000), diagnostics, recent: recent.map(e => e.decoded ?? `${e.pid} ${e.nr}`) }),
     close: async () => { unsubscribe(); trace.close(); await host.destroy().catch(() => {}); },
   };
+  return machine;
+}
+/** The Wayland socket Sway listens on, from its log (Task 2 review M6):
+ * Sway takes the first free `wayland-N`. */
+function swaySocket(m: Machine): string | null {
+  return /Running compositor on wayland display '([^']+)'/.exec(m.err())?.[1] ?? null;
+}
+/** Wait until the double has traced something at or after `time` (its
+ * clock): the channel delivers one sender's events in order, so every
+ * event stamped before `time` has then arrived. */
+async function traceCaughtUp(m: Machine, time: number): Promise<void> {
+  await until(() => m.events.some(e => e.at >= time), 60_000, () => `no trace event after ${time}; ${m.detail()}`);
 }
 const WLROOTS_KGPU_ENV = ['LIBSEAT_BACKEND=noop', 'XDG_RUNTIME_DIR=/tmp', 'HOME=/tmp', 'PATH=/usr/bin:/bin'];
 /** Types into Foot until `frames` more commits have completed. Keys
@@ -233,8 +307,8 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
       // wlroots' automatic choice is its GLES2 renderer on kandelo-gl: its
-      // EGL start-up on the GBM display (whose first call is
-      // eglGetPlatformDisplayEXT) met every fatal check.
+      // EGL start-up on the GBM display (eglGetPlatformDisplayEXT after its
+      // client-extension query) met every fatal check.
       await until(() => m.err().includes('Creating GLES2 renderer') || exited !== null, 120_000, m.detail);
       expect(m.err(), m.detail()).toContain('Using OpenGL ES 2.0 kandelo-gl');
       // Atomic commits, each a frame wlroots rendered with GLES2 into its
@@ -348,6 +422,121 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
       await m.close();
     }
   }, 360_000);
+
+  it('sway_gles2_composites_foot_and_gl_client, then client_exit_releases_dmabuf_bo', async () => {
+    // Slice 7 Task 2 review I1/I2: a Wayland EGL client on kandelo-gl
+    // (fixtures/kgpu-wayland-client.c, built here, so CI runs this) inside
+    // grouped Sway. It clears every frame to CLIENT_RGB and swaps, with
+    // no frame throttle. The double holds each GPU fence 40 ms, so Sway's
+    // read of a client front is outstanding long enough to see what the
+    // client does meanwhile.
+    const m = await machine('sway', swayFiles(`exec ${FOOT}\n`, waylandClientFiles()), undefined, 'fences=hold40');
+    try {
+      const env = WLROOTS_KGPU_ENV;
+      const { pid: sway } = await m.host.spawnFromVfs('/usr/bin/sway', ['sway', '-V'], { executionBackend: 'memory-group', env });
+      await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3 && swaySocket(m) !== null,
+        180_000, m.detail);
+      await sleep(2_000);
+      const clientStart = Date.now();
+      const client = await m.host.spawnFromVfs('/usr/bin/kgpu-wayland-client', ['kgpu-wayland-client'],
+        { executionBackend: 'memory-group', env: [...env, `WAYLAND_DISPLAY=${swaySocket(m)}`] });
+      let exited: number | null = null;
+      void client.exit.then(code => { exited = code; }, () => { exited = -1; });
+      type Traced = { call: string; at: number; target?: number | null; color?: number[]; sampled?: (number | null)[];
+        kind?: number; context?: number; seqno?: number; buffers?: [number, number][] };
+      const events = () => (m.events as Traced[]).filter(e => e.at >= clientStart);
+      // The client's fronts: the color images it cleared to its color.
+      const fronts = () => new Set(events().filter(e => e.call === 'clear' && e.color?.join() === CLIENT_RGB.join())
+        .map(e => e.target!));
+      // Sway composited the client: a draw into another image sampled one
+      // of the client's fronts, i.e. the dma-buf EGLImage Sway imported
+      // is the client front's own storage, and Sway's GLES2 pass read it.
+      const composites = () => events().filter(e => e.call === 'draw' && e.sampled!.some(t => fronts().has(t!))
+        && !fronts().has(e.target!));
+      await until(() => composites().length >= 3 || exited !== null, 300_000, m.detail);
+      expect(exited, m.detail()).toBeNull();
+      expect(m.out(), m.detail()).toMatch(/^client size \d+ \d+$/m);
+      // In the ring: the client's context writes its fronts, and Sway's
+      // context names them READ only (ruling F19: each submission lists
+      // only the BOs it touches, with the access it makes).
+      const submits = () => events().filter(e => e.call === 'record' && e.kind === KGPU_SUBMISSION_SUBMIT);
+      const writers = new Map<number, number>();
+      await until(() => {
+        writers.clear();
+        for (const e of submits()) for (const [access, bo] of e.buffers!) if (access & KGPU_ACCESS_WRITE) writers.set(bo, e.context!);
+        return submits().some(e => e.buffers!.some(([, bo]) => writers.has(bo) && writers.get(bo) !== e.context));
+      }, 60_000, () => {
+        // Each context's BOs and accesses, and the BOs created meanwhile.
+        const by = new Map<number, Set<string>>();
+        for (const e of submits()) for (const [access, bo] of e.buffers!) {
+          if (!by.has(e.context!)) by.set(e.context!, new Set());
+          by.get(e.context!)!.add(`${bo}:${access}`);
+        }
+        const created = (m.events as Traced[]).filter(e => e.call === 'record' && (e as { bo?: number[] }).bo)
+          .map(e => (e as { bo?: number[] }).bo!.join('x'));
+        return `no cross-context read: ${JSON.stringify([...by].map(([c, s]) => [c, [...s]]))} created ${created.join(' ')}; ${m.detail()}`;
+      });
+      const crossReads = submits().flatMap(e => e.buffers!.filter(([, bo]) => writers.has(bo) && writers.get(bo) !== e.context)
+        .map(([access, bo]) => ({ reader: e.context!, seqno: e.seqno!, access, bo, writer: writers.get(bo)! })));
+      const readers = new Set(crossReads.map(r => r.reader)), clientContexts = new Set(crossReads.map(r => r.writer));
+      expect(readers.size, JSON.stringify(crossReads.slice(0, 8))).toBe(1);
+      expect(clientContexts.size, JSON.stringify(crossReads.slice(0, 8))).toBe(1);
+      for (const r of crossReads) expect(r.access, JSON.stringify(r)).toBe(KGPU_ACCESS_BO | KGPU_ACCESS_READ);
+      const [swayContext] = readers, [clientContext] = clientContexts;
+      // The client's submissions name only its own window's BOs: never
+      // one of Sway's (its swapchain), so nothing of Sway's can make the
+      // client wait. (A client submission may name its window's anchor BO
+      // READ, kandelo-gl's surface registration, egl/window.rs.)
+      const clientBos = new Set([...writers].filter(([, context]) => context === clientContext).map(([bo]) => bo));
+      const swayBos = new Set([...writers].filter(([, context]) => context === swayContext).map(([bo]) => bo));
+      for (const e of submits().filter(e => e.context === clientContext)) {
+        for (const [, bo] of e.buffers!) expect(swayBos.has(bo), `${JSON.stringify(e)} names Sway's BO ${bo}`).toBe(false);
+      }
+      // F19: while one of Sway's reads of a client front was still on the
+      // GPU (its submission in, its retirement not yet out), the client's
+      // next frame, into another front, reached the GPU worker: Sway's
+      // read did not serialize the client. The trace is in the GPU
+      // worker's own order.
+      const clientFrameDuringRead = () => {
+        const open = new Map<number, number>(); // Sway seqno -> client BO it reads
+        for (const e of m.events as Traced[]) {
+          if (e.at < clientStart) continue;
+          if (e.call === 'completion' && e.kind === KGPU_COMPLETION_RETIRED && e.context === swayContext) open.delete(e.seqno!);
+          if (e.call !== 'record' || e.kind !== KGPU_SUBMISSION_SUBMIT) continue;
+          if (e.context === swayContext) {
+            const read = e.buffers!.find(([, bo]) => clientBos.has(bo));
+            if (read) open.set(e.seqno!, read[1]);
+          } else if (e.context === clientContext && open.size > 0) {
+            const reading = new Set(open.values());
+            if (e.buffers!.some(([access, bo]) => access & KGPU_ACCESS_WRITE && !reading.has(bo))) return true;
+          }
+        }
+        return false;
+      };
+      await until(clientFrameDuringRead, 60_000, () => `no client frame during a read of Sway's; ${m.detail()}`);
+      expect(m.err(), m.detail()).not.toMatch(/^kandelo-gl: /m);
+      expect(m.out(), m.detail()).not.toMatch(/^client: .* failed/m);
+      // client_exit_releases_dmabuf_bo: the client dies holding its
+      // fronts, one of them imported and sampled by Sway. Once Sway lets
+      // go of them, every object the GPU worker made while the client ran
+      // is gone: the fronts' storage, the client context's objects and
+      // Sway's textures of the client's buffers. The exception is the
+      // backend's black texture of a target, a 1x1 (0, 0, 0, 255) that an
+      // unbound unit samples, made once and shared by every context for
+      // the worker's life (webgl2-backend.ts `blackTexture`).
+      const killedAt = Date.now();
+      expect(await m.host.signalProcess(client.pid, SIGKILL)).toBe(true);
+      await within(client.exit, 30_000, 'the client exit after SIGKILL');
+      await traceCaughtUp(m, killedAt);
+      const leaked = () => leftovers(m, clientStart, killedAt).filter(object => !object.endsWith(': createTexture 1x1 0,0,0,255'));
+      await until(() => leaked().length === 0, 60_000,
+        () => `made while the client ran and still live: ${leaked().join(', ')}; ${m.detail()}`);
+      expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', resets: 0 });
+      expect(ioctls(m, sway, DRM_IOCTL_MODE_ATOMIC), m.detail()).toBeGreaterThan(0);
+    } finally {
+      await m.close();
+    }
+  }, 900_000);
 });
 
 
@@ -357,11 +546,26 @@ describe('the desktop programs reach the GPU only through kandelo-gl (J2)', () =
   // that draw no GL pass --no-gpu. Foot and swaybg are checked here, from
   // their built outputs, so that their recipes do not change (Task 2's
   // file list allows either).
-  const check = (path: string, ...flags: string[]) =>
-    spawnSync('python3', [join(root, 'scripts/check-kgpu-gl-imports.py'), ...flags, resolveBinary(path)!], { encoding: 'utf8' });
+  const checkFile = (file: string, ...flags: string[]) =>
+    spawnSync('python3', [join(root, 'scripts/check-kgpu-gl-imports.py'), ...flags, file], { encoding: 'utf8' });
+  const check = (path: string, ...flags: string[]) => checkFile(resolveBinary(path)!, ...flags);
   it.each(['programs/cage/cage.wasm', 'programs/sway/sway.wasm'])('%s links kandelo-gl', path => {
     const r = check(path);
     expect(r.status, r.stderr).toBe(0);
+  });
+  // The grouped (fork-instrumented, shared-memory) programs a display
+  // machine runs (Task 2 review M5).
+  it.each(['programs/cage/cage-shared.zip', 'programs/sway/sway-shared.zip'])('%s links kandelo-gl', path => {
+    const archive = new Uint8Array(readFileSync(resolveBinary(path)!));
+    const entries = parseZipCentralDirectory(archive);
+    mkdirSync(join(root, '.scratch'), { recursive: true });
+    const directory = mkdtempSync(join(root, '.scratch/kgpu-desktop-grouped-'));
+    try {
+      const file = join(directory, 'program.wasm');
+      writeFileSync(file, extractZipEntry(archive, entries.find(entry => entry.fileName === 'program.wasm')!));
+      const r = checkFile(file);
+      expect(r.status, r.stderr).toBe(0);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
   });
   it.each(['programs/sway/swaybar.wasm', 'programs/sway/swaynag.wasm', 'programs/sway/swaymsg.wasm',
     'programs/swaybg/swaybg.wasm', 'programs/foot/foot.wasm'])('%s has no GPU import', path => {
@@ -392,7 +596,7 @@ const PARTIAL_PACKAGES = ['sway', 'foot', 'scummvm-static'];
 const withoutPartial = PARTIAL_PACKAGES.some(pkg => !partial?.packages.includes(pkg));
 const PARTIAL_NOTE = withoutPartial ? ` (needs ./run.sh partial shell ${PARTIAL_PACKAGES.join(' ')}; developer-local, CI does not run it)` : '';
 describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
-  it.skipIf(withoutPartial)(`sway_gles2_composites_foot_and_gl_client, then client_exit_releases_dmabuf_bo${PARTIAL_NOTE}`, async () => {
+  it.skipIf(withoutPartial)(`scummvm_in_sway_composites_then_frees_its_storage (developer-local extra)${PARTIAL_NOTE}`, async () => {
     const image = new Uint8Array(readFileSync(join(partialDir, partial!.file)));
     expect(sha256(image), 'partial image digest').toBe(partial!.sha256);
     const m = await machine('sway', [], image);
@@ -403,15 +607,15 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       const user = { executionBackend: 'memory-group' as const, uid: 1000, gid: 1000, stdin: new Uint8Array() };
       const { pid: sway } = await m.host.spawnFromVfs('/bin/bash', ['bash', '-c',
         `printf 'swaybg_command -\\nexec ${FOOT}\\n' > /tmp/sway.conf && exec sway -V -c /tmp/sway.conf`], { ...user, env });
-      await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3, 180_000, m.detail);
+      await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3 && swaySocket(m) !== null,
+        180_000, m.detail);
       await sleep(2_000);
       const before = liveObjects(m);
-      const beforeEvents = m.events.length;
+      const clientStart = Date.now();
       const commitsBefore = Atomics.load(m.stats, COMMITS);
       const importsBefore = ioctls(m, sway, DRM_IOCTL_PRIME_FD_TO_HANDLE);
-      // Sway 1.12 skips wayland-0.
       const client = await m.host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/scummvm-static'],
-        { ...user, env: [...env, 'WAYLAND_DISPLAY=wayland-1'] });
+        { ...user, env: [...env, `WAYLAND_DISPLAY=${swaySocket(m)}`] });
       let exited: number | null = null;
       void client.exit.then(code => { exited = code; }, () => { exited = -1; });
       // Sway imported the client's dma-buf on its render node, and kept
@@ -437,10 +641,11 @@ describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
       // title text are new objects of Sway's own.
       const engine = (await m.host.enumProcs()).find(p => p.comm === 'scummvm-static' && p.pid !== client.pid);
       expect(engine, m.detail()).toBeDefined();
-      const killedAt = m.events.length;
+      const killedAt = Date.now();
       expect(await m.host.signalProcess(engine!.pid, SIGKILL)).toBe(true);
       await within(client.exit, 30_000, 'the ScummVM wrapper exit after its engine was killed');
-      const leaked = () => leftovers(m, beforeEvents, killedAt - beforeEvents)
+      await traceCaughtUp(m, killedAt);
+      const leaked = () => leftovers(m, clientStart, killedAt)
         .filter(object => !object.endsWith(': createTexture 1x1 0,0,0,255'));
       await until(() => leaked().length === 0, 60_000,
         () => `made while the client ran and still live: ${leaked().join(', ')}; ${m.detail()}`);

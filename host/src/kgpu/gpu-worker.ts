@@ -139,16 +139,39 @@ function validInit(message: unknown): message is GpuWorkerInit {
     && (m.executorBytes instanceof ArrayBuffer || typeof m.executorUrl === "string");
 }
 
+/** What a test's WebGL 2 factory module may watch of the shell's traffic
+ * (`observeKgpuRecord`, `observeKgpuCompletion`): each whole record the
+ * worker takes from the kernel, before the executor handles it, and each
+ * completion it hands back. Read-only copies, for tests only: the factory
+ * is the Node test seam (host/test/support/kgpu-webgl2-double.ts), and the
+ * shell decides nothing from them.
+ *
+ * WHY a factory export and not a patch of this module's classes: Node may
+ * run this worker from tsup's bundle (dist/kgpu), whose classes are not
+ * the source modules a test imports. */
+interface KgpuObserver {
+  record?(record: Uint8Array): void;
+  completion?(completion: Uint8Array): void;
+}
+
 /** The renderer's backend, and (specs only, `testHooks`) how to lose its
  * WebGL context on purpose. */
 async function openRenderer(init: GpuWorkerInit, onLost: () => void):
-    Promise<{ backend: KgpuBackend; loseContext?: () => void }> {
+    Promise<{ backend: KgpuBackend; loseContext?: () => void; observer?: KgpuObserver }> {
   if (init.renderer === "null") return { backend: createNullBackend() };
   let context: KgpuWebgl2Context | null;
+  let observer: KgpuObserver | undefined;
   if (init.webgl2Factory !== undefined) {
-    const factory = await import(/* @vite-ignore */ init.webgl2Factory) as { createWebGL2Context?: () => KgpuWebgl2Context };
+    const factory = await import(/* @vite-ignore */ init.webgl2Factory) as {
+      createWebGL2Context?: () => KgpuWebgl2Context;
+      observeKgpuRecord?: (record: Uint8Array) => void;
+      observeKgpuCompletion?: (completion: Uint8Array) => void;
+    };
     if (typeof factory.createWebGL2Context !== "function") throw new Error("WebGL 2 factory exports no createWebGL2Context");
     context = factory.createWebGL2Context();
+    if (typeof factory.observeKgpuRecord === "function" || typeof factory.observeKgpuCompletion === "function") {
+      observer = { record: factory.observeKgpuRecord, completion: factory.observeKgpuCompletion };
+    }
   } else {
     context = createOffscreenWebgl2();
   }
@@ -157,7 +180,7 @@ async function openRenderer(init: GpuWorkerInit, onLost: () => void):
     { checkEachCall: init.checkEachCall === true, display: init.display === true });
   const gl = context.gl as { getExtension?(name: string): { loseContext(): void } | null };
   const extension = init.testHooks?.loseContextAfter === undefined ? null : gl.getExtension?.("WEBGL_lose_context") ?? null;
-  return extension ? { backend, loseContext: () => extension.loseContext() } : { backend };
+  return { backend, ...(extension ? { loseContext: () => extension.loseContext() } : {}), ...(observer ? { observer } : {}) };
 }
 
 /** Start the worker from its init message; `report` reaches the kernel
@@ -170,13 +193,14 @@ export async function startGpuWorker(message: unknown, report: (report: GpuWorke
   try {
     let shell: GpuShell | null = null;
     let lostBeforeStart = false;
-    const { backend, loseContext } = await openRenderer(init, () => {
+    const { backend, loseContext, observer } = await openRenderer(init, () => {
       if (shell) shell.rendererLost();
       else lostBeforeStart = true;
     });
     const bytes = init.executorBytes ?? await (await fetch(init.executorUrl!)).arrayBuffer();
     const memory = new WebAssembly.Memory({ initial: GPU_EXECUTOR_INITIAL_PAGES, maximum: GPU_EXECUTOR_MAX_PAGES });
     shell = new GpuShell(init, backend, memory, fail);
+    if (observer) shell.observer = observer;
     const after = init.testHooks?.loseContextAfter;
     if (after !== undefined) {
       if (!loseContext) throw new Error("testHooks.loseContextAfter needs WEBGL_lose_context");
@@ -248,6 +272,8 @@ export class GpuShell {
   // Plain fields, not parameter properties: Node's type stripping cannot
   // emit those.
   readonly init: GpuWorkerInit;
+  /** A test factory's observer (`KgpuObserver`), or none. */
+  observer: KgpuObserver | null = null;
   readonly backend: KgpuBackend;
   readonly memory: WebAssembly.Memory;
   readonly fail: (error: unknown) => void;
@@ -896,6 +922,7 @@ export class GpuShell {
   #handleStaged(): boolean {
     let handled = false;
     for (let record; this.#pending.length === 0 && !this.#rendererLost && (record = this.#assembler.next()) !== null;) {
+      this.observer?.record?.(record.slice());
       this.#handle(record);
       handled = true;
     }
@@ -911,6 +938,7 @@ export class GpuShell {
       const context = view.getUint32(F.completion.context, true);
       if (this.#live.has(context)) this.#lost.add(context);
     }
+    this.observer?.completion?.(completion.slice());
     if (this.#pending.length > 0 || !this.#completions.push(completion)) this.#pending.push(completion);
   }
 

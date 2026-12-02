@@ -59,6 +59,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_BO_CREATE,
+  KGPU_SUBMISSION_HEADER_SIZE,
+} from '../../src/generated/abi.ts';
 
 const READ_FRAMEBUFFER = 0x8ca8, DRAW_FRAMEBUFFER = 0x8ca9, NEAREST = 0x2600;
 const FRAMEBUFFER = 0x8d40, RENDERBUFFER = 0x8d41, RGBA8 = 0x8058, COLOR_ATTACHMENT0 = 0x8ce0;
@@ -369,14 +373,21 @@ const loseOnFirstClear = params.get('lose') === 'first-clear';
 // unflushed fence never signal, and Firefox 155 never signals one.
 const fenceHoldMs = Number(/^hold(\d+)$/.exec(params.get('fences') ?? '')?.[1] ?? 0);
 // `?trace=<name>` posts each texImage2D and texSubImage2D call, as its
-// size, format, type and first pixel's bytes, and each texture and
-// renderbuffer creation and deletion (by object number), on the
+// size, format, type and first pixel's bytes, each texture and
+// renderbuffer creation and deletion (by object number), each clear and
+// draw (by the object drawn into), and the GPU worker's records and
+// completions (below), each with the double's clock (`at`), on the
 // BroadcastChannel <name>. The double runs in the GPU worker's realm, which a test cannot
 // reach otherwise; Node's BroadcastChannel crosses worker threads. It is
 // how host/test/kgpu-desktop.test.ts sees wlroots' uploads of a client's
 // wl_shm buffer.
 const TRACED_OBJECTS = new Set(['createTexture', 'deleteTexture', 'createRenderbuffer', 'deleteRenderbuffer']);
 const uploadTrace = params.get('trace') ? new BroadcastChannel(params.get('trace')!) : null;
+/** One trace event, stamped with the wall clock (ms since the epoch, as
+ * the test's Date.now()), so a test can order events against its own
+ * actions though the channel delivers them later (Task 2 review M3). */
+const tracePost = (event: Record<string, unknown>): void =>
+  uploadTrace!.postMessage({ ...event, at: performance.timeOrigin + performance.now() });
 // Each traced object's number, in creation order, and the texture last
 // bound, which the upload that follows names: a test can then tell whose
 // storage an object that outlives its owner is.
@@ -388,6 +399,39 @@ function traceId(object: unknown): number | null {
   if (id === undefined) traceIds.set(object, id = ++traceNext);
   return id;
 }
+// With `?trace=`, the GPU worker's input and output are traced too: each
+// whole record the worker takes from the kernel (kind, context, seqno, and
+// each buffer's access and BO; a BoCreate's BO and size), and each
+// completion it hands back (kind, context, seqno), through the shell's
+// factory observer (`observeKgpuRecord`, `observeKgpuCompletion` in
+// gpu-worker.ts). The Rust executor still decodes every record; this only
+// reports what crossed. It is how host/test/kgpu-desktop.test.ts sees
+// which BOs Sway's submissions name, with what access, and whether a
+// client's submission reached the GPU worker while Sway's read was still
+// outstanding (ruling F19).
+const F = KGPU_RECORD_FIELDS;
+export function observeKgpuRecord(record: Uint8Array): void {
+  if (!uploadTrace) return;
+  const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
+  const kind = view.getUint32(F.submission.kind, true);
+  const buffers: [number, number][] = [];
+  let at = KGPU_SUBMISSION_HEADER_SIZE + view.getUint32(F.submission.streamExtentCount, true) * KGPU_EXTENT_SIZE;
+  for (let i = 0, n = view.getUint32(F.submission.bufferCount, true); i < n; i++) {
+    buffers.push([view.getUint32(at + F.buffer.access, true), view.getUint32(at + F.buffer.bo, true)]);
+    at += KGPU_BUFFER_HEADER_SIZE + view.getUint32(at + F.buffer.extentCount, true) * KGPU_EXTENT_SIZE;
+  }
+  // BoCreatePayload: bo, width, height, fourcc.
+  const bo = kind === KGPU_SUBMISSION_BO_CREATE
+    ? [view.getUint32(at, true), view.getUint32(at + 4, true), view.getUint32(at + 8, true)] : undefined;
+  tracePost({ call: 'record', kind, context: view.getUint32(F.submission.context, true),
+    seqno: Number(view.getBigUint64(F.submission.seqno, true)), buffers, ...(bo ? { bo } : {}) });
+}
+export function observeKgpuCompletion(completion: Uint8Array): void {
+  if (!uploadTrace || completion.byteLength !== KGPU_COMPLETION_SIZE) return;
+  const view = new DataView(completion.buffer, completion.byteOffset, completion.byteLength);
+  tracePost({ call: 'completion', kind: view.getUint32(F.completion.kind, true),
+    context: view.getUint32(F.completion.context, true), seqno: Number(view.getBigUint64(F.completion.seqno, true)) });
+}
 function traceUpload(call: string, args: unknown[]): void {
   // texImage2D(target, level, internalformat, w, h, border, format, type, pixels);
   // texSubImage2D(target, level, x, y, w, h, format, type, pixels).
@@ -395,7 +439,7 @@ function traceUpload(call: string, args: unknown[]): void {
     ? [args[3], args[4], args[6], args[7], args[8]] : [args[4], args[5], args[6], args[7], args[8]];
   const view = pixels as ArrayBufferView | null;
   const first = view ? [...new Uint8Array(view.buffer, view.byteOffset, Math.min(4, view.byteLength))] : [];
-  uploadTrace!.postMessage({ call, width, height, format, type, first, texture: tracedBound });
+  tracePost({ call, width, height, format, type, first, texture: tracedBound });
 }
 // `?readbacks=delay<ms>` holds every readback the GPU worker posts on its
 // session port (ruling G5) for <ms>, so its completion reaches the kernel
@@ -1402,6 +1446,27 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
       drawFramebuffer, readFramebuffer, renderbuffer, activeUnit,
     }),
   };
+  /** `?trace=`: each clear of the color buffer (its color, as stored)
+   * and each draw (the textures its program samples), naming the color
+   * image drawn into by object number: a test can tell which storage a
+   * client rendered and which draw sampled it. */
+  const traceDraw = (key: string, args: unknown[]): void => {
+    const color = drawFramebuffer?.color ?? null;
+    const target = traceId(isImageRef(color) ? color.texture : color);
+    if (key === 'clear') {
+      if ((args[0] as number) & COLOR_BUFFER_BIT) {
+        tracePost({ call: 'clear', target, color: clear.map(unorm) });
+      }
+      return;
+    }
+    const sampled: (number | null)[] = [];
+    for (const [name, t] of currentProgram?.types ?? []) {
+      if (t !== 0x8b5e) continue;
+      const unit = currentProgram!.values.get(name)?.[0] ?? 0;
+      sampled.push(traceId(textureBindings.get(unit * 0x10000 + TEXTURE_2D) ?? null));
+    }
+    tracePost({ call: 'draw', target, sampled });
+  };
   const strict = new Proxy(gl, {
     get(target, key) {
       if (typeof key === 'string' && key in control) return control[key as keyof typeof control];
@@ -1414,12 +1479,13 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         if (uploadTrace && (key === 'texImage2D' || key === 'texSubImage2D')) traceUpload(key, args);
         if (uploadTrace && key === 'bindTexture') tracedBound = traceId(args[1]);
         if (uploadTrace && key.startsWith('delete') && TRACED_OBJECTS.has(key)) {
-          uploadTrace.postMessage({ call: key, id: traceId(args[0]) });
+          tracePost({ call: key, id: traceId(args[0]) });
         }
         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
         if (uploadTrace && key.startsWith('create') && TRACED_OBJECTS.has(key)) {
-          uploadTrace.postMessage({ call: key, id: traceId(result) });
+          tracePost({ call: key, id: traceId(result) });
         }
+        if (uploadTrace && (key === 'clear' || key === 'drawArrays' || key === 'drawElements')) traceDraw(key, args);
         return result;
       };
     },
