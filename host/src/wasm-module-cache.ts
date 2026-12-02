@@ -20,12 +20,22 @@
  * and launch continuations still in flight — so a module stays shareable
  * exactly while some live process or pending launch holds it, and becomes
  * collectable with its last user. A finalization callback then drops the
- * stale key. On top of that, a small LRU retains recently launched modules
- * strongly for {@link DEFAULT_WASM_MODULE_RETENTION}'s idle window, bounded by
- * total Wasm bytes, so a short program run repeatedly from a shell (`ls`,
- * `cat`, a build step) does not recompile on every run merely because the
- * garbage collector happened to run between two launches. Modules larger than
- * the byte bound are never retained past their last user.
+ * stale key. On top of that, two LRU pools retain recently used modules
+ * strongly for {@link DEFAULT_WASM_MODULE_RETENTION}'s idle window, each
+ * bounded by total Wasm bytes. The window restarts at every launch and when
+ * the host reports a process gone ({@link WasmModuleCache.released}), so it
+ * measures idle time, not run time. The small pool keeps a short program run
+ * repeatedly from a shell (`ls`, `cat`, a build step) from recompiling on
+ * every run merely because the garbage collector happened to run between two
+ * launches. The large pool does the same for big programs a build runs again
+ * and again (a compiler driven by `dub` or `make`): those cost the most to
+ * compile, and an engine that tiers code up while it runs keeps that work
+ * only while the module survives. A large module joins its pool only at its
+ * second launch within the window, so a big program run once does not hold
+ * engine code after it exits; once it has joined, every later launch or
+ * release re-admits it, even when its window closed during a long run. The
+ * pools are separate so one large module never evicts the small ones, and
+ * many small modules never fill the large budget.
  */
 
 /** Which instantiation shape of a program's bytes a module was compiled for. */
@@ -33,21 +43,36 @@ export type WasmModuleVariant = "program" | "thread";
 
 export interface WasmModuleRetentionPolicy {
   /**
-   * Upper bound on the summed Wasm byte length of modules held strongly by
-   * the retention window. Zero disables retention.
+   * Upper bound on the summed Wasm byte length of the small pool, and the
+   * largest module it holds. Larger modules go to the large pool.
    */
   readonly maxBytes: number;
-  /** How long a module stays retained after its most recent launch. */
+  /**
+   * Upper bound on the summed Wasm byte length of modules larger than
+   * `maxBytes`. Zero or absent: such modules are never retained past their
+   * last user.
+   */
+  readonly largeMaxBytes?: number;
+  /**
+   * How long a module stays retained after its most recent launch or
+   * release. Zero disables retention.
+   */
   readonly idleMs: number;
 }
 
 /**
- * Retain recently launched modules up to 16 MiB of Wasm bytes for 30 seconds
- * after their last launch. See docs/architecture.md "Compiled module sharing"
- * for the measurements behind these values.
+ * Retain recently used modules for 30 seconds after their last launch or
+ * release: up to 16 MiB of Wasm bytes of modules no larger than that, and up
+ * to 128 MiB of larger ones launched at least twice. See
+ * docs/architecture.md "Compiled module sharing" for the measurements behind
+ * these values.
  */
 export const DEFAULT_WASM_MODULE_RETENTION: WasmModuleRetentionPolicy =
-  Object.freeze({ maxBytes: 16 * 1024 * 1024, idleMs: 30_000 });
+  Object.freeze({
+    maxBytes: 16 * 1024 * 1024,
+    largeMaxBytes: 128 * 1024 * 1024,
+    idleMs: 30_000,
+  });
 
 export interface WasmModuleCacheStats {
   /** Engine compilations started by the cache. */
@@ -84,6 +109,8 @@ export interface WasmModuleCacheStats {
   readonly retainedEntries: number;
   /** Summed Wasm byte length of those modules. */
   readonly retainedBytes: number;
+  /** The part of `retainedBytes` held by the large pool. */
+  readonly retainedLargeBytes: number;
 }
 
 export interface WasmModuleCacheOptions {
@@ -117,6 +144,8 @@ interface WeakEntry {
 interface RetainedEntry {
   readonly module: WebAssembly.Module;
   readonly byteLength: number;
+  /** Held by the large pool (larger than the policy's `maxBytes`). */
+  readonly large: boolean;
   expiresAt: number;
 }
 
@@ -140,6 +169,26 @@ function toHex(digest: ArrayBuffer): string {
   return hex;
 }
 
+/**
+ * How many large-module keys the cache remembers in each of its single-use
+ * and admitted lists. Keys only: no module is held by them.
+ */
+const MAX_LARGE_KEYS = 64;
+
+/** Inserts `key` as most recent and drops the oldest past the bound. */
+function remember(
+  keys: Map<string, number> | Set<string>,
+  key: string,
+  value = 0,
+): void {
+  if (keys instanceof Map) keys.set(key, value);
+  else keys.add(key);
+  for (const oldest of keys.keys()) {
+    if (keys.size <= MAX_LARGE_KEYS) break;
+    keys.delete(oldest);
+  }
+}
+
 export class WasmModuleCache {
   readonly #compile: (bytes: ArrayBuffer) => Promise<WebAssembly.Module>;
   readonly #retention: WasmModuleRetentionPolicy;
@@ -155,6 +204,23 @@ export class WasmModuleCache {
   #nextScope = 0n;
   readonly #retained = new Map<string, RetainedEntry>();
   #retainedBytes = 0;
+  #retainedLargeBytes = 0;
+  /** Keys and size of each module this cache produced, for `released`. */
+  readonly #modules = new WeakMap<
+    WebAssembly.Module,
+    { readonly keys: string[]; readonly byteLength: number }
+  >();
+  /**
+   * When the window of a large module's single use closes, by key. A second
+   * launch before then admits the module to the large pool. Holds no module.
+   */
+  readonly #largeUses = new Map<string, number>();
+  /**
+   * Large modules that have joined their pool, most recent last. A later
+   * use re-admits them even after their window closed during a long run.
+   * Holds no module.
+   */
+  readonly #largeAdmitted = new Set<string>();
   #sweepTimer: ReturnType<typeof setTimeout> | null = null;
   #sweepAt = Infinity;
   readonly #finalizer = new FinalizationRegistry<string>((key) => {
@@ -249,7 +315,22 @@ export class WasmModuleCache {
       liveEntries,
       retainedEntries: this.#retained.size,
       retainedBytes: this.#retainedBytes,
+      retainedLargeBytes: this.#retainedLargeBytes,
     };
+  }
+
+  /**
+   * Reports that the host dropped one user of `module` (a process exited or
+   * was replaced by exec). Restarts the module's retention window, so a
+   * program that ran longer than the window is still retained after it ends.
+   * Modules this cache did not produce are ignored.
+   */
+  released(module: WebAssembly.Module): void {
+    const known = this.#modules.get(module);
+    if (!known) return;
+    for (const key of known.keys) {
+      this.#retain(key, module, known.byteLength, false);
+    }
   }
 
   /** Drop every entry and retained module, e.g. when the kernel is destroyed. */
@@ -258,6 +339,9 @@ export class WasmModuleCache {
     this.#inflight.clear();
     this.#retained.clear();
     this.#retainedBytes = 0;
+    this.#retainedLargeBytes = 0;
+    this.#largeUses.clear();
+    this.#largeAdmitted.clear();
     this.#cancelSweep();
   }
 
@@ -306,7 +390,7 @@ export class WasmModuleCache {
     if (cached !== undefined) {
       this.#stats.hits += 1;
       if (variant === "thread") this.#stats.threadHits += 1;
-      this.#retain(key, cached, identity.byteLength);
+      this.#retain(key, cached, identity.byteLength, true);
       return Promise.resolve(cached);
     }
     const pending = this.#inflight.get(key);
@@ -319,7 +403,16 @@ export class WasmModuleCache {
       const module = await produce();
       this.#entries.set(key, { ref: new WeakRef(module) });
       this.#finalizer.register(module, key);
-      this.#retain(key, module, identity.byteLength);
+      const known = this.#modules.get(module);
+      if (known) {
+        if (!known.keys.includes(key)) known.keys.push(key);
+      } else {
+        this.#modules.set(module, {
+          keys: [key],
+          byteLength: identity.byteLength,
+        });
+      }
+      this.#retain(key, module, identity.byteLength, true);
       return module;
     })();
     this.#inflight.set(key, compilation);
@@ -344,24 +437,54 @@ export class WasmModuleCache {
     }
   }
 
-  #retain(key: string, module: WebAssembly.Module, byteLength: number): void {
+  #retain(
+    key: string,
+    module: WebAssembly.Module,
+    byteLength: number,
+    launch: boolean,
+  ): void {
     const { maxBytes, idleMs } = this.#retention;
     const previous = this.#retained.get(key);
-    if (previous) {
-      this.#retained.delete(key);
-      this.#retainedBytes -= previous.byteLength;
+    if (previous) this.#release(key, previous);
+    const large = byteLength > maxBytes;
+    const bound = large ? (this.#retention.largeMaxBytes ?? 0) : maxBytes;
+    if (idleMs <= 0 || bound <= 0 || byteLength > bound) return;
+    const now = this.#now();
+    const expiresAt = now + idleMs;
+    if (large) {
+      const useEndsAt = this.#largeUses.get(key);
+      this.#largeUses.delete(key);
+      const admitted = this.#largeAdmitted.delete(key);
+      const reused = launch && useEndsAt !== undefined && useEndsAt > now;
+      if (!previous && !admitted && !reused) {
+        // One use so far: remember it, most recent last, and hold nothing.
+        remember(this.#largeUses, key, expiresAt);
+        return;
+      }
+      remember(this.#largeAdmitted, key);
     }
-    if (maxBytes <= 0 || idleMs <= 0 || byteLength > maxBytes) return;
-    const expiresAt = this.#now() + idleMs;
     // Map order is launch recency: re-inserting moves the key to the end.
-    this.#retained.set(key, { module, byteLength, expiresAt });
+    this.#retained.set(key, { module, byteLength, large, expiresAt });
     this.#retainedBytes += byteLength;
+    if (large) this.#retainedLargeBytes += byteLength;
+    // Evict least recently launched modules of the same pool only.
     for (const [oldest, entry] of this.#retained) {
-      if (this.#retainedBytes <= maxBytes) break;
-      this.#retained.delete(oldest);
-      this.#retainedBytes -= entry.byteLength;
+      if (this.#poolBytes(large) <= bound) break;
+      if (entry.large === large) this.#release(oldest, entry);
     }
     this.#scheduleSweep(expiresAt);
+  }
+
+  #poolBytes(large: boolean): number {
+    return large
+      ? this.#retainedLargeBytes
+      : this.#retainedBytes - this.#retainedLargeBytes;
+  }
+
+  #release(key: string, entry: RetainedEntry): void {
+    this.#retained.delete(key);
+    this.#retainedBytes -= entry.byteLength;
+    if (entry.large) this.#retainedLargeBytes -= entry.byteLength;
   }
 
   #scheduleSweep(at: number): void {
@@ -390,8 +513,7 @@ export class WasmModuleCache {
     let next = Infinity;
     for (const [key, entry] of this.#retained) {
       if (entry.expiresAt <= now) {
-        this.#retained.delete(key);
-        this.#retainedBytes -= entry.byteLength;
+        this.#release(key, entry);
       } else {
         next = Math.min(next, entry.expiresAt);
       }
