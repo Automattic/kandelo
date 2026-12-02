@@ -3565,7 +3565,8 @@ export async function centralizedWorkerMain(
             `does not match linked frames ${linkedFrameFormat.ptrWidth}`,
         );
       }
-      const mainTemplateId = await computeForkModuleTemplateId(programBytes);
+      const mainTemplateId = initData.programTemplateId
+        ?? await computeForkModuleTemplateId(programBytes);
       const forkContinuation = new LinkedForkContinuation(
         memory,
         linkedFrameFormat,
@@ -5787,7 +5788,7 @@ export async function centralizedThreadWorkerMain(
         )
       : null;
     const threadTemplateId = hasForkInstrumentation
-      ? await computeForkModuleTemplateId(initData.programBytes)
+      ? initData.programTemplateId ?? await computeForkModuleTemplateId(initData.programBytes)
       : null;
     const newThreadModuleStateArena = (): ForkModuleStateArena =>
       new ForkModuleStateArena(

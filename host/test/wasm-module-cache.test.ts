@@ -59,6 +59,21 @@ describe("WasmModuleCache", () => {
     expect(cache.stats().compiles).toBe(2);
   });
 
+  it("returns a copy of the fork template ID for the exact identified buffer", async () => {
+    const cache = new WasmModuleCache();
+    const bytes = moduleBytes("original");
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    expect(cache.programTemplateId(bytes)).toBeUndefined();
+
+    await cache.programModule(bytes);
+
+    expect(cache.programTemplateId(copy(bytes))).toBeUndefined();
+    expect(cache.programTemplateId(bytes)).toEqual(digest);
+    cache.programTemplateId(bytes)!.fill(0);
+    expect(cache.programTemplateId(bytes)).toEqual(digest);
+    expect(cache.stats().digests).toBe(1);
+  });
+
   it("joins concurrent requests for the same bytes to one compilation", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });

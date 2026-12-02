@@ -100,6 +100,7 @@ interface ContentIdentity {
   /** `<byte length>:<sha-256 hex>` of the exact bytes. */
   readonly id: string;
   readonly byteLength: number;
+  readonly digest: ArrayBuffer;
 }
 
 interface WeakEntry {
@@ -204,6 +205,14 @@ export class WasmModuleCache {
     );
   }
 
+  /** Copy the fork template ID for this exact, already identified program buffer. */
+  programTemplateId(bytes: ArrayBuffer): Uint8Array | undefined {
+    const identity = this.#identities.get(bytes);
+    if (identity?.byteLength !== bytes.byteLength) return undefined;
+    // The init message gets its own copy, so it cannot change the cached digest.
+    return new Uint8Array(identity.digest.slice(0));
+  }
+
   /**
    * The thread-entry module for a program, keyed by the program's own bytes.
    * `patchForThread` must be a pure function of those bytes. When it leaves
@@ -263,6 +272,7 @@ export class WasmModuleCache {
     const identity: ContentIdentity = {
       id: `${byteLength}:${toHex(digest)}`,
       byteLength,
+      digest,
     };
     this.#identities.set(bytes, identity);
     return identity;
