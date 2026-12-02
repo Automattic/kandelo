@@ -290,6 +290,23 @@ See [optimization around instrumentation](../fork-instrumentation.md#optimizatio
 Missing `wpk_fork_*` exports are a build/runtime error. Legacy Asyncify
 artifacts are stale and must be rebuilt, not supported.
 
+When investigating or changing fork optimization order, use
+`xtask audit-fork-optimization` to compare the current recipe and candidate
+orders from the same linked Wasm and toolchain. Compare whether compiler
+facts were used, how many functions received fork support, final Wasm size,
+and runtime on a representative workload. Treat function counts as a
+diagnostic and use workload timings to judge runtime. Choose settings per
+executable and record the reason for any change. See the
+[audit instructions](../fork-instrumentation.md#optimization-around-instrumentation)
+and [manifest settings](../package-management.md#fork-optimization-profiles).
+
+When you have a reusable workload, consider declaring it in
+`benchmarks.toml` so the audit can run it. Use `xtask perf-program` for a
+one-off guest command or to run a declared workload on its own. Use the
+same fixture image and workload for each candidate, check the guest result,
+and report which hosts and browser runtimes ran or were skipped. See
+[program workloads](../profiling.md#program-workloads).
+
 Package revisions are cache invalidation, not progress markers. Bump
 `build.toml.revision` only when output bytes legitimately change: source,
 patches, build flags, SDK/sysroot/glue inputs, VFS image builder inputs, or
