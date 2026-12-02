@@ -3545,6 +3545,13 @@ export class LiveKernelHost implements KernelHost {
     if (kind === "kgpu" && crtcId !== KMS_PRIMARY_CRTC) {
       throw new Error(`a kgpu display machine has one display, on CRTC ${KMS_PRIMARY_CRTC}; CRTC ${crtcId} has none`);
     }
+    // The pane's stats carry the DRM master and the pointer geometry. A
+    // kgpu pane without them would drop every pointer event and read as
+    // ownerless, so a kernel that cannot take them fails here, as the other
+    // branch's kmsAttachCanvas does.
+    if (kind === "kgpu" && typeof kernel.kmsAttachStats !== "function") {
+      throw new Error("this kernel cannot attach a kgpu display's stats (kmsAttachStats), so its pane would have no owner or pointer geometry");
+    }
     // A canvas can itself be an embedder's physical surface. An aspect-fitted
     // canvas instead needs an explicit containing viewport: guest backing or
     // fit changes must not mutate the connector mode it already selected.
@@ -3587,7 +3594,7 @@ export class LiveKernelHost implements KernelHost {
       if (!this.kgpuSinks.has(canvas)) {
         this.kgpuSinks.set(canvas, attachKgpuDisplaySink(canvas, this.kgpuDisplay!.port));
       }
-      kernel.kmsAttachStats?.(crtcId, statsSab);
+      kernel.kmsAttachStats!(crtcId, statsSab);
     } else {
       const offscreen = canvas.transferControlToOffscreen();
       kernel.kmsAttachCanvas!(crtcId, offscreen, statsSab, {

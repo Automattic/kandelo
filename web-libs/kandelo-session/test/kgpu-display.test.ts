@@ -232,6 +232,19 @@ describe("sink_attached_once_per_canvas", () => {
     channel.port1.close();
   });
 
+  // Review M6: without the stats, every pointer event would be dropped
+  // and the pane would read as ownerless, silently.
+  it("refuses a kgpu pane when the kernel cannot attach its stats", () => {
+    const host = new LiveKernelHost();
+    const { kmsAttachStats: _, ...kernel } = kgpuKernel();
+    const channel = new MessageChannel();
+    host.attachKernel(kernel as any, { kgpuDisplay: { port: channel.port2 } });
+    expect(() => host.attachKmsDisplay({} as HTMLCanvasElement, 1)).toThrow(/cannot attach a kgpu display's stats \(kmsAttachStats\)/);
+    expect(sink.attach).not.toHaveBeenCalled();
+    host.detachKernel();
+    channel.port1.close();
+  });
+
   it("keeps the kernel-worker presenter on a machine that is not a display machine", () => {
     const host = new LiveKernelHost();
     const kernel = kgpuKernel();
