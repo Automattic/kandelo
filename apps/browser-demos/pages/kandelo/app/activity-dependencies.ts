@@ -1,5 +1,7 @@
 import { BrowserCorsProxy } from "../../../../../host/src/networking/browser-cors-proxy";
 import { resolveBrowserCorsProxyConfig } from "../../../lib/browser-cors-proxy";
+import { bucket } from "../../../lib/usage-stats";
+import { countUsage } from "./usage-events";
 import type { PackageSessions, SessionOfferType } from "../../../../../web-libs/kandelo-session/src/package-sessions";
 import type { KernelHost } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { dependencyDigest, fetchDependency, MAX_DEPENDENCY_BYTES, verifyDependency, type OfferedDependency, type SessionDependency } from "../../../../../web-libs/kandelo-session/src/session-dependencies";
@@ -15,17 +17,26 @@ export async function selectedDependency(host: KernelHost, dependency: SessionDe
   const source = dependency.sources.find(s => s.id === (selection?.source ?? dependency.sources[0]?.id));
   let bytes: Uint8Array;
   let name: string;
-  if (selection?.source === "file") {
-    if (!dependency.allowFile || !selection.file) throw new Error(`Choose a file for ${dependency.title}`);
-    if (selection.file.size <= 0 || selection.file.size > MAX_DEPENDENCY_BYTES) throw new Error("Activity files must be between 1 byte and 64 MiB");
-    bytes = new Uint8Array(await selection.file.arrayBuffer()); name = selection.file.name.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 128) || dependency.title;
-  } else {
-    if (!source) throw new Error(`Choose a source for ${dependency.title}`);
-    bytes = await localDependency(host, dependency.path, source)
-      ?? (source.installedPath ? await localDependency(host, source.installedPath, source) : null)
-      ?? await fetchActivityDependency(source, signal);
-    name = source.title.slice(0, 128);
+  // Where the bytes came from is counted; the dependency itself is not named.
+  let origin: "file" | "local" | "installed" | "network" = selection?.source === "file" ? "file" : "local";
+  try {
+    if (selection?.source === "file") {
+      if (!dependency.allowFile || !selection.file) throw new Error(`Choose a file for ${dependency.title}`);
+      if (selection.file.size <= 0 || selection.file.size > MAX_DEPENDENCY_BYTES) throw new Error("Activity files must be between 1 byte and 64 MiB");
+      bytes = new Uint8Array(await selection.file.arrayBuffer()); name = selection.file.name.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 128) || dependency.title;
+    } else {
+      if (!source) throw new Error(`Choose a source for ${dependency.title}`);
+      let found = await localDependency(host, dependency.path, source);
+      if (found === null && source.installedPath) { origin = "installed"; found = await localDependency(host, source.installedPath, source); }
+      if (found === null) { origin = "network"; found = await fetchActivityDependency(source, signal); }
+      bytes = found;
+      name = source.title.slice(0, 128);
+    }
+  } catch (error) {
+    if (!signal.aborted) countUsage("activity.dependency", { source: origin, result: "error" });
+    throw error;
   }
+  countUsage("activity.dependency", { source: origin, result: "ok", size: bucket("bytes", bytes.length) });
   const content: OfferedDependency = { id: dependency.id, name, sha256: await dependencyDigest(bytes), size: bytes.length, delivery, ...(source && selection?.source !== "file" ? { source: source.id } : {}) };
   return { content, bytes };
 }

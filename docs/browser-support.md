@@ -4164,7 +4164,7 @@ served at `/a/`, and output built with `VITE_BASE=/candidate-b/` must be served
 at `/candidate-b/`. A completed build is not freely relocatable, and
 `base: "./"` is not a supported substitute for choosing its public path.
 
-`./run.sh build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]` performs every step
+`./run.sh build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL]` performs every step
 below for one prefix (default `/`, output `apps/browser-demos/dist`) and
 fails if the output lacks `index.html`, `service-worker.js`, the VFS
 group, or `signalling/piplet.php`, or contains the private product map.
@@ -4181,6 +4181,19 @@ the combined bundle; `--publish` explicitly publishes it and `--dry-run`
 runs local CLI checks instead. The target has no saved default. See the
 [deployment guide](../apps/spacefast-cors-proxy/README.md#combined-kandelo-site).
 A normal build never publishes or signs in.
+
+`--usage-stats-url` turns on anonymous usage counting for that deployment;
+without it the bundle has no collector URL and sends nothing. The value must
+be a same-origin path. The build then also ships the portable PHP collector
+at `usage-stats/collect.php`, so a WP Cloud deployment uses
+`--usage-stats-url usage-stats/collect.php`; the Spacefast script's
+`--usage-stats` flag uses its `/usage-stats` Function instead. Only the flag
+enables counting: an exported `VITE_KANDELO_USAGE_STATS_URL` is ignored, so
+a stray environment cannot start collection. Counting keeps daily totals of
+catalogued events and no identifiers, and stays off for visitors who send
+Global Privacy Control or Do Not Track or who turn it off in the Help dialog.
+[`apps/usage-stats`](../apps/usage-stats/README.md) documents the events,
+privacy rules, storage and validation.
 
 The SourceOnly local DAG described in
 [Package Management](package-management.md#local-dag-build) is the canonical

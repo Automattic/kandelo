@@ -27,7 +27,9 @@ export async function mysql() {
   }
   if (!ready) throw new Error("MySQL did not become ready");
   await command("CREATE DATABASE signalling CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;");
-  const sqlValue = (v: string | number) => typeof v === "number" ? String(v) : `CONVERT(0x${Buffer.from(v).toString("hex")} USING utf8mb4)`;
+  // `0x` alone is not a literal, so an empty string needs its own form.
+  const sqlValue = (v: string | number) => typeof v === "number" ? String(v)
+    : v === "" ? "_utf8mb4''" : `CONVERT(0x${Buffer.from(v).toString("hex")} USING utf8mb4)`;
   async function query(sql: string, values: (string | number)[] = []): Promise<QueryResult> {
     let i = 0; const bound = sql.replace(/\?/g, () => sqlValue(values[i++]));
     if (i !== values.length) throw new Error("Wrong SQL parameter count");
@@ -39,5 +41,6 @@ export async function mysql() {
     return { success: true, meta: { changes: Math.max(0, changes) }, results: data.map(line => Object.fromEntries(line.split("\t").map((value, index) => [headers[index], value === "NULL" ? null : value]))) };
   }
   const db: Database = { prepare(sql) { return { all: () => query(sql), bind: (...values) => ({ all: () => query(sql, values) }) }; } };
-  return { db, query, tools, async close() { child.kill("SIGTERM"); await once(child, "exit"); await rm(root, { recursive: true, force: true }); } };
+  // The socket lets PHP mysqli clients use the same disposable server.
+  return { db, query, tools, socket, async close() { child.kill("SIGTERM"); await once(child, "exit"); await rm(root, { recursive: true, force: true }); } };
 }

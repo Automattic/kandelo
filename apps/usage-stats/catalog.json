@@ -1,0 +1,644 @@
+{
+  "schema": "kandelo-usage/1",
+  "patterns": {
+    "id": "^[a-z0-9][a-z0-9._+/:-]{0,95}$",
+    "build": "^[0-9a-f]{7,40}$",
+    "referrer": "^(?=.{1,128}$)(direct|internal|private-address|unknown|[a-z0-9][a-z0-9-]*(\\.[a-z0-9-]+)+)$",
+    "outcome": "^(ok|[A-Z][A-Z0-9_]{1,47})$"
+  },
+  "buckets": {
+    "count": {
+      "labels": [
+        "0",
+        "1",
+        "2-5",
+        "6-20",
+        "21+"
+      ],
+      "bounds": [
+        1,
+        2,
+        6,
+        21
+      ]
+    },
+    "bytes": {
+      "labels": [
+        "<1MB",
+        "1-10MB",
+        "10-100MB",
+        "100MB-1GB",
+        "1GB+"
+      ],
+      "bounds": [
+        1000000,
+        10000000,
+        100000000,
+        1000000000
+      ]
+    },
+    "duration": {
+      "labels": [
+        "<1s",
+        "1-5s",
+        "5-15s",
+        "15-60s",
+        "1-5m",
+        "5m+"
+      ],
+      "bounds": [
+        1000,
+        5000,
+        15000,
+        60000,
+        300000
+      ]
+    },
+    "session": {
+      "labels": [
+        "<1m",
+        "1-5m",
+        "5-30m",
+        "30m-2h",
+        "2h+"
+      ],
+      "bounds": [
+        60000,
+        300000,
+        1800000,
+        7200000
+      ]
+    },
+    "age": {
+      "labels": [
+        "same-day",
+        "1-7d",
+        "8-30d",
+        "31-90d",
+        "90d+"
+      ],
+      "bounds": [
+        86400000,
+        691200000,
+        2678400000,
+        7862400000
+      ]
+    }
+  },
+  "events": {
+    "visit": {
+      "description": "A page load of the Kandelo app, counted once per load.",
+      "props": {
+        "entry": [
+          "direct",
+          "vfs_link",
+          "computer",
+          "descriptor_link",
+          "network_invite",
+          "activity_invite"
+        ],
+        "script": [
+          "yes",
+          "no"
+        ],
+        "engine": [
+          "blink",
+          "webkit",
+          "gecko",
+          "other"
+        ],
+        "device": [
+          "mobile",
+          "desktop"
+        ],
+        "referrer": "pattern:referrer",
+        "build": "pattern:build"
+      }
+    },
+    "capability": {
+      "description": "Browser features present on this page load, counted once per load. Each feature is its own counter.",
+      "props": {
+        "cross_origin_isolated": [
+          "yes",
+          "no"
+        ],
+        "opfs": [
+          "yes",
+          "no"
+        ],
+        "webgpu": [
+          "yes",
+          "no"
+        ],
+        "webgl2": [
+          "yes",
+          "no"
+        ],
+        "audioworklet": [
+          "yes",
+          "no"
+        ],
+        "webmcp": [
+          "yes",
+          "no"
+        ]
+      }
+    },
+    "coi_reload": {
+      "description": "The app reloaded itself to become cross-origin isolated, and whether that worked.",
+      "props": {
+        "result": [
+          "recovered",
+          "failed"
+        ]
+      }
+    },
+    "library.loaded": {
+      "description": "The computer library as first read on this page load.",
+      "props": {
+        "saved": "bucket:count",
+        "temporary": "bucket:count",
+        "storage_protected": [
+          "yes",
+          "no"
+        ]
+      }
+    },
+    "page.end": {
+      "description": "The page was hidden or closed. Counted once per load.",
+      "props": {
+        "visible": "bucket:session",
+        "computers_started": "bucket:count"
+      }
+    },
+    "computer.created": {
+      "description": "A new computer was added to the library. Its template is the built-in product it was made from, or custom.",
+      "props": {
+        "source": [
+          "page_load",
+          "library",
+          "webmcp"
+        ],
+        "template": "pattern:id",
+        "retention": [
+          "temporary",
+          "saved"
+        ]
+      }
+    },
+    "computer.mount": {
+      "description": "One mount kind in a newly created computer's boot descriptor, counted once per kind.",
+      "props": {
+        "kind": [
+          "image",
+          "package-layer",
+          "inline-overlay",
+          "remote-overlay",
+          "scratch",
+          "opfs",
+          "lazy-http",
+          "archive",
+          "git",
+          "cas",
+          "encrypted",
+          "device"
+        ],
+        "root": [
+          "built_in",
+          "custom"
+        ]
+      },
+      "pairs": [
+        [
+          "kind",
+          "root"
+        ]
+      ]
+    },
+    "computer.custom_image": {
+      "description": "A computer was created from a root image that is not a built-in template.",
+      "props": {
+        "location": [
+          "same_origin",
+          "github",
+          "other_https",
+          "other"
+        ]
+      }
+    },
+    "computer.kept": {
+      "description": "A temporary computer was kept as a saved computer.",
+      "props": {
+        "template": "pattern:id"
+      }
+    },
+    "computer.opened": {
+      "description": "A computer already in the library was booted again.",
+      "props": {
+        "template": "pattern:id",
+        "retention": [
+          "temporary",
+          "saved"
+        ],
+        "idle": "bucket:age"
+      }
+    },
+    "computer.deleted": {
+      "description": "A computer was deleted from the library.",
+      "props": {
+        "retention": [
+          "temporary",
+          "saved"
+        ],
+        "age": "bucket:age"
+      }
+    },
+    "computer.switched": {
+      "description": "A different computer was booted without reloading the page."
+    },
+    "boot.completed": {
+      "description": "A computer reached the running state.",
+      "props": {
+        "template": "pattern:id",
+        "duration": "bucket:duration",
+        "image": [
+          "download",
+          "opfs"
+        ],
+        "image_size": "bucket:bytes"
+      },
+      "pairs": [
+        [
+          "template",
+          "duration"
+        ]
+      ]
+    },
+    "boot.failed": {
+      "description": "A computer failed to start.",
+      "props": {
+        "template": "pattern:id",
+        "stage": [
+          "destroying",
+          "download",
+          "mount",
+          "decompress",
+          "kernel",
+          "init",
+          "startup_script",
+          "unknown"
+        ]
+      },
+      "pairs": [
+        [
+          "template",
+          "stage"
+        ]
+      ]
+    },
+    "activity.launched": {
+      "description": "An activity was started. Built-in computers report the activity's package or image identity; other computers report custom, and a terminal request never reports its command.",
+      "props": {
+        "activity": "pattern:id",
+        "kind": [
+          "package",
+          "image",
+          "terminal_request"
+        ],
+        "surface": [
+          "web",
+          "terminal",
+          "display"
+        ],
+        "display": [
+          "kms",
+          "framebuffer"
+        ]
+      }
+    },
+    "activity.dependency": {
+      "description": "A file an activity depends on was obtained.",
+      "props": {
+        "source": [
+          "local",
+          "installed",
+          "file",
+          "network"
+        ],
+        "result": [
+          "ok",
+          "error"
+        ],
+        "size": "bucket:bytes"
+      }
+    },
+    "demo_action.run": {
+      "description": "A demo guide action was run.",
+      "props": {
+        "kind": [
+          "terminal.run",
+          "terminal.write",
+          "web.wordpressLogin"
+        ],
+        "result": [
+          "ok",
+          "error"
+        ]
+      }
+    },
+    "pane.opened": {
+      "description": "A dock pane or dialog was opened.",
+      "props": {
+        "pane": [
+          "library",
+          "gallery",
+          "activities",
+          "internals",
+          "network",
+          "services",
+          "share",
+          "help",
+          "export",
+          "credits",
+          "demo_guide"
+        ]
+      }
+    },
+    "view.selected": {
+      "description": "The machine view was switched.",
+      "props": {
+        "view": [
+          "web",
+          "graphics",
+          "terminal"
+        ]
+      }
+    },
+    "internals.tab": {
+      "description": "A System Internals tab was selected.",
+      "props": {
+        "tab": [
+          "syslog",
+          "procs",
+          "vfs",
+          "lazy-load",
+          "config",
+          "syscalls"
+        ]
+      }
+    },
+    "terminal.created": {
+      "description": "An interactive terminal was created.",
+      "props": {
+        "via": [
+          "dock",
+          "webmcp"
+        ]
+      }
+    },
+    "service.changed": {
+      "description": "A service was started, stopped, enabled or disabled from the Services panel. Built-in computers report the service ID; other computers report custom.",
+      "props": {
+        "action": [
+          "start",
+          "stop",
+          "enable",
+          "disable"
+        ],
+        "service": "pattern:id",
+        "result": [
+          "ok",
+          "error"
+        ]
+      }
+    },
+    "touch_controls.used": {
+      "description": "The on-screen touch controls were used. Counted once per load."
+    },
+    "theme.set": {
+      "description": "The theme mode was changed.",
+      "props": {
+        "mode": [
+          "light",
+          "dark",
+          "auto"
+        ]
+      }
+    },
+    "link.opened": {
+      "description": "An outbound project link was followed.",
+      "props": {
+        "link": [
+          "feedback",
+          "blog",
+          "github"
+        ]
+      }
+    },
+    "files.sent": {
+      "description": "Files were offered to the computer, counted when the batch finishes.",
+      "props": {
+        "source": [
+          "drop",
+          "picker",
+          "paste",
+          "share",
+          "api"
+        ],
+        "items": "bucket:count",
+        "size": "bucket:bytes",
+        "outcome": [
+          "done",
+          "failed"
+        ]
+      }
+    },
+    "files.unreadable": {
+      "description": "Dropped items could not be read by the browser."
+    },
+    "files.saved": {
+      "description": "A file produced by the computer was saved to the visitor's device."
+    },
+    "clipboard.paste": {
+      "description": "Text was pasted into a computer that supports the clipboard.",
+      "props": {
+        "result": [
+          "ok",
+          "unsupported",
+          "no-agent",
+          "too-large",
+          "invalid-text",
+          "agent-error",
+          "superseded",
+          "timeout"
+        ]
+      }
+    },
+    "clipboard.copy": {
+      "description": "Text was copied out of a computer that supports the clipboard."
+    },
+    "preview.opened": {
+      "description": "The web preview was opened.",
+      "props": {
+        "via": [
+          "dialog",
+          "activity",
+          "webmcp"
+        ],
+        "target": [
+          "localhost",
+          "peer"
+        ]
+      }
+    },
+    "preview.navigated": {
+      "description": "The web preview's address bar navigated to a new page."
+    },
+    "lazy_download": {
+      "description": "A file, tree or archive that the computer loads on first use finished downloading.",
+      "props": {
+        "kind": [
+          "file",
+          "tree",
+          "archive"
+        ],
+        "result": [
+          "complete",
+          "error"
+        ],
+        "size": "bucket:bytes",
+        "duration": "bucket:duration"
+      }
+    },
+    "share.link": {
+      "description": "A share link was copied or opened from the Share dialog.",
+      "props": {
+        "action": [
+          "copy",
+          "open"
+        ],
+        "tier": [
+          "tiny",
+          "shareable",
+          "power-user",
+          "extended"
+        ],
+        "script": [
+          "yes",
+          "no"
+        ]
+      }
+    },
+    "launch_link.created": {
+      "description": "A WebMCP agent created a launch link.",
+      "props": {
+        "script": [
+          "yes",
+          "no"
+        ]
+      }
+    },
+    "network.session_created": {
+      "description": "This computer started hosting a network session."
+    },
+    "network.join_attempted": {
+      "description": "This computer tried to join a network session."
+    },
+    "network.join_result": {
+      "description": "A join attempt finished.",
+      "props": {
+        "result": [
+          "connected",
+          "timeout",
+          "ice_failed",
+          "signalling_error",
+          "not_found",
+          "full",
+          "other"
+        ],
+        "duration": "bucket:duration",
+        "engine": [
+          "blink",
+          "webkit",
+          "gecko",
+          "other"
+        ]
+      },
+      "pairs": [
+        [
+          "result",
+          "engine"
+        ]
+      ]
+    },
+    "network.session_ended": {
+      "description": "This computer left or lost a network session.",
+      "props": {
+        "role": [
+          "host",
+          "member"
+        ],
+        "length": "bucket:session",
+        "peak_members": "bucket:count"
+      }
+    },
+    "webmcp.tools_registered": {
+      "description": "Tools were registered with the browser's WebMCP agent interface.",
+      "props": {
+        "built_in": "bucket:count",
+        "image": "bucket:count"
+      }
+    },
+    "webmcp.tool_called": {
+      "description": "A WebMCP agent called a tool.",
+      "props": {
+        "tool": [
+          "list_profiles",
+          "launch_computer",
+          "get_computer_status",
+          "run_command",
+          "read_job",
+          "cancel_job",
+          "list_terminals",
+          "create_terminal",
+          "switch_terminal",
+          "send_terminal_input",
+          "read_terminal_output",
+          "list_files",
+          "read_file",
+          "write_file",
+          "navigate_preview",
+          "read_logs",
+          "create_launch_link",
+          "image_tool"
+        ],
+        "outcome": "pattern:outcome"
+      },
+      "pairs": [
+        [
+          "tool",
+          "outcome"
+        ]
+      ]
+    },
+    "audio.started": {
+      "description": "Guest audio output started. Counted once per load."
+    },
+    "persistence.warning_shown": {
+      "description": "The warning about saved computers was shown."
+    },
+    "process.crashed": {
+      "description": "A guest process exited with status 128+N for a fatal signal N, which the host reports when a signal ends a process.",
+      "props": {
+        "signal": [
+          "SIGILL",
+          "SIGABRT",
+          "SIGBUS",
+          "SIGFPE",
+          "SIGSEGV",
+          "SIGSYS"
+        ]
+      }
+    }
+  }
+}

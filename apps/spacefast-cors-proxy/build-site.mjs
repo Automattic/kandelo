@@ -3,6 +3,7 @@ import { cp, mkdir, mkdtemp, readdir, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
 import { buildOptions, proxyEntry, buildSessionRoute } from "./build-options.mjs";
+import { buildCollector } from "../usage-stats/build.mjs";
 
 // Only consume the generated site. Never publish the repository or its tests.
 const options = buildOptions(process.argv.slice(2), { site: true });
@@ -38,12 +39,18 @@ const app = fileURLToPath(new URL("./", import.meta.url));
 const scratch = fileURLToPath(new URL("../../.scratch/", import.meta.url));
 await mkdir(scratch, { recursive: true });
 const output = await mkdtemp(join(scratch, "spacefast-kandelo-build-"));
+// A build made with --usage-stats-url carries the portable collector.
+const usageStats = await stat(join(source, "usage-stats", "collect.php")).then(() => true, () => false);
 await cp(source, output, {
   recursive: true,
   // The portable piplet mutates its PHP file on WP Cloud. Spacefast instead
   // owns signalling at /signalling through the database-backed Function below.
-  filter: path => path !== join(source, "signalling", "piplet.php"),
+  // The portable collector likewise becomes the /usage-stats Function.
+  filter: path => path !== join(source, "signalling", "piplet.php") && path !== join(source, "usage-stats"),
 });
+// The same collector runs as a native PHP Function: sf_db() replaces mysqli
+// and the verified sf_auth() identity replaces the address for rate limits.
+if (usageStats) await buildCollector(join(output, "functions", "usage-stats.php"));
 if (!options.withoutProxy) {
   await buildSessionRoute(output, options.approved);
   await mkdir(join(output, "functions", "cors-proxy"), { recursive: true });

@@ -5,6 +5,8 @@ on:
     paths:
       - ".github/workflows/browser-demos-ci.yml"
       - "apps/browser-demos/**"
+      # The app imports the usage-stats catalog.
+      - "apps/usage-stats/**"
       - "docs/**"
       - "docs-site/**"
       - "host/package.json"
@@ -23,6 +25,8 @@ on:
     paths:
       - ".github/workflows/browser-demos-ci.yml"
       - "apps/browser-demos/**"
+      # The app imports the usage-stats catalog.
+      - "apps/usage-stats/**"
       - "docs/**"
       - "docs-site/**"
       - "host/package.json"

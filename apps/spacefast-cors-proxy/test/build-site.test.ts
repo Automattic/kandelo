@@ -78,6 +78,26 @@ test("Spacefast packaging substitutes its signalling Function and preserves the 
   assert.equal((await signalling(new Request("https://site.example/signalling", { method: "OPTIONS" }), { env: {} })).status, 204);
 });
 
+test("Spacefast packaging turns the portable usage collector into its PHP Function", async t => {
+  const root = await fixture(); t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "usage-stats"));
+  await writeFile(join(root, "usage-stats/collect.php"), "<?php /* portable collector */");
+  const { stdout } = await execute(process.execPath, [builder, root]);
+  const output = stdout.trim(); t.after(() => rm(output, { recursive: true, force: true }));
+  assert.ok(!(await readdir(output)).includes("usage-stats"), "the portable copy is not published");
+  const php = await readFile(join(output, "functions/usage-stats.php"), "utf8");
+  assert.ok(php.includes('"schema":"kandelo-usage/1"'), "the Function embeds the catalog");
+  assert.ok(!php.includes("__KANDELO_USAGE_CATALOG__"));
+  assert.equal(await readFile(join(root, "usage-stats/collect.php"), "utf8"), "<?php /* portable collector */");
+});
+
+test("a build without usage stats publishes no collector", async t => {
+  const root = await fixture(); t.after(() => rm(root, { recursive: true, force: true }));
+  const { stdout } = await execute(process.execPath, [builder, root]);
+  const output = stdout.trim(); t.after(() => rm(output, { recursive: true, force: true }));
+  await assert.rejects(readFile(join(output, "functions/usage-stats.php")), { code: "ENOENT" });
+});
+
 test("isolation headers cover documents and workers without claiming large binary downloads", async t => {
   const root = await fixture(); t.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "pages", "demo"), { recursive: true });
