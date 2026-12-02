@@ -10119,14 +10119,22 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   After merging develop (`05c6ecc455`) and fixing two develop-side
   defects the run exposed, the final run at `5d0cfc4946` passed in full:
   every vitest suite (1,440, 19, 3 and 7 tests) and 18 of 18 Playwright
-  tests on three engines. Its suite
-  (`scripts/check-browser-memory.sh`) opens no kgpu device, since no
-  shipped image does, so it shows that slice 5 left the existing machines'
-  memory behavior intact; the kgpu specs check the same boundary with
-  `installBrowserMemoryBoundaryProbe`. Slice 6 moves the demos. In the
-  browser, pins are checked only after each
-  exit, not while work is held; Node covers the held case. Native Safari
-  and iOS are unverified.
+  tests on three engines. At slice 5 that suite
+  (`scripts/check-browser-memory.sh`) opened no kgpu device, since no
+  shipped image did, so it showed that slice 5 left the existing
+  machines' memory behavior intact; the kgpu specs check the same
+  boundary with `installBrowserMemoryBoundaryProbe`. Since slice 6 the
+  suite's `kandelo-memory-switch` Freeciv step boots a kgpu display
+  machine, and its GPU worker probe requires every Freeciv realm to
+  create one GPU worker and terminate it before the realm ends. That
+  passed on all three engines
+  ([kgpu display memory](measurements/2026-12-01-kgpu-display-memory.md)).
+  Chromium and Firefox list the nested GPU worker going away; WebKit
+  lists no nested workers, so there the worker's end, and on every
+  engine its WebGL context's release, is inferred from the host's
+  `terminate()` and the parent realm's end. In the browser, pins are
+  checked only after each exit, not while work is held; Node covers the
+  held case. Native Safari and iOS are unverified.
 - **kgpu display is a per-machine choice until slice 8 (ruling G1).**
   Only a machine built with `gpuDisplay` (browser) or `kgpuDisplay`
   (Node) makes kgpu BOs and presents through the GPU worker; every other
