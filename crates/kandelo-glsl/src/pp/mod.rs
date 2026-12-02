@@ -159,10 +159,11 @@ pub fn extension_behavior(
 /// `GL_FRAGMENT_PRECISION_HIGH` is defined in both stages: the driver
 /// supports `highp` in fragment shaders, and §4.5.4 makes the macro
 /// "available in both the vertex and fragment languages" when it is.
-/// The one shader extension exposed, [`STANDARD_DERIVATIVES`] (plan
-/// ruling F4), defines its macro to 1 in both stages, as its
-/// specification's "#define GL_OES_standard_derivatives 1" does; its
-/// functions exist only in the fragment language.
+/// The two shader extensions exposed define their macros to 1 in both
+/// stages, as GLSL ES 1.00 §3.4 asks of every supported extension:
+/// [`STANDARD_DERIVATIVES`] (plan ruling F4), whose functions exist only
+/// in the fragment language, and [`EGL_IMAGE_EXTERNAL`] (slice 7 Task 1),
+/// whose `samplerExternalOES` exists in both.
 pub fn preprocess(
     _stage: Stage,
     sources: &[&str],

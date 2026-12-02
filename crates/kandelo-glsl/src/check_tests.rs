@@ -75,7 +75,7 @@ fn fragment_default_precision_required() {
     );
     fails(
         "precision mediump vec4; void main() {}",
-        "takes float, int, sampler2D or samplerCube",
+        "takes float, int, sampler2D, samplerCube or, with GL_OES_EGL_image_external, samplerExternalOES",
     );
     fails(
         "precision mediump float; struct S { int x; }; lowp S s; void main() {}",
