@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { expect, type Page } from "../playwright-test";
 import type { LiveKernelHost } from "../../../web-libs/kandelo-session/src/kernel-host";
-import { resolveBinary } from "../../../host/src/binary-resolver";
+import { galleryProductForProfile, vfsImageUrlForProduct } from "./support/kandelo-machine";
 import { opfsTest as test } from "./support/opfs-page";
 
 interface QuarantineProbe {
@@ -26,7 +26,8 @@ for (const outcome of ["reject", "native-barrier"] as const) {
   test(`superseded persistent boot ${outcome} preserves actual runtime ownership`, async ({ page, baseURL }, testInfo) => {
     test.setTimeout(540_000);
     const name = `boot-quarantine-${crypto.randomUUID()}`;
-    const imageUrl = new URL(`/@fs/${resolveBinary("programs/wasm32/lamp.vfs.zst")}`, baseURL).href;
+    const profile = "wordpress-mariadb";
+    const imageUrl = await vfsImageUrlForProduct(page, galleryProductForProfile(profile));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const observer = await page.context().newPage();
     await observer.goto(new URL("/trap-signal-test.html", baseURL).href);
@@ -74,16 +75,16 @@ for (const outcome of ["reject", "native-barrier"] as const) {
           }
         };
         const { createLiveHost } = await import(parameters.liveModule) as typeof import("../pages/kandelo/kernel-host/live-setup");
-        state.host = await createLiveHost({ vfsUrl: parameters.imageUrl, profile: "wordpress-mariadb",
+        state.host = await createLiveHost({ vfsUrl: parameters.imageUrl, profile: parameters.profile,
           experimentalPersistenceName: parameters.name, experimentalPersistenceMode: "resizable" });
-      }, { name, imageUrl, outcome, liveModule: `/@fs/${resolve(import.meta.dirname, "../pages/kandelo/kernel-host/live-setup.ts")}`,
+      }, { name, imageUrl, profile, outcome, liveModule: `/@fs/${resolve(import.meta.dirname, "../pages/kandelo/kernel-host/live-setup.ts")}`,
         routeModule: `/@fs/${resolve(import.meta.dirname, "../lib/init/persistent-web-route.ts")}` });
       await page.waitForFunction(() => {
         const state = (window as ProbeWindow).quarantineProbe;
         return state.barrierName !== undefined || state.host?.getStatus() === "error";
       }, undefined, { timeout: 360_000, polling: 100 });
       const barrierName = await page.evaluate(() => (window as ProbeWindow).quarantineProbe.barrierName!);
-      expect(barrierName).toBeTruthy();
+      expect(barrierName, await page.evaluate(() => JSON.stringify((window as ProbeWindow).quarantineProbe.host?.dmesgHistory()))).toBeTruthy();
       expect(await runtimeLeaseAvailable(observer, name)).toBe(false);
       if (outcome === "native-barrier") {
         await observer.evaluate(async lockName => {

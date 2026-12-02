@@ -1,0 +1,51 @@
+<!doctype html>
+<title>Worker WebGL2 canvas snapshot across two graphics restarts</title>
+<script type="module">
+  const canCrash = typeof globalThis.chrome?.gpuBenchmarking?.crashGpuProcess === 'function';
+  const source = new Worker('source.js');
+  let latest = null;
+  let failure;
+  const comparisons = [[], [], []];
+  source.onmessage = ({ data }) => {
+    if (data.error) failure = data.error;
+    if (!data.direct) return;
+    latest = data;
+    comparisons[data.phase]?.push(data);
+  };
+  source.onerror = e => { failure = e.message || 'Worker error'; };
+  const waitFor = async (predicate, timeout) => {
+    const limit = performance.now() + timeout;
+    while (!failure && performance.now() < limit) {
+      if (predicate()) return true;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return false;
+  };
+  function result(verdict, details) {
+    source.terminate();
+    window.__reproVerdict = { verdict, details };
+  }
+  const actualFrame = (phase) => comparisons[phase].find(frame =>
+    frame.direct[phase] === 255 && frame.bitmap.join() === frame.direct.join());
+  if (!canCrash) {
+    result('inconclusive', 'Chromium graphics crash hook is unavailable');
+  } else if (!await waitFor(() => actualFrame(0), 7000)) {
+    result('inconclusive', failure ?? JSON.stringify(latest));
+  } else {
+    chrome.gpuBenchmarking.crashGpuProcess();
+    if (!await waitFor(() => actualFrame(1), 15000)) {
+      result('inconclusive', failure ?? JSON.stringify(latest));
+    } else {
+      chrome.gpuBenchmarking.crashGpuProcess();
+      if (!await waitFor(() => comparisons[2].length >= 8, 15000)) {
+        result('inconclusive', failure ?? JSON.stringify(latest));
+      } else if (comparisons[2].every(frame => frame.direct.join() === '0,0,255,255' && frame.bitmap.join() === '0,0,0,0')) {
+        result('reproduced', 'Eight restored direct WebGL reads were blue and their canvas snapshots were transparent');
+      } else if (comparisons[2].every(frame => frame.direct.join() === '0,0,255,255' && frame.bitmap.join() === frame.direct.join())) {
+        result('not-reproduced', 'All eight canvas snapshots matched the restored direct WebGL reads after two restarts');
+      } else {
+        result('inconclusive', JSON.stringify(comparisons[2]));
+      }
+    }
+  }
+</script>

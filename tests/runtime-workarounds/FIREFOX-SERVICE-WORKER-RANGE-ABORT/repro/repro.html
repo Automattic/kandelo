@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Service worker range abort</title>
+<pre id="result"></pre>
+<script type="module">
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  function report(verdict, details) {
+    window.__reproVerdict = { verdict, details };
+    document.querySelector("#result").textContent = JSON.stringify(window.__reproVerdict, null, 2);
+  }
+
+  async function checkAbort(kind) {
+    const id = kind + "-" + crypto.randomUUID();
+    const status = async () => (await fetch("/status?id=" + id)).json();
+    const controller = new AbortController();
+    const response = await fetch("/stream?id=" + id, {
+      headers: { Range: "bytes=0-" },
+      signal: controller.signal,
+    });
+    const chunk = await response.body.getReader().read();
+    if (response.status !== 206 || chunk.done || chunk.value.length === 0 || !(await status()).open) {
+      throw new Error(kind + " did not receive bytes from the open transfer");
+    }
+    controller.abort();
+    const deadline = performance.now() + 6000;
+    while (performance.now() < deadline) {
+      if ((await status()).abandoned) return true;
+      await sleep(100);
+    }
+    return false;
+  }
+
+  try {
+    for (const registration of await navigator.serviceWorker.getRegistrations()) {
+      await registration.unregister();
+    }
+    if (navigator.serviceWorker.controller) {
+      location.reload();
+    } else if (!(await checkAbort("direct"))) {
+      report("inconclusive", "Direct fetch abort did not close the control connection.");
+    } else {
+      await navigator.serviceWorker.register("/worker.js");
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise(resolve => navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true }));
+      }
+      if (await (await fetch("/worker-ready")).text() !== "pass-through worker is active") {
+        throw new Error("The pass-through worker did not take control");
+      }
+      if (await checkAbort("controlled")) {
+        report("not-reproduced", "Direct and worker pass-through aborts both closed the connection.");
+      } else {
+        report("reproduced", "Direct abort closed the connection. A worker pass-through abort left it open.");
+      }
+    }
+  } catch (error) {
+    report("inconclusive", String(error));
+  }
+</script>

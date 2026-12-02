@@ -304,50 +304,46 @@ Use `wasm64posix-cc` for both commands to build a memory64 executable and
 side module. Do not mix wasm32 and wasm64 artifacts in one process: memory and
 table imports, pointer globals, and GOT entries are width-specific.
 
-`dlopen`, `dlsym`, `dlclose` and `dlerror` are in libc, as on other musl
-systems: a program that calls them gets Kandelo's loader with or without
-`-ldl`. `RTLD_NEXT` lookup is not currently supported.
+`dlopen`, `dlsym`, `dlclose` and `dlerror` come from libc, with or without
+`-ldl`. The SDK requires its matching wasm-ld to link programs that use
+the loader and to build side modules. Rebuild both sides when moving to
+this SDK. Already-built ABI-56 executables that use the old loader imports
+can still run with their existing side modules. Go's internal linker
+requires external link mode when a build requests dynamic loading.
 
 #### Plugin modules and the programs that load them
 
-A side module carries no libc: every symbol it does not define, libc's
-included, resolves against the program that loads it, and `dlopen()` fails
-with a `dlerror()` naming the first symbol nothing provides. A program
-that loads plugins links with `-rdynamic` (or `-Wl,--export-dynamic`,
-`-Wl,-E`), as on any Unix, to export what they call. The build systems'
-switches produce it: CMake's `ENABLE_EXPORTS`, Meson's
-`export_dynamic: true` and Libtool's `-export-dynamic`.
+A side module carries no libc. The process resolves the module's imports
+against the executable, its global scope and the module's dependencies.
+`dlerror()` reports an unresolved required symbol. A program that loads
+plugins uses `-rdynamic` (or `-Wl,--export-dynamic`, `-Wl,-E`) to export
+the symbols the plugins need. CMake's `ENABLE_EXPORTS`, Meson's
+`export_dynamic: true` and Libtool's `-export-dynamic` request this.
 
-How the SDK makes that work:
+- **The program has a symbol index and canonical function pointers.**
+  The linker emits the index and table entries in a single link. Looking
+  up an executable symbol leaves the table unchanged. A link with no
+  loader calls omits the loader and index. A lookup-only link can omit
+  the mapping import and the side-loading fork role.
+- **The process owns loading.** Libc tracks open handles and references,
+  `RTLD_GLOBAL` and `RTLD_LOCAL`, dependency order and per-thread errors.
+  It binds `RTLD_LAZY` eagerly, as POSIX permits. `dlopen(NULL, ...)` opens
+  the executable scope and `RTLD_DEFAULT` searches it without an explicit
+  handle. `RTLD_DEFAULT` and `RTLD_NEXT` are extensions. `RTLD_NEXT`
+  reports an unsupported operation.
+- **The adapter maps the selected module.** Libc passes the module bytes
+  and its selected providers in batches. The adapter instantiates the
+  module, installs its table entries and records the engine mappings to
+  attach after fork. Fork inherits the guest's handles and bindings.
+  Exported compiler runtime functions can satisfy module imports, including
+  the helpers used by Wasm setjmp and longjmp. Imports search the executable
+  and global modules first, then the importing module and its dependencies.
+  Direct function imports and GOT function pointers use the same binding order.
+  In grouped memory, Node's approved Amaro and Undici modules use the installed
+  translated variant selected by the ordinary module's digest.
+  `dylink.0` carries dependencies for side modules. Cyclic dependencies
+  and side TLS exports remain unsupported by this loader.
 
-- **The loader comes with dlopen.** The SDK links its loader
-  (`libc/glue/dlopen.c`) into every executable as a lazy member ahead of
-  the first `libc.a`: after the caller's inputs, or just before a libc the
-  caller names itself (librsvg's pkg-config file adds `-lc`). It is not
-  placed ahead of every input because wasm-ld links an invalid module when
-  a lazy definition precedes a reference with another signature, which
-  Autoconf's `char dlopen (void);` checks make
-  ([runtime workaround entry](../tests/runtime-workarounds/WASM-LD-LAZY-SIGNATURE-MISMATCH/entry.md)).
-  A program that calls `dlopen`, `dlsym`, `dlclose` or `dlerror` gets it
-  instead of musl's static stubs ("Dynamic loading not supported"); a
-  program that never calls them gets none of it, and `-ldl` changes
-  nothing. Configure probes therefore see working functions in libc:
-  Meson's `dependency('dl')` is built in, and Autoconf's
-  `AC_SEARCH_LIBS([dlopen], [dl])` answers `none required`.
-  The loader's imports are among the host imports every program may use
-  (`libc/glue/kandelo-host-imports.txt`). A fork-capable program that
-  imports any of them is instrumented as a dynamic-linking program (fork
-  capability bit 0x02, plus a dlopen contract), which costs code size.
-  With clang 21.1.7 the growth was 0.1% for Vim, 1.1% for notify-send and
-  13% for waybar. In bash, 5.9 KB of it was the loader's code and 4.6 KB
-  the instrumentation; in a large program like waybar it is mostly
-  instrumentation. A package whose program reaches
-  `dlopen` only through a feature Kandelo does not have builds without
-  that feature: bash without loadable builtins, SDL without its dynamic
-  API (which looks for a replacement SDL shared library) and SDL2 without
-  Vulkan (which opens libvulkan). Programs that do load modules keep the
-  loader: waybar's CFFI modules, GLib's GModule, Qt plugins, MariaDB
-  plugins, CPython's extension-module import, Vim.
 - **`-rdynamic` exports.** Unix build systems add `-rdynamic` for the same
   reason, so a program's modules can call it; bash's configure and
   NetHack's Linux hints do. It now exports every default-visibility symbol
@@ -364,10 +360,9 @@ How the SDK makes that work:
 - **Module code keeps hidden visibility.** A compile with `-fPIC`, `-fpic`
   or `-shared` may become a side module, and wasm-ld imports a side
   module's own weak default-visibility definitions (inline functions,
-  template instances, implicit virtual destructors) so that another
-  module's copy can win; Kandelo's loader resolves imports only against the
-  program and other modules, so such a module would not load. Hidden, a
-  module binds them to its own copies, as it always has. The cost: PIC code
+  template instances, implicit virtual destructors) when another
+  module's definition can preempt them. Hidden visibility keeps private
+  functions and C++ implementation details local. The cost: PIC code
   linked into an executable (a Libtool convenience library, a Meson static
   library under its default `b_staticpic`) is not exported by `-rdynamic`
   unless it declares default visibility.
@@ -384,7 +379,16 @@ What `-rdynamic` exports is what the program links. A plugin that calls a
 libc function the program never uses fails to load, because a static
 program contains only the libc members it references; link and export it
 with `-Wl,--export=<symbol>`. Calling `fork` from a plugin likewise needs a
-program that links `fork` and is fork-instrumented.
+program that links `fork` and is fork-instrumented. For executables that
+open named modules, pass `-ldl` to retain that support explicitly. A
+lookup-only executable can still use `-ldl` without retaining it.
+
+Run the instrumenter on the executable and on every plugin a
+fork-instrumented process loads so the host can restore its side-module
+boundaries. This applies even to plugins that never call `fork`.
+An executable that can both load plugins and start pthreads also needs
+instrumentation. That link retains the continuation support that keeps
+the Workers' indirect tables consistent.
 
 Libtool, CMake and Meson build plugin modules natively inside Kandelo:
 see [GNU build tools](#gnu-build-tools) and
@@ -411,6 +415,8 @@ that needs a libc function the program does not link.
 -mllvm -wasm-use-legacy-eh=false   # Modern wasm-EH (try_table/catch_ref);
                                    # LLVM 21 defaults to the legacy form
 -fno-trapping-math                 # Non-trapping FP (Wasm requirement)
+-Wcast-function-type-strict        # Warn about incompatible function pointer casts
+-Wno-error=cast-function-type-strict # Keep the warning nonfatal under -Werror
 -fvisibility=default               # Non-PIC compiles only: Unix symbol
                                    # visibility (see "Plugin modules");
                                    # the caller's -fvisibility wins
@@ -439,6 +445,32 @@ dependency prefixes when those paths must also be reproducible.
 The musl objects in the SDK sysroot are compiled with the same Wasm exception
 handling and SjLj lowering flags, so libc calls to `setjmp`/`longjmp` do not
 leave unresolved host imports in linked programs.
+
+A direct cast between incompatible callback types gets a Clang warning.
+A cast through `void *` can erase the information Clang needs. Give callback
+parameters their actual function-pointer types so Clang can also check callers.
+Some C type differences, such as two different pointer parameter types, have
+the same Wasm representation. A warning alone does not establish that the
+program will trap.
+
+In the completed supported-registry run at `d4b37e705b`, the compiler emitted
+this warning in 55 of 338 package names, across 58 package/architecture
+builds. Of 359 scheduled nodes, 329 succeeded, 29 used cached source packages
+or composed products, and one failed. The failed package, `graphics-cts`,
+emitted warnings during compilation and reached its fork-instrumentation
+budget after linking.
+Repeated header and generated-code diagnostics can dominate the output.
+For example, wasm32 libffi emitted 6,289 warnings in its generated dispatch
+code, where a runtime signature selects the typed call.
+
+A source review of 61 distinct wasm32 diagnostics across basu, Bison, FBDoom,
+gperf, nano, SDL2 and SDL3 found one call with a mismatched Wasm signature.
+SDL2's test timeout registers a no-argument function with a timer API that
+invokes it with two arguments and expects an integer result. Of the other
+60 diagnostics, 53 retained the same Wasm signature and seven involved
+callback identity checks or storage for those checks. These seven packages
+were selected for source review. Their counts do not estimate a registry-wide
+defect rate.
 
 ### Compiler facts for fork instrumentation
 
@@ -1070,6 +1102,38 @@ exported ABI, save-buffer format, and the dispatch-scheme decisions.
 
 ## Inspecting build output
 
+In the dev shell, `cargo xtask wasm-indirect-call-report FILE.wasm [FILE.wasm ...]`
+produces one JSON record per linked module. Add `--show-compatible` before the
+paths to include the compatible targets for auditing. Each record counts indirect-call
+groups (caller, table and expected type), groups with a resolved target, and
+resolved paths. Several paths can reach the same group. A finding gives
+the caller and target function indices, table slot, expected and actual Wasm
+type indices, and the evidence for the slot. Findings are informational.
+
+The prototype recognizes a literal slot, a literal final argument carried
+through one direct call, and an immediate store and reload at the same
+constant address. A finding describes what happens if execution follows that
+path with the table's initial binding. Exported tables can be changed by the
+embedding host, and another thread can replace a value in shared memory.
+The report skips dynamic-linker, imported and guest-written tables. Callbacks
+stored on a heap list, including Toybox's exit handlers, can remain unresolved.
+A module with zero findings can still trap.
+
+Two overlapping samples of packaged wasm32 executables at `d4b37e705b`
+were deduplicated by content within each sample. The registry sample includes
+every published program of at most 2 MiB present when the sample was taken.
+
+| Sample | Executables | Indirect-call groups | Groups with a resolved target | False positives / verified compatible paths |
+| --- | ---: | ---: | ---: | ---: |
+| Partial shell build | 40 | 1,323 | 25 | 0 / 25 |
+| Registry build, programs up to 2 MiB | 126 | 126,633 | 71 | 0 / 246 |
+
+Independent WABT disassembly and table dumps confirmed the slot, caller and
+target type for every resolved path. Neither sample produced a mismatch,
+so precision among naturally occurring alerts is unknown. A separate SDK-built
+terminal test guest produced one finding. Correcting its handler parameter
+removed the finding at that same table slot.
+
 SDK output is WebAssembly, not ELF. The Kandelo shell carries two sets of
 tools for reading it: LLVM's binary tools (`objdump`, `nm`, `ar`, `size`,
 `strip`, `llvm-readobj`, ..., from the `clang` package) and `wasm-tools`.
@@ -1284,16 +1348,13 @@ The cache currently retains only 16 MiB of modules briefly; the LLVM tools
 are larger, so sharing/reclamation for repeated large tool launches remains
 follow-up work. See [Firefox executable-code limit](browser-support.md#firefox-executable-code-limit).
 
-The bundled WebKit engine passes the C cases and small C++ programs,
-but reports native Wasm call-stack exhaustion while Clang instantiates
-the templates used by `<random>`. The compile job (`clang -cc1`, which
-the clang driver runs as a child process when a command both compiles
-and links) dies with SIGSEGV, and the driver reports `unable to execute
-command: Segmentation fault` and exits 1; the worker diagnostic says
-`Maximum call stack size exceeded` inside `clang::Sema`. This engine stack is separate from the linear-memory C
-stack. Use Node, Chromium, or Firefox for this template-heavy case. The
-browser test checks the exact WebKit failure rather than accepting any
-compiler error or claiming that case compiled.
+WebKit has reached its native Wasm call-stack limit while Clang
+instantiates the templates used by `<random>`. The `clang -cc1` compile job
+dies with SIGSEGV, the driver exits 1, and the worker reports
+`Maximum call stack size exceeded` inside `clang::Sema`. This stack is
+separate from the C stack in linear memory. The browser test checks the
+program's exit status and output on a successful compile. It records only
+the paired driver and worker diagnostics as evidence of the stack limit.
 
 Compiler acceptance boots the actual base shell on Node and in a browser.
 `host/test/clang-in-guest.test.ts` checks deferred image entries and one

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Cross-compile TyrQuake (software renderer, tyr-quake) for Kandelo using
 # wasm32posix-cc. Added vid_fbdev/in_fbdev backends write BGRA32 to the
-# /dev/fb0 mmap and read MEDIUMRAW keyboard + /dev/input/mice; the engine's
-# existing snd_oss backend writes PCM to /dev/dsp.
+# /dev/fb0 mmap and read MEDIUMRAW keyboard + /dev/input/mice.
+# The snd_kandelo backend writes PCM to /dev/dsp.
 #
 # A direct build writes packages/registry/tyrquake/quake.wasm. Resolver and
 # Formula builds instead write only below their declared work and output roots.

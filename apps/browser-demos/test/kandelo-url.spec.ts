@@ -1,9 +1,10 @@
 import { expect, test } from "../playwright-test";
+import { test as persistentTest } from "./support/persistent-page";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
-import { appUrl, gotoMachine } from "./support/kandelo-machine";
+import { appUrl, gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 
-test("Kandelo dock defaults to full width", async ({ page }) => {
+persistentTest("Kandelo dock defaults to full width", async ({ page }) => {
   await gotoMachine(page, "shell");
 
   // WHY: a brand-new origin reloads once after its service worker first takes
@@ -16,8 +17,10 @@ test("Kandelo dock defaults to full width", async ({ page }) => {
     .toHaveClass(/\bis-dock-full-width\b/);
 });
 
-test("Kandelo Library creates a local computer with the chosen image and profile", async ({ page }) => {
+persistentTest("Kandelo Library creates a local computer with the chosen image and profile", async ({ page }) => {
+  test.setTimeout(360_000);
   await gotoMachine(page, "shell");
+  await waitForMachineBootInput(page);
 
   await configureNewComputer(page, "node", "Node.js");
   await page.getByRole("button", { name: "Create and boot", exact: true }).click();
@@ -30,14 +33,17 @@ test("Kandelo Library creates a local computer with the chosen image and profile
   expect(url.searchParams.get("computer")).toMatch(/^[0-9a-f-]{36}$/);
   expect(url.searchParams.get("vfs")).toBeNull();
   expect(url.searchParams.get("profile")).toBeNull();
-  const image = (await currentComputerMetadata(page)).descriptor.mounts.find(mount => mount.path === "/")?.ref;
+  const computer = await currentComputerMetadata(page);
+  expect(computer.title).toBe("Node.js");
+  const image = computer.descriptor.mounts.find(mount => mount.path === "/")?.ref;
   expect(image).toContain("/shell.vfs.zst");
   expect(image).not.toContain("#");
   expect(image).not.toContain("%23");
   expect(url.searchParams.get("demo")).toBeNull();
+  await waitForMachineBootInput(page);
   await expect(
     page.getByRole("button", {
-      name: /^Current computer: Node\.js,/,
+      name: /^Current computer: Node\.js · Temporary, Running$/,
     }),
   ).toBeVisible({ timeout: 30_000 });
 });

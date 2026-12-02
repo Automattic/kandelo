@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build upstream SDL 2 for Kandelo with its unmodified OSS dsp audio
+# Build upstream SDL 2 for Kandelo with its OSS dsp audio
 # backend, its KMSDRM and Wayland video backends, and its direct evdev
 # input path. The Wayland backend (step 12) runs GL clients against
 # wlcompositor through libwayland-client + the wl_egl_window shim
@@ -91,6 +91,9 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0009-kmsdrm-restore-disabled-crtc
 # Kandelo does not build; its dlopen call linked the dynamic loader into
 # every SDL program (patch header).
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0010-kandelo-disable-dynamic-api.patch"
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0011-match-test-timeout-timer-callback.patch"
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0012-keep-direct-kms-absolute-pointer-focused.patch"
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0013-interrupt-oss-playback-at-shutdown.patch"
 
 # --- Wayland pkg-config wiring (step 12b) ------------------------------
 # SDL2's configure gates the Wayland backend on a hard pkg-config probe
@@ -222,7 +225,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         --disable-assembly \
         CC="$CC" CXX="$CXX" AR="$AR" RANLIB="$RANLIB" \
         NM="$NM" STRIP="$STRIP" \
-        CFLAGS="-O2 $REPRO_FLAGS -DSDL_VIDEO_STATIC_ANGLE=1" \
+        CFLAGS="-O2 $REPRO_FLAGS -DSDL_VIDEO_STATIC_ANGLE=1 -DSDL_DSP_INTERRUPTIBLE_PLAYBACK=1" \
         CPPFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm" \
         LDFLAGS="-L$LIBDRM_PREFIX/lib -L$WASM_POSIX_SYSROOT/lib" \
         ac_cv_func_sysctlbyname=no \

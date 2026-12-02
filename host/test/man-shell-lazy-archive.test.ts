@@ -245,7 +245,7 @@ describe.skipIf(!available)(
         ["1 sqlite3", /FILENAME\s+is\s+the\s+name\s+of\s+an\s+SQLite\s+database/],
         ["1 termchat", /Distributed\s+LAN\s+chat\s+application/],
         ["1 composer", /The\s+list\s+command\s+lists\s+all\s+commands/],
-        ["1 node", /The\s+SpiderMonkey\s+shell\s+provides/],
+        ["1 node", /server-side\s+JavaScript\s+runtime/],
         ["1 npm", /javascript package manager/],
         ["1 npm-install", /Install a package/],
         ["1 gem", /GEM\s+commands\s+are/],
@@ -304,9 +304,7 @@ describe.skipIf(!available)(
       "renders npm's pages from npm's own man directory",
       async () => {
         // `npm help` finds a page under npm's root (/usr/lib/npm/man)
-        // and runs man on that path; npm-docs links its pages there. (npm
-        // help itself cannot run yet: it loads node:readline/promises,
-        // which Kandelo's node does not provide.)
+        // and runs man on that path; npm-docs links its pages there.
         const { stdout, exitCode } = await runInShell(
           imageBytes(),
           "man /usr/lib/npm/man/man1/npm-install.1",

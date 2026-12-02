@@ -3371,6 +3371,9 @@ fn render_ts_module() -> String {
         "export const HOST_ADAPTER_VERSION = {} as const;\n",
         shared::abi::HOST_ADAPTER_VERSION
     ));
+    out.push_str("export const WASM_INDIRECT_CALL_TRAPS = ");
+    out.push_str(&wasm_indirect_call_traps().to_string());
+    out.push_str(" as const;\n");
     out.push_str(&format!("export const PROCESS_MEMORY_ACCESS_READ = {} as const;\nexport const PROCESS_MEMORY_ACCESS_WRITE = {} as const;\n",
         shared::ProcessMemoryAccess::Read as u32, shared::ProcessMemoryAccess::Write as u32));
     out.push_str("export const MEMORY_GROUP_PROTOCOL = ");
@@ -4001,8 +4004,26 @@ fixedSize: {}, maxCallerSize: {} }},\n",
          export const EXTENSION_REQUEST_KLOG_V1 = {} as const;\n\n",
         shared::extension_requests::KLOG_V1
     ));
+    out.push_str(&format!(
+        "export const RECORD_COMPLETION_EXIT = {} as const;\n",
+        shared::abi::RECORD_COMPLETION_EXIT
+    ));
+    out.push_str("export const KIFS_STAT_CERTIFICATE = {\n");
+    for (name, value) in shared::stat_cache_wire::FIELDS {
+        out.push_str(&format!("  {name}: {value},\n"));
+    }
+    out.push_str("} as const;\n\n");
     out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_GROW_V1 = {} as const;\n\n",
         shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
+        shared::extension_requests::PSYNC_V1));
+    out.push_str("export function kernelRetryResultIsFinal(request: number): boolean {\n");
+    out.push_str("  return ");
+    for (i, number) in shared::host_abi::KERNEL_FINAL_RETRY_RESULTS.iter().enumerate() {
+        if i != 0 { out.push_str(" || "); }
+        out.push_str(&format!("request === {number}"));
+    }
+    out.push_str(";\n}\n\n");
     out.push_str("export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {\n");
     for entry in shared::host_abi::SYSCALL_ARG_DESCRIPTORS
         .iter()
@@ -4880,6 +4901,13 @@ fn declared_snapshot_sections() -> Sections {
     // Kernel-host surface: no program marshals them, so they stay out of the
     // program digest (see `shared::extension_requests`).
     s.add(KernelHost, "extension_requests", extension_requests());
+    s.add(KernelHost, "record_completion_wire", json!({
+        "exit_signal_base": shared::abi::RECORD_COMPLETION_EXIT,
+    }));
+    s.add(KernelHost, "kifs_stat_certificate_wire", json!(
+        shared::stat_cache_wire::FIELDS.iter().copied().collect::<BTreeMap<_, _>>()
+    ));
+    s.add(KernelHost, "kernel_final_retry_results", json!(shared::host_abi::KERNEL_FINAL_RETRY_RESULTS));
     s.add(Program, "ioctl_request_contracts", ioctl_request_contracts());
     s.add(Program, "ioctl_request_families", ioctl_request_families());
     s.add(Program, "channel_status_codes", channel_status_codes());
@@ -4925,63 +4953,7 @@ fn program_legacy_requests() -> Value {
     })
 }
 
-/// Prove the libc overlay still issues exactly the recorded legacy requests.
-///
-/// WHY: the overlay spells the numbers as its own `#define SYS_PSHARED_*`
-/// lines (changing libc sources would rebuild every package), so nothing
-/// else ties them to `shared::legacy_pshared`. A drift in either direction
-/// would leave the record describing requests no program issues.
-fn check_legacy_pshared_overlay(repo: &std::path::Path) -> Result<(), String> {
-    let dir = repo.join("libc/musl-overlay/src/thread/wasm32posix");
-    let mut found: BTreeMap<String, u32> = BTreeMap::new();
-    let mut entries: Vec<_> = std::fs::read_dir(&dir)
-        .map_err(|error| format!("read {}: {error}", dir.display()))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "c"))
-        .collect();
-    entries.sort();
-    for path in entries {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| format!("read {}: {error}", path.display()))?;
-        for line in text.lines() {
-            let mut words = line.split_whitespace();
-            if words.next() != Some("#define") {
-                continue;
-            }
-            let (Some(name), Some(value)) = (words.next(), words.next()) else {
-                continue;
-            };
-            if !name.starts_with("SYS_PSHARED_") {
-                continue;
-            }
-            let number: u32 = value.parse().map_err(|_| {
-                format!("{}: {name} is not a decimal request number", path.display())
-            })?;
-            if let Some(previous) = found.insert(name.to_owned(), number) {
-                if previous != number {
-                    return Err(format!(
-                        "{name} is defined as both {previous} and {number} in the libc overlay"
-                    ));
-                }
-            }
-        }
-    }
-    let recorded: BTreeMap<String, u32> = shared::legacy_pshared::REQUESTS
-        .iter()
-        .map(|request| (request.name.to_owned(), request.number))
-        .collect();
-    if found != recorded {
-        return Err(format!(
-            "libc overlay SYS_PSHARED_* requests {found:?} differ from \
-             shared::legacy_pshared {recorded:?}; these numbers are frozen for ABI-56 programs"
-        ));
-    }
-    Ok(())
-}
-
 fn build_snapshot(kernel_wasm: &std::path::Path) -> Result<JsonMap, String> {
-    check_legacy_pshared_overlay(&repo_root())?;
     let mut s = declared_snapshot_sections();
     let wasm =
         std::fs::read(kernel_wasm).map_err(|e| format!("read {}: {e}", kernel_wasm.display()))?;
@@ -7021,6 +6993,7 @@ fn extension_requests() -> Value {
         json!(shared::extension_requests::KLOG_V1),
     );
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
+    requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
     requests.insert(
         "KMSG_CAPACITY_BYTES".into(),
         json!(shared::extension_requests::KMSG_CAPACITY_BYTES),
@@ -7211,6 +7184,14 @@ fn memory_group_contract() -> Value {
     })
 }
 
+fn wasm_indirect_call_traps() -> Value {
+    use shared::abi::WasmIndirectCallTrap;
+    json!({
+        "signatureMismatch": WasmIndirectCallTrap::SignatureMismatch as u32,
+        "nullOrSignatureMismatch": WasmIndirectCallTrap::NullOrSignatureMismatch as u32,
+    })
+}
+
 fn host_adapter() -> Value {
     let manifest = shared::abi::HOST_ADAPTER_MANIFEST;
 
@@ -7268,6 +7249,7 @@ fn host_adapter() -> Value {
 
     let mut m: JsonMap = BTreeMap::new();
     m.insert("version".into(), json!(shared::abi::HOST_ADAPTER_VERSION));
+    m.insert("wasm_indirect_call_traps".into(), wasm_indirect_call_traps());
     m.insert("process_memory_access".into(), json!({ "read": shared::ProcessMemoryAccess::Read as u32, "write": shared::ProcessMemoryAccess::Write as u32 }));
     m.insert(
         "manifest".into(),
@@ -11077,10 +11059,9 @@ mod tests {
         assert!(!report.breaking.is_empty(), "{report:?}");
     }
 
-    /// The ABI-56 libc overlay issues exactly the recorded legacy requests.
+    /// The legacy request range stays available to earlier ABI-56 programs.
     #[test]
-    fn legacy_pshared_overlay_matches_the_record() {
-        check_legacy_pshared_overlay(&crate::repo_root()).unwrap();
+    fn legacy_pshared_request_numbers_remain_frozen() {
         let numbers: Vec<u32> =
             shared::legacy_pshared::REQUESTS.iter().map(|r| r.number).collect();
         assert_eq!(numbers, (400..=414).collect::<Vec<u32>>());

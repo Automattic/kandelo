@@ -164,8 +164,8 @@ source "$REPO_ROOT/scripts/abi-contract-stamp.sh"
 
 instrument_wasm() {
     local wasm="$1"
-    "$FORK_INSTRUMENT" "$wasm" -o "$wasm.instr"
-    mv "$wasm.instr" "$wasm"
+    "$FORK_INSTRUMENT" "$wasm" -o "$wasm.instr" || return 1
+    mv "$wasm.instr" "$wasm" || return 1
     abi_contract_stamp "$wasm"
 }
 
@@ -285,9 +285,10 @@ build_runtime_test() {
         -D_GNU_SOURCE -I"$OS_TEST")
 
     "$WASM32_CC" "${cflags[@]}" \
-        "$src" "${LINK_FLAGS[@]}" \
+        "$src" "${LINK_FLAGS[@]}" $(sortix_runtime_link_flags "$suite" "$test_name") \
         -o "$wasm" 2>/dev/null || return 1
-    instrument_wasm "$wasm"
+    instrument_wasm "$wasm" || return 1
+    conformance_build_shared_fixture "$src" "$wasm"
 }
 
 # ── Include suite (compile-only, no browser needed) ──────────────

@@ -65,7 +65,7 @@ async function runAudioProgram(
   let initialProducer = 0n;
   let initialConsumer = 0n;
   let initialDiscard = 0n;
-  const start = performance.now();
+  let startedAt: number | undefined;
   try {
     const result = await runCentralizedProgram({
       programPath: resolveBinary(relativePath),
@@ -73,6 +73,7 @@ async function runAudioProgram(
       env: ["SDL_AUDIODRIVER=dsp"],
       timeout: timeoutMs,
       io: new NodePlatformIO(),
+      onStarted: () => { startedAt = performance.now(); },
       onKernelReady: async (readyKernel) => {
         kernel = readyKernel;
         // This opt-in trace is scoped to the fixture process and is drained
@@ -91,7 +92,8 @@ async function runAudioProgram(
         await pcmDriver.prepare(transport);
       },
     });
-    const elapsedMs = performance.now() - start;
+    if (startedAt === undefined) throw new Error("Audio program did not start");
+    const elapsedMs = performance.now() - startedAt;
     const activeKernel = kernel as CentralizedKernelWorker | null;
     if (!activeKernel) throw new Error("PCM kernel hook did not run");
     const activeTransport = transport as PcmTransportDescriptor | null;
@@ -483,15 +485,17 @@ describe("audio integration", () => {
   }
 
   it("paces SDL through the production dedicated Node kernel worker", async () => {
-    const start = performance.now();
+    let startedAt: number | undefined;
     const result = await runCentralizedProgram({
       programPath: resolveBinary("programs/sdl-dsp-test/sdl2-dsp-test.wasm"),
       argv: ["sdl2-dsp-test"],
       env: ["SDL_AUDIODRIVER=dsp"],
       timeout: 20_000,
       useDefaultRootfs: false,
+      onStarted: () => { startedAt = performance.now(); },
     });
-    const elapsedMs = performance.now() - start;
+    if (startedAt === undefined) throw new Error("Audio program did not start");
+    const elapsedMs = performance.now() - startedAt;
 
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toContain('\"sdl_major\":2');

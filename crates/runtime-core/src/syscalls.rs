@@ -196,6 +196,7 @@ pub enum VirtualDevice {
     /// program's bytes go to the host's stderr stream and nowhere else (see
     /// `crate::console_device`). host_handle -14.
     Console,
+    FsEvents, // /dev/kandelo/fs-events, per-open watcher
 }
 
 impl VirtualDevice {
@@ -215,6 +216,7 @@ impl VirtualDevice {
             VirtualDevice::Clipboard => -12,
             VirtualDevice::Kmsg => -13,
             VirtualDevice::Console => -14,
+            VirtualDevice::FsEvents => -15,
         }
     }
 
@@ -235,6 +237,7 @@ impl VirtualDevice {
             -12 => Some(VirtualDevice::Clipboard),
             -13 => Some(VirtualDevice::Kmsg),
             -14 => Some(VirtualDevice::Console),
+            -15 if cfg!(feature = "vfs-events") => Some(VirtualDevice::FsEvents),
             _ => None,
         }
     }
@@ -255,6 +258,7 @@ impl VirtualDevice {
             VirtualDevice::Clipboard => 12,
             VirtualDevice::Kmsg => 13,
             VirtualDevice::Console => 14,
+            VirtualDevice::FsEvents => 15,
         }
     }
 
@@ -304,6 +308,7 @@ fn match_virtual_device(path: &[u8]) -> Option<VirtualDevice> {
         b"/dev/input/event1" => Some(VirtualDevice::InputEvent { device: 1 }),
         b"/dev/kandelo/clipboard" => Some(VirtualDevice::Clipboard),
         b"/dev/kmsg" => Some(VirtualDevice::Kmsg),
+        b"/dev/kandelo/fs-events" if cfg!(feature = "vfs-events") => Some(VirtualDevice::FsEvents),
         _ => None,
     }
 }
@@ -1269,6 +1274,12 @@ fn commit_exec_state_impl(
     // the pid, so their parks must be dropped here, before any decision could
     // be published into the replacement image's channels.
     crate::wait_park::retire_process(proc.pid);
+    if proc.psync_admitted {
+        let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
+        crate::psync::retire_process(proc, now);
+        proc.psync_main_head = None;
+        proc.psync_admitted = false;
+    }
     // The old image owns every blocked request snapshot. Release its stable
     // kernel targets before closing CLOEXEC descriptors or discarding sibling
     // threads, so no retry can survive into the replacement program.
@@ -3625,6 +3636,9 @@ impl PathResolveOptions {
 struct ResolvedNamespacePath {
     path: Vec<u8>,
     stat: Option<WasmStat>,
+    // All canonical ancestors were searched in this same kernel entry.
+    // Magic links and parent traversal retain the canonical recheck.
+    searched_ancestors: bool,
 }
 
 fn dev_fd_path_stat(proc: &Process) -> WasmStat {
@@ -3809,14 +3823,14 @@ fn pop_path_component(path: &mut Vec<u8>) {
     }
 }
 
-fn substituted_path_len(target: &[u8], pending: &VecDeque<Vec<u8>>) -> Option<usize> {
+fn substituted_path_len(target: &[u8], pending_lengths: impl Iterator<Item = usize>) -> Option<usize> {
     let mut len = target.len();
     let mut needs_separator = target.last() != Some(&b'/');
-    for component in pending {
+    for length in pending_lengths {
         if needs_separator {
             len = len.checked_add(1)?;
         }
-        len = len.checked_add(component.len())?;
+        len = len.checked_add(length)?;
         needs_separator = true;
     }
     Some(len)
@@ -3840,28 +3854,24 @@ fn resolve_namespace_path_from(
         return Err(Errno::ENAMETOOLONG);
     }
 
-    let absolute = crate::path::make_absolute(path, base);
-    if absolute.first() != Some(&b'/') {
+    let base = if path.first() == Some(&b'/') { b"" } else { base };
+    if !base.is_empty() && base.first() != Some(&b'/') {
         return Err(Errno::ENOENT);
     }
-
-    let mut require_directory = absolute.len() > 1 && absolute.last() == Some(&b'/');
-    let mut pending: VecDeque<Vec<u8>> = absolute
+    let mut input = base
         .split(|&byte| byte == b'/')
+        .chain(path.split(|&byte| byte == b'/'))
         .filter(|component| !component.is_empty())
-        .map(|component| component.to_vec())
-        .collect();
-    if pending
-        .iter()
-        .any(|component| component.len() > NAMESPACE_NAME_MAX)
-    {
-        return Err(Errno::ENAMETOOLONG);
+        .peekable();
+    let mut require_directory = path.len() > 1 && path.last() == Some(&b'/');
+    let mut last = None;
+    for component in input.clone() {
+        if component.len() > NAMESPACE_NAME_MAX {
+            return Err(Errno::ENAMETOOLONG);
+        }
+        last = Some(component);
     }
-    if pending.back().map(Vec::as_slice) == Some(b".")
-        || pending.back().map(Vec::as_slice) == Some(b"..")
-    {
-        require_directory = true;
-    }
+    require_directory |= matches!(last, Some(b"." | b".."));
 
     let root_stat = namespace_lstat_raw(proc, host, b"/")?;
     if root_stat.st_mode & S_IFMT != S_IFDIR {
@@ -3880,18 +3890,29 @@ fn resolve_namespace_path_from(
         X_OK,
     )?;
 
-    let mut resolved = alloc::vec![b'/'];
+    let mut resolved = Vec::with_capacity(base.len() + path.len() + 1);
+    resolved.push(b'/');
+    // Ordinary path components borrow their input. Only symlink expansions
+    // own components and are consumed before the remaining original input.
+    let mut expansion: VecDeque<Vec<u8>> = VecDeque::new();
     let mut final_stat = Some(root_stat);
     let mut symlink_count = 0u32;
+    let mut searched_ancestors = true;
 
-    while let Some(component) = pending.pop_front() {
+    loop {
+        let owned = expansion.pop_front();
+        let Some(component) = owned.as_deref().or_else(|| input.next()) else {
+            break;
+        };
+        let is_final = expansion.is_empty() && input.peek().is_none();
         if component == b"." {
             continue;
         }
         if component == b".." {
+            searched_ancestors = false;
             pop_path_component(&mut resolved);
             let stat = namespace_lstat_raw(proc, host, &resolved)?;
-            if !pending.is_empty() {
+            if !is_final {
                 if stat.st_mode & S_IFMT != S_IFDIR {
                     return Err(Errno::ENOTDIR);
                 }
@@ -3907,18 +3928,17 @@ fn resolve_namespace_path_from(
             continue;
         }
 
-        let is_final = pending.is_empty();
-        let mut candidate = resolved.clone();
-        append_path_component(&mut candidate, &component);
-        let stat = match namespace_lstat_raw(proc, host, &candidate) {
+        let parent_len = resolved.len();
+        append_path_component(&mut resolved, component);
+        let stat = match namespace_lstat_raw(proc, host, &resolved) {
             Ok(stat) => stat,
             Err(Errno::ENOENT) if is_final && options.allow_missing_final => {
                 let bindable_devfs_name = options.create_bindable_devfs_socket
-                    && crate::devfs::is_bindable_socket_path(&candidate);
-                if is_procfs_namespace_path(&candidate)
-                    || crate::sysfs::is_namespace_path(&candidate)
-                    || (is_devfs_namespace_path(&candidate)
-                        && !is_delegated_devfs_path(&candidate)
+                    && crate::devfs::is_bindable_socket_path(&resolved);
+                if is_procfs_namespace_path(&resolved)
+                    || crate::sysfs::is_namespace_path(&resolved)
+                    || (is_devfs_namespace_path(&resolved)
+                        && !is_delegated_devfs_path(&resolved)
                         && !bindable_devfs_name)
                 {
                     return Err(Errno::EROFS);
@@ -3927,8 +3947,9 @@ fn resolve_namespace_path_from(
                     return Err(Errno::ENOENT);
                 }
                 return Ok(ResolvedNamespacePath {
-                    path: candidate,
+                    path: resolved,
                     stat: None,
+                    searched_ancestors,
                 });
             }
             Err(error) => return Err(error),
@@ -3937,11 +3958,12 @@ fn resolve_namespace_path_from(
         let follow_symlink = stat.st_mode & S_IFMT == S_IFLNK
             && (!is_final || options.follow_final_symlink || require_directory);
         if follow_symlink {
+            searched_ancestors = false;
             symlink_count += 1;
             if symlink_count > 40 {
                 return Err(Errno::ELOOP);
             }
-            let procfs_entry = crate::procfs::match_procfs(&candidate, proc.pid);
+            let procfs_entry = crate::procfs::match_procfs(&resolved, proc.pid);
             // Kandelo currently models thread-self process files through the
             // process-level procfs entries rather than a separate
             // `/proc/<pid>/task/<tid>` tree. Resolve the link to that truthful
@@ -3974,24 +3996,28 @@ fn resolve_namespace_path_from(
                 if !is_final || require_directory {
                     return Err(Errno::ENOTDIR);
                 }
-                resolved = candidate;
                 final_stat = Some(stat);
                 continue;
             }
-            let target = namespace_readlink_raw(proc, host, &candidate)?;
-            if substituted_path_len(&target, &pending).ok_or(Errno::ENAMETOOLONG)?
+            let target = namespace_readlink_raw(proc, host, &resolved)?;
+            let remainder = expansion
+                .iter()
+                .map(Vec::len)
+                .chain(input.clone().map(<[u8]>::len));
+            if substituted_path_len(&target, remainder).ok_or(Errno::ENAMETOOLONG)?
                 >= NAMESPACE_PATH_MAX
             {
                 return Err(Errno::ENAMETOOLONG);
             }
-            let had_remainder = !pending.is_empty();
-            if !had_remainder && target.len() > 1 && target.last() == Some(&b'/') {
+            if is_final && target.len() > 1 && target.last() == Some(&b'/') {
                 require_directory = true;
             }
             if target.first() == Some(&b'/') {
                 resolved.clear();
                 resolved.push(b'/');
                 final_stat = Some(root_stat);
+            } else {
+                resolved.truncate(parent_len);
             }
             let target_components: Vec<Vec<u8>> = target
                 .split(|&byte| byte == b'/')
@@ -4005,7 +4031,7 @@ fn resolve_namespace_path_from(
                 return Err(Errno::ENAMETOOLONG);
             }
             for part in target_components.into_iter().rev() {
-                pending.push_front(part);
+                expansion.push_front(part);
             }
             continue;
         }
@@ -4022,7 +4048,6 @@ fn resolve_namespace_path_from(
                 X_OK,
             )?;
         }
-        resolved = candidate;
         final_stat = Some(stat);
     }
 
@@ -4036,6 +4061,7 @@ fn resolve_namespace_path_from(
     Ok(ResolvedNamespacePath {
         path: resolved,
         stat: Some(stat),
+        searched_ancestors,
     })
 }
 
@@ -4118,7 +4144,7 @@ pub fn inspect_namespace_read_file(
     check_access(proc, &stat, R_OK)?;
     let path = &resolved.path;
     if let Some(entry) = crate::procfs::match_procfs(path, proc.pid) {
-        let content = crate::procfs::generate_content(proc, &entry)?;
+        let content = crate::procfs::generate_content(proc, &entry, Some(host))?;
         if offset as u64 >= content.len() as u64 {
             return Ok(0);
         }
@@ -4132,8 +4158,8 @@ pub fn inspect_namespace_read_file(
     }
     if crate::rootfs::claims_path(path) {
         return crate::rootfs::read_file_at(path, offset, out, |request, buffer| match request {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                host.fetch_deferred(&uri, buffer, offset)
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                host.fetch_deferred(&uri, buffer, offset, size)
             }
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
@@ -4420,6 +4446,29 @@ fn check_may_delete(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
     check_sticky_child(proc, host, path)
 }
 
+/// Reuse the ancestry search from this same kernel entry for a rootfs removal.
+/// The parent still needs write permission and the sticky-directory owner check.
+fn check_resolved_rootfs_delete(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    resolved: &ResolvedNamespacePath,
+) -> Result<(), Errno> {
+    if !resolved.searched_ancestors {
+        return check_may_delete(proc, host, &resolved.path);
+    }
+    let parent = parent_path(&resolved.path);
+    let parent_stat = namespace_lstat_raw(proc, host, &parent)?;
+    check_access(proc, &parent_stat, W_OK | X_OK)?;
+    let uid = proc.effective_uid();
+    if parent_stat.st_mode & S_ISVTX != 0 && uid != 0 {
+        let child_stat = resolved.stat.ok_or(Errno::ENOENT)?;
+        if uid != parent_stat.st_uid && uid != child_stat.st_uid {
+            return Err(Errno::EPERM);
+        }
+    }
+    Ok(())
+}
+
 /// The permission checks for `rename(old, new)`: remove the old name, create
 /// the new one, and (when `new` exists) remove what it replaces.
 fn check_may_rename(
@@ -4496,6 +4545,24 @@ fn check_open_permissions(
         }
         Err(Errno::ENOENT) => Ok(false),
         Err(e) => Err(e),
+    }
+}
+
+fn check_resolved_rootfs_open(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+    flags: u32,
+    searched_for_creation: bool,
+) -> Result<(), Errno> {
+    if searched_for_creation {
+        // The current resolution proved the name absent and searched every
+        // ancestor with the effective credentials used for this open.
+        let parent = parent_path(path);
+        let parent_stat = namespace_lstat_raw(proc, host, &parent)?;
+        check_access(proc, &parent_stat, W_OK | X_OK)
+    } else {
+        check_open_permissions(proc, host, path, flags).map(|_| ())
     }
 }
 
@@ -4877,6 +4944,28 @@ fn publish_virtual_device_fd(proc: &mut Process, host: &mut dyn HostIO, device: 
     Ok(fd)
 }
 
+fn bind_vfs_events(proc: &Process, device: &crate::ofd::OpenFileDesc, buf: &[u8]) -> Result<usize, Errno> {
+    let fd = i32::from_le_bytes(buf.try_into().map_err(|_| Errno::EINVAL)?);
+    let target = proc.ofd_table.get(resolve_io_ofd(proc, fd)?).ok_or(Errno::EBADF)?;
+    if target.status_flags() & O_PATH != 0 || target.status_flags() & O_ACCMODE == O_WRONLY {
+        return Err(Errno::EBADF);
+    }
+    let identity = target.file_id.ok_or(Errno::ENOTSUP)?;
+    let handle = target.host_handle;
+    let directory = if target.file_type == FileType::Directory && handle == crate::tmpfs::TMPFS_DIR_SENTINEL {
+        Some(crate::vfs_events::WatchedDirectory::Resident(crate::tmpfs::watch_directory(&target.path, identity)?))
+    } else if target.file_type == FileType::Directory
+        && (handle == crate::rootfs::ROOTFS_DIR_SENTINEL || crate::rootfs::is_rootfs_file_handle(handle)) {
+        Some(crate::rootfs::watch_directory(&target.path, handle, identity)?)
+    } else if target.file_type == FileType::Regular && (crate::tmpfs::is_tmpfs_file_handle(handle) || crate::rootfs::is_rootfs_file_handle(handle)) {
+        None
+    } else {
+        return Err(Errno::ENOTSUP);
+    };
+    crate::vfs_events::bind(device, identity, directory)?;
+    Ok(buf.len())
+}
+
 fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], oflags: u32, exclusive_create: bool) -> Result<Option<i32>, Errno> {
     let Some(pipe_idx) = unsafe { crate::fifo::global_fifo_table() }.lookup(resolved) else { return Ok(None); };
     if exclusive_create { return Err(Errno::EEXIST); }
@@ -4990,6 +5079,7 @@ pub fn sys_open(
             return Err(Errno::ELOOP);
         }
     }
+    let searched_for_missing_name = resolved_entry.searched_ancestors && resolved_entry.stat.is_none();
     let resolved = resolved_entry.path;
 
     // /dev/fd/N and /dev/stdin|stdout|stderr — dup an existing fd
@@ -5105,7 +5195,7 @@ pub fn sys_open(
 
     // Procfs (/proc/...) — in-kernel virtual filesystem
     if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags);
+        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -5162,11 +5252,12 @@ pub fn sys_open(
     // reads or deferred fetches, via the read path). Permission checks are host-free
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
-        check_open_permissions(proc, host, &resolved, oflags)?;
+        let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
+        check_resolved_rootfs_open(proc, host, &resolved, oflags, creating)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
-        if crate::rootfs::is_dir(&resolved) {
+        if !creating && crate::rootfs::is_dir(&resolved) {
             if oflags & O_ACCMODE != O_RDONLY {
                 return Err(Errno::EISDIR);
             }
@@ -5331,6 +5422,7 @@ fn tmpfs_stamp_now(host: &mut dyn HostIO) -> Result<(), Errno> {
 /// live store, so there is no host handle and no backing to refcount.
 fn open_scratch_tmpfs_dir(proc: &mut Process, resolved: Vec<u8>, oflags: u32) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Directory, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |_, description| {
+        if cfg!(feature = "vfs-events") { description.file_id = Some(crate::vfs_events::identity(crate::tmpfs::lstat(&resolved)?)); }
         description.dir_host_handle = crate::tmpfs::TMPFS_DIR_SENTINEL;
         Ok(crate::tmpfs::TMPFS_DIR_SENTINEL)
     })
@@ -5344,13 +5436,13 @@ fn open_rootfs(proc: &mut Process, resolved: Vec<u8>, oflags: u32, effective_mod
     open_kernel_file(proc, resolved, oflags, effective_mode, KernelExecFs::Rootfs)
 }
 
-/// Open a rootfs directory for iteration. Mirrors `open_scratch_tmpfs_dir`: a
-/// `FileType::Directory` OFD carrying the rootfs directory sentinel; getdents
-/// regenerates entries from the live store, so there is no host handle.
+/// Open the directory through the mounted filesystem. Backends can retain an
+/// inode pin for the shared directory cookie.
 fn open_rootfs_dir(proc: &mut Process, resolved: Vec<u8>, oflags: u32) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Directory, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |_, description| {
+        if cfg!(feature = "vfs-events") { description.file_id = Some(crate::vfs_events::identity(crate::rootfs::lstat(&resolved)?)); }
         description.dir_host_handle = crate::rootfs::ROOTFS_DIR_SENTINEL;
-        Ok(crate::rootfs::ROOTFS_DIR_SENTINEL)
+        crate::rootfs::open_directory_handle(&description.path)
     })
 }
 
@@ -5419,6 +5511,9 @@ pub fn validate_scm_rights_transfer_metadata(
             crate::descriptor_backing::is_live_managed_ofd(file_type, host_handle)
                 .then_some(())
                 .ok_or(Errno::EOPNOTSUPP)
+        }
+        FileType::Directory if crate::rootfs::is_rootfs_file_handle(host_handle) => {
+            crate::rootfs::owns_inode_description(host_handle, true).then_some(()).ok_or(Errno::EOPNOTSUPP)
         }
         FileType::Directory if host_handle < 0 => matches!(
             host_handle,
@@ -6071,19 +6166,26 @@ fn release_ofd_reference_with_preclosed(
                     if effects.final_ofd_reference { release_final_ofd_locks(locks.as_deref_mut(), ofd_id); }
                     else { crate::ofd::note_possibly_orphaned_ofd_locks(); }
                     effects.close_with(host)?;
-                } else if file_type == FileType::Regular
-                    && (crate::procfs::is_procfs_buf_handle(host_handle)
-                        || crate::descriptor_backing::is_synthetic_regular_handle(host_handle)
-                        || crate::tmpfs::is_tmpfs_file_handle(host_handle)
-                        || crate::rootfs::is_rootfs_file_handle(host_handle))
+                } else if matches!(file_type, FileType::Regular | FileType::Directory)
+                    && crate::rootfs::is_rootfs_file_handle(host_handle)
+                    || file_type == FileType::Regular
+                        && (crate::procfs::is_procfs_buf_handle(host_handle)
+                            || crate::descriptor_backing::is_synthetic_regular_handle(host_handle)
+                            || crate::tmpfs::is_tmpfs_file_handle(host_handle))
                 {
-                    if crate::descriptor_backing::release_for_ofd(file_type, host_handle) {
+                    let (last, result) = if crate::rootfs::is_rootfs_file_handle(host_handle) {
+                        crate::rootfs::release_handle_checked(host_handle)
+                    } else {
+                        (crate::descriptor_backing::release_for_ofd(file_type, host_handle), Ok(()))
+                    };
+                    if last {
                         release_final_ofd_locks(locks.as_deref_mut(), ofd_id);
                     } else {
                         // Another open of the same file keeps the backing
                         // alive, which says nothing about this description.
                         crate::ofd::note_possibly_orphaned_ofd_locks();
                     }
+                    result?;
                 } else if host_handle == crate::procfs::PROCFS_DIR_HANDLE
                     || host_handle == crate::devfs::DEVFS_DIR_HANDLE
                     || host_handle == crate::tmpfs::TMPFS_DIR_SENTINEL
@@ -6635,6 +6737,10 @@ pub fn cleanup_exiting_thread_with_state(
     let owner = ((proc.pid as u64) << 32) | tid as u64;
     cancel_fifo_open_for_owner(proc, owner);
     crate::wait_park::retire_task(proc.pid, tid);
+    if proc.psync_admitted {
+        let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
+        crate::psync::retire_thread(proc, tid, now);
+    }
     // Its process-shared condition and barrier waits end with it; mutexes it
     // holds stay held (PTHREAD_MUTEX_STALLED, crate::pshared).
     unsafe { crate::pshared::global_pshared_table() }.cleanup_task(tid);
@@ -7209,6 +7315,7 @@ pub fn sys_read(
                         // One record per read, at the cursor held in the OFD
                         // position. EAGAIN at the tail parks a blocking reader
                         // the same way.
+                        VirtualDevice::FsEvents => crate::vfs_events::read(ofd.ofd_id, buf)?,
                         VirtualDevice::Kmsg => crate::kmsg_device::read(ofd, buf)?,
                     };
                     return Ok(n);
@@ -7346,7 +7453,7 @@ pub fn sys_read(
                 let current_offset =
                     proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?.offset();
                 let n = crate::rootfs::read(host_handle, current_offset, buf, |req, b| match req {
-                    crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+                    crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
                     crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                         host.discard_deferred(&uri);
                         Ok(0)
@@ -7629,7 +7736,7 @@ pub fn sys_write(
                 tmpfs_stamp_now(host)?;
                 let n =
                     crate::rootfs::write(host_handle, start, &buf[..writable_len], |req, b| match req {
-                        crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+                        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
                         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                             host.discard_deferred(&uri);
                             Ok(0)
@@ -7641,6 +7748,9 @@ pub fn sys_write(
                     .get_mut(ofd_idx)
                     .ok_or(Errno::EBADF)?
                     .set_offset(new_offset);
+                if status_flags & O_DSYNC != 0 {
+                    crate::rootfs::sync_persistence()?;
+                }
                 return Ok(n);
             }
 
@@ -7710,6 +7820,7 @@ pub fn sys_write(
                         // could append could forge a kernel record. Refused
                         // rather than accepted and discarded.
                         VirtualDevice::Kmsg => Err(Errno::EACCES),
+                        VirtualDevice::FsEvents => bind_vfs_events(proc, ofd, buf),
                         // The program's own bytes, to the host and nowhere
                         // else. This arm is where console writes are kept
                         // out of the ring; the behavioural test
@@ -7899,9 +8010,14 @@ pub fn sys_lseek(
             || backing_handle == crate::devfs::DEVFS_DIR_HANDLE
             || backing_handle == crate::tmpfs::TMPFS_DIR_SENTINEL
             || backing_handle == crate::rootfs::ROOTFS_DIR_SENTINEL
+            || crate::rootfs::is_rootfs_file_handle(backing_handle)
             || backing_handle == crate::sysfs::SYSFS_DIR_HANDLE
         {
-            let sentinel = backing_handle;
+            let sentinel = if crate::rootfs::is_rootfs_file_handle(backing_handle) {
+                crate::rootfs::ROOTFS_DIR_SENTINEL
+            } else {
+                backing_handle
+            };
             let ofd = proc.ofd_table.get_mut(ofd_idx).ok_or(Errno::EBADF)?;
             ofd.dir_host_handle = sentinel;
             ofd.dir_synth_state = offset.min(2) as u8;
@@ -8006,6 +8122,7 @@ pub fn sys_lseek(
             // The file position is the kmsg cursor, so seeking is how a
             // program moves it. Only the oldest record, the post-clear
             // record and the tail are reachable.
+            if dev == VirtualDevice::FsEvents { return Err(Errno::ESPIPE); }
             if dev == VirtualDevice::Kmsg {
                 // SAFETY: the kernel services one syscall at a time.
                 let ring = unsafe { crate::kmsg::global_kmsg_ring() };
@@ -8245,7 +8362,7 @@ pub fn sys_pread(
     // In-kernel rootfs overlay: positioned read; base-file bytes via the byte source.
     if crate::rootfs::is_rootfs_file_handle(host_handle) {
         return crate::rootfs::read(host_handle, offset, buf, |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
                 Ok(0)
@@ -8678,7 +8795,8 @@ pub fn sys_pwrite(
     let ofd_idx = resolve_io_ofd(proc, fd)?;
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
 
-    let access_mode = ofd.status_flags() & O_ACCMODE;
+    let status_flags = ofd.status_flags();
+    let access_mode = status_flags & O_ACCMODE;
     if access_mode == O_RDONLY {
         return Err(Errno::EBADF);
     }
@@ -8730,14 +8848,18 @@ pub fn sys_pwrite(
     // (rootfs::write reads base bytes through the byte source for the copy).
     if crate::rootfs::is_rootfs_file_handle(host_handle) {
         tmpfs_stamp_now(host)?;
-        return crate::rootfs::write(host_handle, offset, &buf[..writable_len], |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+        let written = crate::rootfs::write(host_handle, offset, &buf[..writable_len], |req, b| match req {
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
                 Ok(0)
             }
             crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
-        });
+        })?;
+        if status_flags & O_DSYNC != 0 {
+            crate::rootfs::sync_persistence()?;
+        }
+        return Ok(written);
     }
 
     // WHY: the host owns the backing cursor. Only a true positioned call can
@@ -9361,7 +9483,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         })?;
         Ok(WasmStat {
             st_dev: 0,
-            st_ino: 0x4D454D00 + memfd_idx as u64, // "MEM\0" + index
+            st_ino: crate::descriptor_backing::memfd_inode(memfd_idx),
             st_mode: S_IFREG | 0o600,
             st_nlink: 1,
             st_uid: proc.effective_uid(),
@@ -10163,7 +10285,12 @@ fn procfs_entry_stat(
 }
 
 pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?.path;
+    let request = stat_result_cache::Request::new(proc, path, true);
+    if let Some(hit) = request.as_ref().and_then(stat_result_cache::Request::lookup) {
+        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, hit);
+        return Ok(hit);
+    }
+    let ResolvedNamespacePath { path: resolved, stat, searched_ancestors } = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
     if let Some(dev) = match_virtual_device(&resolved) {
         return Ok(virtual_device_stat(
             dev,
@@ -10203,6 +10330,15 @@ pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
     }
     // VFS is the source of truth for ownership: host_stat already returns the
     // file's real uid/gid, so just propagate.
+    // All virtual final-name handlers have run. The ordinary rootfs is
+    // owned by this kernel, so its record and checked ancestry are still live.
+    if searched_ancestors && crate::rootfs::claims_path(&resolved) {
+        let metadata = stat.ok_or(Errno::ENOENT)?;
+        if request.is_some_and(|request| request.remember(&resolved, metadata)) {
+            stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, metadata);
+        }
+        return Ok(metadata);
+    }
     check_search_path(proc, host, &resolved)?;
     fs_stat(host, &resolved)
 }
@@ -10212,7 +10348,12 @@ pub fn sys_lstat(
     host: &mut dyn HostIO,
     path: &[u8],
 ) -> Result<WasmStat, Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?.path;
+    let request = stat_result_cache::Request::new(proc, path, false);
+    if let Some(hit) = request.as_ref().and_then(stat_result_cache::Request::lookup) {
+        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, hit);
+        return Ok(hit);
+    }
+    let ResolvedNamespacePath { path: resolved, stat, searched_ancestors } = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
     if let Some(dev) = match_virtual_device(&resolved) {
         return Ok(virtual_device_stat(
             dev,
@@ -10252,6 +10393,15 @@ pub fn sys_lstat(
     }
     // VFS is the source of truth for ownership: host_lstat already returns the
     // link's real uid/gid, so just propagate.
+    // All virtual final-name handlers have run. The ordinary rootfs is
+    // owned by this kernel, so its record and checked ancestry are still live.
+    if searched_ancestors && crate::rootfs::claims_path(&resolved) {
+        let metadata = stat.ok_or(Errno::ENOENT)?;
+        if request.is_some_and(|request| request.remember(&resolved, metadata)) {
+            stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, metadata);
+        }
+        return Ok(metadata);
+    }
     check_search_path(proc, host, &resolved)?;
     fs_lstat(host, &resolved)
 }
@@ -10330,19 +10480,20 @@ fn tmpfs_rmdir(resolved: &[u8]) -> Result<(), Errno> {
 }
 
 pub fn sys_rmdir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?.path;
-    if crate::tmpfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        return tmpfs_rmdir(&resolved);
+    let resolution = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
+    let resolved = resolution.path.as_slice();
+    if crate::tmpfs::claims_path(resolved) {
+        check_may_delete(proc, host, resolved)?;
+        return tmpfs_rmdir(resolved);
     }
-    if crate::rootfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        return crate::rootfs::rmdir(&resolved);
+    if crate::rootfs::claims_path(resolved) {
+        check_resolved_rootfs_delete(proc, host, &resolution)?;
+        return crate::rootfs::rmdir(resolved);
     }
-    ensure_host_mutable_namespace_path(&resolved)?;
-    check_parent_writable(proc, host, &resolved)?;
-    check_sticky_child(proc, host, &resolved)?;
-    crate::hostdir::rmdir(host, &resolved)
+    ensure_host_mutable_namespace_path(resolved)?;
+    check_parent_writable(proc, host, resolved)?;
+    check_sticky_child(proc, host, resolved)?;
+    crate::hostdir::rmdir(host, resolved)
 }
 
 /// Create a named FIFO (`mkfifo` / `mknod(S_IFIFO)`). A FIFO is a named kernel
@@ -10631,44 +10782,45 @@ fn link_with_fifo_registration(
 }
 
 pub fn sys_unlink(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?.path;
+    let resolution = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
+    let resolved = resolution.path.as_slice();
     // In-kernel tmpfs owns the scratch mounts. A tmpfs fifo lives in the
     // fifo/pipe table (not the tmpfs inode store), so drop it there first. A
     // bound AF_UNIX socket node also has a path-keyed registry entry; drop it
     // (waking any parked datagram senders) before removing the tmpfs node.
-    if crate::tmpfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    if crate::tmpfs::claims_path(resolved) {
+        check_may_delete(proc, host, resolved)?;
+        if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
-        crate::exchange::policy::check_remove(&resolved)?;
+        crate::exchange::policy::check_remove(resolved)?;
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
         }
-        return tmpfs_unlink(&resolved);
+        return tmpfs_unlink(resolved);
     }
     // In-kernel rootfs overlay owns `/`: same fifo/socket handling as tmpfs — a
     // fifo lives in the fifo/pipe table, a bound AF_UNIX socket in the registry;
     // drop those before removing the tree entry.
-    if crate::rootfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    if crate::rootfs::claims_path(resolved) {
+        check_resolved_rootfs_delete(proc, host, &resolution)?;
+        if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
         }
-        return crate::rootfs::unlink(&resolved);
+        return crate::rootfs::unlink(resolved);
     }
-    if let Some(result) = unlink_devfs_socket_name(proc, &resolved) {
+    if let Some(result) = unlink_devfs_socket_name(proc, resolved) {
         return result;
     }
-    ensure_host_mutable_namespace_path(&resolved)?;
-    check_parent_writable(proc, host, &resolved)?;
-    check_sticky_child(proc, host, &resolved)?;
-    if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    ensure_host_mutable_namespace_path(resolved)?;
+    check_parent_writable(proc, host, resolved)?;
+    check_sticky_child(proc, host, resolved)?;
+    if let Some(result) = unlink_fifo_marker(host, resolved) {
         return result;
     }
     // AF_UNIX bind() creates a real host inode, so unlink must remove both the
@@ -10676,18 +10828,18 @@ pub fn sys_unlink(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Res
     // some hosts (test mocks) don't track the inode.
     {
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             // A sendto(path) may be parked on a full AF_UNIX datagram queue.
             // Once the name is removed, retry it so it observes the now-stale
             // destination instead of sleeping until an unrelated timeout.
             crate::wakeup::push_datagram_writable();
-            match crate::hostdir::unlink(host, &resolved) {
+            match crate::hostdir::unlink(host, resolved) {
                 Ok(()) | Err(Errno::ENOENT) => return Ok(()),
                 Err(e) => return Err(e),
             }
         }
     }
-    unlink_host_entry(host, &resolved)
+    unlink_host_entry(host, resolved)
 }
 
 pub fn sys_rename(
@@ -11070,7 +11222,7 @@ pub fn sys_fchdir(proc: &mut Process, fd: i32) -> Result<(), Errno> {
     if ofd.file_type != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
-    proc.cwd = ofd.path.clone();
+    proc.cwd = directory_description_path(ofd)?;
     Ok(())
 }
 
@@ -11525,11 +11677,11 @@ pub fn sys_getdents64(
 
     // In-kernel rootfs overlay directories: same live-store generation.
     if dir_handle == crate::rootfs::ROOTFS_DIR_SENTINEL {
-        let entry_offset = proc
+        let ofd = proc
             .ofd_table
             .get(ofd_idx)
-            .ok_or(Errno::EBADF)?
-            .dir_entry_offset;
+            .ok_or(Errno::EBADF)?;
+        let entry_offset = ofd.dir_entry_offset;
         // The `/` image tree has no `/dev` or `/proc` — those are synthetic
         // kernel mounts. Inject them into the root listing exactly as the
         // host-served path does (ROOT_VIRTUAL_DIRENTS), so `ls /` matches.
@@ -11538,8 +11690,11 @@ pub fn sys_getdents64(
         } else {
             Vec::new()
         };
-        let (bytes, new_offset, exhausted) =
-            crate::rootfs::getdents64(&path, buf, entry_offset, &root_virtuals)?;
+        let (bytes, new_offset, exhausted) = if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
+            crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &root_virtuals)?
+        } else {
+            crate::rootfs::getdents64(&path, buf, entry_offset, &root_virtuals)?
+        };
         if let Some(ofd) = proc.ofd_table.get_mut(ofd_idx) {
             ofd.dir_entry_offset = new_offset;
             ofd.set_directory_offset(new_offset);
@@ -12277,6 +12432,11 @@ fn cleanup_process_for_exit(
 ) {
     assert!(!proc.prepared_exec_targets.has_retiring(),
         "uncertain executable close requires real host cleanup containment");
+    if proc.psync_admitted {
+        crate::wait_park::retire_process(proc.pid);
+        let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
+        crate::psync::retire_process(proc, now);
+    }
     proc.epoll_waits.clear();
     proc.entropy_reads.clear();
     // Prepared executable tokens are exact OFD leases owned by this image,
@@ -12384,7 +12544,7 @@ fn sys_exit_impl(
 /// Exit for a signal's terminating default action, publishing status after
 /// cleanup completes.
 pub fn sys_exit_by_signal(proc: &mut Process, host: &mut dyn HostIO, signum: u32) {
-    sys_exit_by_signal_impl(proc, None, host, signum);
+    sys_exit_by_signal_impl(proc, None, host, signum, None);
 }
 
 pub fn sys_exit_by_signal_with_locks(
@@ -12393,29 +12553,46 @@ pub fn sys_exit_by_signal_with_locks(
     host: &mut dyn HostIO,
     signum: u32,
 ) {
-    sys_exit_by_signal_impl(proc, Some(locks), host, signum);
+    sys_exit_by_signal_impl(proc, Some(locks), host, signum, None);
 }
 
-fn sys_exit_by_signal_impl(
+pub(crate) fn sys_exit_by_signal_impl(
     proc: &mut Process,
     locks: Option<&mut AdvisoryLockManager>,
     host: &mut dyn HostIO,
     signum: u32,
+    trap: Option<wasm_posix_shared::abi::WasmIndirectCallTrap>,
 ) {
     if matches!(proc.state, ProcessState::Exited | ProcessState::Limbo) {
         return;
     }
     cleanup_process_for_exit(proc, locks, host);
     if proc.record_signal_exit(signum) {
-        record_death_by_signal(proc.pid, signum, host);
+        record_death_by_signal(proc.pid, signum, host, trap);
     }
 }
 
 /// Write the kernel log's record of a process dying of a signal. Once per
 /// death, from the one place a signal death is recorded, so it costs nothing
 /// on the syscall path of a process that lives.
-fn record_death_by_signal(pid: u32, signum: u32, host: &mut dyn HostIO) {
+fn record_death_by_signal(
+    pid: u32,
+    signum: u32,
+    host: &mut dyn HostIO,
+    trap: Option<wasm_posix_shared::abi::WasmIndirectCallTrap>,
+) {
     use crate::kmsg::{klog, KlogSite};
+    use wasm_posix_shared::abi::WasmIndirectCallTrap;
+    if let Some(trap) = trap {
+        let cause = match trap {
+            WasmIndirectCallTrap::SignatureMismatch => "signature mismatch",
+            WasmIndirectCallTrap::NullOrSignatureMismatch => "null table entry or signature mismatch",
+        };
+        klog(host, KlogSite::WasmIndirectCallTrap, format_args!(
+            "process {pid} killed by signal {signum} (SIGILL): Wasm indirect call trap ({cause})"
+        ));
+        return;
+    }
     // The exit status keeps the low seven bits; name what the parent will see.
     let signum = signum & 0x7f;
     // SIGPIPE is how every `yes | head` ends. It is left out because of the
@@ -12504,7 +12681,7 @@ fn credit_image_build_sleep_ns(ns: i64) {
 }
 
 /// [`guest_clock_now`] in nanoseconds.
-fn guest_clock_ns(host: &mut dyn HostIO, clock_id: u32) -> Result<i64, Errno> {
+pub(crate) fn guest_clock_ns(host: &mut dyn HostIO, clock_id: u32) -> Result<i64, Errno> {
     let (sec, nsec) = guest_clock_now(host, clock_id)?;
     Ok(sec.saturating_mul(1_000_000_000).saturating_add(nsec))
 }
@@ -12567,6 +12744,15 @@ fn check_utimens_permissions(
     Ok(true)
 }
 
+fn resolve_file_time(seconds: i64, nanos: i64, current: (u64, u32), now: (u64, u32)) -> Result<(u64, u32), Errno> {
+    match nanos {
+        UTIME_OMIT => Ok(current),
+        UTIME_NOW => Ok(now),
+        0..=999_999_999 => Ok((u64::try_from(seconds).map_err(|_| Errno::EINVAL)?, nanos as u32)),
+        _ => Err(Errno::EINVAL),
+    }
+}
+
 /// Set file timestamps. Delegates to host.
 pub fn sys_utimensat(
     proc: &mut Process,
@@ -12574,7 +12760,7 @@ pub fn sys_utimensat(
     dirfd: i32,
     path: &[u8],
     times: Option<&[WasmTimespec; 2]>,
-    _flags: u32,
+    flags: u32,
 ) -> Result<(), Errno> {
     // Default: set both to current time
     let (atime_sec, atime_nsec, mtime_sec, mtime_nsec) = if let Some(ts) = times {
@@ -12599,6 +12785,16 @@ pub fn sys_utimensat(
             }
             return Err(Errno::EPERM);
         }
+        if matches!(ofd.file_type, FileType::Regular | FileType::Directory) && crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
+            let st = crate::rootfs::fstat(ofd.host_handle)?;
+            if !check_utimens_permissions(proc, &st, times)? {
+                return Ok(());
+            }
+            let now = realtime_timestamp(host)?;
+            let accessed = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+            let modified = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
+            return crate::rootfs::futimens(ofd.host_handle, accessed, modified, now);
+        }
         if let Some(pipe_idx) = named_fifo_pipe_idx(proc, dirfd)? {
             let st = sys_fstat(proc, host, dirfd)?;
             if !check_utimens_permissions(proc, &st, times)? {
@@ -12613,30 +12809,10 @@ pub fn sys_utimensat(
                     // A tmpfs/rootfs fifo's times live on its Special(S_IFIFO)
                     // inode, not a host marker; update the inode directly
                     // (host_utimensat would ENOENT on the absent host path).
-                    let (now_sec, now_nsec) = {
-                        let (s, n) = host
-                            .host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
-                        (
-                            u64::try_from(s).map_err(|_| Errno::EINVAL)?,
-                            u32::try_from(n).map_err(|_| Errno::EINVAL)?,
-                        )
-                    };
-                    let resolve = |req_sec: i64, req_nsec: i64, cur_sec: u64, cur_nsec: u32|
-                     -> Result<(u64, u32), Errno> {
-                        match req_nsec {
-                            UTIME_OMIT => Ok((cur_sec, cur_nsec)),
-                            UTIME_NOW => Ok((now_sec, now_nsec)),
-                            0..=999_999_999 => Ok((
-                                u64::try_from(req_sec).map_err(|_| Errno::EINVAL)?,
-                                req_nsec as u32,
-                            )),
-                            _ => Err(Errno::EINVAL),
-                        }
-                    };
-                    let (a_sec, a_nsec) =
-                        resolve(atime_sec, atime_nsec, st.st_atime_sec, st.st_atime_nsec)?;
-                    let (m_sec, m_nsec) =
-                        resolve(mtime_sec, mtime_nsec, st.st_mtime_sec, st.st_mtime_nsec)?;
+                    let now = realtime_timestamp(host)?;
+                    let (now_sec, now_nsec) = now;
+                    let (a_sec, a_nsec) = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+                    let (m_sec, m_nsec) = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
                     if crate::rootfs::claims_path(&live_path) {
                         return crate::rootfs::utimensat(
                             &live_path, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
@@ -12715,45 +12891,27 @@ pub fn sys_utimensat(
         }
     }
 
+    let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
     let resolved = if path.is_empty() && dirfd != wasm_posix_shared::flags::AT_FDCWD {
         let entry = proc.fd_table.get(dirfd)?;
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
         ofd.path.to_vec()
     } else {
-        resolve_at_path(proc, host, dirfd, path, PathResolveOptions::FOLLOW)?.path
+        let options = if nofollow { PathResolveOptions::NOFOLLOW } else { PathResolveOptions::FOLLOW };
+        resolve_at_path(proc, host, dirfd, path, options)?.path
     };
     ensure_host_mutable_namespace_path(&resolved)?;
 
     check_search_path(proc, host, &resolved)?;
-    let st = fs_stat(host, &resolved)?;
+    let st = if nofollow { fs_lstat(host, &resolved)? } else { fs_stat(host, &resolved)? };
     if !check_utimens_permissions(proc, &st, times)? {
         return Ok(());
     }
     if crate::tmpfs::claims_path(&resolved) || crate::rootfs::claims_path(&resolved) {
-        let (now_sec, now_nsec) = {
-            let (s, n) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
-            (
-                u64::try_from(s).map_err(|_| Errno::EINVAL)?,
-                u32::try_from(n).map_err(|_| Errno::EINVAL)?,
-            )
-        };
-        let resolve = |req_sec: i64,
-                       req_nsec: i64,
-                       cur_sec: u64,
-                       cur_nsec: u32|
-         -> Result<(u64, u32), Errno> {
-            match req_nsec {
-                UTIME_OMIT => Ok((cur_sec, cur_nsec)),
-                UTIME_NOW => Ok((now_sec, now_nsec)),
-                0..=999_999_999 => Ok((
-                    u64::try_from(req_sec).map_err(|_| Errno::EINVAL)?,
-                    req_nsec as u32,
-                )),
-                _ => Err(Errno::EINVAL),
-            }
-        };
-        let (a_sec, a_nsec) = resolve(atime_sec, atime_nsec, st.st_atime_sec, st.st_atime_nsec)?;
-        let (m_sec, m_nsec) = resolve(mtime_sec, mtime_nsec, st.st_mtime_sec, st.st_mtime_nsec)?;
+        let now = realtime_timestamp(host)?;
+        let (now_sec, now_nsec) = now;
+        let (a_sec, a_nsec) = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+        let (m_sec, m_nsec) = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
         if crate::rootfs::claims_path(&resolved) {
             return crate::rootfs::utimensat(
                 &resolved, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
@@ -12763,7 +12921,7 @@ pub fn sys_utimensat(
             &resolved, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
         );
     }
-    crate::hostdir::utimensat(host, &resolved, atime_sec, atime_nsec, mtime_sec, mtime_nsec, 0)
+    crate::hostdir::utimensat(host, &resolved, atime_sec, atime_nsec, mtime_sec, mtime_nsec, flags & AT_SYMLINK_NOFOLLOW)
 }
 
 /// `madvise()` advice values Kandelo's `<sys/mman.h>` defines: the five
@@ -12958,6 +13116,14 @@ pub fn sys_mremap(
         }
     }
     let old_end = old_addr.checked_add(aligned_old).ok_or(Errno::EFAULT)?;
+    // A SysV mirror tracks backed bytes only. Growing it would leave part
+    // of the mapping outside the segment.
+    if aligned_new > aligned_old
+        && unsafe { crate::memory::global_shared_mapping_table() }
+            .sysv_overlaps(proc.pid, old_addr as u64, old_end as u64)
+    {
+        return Err(Errno::EOPNOTSUPP);
+    }
     let original = proc.memory.mappings().iter().find(|mapping| {
         mapping.addr <= old_addr && mapping.addr.checked_add(mapping.len).is_some_and(|end| old_end <= end)
     }).cloned().ok_or(Errno::EFAULT)?;
@@ -13014,14 +13180,18 @@ pub fn sys_mremap(
     //
     // A moved subrange can add the destination plus a source fragment.
     proc.memory.reserve_mapping_slots(2)?;
-    let file_offset = original
-        .file_offset
-        .saturating_add((old_addr - original.addr) as u64);
-    let moved = if fixed {
+    let (moved, sysv_edit) = if fixed {
         // Replace whatever was mapped at the destination, as MAP_FIXED does:
         // the same device retirement and kernel shared-mapping cleanup.
         let cleanup = unsafe { crate::memory::global_shared_mapping_table() }
             .stage_cleanup_mappings(proc.pid, new_addr as u64, aligned_new as u64)?;
+        let sysv_edit = unsafe { crate::memory::global_shared_mapping_table() }
+            .prepare_sysv_fixed_remap(
+                proc.pid,
+                old_addr as u64..old_end as u64,
+                new_addr as u64..(new_addr + aligned_new) as u64,
+                &mut SysvVmIo(host),
+            )?;
         let allocation = DeviceMapAllocation::prepare_reporting(
             proc, host, new_addr, aligned_new, original.prot, original.flags | MAP_FIXED,
         )?;
@@ -13032,7 +13202,7 @@ pub fn sys_mremap(
         let moved = allocation.addr;
         allocation.commit(proc, host, false);
         unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
-        moved
+        (moved, sysv_edit)
     } else {
         let moved = proc.memory.mmap_anonymous(
             0, aligned_new, original.prot, original.flags & !MAP_FIXED,
@@ -13041,12 +13211,18 @@ pub fn sys_mremap(
             return Err(Errno::ENOMEM);
         }
         proc.memory.munmap(old_addr, aligned_old)?;
-        moved
+        (moved, None)
     };
-    // A moved file mapping still maps the same object from the offset the old
-    // address mapped.
-    if let Some(file) = original.file {
-        proc.memory.set_mapping_file(moved, file_offset, file);
+    let delta = old_addr - original.addr;
+    proc.memory.preserve_remapped_backing(moved, original, delta);
+    commit_sysv_unmap(proc, sysv_edit);
+    if fixed && proc.shm_mapping_at(moved).is_none() {
+        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
+        if mappings.rebase_moved_sysv_attachment(
+            proc.pid, old_addr as u64, (moved + aligned_new) as u64, moved as u64,
+        ) {
+            proc.rebase_shm_mapping(old_addr, moved);
+        }
     }
     Ok(moved)
 }
@@ -13176,15 +13352,25 @@ pub fn sys_mmap(
     offset: i64,
 ) -> Result<usize, Errno> {
     validate_ordinary_memory_mutation(proc)?;
-    let cleanup = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
+    let (cleanup, sysv_edit) = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
         let aligned = len.checked_add(0xFFFF).ok_or(Errno::EINVAL)? & !0xFFFF;
-        Some(unsafe { crate::memory::global_shared_mapping_table() }.stage_cleanup_mappings(proc.pid, addr as u64, aligned as u64)?)
-    } else { None };
+        let table = unsafe { crate::memory::global_shared_mapping_table() };
+        let cleanup = table.stage_cleanup_mappings(proc.pid, addr as u64, aligned as u64)?;
+        let sysv_edit = if addr & 0xFFFF == 0 {
+            table.prepare_sysv_unmap(proc.pid, addr as u64, aligned as u64, &mut SysvVmIo(host))?
+        } else {
+            None
+        };
+        (Some(cleanup), sysv_edit)
+    } else {
+        (None, None)
+    };
     let result = sys_mmap_prepared(proc, host, addr, len, prot, flags, fd, offset);
     if result.is_ok() {
         if let Some(cleanup) = cleanup {
             unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
         }
+        commit_sysv_unmap(proc, sysv_edit);
     }
     result
 }
@@ -13199,18 +13385,16 @@ fn sys_mmap_prepared(
     fd: i32,
     offset: i64,
 ) -> Result<usize, Errno> {
+    let file = if flags & MAP_ANONYMOUS == 0 {
+        let file = mapping_file_for_fd(proc, host, fd, flags & wasm_posix_shared::mmap::MAP_SHARED != 0)?;
+        Some(alloc::rc::Rc::try_new(file).map_err(|_| Errno::ENOMEM)?)
+    } else {
+        None
+    };
     let mapped = mmap_region(proc, host, addr, len, prot, flags, fd, offset)?;
-    if flags & MAP_ANONYMOUS == 0 {
-        // Record what the new mapping maps while the descriptor still names
-        // it; /proc/<pid>/maps reports it after the descriptor is closed.
-        if let Some(file) = mapping_file_for_fd(proc, host, fd) {
-            // The offset column is the one the caller passed, as Linux
-            // reports `vm_pgoff`: a file offset, or the fake offset
-            // DRM_IOCTL_MODE_MAP_DUMB handed out for a dumb buffer.
-            let file_offset = u64::try_from(offset).unwrap_or(0);
-            proc.memory
-                .set_mapping_file(mapped, file_offset, alloc::rc::Rc::new(file));
-        }
+    if let Some(file) = file {
+        let file_offset = u64::try_from(offset).unwrap_or(0);
+        proc.memory.set_mapping_file(mapped, file_offset, file);
     }
     Ok(mapped)
 }
@@ -13224,26 +13408,39 @@ fn mapping_file_for_fd(
     proc: &Process,
     host: &mut dyn HostIO,
     fd: i32,
-) -> Option<crate::memory::MappingFile> {
-    let index = proc.fd_table.get(fd).ok()?.ofd_ref.0;
-    mapping_file_for_ofd(proc, host, index)
-}
-
-fn mapping_file_for_ofd(proc:&Process,host:&mut dyn HostIO,index:usize)->Option<crate::memory::MappingFile> {
-    let ofd = proc.ofd_table.get(index)?;
-    let name = if ofd.file_type == FileType::MemFd {
-        let mut name = Vec::with_capacity(ofd.path.len() + 11);
+    shared: bool,
+) -> Result<crate::memory::MappingFile, Errno> {
+    let index = proc.fd_table.get(fd)?.ofd_ref.0;
+    let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
+    let mut name = Vec::new();
+    let extra = if ofd.file_type == FileType::MemFd { 11 } else { 0 };
+    name.try_reserve_exact(ofd.path.len().checked_add(extra).ok_or(Errno::ENOMEM)?)
+        .map_err(|_| Errno::ENOMEM)?;
+    if ofd.file_type == FileType::MemFd {
         name.push(b'/');
         name.extend_from_slice(&ofd.path);
         name.extend_from_slice(b" (deleted)");
-        name
     } else {
-        ofd.path.to_vec()
-    };
-    let (dev, ino) = fstat_ofd(proc, host, index)
+        name.extend_from_slice(&ofd.path);
+    }
+    let stat = fstat_ofd(proc, host, index).ok();
+    let (dev, ino) = stat.as_ref()
         .map(|st| (st.st_dev, st.st_ino))
         .unwrap_or((0, 0));
-    Some(crate::memory::MappingFile { dev, ino, name, private_source: None, group_shared: None })
+    let psync_backing = if shared && stat.is_some_and(|st| st.st_mode & S_IFMT == S_IFREG) {
+        use crate::memory::PsyncFileBacking;
+        if let Some(handle) = crate::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle) {
+            crate::kernel_file_mapping::inode_generation(handle)
+                .map(|generation| PsyncFileBacking::Kernel { generation })
+        } else if ofd.file_type == FileType::Regular && ofd.host_handle >= 0 {
+            Some(PsyncFileBacking::Host(crate::private_mapping::Source::retain_host_inode(ofd.host_handle)?))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(crate::memory::MappingFile { dev, ino, name, private_source: None, group_shared: None, psync_backing })
 }
 
 /// Reserve the address range for `sys_mmap` and bind any device to it.
@@ -13485,8 +13682,8 @@ fn mmap_region_for_ofd(
             && crate::rootfs::is_rootfs_file_handle(ofd.host_handle)
         {
             crate::rootfs::prefetch_range(ofd.host_handle, offset, len, |req, b| match req {
-                crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                    host.fetch_deferred(&uri, b, offset)
+                crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                    host.fetch_deferred(&uri, b, offset, size)
                 }
                 crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                     host.discard_deferred(&uri);
@@ -13877,13 +14074,61 @@ pub fn sys_munmap(
     proc.memory.prepare_munmap(addr, aligned_len)?;
     let cleanup = unsafe { crate::memory::global_shared_mapping_table() }
         .stage_cleanup_mappings(proc.pid, addr as u64, aligned_len as u64)?;
+    let sysv_edit = unsafe { crate::memory::global_shared_mapping_table() }
+        .prepare_sysv_unmap(proc.pid, addr as u64, aligned_len as u64, &mut SysvVmIo(host))?;
     DeviceUnmapPlan::prepare(proc, addr, aligned_len)?.commit(proc, host);
 
     // Linux munmap succeeds (returns 0) even if no mappings overlap the range,
     // as long as the address is valid and page-aligned.
     proc.memory.munmap(addr, aligned_len)?;
     unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
+    commit_sysv_unmap(proc, sysv_edit);
     Ok(())
+}
+
+/// Detach the remaining fragments of an exact SysV attachment.
+pub fn sys_shmdt(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> Result<(), Errno> {
+    let table = unsafe { crate::memory::global_shared_mapping_table() };
+    let edit = table.prepare_sysv_detach(proc.pid, addr as u64, &mut SysvVmIo(host))?;
+    proc.memory.unmap_sysv_fragments(&edit)?;
+    commit_sysv_unmap(proc, Some(edit));
+    Ok(())
+}
+
+fn commit_sysv_unmap(proc: &mut Process, edit: Option<crate::memory::SysvUnmap>) {
+    if let Some(edit) = edit {
+        let ipc = unsafe { crate::ipc::global_ipc_table() };
+        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
+        mappings.commit_sysv_unmap(proc.pid, edit, |attachment, shmid| {
+            let record = proc.remove_shm_mapping(attachment as usize)
+                .expect("live SysV mirror has an attachment record");
+            assert_eq!(record.shmid, shmid);
+            ipc.shmdt(shmid, proc.pid).expect("live SysV attachment has a segment");
+        });
+    }
+}
+
+struct SysvVmIo<'a>(&'a mut dyn HostIO);
+
+impl crate::memory::SysvMappingIo for SysvVmIo<'_> {
+    fn read_sysv_process(&mut self, pid: u32, addr: u64, len: usize) -> Result<crate::IoBuffer<u8>, Errno> {
+        self.0.proc_read_bytes_owned(pid, addr, len)
+    }
+
+    fn write_sysv_process(&mut self, pid: u32, addr: u64, src: &[u8]) -> Result<(), Errno> {
+        if self.0.proc_write_bytes(pid as i32, addr, src) != 0 {
+            return Err(Errno::EIO);
+        }
+        Ok(())
+    }
+
+    fn read_sysv_segment(&mut self, seg_id: i32, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        unsafe { crate::ipc::global_ipc_table() }.read_mapping_bytes(seg_id, offset, dst)
+    }
+
+    fn write_sysv_segment(&mut self, seg_id: i32, offset: u64, src: &[u8]) -> Result<(), Errno> {
+        unsafe { crate::ipc::global_ipc_table() }.write_mapping_bytes(seg_id, offset, src)
+    }
 }
 
 /// brk -- set/get the program break.
@@ -18518,6 +18763,10 @@ fn poll_check_depth(
                         revents |= POLLOUT;
                     }
                 } else if ofd.file_type == FileType::CharDevice
+                    && VirtualDevice::from_host_handle(ofd.host_handle) == Some(VirtualDevice::FsEvents)
+                {
+                    if pollfd.events & POLLIN != 0 && crate::vfs_events::readable(ofd.ofd_id) { revents |= POLLIN; }
+                } else if ofd.file_type == FileType::CharDevice
                     && VirtualDevice::from_host_handle(ofd.host_handle) == Some(VirtualDevice::Kmsg)
                 {
                     // Readable while a record, or the news that the reader was
@@ -18959,6 +19208,13 @@ pub fn sys_gettimeofday(_proc: &mut Process, host: &mut dyn HostIO) -> Result<(i
     Ok((sec, usec))
 }
 
+fn directory_description_path(ofd: &crate::ofd::OpenFileDesc) -> Result<crate::ofd::OfdPath, Errno> {
+    if ofd.file_type == FileType::Directory && crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
+        return crate::rootfs::directory_handle_path(ofd.host_handle);
+    }
+    Ok(ofd.path.clone())
+}
+
 /// Resolve a path relative to a directory fd through the global namespace.
 /// Absolute paths ignore `dirfd`; relative paths use either cwd or the
 /// canonical path captured by the directory OFD.
@@ -18983,7 +19239,7 @@ fn resolve_at_path(
     if ofd.file_type != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
-    let base = ofd.path.clone();
+    let base = directory_description_path(ofd)?;
 
     resolve_namespace_path_from(proc, host, path, &base, options)
 }
@@ -19024,6 +19280,7 @@ pub fn sys_openat(
             return Err(Errno::ELOOP);
         }
     }
+    let searched_for_missing_name = resolved_entry.searched_ancestors && resolved_entry.stat.is_none();
     let resolved = resolved_entry.path;
 
     // /dev/fd/N and /dev/stdin|stdout|stderr — dup an existing fd
@@ -19137,7 +19394,7 @@ pub fn sys_openat(
 
     // Procfs (/proc/...) — in-kernel virtual filesystem
     if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags);
+        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -19200,11 +19457,12 @@ pub fn sys_openat(
     // reads or deferred fetches, via the read path). Permission checks are host-free
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
-        check_open_permissions(proc, host, &resolved, oflags)?;
+        let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
+        check_resolved_rootfs_open(proc, host, &resolved, oflags, creating)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
-        if crate::rootfs::is_dir(&resolved) {
+        if !creating && crate::rootfs::is_dir(&resolved) {
             if oflags & O_ACCMODE != O_RDONLY {
                 return Err(Errno::EISDIR);
             }
@@ -19250,7 +19508,12 @@ pub fn sys_fstatat(
     } else {
         PathResolveOptions::FOLLOW
     };
-    let resolved = resolve_at_path(proc, host, dirfd, path, options)?.path;
+    let request = if dirfd == AT_FDCWD || path.starts_with(b"/") { stat_result_cache::Request::new(proc, path, flags & AT_SYMLINK_NOFOLLOW == 0) } else { None };
+    if let Some(hit) = request.as_ref().and_then(stat_result_cache::Request::lookup) {
+        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, hit);
+        return Ok(hit);
+    }
+    let ResolvedNamespacePath { path: resolved, stat, searched_ancestors } = resolve_at_path(proc, host, dirfd, path, options)?;
     if let Some(dev) = match_virtual_device(&resolved) {
         return Ok(virtual_device_stat(
             dev,
@@ -19296,6 +19559,15 @@ pub fn sys_fstatat(
     }
     // VFS is the source of truth for ownership: host_stat / host_lstat
     // already return the real uid/gid, so just propagate.
+    // All virtual final-name handlers have run. The ordinary rootfs is
+    // owned by this kernel, so its record and checked ancestry are still live.
+    if searched_ancestors && crate::rootfs::claims_path(&resolved) {
+        let metadata = stat.ok_or(Errno::ENOENT)?;
+        if request.is_some_and(|request| request.remember(&resolved, metadata)) {
+            stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, metadata);
+        }
+        return Ok(metadata);
+    }
     check_search_path(proc, host, &resolved)?;
     if flags & AT_SYMLINK_NOFOLLOW != 0 {
         fs_lstat(host, &resolved)
@@ -19316,7 +19588,8 @@ pub fn sys_unlinkat(
 ) -> Result<(), Errno> {
     use wasm_posix_shared::flags::AT_REMOVEDIR;
 
-    let resolved = resolve_at_path(proc, host, dirfd, path, PathResolveOptions::NOFOLLOW)?.path;
+    let resolution = resolve_at_path(proc, host, dirfd, path, PathResolveOptions::NOFOLLOW)?;
+    let resolved = resolution.path.as_slice();
 
     // `unlinkat` is `unlink` and `rmdir` under one name, differing only in how
     // the target is named, so each branch must reach exactly the filesystems
@@ -19325,69 +19598,69 @@ pub fn sys_unlinkat(
     // fallback but a lookup in a filesystem that does not contain the file.
     if flags & AT_REMOVEDIR != 0 {
         // Mirrors `sys_rmdir`.
-        if crate::tmpfs::claims_path(&resolved) {
-            check_may_delete(proc, host, &resolved)?;
-            return tmpfs_rmdir(&resolved);
+        if crate::tmpfs::claims_path(resolved) {
+            check_may_delete(proc, host, resolved)?;
+            return tmpfs_rmdir(resolved);
         }
-        if crate::rootfs::claims_path(&resolved) {
-            check_may_delete(proc, host, &resolved)?;
-            return crate::rootfs::rmdir(&resolved);
+        if crate::rootfs::claims_path(resolved) {
+            check_resolved_rootfs_delete(proc, host, &resolution)?;
+            return crate::rootfs::rmdir(resolved);
         }
-        ensure_host_mutable_namespace_path(&resolved)?;
-        check_parent_writable(proc, host, &resolved)?;
-        check_sticky_child(proc, host, &resolved)?;
-        return crate::hostdir::rmdir(host, &resolved);
+        ensure_host_mutable_namespace_path(resolved)?;
+        check_parent_writable(proc, host, resolved)?;
+        check_sticky_child(proc, host, resolved)?;
+        return crate::hostdir::rmdir(host, resolved);
     }
 
     // Mirrors `sys_unlink`: a fifo lives in the fifo/pipe table rather than the
     // owning filesystem's inode store, and a bound AF_UNIX socket node also has
     // a path-keyed registry entry, so both are dropped before the node is.
-    if crate::tmpfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    if crate::tmpfs::claims_path(resolved) {
+        check_may_delete(proc, host, resolved)?;
+        if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
-        crate::exchange::policy::check_remove(&resolved)?;
+        crate::exchange::policy::check_remove(resolved)?;
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
         }
-        return tmpfs_unlink(&resolved);
+        return tmpfs_unlink(resolved);
     }
-    if crate::rootfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    if crate::rootfs::claims_path(resolved) {
+        check_resolved_rootfs_delete(proc, host, &resolution)?;
+        if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
         }
-        return crate::rootfs::unlink(&resolved);
+        return crate::rootfs::unlink(resolved);
     }
 
-    if let Some(result) = unlink_devfs_socket_name(proc, &resolved) {
+    if let Some(result) = unlink_devfs_socket_name(proc, resolved) {
         return result;
     }
-    ensure_host_mutable_namespace_path(&resolved)?;
-    check_parent_writable(proc, host, &resolved)?;
-    check_sticky_child(proc, host, &resolved)?;
-    if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    ensure_host_mutable_namespace_path(resolved)?;
+    check_parent_writable(proc, host, resolved)?;
+    check_sticky_child(proc, host, resolved)?;
+    if let Some(result) = unlink_fifo_marker(host, resolved) {
         return result;
     }
     // AF_UNIX bind() creates a host inode; remove both the registry
     // entry and the inode. (Same as sys_unlink.)
     {
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
-            match crate::hostdir::unlink(host, &resolved) {
+            match crate::hostdir::unlink(host, resolved) {
                 Ok(()) | Err(Errno::ENOENT) => return Ok(()),
                 Err(e) => return Err(e),
             }
         }
     }
-    unlink_host_entry(host, &resolved)
+    unlink_host_entry(host, resolved)
 }
 
 /// mkdirat -- mkdir relative to directory fd.
@@ -22643,7 +22916,7 @@ pub fn sys_ftruncate(
         }
         tmpfs_stamp_now(host)?;
         return crate::rootfs::truncate_handle(host_handle, length, |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
                 Ok(0)
@@ -22738,6 +23011,7 @@ pub fn sys_fsync(proc: &mut Process, host: &mut dyn HostIO, fd: i32) -> Result<(
                 return Ok(());
             }
             if crate::rootfs::is_rootfs_file_handle(ofd.host_handle)
+                || crate::rootfs::is_rootfs_dir_handle(ofd.host_handle)
                 || ofd.host_handle == crate::rootfs::ROOTFS_DIR_SENTINEL
             {
                 return crate::rootfs::sync_persistence();
@@ -23129,8 +23403,12 @@ pub fn sys_vector_io(
     pointer_width: u8,
     kind: VectorIoKind,
 ) -> Result<GuestIoOutcome, Errno> {
-    // Reject a descriptor that cannot carry I/O before reading caller memory,
-    // so a zero-length vector on a closed or path-only fd still fails.
+    // Use the scalar positioned-I/O error order before reading caller
+    // memory: fd validity, offset, then access mode.
+    if matches!(kind, VectorIoKind::Pread { offset } | VectorIoKind::Pwrite { offset } if offset < 0) {
+        require_io_fd(proc, fd)?;
+        return Err(Errno::EINVAL);
+    }
     let index = require_io_fd_access(proc, fd, kind.is_write())?;
     let entropy = kind == VectorIoKind::Read && crate::entropy_read::EntropyRead::is_device(proc, index)?;
     let operation = BlockingRetryOperation::from_syscall(syscall_nr)?;
@@ -24651,6 +24929,155 @@ mod tests {
                 .iter()
                 .all(|path| !is_procfs_namespace_path(path) && !is_devfs_namespace_path(path))
         );
+    }
+
+    #[cfg(not(feature = "vfs-events"))]
+    #[test]
+    fn vfs_watch_device_absent_without_provider() {
+        assert!(match_virtual_device(b"/dev/kandelo/fs-events").is_none());
+        assert!(VirtualDevice::from_host_handle(-15).is_none());
+    }
+
+    #[cfg(feature = "vfs-events")]
+    #[test]
+    fn vfs_watch_rootfs_reports_overflow_and_preserves_target_identity() {
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        sys_mkdir(&mut proc, &mut host, b"/original", 0o700).unwrap();
+        let dir = sys_open(&mut proc, &mut host, b"/original", O_RDONLY | O_DIRECTORY, 0).unwrap();
+        sys_rename(&mut proc, &mut host, b"/original", b"/moved").unwrap();
+        sys_mkdir(&mut proc, &mut host, b"/original", 0o700).unwrap();
+        let fd = sys_open(&mut proc, &mut host, b"/dev/kandelo/fs-events", O_RDWR | O_NONBLOCK, 0).unwrap();
+        let write_only = sys_open(&mut proc, &mut host, b"/original/other", O_CREAT | O_WRONLY, 0o600).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, fd, &write_only.to_le_bytes()), Err(Errno::EBADF));
+        sys_write(&mut proc, &mut host, fd, &dir.to_le_bytes()).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, fd, &dir.to_le_bytes()), Err(Errno::EBUSY));
+        sys_write(&mut proc, &mut host, write_only, b"ignored").unwrap();
+        let mut buf = [0u8; 256];
+        assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Err(Errno::EAGAIN));
+        for i in 0..64 {
+            sys_mkdir(&mut proc, &mut host, format!("/moved/child{i}").as_bytes(), 0o700).unwrap();
+        }
+        let mut polls = [WasmPollFd { fd, events: POLLIN, revents: 0 }];
+        assert_eq!(sys_poll(&mut proc, &mut host, &mut polls, 0), Ok(1));
+        assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Ok(1));
+        assert_eq!(buf[0], 3);
+        assert_eq!(sys_poll(&mut proc, &mut host, &mut polls, 0), Ok(0));
+        sys_mkdir(&mut proc, &mut host, b"/moved/visible", 0o700).unwrap();
+        let n = sys_read(&mut proc, &mut host, fd, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"\x01visible");
+        for fd in [fd, dir, write_only] { sys_close(&mut proc, &mut host, fd).unwrap(); }
+    }
+
+    #[cfg(feature = "vfs-events")]
+    #[test]
+    fn vfs_watch_tracks_actual_names_and_independent_open_descriptions() {
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let dir = b"/tmp/watch-contract";
+        let path = b"/tmp/watch-contract/entry";
+        let renamed = b"/tmp/watch-contract/renamed";
+        let device = b"/dev/kandelo/fs-events";
+        sys_mkdir(&mut proc, &mut host, dir, 0o700).unwrap();
+        let directory = sys_open(&mut proc, &mut host, dir, O_RDONLY | O_DIRECTORY, 0).unwrap();
+        let first = sys_open(&mut proc, &mut host, device, O_RDWR | O_NONBLOCK, 0).unwrap();
+        let second = sys_open(&mut proc, &mut host, device, O_RDWR | O_NONBLOCK, 0).unwrap();
+        let alias = sys_dup(&mut proc, first).unwrap();
+        for fd in [first, second] {
+            assert_eq!(sys_write(&mut proc, &mut host, fd, &directory.to_le_bytes()), Ok(4));
+        }
+        sys_close(&mut proc, &mut host, first).unwrap();
+        let file = sys_open(&mut proc, &mut host, path, O_RDWR | O_CREAT, 0o600).unwrap();
+        sys_write(&mut proc, &mut host, file, b"content").unwrap();
+        sys_rename(&mut proc, &mut host, path, renamed).unwrap();
+        sys_write(&mut proc, &mut host, file, b"more").unwrap();
+        let mut buf = [0u8; 256];
+        for fd in [second, alias] {
+            assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf[..1]), Err(Errno::EINVAL));
+            for expected in [b"\x01entry".as_slice(), b"\x02entry", b"\x01entry", b"\x01renamed", b"\x02renamed"] {
+                let n = sys_read(&mut proc, &mut host, fd, &mut buf).unwrap();
+                assert_eq!(&buf[..n], expected);
+            }
+            assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Err(Errno::EAGAIN));
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
+        sys_close(&mut proc, &mut host, file).unwrap();
+        sys_close(&mut proc, &mut host, directory).unwrap();
+        sys_unlink(&mut proc, &mut host, renamed).unwrap();
+        sys_rmdir(&mut proc, &mut host, dir).unwrap();
+    }
+
+    #[cfg(feature = "vfs-events")]
+    #[test]
+    fn vfs_watch_index_follows_hard_links_and_rename_replacements() {
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+
+        for prefix in ["", "/tmp"] {
+            let dir = format!("{prefix}/indexed-watch");
+            let child = |name| format!("{dir}/{name}");
+            let source = format!("{prefix}/index-write-source");
+            let replacement = format!("{prefix}/index-write-replacement");
+            sys_mkdir(&mut proc, &mut host, dir.as_bytes(), 0o700).unwrap();
+            let dir_fd = sys_open(&mut proc, &mut host, dir.as_bytes(), O_RDONLY | O_DIRECTORY, 0).unwrap();
+            let file = sys_open(&mut proc, &mut host, source.as_bytes(), O_CREAT | O_RDWR, 0o600).unwrap();
+            let replacement_fd = sys_open(&mut proc, &mut host, replacement.as_bytes(), O_CREAT | O_RDWR, 0o600).unwrap();
+            let overwritten_fd = sys_open(&mut proc, &mut host, child("replace").as_bytes(), O_CREAT | O_RDWR, 0o600).unwrap();
+            // Create in reverse order so the index proves it preserves name order.
+            for name in ["z", "a"] {
+                sys_link(&mut proc, &mut host, source.as_bytes(), child(name).as_bytes()).unwrap();
+            }
+            let mut open_watch = || {
+                let fd = sys_open(&mut proc, &mut host, b"/dev/kandelo/fs-events", O_RDWR | O_NONBLOCK, 0).unwrap();
+                assert_eq!(sys_write(&mut proc, &mut host, fd, &dir_fd.to_le_bytes()), Ok(4));
+                fd
+            };
+            let first = open_watch();
+            let second = open_watch();
+
+            fn expect_events(proc: &mut Process, host: &mut MockHostIO, fd: i32, expected: &[&[u8]]) {
+                let mut buffer = [0; 256];
+                for event in expected {
+                    let len = sys_read(proc, host, fd, &mut buffer).unwrap();
+                    assert_eq!(&buffer[..len], *event);
+                }
+                assert_eq!(sys_read(proc, host, fd, &mut buffer), Err(Errno::EAGAIN));
+            }
+
+            sys_write(&mut proc, &mut host, file, b"warm the directory index").unwrap();
+            for fd in [first, second] {
+                expect_events(&mut proc, &mut host, fd, &[b"\x02a", b"\x02z"]);
+            }
+            sys_close(&mut proc, &mut host, first).unwrap();
+            sys_unlink(&mut proc, &mut host, child("a").as_bytes()).unwrap();
+            sys_write(&mut proc, &mut host, file, b"one watched alias remains").unwrap();
+            sys_write(&mut proc, &mut host, overwritten_fd, b"before replacement").unwrap();
+            expect_events(&mut proc, &mut host, second, &[b"\x01a", b"\x02z", b"\x02replace"]);
+
+            sys_rename(&mut proc, &mut host, replacement.as_bytes(), child("replace").as_bytes()).unwrap();
+            sys_write(&mut proc, &mut host, overwritten_fd, b"unlinked inode").unwrap();
+            sys_write(&mut proc, &mut host, replacement_fd, b"replacement inode").unwrap();
+            expect_events(&mut proc, &mut host, second, &[b"\x01replace", b"\x02replace"]);
+
+            sys_unlink(&mut proc, &mut host, child("z").as_bytes()).unwrap();
+            sys_write(&mut proc, &mut host, file, b"no remaining watched aliases").unwrap();
+            expect_events(&mut proc, &mut host, second, &[b"\x01z"]);
+            for fd in [second, file, replacement_fd, overwritten_fd, dir_fd] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+            for path in [source, child("replace")] {
+                assert_eq!(sys_unlink(&mut proc, &mut host, path.as_bytes()), Ok(()), "cleanup {path}");
+            }
+            sys_rmdir(&mut proc, &mut host, dir.as_bytes()).unwrap();
+        }
     }
 
     #[test]
@@ -26798,7 +27225,7 @@ mod tests {
             })
         }
 
-        fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+        fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64, _size: u64) -> Result<usize, Errno> {
             // The fixtures key their blobs by id, so this host resolves the
             // address back to one — which is exactly the table the real host no
             // longer keeps, kept here because a TEST host is allowed to be a
@@ -33655,6 +34082,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::Stat(PARENT),
             b"/proc/self/stat".to_vec(),
             0,
+            None,
         )
         .unwrap();
         let backing_idx = descriptor_backing_idx(table.get(PARENT).unwrap(), inherited_fd);
@@ -33716,6 +34144,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::Stat(spawn_child),
             b"/proc/self/stat".to_vec(),
             0,
+            None,
         )
         .unwrap();
         assert_ne!(
@@ -33834,6 +34263,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::Stat(PARENT),
             b"/proc/self/stat".to_vec(),
             O_CLOEXEC,
+            None,
         )
         .unwrap();
         let tracked = [
@@ -36134,6 +36564,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::FdInfo(88, first),
             alloc::format!("/proc/88/fdinfo/{first}").into_bytes(),
             O_RDONLY,
+            None,
         )
         .unwrap();
         let second_info = crate::procfs::procfs_open(
@@ -36141,6 +36572,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::FdInfo(88, second),
             alloc::format!("/proc/88/fdinfo/{second}").into_bytes(),
             O_RDONLY,
+            None,
         )
         .unwrap();
         let file_id = |proc: &Process, fd| {
@@ -41875,7 +42307,7 @@ mod tests {
                 &mut proc,
                 &mut host,
                 extended_syscalls::SYS_PREADV,
-                read_fd,
+                write_fd,
                 empty,
                 VectorIoKind::Pread { offset: -1 },
             ),
@@ -41886,7 +42318,7 @@ mod tests {
                 &mut proc,
                 &mut host,
                 extended_syscalls::SYS_PWRITEV,
-                write_fd,
+                read_fd,
                 empty,
                 VectorIoKind::Pwrite { offset: -1 },
             ),
@@ -52890,13 +53322,99 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
+    fn psync_anonymous_keys_follow_split_and_move_but_not_replacement() {
+        use wasm_posix_shared::mmap::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let page = 0x10000;
+        let flags = MAP_SHARED | MAP_ANONYMOUS;
+        let prot = PROT_READ | PROT_WRITE;
+        let base = sys_mmap(&mut proc, &mut host, 0, 3 * page, prot, flags, -1, 0).unwrap();
+        let tail = base + 2 * page;
+        let key = proc.memory.psync_mapping_key(tail + 8);
+        assert!(matches!(key, crate::memory::PsyncKey::Anonymous { offset, .. } if offset == (2 * page + 8) as u64));
+        sys_munmap(&mut proc, &mut host, base + page, page).unwrap();
+        assert_eq!(proc.memory.psync_mapping_key(tail + 8), key);
+
+        let moved = sys_mremap(&mut proc, &mut host, tail, page, page, 3, base + 4 * page).unwrap();
+        assert_eq!(proc.memory.psync_mapping_key(moved + 8), key);
+        assert_ne!(proc.memory.psync_mapping_key(tail + 8), key);
+        sys_mmap(&mut proc, &mut host, moved, page, prot, flags | MAP_FIXED, -1, 0).unwrap();
+        assert_ne!(proc.memory.psync_mapping_key(moved + 8), key);
+    }
+
+    #[test]
+    fn psync_kernel_file_keys_follow_offsets_and_survive_descriptor_close() {
+        use wasm_posix_shared::mmap::*;
+
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/tmp/psync-file-keys", O_CREAT | O_RDWR, 0o600).unwrap();
+        let page = 0x10000;
+        let prot = PROT_READ | PROT_WRITE;
+        let a = sys_mmap(&mut proc, &mut host, 0, 2 * page, prot, MAP_SHARED, fd, 0).unwrap();
+        let b = sys_mmap(&mut proc, &mut host, 0, page, prot, MAP_SHARED, fd, page as i64).unwrap();
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        let key = proc.memory.psync_mapping_key(a + page + 8);
+        assert!(matches!(key, crate::memory::PsyncKey::File { offset, .. } if offset == (page + 8) as u64));
+        assert_eq!(proc.memory.psync_mapping_key(b + 8), key);
+        assert_ne!(proc.memory.psync_mapping_key(a + 8), key);
+    }
+
+    #[test]
+    fn psync_host_identity_hold_survives_close_and_unmap() {
+        use wasm_posix_shared::mmap::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/psync-mounted-file", O_CREAT | O_RDWR, 0o600).unwrap();
+        let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        let handle = proc.ofd_table.get(index).unwrap().host_handle;
+        let page = 0x10000;
+        let addr = sys_mmap(&mut proc, &mut host, 0, page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0).unwrap();
+        let file = proc.memory.mappings()[0].file.as_ref().unwrap();
+        let Some(crate::memory::PsyncFileBacking::Host(inode)) = &file.psync_backing else {
+            panic!("host mapping did not retain its native inode");
+        };
+        let inode = inode.clone();
+        assert!(matches!(proc.memory.psync_mapping_key(addr), crate::memory::PsyncKey::HostFile { .. }));
+
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        assert!(!host.closed_handles.contains(&handle));
+        sys_munmap(&mut proc, &mut host, addr, page).unwrap();
+        crate::private_mapping::drain_releases(&mut host).unwrap();
+        assert!(!host.closed_handles.contains(&handle));
+        drop(inode);
+        crate::private_mapping::drain_releases(&mut host).unwrap();
+        assert_eq!(host.closed_handles.iter().filter(|&&closed| closed == handle).count(), 1);
+    }
+
+    #[test]
+    fn psync_exec_replaces_private_identity_and_discards_mappings() {
+        use wasm_posix_shared::mmap::*;
+
+        let mut proc = Process::new(1);
+        proc.psync_admitted = true;
+        let mut host = MockHostIO::new();
+        let shared = proc.memory.mmap_anonymous(0, 0x10000, PROT_READ, MAP_SHARED | MAP_ANONYMOUS);
+        let private = proc.memory.psync_mapping_key(0x20000);
+        let shared_key = proc.memory.psync_mapping_key(shared);
+        commit_exec_state(&mut proc, &mut host, 1).unwrap();
+        assert!(!proc.psync_admitted);
+        assert_ne!(proc.memory.psync_mapping_key(0x20000), private);
+        assert_ne!(proc.memory.psync_mapping_key(shared), shared_key);
+    }
+
+    #[test]
     fn test_mremap_does_not_grow_a_private_file_mapping() {
         use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ};
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let page = 0x10000;
         let addr = proc.memory.mmap_anonymous(0, 2 * page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS);
-        let file = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None });
+        let file = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None, psync_backing: None });
         assert!(proc.memory.set_mapping_file(addr, 0, file));
         assert_eq!(sys_mremap(&mut proc, &mut host, addr, 2 * page, 3 * page, 1, 0), Err(Errno::EFAULT));
         assert_eq!(proc.memory.mappings()[0].len, 2 * page);
@@ -52947,7 +53465,7 @@ impl HostIO for RelSymlinkMock {
         let shared = proc.memory.mmap_anonymous(3 * page, page, rw, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED);
         let file = proc.memory.mmap_anonymous(4 * page, page, rw, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED);
         assert_eq!((private, shared, file), (page, 3 * page, 4 * page));
-        let name = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None });
+        let name = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None, psync_backing: None });
         assert!(proc.memory.set_mapping_file(file, 0, name));
 
         // A private file mapping cannot be reread: refused, nothing changes.
@@ -66462,6 +66980,45 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
+    fn exec_installs_psync_admission_only_after_preparing_the_new_head() {
+        let image = wat::parse_str(r#"(module
+            (import "kandelo.psync.v1" "__kandelo_psync_v1"
+                (func (param i32 i32 i32) (result i32)))
+            (memory 1))"#).unwrap();
+        let mut proc = Process::new(77);
+        let pid = proc.pid;
+        let mut locks = AdvisoryLockManager::new();
+        let mut host = MockHostIO::new();
+        host.freeze_exec_handles = true;
+        proc.admit_psync().unwrap();
+        let old_head = proc.psync_head(pid).unwrap().clone();
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/psync", &image);
+        {
+            let _budget = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
+            assert_eq!(crate::exec_target::commit_process(
+                &mut proc, &mut locks, &mut host, pid, pid, target,
+            ), Err(Errno::ENOMEM));
+        }
+        assert_eq!(proc.exec_generation, 0);
+        assert!(proc.psync_admitted);
+        assert_eq!(proc.psync_head(pid), Some(&old_head));
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/psync", &image);
+        crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
+            .unwrap();
+        assert_eq!(proc.exec_generation, 1);
+        assert!(proc.psync_admitted);
+        assert_ne!(proc.psync_head(pid).unwrap(), &old_head);
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/plain", WASM32_IMAGE);
+        crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
+            .unwrap();
+        assert!(!proc.psync_admitted);
+        assert!(proc.psync_head(pid).is_none());
+    }
+
+    #[test]
     fn a_failed_exec_leaves_the_running_image_pointer_width_alone() {
         // A commit that is refused must not have moved the width: the image
         // that is still running is the one whose data model applies.
@@ -71011,4 +71568,29 @@ impl HostIO for RelSymlinkMock {
             );
         }
     }
+}
+
+mod stat_result_cache;
+pub mod stat_lease;
+
+pub(crate) fn reset_stat_results() { stat_result_cache::reset(); }
+
+// The same routing sources as namespace_lstat_raw and the final stat
+// handlers. Check dynamic exact-name providers at every cache hit.
+fn ordinary_stat_result_path(path: &[u8]) -> bool {
+    if is_procfs_namespace_path(path) || is_devfs_namespace_path(path)
+        || crate::sysfs::is_namespace_path(path)
+        || !crate::rootfs::claims_path(path) || !crate::rootfs::claims_path(b"/")
+        || unsafe { crate::unix_socket::global_unix_socket_registry() }.contains(path)
+    {
+        return false;
+    }
+    let fifo = unsafe { crate::fifo::global_fifo_table() };
+    if fifo.lookup(b"/").is_some() { return false; }
+    path.iter().enumerate().skip(1).filter_map(|(index, byte)| (*byte == b'/').then_some(index))
+        .chain(core::iter::once(path.len()))
+        .all(|end| {
+            let prefix = &path[..end];
+            synthetic_file_object_id(prefix).is_none() && fifo.lookup(prefix).is_none()
+        })
 }

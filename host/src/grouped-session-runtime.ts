@@ -14,7 +14,8 @@ import { launchGroupedThreadWorker } from './grouped-thread-launch';
 import { createGroupedWorkerPrepare, createGroupedWorkerLaunch, waitForGroupedWorkerReady } from './grouped-worker-initialization';
 import { retryKernelEntryResult as retry } from './kernel-entry-retry';
 import type { MemoryGroupUsage } from './memory-group-usage';
-import type { CentralizedWorkerInitMessage } from './worker-protocol';
+import type { CentralizedWorkerInitMessage, WorkerToHostMessage } from './worker-protocol';
+import { observeWasmIndirectCallTrap } from './trap-signals';
 
 /** Explicit embedder-only opt-in. Compatible artifacts select the backend;
  * ordinary artifacts retain their ordinary path. Membership remains in Rust. */
@@ -120,14 +121,16 @@ export class GroupedSessionRuntime {
     if (this.closing || this.closed) throw Error('Grouped session is closed');
     return this.ensureGroup();
   }
-  private fault(process: Process, error: Error): void {
+  private fault(process: Process, error: Error, trap = observeWasmIndirectCallTrap(error)): void {
     if (!this.current(process)) return;
     this.report(process.pid, error);
-    void retry(() => this.kernel.recordMemoryGroupCrash(process.handle, 11)).catch(failure => this.report(process.pid, failure));
+    void retry(() => this.kernel.recordMemoryGroupCrash(process.handle, 11, trap)).catch(failure => this.report(process.pid, failure));
   }
-  private message(process: Process, message: any): void {
+  private message(process: Process, message: WorkerToHostMessage): void {
     if (!this.current(process)) return;
-    if (message.type === 'error') this.fault(process, Error(message.message));
+    if (message.type === 'error' && message.pid === process.pid) {
+      this.fault(process, Error(message.message), message.wasmIndirectCallTrap);
+    }
   }
 
   private publishRetiredExit(pid: number, status: number, generation: number): Promise<void> {
@@ -200,7 +203,7 @@ export class GroupedSessionRuntime {
       },
       bindWorker,
       registerProcess: () => this.kernel.registerMemoryGroupProcess(handle, [layout.channelOffset], {
-        ...layout, ptrWidth: 4, argv, env }),
+        ...layout, ptrWidth: 4, argv, env, directProgramModule: committedExecutable ? undefined : module }),
       connectImports: () => {
         const endpoint = this.imports.createWorker({ pid, generationId: generation.id,
           authorizeSender: () => { if (!this.current(process)) throw Error('Stale grouped root sender'); },

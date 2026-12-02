@@ -9,6 +9,21 @@ const programPath = resolve(
   "../../../examples/sysv_shm_departed_peer_test.wasm",
 );
 
+test("SysV VM edits preserve the surviving ranges", async ({ page, baseURL }) => {
+  expect(baseURL).toBeTruthy();
+  await page.goto(new URL("/pages/test-runner/?minimal=1", baseURL).href);
+  await page.waitForFunction(() => (window as any).__testRunnerReady === true);
+
+  const result = await page.evaluate(runFetchedWasmProgram, {
+    programUrl: new URL(`/@fs/${programPath}`, baseURL).href,
+    argv: ["sysv-shm-departed-peer-test", "vm-edits"],
+    timeoutMs: 30_000,
+  });
+
+  expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+  expect(result.stdout).toContain("sysv-vm-edits: PASS");
+});
+
 // The browser host shares the kernel worker's SysV coherence path with Node;
 // this proves a sole surviving attachment imports a departed child's writes
 // there too.

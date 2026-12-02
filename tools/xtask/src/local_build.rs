@@ -500,6 +500,10 @@ fn run_repo_script(repo: &Path, rel: &str, args: &[&str]) -> Result<(), String> 
     run_repo_script_with_env(repo, rel, args, &[])
 }
 
+pub(crate) fn ensure_package_sdk_driver(repo: &Path) -> Result<(), String> {
+    run_repo_script(repo, "scripts/build-kandelo-cc.sh", &["--if-stale"])
+}
+
 /// Same as `run_repo_script`, plus extra environment variables set on the
 /// child process. Used by the `rootfs`/`host-dist` bootstrap steps to pass
 /// `KANDELO_BOOTSTRAP_FORCE_REBUILD` through to their scripts' own

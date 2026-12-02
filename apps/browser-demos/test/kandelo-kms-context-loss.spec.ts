@@ -1,6 +1,9 @@
 import { expect, test, type Page } from "../playwright-test";
-import { gotoApp } from "./support/kandelo-machine";
+import { bootWaylandDesktop } from "./support/wayland-desktop";
+import { waitForMachineBootInput } from "./support/kandelo-machine";
 
+// Restrict this test before Playwright launches a browser with Chromium options.
+test.skip(({ browserName }) => browserName !== "chromium", "needs chrome.gpuBenchmarking.crashGpuProcess");
 
 // `chrome.gpuBenchmarking.crashGpuProcess` is the only way to lose a real
 // WebGL context on demand. The flag replaces the config's launchOptions
@@ -42,16 +45,14 @@ async function canvasAdvances(page: Page): Promise<boolean> {
  * the browser, so a desktop that keeps animating afterwards proves the
  * rebuild path end to end.
  */
-test("the webgl2 scanout presenter survives a GPU process crash", async ({ page, browserName }) => {
-  // Only Chromium can lose a real WebGL context on demand (its GPU process
-  // crash hook); WebKit and Firefox expose no such test API.
-  test.skip(browserName !== "chromium", "needs chrome.gpuBenchmarking.crashGpuProcess");
+test("the webgl2 scanout presenter survives a GPU process crash", async ({ page, baseURL }) => {
   test.setTimeout(300_000);
 
-  // The Wayland desktop is not listed in the gallery (Omarchy is the
-  // desktop shown there), but the shell image still declares it, so it
-  // boots by profile.
-  await gotoApp(page, "/?profile=wayland");
+  await bootWaylandDesktop(page, baseURL, filename => test.info().outputPath(filename));
+  await waitForMachineBootInput(page);
+  const graphics = page.getByLabel("Computer views").getByRole("button", { name: "Graphics", exact: true });
+  await expect(graphics).toBeEnabled({ timeout: 120_000 });
+  if (await graphics.getAttribute("aria-current") !== "true") await graphics.click();
 
   await expect(canvasLocator(page)).toBeVisible({ timeout: 60_000 });
   await expect

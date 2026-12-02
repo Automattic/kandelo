@@ -15,37 +15,12 @@
  *   -g directives   Set global directives
  *   -s signal       Send signal to running process (not supported)
  */
-import { readFileSync, existsSync, writeFileSync } from "fs";
-import { resolve, dirname } from "path";
-import { createConnection } from "net";
-import { CAPTURED_STDIO, CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
-import { NodePlatformIO } from "../../../../host/src/platform/node";
-import { NodeWorkerAdapter } from "../../../../host/src/worker-adapter";
-import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import type { CentralizedWorkerInitMessage, WorkerToHostMessage } from "../../../../host/src/worker-protocol";
-
-const CH_TOTAL_SIZE = 72 + 65536;
-const MAX_PAGES = 16384;
-
-const scriptDir = dirname(new URL(import.meta.url).pathname);
-const repoRoot = resolve(scriptDir, "../../../..");
-const workerAdapter = new NodeWorkerAdapter();
-
-// Our nginx build configure arguments (for -V output)
-const CONFIGURE_ARGS = [
-  "--without-http_rewrite_module",
-  "--without-http_gzip_module",
-  "--without-http_uwsgi_module",
-  "--without-http_scgi_module",
-  "--without-http_memcached_module",
-  "--without-http_empty_gif_module",
-  "--without-http_browser_module",
-  "--without-http_upstream_ip_hash_module",
-  "--without-http_upstream_least_conn_module",
-  "--without-http_upstream_keepalive_module",
-  "--without-select_module",
-  "--with-poll_module",
-].join(" ");
+import { readFileSync, writeFileSync, realpathSync, unlinkSync } from "node:fs";
+import { dirname, relative, resolve, sep } from "node:path";
+import { randomUUID } from "node:crypto";
+import { createConnection } from "node:net";
+import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
+import { resolveBinary, withProgramIndexFreshness } from "../../../../host/src/binary-resolver";
 
 function parseArgs(args: string[]) {
   const result: {
@@ -100,289 +75,145 @@ function parseArgs(args: string[]) {
   return result;
 }
 
-function handleVersion() {
-  process.stderr.write(`nginx version: nginx/1.24.0 (kandelo)\n`);
-  process.stderr.write(`configure arguments: ${CONFIGURE_ARGS}\n`);
-  process.exit(0);
-}
-
-function handleTest(opts: ReturnType<typeof parseArgs>) {
-  // Just check if config file exists
-  const confPath = resolve(opts.prefix, opts.config);
-  if (!existsSync(confPath)) {
-    process.stderr.write(`nginx: [emerg] open() "${confPath}" failed\n`);
-    process.exit(1);
-  }
-  process.stderr.write(`nginx: the configuration file ${confPath} syntax is ok\n`);
-  process.stderr.write(`nginx: configuration file ${confPath} test is successful\n`);
-  process.exit(0);
-}
-
 async function runNginx(opts: ReturnType<typeof parseArgs>) {
-  const nginxWasm = tryResolveBinary("programs/nginx.wasm");
-  if (!nginxWasm) {
-    process.stderr.write(
-      "nginx.wasm not found. Run: scripts/fetch-binaries.sh " +
-      "(or bash packages/registry/nginx/build-nginx-local.sh to build locally).\n",
-    );
-    process.exit(1);
-  }
-
-  const kernelWasm = tryResolveBinary("kernel.wasm");
-  if (!kernelWasm) {
-    process.stderr.write(
-      "kernel.wasm not found. Run: scripts/fetch-binaries.sh " +
-      "(or bash build.sh to build locally).\n",
-    );
-    process.exit(1);
-  }
-
-  const loadBytes = (path: string): ArrayBuffer => {
-    const buf = readFileSync(path);
-    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-  };
-
-  const kernelBytes = loadBytes(kernelWasm);
-  const nginxBytes = loadBytes(nginxWasm);
+  const { nginxBytes, kernelBytes, rootfsImage } = withProgramIndexFreshness(() => ({
+    nginxBytes: readFileSync(resolveBinary("programs/nginx.wasm")),
+    kernelBytes: readFileSync(resolveBinary("kernel.wasm")),
+    rootfsImage: readFileSync(resolveBinary("programs/rootfs.vfs.zst")),
+  }));
+  const prefix = resolve(opts.prefix || process.cwd());
+  const launchesServer = !opts.version && !opts.test && !opts.testDump;
+  const config = launchesServer ? readFileSync(resolve(prefix, opts.config), "utf8") : "";
+  const guestPidFile = "/tmp/nginx-test.pid";
+  let guestConfig = opts.config;
+  let stagedConfig: string | undefined;
 
   // Extract PID file path from globals (if -g was used) and strip it
   let pidFile = "";
   let globals = opts.globals;
-  const pidMatch = globals.match(/pid\s+([^;]+);/);
+  const pidMatch = launchesServer ? globals.match(/pid\s+([^;]+);/) : null;
   if (pidMatch) {
     pidFile = pidMatch[1].trim();
-    globals = globals.replace(/pid\s+[^;]+;\s*/, "");
+    globals = globals.replace(/pid\s+[^;]+;/, `pid ${guestPidFile};`);
   }
 
-  // If no pid in globals, look for it in the config file
   if (!pidFile) {
-    const confPath = resolve(opts.prefix || process.cwd(), opts.config);
-    if (existsSync(confPath)) {
-      const confContent = readFileSync(confPath, "utf-8");
-      const confPidMatch = confContent.match(/^\s*pid\s+([^;]+);/m);
-      if (confPidMatch) {
-        pidFile = confPidMatch[1].trim();
-        // Resolve relative paths against prefix
-        if (!pidFile.startsWith("/")) {
-          pidFile = resolve(opts.prefix || process.cwd(), pidFile);
-        }
-      }
+    const configPid = /^\s*pid\s+([^;]+);/m;
+    const configPidMatch = config.match(configPid);
+    if (configPidMatch) {
+      pidFile = configPidMatch[1].trim();
+      // The Perl driver sends a native signal to nginx.pid. Make the guest
+      // write its PID in its own scratch filesystem before publishing ours.
+      guestConfig = `.kandelo-${randomUUID()}.conf`;
+      stagedConfig = resolve(prefix, guestConfig);
+      writeFileSync(stagedConfig, config.replace(configPid, `pid ${guestPidFile};`), { flag: "wx" });
     }
   }
-
-  const io = new NodePlatformIO();
-  const workers = new Map<number, ReturnType<NodeWorkerAdapter["createWorker"]>>();
-  let masterPid = 0;
-
-  const kernelWorker = new CentralizedKernelWorker(
-    { maxWorkers: 8, dataBufferSize: 65536, useSharedMemory: true },
-    io,
-    {
-      onFork: async ({
-        childPid,
-        parentMemory,
-        continuation,
-      }) => {
-        // WHY: this upstream-test adapter launches every child through _start
-        // and does not retain pthread entry roots. Reject that unsupported
-        // shape instead of starting a child that cannot reach its fork site.
-        if (continuation.kind !== "main") {
-          throw new Error(
-            "nginx test wrapper does not support fork from a pthread-created thread",
-          );
-        }
-        const parentBuf = new Uint8Array(parentMemory.buffer);
-        const parentPages = Math.ceil(parentBuf.byteLength / 65536);
-        const childMemory = new WebAssembly.Memory({
-          initial: parentPages,
-          maximum: MAX_PAGES,
-          shared: true,
-        });
-        if (parentPages < MAX_PAGES) {
-          childMemory.grow(MAX_PAGES - parentPages);
-        }
-        new Uint8Array(childMemory.buffer).set(parentBuf);
-
-        const childChannelOffset = (MAX_PAGES - 2) * 65536;
-        new Uint8Array(childMemory.buffer, childChannelOffset, CH_TOTAL_SIZE).fill(0);
-
-        kernelWorker.registerProcess(childPid, childMemory, [childChannelOffset]);
-
-        const childInitData: CentralizedWorkerInitMessage = {
-          type: "centralized_init",
-          pid: childPid,
-          programBytes: nginxBytes,
-          memory: childMemory,
-          channelOffset: childChannelOffset,
-          isForkChild: true,
-          forkBufAddr: continuation.forkBufAddr,
-        };
-
-        const childWorker = workerAdapter.createWorker(childInitData);
-        workers.set(childPid, childWorker);
-        childWorker.on("error", () => {
-          kernelWorker.unregisterProcess(childPid);
-          workers.delete(childPid);
-        });
-
-        return [childChannelOffset];
-      },
-
-      onExec: async () => -38, // ENOSYS
-
-      onExit: (pid, exitStatus) => {
-        if (pid === masterPid) {
-          kernelWorker.unregisterProcess(pid);
-        } else {
-          kernelWorker.deactivateProcess(pid);
-        }
-        workers.delete(pid);
-      },
-    },
-  );
-
-  await kernelWorker.init(kernelBytes);
-
-  // Create shared memory for master process
-  const memory = new WebAssembly.Memory({
-    initial: 17,
-    maximum: MAX_PAGES,
-    shared: true,
-  });
-  const channelOffset = (MAX_PAGES - 2) * 65536;
-  memory.grow(MAX_PAGES - 17);
-  new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
-
-  const pid = kernelWorker.createProcess(CAPTURED_STDIO);
-  masterPid = pid;
-  kernelWorker.registerProcess(pid, memory, [channelOffset]);
-  kernelWorker.setCwd(pid, opts.prefix || process.cwd());
-
-  // Build nginx argv
-  const argv = ["nginx", "-p", (opts.prefix || process.cwd()) + "/", "-c", opts.config];
-  if (opts.errorLog) {
-    argv.push("-e", opts.errorLog);
-  }
-  if (globals) {
-    argv.push("-g", globals);
-  }
-
-  const initData: CentralizedWorkerInitMessage = {
-    type: "centralized_init",
-    pid,
-    programBytes: nginxBytes,
-    memory,
-    channelOffset,
-    env: [
-      "HOME=/tmp",
-      "PATH=/usr/local/bin:/usr/bin:/bin",
-    ],
-    argv,
-  };
-
-  const masterWorker = workerAdapter.createWorker(initData);
-  workers.set(pid, masterWorker);
-
-  let exited = false;
-  const exitPromise = new Promise<number>((resolveP, reject) => {
-    masterWorker.on("message", (msg: unknown) => {
-      const m = msg as WorkerToHostMessage;
-      if (m.type === "exit") {
-        exited = true;
-        kernelWorker.unregisterProcess(pid);
-        resolveP(m.status);
-      } else if (m.type === "error") {
-        exited = true;
-        kernelWorker.unregisterProcess(pid);
-        reject(new Error(m.message));
-      }
-    });
-    masterWorker.on("error", (err: Error) => { exited = true; reject(err); });
-  });
-
-  // Parse listen port from config to poll for readiness
-  let listenPort = 0;
-  const confPath = resolve(opts.prefix || process.cwd(), opts.config);
-  if (existsSync(confPath)) {
-    const confContent = readFileSync(confPath, "utf-8");
-    const listenMatch = confContent.match(/listen\s+(?:[\d.]+:)?(\d+)/);
-    if (listenMatch) {
-      listenPort = parseInt(listenMatch[1], 10);
-    }
-  }
-
-  // Wait for nginx to be ready before writing PID file
-  if (listenPort > 0) {
-    for (let i = 0; i < 80; i++) {
-      if (exited) break;
-      await new Promise((r) => setTimeout(r, 250));
-      try {
-        await new Promise<void>((res, rej) => {
-          const sock = createConnection({ host: "127.0.0.1", port: listenPort }, () => {
-            sock.destroy();
-            res();
-          });
-          sock.on("error", rej);
-          sock.setTimeout(500, () => { sock.destroy(); rej(new Error("timeout")); });
-        });
-        break; // connected successfully
-      } catch {
-        // not ready yet
-      }
-    }
-  } else {
-    // No listen port found, just wait a bit
-    await new Promise((r) => setTimeout(r, 2000));
-  }
-
-  // Write PID file with OUR host pid (so test framework can signal us)
   if (pidFile) {
-    writeFileSync(pidFile, String(process.pid) + "\n");
+    const fixtureRoot = realpathSync(prefix);
+    const parent = realpathSync(dirname(resolve(prefix, pidFile)));
+    const inside = relative(fixtureRoot, parent);
+    if (inside === ".." || inside.startsWith(".." + sep)) {
+      throw new Error("nginx PID file must be inside its test fixture");
+    }
+    pidFile = resolve(prefix, pidFile);
   }
 
-  // Handle shutdown signals
-  const shutdown = async () => {
-    for (const [, w] of workers) {
-      await w.terminate().catch(() => {});
-    }
-    process.exit(0);
-  };
+  const fixtureUid = 1000;
+  const fixtureGid = 1000;
+  const hostPath = opts.version ? undefined : realpathSync(prefix);
+  const casesRoot = process.env.KANDELO_NGINX_TEST_CASES;
+  const ownsCase = hostPath !== undefined && casesRoot !== undefined
+    && dirname(hostPath) === realpathSync(casesRoot);
+  const host = new NodeKernelHost({
+    rootfsImage,
+    // Perl supplies fixture inputs before launching nginx and reads the
+    // outputs. Only guest processes write the case's live log files.
+    extraMounts: hostPath === undefined ? [] : [{
+      mountPoint: prefix, hostPath,
+      uid: fixtureUid, gid: fixtureGid, exclusiveNativeWriters: ownsCase,
+    }],
+    onStdout: (_pid, bytes) => process.stdout.write(bytes),
+    onStderr: (_pid, bytes) => process.stderr.write(bytes),
+  });
+  const argv = ["nginx", "-p", prefix + sep, "-c", guestConfig];
+  if (opts.version) argv.push("-V");
+  else if (opts.testDump) argv.push("-T");
+  else if (opts.test) argv.push("-t");
+  if (opts.errorLog) argv.push("-e", opts.errorLog);
+  if (globals) argv.push("-g", globals);
 
-  process.on("SIGQUIT", shutdown);
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  let guestPid: number | undefined;
+  const stop = (signal: number) => {
+    if (guestPid !== undefined) {
+      void host.signalProcess(guestPid, signal).catch(error => {
+        process.stderr.write(`nginx-wrapper signal failed: ${error.message}\n`);
+      });
+    }
+  };
+  const onQuit = () => stop(3);
+  const onTerm = () => stop(15);
+  const onInterrupt = () => stop(2);
 
   try {
-    const status = await exitPromise;
-    for (const [, w] of workers) {
-      await w.terminate().catch(() => {});
+    await host.init(Uint8Array.from(kernelBytes).buffer);
+    process.on("SIGQUIT", onQuit);
+    process.on("SIGTERM", onTerm);
+    process.on("SIGINT", onInterrupt);
+    const exit = host.spawn(Uint8Array.from(nginxBytes).buffer, argv, {
+      uid: fixtureUid,
+      gid: fixtureGid,
+      env: ["HOME=/tmp", "PATH=/usr/local/bin:/usr/bin:/bin"],
+      onStarted: async pid => { guestPid = pid; },
+    });
+
+    // The upstream driver signals this host wrapper. Publish its PID only
+    // once a real nginx listener accepts a loopback connection.
+    const port = Number(config.match(/listen\s+(?:[\d.]+:)?(\d+)/)?.[1]);
+    if (pidFile && Number.isInteger(port) && port > 0) {
+      const started = await Promise.race([
+        waitForNginx(port, 4000),
+        exit.then(() => false),
+      ]);
+      if (started) writeFileSync(pidFile, String(process.pid) + "\n", { flag: "wx" });
     }
-    process.exit(status);
-  } catch {
-    for (const [, w] of workers) {
-      await w.terminate().catch(() => {});
-    }
-    process.exit(1);
+
+    process.exitCode = await exit;
+  } finally {
+    process.off("SIGQUIT", onQuit);
+    process.off("SIGTERM", onTerm);
+    process.off("SIGINT", onInterrupt);
+    try { await host.destroy(); }
+    finally { if (stagedConfig) unlinkSync(stagedConfig); }
   }
+}
+
+async function waitForNginx(port: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const ready = await new Promise<boolean>(resolveReady => {
+      const socket = createConnection({ host: "127.0.0.1", port });
+      const complete = (value: boolean) => {
+        socket.destroy();
+        resolveReady(value);
+      };
+      socket.once("connect", () => complete(true));
+      socket.once("error", () => complete(false));
+      socket.setTimeout(250, () => complete(false));
+    });
+    if (ready) return true;
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 100));
+  }
+  return false;
 }
 
 async function main() {
   const args = process.argv.slice(2);
   const opts = parseArgs(args);
 
-  if (opts.version) {
-    handleVersion();
-    return;
-  }
-
   if (opts.signal) {
     process.stderr.write("nginx-wrapper: -s signal not supported\n");
     process.exit(1);
-  }
-
-  if (opts.test || opts.testDump) {
-    handleTest(opts);
-    return;
   }
 
   await runNginx(opts);

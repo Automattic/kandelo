@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const run = playwrightRun(__dirname);
 const phpBrowserTestPort = await playwrightPort(process.env.PHP_BROWSER_TEST_PORT);
+process.env.PHP_BROWSER_TEST_PORT = String(phpBrowserTestPort);
 const silentAudio = process.env.KANDELO_PLAYWRIGHT_AUDIBLE_AUDIO !== "1";
 
 export default defineConfig({
