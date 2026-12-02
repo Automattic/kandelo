@@ -548,8 +548,8 @@ impl Checker<'_> {
                     Some(class) => self.scopes.set_default_precision(class, *precision),
                     None => self.error(
                         *ty_loc,
-                        "a default precision statement takes float, int, sampler2D or \
-                         samplerCube (§4.5.3)",
+                        "a default precision statement takes float, int, sampler2D, samplerCube \
+                         or, with GL_OES_EGL_image_external, samplerExternalOES (§4.5.3)",
                     ),
                 }
             }
