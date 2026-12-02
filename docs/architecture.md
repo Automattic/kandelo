@@ -10206,9 +10206,20 @@ develop merge
   outside a group (`-EOPNOTSUPP`): `eglInitialize` fails with one
   `kandelo-gl` diagnostic naming the boundary, as it does with `-ENODEV`
   on a machine with no renderer. A grouped one on a group machine that is
-  not a display machine gets old-stack GBM frames, and the driver refuses
-  the window at `eglCreateWindowSurface` (`EGL_BAD_NATIVE_WINDOW`, with no
-  driver diagnostic; observed for modeset on Node), before any frame.
+  not a display machine fails before any frame, in one of two ways,
+  depending on the machine's GPU tier:
+  - **No GPU tier.** libgbm cannot allocate a GPU frame for the GBM
+    surface, so `eglCreateWindowSurface` fails with
+    `EGL_BAD_NATIVE_WINDOW` and one `kandelo-gl` line: "the GBM surface
+    has no kgpu frame (ENOMEM): kgpu windows draw only on a kgpu display
+    machine" (`egl/window.rs`). Observed for modeset on Node
+    (`host/test/kgpu-demos.test.ts`,
+    `grouped_on_old_machine_refuses_the_window`).
+  - **The old-stack GPU tier** (a browser group machine such as Sway or
+    Cage). libgbm hands out an old-stack GPU BO, and the kernel refuses
+    it in the first submission that lists it: the context is lost with
+    the submit's diagnostic (the bullet "A non-kgpu GBM frame loses the
+    context" above). Expected, not yet observed.
   Freeciv and ScummVM inside Sway or Cage, which stay old-stack machines
   until slice 7 (Open decision 1), draw through Wayland EGL instead; they
   are expected to fail there too, which has not been observed yet, and
