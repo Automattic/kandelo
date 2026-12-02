@@ -9218,10 +9218,16 @@ leaves it uninitialized with one diagnostic: the executor refuses every
 context of a renderer below the driver's limits, and the kernel reports
 that loss to the wait as `-EIO` (`kandelo-gl: eglInitialize: GPU context
 lost`). The client
-extensions are `EGL_EXT_client_extensions EGL_MESA_platform_surfaceless
-EGL_KHR_platform_gbm EGL_MESA_platform_gbm EGL_KHR_platform_wayland
-EGL_EXT_platform_wayland`, served by the core `eglGetPlatformDisplay` and
-`eglCreatePlatformWindowSurface`. The display extensions
+extensions are `EGL_EXT_client_extensions EGL_EXT_platform_base
+EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm EGL_MESA_platform_gbm
+EGL_KHR_platform_wayland EGL_EXT_platform_wayland`. Each platform is served
+by both forms of the platform entry points: the core
+`eglGetPlatformDisplay` and `eglCreatePlatformWindowSurface`, and
+`EGL_EXT_platform_base`'s `eglGetPlatformDisplayEXT`,
+`eglCreatePlatformWindowSurfaceEXT` and
+`eglCreatePlatformPixmapSurfaceEXT`, which take `EGLint` attributes
+(slice 7 Task 1; wlroots requires them). Neither pixmap form makes a
+surface: no platform has native pixmaps. The display extensions
 (`egl/display.rs`) are surfaceless and no-config contexts, create-context
 robustness, the three sync extensions (`EGL_KHR_fence_sync`,
 `EGL_KHR_wait_sync`, `EGL_ANDROID_native_fence_sync`), `EGL_KHR_image_base`,
