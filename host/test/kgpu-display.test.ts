@@ -49,6 +49,7 @@ beforeAll(async () => {
   try {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-kms-dumb', grouped(new URL('../../programs/kgpu-kms-dumb.c', import.meta.url)), 0o755);
+    fs.writeFile('/bin/kgpu-atomic-dumb', grouped(new URL('./fixtures/kgpu-atomic-dumb.c', import.meta.url)), 0o755);
     fs.writeFile('/bin/kgpu-drop-master', grouped(new URL('./fixtures/kgpu-drop-master.c', import.meta.url)), 0o755);
     fs.writeFile('/bin/kgpu-park-signal', grouped(new URL('./fixtures/kgpu-park-signal.c', import.meta.url),
       [`-I${join(root, 'crates/kgpu-stream/include')}`]), 0o755);
@@ -131,6 +132,25 @@ describe('kgpu display machine', () => {
     expect(vblank![0]).toBeGreaterThan(flips.at(-1)![0]!);
     expect(r.status.resets).toBe(0);
     expect(r.status.workersStarted).toBe(1);
+    expect(r.stderr).toBe('');
+  }, 240_000);
+
+  it('blocking_atomic_dumb_commits_start_the_gpu_worker', async () => {
+    // Rust GPU slice 7 Task 2 (B1): wlroots' pixman renderer lights the
+    // CRTC with a blocking atomic modeset of a dumb buffer, and no other
+    // call of it touches the GPU. The commit parks its caller (EAGAIN)
+    // until the vblank that completes it, which on a display machine is
+    // the GPU worker's; its display records are what start that worker.
+    // So they reach the outbox, and kick the host, in the kernel entry
+    // that applied the commit, though the parked call gets no wake-event
+    // drain after it. Each blocking flip after it completes the same way.
+    const r = await scenario('run-display', { program: '/bin/kgpu-atomic-dumb', args: ['10'] });
+    expect(r.code, r.stdout).toBe(0);
+    expect(r.stdout).toContain('atomic modeset\n');
+    expect(lines(r.stdout, 'atomic flip')).toHaveLength(10);
+    expect(r.stdout).toContain('atomic ok\n');
+    expect(r.status.workersStarted).toBe(1);
+    expect(r.status.resets).toBe(0);
     expect(r.stderr).toBe('');
   }, 240_000);
 

@@ -159,6 +159,23 @@ mod wasm_api_source_guards {
         );
     }
 
+    /// Rust GPU slice 7 Task 2 (blocker B1): a blocking atomic commit parks
+    /// its caller with EAGAIN, and the host runs no wake-event drain for a
+    /// parked call, so every channel dispatch queues the display records
+    /// its call noted before it returns. `kgpu_queue_noted_display` is
+    /// tested in `runtime_core::dri::kgpu` (display_tests); this pins the
+    /// call at the one dispatch boundary, after the call has run.
+    #[test]
+    fn channel_dispatch_queues_noted_kgpu_display_records() {
+        let source = include_str!("wasm_api.rs");
+        let start = source.find("fn handle_owned_channel_allocation<").expect("dispatch boundary");
+        let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        let release = body.find("    release_orphaned_ofd_locks();\n").expect("cleanup after the call");
+        let queue = body.find("    queue_noted_kgpu_display();\n").expect("the dispatch queues noted display records");
+        assert!(queue > release, "queued after the call and its cleanup");
+        assert_eq!(source.matches("table.kgpu_queue_noted_display(&WasmHostIO);").count(), 1);
+    }
+
     #[test]
     fn raw_channel_pointer_allowlist_contains_only_process_addresses() {
         let dispatcher = include_str!("wasm_api.rs");

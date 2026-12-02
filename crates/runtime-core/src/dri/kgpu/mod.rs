@@ -1778,6 +1778,13 @@ pub(crate) fn display_seq() -> u64 {
     with_shared(|shared| shared.display_seq)
 }
 
+/// Whether a display record is noted and not yet queued (or kept for
+/// want of memory): one read per plane, so a kernel entry can ask it on
+/// every call.
+fn display_noted() -> bool {
+    with_shared(|shared| shared.display_events.iter().any(Option::is_some))
+}
+
 /// Whether the kgpu device is down (reset, not yet replayed).
 pub fn device_down() -> bool {
     with_shared(|shared| shared.down)
@@ -2121,6 +2128,31 @@ impl ProcessTable {
         let device = self.kgpu_parts().0;
         device.apply_bo_events();
         device.apply_display_events();
+    }
+
+    /// Queue the display records a system call noted, and kick the host,
+    /// before the kernel entry that ran the call returns (Rust GPU slice 7
+    /// Task 2, blocker B1). The kernel runs this after every channel
+    /// dispatch; with nothing noted it is one read per plane.
+    ///
+    /// WHY: a KMS commit notes its records for "the device's next entry",
+    /// which is usually the wake-event drain the host runs after the call
+    /// completes. A blocking atomic commit does not complete: it parks its
+    /// caller (EAGAIN, `atomic::CommitWait`) until the vblank that
+    /// completes its flip, and the host runs no drain for a parked call.
+    /// On a display machine that vblank is the GPU worker's, and the GPU
+    /// worker starts on the first kick. A program whose only GPU work is
+    /// its KMS commits (wlroots' pixman renderer lights the CRTC with a
+    /// blocking modeset of a dumb buffer) would then wait for a vblank
+    /// that nothing can send. With a running worker the records would wait
+    /// for the next completion's entry, one vblank late.
+    pub fn kgpu_queue_noted_display(&mut self, host: &dyn HostIO) {
+        if !display_noted() {
+            return;
+        }
+        let was_empty = self.kgpu_parts().0.queue.is_empty();
+        self.kgpu_apply_bo_events();
+        self.kgpu_kick_if_filled(host, was_empty);
     }
 
     /// A GPU worker's executor is running (`KgpuDevice::executor_ready`).

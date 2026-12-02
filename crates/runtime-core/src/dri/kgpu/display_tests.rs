@@ -716,3 +716,107 @@ fn flip_pending_at_reset_completes_from_timer() {
     assert!(!kms::flip_pending());
     assert_eq!(d.flip_events(), 1);
 }
+
+impl<H: HostIO> Display<H> {
+    /// An atomic commit of `objects` with `flags`, laid out in the
+    /// caller's memory as libdrm's `drmModeAtomicCommit` lays it out.
+    fn atomic(&mut self, flags: u32, objects: &[(u32, &[(u32, u64)])]) -> Result<(), Errno> {
+        const IOCTL_MODE_ATOMIC: u32 = 0xc038_64bc;
+        const OBJS: usize = 0x8000;
+        const COUNTS: usize = 0x8100;
+        const PROPS: usize = 0x8200;
+        const VALUES: usize = 0x8a00;
+        let memory = &mut self.m.proc_memory;
+        let mut n = 0;
+        for (i, (object, props)) in objects.iter().enumerate() {
+            memory[OBJS + i * 4..][..4].copy_from_slice(&object.to_le_bytes());
+            memory[COUNTS + i * 4..][..4].copy_from_slice(&(props.len() as u32).to_le_bytes());
+            for &(prop, value) in props.iter() {
+                memory[PROPS + n * 4..][..4].copy_from_slice(&prop.to_le_bytes());
+                memory[VALUES + n * 8..][..8].copy_from_slice(&value.to_le_bytes());
+                n += 1;
+            }
+        }
+        self.kms(IOCTL_MODE_ATOMIC, DrmModeAtomic {
+            flags, count_objs: objects.len() as u32, objs_ptr: OBJS as u64, count_props_ptr: COUNTS as u64,
+            props_ptr: PROPS as u64, prop_values_ptr: VALUES as u64, reserved: 0, user_data: 0,
+        }).map(drop)
+    }
+
+    /// A blob holding the connector's 640x480 mode.
+    fn mode_blob(&mut self) -> u32 {
+        const BLOB_DATA: usize = 0xc000;
+        let mode = crate::syscalls::tests::kms_test_mode();
+        let bytes = unsafe { core::slice::from_raw_parts(&mode as *const _ as *const u8,
+            core::mem::size_of::<WpkDrmModeModeinfo>()) }.to_vec();
+        self.m.proc_memory[BLOB_DATA..][..bytes.len()].copy_from_slice(&bytes);
+        self.kms(DRM_IOCTL_MODE_CREATEPROPBLOB, [BLOB_DATA as u32, 0, bytes.len() as u32, 0]).unwrap()[3]
+    }
+
+    /// A 640x480 XRGB8888 dumb buffer's framebuffer.
+    fn dumb_fb(&mut self) -> u32 {
+        let created = self.kms(DRM_IOCTL_MODE_CREATE_DUMB,
+            WpkDrmModeCreateDumb { width: 640, height: 480, bpp: 32, ..Default::default() }).unwrap();
+        let mut request = WpkDrmModeFbCmd2 { width: 640, height: 480, pixel_format: DRM_FORMAT_XRGB8888, ..Default::default() };
+        request.handles[0] = created.handle;
+        request.pitches[0] = created.pitch;
+        self.kms(DRM_IOCTL_MODE_ADDFB2, request).unwrap().fb_id
+    }
+}
+
+#[test]
+fn blocking_atomic_modeset_queues_its_records_in_its_own_entry() {
+    // Rust GPU slice 7 Task 2, blocker B1: wlroots' pixman renderer lights
+    // the CRTC with one blocking atomic modeset of a dumb buffer, and makes
+    // no other GPU call. The commit applies and parks its caller (EAGAIN)
+    // until the vblank that completes its flip, which on a display machine
+    // is the GPU worker's; the worker starts at the first kick. The host
+    // runs no wake-event drain for a parked call, so the kernel entry that
+    // applied the commit queues its records and kicks before it returns
+    // (`kgpu_queue_noted_display`, which the kernel runs after every
+    // channel dispatch).
+    use crate::exec_control::tests::take_kgpu_kicks;
+    const ALLOW_MODESET: u32 = 0x0400;
+    let (_g, mut d) = machine();
+    d.kms(DRM_IOCTL_SET_CLIENT_CAP, WpkDrmSetClientCap { capability: 3, value: 1 }).unwrap();
+    let fb = d.dumb_fb();
+    let mode = d.mode_blob();
+    let crtc = u64::from(kms::CRTC_ID);
+    let modeset: [(u32, &[(u32, u64)]); 3] = [
+        (kms::CRTC_ID, &[(kms::PROP_MODE_ID, u64::from(mode)), (kms::PROP_ACTIVE, 1)]),
+        (kms::CONNECTOR_ID, &[(kms::PROP_CRTC_ID, crtc)]),
+        (kms::PRIMARY_PLANE_ID, &[(kms::PROP_FB_ID, u64::from(fb)), (kms::PROP_CRTC_ID, crtc),
+            (kms::PROP_SRC_X, 0), (kms::PROP_SRC_Y, 0), (kms::PROP_SRC_W, 640 << 16), (kms::PROP_SRC_H, 480 << 16),
+            (kms::PROP_CRTC_X, 0), (kms::PROP_CRTC_Y, 0), (kms::PROP_CRTC_W, 640), (kms::PROP_CRTC_H, 480)]),
+    ];
+    take_kgpu_kicks();
+    assert_eq!(d.atomic(ALLOW_MODESET, &modeset), Err(Errno::EAGAIN), "parked on its own flip");
+    assert!(kms::flip_pending());
+    assert!(d.f.drain().is_empty(), "noted for the entry, not yet queued");
+    // The end of the entry that applied it.
+    d.f.table.kgpu_queue_noted_display(&d.f.host);
+    assert_eq!(take_kgpu_kicks(), 1, "the host learns of the records, and starts a GPU worker");
+    let bytes = d.f.drain();
+    let mut displays = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let view = decode_submission(&bytes[at..]).unwrap();
+        assert_eq!(view.header.kind, SubmissionKind::Display);
+        displays.push((view.header.seqno, DisplayOp::decode(view.payload()).unwrap()));
+        at += view.encoded_len;
+    }
+    assert!(matches!(displays.as_slice(), [
+        (_, DisplayOp::Scanout { source: ScanoutSource::Cpu { pitch: 2560, .. }, src: [0, 0, 640, 480], .. }),
+        (_, DisplayOp::Clock { on: true, .. }),
+    ]), "{displays:?}");
+    // Nothing left: the next entry queues and kicks nothing.
+    d.f.table.kgpu_queue_noted_display(&d.f.host);
+    assert_eq!(take_kgpu_kicks(), 0);
+    assert!(d.f.drain().is_empty());
+    // The GPU worker's vblank that applies the scanout completes the
+    // commit, and the host's retry of the parked call returns.
+    d.vblank(displays[0].0).unwrap();
+    assert!(!kms::flip_pending());
+    assert_eq!(d.atomic(ALLOW_MODESET, &modeset), Ok(()));
+    d.assert_no_host_presenter();
+}

@@ -8797,12 +8797,21 @@ presenter ever sees a kgpu BO.
   kernel's display sequence, from 1, assigned when the engine notes it
   (`kgpu::note_display`).
 - **Ring order (G8).** The device queues the noted records at its next
-  entry (every kgpu entry, and the settle pass each syscall ends with),
-  after the BO changes noted with them and after every submission
+  entry (every kgpu entry, the settle pass each completed syscall ends
+  with, and the end of every channel dispatch,
+  `ProcessTable::kgpu_queue_noted_display`), after the BO changes noted
+  with them and after every submission
   committed before the commit applied, so a flip never overtakes the
   rendering it shows. A plane's in-fence or implicit writer that is kgpu
   work is therefore satisfied by ring order for display records
   (`blocks_latch`); any other pending fence still holds the commit.
+  WHY the dispatch end too (slice 7 Task 2): a blocking atomic commit
+  applies and then parks its caller (EAGAIN) until the vblank that
+  completes it, and the host runs no settle pass for a parked call. On a
+  display machine that vblank is the GPU worker's, and the worker starts
+  at the first kick, so a program whose only GPU work is its commits
+  (wlroots' pixman renderer, `kgpu-atomic-dumb`) waited forever for a
+  record that sat noted. The check costs one read per plane.
 - **Vblanks.** The GPU worker runs the display's `VblankClock` (display
   frames where `vblankFrameScheduler` allows them, else its timer, and
   always its timer on Node and over the null backend) and calls

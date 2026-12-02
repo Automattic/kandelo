@@ -297,6 +297,28 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
       await m.close();
     }
   }, 360_000);
+
+  it('pixman_sway_on_display_machine_scans_out_cpu_bo', async () => {
+    // J2: WLR_RENDERER=pixman keeps working on a display machine. Its
+    // swapchain is dumb buffers, which the GPU worker's presenter scans
+    // out from the CPU; nothing reaches the guest's GL. wlroots lights the
+    // CRTC with a blocking atomic modeset, and no other call of Sway's
+    // touches the GPU: its display records are what start the GPU worker
+    // (slice 7 Task 2 blocker B1, `kgpu_queue_noted_display`).
+    const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
+    try {
+      await m.host.spawnFromVfs('/usr/bin/sway', ['sway', '-V'], { executionBackend: 'memory-group', env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
+      await until(() => Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
+      expect(Atomics.load(m.stats, SCANNING), m.detail()).toBe(1);
+      expect(m.err(), m.detail()).toContain('Creating pixman renderer');
+      expect(m.err(), m.detail()).not.toContain('Creating GLES2 renderer');
+      expect(footUploads(m), m.detail()).toEqual([]);
+      expect(m.err(), m.detail()).not.toMatch(/^kandelo-gl: /m);
+      expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', workersStarted: 1, resets: 0 });
+    } finally {
+      await m.close();
+    }
+  }, 360_000);
 });
 
 

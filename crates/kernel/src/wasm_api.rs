@@ -1906,6 +1906,15 @@ fn release_orphaned_ofd_locks() {
     table.release_orphaned_ofd_locks();
 }
 
+/// Queue the kgpu display records this entry's call noted, and kick the
+/// host (`ProcessTable::kgpu_queue_noted_display`). Runs after every
+/// channel dispatch; with nothing noted it is one read per plane.
+fn queue_noted_kgpu_display() {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.kgpu_queue_noted_display(&WasmHostIO);
+}
+
 fn finish_machine_scm_rights_cleanup_if_pending() {
     syscalls::finish_scm_rights_cleanup_if_pending(|| {
         let _gkl = GklGuard::acquire();
@@ -6417,6 +6426,10 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // while the ordinary hot path pays only an empty-queue check.
     finish_machine_scm_rights_cleanup_if_pending();
     release_orphaned_ofd_locks();
+    // A blocking KMS commit parks its caller (EAGAIN) without a wake-event
+    // drain after it, so the display records it noted are queued, and the
+    // host kicked, before this entry returns (`kgpu_queue_noted_display`).
+    queue_noted_kgpu_display();
 
     // Write result back to channel
     let out = unsafe {
