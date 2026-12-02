@@ -3567,6 +3567,25 @@ pub extern "C" fn kernel_set_main_channel_addr(pid: u32, addr: u64) -> i32 {
     }
 }
 
+/// Record the extension for a fresh host-supplied module without an exec
+/// target. Retained executable targets install it during exec commit.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_psync_admit_image(pid: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get_mut(pid) else { return -(Errno::ESRCH as i32); };
+    if pid == crate::process_table::SYNTHETIC_INIT_PID
+        || !matches!(proc.state, ProcessState::Running | ProcessState::Stopped)
+    {
+        return -(Errno::ESRCH as i32);
+    }
+    if proc.exec_generation != 0 {
+        return -(Errno::EINVAL as i32);
+    }
+    proc.psync_admitted = true;
+    0
+}
+
 /// `brk(0)` returns a value above the program's data section and stack
 /// region. Returns 0 on success, -ESRCH if pid not found.
 #[unsafe(no_mangle)]
@@ -7391,6 +7410,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         wasm_posix_shared::extension_requests::KLOG_V1 => {
             kernel_syslog(a1 as i32, channel_mut_ptr!(1, u8), a3 as i32)
         }
+        wasm_posix_shared::extension_requests::PSYNC_V1 => channel_psync(args),
         120 => kernel_getrandom(channel_mut_ptr!(0, u8), process_size_u32!(1), a3 as u32), // SYS_GETRANDOM
         109 => {
             // SYS_REALPATH: (path, buf, buf_len)
@@ -16613,6 +16633,27 @@ fn channel_futex(uaddr: u64, op: u32, val: u32, timeout: u64, uaddr2: u64, val3:
         narrow(uaddr2),
         val3,
     ))
+}
+
+fn channel_psync(args: &[i64; 6]) -> i32 {
+    let (_gkl, proc, _locks) = unsafe { get_process_and_advisory_locks() };
+    if !proc.psync_admitted {
+        return -(Errno::ENOSYS as i32);
+    }
+    let task = channel_guest_task(proc);
+    let outcome = (|| {
+        let request = runtime_core::psync::SemaphoreRequest {
+            opcode: args[0] as u32,
+            address: usize::try_from(checked_channel_pointer_bits(args[1], u32::from(task.pointer_width) * 8)?)
+                .map_err(|_| Errno::EFAULT)?,
+            initial: args[2] as u32,
+            clock: args[3] as u32,
+            deadline: checked_channel_pointer_bits(args[4], u32::from(task.pointer_width) * 8)?,
+        };
+        if args[5] != 0 { return Err(Errno::EINVAL); }
+        runtime_core::psync::semaphore_request(proc, &mut WasmHostIO, task, request)
+    })();
+    report_park(outcome)
 }
 
 /// One legacy process-shared request (`wasm_posix_shared::legacy_pshared`)

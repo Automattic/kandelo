@@ -201,10 +201,10 @@ fn interval(addr: usize, len: usize) -> Result<usize, Errno> {
 fn append_protection_fragment(regions: &mut IoBuffer<MappedRegion>, next: MappedRegion) {
     if let Some(previous) = regions.last_mut() {
         let same_backing = match (&previous.file, &next.file) {
-            (None, None) => match (previous.anonymous_backing, next.anonymous_backing) {
+            (None, None) => match (&previous.anonymous_backing, &next.anonymous_backing) {
                 (None, None) => true,
-                (Some((left, offset)), Some((right, next_offset))) =>
-                    left == right && offset.checked_add(previous.len as u64) == Some(next_offset),
+                (Some(left), Some(right)) =>
+                    left.same_object(right) && left.offset.checked_add(previous.len as u64) == Some(right.offset),
                 _ => false,
             },
             (Some(a), Some(b)) => alloc::rc::Rc::ptr_eq(a, b)
@@ -292,6 +292,7 @@ impl MemoryManager {
         let grouped_linear = match &self.grouped_linear { Some(linear) => Some(linear.copy()?), None => None };
         Ok(Self { mappings, reserved_regions, grouped_linear, pending_change: None,
             address_space_id: self.address_space_id,
+            psync_lifetime: self.psync_lifetime.clone(),
             last_exact_mapping_id: self.last_exact_mapping_id,
             program_break: self.program_break, max_addr: self.max_addr,
             mmap_base: self.mmap_base, reserved_until: self.reserved_until,

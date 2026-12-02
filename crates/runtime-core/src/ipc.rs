@@ -1495,6 +1495,7 @@ impl IpcTable {
         seg.lpid = pid as i32;
         seg.dtime = crate::current_time_secs();
         if seg.removed && seg.nattch == 0 {
+            crate::psync::retire_sysv(shmid, seg.generation);
             self.shm_segments.remove(&shmid);
         }
         Ok(())
@@ -1534,6 +1535,7 @@ impl IpcTable {
                 let seg = self.shm_segments.get_mut(&shmid).ok_or(Errno::EINVAL)?;
                 ipc_check_owner(uid, seg.uid, seg.cuid)?;
                 if seg.nattch == 0 {
+                    crate::psync::retire_sysv(shmid, seg.generation);
                     self.shm_segments.remove(&shmid);
                 } else {
                     // Unpublish the key while leaving the ID and storage live

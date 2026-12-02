@@ -1,4 +1,4 @@
-#include <semaphore.h>
+#include "kandelo_psync_impl.h"
 #include <limits.h>
 #include "pthread_impl.h"
 
@@ -7,11 +7,13 @@ static void cleanup(void *p)
 	a_dec(p);
 }
 
-/* Keep musl's semaphore protocol and cancellation path shared by both
- * entry points. The absolute deadline belongs to the caller's clock. */
-static int timedwait(sem_t *restrict sem, clockid_t clock, const struct timespec *restrict at)
+static int wait_clock(sem_t *sem, clockid_t clock, const struct timespec *at)
 {
 	pthread_testcancel();
+
+	if (__kandelo_sem_is_shared(sem))
+		return __kandelo_sem_operation(at ? KANDELO_PSYNC_SEM_TIMEDWAIT
+		    : KANDELO_PSYNC_SEM_WAIT, sem, clock, at, 1);
 
 	if (!sem_trywait(sem)) return 0;
 
@@ -36,7 +38,7 @@ static int timedwait(sem_t *restrict sem, clockid_t clock, const struct timespec
 
 int sem_timedwait(sem_t *restrict sem, const struct timespec *restrict at)
 {
-	return timedwait(sem, CLOCK_REALTIME, at);
+	return wait_clock(sem, CLOCK_REALTIME, at);
 }
 
 int sem_clockwait(sem_t *restrict sem, clockid_t clock, const struct timespec *restrict at)
@@ -45,5 +47,5 @@ int sem_clockwait(sem_t *restrict sem, clockid_t clock, const struct timespec *r
 		errno = EINVAL;
 		return -1;
 	}
-	return timedwait(sem, clock, at);
+	return wait_clock(sem, clock, at);
 }

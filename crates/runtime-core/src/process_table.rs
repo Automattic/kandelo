@@ -2044,10 +2044,15 @@ impl ProcessTable {
         // leader's mask.
         child.signals.blocked = caller_blocked;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
+        child.psync_admitted = self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.psync_admitted;
         if child.vfork_child {
-            child.memory.inherit_address_space_identity(
-                &self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.memory,
-            );
+            let parent = self.processes.get_mut(&parent_pid).ok_or(Errno::ESRCH)?;
+            if parent.psync_admitted {
+                // The child can create the first private-key object while
+                // borrowing the parent's address space.
+                parent.memory.retain_psync_address_space()?;
+            }
+            child.memory.inherit_address_space_identity(&parent.memory);
         }
 
         // Prepare exact B1 resources before fallible publication. Keep both
@@ -3528,6 +3533,7 @@ mod wait_tests {
 
         let mut table = ProcessTable::new();
         let pid = table.create_process().unwrap();
+        table.get_mut(pid).unwrap().psync_admitted = true;
         let memory = &mut table.get_mut(pid).unwrap().memory;
         let shared = memory.mmap_anonymous(0, 0x20000, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
         let private = memory.mmap_anonymous(0, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
@@ -3536,6 +3542,7 @@ mod wait_tests {
 
         for mode in [Mode::Fork, Mode::Vfork] {
             let child = table.fork_process_for_caller_with_mode(pid, pid, mode).unwrap();
+            assert!(table.get(child).unwrap().psync_admitted);
             let memory = &table.get(child).unwrap().memory;
             assert_eq!(memory.psync_mapping_key(shared + 0x10008), shared_key);
             assert_eq!(memory.psync_mapping_key(private) == private_key, mode == Mode::Vfork);

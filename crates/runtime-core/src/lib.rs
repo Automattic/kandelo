@@ -100,6 +100,7 @@ pub mod device_id;
 pub mod program_preparation;
 pub mod procfs;
 pub mod pshared;
+pub mod psync;
 pub mod pty;
 pub mod rootfs;
 mod rootfs_image;

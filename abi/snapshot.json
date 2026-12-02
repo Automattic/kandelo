@@ -11,6 +11,7 @@
       "extension_requests",
       "host_adapter",
       "kernel_exports",
+      "kernel_final_retry_results",
       "kernel_imports",
       "kifs_stat_certificate_wire",
       "kms_cursor_transport",
@@ -1573,6 +1574,7 @@
     "KLOG_V1": 600,
     "KMSG_CAPACITY_BYTES": 131072,
     "MEMORY_GROUP_GROW_V1": 601,
+    "PSYNC_V1": 602,
     "descriptors": {
       "600": [
         {
@@ -1587,6 +1589,24 @@
           "size": {
             "argIndex": 2,
             "type": "arg"
+          }
+        }
+      ],
+      "602": [
+        {
+          "argIndex": 1,
+          "direction": "in",
+          "nullable": true,
+          "size": {
+            "type": "kernel-dereferenced"
+          }
+        },
+        {
+          "argIndex": 4,
+          "direction": "in",
+          "nullable": true,
+          "size": {
+            "type": "kernel-dereferenced"
           }
         }
       ]
@@ -2503,7 +2523,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 43,
+      "required_host_adapter_version": 44,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2729,6 +2749,7 @@
       "kernel_set_current_tid",
       "kernel_set_cwd",
       "kernel_set_main_channel_addr",
+      "kernel_psync_admit_image",
       "kernel_spawn_exec_commit",
       "kernel_spawn_exec_target_prepare",
       "kernel_spawn_exec_target_prepare_handle",
@@ -2747,7 +2768,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 43,
+    "version": 44,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5048,6 +5069,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_psync_admit_image",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_pty_create",
       "signature": "(i32) -> (i32)"
     },
@@ -5755,6 +5781,13 @@
       "kind": "memory",
       "name": "memory"
     }
+  ],
+  "kernel_final_retry_results": [
+    200,
+    207,
+    121,
+    10,
+    602
   ],
   "kernel_imports": [
     {

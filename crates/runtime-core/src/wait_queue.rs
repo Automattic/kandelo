@@ -137,6 +137,8 @@ pub enum WakeSource {
     /// a mutex was released, a condition signaled, a barrier round
     /// completed. `id` is the object's table ID.
     PShared { id: u32 },
+    /// An object in the address-independent process-shared table.
+    PSync { token: u64 },
 }
 
 impl WakeSource {
@@ -177,6 +179,7 @@ pub enum WaitKind {
     ChildWait { options: u32 },
     /// `FUTEX_WAIT` / `FUTEX_WAIT_BITSET`.
     Futex,
+    PSync,
     /// `fcntl(F_SETLKW)` / blocking `flock`.
     AdvisoryLock,
     /// A completed result withheld from a stopped process until `SIGCONT`.

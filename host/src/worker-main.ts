@@ -68,6 +68,7 @@ import {
   CH_TOTAL_SIZE,
   ERRNO,
   EXTENSION_REQUEST_KLOG_V1,
+  EXTENSION_REQUEST_PSYNC_V1,
   HOST_INTERCEPTED_SYSCALLS,
   POSIX_ARG_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
@@ -169,6 +170,17 @@ import {
   LOADER_MAX_IMPORTS,
   LOADER_RETIRE,
   LOADER_MODULE,
+  PSYNC_BUFFER_TOO_SMALL,
+  PSYNC_IMPORT,
+  PSYNC_INVALID_ADDRESS,
+  PSYNC_INVALID_ARGUMENT,
+  PSYNC_MAGIC,
+  PSYNC_MAGIC_OFFSET,
+  PSYNC_MODULE,
+  PSYNC_PACKET_BYTES,
+  PSYNC_REQUEST_OFFSET,
+  PSYNC_VERSION,
+  PSYNC_VERSION_OFFSET,
   STACK_IMPORT,
   STACK_MODULE,
   STAT_CACHE_IMPORT,
@@ -1213,6 +1225,23 @@ export function buildDlopenImports(
     ]);
     return errno !== 0 ? -errno : result;
   };
+  const psyncImport = (info: number | bigint, capacity: number, flags: number): number => {
+    if (flags !== 0) return PSYNC_INVALID_ARGUMENT;
+    if ((capacity >>> 0) < PSYNC_PACKET_BYTES) return PSYNC_BUFFER_TOO_SMALL;
+    if (info === 0 || info === 0n) return PSYNC_INVALID_ADDRESS;
+    try {
+      const range = checkedWasmMemoryRange(memory, info, PSYNC_PACKET_BYTES, ptrWidth, PSYNC_IMPORT);
+      const packet = new Uint8Array(PSYNC_PACKET_BYTES);
+      const wire = new DataView(packet.buffer);
+      wire.setUint32(PSYNC_MAGIC_OFFSET, PSYNC_MAGIC, true);
+      wire.setUint32(PSYNC_VERSION_OFFSET, PSYNC_VERSION, true);
+      wire.setUint32(PSYNC_REQUEST_OFFSET, EXTENSION_REQUEST_PSYNC_V1, true);
+      writeProcessBytes(memory, range.offset, packet);
+      return PSYNC_PACKET_BYTES;
+    } catch {
+      return PSYNC_INVALID_ADDRESS;
+    }
+  };
   const extensionImports: WebAssembly.Imports = {
     [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
@@ -1222,6 +1251,7 @@ export function buildDlopenImports(
         ? makeStatLeaseImport(memory, ptrWidth, statLeaseBinding)
         : () => 0,
     },
+    [PSYNC_MODULE]: { [PSYNC_IMPORT]: psyncImport },
     ...(stackProgramBytes === undefined ? {} : {
       [STACK_MODULE]: {
         [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,

@@ -9,7 +9,11 @@ import {
   CH_RETURN,
   CH_STATUS,
   CH_SYSCALL,
+  EXTENSION_REQUEST_PSYNC_V1,
 } from "../src/generated/abi";
+import {
+  PSYNC_IMPORT, PSYNC_MODULE, PSYNC_MAGIC, PSYNC_VERSION, PSYNC_PACKET_BYTES,
+} from "../src/generated/program-extensions";
 import { buildDlopenImports } from "../src/worker-main";
 import type { GroupedSideModuleBinding } from "../src/dylink";
 import { GroupProcessAddressSpace } from "../src/process-address-space";
@@ -100,6 +104,22 @@ function groupedImports(
 }
 
 describe("grouped loader metadata", () => {
+  it("negotiates psync on the worker without a syscall or a contiguous page assumption", () => {
+    const { source, wait, support, page } = groupedImports();
+    const negotiate = support.extensionImports[PSYNC_MODULE][PSYNC_IMPORT] as
+      (info: WasmPointer, capacity: number, flags: number) => number;
+    const pointer = page - 4;
+    expect(negotiate(pointer, PSYNC_PACKET_BYTES, 1)).toBe(-22);
+    expect(negotiate(pointer, PSYNC_PACKET_BYTES - 1, 0)).toBe(-105);
+    expect(negotiate(0, PSYNC_PACKET_BYTES, 0)).toBe(-14);
+    expect(negotiate(pointer, PSYNC_PACKET_BYTES, 0)).toBe(PSYNC_PACKET_BYTES);
+    const packet = readProcessBytes(source, pointer, PSYNC_PACKET_BYTES);
+    const wire = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+    expect([0, 4, 8].map((offset) => wire.getUint32(offset, true)))
+      .toEqual([PSYNC_MAGIC, PSYNC_VERSION, EXTENSION_REQUEST_PSYNC_V1]);
+    expect(wait).not.toHaveBeenCalled();
+  });
+
   it("keeps the main namespace and reads split symbol names without IPC", () => {
     const { source, wait, support, page } = groupedImports();
     const main = (support.imports.__wasm_dlopen as DlopenImport)(0, 0, 0, 0);

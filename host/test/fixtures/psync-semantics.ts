@@ -6,33 +6,31 @@
  * Each case checks one POSIX requirement for process-shared synchronization.
  * The table records what Kandelo does today, so the suite stays green while
  * known gaps remain visible: a case expected to diverge must still diverge,
- * and the change that fixes it must flip its entry here. The plan for each
- * gap is docs/plans/2026-11-15-process-shared-synchronization-design.md; the
- * user-facing status is docs/posix-status.md.
+ * and the change that fixes it must flip its entry here. The user-facing
+ * status is docs/posix-status.md.
  */
 
 export type PsyncExpectation =
   /** The case must report PASS. */
   | { status: "passes" }
   /** The case must report DIVERGE, until `fixedBy` lands. */
-  | { status: "diverges"; fixedBy: string }
-  /**
-   * The case may report either. Used where today's divergence depends on
-   * timing: two processes racing on unsynchronized copies of a shared page.
-   * Becomes "passes" once `fixedBy` lands.
-   */
-  | { status: "unstable"; fixedBy: string };
+  | { status: "diverges"; fixedBy: string };
 
-const NEW_PSYNC_SEMAPHORES =
-  "kernel semaphores through kandelo.psync.v1 (design phase 3)";
 const NEW_PSYNC_PTHREAD =
-  "kernel pthread objects through kandelo.psync.v1 (design phase 4); ABI-56 programs need a rebuild";
+  "kernel pthread objects through kandelo.psync.v1";
 
 export const PSYNC_SEMANTICS_EXPECTATIONS: Record<string, PsyncExpectation> = {
-  "sem-pshared-wakeup": { status: "diverges", fixedBy: NEW_PSYNC_SEMAPHORES },
-  "sem-open-wakeup": { status: "diverges", fixedBy: NEW_PSYNC_SEMAPHORES },
-  "sem-binary-one-holder": { status: "unstable", fixedBy: NEW_PSYNC_SEMAPHORES },
-  "sem-lock-counter": { status: "unstable", fixedBy: NEW_PSYNC_SEMAPHORES },
+  "sem-pshared-wakeup": { status: "passes" },
+  "sem-open-wakeup": { status: "passes" },
+  "sem-binary-one-holder": { status: "passes" },
+  "sem-lock-counter": { status: "passes" },
+  "sem-clocks": { status: "passes" },
+  "sem-open-lifetime": { status: "passes" },
+  "sem-file-alias": { status: "passes" },
+  "sem-signal-restart": { status: "passes" },
+  "sem-cancel-wait": { status: "passes" },
+  "sem-retire-wait": { status: "passes" },
+  "sem-operation-cost": { status: "passes" },
   "mutex-thread-exclusion": { status: "passes" },
   "mutex-errorcheck-foreign-unlock": { status: "passes" },
   "mutex-owner-exit-stalled": { status: "passes" },
@@ -54,7 +52,7 @@ export const PSYNC_SEMANTICS_EXPECTATIONS: Record<string, PsyncExpectation> = {
  * Compare the program's output with the table. Returns one message per
  * mismatch; an empty list means the output matches.
  */
-export function checkPsyncSemantics(stdout: string): string[] {
+export function checkPsyncSemantics(stdout: string, prefix = ""): string[] {
   const reports = new Map<string, string[]>();
   for (const match of stdout.matchAll(/^case ([a-z0-9-]+): (PASS|DIVERGE) ?(.*)$/gm)) {
     const [, name, verdict, detail] = match;
@@ -72,6 +70,7 @@ export function checkPsyncSemantics(stdout: string): string[] {
     }
   }
   for (const [name, expected] of Object.entries(PSYNC_SEMANTICS_EXPECTATIONS)) {
+    if (!name.startsWith(prefix)) continue;
     const got = reports.get(name);
     if (!got) {
       problems.push(`case ${name} did not report`);

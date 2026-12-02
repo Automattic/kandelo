@@ -1274,6 +1274,7 @@ fn commit_exec_state_impl(
     // the pid, so their parks must be dropped here, before any decision could
     // be published into the replacement image's channels.
     crate::wait_park::retire_process(proc.pid);
+    proc.psync_admitted = false;
     // The old image owns every blocked request snapshot. Release its stable
     // kernel targets before closing CLOEXEC descriptors or discarding sibling
     // threads, so no retry can survive into the replacement program.
@@ -9473,7 +9474,7 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         })?;
         Ok(WasmStat {
             st_dev: 0,
-            st_ino: 0x4D454D00 + memfd_idx as u64, // "MEM\0" + index
+            st_ino: crate::descriptor_backing::memfd_inode(memfd_idx),
             st_mode: S_IFREG | 0o600,
             st_nlink: 1,
             st_uid: proc.effective_uid(),
@@ -12666,7 +12667,7 @@ fn credit_image_build_sleep_ns(ns: i64) {
 }
 
 /// [`guest_clock_now`] in nanoseconds.
-fn guest_clock_ns(host: &mut dyn HostIO, clock_id: u32) -> Result<i64, Errno> {
+pub(crate) fn guest_clock_ns(host: &mut dyn HostIO, clock_id: u32) -> Result<i64, Errno> {
     let (sec, nsec) = guest_clock_now(host, clock_id)?;
     Ok(sec.saturating_mul(1_000_000_000).saturating_add(nsec))
 }
@@ -53381,11 +53382,13 @@ impl HostIO for RelSymlinkMock {
         use wasm_posix_shared::mmap::*;
 
         let mut proc = Process::new(1);
+        proc.psync_admitted = true;
         let mut host = MockHostIO::new();
         let shared = proc.memory.mmap_anonymous(0, 0x10000, PROT_READ, MAP_SHARED | MAP_ANONYMOUS);
         let private = proc.memory.psync_mapping_key(0x20000);
         let shared_key = proc.memory.psync_mapping_key(shared);
         commit_exec_state(&mut proc, &mut host, 1).unwrap();
+        assert!(!proc.psync_admitted);
         assert_ne!(proc.memory.psync_mapping_key(0x20000), private);
         assert_ne!(proc.memory.psync_mapping_key(shared), shared_key);
     }
@@ -66960,6 +66963,31 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap();
         assert_eq!(proc.pointer_width, 4);
+    }
+
+    #[test]
+    fn exec_installs_psync_admission_from_the_committed_image() {
+        let image = wat::parse_str(r#"(module
+            (import "kandelo.psync.v1" "__kandelo_psync_v1"
+                (func (param i32 i32 i32) (result i32)))
+            (memory 1))"#).unwrap();
+        let mut proc = Process::new(77);
+        let pid = proc.pid;
+        let mut locks = AdvisoryLockManager::new();
+        let mut host = MockHostIO::new();
+        host.freeze_exec_handles = true;
+        assert!(!proc.psync_admitted);
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/psync", &image);
+        crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
+            .unwrap();
+        assert_eq!(proc.exec_generation, 1);
+        assert!(proc.psync_admitted);
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/plain", WASM32_IMAGE);
+        crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
+            .unwrap();
+        assert!(!proc.psync_admitted);
     }
 
     #[test]

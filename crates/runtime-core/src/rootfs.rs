@@ -745,6 +745,7 @@ impl RootfsState {
         if drop_it {
             if let Some(key) = self.get(idx).map(|inode| inode.ino) {
                 self.verified_reads.invalidate(key);
+                crate::psync::retire_file(ROOTFS_DEV, key, 0);
             }
             self.persistent_allocated_blocks = None;
             self.dirty_persistent_timestamps.remove(&idx);

@@ -290,6 +290,9 @@ static void kandelo_ppoll_remaining(
     }
 }
 
+extern int __kandelo_psync_restartable(long, long long)
+    __attribute__((__weak__, visibility("hidden")));
+
 /*
  * Classify only operations whose zero-progress interruption may be submitted
  * again after the caught handler runs.
@@ -366,7 +369,7 @@ static int kandelo_should_restart_after_handler(
                 || command == KANDELO_FUTEX_WAIT_BITSET);
     }
     default:
-        return 0;
+        return __kandelo_psync_restartable && __kandelo_psync_restartable(n, a1);
     }
 }
 
