@@ -106,15 +106,19 @@ export function constructMachineKernel<K>(
 /**
  * The backend a launch runs with on a machine with display `kind` (H6).
  *
- * On a kgpu display machine every display-bound launch is grouped: the
- * programs that draw there link the kgpu driver, which serves only
- * memory-group processes. Elsewhere the launch keeps what it asked for.
+ * On a kgpu display machine every KMS launch is grouped: the programs that
+ * draw on the KMS display there link the kgpu driver, which serves only
+ * memory-group processes. A framebuffer (`/dev/fb0`) launch uses no GL, so
+ * it keeps what it asked for, as it does on any machine: the programs that
+ * draw there (fbdoom, DOSBox, the retro emulators, FFmpeg's fbdev output)
+ * have no grouped output, and a grouped exec of them fails with ENOEXEC.
+ * Elsewhere every launch keeps what it asked for.
  */
 export function launchBackendOnMachine(
   kind: KmsDisplayKind,
-  launch: { surface?: string; executionBackend?: ExecutionBackend },
+  launch: { surface?: string; display?: string; executionBackend?: ExecutionBackend },
 ): ExecutionBackend {
-  if (kind === "kgpu" && launch.surface === "display") return "memory-group";
+  if (kind === "kgpu" && launch.surface === "display" && launch.display === "kms") return "memory-group";
   return launch.executionBackend ?? "ordinary";
 }
 

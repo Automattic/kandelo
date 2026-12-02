@@ -446,9 +446,10 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
     setOpenActivities([...activityTerminals.current.values()]);
     // Own the fresh login/PTY before it can fork. The worker's existing job
     // ledger follows every descendant across exec, reparenting and setsid.
-    // On a kgpu display machine every display-bound launch is grouped (Rust
-    // GPU slice 6 ruling H6): an Activity, a package session, and a
-    // `kandelo-page-terminal --display` request alike.
+    // On a kgpu display machine every KMS launch is grouped (Rust GPU slice
+    // 6 ruling H6): an Activity, a package session, and a terminal request
+    // alike. A framebuffer launch uses no GL and stays ordinary
+    // (`launchBackendOnMachine`).
     const executionBackend = launchBackendOnMachine(host.kmsDisplayKind(), procedure);
     const pty = await host.attachPty(terminal.path, undefined, { id: activity.job, timeoutMs: 0 }, { executionBackend });
     pty.close(); assertCurrent();

@@ -26,8 +26,8 @@ export interface ImageActivityController {
 /**
  * `machine.kgpuDisplay` says whether the computer the Activity would run in
  * is a kgpu display machine (Rust GPU slice 6 ruling H6): Activities do not
- * cross machine kinds, and every display-bound launch on a display machine
- * is grouped.
+ * cross machine kinds, and every KMS launch on a display machine is grouped
+ * (a framebuffer launch stays ordinary; see `launchBackendOnMachine`).
  */
 export function imageActivity(config: KandeloDemoConfig, id: string, bootProfileId: string,
   machine: { kgpuDisplay: boolean } = { kgpuDisplay: false }): ImageActivity {

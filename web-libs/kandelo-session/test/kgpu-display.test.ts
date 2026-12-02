@@ -326,11 +326,8 @@ describe("display_launches_are_grouped", () => {
     expect(dispatchShellCommand).toHaveBeenCalledWith("/usr/bin/play", expect.objectContaining({ path: "/dev/pts/3" }));
   });
 
-  it("groups a --display terminal request and a display Activity on a display machine", () => {
-    const request = parseTerminalRequest(new TextEncoder().encode(JSON.stringify({
-      version: 1, command: "retro-play game.nes", title: "game.nes", display: "framebuffer",
-    })));
-    const procedure = { surface: "display" as const, display: request.display };
+  it("groups a KMS launch on a display machine, and only there", () => {
+    const procedure = { surface: "display" as const, display: "kms" as const };
     expect(launchBackendOnMachine("kgpu", procedure)).toBe("memory-group");
     expect(launchBackendOnMachine("kms", procedure)).toBe("ordinary");
     expect(launchBackendOnMachine(null, procedure)).toBe("ordinary");
@@ -339,9 +336,29 @@ describe("display_launches_are_grouped", () => {
     expect(launchBackendOnMachine("kms", { surface: "display", executionBackend: "memory-group" })).toBe("memory-group");
 
     const config: KandeloDemoConfig = { version: 1, profiles: {
+      fluid: { init: { shellCommand: "modeset" }, runtime: { features: ["kms", "kgpu-display"], executionBackend: "memory-group" } },
+    } };
+    expect(imageActivity(config, "fluid", "fluid", { kgpuDisplay: true }).launch).toMatchObject({ executionBackend: "memory-group", display: "kms" });
+  });
+
+  // Review I2: fbdoom, DOSBox, the retro emulators and FFmpeg's fbdev
+  // output have no grouped output, so a grouped launch of them fails with
+  // ENOEXEC. They use no GL, so on a display machine they run ordinary.
+  it("keeps a framebuffer launch ordinary on a display machine", () => {
+    const request = parseTerminalRequest(new TextEncoder().encode(JSON.stringify({
+      version: 1, command: "retro-play game.nes", title: "game.nes", display: "framebuffer",
+    })));
+    const procedure = { surface: "display" as const, display: request.display };
+    for (const kind of ["kgpu", "kms", null] as const) expect(launchBackendOnMachine(kind, procedure)).toBe("ordinary");
+    // A framebuffer launch that asks for a group keeps that.
+    expect(launchBackendOnMachine("kgpu", { ...procedure, executionBackend: "memory-group" })).toBe("memory-group");
+
+    const config: KandeloDemoConfig = { version: 1, profiles: {
       doom: { init: { shellCommand: "fbdoom" }, runtime: { features: ["framebuffer"] } },
     } };
-    expect(imageActivity(config, "doom", "doom", { kgpuDisplay: true }).launch).toMatchObject({ executionBackend: "memory-group" });
+    const onDisplayMachine = imageActivity(config, "doom", "shell", { kgpuDisplay: true });
+    expect(onDisplayMachine.launch).toMatchObject({ surface: "display", display: "framebuffer", executionBackend: "ordinary" });
+    expect(onDisplayMachine.unavailable).toBeUndefined();
     expect(imageActivity(config, "doom", "doom", { kgpuDisplay: false }).launch).not.toHaveProperty("executionBackend");
   });
 });
