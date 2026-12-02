@@ -1961,6 +1961,10 @@ mismatch stops there with a message in the machine's terminal; nothing is
 started from unverified data. `scummvm-play --list` prints the catalog in
 the terminal. A game stays unpacked for the rest of the session, so choosing
 it again starts it without downloading; nothing persists across a reboot.
+Since the computer became a kgpu display machine (Rust GPU slice 6), this
+path has run end to end for the smallest catalog game, Mystery House, on
+Firefox, Chromium and WebKit (`kandelo-scummvm.spec.ts`, partial image);
+the other games were not run on the display machine.
 
 No other game ships with the machine: no Kandelo package carries a commercial
 SCUMM title. Sending a `.zip` to the machine (**Load game data** in the
