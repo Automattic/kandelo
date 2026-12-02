@@ -229,6 +229,22 @@ gl_tokens! {
     GL_STENCIL_CLEAR_VALUE = 0x0B91;
     GL_UNPACK_ALIGNMENT = 0x0CF5;
     GL_PACK_ALIGNMENT = 0x0D05;
+    // GL_EXT_unpack_subimage.
+    GL_UNPACK_ROW_LENGTH_EXT = 0x0CF2;
+    GL_UNPACK_SKIP_ROWS_EXT = 0x0CF3;
+    GL_UNPACK_SKIP_PIXELS_EXT = 0x0CF4;
+    // GL_EXT_texture_format_BGRA8888 and GL_EXT_read_format_bgra.
+    GL_BGRA_EXT = 0x80E1;
+    GL_BGRA8_EXT = 0x93A1;
+    GL_UNSIGNED_SHORT_4_4_4_4_REV_EXT = 0x8365;
+    GL_UNSIGNED_SHORT_1_5_5_5_REV_EXT = 0x8366;
+    // GL_KHR_robustness (its other tokens equal GL_EXT_robustness's).
+    GL_CONTEXT_LOST_KHR = 0x0507;
+    // GL_OES_EGL_image_external.
+    GL_TEXTURE_EXTERNAL_OES = 0x8D65;
+    GL_SAMPLER_EXTERNAL_OES = 0x8D66;
+    GL_TEXTURE_BINDING_EXTERNAL_OES = 0x8D67;
+    GL_REQUIRED_TEXTURE_IMAGE_UNITS_OES = 0x8D68;
     GL_CURRENT_PROGRAM = 0x8B8D;
     GL_GENERATE_MIPMAP_HINT = 0x8192;
     // GL_OES_standard_derivatives.
@@ -452,9 +468,43 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 /// with `GL_EXT_color_buffer_half_float` it adds the `GL_R16F_EXT` and
 /// `GL_RG16F_EXT` renderbuffers too. WebGL 2 has each as a sized format
 /// (`kgpu_stream::tex::internal_format`).
+///
+/// Rust GPU slice 7 Task 1 adds what wlroots' GLES2 renderer requires or
+/// uses (ruling J3), each lowered in the driver, so no stream op changes:
+///
+/// - `GL_EXT_texture_format_BGRA8888`: `GL_BGRA_EXT` (and, revision 1.4,
+///   `GL_BGRA8_EXT`) images of bytes, color-renderable as revision 1.3
+///   makes them on ES 2.0, and `GL_BGRA_EXT`/`GL_BGRA8_EXT`
+///   renderbuffers. WebGL 2 has no BGRA, so each is RGBA8 in the executor
+///   and an upload's texels are swizzled in its staging copy
+///   (`format::repack`). Model queries keep BGRA; reads and copies see the
+///   RGBA8 storage.
+/// - `GL_EXT_unpack_subimage`: `GL_UNPACK_ROW_LENGTH_EXT`,
+///   `GL_UNPACK_SKIP_ROWS_EXT` and `GL_UNPACK_SKIP_PIXELS_EXT`, model
+///   state applied in the same staging copy: the stream carries tight
+///   rows.
+/// - `GL_EXT_read_format_bgra`: `glReadPixels` of BGRA bytes and the two
+///   reversed packed types, converted after the readback from the RGBA8
+///   the executor reads.
+/// - `GL_KHR_robustness` beside `GL_EXT_robustness` (Open decision 2):
+///   the KHR-suffixed entry points, and `GL_CONTEXT_LOST_KHR` after a
+///   loss of a context created with `EGL_LOSE_CONTEXT_ON_RESET`. wlroots
+///   learns of a GPU reset only through `glGetGraphicsResetStatusKHR`,
+///   which it loads once the strategy query answers
+///   `GL_LOSE_CONTEXT_ON_RESET` (0x8252, EXT's value too).
+///   `glGetnUniformuivKHR` is not defined: the extension removes it
+///   without ES 3.0.
+/// - `GL_OES_EGL_image_external`: the `GL_TEXTURE_EXTERNAL_OES` target
+///   and GLSL's `samplerExternalOES`. WebGL 2 has no external textures,
+///   and every image this driver makes is RGBA in one plane, so an
+///   external texture is a 2D texture in the executor and the shader
+///   translator emits `samplerExternalOES` as `sampler2D`. wlroots loads
+///   `glEGLImageTargetTexture2DOES` only when this is listed, and without
+///   it imports no client dma-buf at all.
 pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image \
 GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float \
-GL_EXT_texture_rg";
+GL_EXT_texture_rg GL_EXT_texture_format_BGRA8888 GL_EXT_unpack_subimage GL_EXT_read_format_bgra GL_KHR_robustness \
+GL_OES_EGL_image_external";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 
@@ -546,6 +596,8 @@ fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) 
     call(g, |drv, dev| {
         let c = drv.context_mut(r)?;
         if c.is_lost() {
+            // GL_KHR_robustness: the call is GL_CONTEXT_LOST_KHR.
+            c.gl.context_lost();
             return None;
         }
         let before = c.cmds.submissions();
@@ -558,7 +610,8 @@ fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) 
     })
 }
 
-/// `glGetGraphicsResetStatusEXT` (EXT_robustness): the reset the current
+/// `glGetGraphicsResetStatusEXT` (EXT_robustness) and
+/// `glGetGraphicsResetStatusKHR` (KHR_robustness): the reset the current
 /// context was lost to, reported once. It answers from the model, with no
 /// kgpu call, and works on a lost context, which every other call skips.
 /// No current context answers `GL_NO_ERROR`.
@@ -567,9 +620,12 @@ pub fn graphics_reset_status(g: &mut impl Gpu) -> GLenum {
     call(g, |drv, _| drv.context_mut(r).map(|c| c.gl.take_reset_status())).unwrap_or(GL_NO_ERROR)
 }
 
-/// `glGetError`.
+/// `glGetError`. It works on a lost context too (`GL_KHR_robustness`
+/// §2.3.1rob: "GetError and GetGraphicsResetStatus behave normally"), so
+/// it reports `GL_CONTEXT_LOST_KHR` there, and makes no kgpu call.
 pub fn get_error(g: &mut impl Gpu) -> GLenum {
-    with_context(g, |c, _| c.gl.take_error()).unwrap_or(GL_NO_ERROR)
+    let Some((_, r)) = egl::current() else { return GL_NO_ERROR };
+    call(g, |drv, _| drv.context_mut(r).map(|c| c.gl.take_error())).unwrap_or(GL_NO_ERROR)
 }
 
 /// `glGetString`.
@@ -835,10 +891,11 @@ unsafe fn read_pixels_bounded(
         }
         // §2.5, §3.6.2: the formats and types of Tables 3.2 and 3.4 are
         // allowable enums (LUMINANCE and LUMINANCE_ALPHA included, Ruling
-        // S14), and so is FLOAT (`GL_EXT_color_buffer_half_float` §4.3.1);
-        // any other is GL_INVALID_ENUM.
-        if !kgpu_stream::tex::FORMATS.contains(&format)
-            || !(kgpu_stream::tex::TYPES.contains(&type_) || type_ == GL_FLOAT)
+        // S14), and so is FLOAT (`GL_EXT_color_buffer_half_float` §4.3.1),
+        // and GL_EXT_read_format_bgra's BGRA_EXT and two REV types; any
+        // other is GL_INVALID_ENUM.
+        if !(kgpu_stream::tex::FORMATS.contains(&format) || format == GL_BGRA_EXT)
+            || !(kgpu_stream::tex::TYPES.contains(&type_) || type_ == GL_FLOAT || format::is_bgra_read_type(type_))
         {
             gl.set_error(GL_INVALID_ENUM);
             return None;
@@ -862,7 +919,14 @@ unsafe fn read_pixels_bounded(
         // floating-point buffer, RGBA half floats).
         let float = color.1 == GL_HALF_FLOAT_OES;
         let first = if float { (GL_RGBA, GL_FLOAT) } else { (GL_RGBA, GL_UNSIGNED_BYTE) };
-        if (format, type_) != first && (format, type_) != color {
+        // GL_EXT_read_format_bgra: its three pairs read any fixed-point
+        // color buffer, converted here from the RGBA8 the executor reads
+        // (slice 7 ruling J3). The extension names them as pairs an
+        // implementation may choose; like Mesa, the driver accepts them
+        // whatever it chose, since reading them never needs the GPU's
+        // help and wlroots reads XRGB8888 output as BGRA bytes.
+        let bgra = !float && format == GL_BGRA_EXT && (type_ == GL_UNSIGNED_BYTE || format::is_bgra_read_type(type_));
+        if (format, type_) != first && (format, type_) != color && !bgra {
             gl.set_error(GL_INVALID_OPERATION);
             return None;
         }
@@ -871,6 +935,8 @@ unsafe fn read_pixels_bounded(
         }
         let bpp = if type_ == GL_FLOAT {
             16
+        } else if bgra {
+            if type_ == GL_UNSIGNED_BYTE { 4 } else { 2 }
         } else {
             kgpu_stream::tex::bytes_per_pixel(format, type_).expect("an accepted pair") as usize
         };
@@ -997,7 +1063,11 @@ unsafe fn read_pixels_bounded(
                 continue;
             }
             for (px, out) in src.chunks_exact(4).zip(dst.chunks_exact_mut(read.bpp)) {
-                format::pack_rgba8(px, read.format, read.type_, out);
+                if read.format == GL_BGRA_EXT {
+                    format::pack_bgra(px, read.type_, out);
+                } else {
+                    format::pack_rgba8(px, read.format, read.type_, out);
+                }
             }
         }
     }

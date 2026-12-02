@@ -8195,6 +8195,39 @@ red, red-green or half-float level is copied with one blit; luminance and
 alpha bytes still go through a draw. dma-buf images keep their four
 32-bit formats. A `GL_RGB16F_EXT` renderbuffer is refused (Known gaps).
 
+**wlroots' extensions (Rust GPU slice 7 Task 1, ruling J3).** wlroots'
+GLES2 renderer refuses to start without `EGL_EXT_platform_base`,
+`GL_EXT_texture_format_BGRA8888` and `GL_EXT_unpack_subimage`, and
+imports a client's dma-buf only with `GL_OES_EGL_image_external`. The
+driver meets each in Rust, with no stream op and no version change:
+- `EGL_EXT_platform_base` is the client extension and the EXT forms of
+  the EGL 1.5 platform entry points, with `EGLint` attributes; the pixmap
+  form answers what `eglCreatePixmapSurface` does.
+- `GL_BGRA_EXT` (and revision 1.4's `GL_BGRA8_EXT`) images of bytes and
+  BGRA renderbuffers are color-renderable, as revision 1.3 makes them on
+  ES 2.0. WebGL 2 has no BGRA, so each is RGBA8 in the executor, and an
+  upload's texels are swizzled in the driver's staging copy. The model
+  keeps the BGRA format for its own rules; reads and copies see RGBA8.
+- `GL_UNPACK_ROW_LENGTH_EXT`, `GL_UNPACK_SKIP_ROWS_EXT` and
+  `GL_UNPACK_SKIP_PIXELS_EXT` are model state applied in the same staging
+  copy, so the stream still carries tight rows.
+- `GL_EXT_read_format_bgra`: `glReadPixels` of BGRA bytes,
+  `UNSIGNED_SHORT_4_4_4_4_REV_EXT` and `UNSIGNED_SHORT_1_5_5_5_REV_EXT`
+  from any fixed-point color buffer, converted from the RGBA8 readback.
+  As in Mesa, these pairs are accepted whatever
+  `GL_IMPLEMENTATION_COLOR_READ_*` answers (still RGBA bytes).
+- `GL_OES_EGL_image_external`: the `GL_TEXTURE_EXTERNAL_OES` target and
+  GLSL's `samplerExternalOES`. WebGL 2 has no external textures, and
+  every image the driver makes is one RGBA plane, so an external texture
+  is a 2D texture in the executor (created, bound and sampled on the
+  unit's 2D target), its uniform is a `sampler2D` in the stream, and
+  `kandelo-glsl` emits `samplerExternalOES` as `sampler2D`. The model
+  keeps the extension's rules: its own binding per unit, LINEAR and
+  CLAMP_TO_EDGE initial parameters, no image calls and no mipmaps, and a
+  unit sampled by two sampler types is `GL_INVALID_OPERATION` at a draw.
+- `GL_KHR_robustness` (Open decision 2): "Guest robustness" in
+  `docs/program-extensions.md`.
+
 **Readbacks travel through the kernel worker (ruling G5).** The GPU worker
 never writes guest memory. A `ReadPixels` or `BufferRead` names its table
 entry, and the executor hands the backend a target (`ReadTarget`: the

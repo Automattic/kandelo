@@ -10,7 +10,16 @@
 //! (GLES 2.0 allows any type that matches the format, §3.7.2).
 //!
 //! The table of valid pairs is `kgpu_stream::tex::PIXEL_FORMATS`, which the
-//! executor checks against too.
+//! executor checks against too, and `GL_EXT_texture_format_BGRA8888`'s
+//! `GL_BGRA_EXT`/`GL_UNSIGNED_BYTE`, which only the driver knows: WebGL 2
+//! has no BGRA format, so a BGRA image is RGBA8 in the executor and its
+//! texels are swizzled in the staging copy (`repack`; slice 7 ruling J3).
+//!
+//! `GL_EXT_unpack_subimage`'s `GL_UNPACK_ROW_LENGTH_EXT`,
+//! `GL_UNPACK_SKIP_ROWS_EXT` and `GL_UNPACK_SKIP_PIXELS_EXT` select a
+//! sub-rectangle of the client's image (OpenGL 2.0 §3.6.4, Figure 3.8) in
+//! the same staging copy, so the stream still carries tight rows and no
+//! stream op changes.
 
 use super::*;
 use alloc::vec::Vec;
@@ -21,10 +30,55 @@ use kgpu_stream::tex;
 /// that is not one of Tables 3.2 and 3.3, `GL_INVALID_OPERATION` for a
 /// pair Table 3.4 does not list (a packed type of the wrong format).
 pub fn pixel_size(format: GLenum, type_: GLenum) -> Result<usize, GLenum> {
+    if format == GL_BGRA_EXT && tex::TYPES.contains(&type_) {
+        // GL_EXT_texture_format_BGRA8888: its one pair.
+        return if type_ == GL_UNSIGNED_BYTE { Ok(4) } else { Err(GL_INVALID_OPERATION) };
+    }
     if !tex::FORMATS.contains(&format) || !tex::TYPES.contains(&type_) {
         return Err(GL_INVALID_ENUM);
     }
     tex::bytes_per_pixel(format, type_).map(|b| b as usize).ok_or(GL_INVALID_OPERATION)
+}
+
+/// `format` is a pixel format a texture image takes: Table 3.3's, the
+/// `GL_EXT_texture_rg` two, or `GL_BGRA_EXT`.
+pub fn is_texture_format(format: GLenum) -> bool {
+    tex::FORMATS.contains(&format) || format == GL_BGRA_EXT
+}
+
+/// The format and type the executor stores an image of `format` and
+/// `type_` as: a BGRA image is RGBA bytes (WebGL 2 has no BGRA), and a
+/// half-float RGB, luminance or alpha image is RGBA (`tex::executor_pair`).
+pub fn exec_format(format: GLenum, type_: GLenum) -> GLenum {
+    if format == GL_BGRA_EXT || !tex::executor_pair(format, type_) { GL_RGBA } else { format }
+}
+
+/// An image's own format as the executor's image descriptions name it
+/// (`kgpu_stream::ImageDesc`): `GL_BGRA_EXT` is RGBA, every other format
+/// itself (the executor lowers half floats from the description).
+pub fn desc_format(format: GLenum) -> GLenum {
+    if format == GL_BGRA_EXT { GL_RGBA } else { format }
+}
+
+/// The unpack state of a pixel upload (Table 3.1 with
+/// `GL_EXT_unpack_subimage`'s three).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unpack {
+    pub alignment: i32,
+    /// `GL_UNPACK_ROW_LENGTH_EXT`: groups per client row; 0 is the width.
+    pub row_length: i32,
+    pub skip_rows: i32,
+    pub skip_pixels: i32,
+}
+
+impl Unpack {
+    /// Tight rows: what the stream carries.
+    pub const TIGHT: Unpack = Unpack { alignment: 1, row_length: 0, skip_rows: 0, skip_pixels: 0 };
+
+    /// Alignment only, the GLES 2.0 core state.
+    pub const fn aligned(alignment: i32) -> Unpack {
+        Unpack { alignment, row_length: 0, skip_rows: 0, skip_pixels: 0 }
+    }
 }
 
 /// The distance in bytes between rows of `row` bytes in client memory
@@ -37,20 +91,36 @@ pub fn client_stride(row: usize, alignment: i32) -> usize {
 }
 
 /// Copies a `width`x`height` rectangle of `bpp`-byte pixels from client
-/// memory laid out under `alignment` into tight rows, or `None` if the
-/// staging buffer cannot be allocated.
+/// memory laid out under `unpack` into tight rows, or `None` if the
+/// staging buffer cannot be allocated. A client row holds `row_length`
+/// groups (the width when 0), padded to the alignment (§3.6.2, equation
+/// 3.10), and the rectangle starts `skip_rows` rows and `skip_pixels`
+/// groups in (`GL_EXT_unpack_subimage`). Elements are 1 or 2 bytes, and
+/// a group is a whole number of them. With `bgra`, each 4-byte group is
+/// a `GL_BGRA_EXT` pixel, stored with its first and third bytes swapped
+/// as the RGBA8 the executor holds.
 ///
 /// # Safety
-/// `pixels` is readable for `height` rows of `width * bpp` bytes, each but
-/// the last padded to `alignment`, as GLES requires of the caller.
-pub unsafe fn repack(pixels: *const u8, width: usize, height: usize, bpp: usize, alignment: i32) -> Option<Vec<u8>> {
+/// `pixels` is readable for every byte of the rectangle that layout
+/// selects, as GLES requires of the caller: `skip_rows + height` rows of
+/// the client stride, the last one only to the rectangle's end.
+pub unsafe fn repack(pixels: *const u8, width: usize, height: usize, bpp: usize, unpack: Unpack, bgra: bool) -> Option<Vec<u8>> {
     let row = width * bpp;
-    let stride = client_stride(row, alignment);
+    let groups = if unpack.row_length > 0 { unpack.row_length as usize } else { width };
+    let stride = client_stride(groups * bpp, unpack.alignment);
+    let start = unpack.skip_rows as usize * stride + unpack.skip_pixels as usize * bpp;
     let mut tight = staging(row * height)?;
     for r in 0..height {
-        // SAFETY: row r starts r strides in, and holds `row` bytes.
-        let src = unsafe { core::slice::from_raw_parts(pixels.add(r * stride), row) };
-        tight.extend_from_slice(src);
+        // SAFETY: row r of the rectangle starts r strides past its first
+        // byte, and holds `row` bytes.
+        let src = unsafe { core::slice::from_raw_parts(pixels.add(start + r * stride), row) };
+        if bgra {
+            for px in src.chunks_exact(4) {
+                tight.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+            }
+        } else {
+            tight.extend_from_slice(src);
+        }
     }
     Some(tight)
 }
@@ -246,6 +316,36 @@ fn convert_through_float(tight: &[u8], format: GLenum, from: GLenum, to: GLenum)
 /// (`kgpu_stream::tex::pack_rgba8`): round to nearest (Table 4.4).
 pub fn pack_rgba8(rgba: &[u8], format: GLenum, type_: GLenum, out: &mut [u8]) {
     tex::pack_rgba8(&[rgba[0], rgba[1], rgba[2], rgba[3]], format, type_, out);
+}
+
+/// `GL_EXT_read_format_bgra`'s two packed types.
+pub fn is_bgra_read_type(type_: GLenum) -> bool {
+    matches!(type_, GL_UNSIGNED_SHORT_4_4_4_4_REV_EXT | GL_UNSIGNED_SHORT_1_5_5_5_REV_EXT)
+}
+
+/// Packs one RGBA8 pixel into `out` as `GL_BGRA_EXT` of `type_`
+/// (`GL_EXT_read_format_bgra`): bytes blue, green, red, alpha; or a
+/// reversed packed type, whose first component (blue) is in the least
+/// significant bits (OpenGL 1.2 Table 3.11): 4444_REV puts B, G, R, A in
+/// bits 0, 4, 8 and 12, and 1555_REV B, G, R in bits 0, 5 and 10 with A
+/// in bit 15. Each component rounds to nearest (Table 4.4).
+pub fn pack_bgra(rgba: &[u8], type_: GLenum, out: &mut [u8]) {
+    let [r, g, b, a] = [rgba[0], rgba[1], rgba[2], rgba[3]].map(u32::from);
+    let fields: [u32; 4] = match type_ {
+        GL_UNSIGNED_SHORT_4_4_4_4_REV_EXT => [4, 4, 4, 4],
+        GL_UNSIGNED_SHORT_1_5_5_5_REV_EXT => [5, 5, 5, 1],
+        _ => {
+            out[..4].copy_from_slice(&[b as u8, g as u8, r as u8, a as u8]);
+            return;
+        }
+    };
+    let mut packed = 0u32;
+    let mut shift = 0;
+    for (v, bits) in [b, g, r, a].into_iter().zip(fields) {
+        packed |= rescale(v, 8, bits) << shift;
+        shift += bits;
+    }
+    out[..2].copy_from_slice(&(packed as u16).to_le_bytes());
 }
 
 #[cfg(test)]

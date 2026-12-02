@@ -400,6 +400,19 @@ driver's model, with no kgpu call, so it learns of a loss only at the next
 kgpu call the driver already makes (a submit, a wait or a flush poll).
 With the default `EGL_NO_RESET_NOTIFICATION_EXT` it always answers
 `GL_NO_ERROR`, though the context is lost all the same.
+`GL_KHR_robustness` is listed beside it for ES 2.0 contexts (Rust GPU
+slice 7, Open decision 2): wlroots detects a GPU reset only through
+`glGetGraphicsResetStatusKHR`, which it loads once
+`GL_RESET_NOTIFICATION_STRATEGY_KHR` answers
+`GL_LOSE_CONTEXT_ON_RESET_KHR` (the EXT tokens' values). The KHR entry
+points are the EXT ones' behavior under KHR names
+(`glGetGraphicsResetStatusKHR`, `glReadnPixelsKHR`, `glGetnUniformfvKHR`,
+`glGetnUniformivKHR`); `glGetnUniformuivKHR` is not defined, since the
+extension removes it without ES 3.0. A context created with
+`EGL_LOSE_CONTEXT_ON_RESET` now reports `GL_CONTEXT_LOST_KHR` from the
+call that lost it and from every later call but `glGetError` and the
+reset status query; such calls have no other effect. A context with
+`EGL_NO_RESET_NOTIFICATION` reports nothing, as before.
 
 **Status.** Served beside v1 on Node and in browsers, and in the
 implemented-extension and grouped-worker lists. v2 is frozen when the Rust

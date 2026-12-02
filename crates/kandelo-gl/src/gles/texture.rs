@@ -72,7 +72,7 @@ pub struct Level {
 /// A texture object's state, and what its executor texture holds.
 #[derive(Clone, Debug)]
 pub struct Texture {
-    /// `GL_TEXTURE_2D` or `GL_TEXTURE_CUBE_MAP`.
+    /// `GL_TEXTURE_2D`, `GL_TEXTURE_CUBE_MAP` or `GL_TEXTURE_EXTERNAL_OES`.
     pub target: GLenum,
     /// By face (one for 2D, six for a cube map, +X first), then level.
     images: [[Option<Level>; LEVELS]; 6],
@@ -104,10 +104,27 @@ const _: () = assert!(LEVELS <= 16, "a source mark holds one bit per level");
 
 const INITIAL_PARAMS: [GLenum; 4] = [tex::PARAMS[0].1, tex::PARAMS[1].1, tex::PARAMS[2].1, tex::PARAMS[3].1];
 
+/// An external texture's initial parameters (GL_OES_EGL_image_external
+/// §3.7.12): LINEAR filters and CLAMP_TO_EDGE wraps.
+const EXTERNAL_PARAMS: [GLenum; 4] = [GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE];
+
+/// The executor target of a texture of `target`. WebGL 2 has no external
+/// textures (GL_OES_EGL_image_external), and every EGLImage this driver
+/// makes is one RGBA plane, so an external texture is a 2D texture in the
+/// executor: created, bound and sampled as one. Its parameters are kept to
+/// what an external texture allows, so it samples as one.
+pub fn exec_target(target: GLenum) -> GLenum {
+    if target == GL_TEXTURE_EXTERNAL_OES { GL_TEXTURE_2D } else { target }
+}
+
 impl Texture {
     pub fn new(target: GLenum) -> Self {
+        // The executor's new texture has the 2D initial parameters
+        // (`sent`), so an external texture's differing ones are encoded
+        // when it gets one (`ensure_exec`).
+        let params = if target == GL_TEXTURE_EXTERNAL_OES { EXTERNAL_PARAMS } else { INITIAL_PARAMS };
         Self {
-            target, images: [[None; LEVELS]; 6], params: INITIAL_PARAMS, exec: None, sent: INITIAL_PARAMS, sibling: None,
+            target, images: [[None; LEVELS]; 6], params, exec: None, sent: INITIAL_PARAMS, sibling: None,
             gl_sibling: false, sources: [0; 6],
         }
     }
@@ -176,7 +193,12 @@ impl Texture {
                     texture: exec,
                     face: self.face_target(face),
                     level: level as i32,
-                    desc: kgpu_stream::ImageDesc { width: l.width, height: l.height, format: l.format, type_: l.type_ },
+                    desc: kgpu_stream::ImageDesc {
+                        width: l.width,
+                        height: l.height,
+                        format: format::desc_format(l.format),
+                        type_: l.type_,
+                    },
                 }));
             }
         }
@@ -314,7 +336,7 @@ impl Texture {
         let exec = names.take();
         self.exec = Some(exec);
         self.sent = INITIAL_PARAMS;
-        out.push(Command::TextureCreate { texture: exec, target: self.target });
+        out.push(Command::TextureCreate { texture: exec, target: exec_target(self.target) });
         self.sync_params(out);
         exec
     }
@@ -457,11 +479,16 @@ pub unsafe fn tex_image_2d(
     const CALL: &str = "glTexImage2D";
     texture_call(g, |c, dev| {
         let (object, face) = image_target(target).ok_or(GL_INVALID_ENUM)?;
-        if !tex::FORMATS.contains(&format) || !tex::TYPES.contains(&type_) {
+        if !format::is_texture_format(format) || !tex::TYPES.contains(&type_) {
             return Err(GL_INVALID_ENUM);
         }
-        let internalformat = internalformat as GLenum;
-        if !tex::FORMATS.contains(&internalformat) {
+        // GL_EXT_texture_format_BGRA8888 (revision 1.4): GL_BGRA8_EXT is
+        // a sized internal format of the base format GL_BGRA_EXT.
+        let internalformat = match internalformat as GLenum {
+            GL_BGRA8_EXT => GL_BGRA_EXT,
+            f => f,
+        };
+        if !format::is_texture_format(internalformat) {
             return Err(GL_INVALID_VALUE);
         }
         check_image_size(object, level, width, height)?;
@@ -480,22 +507,24 @@ pub unsafe fn tex_image_2d(
         let staging = if pixels.is_null() || area == 0 {
             None
         } else {
-            let alignment = c.gl.unpack_alignment();
+            let unpack = c.gl.unpack();
+            let bgra = format == GL_BGRA_EXT;
             // SAFETY: the caller's rectangle, as the safety contract says.
-            let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
+            let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, unpack, bgra) };
             let tight = c.stage(dev, repack)?;
             // A half-float image of a format WebGL 2 has no half-float
             // format for reaches the executor as RGBA
             // (`format::expand_half_to_rgba`, `tex::executor_pair`).
-            Some(if !tex::executor_pair(format, type_) {
+            Some(if format != GL_BGRA_EXT && !tex::executor_pair(format, type_) {
                 c.stage(dev, || format::expand_half_to_rgba(&tight, format))?
             } else {
                 tight
             })
         };
         // What the executor stores: the image's own pair, except that a
-        // half-float RGB, luminance or alpha image is RGBA.
-        let exec_format = if tex::executor_pair(format, type_) { format } else { GL_RGBA };
+        // BGRA image and a half-float RGB, luminance or alpha image are
+        // RGBA.
+        let exec_format = format::exec_format(format, type_);
         let (texture, _) = c.gl.bound_texture_and_names(object);
         // Re-specifying a sibling orphans it (OES_EGL_image): the executor
         // gives it fresh storage, and its BO reference is let go. An
@@ -557,7 +586,7 @@ pub unsafe fn tex_sub_image_2d(
     const CALL: &str = "glTexSubImage2D";
     texture_call(g, |c, dev| {
         let (object, face) = image_target(target).ok_or(GL_INVALID_ENUM)?;
-        if !tex::FORMATS.contains(&format) || !tex::TYPES.contains(&type_) {
+        if !format::is_texture_format(format) || !tex::TYPES.contains(&type_) {
             return Err(GL_INVALID_ENUM);
         }
         max_size(object, level)?;
@@ -583,17 +612,18 @@ pub unsafe fn tex_sub_image_2d(
         if pixels.is_null() {
             return Err(GL_INVALID_VALUE);
         }
-        let alignment = c.gl.unpack_alignment();
+        let unpack = c.gl.unpack();
+        let bgra = format == GL_BGRA_EXT;
         // SAFETY: the caller's rectangle, as the safety contract says.
-        let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, alignment) };
+        let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, unpack, bgra) };
         let mut tight = c.stage(dev, repack)?;
         if type_ != image.type_ {
             tight = c.stage(dev, || format::convert(&tight, format, type_, image.type_))?;
         }
-        // A half-float RGB, luminance or alpha image is RGBA in the
-        // executor.
-        let exec_format = if tex::executor_pair(format, image.type_) { format } else { GL_RGBA };
-        if exec_format != format {
+        // A BGRA image is RGBA8 in the executor (swizzled above), and a
+        // half-float RGB, luminance or alpha image is RGBA.
+        let exec_format = format::exec_format(format, image.type_);
+        if exec_format != format && !bgra {
             tight = c.stage(dev, || format::expand_half_to_rgba(&tight, format))?;
         }
         let exec = c.gl.bound_texture(object).exec.expect("an image with an area has an executor texture");
@@ -776,7 +806,7 @@ pub fn copy_tex_sub_image_2d(
             y: c.gl.storage_y(y0 as i32, (y1 - y0) as i32),
             width: (x1 - x0) as i32,
             height: (y1 - y0) as i32,
-            format: image.format,
+            format: format::desc_format(image.format),
             type_: image.type_,
             source_format: source.0,
             source_type: source.1,
@@ -835,12 +865,28 @@ pub unsafe fn compressed_tex_sub_image_2d(
 }
 
 /// The texture target `glTexParameter*`, `glGetTexParameter*` and
-/// `glGenerateMipmap` take (§3.7.4, §3.7.11, §6.1.3).
+/// `glGenerateMipmap` take (§3.7.4, §3.7.11, §6.1.3), and
+/// `GL_TEXTURE_EXTERNAL_OES` (GL_OES_EGL_image_external changes to §6.1.3),
+/// which `glGenerateMipmap` refuses itself.
 fn object_target(target: GLenum) -> Result<GLenum, GLenum> {
     match target {
-        GL_TEXTURE_2D | GL_TEXTURE_CUBE_MAP => Ok(target),
+        GL_TEXTURE_2D | GL_TEXTURE_CUBE_MAP | GL_TEXTURE_EXTERNAL_OES => Ok(target),
         _ => Err(GL_INVALID_ENUM),
     }
+}
+
+/// A legal value of `pname` for a texture of `target`: Table 3.10's, and
+/// for an external texture only NEAREST or LINEAR minification and
+/// CLAMP_TO_EDGE wraps (GL_OES_EGL_image_external §3.7.4).
+fn param_valid(target: GLenum, pname: GLenum, value: GLenum) -> bool {
+    if target == GL_TEXTURE_EXTERNAL_OES {
+        return match pname {
+            GL_TEXTURE_MIN_FILTER => matches!(value, GL_NEAREST | GL_LINEAR),
+            GL_TEXTURE_WRAP_S | GL_TEXTURE_WRAP_T => value == GL_CLAMP_TO_EDGE,
+            _ => tex::param_valid(pname, value),
+        };
+    }
+    tex::param_valid(pname, value)
 }
 
 /// `glTexParameter{if}[v]` with the value as an integer, or `None` for a
@@ -853,7 +899,7 @@ fn tex_parameter(g: &mut impl Gpu, target: GLenum, pname: GLenum, value: Option<
             return Err(GL_INVALID_ENUM);
         }
         let value = value.and_then(|v| u32::try_from(v).ok()).ok_or(GL_INVALID_ENUM)?;
-        if !tex::param_valid(pname, value) {
+        if !param_valid(target, pname, value) {
             return Err(GL_INVALID_ENUM);
         }
         let texture = c.gl.bound_texture_mut(target);
@@ -884,7 +930,13 @@ pub fn tex_parameter_f(g: &mut impl Gpu, target: GLenum, pname: GLenum, param: G
 /// `None` after recording `GL_INVALID_ENUM`.
 pub fn get_tex_parameter(g: &mut impl Gpu, target: GLenum, pname: GLenum) -> Option<state::Value> {
     with_context(g, |c, _| {
-        let value = object_target(target).ok().and_then(|t| c.gl.bound_texture(t).param(pname));
+        // GL_OES_EGL_image_external's REQUIRED_TEXTURE_IMAGE_UNITS_OES:
+        // an external texture here is one RGBA plane, one unit, as every
+        // other target's is.
+        let value = object_target(target).ok().and_then(|t| match pname {
+            GL_REQUIRED_TEXTURE_IMAGE_UNITS_OES => Some(1),
+            _ => c.gl.bound_texture(t).param(pname),
+        });
         match value {
             Some(v) => Some(state::Value::Ints { n: 1, v: [v as i32, 0, 0, 0] }),
             None => {
@@ -901,6 +953,10 @@ pub fn generate_mipmap_target(g: &mut impl Gpu, target: GLenum) {
     const CALL: &str = "glGenerateMipmap";
     texture_call(g, |c, dev| {
         let target = object_target(target)?;
+        // GL_OES_EGL_image_external §3.7.11 (Issue 1): always refused.
+        if target == GL_TEXTURE_EXTERNAL_OES {
+            return Err(GL_INVALID_ENUM);
+        }
         let texture = c.gl.bound_texture_mut(target);
         if target == GL_TEXTURE_CUBE_MAP && !texture.cube_complete() {
             return Err(GL_INVALID_OPERATION);
@@ -1013,10 +1069,12 @@ pub fn egl_image_target<G: Gpu>(g: &mut G, target: GLenum, image: usize, renderb
         let fd = drv.drm.fd();
         let Some(c) = drv.context_mut(r) else { return };
         if c.is_lost() {
-            return;
+            return c.gl.context_lost();
         }
-        let want = if renderbuffer { GL_RENDERBUFFER } else { GL_TEXTURE_2D };
-        if target != want {
+        // GL_OES_EGL_image_external adds the external target, which
+        // makes the bound external texture the sibling.
+        let ok = if renderbuffer { target == GL_RENDERBUFFER } else { matches!(target, GL_TEXTURE_2D | GL_TEXTURE_EXTERNAL_OES) };
+        if !ok {
             return c.gl.set_error(GL_INVALID_ENUM);
         }
         let (Some(img), Some(fd)) = (img, fd) else { return c.gl.set_error(GL_INVALID_VALUE) };
@@ -1034,7 +1092,7 @@ pub fn egl_image_target<G: Gpu>(g: &mut G, target: GLenum, image: usize, renderb
             let (old, exec) = rb.become_sibling(img.handle, img.width, img.height, img.rgb_only, names, &mut commands);
             (old, Command::RenderbufferFromBo { renderbuffer: exec, buffer: 0 })
         } else {
-            let (texture, names) = c.gl.bound_texture_and_names(GL_TEXTURE_2D);
+            let (texture, names) = c.gl.bound_texture_and_names(target);
             if texture.exec.is_none() && names.full() {
                 return c.gl.set_error(GL_OUT_OF_MEMORY);
             }
@@ -1092,10 +1150,10 @@ fn gl_image_target(
 ) {
     let Some(c) = drv.context_mut(r) else { return };
     if c.is_lost() {
-        return;
+        return c.gl.context_lost();
     }
-    let want = if renderbuffer { GL_RENDERBUFFER } else { GL_TEXTURE_2D };
-    if target != want {
+    let ok = if renderbuffer { target == GL_RENDERBUFFER } else { matches!(target, GL_TEXTURE_2D | GL_TEXTURE_EXTERNAL_OES) };
+    if !ok {
         return c.gl.set_error(GL_INVALID_ENUM);
     }
     let rb_format = kgpu_stream::img::renderbuffer_format(&gl.desc);
@@ -1120,7 +1178,7 @@ fn gl_image_target(
                  sampled as a texture, not a cube face, another level, or a depth or stencil renderbuffer");
             return c.gl.set_error(GL_INVALID_OPERATION);
         }
-        let (texture, names) = c.gl.bound_texture_and_names(GL_TEXTURE_2D);
+        let (texture, names) = c.gl.bound_texture_and_names(target);
         if texture.exec.is_none() && names.full() {
             return c.gl.set_error(GL_OUT_OF_MEMORY);
         }
@@ -1136,7 +1194,7 @@ fn gl_image_target(
         commands.push(Command::RenderbufferFromImage { renderbuffer: exec, image: name });
         old
     } else {
-        let (texture, names) = c.gl.bound_texture_and_names(GL_TEXTURE_2D);
+        let (texture, names) = c.gl.bound_texture_and_names(target);
         let exec = texture.ensure_exec(names, &mut commands);
         let (format, type_) = kgpu_stream::img::texture_pair(&gl.desc).expect("texture_ok");
         let old = texture.become_gl_sibling(Level { width: gl.desc.width, height: gl.desc.height, format, type_ });

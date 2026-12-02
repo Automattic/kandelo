@@ -308,7 +308,7 @@ fn modeled_values_and_conversions() {
     assert_eq!(get_string(&mut g, GL_SHADING_LANGUAGE_VERSION), Some(c"OpenGL ES GLSL ES 1.00"));
     assert_eq!(
         get_string(&mut g, GL_EXTENSIONS),
-        Some(c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float GL_EXT_texture_rg")
+        Some(c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float GL_EXT_texture_rg GL_EXT_texture_format_BGRA8888 GL_EXT_unpack_subimage GL_EXT_read_format_bgra GL_KHR_robustness GL_OES_EGL_image_external")
     );
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     assert_eq!(get_string(&mut g, GL_VIEWPORT), None);
@@ -1234,8 +1234,10 @@ fn every_gl2_header_function_is_exported() {
     // GL_EXT_robustness's entry points are extension functions, not
     // gl2.h's (ruling G6).
     // GL_OES_EGL_image's (slice 5 Task 7) too.
+    // GL_KHR_robustness's four (slice 7 Task 1) too.
     let robustness = ["glGetGraphicsResetStatusEXT", "glReadnPixelsEXT", "glGetnUniformfvEXT", "glGetnUniformivEXT",
-        "glEGLImageTargetTexture2DOES", "glEGLImageTargetRenderbufferStorageOES"];
+        "glEGLImageTargetTexture2DOES", "glEGLImageTargetRenderbufferStorageOES", "glGetGraphicsResetStatusKHR",
+        "glReadnPixelsKHR", "glGetnUniformfvKHR", "glGetnUniformivKHR"];
     let implemented: Vec<&str> =
         egl::exported_names().iter().copied().filter(|n| n.starts_with("gl") && !robustness.contains(n)).collect();
     let stubbed = stubs::STUB_NAMES;
@@ -2450,6 +2452,116 @@ fn robust_context_attributes() {
         assert_eq!(g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, &attribs), NO_HANDLE);
         assert_eq!(egl::thread::get_error(), egl::EGL_BAD_ATTRIBUTE);
     }
+}
+
+#[test]
+fn khr_robustness_after_loss() {
+    // GL_KHR_robustness on ES 2.0 (slice 7 Open decision 2): wlroots
+    // loads glGetGraphicsResetStatusKHR once the strategy query answers
+    // LOSE_CONTEXT_ON_RESET (render/gles2/renderer.c:592-605).
+    for name in ["glGetGraphicsResetStatusKHR", "glReadnPixelsKHR", "glGetnUniformfvKHR", "glGetnUniformivKHR"] {
+        assert!(egl::get_proc_address(name.as_bytes()).is_some(), "{name}");
+    }
+    // Its "Dependencies on OpenGL ES" removes GetnUniformuiv without ES
+    // 3.0.
+    assert!(egl::get_proc_address(b"glGetnUniformuivKHR").is_none());
+    let mut g = current_with(&LOSE_ON_RESET);
+    assert_eq!(ints(&mut g, GL_RESET_NOTIFICATION_STRATEGY_EXT), [GL_LOSE_CONTEXT_ON_RESET_EXT as i32]);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    lose_at_finish(&mut g, -5, crate::kgpu::KGPU_RESET_INNOCENT);
+    diags();
+    // The command that lost the context generates GL_CONTEXT_LOST_KHR
+    // (§2.3.1rob), which GetError reports as it reports any error.
+    assert_eq!(get_error(&mut g), GL_CONTEXT_LOST_KHR);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR, "GetError itself generates nothing");
+    // The reset is reported once.
+    assert_eq!(graphics_reset_status(&mut g), GL_INNOCENT_CONTEXT_RESET_EXT);
+    assert_eq!(graphics_reset_status(&mut g), GL_NO_ERROR);
+    // Every later command: GL_CONTEXT_LOST_KHR, no side effect, no kgpu
+    // call.
+    let calls = g.dev.calls();
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert_eq!(get_error(&mut g), GL_CONTEXT_LOST_KHR);
+    // Queries write nothing (the entry points store only Some), and
+    // glGetString answers NULL.
+    assert!(get(&mut g, GL_VIEWPORT).is_none());
+    assert_eq!(get_error(&mut g), GL_CONTEXT_LOST_KHR);
+    assert_eq!(get_string(&mut g, GL_EXTENSIONS), None);
+    assert_eq!(get_error(&mut g), GL_CONTEXT_LOST_KHR);
+    let mut pixels = [0xEEu8; 64];
+    unsafe { readn_pixels(&mut g, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, 64, pixels.as_mut_ptr()) };
+    assert_eq!(get_error(&mut g), GL_CONTEXT_LOST_KHR);
+    assert_eq!(pixels, [0xEEu8; 64]);
+    state(&mut g, |s| s.pixel_store(GL_UNPACK_ALIGNMENT, 1));
+    assert_eq!(get_error(&mut g), GL_CONTEXT_LOST_KHR);
+    finish(&mut g);
+    assert_eq!(get_error(&mut g), GL_CONTEXT_LOST_KHR);
+    assert_eq!(g.dev.calls(), calls, "a lost context makes no kgpu call");
+    assert!(diags().is_empty());
+
+    // Without LOSE_CONTEXT_ON_RESET nothing is delivered (§2.3.1rob:
+    // NO_RESET_NOTIFICATION "will never deliver notification"): no error,
+    // no status, as GL_EXT_robustness answered before.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    lose_at_finish(&mut g, -5, crate::kgpu::KGPU_RESET_GUILTY);
+    diags();
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(graphics_reset_status(&mut g), GL_NO_ERROR);
+}
+
+#[test]
+fn bgra_read_converts() {
+    // GL_EXT_read_format_bgra: BGRA bytes and the two reversed packed
+    // types, converted from the RGBA8 the executor reads, under the
+    // caller's pack alignment.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    g.dev.fill_reads([0x12, 0x34, 0x56, 0xFF]);
+    // (type, bytes per pixel, one pixel). 4444_REV: B, G, R, A in bits
+    // 0, 4, 8, 12 = 5, 3, 1, 15. 1555_REV: B, G, R in bits 0, 5, 10 = 10,
+    // 6, 2, and A in bit 15. Each rounds to nearest (Table 4.4).
+    let cases: [(GLenum, usize, &[u8]); 3] = [
+        (GL_UNSIGNED_BYTE, 4, &[0x56, 0x34, 0x12, 0xFF]),
+        (GL_UNSIGNED_SHORT_4_4_4_4_REV_EXT, 2, &0xF135u16.to_le_bytes()),
+        (GL_UNSIGNED_SHORT_1_5_5_5_REV_EXT, 2, &0x88CAu16.to_le_bytes()),
+    ];
+    for (type_, bpp, pixel) in cases {
+        for alignment in [1usize, 4, 8] {
+            state(&mut g, |s| s.pixel_store(GL_PACK_ALIGNMENT, alignment as GLint)).unwrap();
+            // A 3x2 read: rows of 3 pixels, padded to the alignment.
+            let row = 3 * bpp;
+            let stride = row.next_multiple_of(alignment);
+            let mut pixels = vec![0xEEu8; stride + row];
+            read(&mut g, 0, 0, 3, 2, GL_BGRA_EXT, type_, &mut pixels);
+            assert_eq!(get_error(&mut g), GL_NO_ERROR, "{type_:#x} align {alignment}");
+            let mut want = vec![0xEEu8; stride + row];
+            for r in 0..2 {
+                for p in 0..3 {
+                    want[r * stride + p * bpp..r * stride + (p + 1) * bpp].copy_from_slice(pixel);
+                }
+            }
+            assert_eq!(pixels, want, "{type_:#x} align {alignment}");
+        }
+    }
+    state(&mut g, |s| s.pixel_store(GL_PACK_ALIGNMENT, 4)).unwrap();
+    // Other pairs stay §4.3.1's: BGRA of a type the extension does not
+    // name, and its REV types with another format.
+    let mut pixels = [0u8; 64];
+    for (format, type_) in [
+        (GL_BGRA_EXT, GL_UNSIGNED_SHORT_5_6_5),
+        (GL_BGRA_EXT, GL_UNSIGNED_SHORT_4_4_4_4),
+        (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4_REV_EXT),
+    ] {
+        read(&mut g, 0, 0, 1, 1, format, type_, &mut pixels);
+        assert_eq!(get_error(&mut g), GL_INVALID_OPERATION, "{format:#x}/{type_:#x}");
+    }
+    // ReadnPixels bounds a BGRA read too: 2x2 of 2-byte pixels needs 8.
+    unsafe {
+        readn_pixels(&mut g, 0, 0, 2, 2, GL_BGRA_EXT, GL_UNSIGNED_SHORT_1_5_5_5_REV_EXT, 7, pixels.as_mut_ptr())
+    };
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    // The reads are model conversions: one readback each, nothing more.
+    assert!(diags().is_empty());
 }
 
 #[test]

@@ -482,6 +482,8 @@ pub struct State {
     // 6.7, 6.9 Textures: the bindings of each unit, and the active one.
     texture_2d: [GLuint; TEXTURE_UNITS],
     texture_cube_map: [GLuint; TEXTURE_UNITS],
+    /// `GL_OES_EGL_image_external`'s `GL_TEXTURE_EXTERNAL_OES` bindings.
+    texture_external: [GLuint; TEXTURE_UNITS],
     active_texture: usize,
     // 6.10 Pixel operations.
     scissor_test: bool,
@@ -508,6 +510,11 @@ pub struct State {
     // 6.13 Pixels.
     unpack_alignment: i32,
     pack_alignment: i32,
+    /// `GL_EXT_unpack_subimage`'s `GL_UNPACK_ROW_LENGTH_EXT`,
+    /// `GL_UNPACK_SKIP_ROWS_EXT` and `GL_UNPACK_SKIP_PIXELS_EXT`.
+    unpack_row_length: i32,
+    unpack_skip_rows: i32,
+    unpack_skip_pixels: i32,
     // 6.15 Program object state: shader and program objects, the
     // current program and its executable.
     programs: super::program::Objects,
@@ -530,8 +537,9 @@ pub struct State {
     exec_buffers: ExecNames,
     /// Named textures, each the target it was first bound to (§3.7.13).
     textures: BTreeMap<GLuint, Texture>,
-    /// The default 2D and cube map textures (name 0), shared by every unit.
-    default_textures: [Texture; 2],
+    /// The default 2D, cube map and external textures (name 0), shared by
+    /// every unit (`texture_slot` order).
+    default_textures: [Texture; 3],
     /// Names `glGenTextures` returned that are not bound yet.
     reserved_textures: BTreeSet<GLuint>,
     /// Where `glGenTextures` looks for its next unused name.
@@ -656,6 +664,7 @@ impl State {
             sample_coverage_invert: false,
             texture_2d: [0; TEXTURE_UNITS],
             texture_cube_map: [0; TEXTURE_UNITS],
+            texture_external: [0; TEXTURE_UNITS],
             active_texture: 0,
             scissor_test: false,
             scissor_box: [0; 4],
@@ -676,6 +685,9 @@ impl State {
             clear_stencil: 0,
             unpack_alignment: 4,
             pack_alignment: 4,
+            unpack_row_length: 0,
+            unpack_skip_rows: 0,
+            unpack_skip_pixels: 0,
             programs: super::program::Objects::new(),
             generate_mipmap_hint: GL_DONT_CARE,
             derivative_hint: GL_DONT_CARE,
@@ -686,7 +698,11 @@ impl State {
             next_buffer_name: 1,
             exec_buffers: ExecNames::new(kgpu_stream::buf::MAX_BUFFERS),
             textures: BTreeMap::new(),
-            default_textures: [Texture::new(GL_TEXTURE_2D), Texture::new(GL_TEXTURE_CUBE_MAP)],
+            default_textures: [
+                Texture::new(GL_TEXTURE_2D),
+                Texture::new(GL_TEXTURE_CUBE_MAP),
+                Texture::new(GL_TEXTURE_EXTERNAL_OES),
+            ],
             reserved_textures: BTreeSet::new(),
             next_texture_name: 1,
             exec_textures: ExecNames::new(kgpu_stream::tex::MAX_TEXTURES),
@@ -750,6 +766,17 @@ impl State {
         self.unpack_alignment
     }
 
+    /// The unpack state an upload reads client memory under: the
+    /// alignment, and `GL_EXT_unpack_subimage`'s three.
+    pub fn unpack(&self) -> super::format::Unpack {
+        super::format::Unpack {
+            alignment: self.unpack_alignment,
+            row_length: self.unpack_row_length,
+            skip_rows: self.unpack_skip_rows,
+            skip_pixels: self.unpack_skip_pixels,
+        }
+    }
+
     /// The texture bound to `target` (`GL_TEXTURE_2D` or
     /// `GL_TEXTURE_CUBE_MAP`) on the active unit.
     pub fn bound_texture(&self, target: GLenum) -> &Texture {
@@ -775,8 +802,25 @@ impl State {
     /// The active unit's binding of `target`, and its default texture's
     /// index.
     fn binding(&self, target: GLenum) -> (GLuint, usize) {
-        let unit = self.active_texture;
-        if target == GL_TEXTURE_CUBE_MAP { (self.texture_cube_map[unit], 1) } else { (self.texture_2d[unit], 0) }
+        let slot = texture_slot(target);
+        (self.bindings(slot)[self.active_texture], slot)
+    }
+
+    /// Every unit's binding of the target in `slot` (`texture_slot`).
+    fn bindings(&self, slot: usize) -> &[GLuint; TEXTURE_UNITS] {
+        match slot {
+            0 => &self.texture_2d,
+            1 => &self.texture_cube_map,
+            _ => &self.texture_external,
+        }
+    }
+
+    fn bindings_mut(&mut self, slot: usize) -> &mut [GLuint; TEXTURE_UNITS] {
+        match slot {
+            0 => &mut self.texture_2d,
+            1 => &mut self.texture_cube_map,
+            _ => &mut self.texture_external,
+        }
     }
 
     /// A name no texture uses and no earlier `glGenTextures` returned,
@@ -798,7 +842,7 @@ impl State {
     pub fn delete_texture(&mut self, name: GLuint) -> Option<u32> {
         self.reserved_textures.remove(&name);
         let texture = self.textures.remove(&name)?;
-        let bindings = if texture.target == GL_TEXTURE_CUBE_MAP { &mut self.texture_cube_map } else { &mut self.texture_2d };
+        let bindings = self.bindings_mut(texture_slot(texture.target));
         for b in bindings.iter_mut().filter(|b| **b == name) {
             *b = 0;
         }
@@ -1544,14 +1588,19 @@ impl State {
         }
     }
 
-    /// `glPixelStorei` (§3.6.1, §4.3.1).
+    /// `glPixelStorei` (§3.6.1, §4.3.1), with `GL_EXT_unpack_subimage`'s
+    /// three, each in [0, ∞) (its Table 3.1 rows). Model state only: an
+    /// upload applies them in its staging copy (`format::repack`).
     pub fn pixel_store(&mut self, pname: GLenum, param: GLint) {
-        let slot = match pname {
-            GL_PACK_ALIGNMENT => &mut self.pack_alignment,
-            GL_UNPACK_ALIGNMENT => &mut self.unpack_alignment,
+        let (slot, valid) = match pname {
+            GL_PACK_ALIGNMENT => (&mut self.pack_alignment, [1, 2, 4, 8].contains(&param)),
+            GL_UNPACK_ALIGNMENT => (&mut self.unpack_alignment, [1, 2, 4, 8].contains(&param)),
+            GL_UNPACK_ROW_LENGTH_EXT => (&mut self.unpack_row_length, param >= 0),
+            GL_UNPACK_SKIP_ROWS_EXT => (&mut self.unpack_skip_rows, param >= 0),
+            GL_UNPACK_SKIP_PIXELS_EXT => (&mut self.unpack_skip_pixels, param >= 0),
             _ => return self.set_error(GL_INVALID_ENUM),
         };
-        if ![1, 2, 4, 8].contains(&param) {
+        if !valid {
             return self.set_error(GL_INVALID_VALUE);
         }
         *slot = param;
@@ -1661,7 +1710,7 @@ impl State {
     /// of that target; a texture bound to the other target is
     /// `GL_INVALID_OPERATION`.
     pub fn bind_texture(&mut self, target: GLenum, texture: GLuint) {
-        if target != GL_TEXTURE_2D && target != GL_TEXTURE_CUBE_MAP {
+        if !matches!(target, GL_TEXTURE_2D | GL_TEXTURE_CUBE_MAP | GL_TEXTURE_EXTERNAL_OES) {
             return self.set_error(GL_INVALID_ENUM);
         }
         if texture != 0 {
@@ -1675,11 +1724,7 @@ impl State {
             }
         }
         let unit = self.active_texture;
-        if target == GL_TEXTURE_2D {
-            self.texture_2d[unit] = texture;
-        } else {
-            self.texture_cube_map[unit] = texture;
-        }
+        self.bindings_mut(texture_slot(target))[unit] = texture;
     }
 
     /// `glBindFramebuffer` (§4.4.1).
@@ -2079,12 +2124,9 @@ impl State {
     /// The texture unit `unit` gives a sampler of `target` (§3.8): its
     /// binding, or the target's default texture for 0.
     pub fn unit_texture(&self, unit: usize, target: GLenum) -> (GLuint, &Texture) {
-        let (name, default) = if target == GL_TEXTURE_CUBE_MAP {
-            (self.texture_cube_map[unit], 1)
-        } else {
-            (self.texture_2d[unit], 0)
-        };
-        (name, if name == 0 { &self.default_textures[default] } else { &self.textures[&name] })
+        let slot = texture_slot(target);
+        let name = self.bindings(slot)[unit];
+        (name, if name == 0 { &self.default_textures[slot] } else { &self.textures[&name] })
     }
 
     /// The `TextureBind` records that make each unit the executable's
@@ -2098,21 +2140,30 @@ impl State {
         let Some(uniforms) = self.programs.executable_uniforms() else { return Ok(Vec::new()) };
         let mut want: Vec<(usize, GLenum, u32)> = Vec::new();
         for (ty, unit) in uniforms.sampler_units() {
-            let target = if ty == GL_SAMPLER_CUBE { GL_TEXTURE_CUBE_MAP } else { GL_TEXTURE_2D };
+            let target = match ty {
+                GL_SAMPLER_CUBE => GL_TEXTURE_CUBE_MAP,
+                GL_SAMPLER_EXTERNAL_OES => GL_TEXTURE_EXTERNAL_OES,
+                _ => GL_TEXTURE_2D,
+            };
             let (name, texture) = self.unit_texture(unit as usize, target);
             let complete = texture.sampling_complete();
             let exec = texture.exec().filter(|_| complete).unwrap_or(0);
             if complete && name != 0 {
-                let faces: &[GLenum] = if target == GL_TEXTURE_2D {
-                    &[GL_TEXTURE_2D]
-                } else {
-                    &[0x8515, 0x8516, 0x8517, 0x8518, 0x8519, 0x851A]
+                // An external texture is never attached: it has no image
+                // a framebuffer can name (GL_OES_EGL_image_external).
+                let faces: &[GLenum] = match target {
+                    GL_TEXTURE_2D => &[GL_TEXTURE_2D],
+                    GL_TEXTURE_CUBE_MAP => &[0x8515, 0x8516, 0x8517, 0x8518, 0x8519, 0x851A],
+                    _ => &[],
                 };
                 if faces.iter().any(|&f| self.color_attachment_is(name, f)) {
                     return Err(name);
                 }
             }
-            want.push((unit as usize, target, exec));
+            // The executor's texture for an external one is a 2D texture
+            // (`Texture::exec_target`), sampled through the unit's 2D
+            // binding.
+            want.push((unit as usize, super::texture::exec_target(target), exec));
         }
         let mut out = Vec::new();
         for (unit, target, exec) in want {
@@ -2131,7 +2182,11 @@ impl State {
     /// report. Without `GL_LOSE_CONTEXT_ON_RESET_EXT` it reports nothing
     /// (EXT_robustness: `NO_RESET_NOTIFICATION_EXT` answers `GL_NO_ERROR`),
     /// though the context is lost all the same.
+    ///
+    /// `GL_KHR_robustness` §2.3.1rob adds that the command that lost the
+    /// context generates `GL_CONTEXT_LOST_KHR` (`context_lost`).
     pub fn note_reset(&mut self, reset: u32) {
+        self.context_lost();
         if !self.lose_context_on_reset || self.pending_reset != GL_NO_ERROR {
             return;
         }
@@ -2140,6 +2195,18 @@ impl State {
             crate::kgpu::KGPU_RESET_INNOCENT => GL_INNOCENT_CONTEXT_RESET_EXT,
             _ => GL_UNKNOWN_CONTEXT_RESET_EXT,
         };
+    }
+
+    /// A command reached this lost context (`GL_KHR_robustness`
+    /// §2.3.1rob): it generates `GL_CONTEXT_LOST_KHR` and has no other
+    /// effect. Only a context created with `GL_LOSE_CONTEXT_ON_RESET`
+    /// says so: with `NO_RESET_NOTIFICATION` "the implementation will
+    /// never deliver notification of reset events", and its commands do
+    /// nothing, as they did before (slice 7 Open decision 2).
+    pub fn context_lost(&mut self) {
+        if self.lose_context_on_reset {
+            self.set_error(GL_CONTEXT_LOST_KHR);
+        }
     }
 
     /// `glGetGraphicsResetStatusEXT`: the pending reset, once, then
@@ -2165,6 +2232,10 @@ impl State {
                 GL_NO_RESET_NOTIFICATION_EXT
             }),
             GL_CONTEXT_ROBUST_ACCESS_EXT => Value::bool(self.robust_access),
+            // GL_EXT_unpack_subimage's Table 6.12 rows.
+            GL_UNPACK_ROW_LENGTH_EXT => Value::int(self.unpack_row_length),
+            GL_UNPACK_SKIP_ROWS_EXT => Value::int(self.unpack_skip_rows),
+            GL_UNPACK_SKIP_PIXELS_EXT => Value::int(self.unpack_skip_pixels),
             GL_ARRAY_BUFFER_BINDING => Value::Uint(self.array_buffer),
             GL_ELEMENT_ARRAY_BUFFER_BINDING => Value::Uint(self.element_array_buffer),
             GL_VIEWPORT => Value::ints(self.viewport),
@@ -2182,6 +2253,8 @@ impl State {
             GL_SAMPLE_COVERAGE_INVERT => Value::bool(self.sample_coverage_invert),
             GL_TEXTURE_BINDING_2D => Value::Uint(self.texture_2d[unit]),
             GL_TEXTURE_BINDING_CUBE_MAP => Value::Uint(self.texture_cube_map[unit]),
+            // GL_OES_EGL_image_external's Table 6.7 row.
+            GL_TEXTURE_BINDING_EXTERNAL_OES => Value::Uint(self.texture_external[unit]),
             GL_ACTIVE_TEXTURE => Value::enumerant(GL_TEXTURE0 + unit as GLenum),
             GL_SCISSOR_TEST => Value::bool(self.scissor_test),
             GL_SCISSOR_BOX => Value::ints(self.scissor_box),
@@ -2258,5 +2331,16 @@ impl State {
             GL_FRAMEBUFFER_BINDING => Value::Uint(self.framebuffer),
             _ => return None,
         })
+    }
+}
+
+/// The index of `target`'s bindings and default texture: 0 for
+/// `GL_TEXTURE_2D`, 1 for `GL_TEXTURE_CUBE_MAP`, 2 for
+/// `GL_TEXTURE_EXTERNAL_OES`.
+pub(crate) fn texture_slot(target: GLenum) -> usize {
+    match target {
+        GL_TEXTURE_CUBE_MAP => 1,
+        GL_TEXTURE_EXTERNAL_OES => 2,
+        _ => 0,
     }
 }

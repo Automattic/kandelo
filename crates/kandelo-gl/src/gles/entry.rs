@@ -113,6 +113,49 @@ pub extern "C" fn glGetGraphicsResetStatusEXT() -> GLenum {
     graphics_reset_status(&mut Global)
 }
 
+// GL_KHR_robustness on ES 2.0 (slice 7 Open decision 2): the KHR-suffixed
+// forms of EXT_robustness's four, with the same behavior. Its fifth,
+// glGetnUniformuivKHR, is not defined: the extension's "Dependencies on
+// OpenGL ES" removes every reference to it without ES 3.0, and ES 2.0 has
+// no unsigned uniforms for it to read.
+
+/// `glGetGraphicsResetStatusKHR`: answered from the model (no kgpu call).
+#[unsafe(no_mangle)]
+pub extern "C" fn glGetGraphicsResetStatusKHR() -> GLenum {
+    graphics_reset_status(&mut Global)
+}
+
+/// # Safety
+/// `data` is NULL or writable for `buf_size` bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn glReadnPixelsKHR(
+    x: GLint,
+    y: GLint,
+    width: GLsizei,
+    height: GLsizei,
+    format: GLenum,
+    type_: GLenum,
+    buf_size: GLsizei,
+    data: *mut c_void,
+) {
+    unsafe { readn_pixels(&mut Global, x, y, width, height, format, type_, buf_size, data.cast()) }
+}
+
+/// # Safety
+/// `params` is NULL or writable for `buf_size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetnUniformfvKHR(program: GLuint, location: GLint, buf_size: GLsizei, params: *mut GLfloat) {
+    unsafe { uniform::getn_uniform_fv(&mut Global, program, location, buf_size, params) }
+}
+
+/// # Safety
+/// `params` is NULL or writable for `buf_size` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn glGetnUniformivKHR(program: GLuint, location: GLint, buf_size: GLsizei, params: *mut GLint) {
+    unsafe { uniform::getn_uniform_iv(&mut Global, program, location, buf_size, params) }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn glFlush() {
     flush(&mut Global)

@@ -288,7 +288,12 @@ impl Driver {
             if rb.is_sibling() || rb.source_of.is_some() {
                 return Err(EGL_BAD_ACCESS);
             }
-            let desc = kgpu_stream::ImageDesc { width: rb.width, height: rb.height, format: rb.format, type_: 0 };
+            // A BGRA renderbuffer is RGBA8 storage in the executor.
+            let format = match rb.format {
+                crate::gles::GL_BGRA_EXT | crate::gles::GL_BGRA8_EXT => crate::gles::GL_RGBA8_OES,
+                f => f,
+            };
+            let desc = kgpu_stream::ImageDesc { width: rb.width, height: rb.height, format, type_: 0 };
             let exec = rb.exec().ok_or(EGL_BAD_PARAMETER)?;
             (desc, kgpu_stream::img::texture_pair(&desc).is_some(), kgpu_stream::img::RENDERBUFFER, exec, 0, 0)
         } else {
@@ -305,7 +310,10 @@ impl Driver {
                 return Err(EGL_BAD_ACCESS);
             }
             let exec = texture.exec().ok_or(EGL_BAD_PARAMETER)?;
-            let desc = kgpu_stream::ImageDesc { width: l.width, height: l.height, format: l.format, type_: l.type_ };
+            // A BGRA image is RGBA8 storage in the executor, and the image is
+            // of that storage (`gles::format::desc_format`).
+            let format = crate::gles::format::desc_format(l.format);
+            let desc = kgpu_stream::ImageDesc { width: l.width, height: l.height, format, type_: l.type_ };
             let face_target =
                 if face == 0 && object_target == GL_TEXTURE_2D { GL_TEXTURE_2D } else { GL_TEXTURE_CUBE_MAP_POSITIVE_X + face as u32 };
             let texture_ok = object_target == GL_TEXTURE_2D && level == 0;
