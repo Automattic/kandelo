@@ -370,13 +370,24 @@ const loseOnFirstClear = params.get('lose') === 'first-clear';
 const fenceHoldMs = Number(/^hold(\d+)$/.exec(params.get('fences') ?? '')?.[1] ?? 0);
 // `?trace=<name>` posts each texImage2D and texSubImage2D call, as its
 // size, format, type and first pixel's bytes, and each texture and
-// renderbuffer creation and deletion (by name only), on the
+// renderbuffer creation and deletion (by object number), on the
 // BroadcastChannel <name>. The double runs in the GPU worker's realm, which a test cannot
 // reach otherwise; Node's BroadcastChannel crosses worker threads. It is
 // how host/test/kgpu-desktop.test.ts sees wlroots' uploads of a client's
 // wl_shm buffer.
 const TRACED_OBJECTS = new Set(['createTexture', 'deleteTexture', 'createRenderbuffer', 'deleteRenderbuffer']);
 const uploadTrace = params.get('trace') ? new BroadcastChannel(params.get('trace')!) : null;
+// Each traced object's number, in creation order, and the texture last
+// bound, which the upload that follows names: a test can then tell whose
+// storage an object that outlives its owner is.
+const traceIds = new WeakMap<object, number>();
+let traceNext = 0, tracedBound: number | null = null;
+function traceId(object: unknown): number | null {
+  if (object === null || typeof object !== 'object') return null;
+  let id = traceIds.get(object);
+  if (id === undefined) traceIds.set(object, id = ++traceNext);
+  return id;
+}
 function traceUpload(call: string, args: unknown[]): void {
   // texImage2D(target, level, internalformat, w, h, border, format, type, pixels);
   // texSubImage2D(target, level, x, y, w, h, format, type, pixels).
@@ -384,7 +395,7 @@ function traceUpload(call: string, args: unknown[]): void {
     ? [args[3], args[4], args[6], args[7], args[8]] : [args[4], args[5], args[6], args[7], args[8]];
   const view = pixels as ArrayBufferView | null;
   const first = view ? [...new Uint8Array(view.buffer, view.byteOffset, Math.min(4, view.byteLength))] : [];
-  uploadTrace!.postMessage({ call, width, height, format, type, first });
+  uploadTrace!.postMessage({ call, width, height, format, type, first, texture: tracedBound });
 }
 // `?readbacks=delay<ms>` holds every readback the GPU worker posts on its
 // session port (ruling G5) for <ms>, so its completion reaches the kernel
@@ -1401,8 +1412,15 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
         log.push(key);
         if (refusing.delete(key)) return fail(INVALID_OPERATION);
         if (uploadTrace && (key === 'texImage2D' || key === 'texSubImage2D')) traceUpload(key, args);
-        if (uploadTrace && TRACED_OBJECTS.has(key)) uploadTrace.postMessage({ call: key });
-        return (value as (...a: unknown[]) => unknown).apply(target, args);
+        if (uploadTrace && key === 'bindTexture') tracedBound = traceId(args[1]);
+        if (uploadTrace && key.startsWith('delete') && TRACED_OBJECTS.has(key)) {
+          uploadTrace.postMessage({ call: key, id: traceId(args[0]) });
+        }
+        const result = (value as (...a: unknown[]) => unknown).apply(target, args);
+        if (uploadTrace && key.startsWith('create') && TRACED_OBJECTS.has(key)) {
+          uploadTrace.postMessage({ call: key, id: traceId(result) });
+        }
+        return result;
       };
     },
   });

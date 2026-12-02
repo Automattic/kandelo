@@ -16,8 +16,11 @@
 // Foot's wl_shm buffers (the double reports them on a BroadcastChannel,
 // `?trace=`), atomic commits completed at the GPU worker's vblanks, the
 // explicit-sync ioctls of each frame (slice 7 Task 0 correction 2: the
-// scene output's timelines, in Cage and in Sway), and the device's pinned
-// frames after the compositor exits. What Node cannot show: frames (the double has
+// scene output's timelines, in Cage and in Sway), the device's pinned
+// frames after the compositor exits, Sway's pixman renderer scanning out
+// dumb buffers, and an SDL2 GL client's (ScummVM's) frames composited by
+// Sway, whose storage is gone once the client dies (the double numbers
+// each object it traces). What Node cannot show: frames (the double has
 // no canvas, so the presenter draws nothing) and the cursor plane's
 // contents. Task 3's browser spec shows those. The latch ordering of an
 // IN_FENCE_FD commit behind the render pass's fence is pinned in the
@@ -26,7 +29,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { BroadcastChannel, MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
 import { resolveBinary } from '../src/binary-resolver';
@@ -38,7 +41,7 @@ import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import { sessionRootfs } from './wlroots-session';
 
 const root = resolve(import.meta.dirname, '../..');
-const SIGTERM = 15;
+const SIGTERM = 15, SIGKILL = 9;
 /** The kernel's stats slots (kgpu-demos.test.ts): KMS commits and
  * whether the CRTC scans out. */
 const COMMITS = 5, SCANNING = 9;
@@ -124,7 +127,33 @@ interface Machine {
 /** A Node kgpu display machine with a memory group, the WebGL 2 double
  * (tracing its texture uploads) and a presenter port this test
  * acknowledges, as kgpu-demos.test.ts makes one. */
-async function machine(compositor: 'cage' | 'sway', files: File[]): Promise<Machine> {
+/** The GPU worker's live textures and renderbuffers: the executor's
+ * storage for kgpu BOs and GL objects, as the double saw them made and
+ * deleted. */
+function liveObjects(m: Machine): number {
+  let live = 0;
+  for (const { call } of m.events) live += call.startsWith('create') ? 1 : call.startsWith('delete') ? -1 : 0;
+  return live;
+}
+
+/** Objects made from event `from` (and before `from + to`) and never
+ * deleted, each with the size and first pixel of the first upload into
+ * it: whose storage outlived its owner. */
+function leftovers(m: Machine, from: number, to = Infinity): string[] {
+  const made = new Map<number, string>();
+  m.events.slice(from).forEach((e, at) => {
+    const event = e as { call: string; id?: number; texture?: number; width?: number; height?: number; first?: number[] };
+    if (event.call.startsWith('create') && event.id != null) {
+      if (at < to) made.set(event.id, event.call);
+    } else if (event.call.startsWith('delete') && event.id != null) made.delete(event.id);
+    else if (event.call.startsWith('tex') && event.texture != null && made.get(event.texture) === 'createTexture') {
+      made.set(event.texture, `createTexture ${event.width}x${event.height} ${event.first?.join(',') ?? ''}`);
+    }
+  });
+  return [...made].map(([id, what]) => `${id}: ${what}`);
+}
+
+async function machine(compositor: 'cage' | 'sway', files: File[], image?: Uint8Array): Promise<Machine> {
   let out = '', err = '';
   const diagnostics: string[] = [], uploads: Upload[] = [], events: { call: string }[] = [], syscalls: SyscallTraceEvent[] = [];
   const traceName = `kgpu-desktop-${randomUUID()}`;
@@ -138,7 +167,7 @@ async function machine(compositor: 'cage' | 'sway', files: File[]): Promise<Mach
   channel.port2.on('message', (m: { sequence: number }) => channel.port2.postMessage({ type: 'frame-ack', sequence: m.sequence }));
   channel.port2.unref();
   const host = new NodeKernelHost({
-    rootfsImage: await sessionRootfs(compositor, files), maxPages: 16384, kernelMaxPages: 2048, maxWorkers: 16,
+    rootfsImage: image ?? await sessionRootfs(compositor, files), maxPages: 16384, ...(image ? {} : { kernelMaxPages: 2048 }), maxWorkers: 16,
     experimentalMemoryGroup: { maximumPages: 16384 },
     kgpuWebGL2Factory: new URL(`./support/kgpu-webgl2-double.ts?trace=${traceName}`, import.meta.url).href,
     kgpuDisplay: { port: channel.port1 as unknown as MessagePort },
@@ -339,4 +368,85 @@ describe('the desktop programs reach the GPU only through kandelo-gl (J2)', () =
     const r = check(path, '--no-gpu');
     expect(r.status, r.stderr).toBe(0);
   });
+});
+
+// An SDL2 GL client inside Sway: ScummVM, from the worktree's partial
+// shell image, which has its wrapper, data and grouped outputs where the
+// composer puts them, gated as kgpu-demos.test.ts gates its ScummVM case
+// (developer-local, never silently passed). Its wrapper sees Sway's
+// socket and leaves SDL to choose Wayland; its fronts are XBGR8888 kgpu
+// BOs sent over linux-dmabuf.
+//
+// WHY ScummVM and not Freeciv (slice 7 Task 2, blocker B2): Freeciv draws
+// its main menu once and then idles, redrawing only what changes (one
+// flip, as the browser smoke shows). Inside Sway on Node it does the
+// same: its one frame maps the window and Sway composites it, then
+// nothing is damaged, so a case waiting for the compositor to keep
+// drawing for it waits forever. ScummVM's launcher draws again when Sway
+// tiles it. The SDL2 playground forces KMSDRM and kgpu-egl-wayland
+// brings its own compositor, so neither can stand in.
+const partialDir = join(root, 'local-binaries/partial');
+const partial: { file: string; sha256: string; packages: string[] } | null =
+  existsSync(join(partialDir, 'partial.json')) ? JSON.parse(readFileSync(join(partialDir, 'partial.json'), 'utf8')) : null;
+const PARTIAL_PACKAGES = ['sway', 'foot', 'scummvm-static'];
+const withoutPartial = PARTIAL_PACKAGES.some(pkg => !partial?.packages.includes(pkg));
+const PARTIAL_NOTE = withoutPartial ? ` (needs ./run.sh partial shell ${PARTIAL_PACKAGES.join(' ')}; developer-local, CI does not run it)` : '';
+describe('an SDL2 GL client inside Sway (slice 7 Task 2)', () => {
+  it.skipIf(withoutPartial)(`sway_gles2_composites_foot_and_gl_client, then client_exit_releases_dmabuf_bo${PARTIAL_NOTE}`, async () => {
+    const image = new Uint8Array(readFileSync(join(partialDir, partial!.file)));
+    expect(sha256(image), 'partial image digest').toBe(partial!.sha256);
+    const m = await machine('sway', [], image);
+    try {
+      // The image's ordinary account, and its fonts as the desktop
+      // profiles name them (images/vfs/scripts/build-source-rootfs-shell-image.ts).
+      const env = [...WLROOTS_KGPU_ENV, 'FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf'];
+      const user = { executionBackend: 'memory-group' as const, uid: 1000, gid: 1000, stdin: new Uint8Array() };
+      const { pid: sway } = await m.host.spawnFromVfs('/bin/bash', ['bash', '-c',
+        `printf 'swaybg_command -\\nexec ${FOOT}\\n' > /tmp/sway.conf && exec sway -V -c /tmp/sway.conf`], { ...user, env });
+      await until(() => footUploads(m).length > 0 && Atomics.load(m.stats, COMMITS) >= 3, 180_000, m.detail);
+      await sleep(2_000);
+      const before = liveObjects(m);
+      const beforeEvents = m.events.length;
+      const commitsBefore = Atomics.load(m.stats, COMMITS);
+      const importsBefore = ioctls(m, sway, DRM_IOCTL_PRIME_FD_TO_HANDLE);
+      // Sway 1.12 skips wayland-0.
+      const client = await m.host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/scummvm-static'],
+        { ...user, env: [...env, 'WAYLAND_DISPLAY=wayland-1'] });
+      let exited: number | null = null;
+      void client.exit.then(code => { exited = code; }, () => { exited = -1; });
+      // Sway imported the client's dma-buf on its render node, and kept
+      // compositing while the client drew: the client's window mapped and
+      // Sway tiled it beside Foot.
+      await until(() => ioctls(m, sway, DRM_IOCTL_PRIME_FD_TO_HANDLE) > importsBefore || exited !== null, 300_000, m.detail);
+      await until(() => Atomics.load(m.stats, COMMITS) >= commitsBefore + 5 || exited !== null, 300_000, m.detail);
+      expect(exited, m.detail()).toBeNull();
+      // The client's fronts are kgpu BOs with executor storage of their own.
+      expect(liveObjects(m), m.detail()).toBeGreaterThan(before);
+      expect(m.err(), m.detail()).not.toMatch(/^kandelo-gl: /m);
+      // client_exit_releases_dmabuf_bo: the engine dies holding its
+      // buffers, one of them imported and sampled by Sway. (The wrapper
+      // supervises the engine, so the engine itself is killed.) Once Sway
+      // lets go of them, every object the GPU worker made while the
+      // client ran is gone: the client's fronts' storage, its context's
+      // objects and Sway's textures of its buffers. The one exception is
+      // the backend's black texture of a target, a 1x1 (0, 0, 0, 255)
+      // that an unbound unit samples, made once and shared by every
+      // context for the worker's life (webgl2-backend.ts `blackTexture`).
+      // The total is not compared with the count before the client came:
+      // Sway lays Foot out again afterwards, and its new buffers and its
+      // title text are new objects of Sway's own.
+      const engine = (await m.host.enumProcs()).find(p => p.comm === 'scummvm-static' && p.pid !== client.pid);
+      expect(engine, m.detail()).toBeDefined();
+      const killedAt = m.events.length;
+      expect(await m.host.signalProcess(engine!.pid, SIGKILL)).toBe(true);
+      await within(client.exit, 30_000, 'the ScummVM wrapper exit after its engine was killed');
+      const leaked = () => leftovers(m, beforeEvents, killedAt - beforeEvents)
+        .filter(object => !object.endsWith(': createTexture 1x1 0,0,0,255'));
+      await until(() => leaked().length === 0, 60_000,
+        () => `made while the client ran and still live: ${leaked().join(', ')}; ${m.detail()}`);
+      expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', resets: 0 });
+    } finally {
+      await m.close();
+    }
+  }, 1_200_000);
 });
