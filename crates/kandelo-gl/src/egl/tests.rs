@@ -880,8 +880,8 @@ fn get_proc_address_known_and_unknown() {
     }
     let get_error = get_proc_address(b"eglGetError").unwrap();
     assert_eq!(get_error as usize, eglGetError as *const () as usize);
-    // Defined nowhere in this library: EGL 1.5 functions the driver does
-    // not define yet, an extension's suffixed name, and near misses.
+    // Defined nowhere in this library: an EGL 1.5 function the driver
+    // does not define yet, and near misses of defined names.
     for name in ["eglCreatePlatformPixmapSurface", "eglCreatePlatformWindowSurfaceKHR", "", "eglgeterror", "egl"] {
         assert!(get_proc_address(name.as_bytes()).is_none(), "{name}");
     }
