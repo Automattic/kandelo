@@ -4,6 +4,7 @@ import { test } from "./support/persistent-page";
 import { machineUrl, previewFrame } from "./support/kandelo-machine";
 import { currentComputerMetadata } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
+import { KGPU_ACTIVITY_NEEDS_DISPLAY_MACHINE } from "../../../web-libs/kandelo-session/src/kgpu-display";
 
 test.use({ actionTimeout: 30_000 });
 
@@ -95,6 +96,10 @@ test("dock launches and replaces local activities without signalling or changing
   expect(errors).toEqual([]);
 });
 
+// Since Rust GPU slice 6 ScummVM and Freeciv are kgpu-display profiles,
+// whose Activities start only on a kgpu display machine (ruling H6), so
+// this runs on the ScummVM computer rather than a shell computer. The
+// ScummVM computer runs scummvm-static (ruling H7).
 test("ScummVM can replace its game and hand graphics to Freeciv on the same computer", async ({ page }, testInfo) => {
   test.setTimeout(420_000);
   const errors: string[] = [];
@@ -102,20 +107,16 @@ test("ScummVM can replace its game and hand graphics to Freeciv on the same comp
     errors.push(error.message);
     console.error("Activity page error:", error.stack);
   });
-  await page.goto(await machineUrl(page, "shell"));
-  await ready(page);
-  const originalUrl = page.url();
-  await page.getByRole("button", { name: "Activities", exact: true }).click();
-  const panel = page.getByRole("region", { name: "Installed activities" });
-  await panel.locator('[data-image-activity="scummvm"]').getByRole("button", { name: "Start", exact: true }).click();
-  await expect(panel).not.toBeVisible();
+  await page.goto(await machineUrl(page, "scummvm"));
   const display = page.locator(".kmodeset-surface");
-  await expect(display).toBeVisible({ timeout: 120_000 });
-  await expect.poll(async () => Number(await display.getAttribute("data-kms-present-count")), { timeout: 120_000 }).toBeGreaterThan(0);
+  await expect(display).toBeVisible({ timeout: 180_000 });
+  await expect.poll(async () => Number(await display.getAttribute("data-kms-present-count")), { timeout: 180_000 }).toBeGreaterThan(0);
+  const originalUrl = page.url();
   const initialOwner = await display.getAttribute("data-kms-owner-pid");
   await page.requestGC();
   await page.getByTestId("kms-dock-action-freeware").click();
   await page.getByTestId("kms-dock-menu-entry-mystery-house").click();
+  const terminalText = () => page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText();
   let gamePid = 0;
   try {
     await expect.poll(async () => {
@@ -126,14 +127,9 @@ test("ScummVM can replace its game and hand graphics to Freeciv on the same comp
   } catch (error) {
     const detail = await page.getByTestId("kms-dock-action-error").allTextContents();
     await page.getByRole("button", { name: "Terminal", exact: true }).click();
-    await page.getByRole("tab", { name: "ScummVM", exact: true }).click();
-    const terminal = await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText();
     const audio = await page.locator("[data-audio-state]").first().getAttribute("data-audio-state");
-    await page.getByRole("tab", { name: "TTY1", exact: true }).click();
-    await ready(page);
-    const status = await runTerminalCommand(page, "ps -A");
     await testInfo.attach("scummvm-replacement", {
-      body: [...detail, `Audio state ${audio}`, terminal, status.output].join("\n"),
+      body: [...detail, `Audio state ${audio}`, await terminalText()].join("\n"),
       contentType: "text/plain",
     });
     throw error;
@@ -141,16 +137,14 @@ test("ScummVM can replace its game and hand graphics to Freeciv on the same comp
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running");
   await expect(page.getByTestId("kms-dock-action-progress")).toHaveCount(0, { timeout: 180_000 });
   await expect(page.getByTestId("kms-dock-action-error")).toHaveCount(0);
+  // The display's new owner is the game: the freeware helper names it as
+  // it restarts the engine on it (a display machine has no free shell to
+  // read /proc from while the engine owns its terminal).
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
-  await page.getByRole("tab", { name: "TTY1", exact: true }).click();
-  // The visible ScummVM terminal can still show the original launcher.
-  // Check that the process that owns the display is running the game's target.
-  await runTerminalCommand(page, `set -eu
-    target=$(cat /var/games/scummvm/mystery-house/.targets)
-    test -n "$target"
-    tr '\\0' '\\n' </proc/${gamePid}/cmdline | grep -Fxq -- "$target"
-  `);
+  await expect.poll(terminalText, { timeout: 120_000 })
+    .toMatch(/scummvm-play: Starting Hi-Res Adventure #1: Mystery House/);
   await page.getByRole("button", { name: "Activities", exact: true }).click();
+  const panel = page.getByRole("region", { name: "Installed activities" });
   await panel.locator('[data-image-activity="freeciv"]').getByRole("button", { name: "Start", exact: true }).click();
   await expect(panel).not.toBeVisible({ timeout: 120_000 });
   await expect(display).toBeVisible({ timeout: 120_000 });
@@ -224,7 +218,13 @@ test("WordPress activity opens its running service without restarting its databa
   expect(databaseAfter.output.trim()).toBe(databaseBefore.output.trim());
 });
 
-test("a plain shell discovers a command-line KMS program without selecting a graphics profile", async ({ page }) => {
+// Since Rust GPU slice 6 /usr/bin/modeset links the kgpu driver
+// (kandelo-gl) with no old-stack variant (ruling H2). A shell computer is
+// not a kgpu display machine and runs it ordinary, outside any memory
+// group, so the kgpu device refuses it: eglInitialize fails with one
+// kandelo-gl diagnostic and the program exits, with no fallback and no
+// frame. The computer is neither replaced nor rebooted.
+test("a plain shell runs the kgpu modeset program and reports that it needs a display computer", async ({ page }) => {
   test.setTimeout(240_000);
   const kernels: string[] = [];
   page.on("worker", worker => { if (worker.url().includes("browser-kernel-worker-entry")) kernels.push(worker.url()); });
@@ -234,18 +234,23 @@ test("a plain shell discovers a command-line KMS program without selecting a gra
   const kernelCount = kernels.length;
   expect(kernelCount).toBe(1);
   await expect(page.getByRole("button", { name: "Graphics", exact: true })).toBeDisabled();
-  const terminal = page.locator(".kshell-host:visible .xterm-helper-textarea");
-  await terminal.focus();
-  await page.keyboard.insertText("/usr/bin/modeset");
-  await page.keyboard.press("Enter");
-  const surface = page.locator(".kmodeset-surface");
-  await expect(surface).toBeVisible({ timeout: 120_000 });
-  await expect(surface).not.toHaveAttribute("data-kms-owner-pid", "0");
-  await expect.poll(async () => Number(await surface.getAttribute("data-kms-present-count")), { timeout: 120_000 }).toBeGreaterThan(2);
+  const result = await runTerminalCommand(page,
+    "status=0; /usr/bin/modeset 2>&1 || status=$?; printf 'modeset exit %s\\n' \"$status\"",
+    /modeset exit \d+/);
+  expect(result.output).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP)");
+  // The terminal's rows join without newlines, so count the prefix.
+  expect(result.output.split("kandelo-gl: ")).toHaveLength(2);
+  expect(result.output).toContain("fluid: eglInitialize failed");
+  expect(result.output).not.toContain("fluid: simulation ready");
+  expect(Number(/modeset exit (\d+)/.exec(result.output)![1])).not.toBe(0);
   expect(kernels).toHaveLength(kernelCount);
   expect(await currentComputerMetadata(page)).toMatchObject(original);
 });
 
+// Since Rust GPU slice 6 the modeset and SDL2 Activities are kgpu-display
+// profiles, which a shell computer lists but cannot start (ruling H6): it
+// is not a kgpu display machine. LÖVE is the old-stack KMS Activity that
+// starts here, before and after the framebuffer one.
 test("graphical image activities switch between KMS and framebuffer without rebooting or closing independent activities", async ({ page }, testInfo) => {
   test.setTimeout(480_000);
   const kernels: string[] = [];
@@ -264,9 +269,18 @@ test("graphical image activities switch between KMS and framebuffer without rebo
   await panel.locator('[data-image-activity="node"]').getByRole("button", { name: "Start", exact: true }).click();
   await expect(panel).not.toBeVisible();
   await startNodeRepl(page);
-  for (const id of ["modeset", "doom", "sdl2"]) {
+  await page.getByRole("button", { name: "Activities", exact: true }).click();
+  await panel.getByRole("button", { name: "Demos", exact: true }).click();
+  for (const id of ["modeset", "sdl2"]) {
+    const row = panel.locator(`[data-image-activity="${id}"]`);
+    await expect(row.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+    await expect(row).toContainText(KGPU_ACTIVITY_NEEDS_DISPLAY_MACHINE);
+  }
+  await page.getByRole("button", { name: "Activities", exact: true }).click();
+  await expect(panel).not.toBeVisible();
+  for (const id of ["love", "doom", "love"]) {
     await page.getByRole("button", { name: "Activities", exact: true }).click();
-    await panel.getByRole("button", { name: id === "doom" ? "Apps & Tools" : "Demos", exact: true }).click();
+    await panel.getByRole("button", { name: "Apps & Tools", exact: true }).click();
     await expect(panel.getByRole("button", { name: /Restart/ })).toHaveCount(0);
     await panel.locator(`[data-image-activity="${id}"]`).getByRole("button", { name: "Start", exact: true }).click();
     await expect(panel).not.toBeVisible({ timeout: 120_000 });
