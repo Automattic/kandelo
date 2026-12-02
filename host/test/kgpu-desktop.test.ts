@@ -172,6 +172,18 @@ async function machine(compositor: 'cage' | 'sway', files: File[]): Promise<Mach
   };
 }
 const WLROOTS_KGPU_ENV = ['LIBSEAT_BACKEND=noop', 'XDG_RUNTIME_DIR=/tmp', 'HOME=/tmp', 'PATH=/usr/bin:/bin'];
+/** Types into Foot until `frames` more commits have completed. Keys
+ * reach Foot only once the compositor has mapped and focused its window,
+ * and wlroots drops them before that (foot-smoke.test.ts types in a loop
+ * for the same reason), so one burst is not enough on a loaded machine. */
+async function typeUntilFrames(m: Machine, frames: number, ms = 120_000): Promise<void> {
+  const target = Atomics.load(m.stats, COMMITS) + frames;
+  for (const deadline = Date.now() + ms; Atomics.load(m.stats, COMMITS) < target;) {
+    if (Date.now() > deadline) throw Error(`timed out typing: ${m.detail()}`);
+    typeEcho(m.host);
+    for (const pause = Date.now() + 3_000; Date.now() < pause && Atomics.load(m.stats, COMMITS) < target;) await sleep(50);
+  }
+}
 /** Ioctl requests one process made, by request number. */
 function ioctls(m: Machine, pid: number, request: number): number {
   return m.syscalls.filter(e => e.pid === pid && (Number(e.args[1]) >>> 0) === request).length;
@@ -204,9 +216,7 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
       await until(() => Atomics.load(m.stats, COMMITS) >= 3 || exited !== null, 120_000, m.detail);
       expect(exited, m.detail()).toBeNull();
       expect(Atomics.load(m.stats, SCANNING), m.detail()).toBe(1);
-      const idle = Atomics.load(m.stats, COMMITS);
-      typeEcho(m.host);
-      await until(() => Atomics.load(m.stats, COMMITS) >= idle + 3, 60_000, m.detail);
+      await typeUntilFrames(m, 3);
       expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', workersStarted: 1, resets: 0 });
       // The renderer is GLES2 on kandelo-gl: Foot's wl_shm buffer reached
       // the GPU as a texture upload, its BGRA bytes swizzled to RGBA in the
@@ -247,9 +257,7 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
       const { pid } = await m.host.spawnFromVfs('/usr/bin/cage', ['cage', '--', ...FOOT.split(' ')],
         { executionBackend: 'memory-group', env: WLROOTS_KGPU_ENV });
       await until(() => Atomics.load(m.stats, COMMITS) >= 3, 120_000, m.detail);
-      const idle = Atomics.load(m.stats, COMMITS);
-      typeEcho(m.host);
-      await until(() => Atomics.load(m.stats, COMMITS) >= idle + 3, 60_000, m.detail);
+      await typeUntilFrames(m, 3);
       const histogram = () => JSON.stringify(Object.entries(m.syscalls.filter(e => e.pid === pid)
         .reduce((h, e) => { const k = (Number(e.args[1]) >>> 0).toString(16); h[k] = (h[k] ?? 0) + 1; return h; }, {} as Record<string, number>)));
       // Each typed key's frame: the render pass's sync file imported into
@@ -280,7 +288,7 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
       expect(m.err(), m.detail()).not.toMatch(/^kandelo-gl: /m);
       expect(m.err(), m.detail()).not.toMatch(/\[ERROR\]/);
       // Explicit sync in Sway too (correction 2), on each typed key's frame.
-      typeEcho(m.host);
+      await typeUntilFrames(m, 3);
       await until(() => ioctls(m, sway, DRM_IOCTL_SYNCOBJ_TRANSFER) >= 3
         && ioctls(m, sway, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE) >= 3, 60_000, m.detail);
       expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', resets: 0 });
