@@ -2024,7 +2024,7 @@ impl ProcessTable {
         )?;
         // Fork state carries the address layout only; each mapping's backing
         // object (what /proc/<pid>/maps names) is shared with the parent.
-        child.memory.inherit_mapping_files(
+        child.memory.inherit_mapping_backings(
             self.processes
                 .get(&parent_pid)
                 .ok_or(Errno::ESRCH)?
@@ -2044,6 +2044,11 @@ impl ProcessTable {
         // leader's mask.
         child.signals.blocked = caller_blocked;
         child.vfork_child = mode == wasm_posix_shared::fork_contract::Mode::Vfork;
+        if child.vfork_child {
+            child.memory.inherit_address_space_identity(
+                &self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.memory,
+            );
+        }
 
         // Prepare exact B1 resources before fallible publication. Keep both
         // guards armed until the admitted process entry owns every reference.
@@ -3515,6 +3520,28 @@ mod wait_tests {
         assert_eq!(table.get(parent_pid).unwrap().pointer_width, 4);
         let child_pid = table.fork_process_for_caller(parent_pid, parent_pid).unwrap();
         assert_eq!(table.get(child_pid).unwrap().pointer_width, 4);
+    }
+
+    #[test]
+    fn psync_fork_inherits_shared_keys_and_only_vfork_borrows_private_keys() {
+        use wasm_posix_shared::{fork_contract::Mode, mmap::*};
+
+        let mut table = ProcessTable::new();
+        let pid = table.create_process().unwrap();
+        let memory = &mut table.get_mut(pid).unwrap().memory;
+        let shared = memory.mmap_anonymous(0, 0x20000, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS);
+        let private = memory.mmap_anonymous(0, 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS);
+        let shared_key = memory.psync_mapping_key(shared + 0x10008);
+        let private_key = memory.psync_mapping_key(private);
+
+        for mode in [Mode::Fork, Mode::Vfork] {
+            let child = table.fork_process_for_caller_with_mode(pid, pid, mode).unwrap();
+            let memory = &table.get(child).unwrap().memory;
+            assert_eq!(memory.psync_mapping_key(shared + 0x10008), shared_key);
+            assert_eq!(memory.psync_mapping_key(private) == private_key, mode == Mode::Vfork);
+        }
+        table.remove_process(pid).unwrap();
+        assert!(table.processes.values().any(|proc| proc.memory.psync_mapping_key(shared + 0x10008) == shared_key));
     }
 
     #[test]

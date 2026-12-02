@@ -26,14 +26,12 @@ struct SharedBacking<T> {
     /// is the end of the description's lifetime.
     pins: u32,
     value: T,
-    #[cfg(test)]
     generation: u64,
 }
 
 /// A stable-index table with one reference per owning OFD in each process.
 pub struct SharedBackingTable<T> {
     entries: crate::IoBuffer<Option<SharedBacking<T>>>,
-    #[cfg(test)]
     next_generation: u64,
 }
 
@@ -72,7 +70,6 @@ impl<T> SharedBackingTable<T> {
     pub(crate) fn new() -> Self {
         Self {
             entries: crate::IoBuffer::new(),
-            #[cfg(test)]
             next_generation: 1,
         }
     }
@@ -83,19 +80,9 @@ impl<T> SharedBackingTable<T> {
     pub fn try_alloc(&mut self, value: T) -> Result<usize, Errno> {
         let index = self.entries.iter().position(Option::is_none).unwrap_or(self.entries.len());
         if index == self.entries.len() { self.entries.try_reserve(1)?; }
-        #[cfg(test)]
-        let entry = {
-            let generation = self.next_generation;
-            self.next_generation = self.next_generation.wrapping_add(1).max(1);
-            SharedBacking {
-                refs: 1,
-                pins: 0,
-                value,
-                generation,
-            }
-        };
-        #[cfg(not(test))]
-        let entry = SharedBacking { refs: 1, pins: 0, value };
+        let generation = self.next_generation;
+        self.next_generation = generation.checked_add(1).ok_or(Errno::ENOSPC)?;
+        let entry = SharedBacking { refs: 1, pins: 0, value, generation };
 
         if index == self.entries.len() { self.entries.push(Some(entry)); }
         else { self.entries[index] = Some(entry); }
@@ -221,7 +208,6 @@ impl<T> SharedBackingTable<T> {
             .map(|entry| entry.refs)
     }
 
-    #[cfg(test)]
     pub fn generation(&self, idx: usize) -> Option<u64> {
         self.entries
             .get(idx)

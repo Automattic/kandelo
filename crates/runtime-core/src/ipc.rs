@@ -196,6 +196,8 @@ pub struct SemOp {
 struct ShmSegment {
     key: i32,
     id: i32,
+    generation: u64,
+    removed: bool,
     mode: u32,
     uid: u32,
     gid: u32,
@@ -1378,6 +1380,7 @@ impl IpcTable {
         }
 
         let (id, next_id) = self.next_free_id()?;
+        let (generation, next_generation) = self.next_free_generation()?;
         let seq = id;
         let data = crate::guest_ptr::zeroed_io_staging(size as usize, size as usize)?;
         let prepared = self.shm_segments.prepare_io(
@@ -1385,6 +1388,8 @@ impl IpcTable {
             ShmSegment {
                 key,
                 id,
+                generation,
+                removed: false,
                 mode: flags & 0o777,
                 uid,
                 gid,
@@ -1403,6 +1408,7 @@ impl IpcTable {
         )?;
         self.shm_segments.publish_io(prepared);
         self.next_id = next_id;
+        self.next_generation = next_generation;
 
         Ok(id)
     }
@@ -1424,7 +1430,21 @@ impl IpcTable {
             IPC_R | IPC_W
         };
         ipc_check_perm(uid, gid, seg.uid, seg.gid, seg.mode, perm)?;
-        seg.nattch += 1;
+        Self::retain_shm_attachment(seg, pid)
+    }
+
+    /// Duplicate an already admitted attachment during fork. The parent's
+    /// mapping authorizes inheritance even after IPC_SET changes permissions.
+    pub fn inherit_shm_attachment(&mut self, shmid: i32, child_pid: u32) -> Result<u32, Errno> {
+        let seg = self.shm_segments.get_mut(&shmid).ok_or(Errno::EINVAL)?;
+        if seg.nattch == 0 {
+            return Err(Errno::EINVAL);
+        }
+        Self::retain_shm_attachment(seg, child_pid)
+    }
+
+    fn retain_shm_attachment(seg: &mut ShmSegment, pid: u32) -> Result<u32, Errno> {
+        seg.nattch = seg.nattch.checked_add(1).ok_or(Errno::ENOMEM)?;
         seg.lpid = pid as i32;
         seg.atime = crate::current_time_secs();
         Ok(seg.segsz)
@@ -1459,9 +1479,13 @@ impl IpcTable {
     }
 
     /// The key a live segment was created with, for `/proc/<pid>/maps`.
-    /// `None` once `IPC_RMID` removed it.
+    /// Marked segments report the private key until final detach.
     pub fn shm_key(&self, shmid: i32) -> Option<i32> {
         self.shm_segments.get(&shmid).map(|seg| seg.key)
+    }
+
+    pub(crate) fn shm_generation(&self, shmid: i32) -> Option<u64> {
+        self.shm_segments.get(&shmid).map(|seg| seg.generation)
     }
 
     /// Detach from a shared memory segment.
@@ -1470,6 +1494,9 @@ impl IpcTable {
         seg.nattch = seg.nattch.saturating_sub(1);
         seg.lpid = pid as i32;
         seg.dtime = crate::current_time_secs();
+        if seg.removed && seg.nattch == 0 {
+            self.shm_segments.remove(&shmid);
+        }
         Ok(())
     }
 
@@ -1492,7 +1519,7 @@ impl IpcTable {
                     gid: seg.gid,
                     cuid: seg.cuid,
                     cgid: seg.cgid,
-                    mode: seg.mode,
+                    mode: seg.mode | if seg.removed { 0o1000 } else { 0 }, // SHM_DEST
                     seq: seg.seq,
                     segsz: seg.segsz,
                     cpid: seg.cpid,
@@ -1504,9 +1531,16 @@ impl IpcTable {
                 }))
             }
             IPC_RMID => {
-                let seg = self.shm_segments.get(&shmid).ok_or(Errno::EINVAL)?;
+                let seg = self.shm_segments.get_mut(&shmid).ok_or(Errno::EINVAL)?;
                 ipc_check_owner(uid, seg.uid, seg.cuid)?;
-                self.shm_segments.remove(&shmid);
+                if seg.nattch == 0 {
+                    self.shm_segments.remove(&shmid);
+                } else {
+                    // Unpublish the key while leaving the ID and storage live
+                    // for existing attachments and authorized attaches by ID.
+                    seg.key = IPC_PRIVATE;
+                    seg.removed = true;
+                }
                 Ok(None)
             }
             IPC_SET => {
@@ -1533,6 +1567,34 @@ impl IpcTable {
         seg.gid = new_gid;
         seg.mode = new_mode & IPC_PERM_MASK;
         seg.ctime = crate::current_time_secs();
+        Ok(())
+    }
+}
+
+impl IpcTable {
+    pub fn read_mapping_bytes(&self, seg_id: i32, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        if dst.is_empty() {
+            return Ok(());
+        }
+        let offset = u32::try_from(offset).map_err(|_| Errno::EINVAL)?;
+        let read = self.shm_read_chunk(seg_id, offset, dst)?;
+        // A short read means the request ran past the segment. Zero-filling the
+        // remainder would manufacture bytes no writer produced.
+        if read as usize != dst.len() {
+            return Err(Errno::EINVAL);
+        }
+        Ok(())
+    }
+
+    pub fn write_mapping_bytes(&mut self, seg_id: i32, offset: u64, src: &[u8]) -> Result<(), Errno> {
+        if src.is_empty() {
+            return Ok(());
+        }
+        let offset = u32::try_from(offset).map_err(|_| Errno::EINVAL)?;
+        let written = self.shm_write_chunk(seg_id, offset, src)?;
+        if written as usize != src.len() {
+            return Err(Errno::EINVAL);
+        }
         Ok(())
     }
 }
@@ -2782,6 +2844,51 @@ mod tests {
             .unwrap();
         t.shmctl(id, IPC_RMID, 1, 0, 0).unwrap();
         assert_eq!(t.shmctl(id, IPC_STAT, 1, 0, 0).unwrap_err(), Errno::EINVAL);
+    }
+
+    #[test]
+    fn marked_segment_survives_until_the_last_detach() {
+        let mut table = IpcTable::new();
+        let key = 42;
+        let id = table.shmget(key, 64, IPC_CREAT | 0o600, 1, 1000, 1000).unwrap();
+        let generation = table.shm_generation(id).unwrap();
+        table.shmat(id, 1, 0, 1000, 1000).unwrap();
+        table.shm_write_chunk(id, 0, b"live").unwrap();
+        table.shmctl(id, IPC_RMID, 1, 1000, 1000).unwrap();
+
+        assert_eq!(table.shmget(key, 64, 0, 1, 1000, 1000), Err(Errno::ENOENT));
+        let replacement = table.shmget(key, 64, IPC_CREAT | 0o600, 1, 1000, 1000).unwrap();
+        assert_ne!(replacement, id);
+        assert_ne!(table.shm_generation(replacement), Some(generation));
+        assert_eq!(table.shm_generation(id), Some(generation));
+        assert_eq!(table.shmat(id, 2, 0, 2000, 2000), Err(Errno::EACCES));
+        table.shmat(id, 2, 0, 1000, 1000).unwrap();
+        let info = table.shmctl(id, IPC_STAT, 1, 1000, 1000).unwrap().unwrap();
+        assert_eq!(info.mode, 0o1600);
+        assert_eq!(info.nattch, 2);
+        table.shmdt(id, 1).unwrap();
+        let mut bytes = [0; 4];
+        assert_eq!(table.shm_read_chunk(id, 0, &mut bytes), Ok(4));
+        assert_eq!(&bytes, b"live");
+        table.shmdt(id, 2).unwrap();
+        assert_eq!(table.shm_generation(id), None);
+        assert_eq!(table.shmat(id, 3, 0, 1000, 1000), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn sysv_fork_inherits_a_marked_segment_after_attach_permissions_are_revoked() {
+        let mut table = IpcTable::new();
+        let id = table.shmget(IPC_PRIVATE, 64, 0o600, 1, 1000, 1000).unwrap();
+        table.shmat(id, 1, 0, 1000, 1000).unwrap();
+        table.shmctl_set(id, 1000, 1000, 0, 1000).unwrap();
+        table.shmctl(id, IPC_RMID, 1, 1000, 1000).unwrap();
+
+        assert_eq!(table.shmat(id, 2, 0, 1000, 1000), Err(Errno::EACCES));
+        assert_eq!(table.inherit_shm_attachment(id, 2), Ok(64));
+        table.shmdt(id, 1).unwrap();
+        assert!(table.shm_generation(id).is_some());
+        table.shmdt(id, 2).unwrap();
+        assert_eq!(table.shm_generation(id), None);
     }
 
     #[test]

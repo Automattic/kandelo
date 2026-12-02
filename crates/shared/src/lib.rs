@@ -2408,7 +2408,8 @@ pub mod abi {
     /// 40: integrate kernel-owned epoll waits with those group contracts.
     /// 41: carry the engine-observed indirect-call trap in a signal exit.
     /// 42: publish a kernel-owned transfer bound for the deferred byte import.
-    pub const HOST_ADAPTER_VERSION: u32 = 42;
+    /// 43: detach fragmented SysV attachments through the ordinary channel.
+    pub const HOST_ADAPTER_VERSION: u32 = 43;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

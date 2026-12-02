@@ -1357,6 +1357,10 @@ impl HostIO for WasmHostIO {
         unsafe { host_proc_read_bytes(pid, addr, dst.as_mut_ptr(), dst.len() as u32) }
     }
 
+    fn proc_read_bytes_owned(&mut self, pid: u32, addr: u64, len: usize) -> Result<runtime_core::IoBuffer<u8>, Errno> {
+        crate::memory::SharedMappingIo::read_process_owned(&mut WasmSharedMappingIo::new(), pid, addr, len)
+    }
+
     fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
         match u32::try_from(len) {
             Ok(len) => unsafe { host_proc_validate_range(pid, addr, len, access as u32) },
@@ -1661,31 +1665,11 @@ impl crate::memory::SharedMappingIo for WasmSharedMappingIo {
     }
 
     fn shm_read(&mut self, seg_id: i32, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-        if dst.is_empty() {
-            return Ok(());
-        }
-        let offset = u32::try_from(offset).map_err(|_| Errno::EINVAL)?;
-        let ipc = unsafe { crate::ipc::global_ipc_table() };
-        let read = ipc.shm_read_chunk(seg_id, offset, dst)?;
-        // A short read means the request ran past the segment. Zero-filling the
-        // remainder would manufacture bytes no writer produced.
-        if read as usize != dst.len() {
-            return Err(Errno::EINVAL);
-        }
-        Ok(())
+        unsafe { crate::ipc::global_ipc_table() }.read_mapping_bytes(seg_id, offset, dst)
     }
 
     fn shm_write(&mut self, seg_id: i32, offset: u64, src: &[u8]) -> Result<(), Errno> {
-        if src.is_empty() {
-            return Ok(());
-        }
-        let offset = u32::try_from(offset).map_err(|_| Errno::EINVAL)?;
-        let ipc = unsafe { crate::ipc::global_ipc_table() };
-        let written = ipc.shm_write_chunk(seg_id, offset, src)?;
-        if written as usize != src.len() {
-            return Err(Errno::EINVAL);
-        }
-        Ok(())
+        unsafe { crate::ipc::global_ipc_table() }.write_mapping_bytes(seg_id, offset, src)
     }
 
     fn report_writeback_loss(&mut self, pid: u32, map_addr: u64, file_key: &str, reason: &str) {
@@ -6707,14 +6691,7 @@ fn dispatch_channel_mmap(
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
     let result = syscalls::sys_mmap(
-        proc,
-        &mut host,
-        address,
-        length,
-        protection,
-        flags,
-        descriptor,
-        byte_offset,
+        proc, &mut host, address, length, protection, flags, descriptor, byte_offset,
     );
     if let Ok(mapped_address) = result {
         unsafe { crate::memory::global_shared_mapping_table() }
@@ -6768,13 +6745,7 @@ fn dispatch_channel_mremap(
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
     let result = syscalls::sys_mremap(
-        proc,
-        &mut host,
-        old_address,
-        old_length,
-        new_length,
-        flags,
-        new_address,
+        proc, &mut host, old_address, old_length, new_length, flags, new_address,
     );
     if result.is_err() {
         unsafe { crate::memory::global_shared_mapping_table() }.cancel_remap_mapping();
@@ -8357,7 +8328,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 Err(e) => -(e as i32),
             }
         }
-        // SYS_SHMAT (345), SYS_SHMDT (346): intercepted by host for process memory management
+        // SYS_SHMAT (345): the host allocates and populates the guest range.
         345 => {
             // The current kernel implementation ignores the requested attach
             // address, but still validate the complete raw pointer so a future
@@ -9880,13 +9851,10 @@ pub extern "C" fn kernel_ipc_shmdt_addr_for_task(pid: u32, tid: u32, addr: usize
 /// Dispatch-bound shmdt wrapper used by the scalar syscall path.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_ipc_shmdt_addr(addr: usize) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let pid = table.current_pid();
-    let tid = table.current_tid();
-    if pid == 0 || tid == 0 || table.validate_task(pid, tid).is_err() {
-        return -(Errno::ESRCH as i32);
-    }
-    match ipc_shmdt_addr(pid, addr, true) {
+    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let result = syscalls::sys_shmdt(proc, &mut WasmHostIO, addr);
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut WasmHostIO);
+    match result {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     }
@@ -10062,7 +10030,6 @@ fn fence_all_mapped_files() -> Result<(), Errno> {
 
 /// `SHM_RDONLY`. `crate::ipc`'s copy is private, and fork inheritance is the
 /// only other site that must reproduce a guest's attach flags.
-const SHM_RDONLY_FLAG: i32 = 0o10000;
 
 fn shared_mapping_errno(result: Result<(), Errno>) -> i32 {
     match result {
@@ -10466,12 +10433,11 @@ pub extern "C" fn kernel_shared_mapping_release_process(
 struct WasmSysvAttachmentOps;
 
 impl crate::memory::SysvAttachmentOps for WasmSysvAttachmentOps {
-    fn attach(&mut self, pid: u32, seg_id: i32, read_only: bool) -> Result<usize, Errno> {
-        let flags = if read_only { SHM_RDONLY_FLAG } else { 0 };
-        let size = kernel_ipc_shmat_for_process(pid, seg_id, 0, flags);
-        if size < 0 {
-            return Err(Errno::from_u32(size.unsigned_abs()).unwrap_or(Errno::EIO));
-        }
+    fn attach(&mut self, pid: u32, seg_id: i32, _read_only: bool) -> Result<usize, Errno> {
+        let table = unsafe { &*PROCESS_TABLE.0.get() };
+        table.validate_legacy_mapping_backend(pid)?;
+        let ipc = unsafe { crate::ipc::global_ipc_table() };
+        let size = ipc.inherit_shm_attachment(seg_id, pid)?;
         Ok(size as usize)
     }
 

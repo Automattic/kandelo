@@ -16115,13 +16115,9 @@ export class CentralizedKernelWorker {
     // kernel reads the caller's `struct flock` itself and parks a blocking
     // request (runtime_core::wait_retry).)
 
-    // --- SysV IPC: shmat/shmdt need host-side process memory management ---
+    // --- SysV IPC: shmat needs host-side process memory allocation ---
     if (syscallNr === SYS_SHMAT) {
       this.handleIpcShmat(channel, origArgs, rawArgs, entry);
-      return;
-    }
-    if (syscallNr === SYS_SHMDT) {
-      this.handleIpcShmdt(channel, origArgs, rawArgs, entry);
       return;
     }
     // (SysV msgsnd/msgrcv/msgctl/shmctl/semctl and the POSIX mqueue syscalls
@@ -17709,6 +17705,9 @@ export class CentralizedKernelWorker {
         );
       }
 
+      if (syscallNr === SYS_SHMDT && retVal === 0) {
+        this.#refreshKernelSharedMappingPid(channel.pid, entry);
+      }
       if (syscallNr === SYS_MREMAP && retVal > 0) {
         this.remapSharedMapping(
           channel.pid,
@@ -28039,22 +28038,6 @@ export class CentralizedKernelWorker {
     return sysvSyncSegment(segId);
   }
 
-  /** Call `kernel_shared_mapping_sysv_publish_mapping`. */
-  #ksmSysvPublishMapping(
-    pid: number,
-    addr: KernelPointer,
-    segId: number,
-    size: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const sysvPublishMapping = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_sysv_publish_mapping as
-      | ((pid: number, addr: KernelPointer, segId: number, size: number) => number)
-      | undefined;
-    if (!sysvPublishMapping) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return sysvPublishMapping(pid, addr, segId, size);
-  }
-
   /** Call `kernel_shared_mapping_sysv_drop_mapping`. */
   #ksmSysvDropMapping(
     pid: number,
@@ -28217,29 +28200,6 @@ export class CentralizedKernelWorker {
       entry,
     );
     return this.#kernelSharedMappingResult("sync", result) === 0;
-  }
-
-  /**
-   * Publish one attachment's writes, or stop mirroring it, checked against the
-   * kernel attachment record the caller already resolved.
-   *
-   * Returns 0 or a negative errno. shmdt publishes, detaches, and only then
-   * drops, so a failed detach leaves a mirrored attachment rather than an
-   * attachment nobody reconciles.
-   */
-  #sysvMirrorMappingOp(
-    op: "publish" | "drop",
-    pid: number,
-    kernelAddr: KernelPointer,
-    segId: number,
-    size: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const result = op === "publish"
-      ? this.#ksmSysvPublishMapping(pid, kernelAddr, segId, size, entry)
-      : this.#ksmSysvDropMapping(pid, kernelAddr, segId, size, entry);
-    if (op === "drop") this.#refreshKernelSharedMappingPid(pid, entry);
-    return this.#kernelSharedMappingResult(`SysV ${op}`, result);
   }
 
   /**
@@ -34815,9 +34775,9 @@ export class CentralizedKernelWorker {
   }
 
   // =========================================================================
-  // SysV IPC handlers — only shmat/shmdt are still intercepted here
+  // SysV IPC attach allocates guest memory and transfers the initial bytes.
   //
-  // They require host-side process memory management: mmap address allocation
+  // The host still provides mmap address allocation
   // and data transfer between kernel and process memory.
   //
   // msgsnd/msgrcv, msgctl/shmctl and semctl used to be intercepted too,
@@ -35113,14 +35073,14 @@ export class CentralizedKernelWorker {
       if (!Number.isSafeInteger(recordResult) || recordResult !== 0) {
         // Unwind the mirror without publishing: these bytes are the segment's
         // own, and the attachment they belong to is about to be released.
-        this.#sysvMirrorMappingOp(
-          "drop",
+        this.#ksmSysvDropMapping(
           channel.pid,
           kernelAllocatedAddr,
           shmid,
           size,
           entry,
         );
+        this.#refreshKernelSharedMappingPid(channel.pid, entry);
         this.#rollbackIpcShmatWithinKernelEntry(
           channel,
           shmid,
@@ -35153,125 +35113,6 @@ export class CentralizedKernelWorker {
     }
 
     this.completeChannelRawAndRelisten(channel, allocatedAddr!, 0, entry);
-  }
-
-  /** shmdt: publish this attachment, detach exactly once, and unmap it. */
-  private handleIpcShmdt(
-    channel: ChannelInfo,
-    args: number[],
-    rawArgs: readonly bigint[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    let addr: number;
-    try {
-      // WHY: attachment keys are native guest pointers. Narrowing with >>> 0
-      // would detach an unrelated low wasm32 mapping for a wasm64 caller.
-      addr = checkedWasmPointer(
-        rawArgs?.[0] ?? args[0],
-        this.getPtrWidth(channel.pid),
-        "shmdt address",
-      );
-    } catch (error) {
-      this.#rejectScratchTransfer(channel, error, entry);
-      return;
-    }
-    let kernelAddr: KernelPointer;
-    try {
-      kernelAddr = this.toKernelPtr(addr);
-    } catch {
-      // A valid wasm64 pointer can still exceed the kernel's address model.
-      // No successful shmat can have recorded that address, so POSIX shmdt
-      // reports an invalid attachment without truncating to a low mapping.
-      this.completeChannelRawAndRelisten(channel, -EINVAL, EINVAL, entry);
-      return;
-    }
-    const callerTid = this.guestTidForChannel(channel);
-    this.validateKernelTid(channel.pid, callerTid, entry);
-    const lookupMapping = this.#kernelInstanceForEntry(entry).exports
-      .kernel_ipc_shm_lookup_mapping_for_task as
-      ((pid: number, tid: number, addr: KernelPointer) => bigint) | undefined;
-    if (!lookupMapping) {
-      this.completeChannelRawAndRelisten(channel, -EIO, EIO, entry);
-      return;
-    }
-    const packed = lookupMapping(
-      channel.pid,
-      callerTid,
-      kernelAddr,
-    );
-    if (packed < 0n) {
-      const errno = Number(-packed);
-      this.completeChannelRawAndRelisten(channel, -errno, errno, entry);
-      return;
-    }
-    const kernelMapping = {
-      segId: Number(BigInt.asIntN(32, packed)),
-      size: Number((packed >> 32n) & 0xffff_ffffn),
-    };
-    if (kernelMapping.segId < 0 || kernelMapping.size <= 0) {
-      this.completeChannelRawAndRelisten(channel, -EIO, EIO, entry);
-      return;
-    }
-    // Publish this attachment's writes before detaching. The kernel checks its
-    // byte mirror against the attachment record just resolved: a missing or
-    // divergent mirror means the two in-kernel authorities disagree, so the
-    // attachment record is retained for teardown and the internal coherence
-    // failure is reported truthfully rather than papered over.
-    if (
-      this.#sysvMirrorMappingOp(
-        "publish",
-        channel.pid,
-        kernelAddr,
-        kernelMapping.segId,
-        kernelMapping.size,
-        entry,
-      ) !== 0
-    ) {
-      this.completeChannelRawAndRelisten(channel, -EIO, EIO, entry);
-      return;
-    }
-
-    const kernelShmdt = this.#kernelInstanceForEntry(entry).exports
-      .kernel_ipc_shmdt_addr_for_task as
-      ((pid: number, tid: number, addr: KernelPointer) => number) | undefined;
-    const result = kernelShmdt
-      ? kernelShmdt(channel.pid, callerTid, kernelAddr)
-      : -EIO;
-
-    if (result < 0) {
-      this.completeChannelRawAndRelisten(channel, result, -result, entry);
-    } else {
-      // Forget the mirror only after the detach succeeded, so a failed detach
-      // leaves a mirrored attachment rather than one nobody reconciles.
-      this.#sysvMirrorMappingOp(
-        "drop",
-        channel.pid,
-        kernelAddr,
-        kernelMapping.segId,
-        kernelMapping.size,
-        entry,
-      );
-      let unmapFailed = false;
-      try {
-        const unmap = this.runSyntheticMemorySyscall(
-          channel,
-          SYS_MUNMAP,
-          [addr, kernelMapping.size],
-          entry,
-        );
-        if (this.hostReaped?.has(channel.pid)) return;
-        unmapFailed = unmap.retVal < 0;
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-        unmapFailed = true;
-      }
-      this.completeChannelRawAndRelisten(
-        channel,
-        unmapFailed ? -EIO : 0,
-        unmapFailed ? EIO : 0,
-        entry,
-      );
-    }
   }
 
   // =========================================================================

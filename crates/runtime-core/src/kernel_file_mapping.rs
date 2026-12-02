@@ -104,6 +104,15 @@ pub fn identity_key(handle: i64) -> Option<String> {
     is_kernel_mapping_handle(handle).then(|| alloc::format!("kernel:{handle}"))
 }
 
+pub(crate) fn inode_generation(handle: i64) -> Option<u64> {
+    match decode(handle).ok()? {
+        // Inode numbers in these namespaces are allocated monotonically.
+        Object::Rootfs(_) | Object::Tmpfs(_) => Some(0),
+        Object::MemFd(index) => with_memfds(|table| table.generation(index)),
+        Object::Executable(_) => None,
+    }
+}
+
 /// File types eligible for direct in-memory group storage. Persistent rootfs
 /// files retain their separate immutable-read lease policy.
 pub(crate) fn supports_group_storage(handle: i64) -> bool {
