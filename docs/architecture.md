@@ -8107,7 +8107,9 @@ every WebGL 2 extension in `kgpu_stream::REQUIRED_EXTENSIONS`, today
 `EXT_color_buffer_float`, which the executor enables with `getExtension`
 before the first context's work (the shell's `extension` import,
 executor interface 12); a renderer without it refuses contexts the same
-way. Firefox, Chromium and WebKit expose it on WebGL 2.
+way. Firefox 155, Chromium 153 and WebKit 26.6 expose it on WebGL 2 on
+the project's macOS test machines; no iOS or Android browser has been
+checked (Known gaps).
 
 **Half floats (stream version 21, Rust GPU slice 6).** The driver
 advertises `GL_OES_texture_half_float`, `GL_OES_texture_half_float_linear`
@@ -10018,6 +10020,13 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   branch on the OR being zero
   ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
   There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
+- **`EXT_color_buffer_float` is verified on macOS only.** Since stream
+  version 21 the renderer must expose it, or the executor refuses every
+  kgpu context, including those of programs that never make a float
+  buffer (the SDL2 playground, Freeciv, ScummVM). Firefox, Chromium and
+  WebKit expose it on WebGL 2 on macOS. iOS and Android browsers are
+  unverified: on a device whose WebGL 2 lacks it, every kgpu display
+  computer would fail its first context.
 - **Two fragment uniform vectors are the driver's.** WebGL 2 refuses a
   constant-color blend factor against a constant-alpha one in the RGB
   pair; the driver folds the source factor into the fragment shader (F12),
