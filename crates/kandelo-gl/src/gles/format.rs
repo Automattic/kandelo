@@ -81,38 +81,66 @@ impl Unpack {
     }
 }
 
-/// The distance in bytes between rows of `row` bytes in client memory
-/// under `alignment` (§3.6.2, equation 3.10). Elements are 1 or 2 bytes
-/// and alignments 1, 2, 4 or 8, so the row is padded up to a multiple of
-/// the alignment whenever the element is smaller than it, and is one
-/// already otherwise.
-pub fn client_stride(row: usize, alignment: i32) -> usize {
-    row.next_multiple_of(alignment as usize)
+/// Where an upload's rectangle lies in client memory: its first byte's
+/// offset, the distance between its rows, and each row's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    pub start: usize,
+    pub stride: usize,
+    pub row: usize,
 }
 
-/// Copies a `width`x`height` rectangle of `bpp`-byte pixels from client
-/// memory laid out under `unpack` into tight rows, or `None` if the
-/// staging buffer cannot be allocated. A client row holds `row_length`
-/// groups (the width when 0), padded to the alignment (§3.6.2, equation
-/// 3.10), and the rectangle starts `skip_rows` rows and `skip_pixels`
-/// groups in (`GL_EXT_unpack_subimage`). Elements are 1 or 2 bytes, and
-/// a group is a whole number of them. With `bgra`, each 4-byte group is
-/// a `GL_BGRA_EXT` pixel, stored with its first and third bytes swapped
-/// as the RGBA8 the executor holds.
+/// The client layout of a `width`x`height` rectangle of `bpp`-byte pixels
+/// under `unpack`, starting at address `base`, or `None` if its range
+/// cannot be client memory. A client row holds `row_length` groups (the
+/// width when 0), padded to the alignment (§3.6.2, equation 3.10), and
+/// the rectangle starts `skip_rows` rows and `skip_pixels` groups in
+/// (`GL_EXT_unpack_subimage`). Elements are 1 or 2 bytes, and a group is
+/// a whole number of them.
+///
+/// `GL_EXT_unpack_subimage` bounds its values only below, so a program
+/// can name a range past what any wasm32 buffer holds (`MAX_READ_BYTES`)
+/// or past the address space; the driver forms no pointer to one, and the
+/// call is `GL_INVALID_VALUE` (slice 7 Task 1 review M3). GLES 2.0 names
+/// no error here: the caller must supply the memory, and reading beyond
+/// it is undefined. `GL_INVALID_VALUE` is the error for a value outside
+/// what the command can take (§2.5), and the readback path answers it for
+/// a range no buffer can have; `GL_OUT_OF_MEMORY` would say the driver
+/// ran short, which it did not.
+pub fn client_layout(width: usize, height: usize, bpp: usize, unpack: Unpack, base: usize) -> Option<Layout> {
+    let row = (width as u64).checked_mul(bpp as u64)?;
+    let groups = if unpack.row_length > 0 { unpack.row_length as u64 } else { width as u64 };
+    let stride = groups.checked_mul(bpp as u64)?.checked_next_multiple_of(unpack.alignment as u64)?;
+    let start = (unpack.skip_rows as u64)
+        .checked_mul(stride)?
+        .checked_add((unpack.skip_pixels as u64).checked_mul(bpp as u64)?)?;
+    let end = if height == 0 {
+        start
+    } else {
+        start.checked_add((height as u64 - 1).checked_mul(stride)?)?.checked_add(row)?
+    };
+    if end > super::MAX_READ_BYTES || (base as u64).checked_add(end)? > usize::MAX as u64 {
+        return None;
+    }
+    Some(Layout { start: start as usize, stride: stride as usize, row: row as usize })
+}
+
+/// Copies `height` rows of `layout` from client memory into tight rows,
+/// or `None` if the staging buffer cannot be allocated. With `bgra`, each
+/// 4-byte group is a `GL_BGRA_EXT` pixel, stored with its first and third
+/// bytes swapped as the RGBA8 the executor holds.
 ///
 /// # Safety
-/// `pixels` is readable for every byte of the rectangle that layout
-/// selects, as GLES requires of the caller: `skip_rows + height` rows of
-/// the client stride, the last one only to the rectangle's end.
-pub unsafe fn repack(pixels: *const u8, width: usize, height: usize, bpp: usize, unpack: Unpack, bgra: bool) -> Option<Vec<u8>> {
-    let row = width * bpp;
-    let groups = if unpack.row_length > 0 { unpack.row_length as usize } else { width };
-    let stride = client_stride(groups * bpp, unpack.alignment);
-    let start = unpack.skip_rows as usize * stride + unpack.skip_pixels as usize * bpp;
+/// `pixels` is readable for every byte `layout` selects for `height`
+/// rows, as GLES requires of the caller, and `layout` is
+/// `client_layout`'s for `pixels`.
+pub unsafe fn repack(pixels: *const u8, layout: Layout, height: usize, bgra: bool) -> Option<Vec<u8>> {
+    let Layout { start, stride, row } = layout;
     let mut tight = staging(row * height)?;
     for r in 0..height {
         // SAFETY: row r of the rectangle starts r strides past its first
-        // byte, and holds `row` bytes.
+        // byte, and holds `row` bytes; `client_layout` checked that the
+        // whole range is addressable.
         let src = unsafe { core::slice::from_raw_parts(pixels.add(start + r * stride), row) };
         if bgra {
             for px in src.chunks_exact(4) {
@@ -400,11 +428,16 @@ mod tests {
 
     #[test]
     fn strides_follow_equation_3_10() {
+        // Elements are 1 or 2 bytes and alignments 1, 2, 4 or 8, so a row
+        // is padded up to a multiple of the alignment.
+        let stride = |width: usize, bpp: usize, alignment: i32| {
+            client_layout(width, 2, bpp, Unpack::aligned(alignment), 0).unwrap().stride
+        };
         // RGB bytes: 3 per pixel.
-        assert_eq!([1, 2, 4, 8].map(|a| client_stride(3, a)), [3, 4, 4, 8]);
-        assert_eq!([1, 2, 4, 8].map(|a| client_stride(15, a)), [15, 16, 16, 16]);
+        assert_eq!([1, 2, 4, 8].map(|a| stride(1, 3, a)), [3, 4, 4, 8]);
+        assert_eq!([1, 2, 4, 8].map(|a| stride(5, 3, a)), [15, 16, 16, 16]);
         // A packed type's 2-byte elements: a 3-wide row is 6 bytes.
-        assert_eq!([1, 2, 4, 8].map(|a| client_stride(6, a)), [6, 6, 8, 8]);
+        assert_eq!([1, 2, 4, 8].map(|a| stride(3, 2, a)), [6, 6, 8, 8]);
     }
 
     #[test]

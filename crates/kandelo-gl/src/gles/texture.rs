@@ -507,10 +507,11 @@ pub unsafe fn tex_image_2d(
         let staging = if pixels.is_null() || area == 0 {
             None
         } else {
-            let unpack = c.gl.unpack();
+            let layout = format::client_layout(width as usize, height as usize, bpp, c.gl.unpack(), pixels as usize)
+                .ok_or(GL_INVALID_VALUE)?;
             let bgra = format == GL_BGRA_EXT;
             // SAFETY: the caller's rectangle, as the safety contract says.
-            let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, unpack, bgra) };
+            let repack = || unsafe { format::repack(pixels, layout, height as usize, bgra) };
             let tight = c.stage(dev, repack)?;
             // A half-float image of a format WebGL 2 has no half-float
             // format for reaches the executor as RGBA
@@ -612,10 +613,11 @@ pub unsafe fn tex_sub_image_2d(
         if pixels.is_null() {
             return Err(GL_INVALID_VALUE);
         }
-        let unpack = c.gl.unpack();
+        let layout = format::client_layout(width as usize, height as usize, bpp, c.gl.unpack(), pixels as usize)
+            .ok_or(GL_INVALID_VALUE)?;
         let bgra = format == GL_BGRA_EXT;
         // SAFETY: the caller's rectangle, as the safety contract says.
-        let repack = || unsafe { format::repack(pixels, width as usize, height as usize, bpp, unpack, bgra) };
+        let repack = || unsafe { format::repack(pixels, layout, height as usize, bgra) };
         let mut tight = c.stage(dev, repack)?;
         if type_ != image.type_ {
             tight = c.stage(dev, || format::convert(&tight, format, type_, image.type_))?;

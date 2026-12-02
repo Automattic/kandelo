@@ -819,9 +819,10 @@ struct Clip {
 /// retired the context's work by then.
 const EIO: i32 = 5;
 
-/// The largest pixel buffer a read may name: its byte length must fit a
-/// kgpu buffer's `u32` length and a Rust slice.
-const MAX_READ_BYTES: u64 = if (u32::MAX as u64) < (isize::MAX as u64) { u32::MAX as u64 } else { isize::MAX as u64 };
+/// The largest pixel buffer a read or an upload may name: its byte length
+/// must fit a kgpu buffer's `u32` length (a wasm32 buffer's) and a Rust
+/// slice.
+pub(crate) const MAX_READ_BYTES: u64 = if (u32::MAX as u64) < (isize::MAX as u64) { u32::MAX as u64 } else { isize::MAX as u64 };
 
 /// `glReadPixels` (§4.3.1), from the bound framebuffer's color buffer.
 /// Two pairs are accepted: RGBA/UNSIGNED_BYTE and the color buffer's own

@@ -939,3 +939,49 @@ fn external_texture_target_rules() {
     assert_eq!(g.dev.calls(), calls, "an external texture without an image has nothing to send");
     assert!(diags().is_empty());
 }
+
+#[test]
+fn unpack_ranges_past_the_address_space_are_invalid_value() {
+    // GL_EXT_unpack_subimage's values are only bounded below, so
+    // ROW_LENGTH and the skips can name a client range no address space
+    // holds (review M3). The driver forms no pointer to it: such an
+    // upload is GL_INVALID_VALUE, as a read whose range no wasm32 buffer
+    // can have is, and stages and encodes nothing.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let name = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_2D, name);
+    image(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    flush(&mut g);
+    let px = [0u8; 16];
+    let max = i32::MAX;
+    for (pname, value, height) in [
+        (GL_UNPACK_SKIP_ROWS_EXT, max, 1),
+        (GL_UNPACK_SKIP_PIXELS_EXT, max, 1),
+        (GL_UNPACK_ROW_LENGTH_EXT, max, 2),
+    ] {
+        // ROW_LENGTH alone overflows only once a second row is read.
+        state(&mut g, |s| {
+            s.pixel_store(GL_UNPACK_ROW_LENGTH_EXT, 0);
+            s.pixel_store(GL_UNPACK_SKIP_ROWS_EXT, 0);
+            s.pixel_store(GL_UNPACK_SKIP_PIXELS_EXT, 0);
+            s.pixel_store(GL_UNPACK_ALIGNMENT, 8);
+            s.pixel_store(pname, value);
+            if pname == GL_UNPACK_ROW_LENGTH_EXT {
+                s.pixel_store(GL_UNPACK_SKIP_ROWS_EXT, max);
+            }
+        })
+        .unwrap();
+        let (calls, reads) = (g.dev.calls(), g.dev.reads().len());
+        sub(&mut g, GL_TEXTURE_2D, 0, 0, 0, 2, height, GL_RGBA, GL_UNSIGNED_BYTE, px.as_ptr());
+        assert_eq!(error(&mut g), GL_INVALID_VALUE, "{pname:#x} = {value}");
+        image(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 2, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.as_ptr());
+        assert_eq!(error(&mut g), GL_INVALID_VALUE, "{pname:#x} = {value}");
+        flush(&mut g);
+        assert_eq!((g.dev.calls(), g.dev.reads().len()), (calls, reads), "nothing staged or sent");
+    }
+    // The refused TexImage2D left the image as it was.
+    with_context(&mut g, |c, _| {
+        assert_eq!(c.gl.bound_texture(GL_TEXTURE_2D).level(0, 0).map(|l| (l.width, l.height)), Some((2, 2)));
+    });
+    assert!(diags().is_empty());
+}
