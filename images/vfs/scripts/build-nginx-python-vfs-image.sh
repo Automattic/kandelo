@@ -28,7 +28,7 @@ PYTHON_RUNTIME="$CPYTHON_DIR/python-runtime.zip"
 }
 RUNTIME_ROOT="$WORK_DIR/python-runtime"
 rm -rf "$RUNTIME_ROOT"; mkdir -p "$RUNTIME_ROOT"
-unzip -q "$PYTHON_RUNTIME" -d "$RUNTIME_ROOT"
+python3.14 "$SCRIPT_DIR/extract-deterministic-zip.py" "$PYTHON_RUNTIME" "$RUNTIME_ROOT"
 
 # tsx's IPC channel binds a unix-domain socket under TMPDIR. The resolver's
 # own WASM_POSIX_DEP_WORK_DIR embeds a long content-hash cache key, and that

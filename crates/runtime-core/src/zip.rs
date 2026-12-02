@@ -1,7 +1,6 @@
 //! Read-only ZIP archive reader. Ported from host/src/vfs/zip.ts.
 //! no_std + alloc. Parses ZIP central-directory metadata and extracts
-//! member bytes; DEFLATE members (method 8) are raw-inflated via
-//! `miniz_oxide`.
+//! member bytes in stored, Deflate, and Zstandard archives.
 
 use wasm_posix_shared::Errno;
 
@@ -24,9 +23,9 @@ const GPFLAG_DATA_DESCRIPTOR: u16 = 0x0008;
 /// Zip64 "look elsewhere" sentinel value for 32-bit size/offset fields.
 const ZIP64_SENTINEL: u32 = 0xFFFF_FFFF;
 
-/// Supported compression methods: stored (0) and deflate (8).
-const METHOD_STORE: u16 = 0;
-const METHOD_DEFLATE: u16 = 8;
+pub(crate) const METHOD_STORE: u16 = 0;
+pub(crate) const METHOD_DEFLATE: u16 = 8;
+pub(crate) const METHOD_ZSTD: u16 = 93;
 
 /// Local file header signature ("PK\x03\x04" LE).
 const LOCAL_FILE_HEADER_SIG: u32 = 0x0403_4b50;
@@ -123,7 +122,7 @@ pub fn read_central_directory(data: &[u8]) -> Result<alloc::vec::Vec<ZipEntry>, 
         if gpflag & GPFLAG_DATA_DESCRIPTOR != 0 {
             return Err(Errno::EINVAL);
         }
-        if method != METHOD_STORE && method != METHOD_DEFLATE {
+        if !matches!(method, METHOD_STORE | METHOD_DEFLATE | METHOD_ZSTD) {
             return Err(Errno::EINVAL);
         }
         if compressed_size == ZIP64_SENTINEL
@@ -250,6 +249,7 @@ pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> 
             }
             Ok(out)
         }
+        METHOD_ZSTD => crate::zstd::decompress(&data[start..end], e.uncompressed_size as usize),
         _ => Err(Errno::EINVAL),
     }
 }

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
+import { zstdCompressSync } from "node:zlib";
 import { zipSync } from "fflate";
 import { beforeAll, afterEach, describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../host/src/generated/abi";
@@ -360,14 +361,22 @@ function fixturePaths(root: string) {
     mkdirSync(dirname(artifact), { recursive: true });
     writeFileSync(
       artifact,
-      zipSync({
-        ...(spec.id === "harper" ? {
-          "bin/harper-cli": [new TextEncoder().encode("harper-cli executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
-          "bin/harper-ls": [new TextEncoder().encode("harper-ls executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
-        } : {
-          [spec.requiredMember]: new TextEncoder().encode(`${spec.id} executable`),
-        }),
-      }),
+      spec.resolverPath.endsWith(".zst")
+        ? zstdCompressSync(Buffer.from(`${spec.id} executable`))
+        : zipSync({
+            ...(spec.id === "harper" ? {
+              "bin/harper-cli": [new TextEncoder().encode("harper-cli executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
+              "bin/harper-ls": [new TextEncoder().encode("harper-ls executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
+            } : {
+              [spec.requiredMember]: new TextEncoder().encode(`${spec.id} executable`),
+            }),
+            ...(spec.id === "node-native" ? {
+              "bin/node": [new TextEncoder().encode("spidermonkey-node"), { os: 3, attrs: 0o120777 << 16 }],
+            } : {}),
+            ...(spec.id === "npm" ? {
+              "bin/npm": [new TextEncoder().encode("../lib/npm/bin/npm-cli.js"), { os: 3, attrs: 0o120777 << 16 }],
+            } : {}),
+          }),
     );
   }
   const freeciv = SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.id === "freeciv")!;
@@ -869,6 +878,14 @@ describe("canonical source-rootfs shell", () => {
         spec.id,
       ).toBe(true);
     }
+    const nodeAssets = new Map(SHELL_LAZY_ARCHIVE_SPECS.filter(spec => spec.dependency === "node-browser-bundle")
+      .map(spec => [spec.requiredMember, composed.archives.find(archive => archive.uri === spec.archiveUrl)!.archiveId]));
+    expect(new Set(nodeAssets.values()).size).toBe(3);
+    for (const [member, archiveId] of nodeAssets) {
+      expect(composed.files.find(file => file.path === `/usr/${member}`)).toMatchObject({ archiveId });
+    }
+    expect(fs.readlink("/usr/bin/node")).toBe("spidermonkey-node");
+    expect(fs.readlink("/usr/bin/npm")).toBe("../lib/npm/bin/npm-cli.js");
     const harper = SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.id === "harper")!;
     const harperArchive = composed.archives.find(archive => archive.uri === harper.archiveUrl)!;
     for (const name of ["harper-cli", "harper-ls"]) {

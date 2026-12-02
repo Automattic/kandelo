@@ -458,7 +458,16 @@ Any time a ported program needs more than a handful of runtime files that togeth
 
 ### How it works
 
-At image-build time, `KandeloImageFs.registerLazyArchive({ url, entries, mountPrefix })` (`images/vfs/lib/kandelo-image-fs.ts`) validates every member path of a zip's central directory, then creates deferred inodes for each file under `mountPrefix` and records the archive URL in the image. At runtime the kernel owns those inodes: on first read of any member it asks the host for the archive through `host_fetch_deferred`, keeps the archive and the members it extracts in kernel memory, and serves later reads from there. `stat` alone never downloads content. The fetch happens once per booted machine; nothing is evicted while the machine runs, which is why large archives count against the kernel's memory budget (see `docs/agent-guidance/host-runtime.md`).
+At image-build time, `KandeloImageFs.registerLazyArchive({ url, entries, mountPrefix })` (`images/vfs/lib/kandelo-image-fs.ts`) validates every member path of a ZIP's central directory, creates deferred inodes under `mountPrefix`, and records the archive URL. On first read of a member the kernel fetches the archive and decodes the requested member. A persistent rootfs can read the compressed object through bounded positioned reads. `stat` alone never downloads content.
+
+The package ZIPs use Zstandard (ZIP method 93) for regular files. Directory
+records and symlink targets are stored. `registerLazyZstdFile` serves one
+guest file from a standalone `.zst` asset containing one Zstandard frame.
+It declares the decoded file size and mode and verifies the compressed bytes
+with the same SHA-256 check as the ZIPs. Keep the frame's decoder window at or
+below 8 MiB. The Node interpreter uses `spidermonkey-node.wasm.zst`. Its native
+helpers are in `node-native.zip`, and the npm and npx launchers and modules
+are in `npm.zip`. Both launchers use `/usr/bin/node`.
 
 The URL a shell archive records is its package-mirror path in the
 `kandelo-lazy:` grammar, such as `kandelo-lazy:programs/wasm32/vim.zip`,
@@ -490,7 +499,11 @@ Bundle builders must create the archive through
 `images/vfs/scripts/create-deterministic-zip.sh`. The helper gives independent
 package and image builds the same byte identity by sorting entry paths,
 normalizing distribution modes and ZIP-compatible timestamps, and stripping
-host-specific extra fields. Both the bundle wrapper and every helper that
+host-specific extra fields. Use `python3.14 images/vfs/scripts/extract-deterministic-zip.py`
+when a build recipe needs to unpack a package ZIP with Unix modes and symlinks.
+The Kandelo dev shell provides Python 3.14 with method 93 support. The guest
+`unzip` command also reads method 93, including the downloadable Rust SDK. Both the
+bundle wrapper and every helper that
 determines its bytes belong in the bundle package's `build.toml` `inputs`.
 
 Programs whose runtime files are small enough to version in-tree (NetHack's `nhdat` after DLB packing, for instance) can skip step 2 and have the zip script pull directly from the build's `out/` directory.

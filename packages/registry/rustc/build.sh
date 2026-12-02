@@ -78,16 +78,17 @@ for tool in rustc rustdoc rustfmt cargo-fmt cargo-clippy clippy-driver; do
   install_local_binary rustc "$work/$tool.wasm" "$tool.wasm"
 done
 # Ship the matching prebuilt std separately; projects do not need rust-src.
-python3 - "$src/.kandelo-rust/sysroot/lib/rustlib/wasm32-unknown-kandelo-std" "$work/rust-std.zip" <<'PY'
+python3.14 - "$src/.kandelo-rust/sysroot/lib/rustlib/wasm32-unknown-kandelo-std" "$work/rust-std.zip" <<'PY'
 from pathlib import Path
 import sys, zipfile
 root = Path(sys.argv[1])
-with zipfile.ZipFile(sys.argv[2], 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+with zipfile.ZipFile(sys.argv[2], 'w', compression=zipfile.ZIP_ZSTANDARD) as archive:
     for path in sorted(root.rglob('*')):
         if path.is_file():
             entry = zipfile.ZipInfo('lib/rustlib/' + root.name + '/' + path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
             entry.external_attr = 0o100644 << 16
-            entry.compress_type = zipfile.ZIP_DEFLATED
+            entry.compress_type = zipfile.ZIP_ZSTANDARD
+            entry.compress_level = 9
             archive.writestr(entry, path.read_bytes())
 PY
 install_local_runtime_file rustc "$work/rust-std.zip" rust-std.zip

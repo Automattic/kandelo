@@ -79,6 +79,7 @@ export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, invento
         if (!condition)
             throw Error(message);
     }
+    const downloads = new Set<string>();
     try {
         const readinessStart = readinessStartedAt ?? performance.now();
         host = createHost({ rootfsImage: image,
@@ -86,6 +87,7 @@ export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, invento
             onPtyOutput: (pid, bytes) => stream(pid, 'stdout', bytes),
             onHostDiagnostic: event => { receipt.diagnostics.push(event); persist(); },
             onProcessEvent: event => { receipt.processEvents.push(event); persist(); },
+            onLazyDownload: event => { if (event.status === 'started') downloads.add(event.id); },
             onProcessGenerationEvent: event => {
                 receipt.generations.push(event);
                 if (event.kind === 'retired') {
@@ -106,8 +108,10 @@ export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, invento
             const argv = ['spidermonkey-node', '--eval', setupCode];
             const child = await host!.spawnFromVfs('/usr/bin/spidermonkey-node', argv, { env: ['HOME=/root', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8', 'TZ=UTC'], cwd: '/', uid: 0, gid: 0, stdin: new Uint8Array() });
             const status = await child.exit, retirement = await retired(child.pid);
-            receipt.fixtureSetup = { argv, pid: child.pid, status, retirement, ...outputByPid.get(child.pid), countedAsCliVariant: false };
+            receipt.fixtureSetup = { argv, pid: child.pid, status, retirement, ...outputByPid.get(child.pid), countedAsCliVariant: false, downloads: [...downloads] };
             assert(status === 0 && retirement.leaseDisposition === 'quiescent' && retirement.mainFence === 'acknowledged' && retirement.acknowledgedThreads === retirement.threads, 'Fixture setup failed');
+            assert([...downloads].some(id => id.endsWith('/spidermonkey-node.wasm.zst')), 'Fresh Node launch did not fetch its interpreter');
+            assert(![...downloads].some(id => id.endsWith('/npm.zip')), 'Fresh Node launch fetched npm before use');
         })(), Math.min(inventory.limitsMs.invocationIncludingRetirement, inventory.limitsMs.readiness - (performance.now() - readinessStart)), 'fixture readiness');
         const gateStart = performance.now();
         for (const row of inventory.cases) {

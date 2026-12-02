@@ -98,12 +98,13 @@ def theme_entries(source, notices):
 def package(source, output):
     entries, inventory = theme_entries(source, Path(__file__).resolve().parent)
     if output.exists(): raise ValueError("refusing to replace an existing package output")
-    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(output, "x", compression=zipfile.ZIP_ZSTANDARD) as archive:
         for name, (data, mode) in sorted(entries.items()):
             info = zipfile.ZipInfo(name, date_time=(2000, 1, 1, 0, 0, 0))
             info.create_system = 3
             info.external_attr = mode << 16
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compress_type = zipfile.ZIP_STORED if stat.S_ISLNK(mode) else zipfile.ZIP_ZSTANDARD
+            info.compress_level = 9
             archive.writestr(info, data)
     print(json.dumps({"cursors": len(inventory), "aliases": 89, "sizes": SIZES,
                       "uncompressed_bytes": sum(len(data) for data, _ in entries.values()),

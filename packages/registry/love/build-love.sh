@@ -41,7 +41,6 @@ export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 # The SDK owns target, exception, memory, syscall and ABI flags.
 CC=wasm32posix-cc
 CXX=wasm32posix-c++
-HOST_ZIP_BIN=zip
 COMMON_NATIVE_FLAGS=(-DLOVE_LINUX=1 -DLOVE_KANDELO=1 -DENABLE_OPT=0)
 CFLAGS_NATIVE=(
     "${COMMON_NATIVE_FLAGS[@]}"
@@ -395,10 +394,8 @@ for game in pong snake breakout asteroids; do
 done
 
 # Deterministic archive metadata; no host-dependent permissions/timestamps.
-find "$ARCHIVE_ROOT" -type d -exec chmod 755 {} +
-find "$ARCHIVE_ROOT" -type f -exec chmod 644 {} +
-find "$ARCHIVE_ROOT" -exec touch -t 198001010000 {} +
-(cd "$ARCHIVE_ROOT" && find . -type f | LC_ALL=C sort | "$HOST_ZIP_BIN" -Xq "$BUILD/love-examples.zip" -@)
+bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" \
+    "$ARCHIVE_ROOT" "$BUILD/love-examples.zip"
 
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 install_local_binary love "$BUILD/love.wasm" "love.wasm"

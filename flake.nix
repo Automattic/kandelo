@@ -268,6 +268,11 @@
             pkgs.curl
             pkgs.perl
             pkgs.python3
+            # Python 3.14 adds ZIP method 93. Keep the default python3 used
+            # by the SDK and upstream configure scripts at its pinned version.
+            (pkgs.writeShellScriptBin "python3.14" ''
+              exec ${pkgs.python314}/bin/python3.14 "$@"
+            '')
             # Ruby's standard Psych parser is used by workflow trust tests
             # so workflow contracts are checked as YAML data.
             pkgs.ruby

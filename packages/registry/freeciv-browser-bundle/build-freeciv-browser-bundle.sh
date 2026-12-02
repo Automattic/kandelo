@@ -9,7 +9,7 @@ OUT="${WASM_POSIX_DEP_OUT_DIR:?missing output directory}"
 DEP="${WASM_POSIX_DEP_FREECIV_DIR:?missing freeciv dependency}"
 STAGE="$WORK/bundle"
 mkdir -p "$STAGE/bin" "$STAGE/libexec/freeciv" "$STAGE/share/freeciv-kandelo"
-unzip -q "$DEP/freeciv-data.zip" -d "$STAGE"
+python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "$DEP/freeciv-data.zip" "$STAGE"
 install -m755 "$DEP/freeciv-sdl2.wasm" "$STAGE/libexec/freeciv/client.wasm"
 install -m755 "$DEP/freeciv-server.wasm" "$STAGE/libexec/freeciv/server.wasm"
 for script in freeciv freeciv-server freeciv-play; do

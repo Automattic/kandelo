@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import { DEV_TOOL_ARCHIVE_SPECS } from "../lib/init/dev-tools";
 import {
@@ -236,9 +237,23 @@ export const SHELL_LAZY_ARCHIVE_SPECS = withArchiveAddresses([
   {
     id: "node",
     dependency: "node-browser-bundle",
-    resolverPath: "programs/wasm32/spidermonkey-node.zip",
+    resolverPath: "programs/wasm32/node-browser-bundle/spidermonkey-node.wasm.zst",
     mountPrefix: "/usr/",
     requiredMember: "bin/spidermonkey-node",
+  },
+  {
+    id: "node-native",
+    dependency: "node-browser-bundle",
+    resolverPath: "programs/wasm32/node-browser-bundle/node-native.zip",
+    mountPrefix: "/usr/",
+    requiredMember: "lib/libnode-amaro.so",
+  },
+  {
+    id: "npm",
+    dependency: "node-browser-bundle",
+    resolverPath: "programs/wasm32/node-browser-bundle/npm.zip",
+    mountPrefix: "/usr/",
+    requiredMember: "lib/npm/bin/npm-cli.js",
   },
   {
     id: "perl",
@@ -545,6 +560,7 @@ export interface DeclaredShellLazyArchive {
   bytes: Uint8Array;
   entries: ZipEntry[];
   symlinkTargets: Map<string, string>;
+  zstdFileSize?: number;
   integrity: {
     compressedBytes: number;
     sha256: string;
@@ -607,6 +623,19 @@ export function loadDeclaredShellLazyArchive(
 ): DeclaredShellLazyArchive {
   const sourcePath = resolveArtifact(spec.resolverPath, spec.dependency);
   const bytes = new Uint8Array(readFileSync(sourcePath));
+  const integrity = {
+    compressedBytes: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+  if (spec.resolverPath.endsWith(".zst")) {
+    const decoded = zstdDecompressSync(bytes, { maxOutputLength: 1024 * 1024 * 1024 });
+    return {
+      spec, sourcePath, bytes, integrity,
+      entries: [],
+      symlinkTargets: new Map(),
+      zstdFileSize: decoded.byteLength,
+    };
+  }
   let entries: ZipEntry[];
   try {
     entries = parseZipCentralDirectory(bytes);
@@ -643,10 +672,7 @@ export function loadDeclaredShellLazyArchive(
     bytes,
     entries,
     symlinkTargets,
-    integrity: {
-      compressedBytes: bytes.byteLength,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-    },
+    integrity,
   };
 }
 
@@ -661,6 +687,19 @@ export function registerDeclaredShellLazyArchive(
     sha256: archive.integrity.sha256,
     bytes: archive.integrity.compressedBytes,
   };
+  if (archive.zstdFileSize !== undefined) {
+    if (!fs.registerLazyZstdFile) {
+      throw new Error(`${spec.archiveUrl}: filesystem cannot register a standalone Zstandard asset`);
+    }
+    fs.registerLazyZstdFile({
+      path: spec.mountPrefix + spec.requiredMember,
+      url: spec.archiveUrl,
+      size: archive.zstdFileSize,
+      mode: 0o755,
+      integrity,
+    });
+    return archive;
+  }
   // The image writer takes the whole archive in one call. The method is
   // optional on the interface, so a filesystem without it must fail loudly
   // here rather than register nothing quietly.

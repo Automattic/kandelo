@@ -137,6 +137,7 @@ spidermonkey_valid_sysroot="$TEST_ROOT/spidermonkey-valid-sysroot"
 spidermonkey_valid_libcxx="$TEST_ROOT/spidermonkey-valid-libcxx"
 spidermonkey_valid_openssl="$TEST_ROOT/spidermonkey-valid-openssl"
 spidermonkey_valid_zlib="$TEST_ROOT/spidermonkey-valid-zlib"
+spidermonkey_valid_zstd="$TEST_ROOT/spidermonkey-valid-zstd"
 spidermonkey_valid_archive="$TEST_ROOT/spidermonkey-valid.source.tar.xz"
 spidermonkey_patch_marker="$TEST_ROOT/spidermonkey-valid-patch"
 spidermonkey_mach_marker="$TEST_ROOT/spidermonkey-valid-mach"
@@ -150,7 +151,9 @@ mkdir -p \
     "$spidermonkey_valid_openssl/lib" \
     "$spidermonkey_valid_openssl/include" \
     "$spidermonkey_valid_zlib/lib" \
-    "$spidermonkey_valid_zlib/include"
+    "$spidermonkey_valid_zlib/include" \
+    "$spidermonkey_valid_zstd/lib" \
+    "$spidermonkey_valid_zstd/include"
 printf 'sealed-source\n' >"$spidermonkey_valid_source/source-marker"
 cat >"$spidermonkey_valid_source/mach" <<'SH'
 #!/usr/bin/env bash
@@ -173,7 +176,8 @@ for file in \
     "$spidermonkey_valid_libcxx/lib/libc++abi.a" \
     "$spidermonkey_valid_openssl/lib/libssl.a" \
     "$spidermonkey_valid_openssl/lib/libcrypto.a" \
-    "$spidermonkey_valid_zlib/lib/libz.a"; do
+    "$spidermonkey_valid_zlib/lib/libz.a" \
+    "$spidermonkey_valid_zstd/lib/libzstd.a"; do
     : >"$file"
 done
 spidermonkey_valid_sysroot_before="$(tree_digest "$spidermonkey_valid_sysroot")"
@@ -216,6 +220,7 @@ env \
     WASM_POSIX_DEP_LIBCXX_DIR="$spidermonkey_valid_libcxx" \
     WASM_POSIX_DEP_OPENSSL_DIR="$spidermonkey_valid_openssl" \
     WASM_POSIX_DEP_ZLIB_DIR="$spidermonkey_valid_zlib" \
+    WASM_POSIX_DEP_LIBZSTD_DIR="$spidermonkey_valid_zstd" \
     bash "$spidermonkey" >"$TEST_ROOT/spidermonkey-valid.out" \
         2>"$TEST_ROOT/spidermonkey-valid.err" || {
         cat "$TEST_ROOT/spidermonkey-valid.err" >&2
@@ -376,7 +381,8 @@ env \
     fail "Perl valid SourceOnly install did not execute with fork policy auto"
 [ -s "$perl_valid_out/perl-runtime.zip" ] ||
     fail "Perl valid SourceOnly path did not publish its runtime archive"
-[ "$(unzip -p "$perl_valid_out/perl-runtime.zip" \
+[ "$(python3.14 -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' \
+    "$perl_valid_out/perl-runtime.zip" \
     "lib/perl5/$perl_fixture_version/fixture-arch/XSLoader.pm")" = \
     'package XSLoader; 1;' ] ||
     fail "Perl runtime archive omitted the installed fixture module"
