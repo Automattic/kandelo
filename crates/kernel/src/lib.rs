@@ -174,6 +174,13 @@ mod wasm_api_source_guards {
         let queue = body.find("    queue_noted_kgpu_display();\n").expect("the dispatch queues noted display records");
         assert!(queue > release, "queued after the call and its cleanup");
         assert_eq!(source.matches("table.kgpu_queue_noted_display(&WasmHostIO);").count(), 1);
+        // Follow-up R1: the ordinary system call pays the lock-free flag's
+        // load, and takes the kernel lock only when a record was noted.
+        let helper = source.find("fn queue_noted_kgpu_display() {").expect("helper");
+        let helper = &source[helper..helper + source[helper..].find("\n}\n").expect("end")];
+        let gate = helper.find("if !crate::dri::kgpu::take_display_noted() {").expect("flag gate");
+        let lock = helper.find("GklGuard::acquire()").expect("lock");
+        assert!(gate < lock, "the flag is read before the kernel lock is taken");
     }
 
     #[test]

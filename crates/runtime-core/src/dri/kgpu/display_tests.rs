@@ -790,10 +790,14 @@ fn blocking_atomic_modeset_queues_its_records_in_its_own_entry() {
             (kms::PROP_CRTC_X, 0), (kms::PROP_CRTC_Y, 0), (kms::PROP_CRTC_W, 640), (kms::PROP_CRTC_H, 480)]),
     ];
     take_kgpu_kicks();
+    super::take_display_noted();
     assert_eq!(d.atomic(ALLOW_MODESET, &modeset), Err(Errno::EAGAIN), "parked on its own flip");
     assert!(kms::flip_pending());
     assert!(d.f.drain().is_empty(), "noted for the entry, not yet queued");
-    // The end of the entry that applied it.
+    // The end of the entry that applied it: the kernel's dispatch boundary
+    // takes the lock-free flag the note set, then queues (follow-up R1).
+    assert!(super::take_display_noted(), "the note raised the dispatch boundary's flag");
+    assert!(!super::take_display_noted(), "taken once");
     d.f.table.kgpu_queue_noted_display(&d.f.host);
     assert_eq!(take_kgpu_kicks(), 1, "the host learns of the records, and starts a GPU worker");
     let bytes = d.f.drain();
@@ -809,7 +813,9 @@ fn blocking_atomic_modeset_queues_its_records_in_its_own_entry() {
         (_, DisplayOp::Scanout { source: ScanoutSource::Cpu { pitch: 2560, .. }, src: [0, 0, 640, 480], .. }),
         (_, DisplayOp::Clock { on: true, .. }),
     ]), "{displays:?}");
-    // Nothing left: the next entry queues and kicks nothing.
+    // Nothing left: the flag stays down, and the next entry queues and
+    // kicks nothing.
+    assert!(!super::take_display_noted(), "nothing kept, so nothing re-arms the flag");
     d.f.table.kgpu_queue_noted_display(&d.f.host);
     assert_eq!(take_kgpu_kicks(), 0);
     assert!(d.f.drain().is_empty());

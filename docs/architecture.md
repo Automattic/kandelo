@@ -8811,7 +8811,10 @@ presenter ever sees a kgpu BO.
   display machine that vblank is the GPU worker's, and the worker starts
   at the first kick, so a program whose only GPU work is its commits
   (wlroots' pixman renderer, `kgpu-atomic-dumb`) waited forever for a
-  record that sat noted. The check costs one read per plane.
+  record that sat noted. `note_display` raises a lock-free flag, and the
+  dispatch end takes the kernel lock only when it is set
+  (`kgpu::take_display_noted`), so an ordinary system call pays one
+  relaxed atomic load.
 - **Vblanks.** The GPU worker runs the display's `VblankClock` (display
   frames where `vblankFrameScheduler` allows them, else its timer, and
   always its timer on Node and over the null backend) and calls

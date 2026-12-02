@@ -1908,8 +1908,12 @@ fn release_orphaned_ofd_locks() {
 
 /// Queue the kgpu display records this entry's call noted, and kick the
 /// host (`ProcessTable::kgpu_queue_noted_display`). Runs after every
-/// channel dispatch; with nothing noted it is one read per plane.
+/// channel dispatch. The lock-free flag keeps the ordinary system call to
+/// one relaxed load: the kernel lock is taken only when a record was noted.
 fn queue_noted_kgpu_display() {
+    if !crate::dri::kgpu::take_display_noted() {
+        return;
+    }
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.kgpu_queue_noted_display(&WasmHostIO);

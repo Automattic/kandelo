@@ -483,6 +483,14 @@ impl KgpuDevice {
     /// display order holds; its commit stays pending meanwhile. Nothing
     /// here allocates without a fallible reservation (Task 8a review M3).
     fn apply_display_events(&mut self) {
+        self.queue_display_events();
+        // Under the kernel lock, where every note is made: the dispatch
+        // boundary's flag now says exactly whether a record is still noted
+        // (one kept for want of memory is tried again at the next dispatch).
+        store_display_noted_flag(display_noted());
+    }
+
+    fn queue_display_events(&mut self) {
         self.note_clock();
         let mut events = with_shared(|shared| core::mem::replace(&mut shared.display_events, [None; DisplayPlane::COUNT]));
         // One per plane; queue them in display order.
@@ -1764,6 +1772,7 @@ pub(crate) fn note_display(plane: DisplayPlane, op: abi::DisplayOp, source: Opti
         let replaced = shared.display_events[plane.index()].replace(DisplayEvent { seq, plane, op, source });
         (seq, replaced)
     });
+    set_display_noted_flag();
     // A note not yet queued is simply replaced; the BO it named is held
     // no longer.
     if let Some(DisplayEvent { source: Some(DisplaySource::Kgpu(bo)), .. }) = replaced.1 {
@@ -1779,10 +1788,57 @@ pub(crate) fn display_seq() -> u64 {
 }
 
 /// Whether a display record is noted and not yet queued (or kept for
-/// want of memory): one read per plane, so a kernel entry can ask it on
-/// every call.
+/// want of memory): one read per plane, under the kernel lock.
 fn display_noted() -> bool {
     with_shared(|shared| shared.display_events.iter().any(Option::is_some))
+}
+
+/// Set by every `note_display`, taken by the kernel's channel dispatch
+/// boundary (`take_display_noted`) without the kernel lock.
+///
+/// WHY: the boundary runs after every system call, so it must not take
+/// the kernel lock or read the planes when nothing was noted (Rust GPU
+/// slice 7 Task 3, follow-up R1). A record is noted only under the kernel
+/// lock, by the entry that will reach the boundary next, so the noting
+/// entry always sees its own flag. A flag set by an entry that reaches no
+/// boundary (a vblank, a restart replay) is queued by that entry, which
+/// lowers the flag again under the lock (`apply_display_events`); at worst
+/// a dispatch racing it takes the lock once and finds nothing. Relaxed
+/// ordering suffices: the flag only says whether to take the lock, and
+/// the lock orders the records.
+#[cfg(not(test))]
+static DISPLAY_NOTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_DISPLAY_NOTED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+fn set_display_noted_flag() {
+    store_display_noted_flag(true);
+}
+
+fn store_display_noted_flag(noted: bool) {
+    #[cfg(test)]
+    TEST_DISPLAY_NOTED.with(|flag| flag.set(noted));
+    #[cfg(not(test))]
+    DISPLAY_NOTED.store(noted, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Take the "a display record was noted" flag: one relaxed load (a swap
+/// only when it is set), no lock. The kernel's channel dispatch boundary
+/// calls `ProcessTable::kgpu_queue_noted_display` only when this answers
+/// `true`.
+pub fn take_display_noted() -> bool {
+    #[cfg(test)]
+    {
+        return TEST_DISPLAY_NOTED.with(|flag| flag.replace(false));
+    }
+    #[cfg(not(test))]
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        DISPLAY_NOTED.load(Relaxed) && DISPLAY_NOTED.swap(false, Relaxed)
+    }
 }
 
 /// Whether the kgpu device is down (reset, not yet replayed).
@@ -2132,8 +2188,9 @@ impl ProcessTable {
 
     /// Queue the display records a system call noted, and kick the host,
     /// before the kernel entry that ran the call returns (Rust GPU slice 7
-    /// Task 2, blocker B1). The kernel runs this after every channel
-    /// dispatch; with nothing noted it is one read per plane.
+    /// Task 2, blocker B1). The kernel runs this after a channel dispatch
+    /// whose entry noted a record (`take_display_noted`, a lock-free flag),
+    /// so an ordinary system call pays one relaxed load and no lock.
     ///
     /// WHY: a KMS commit notes its records for "the device's next entry",
     /// which is usually the wake-event drain the host runs after the call
