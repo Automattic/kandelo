@@ -126,9 +126,9 @@ pub struct Renderbuffer {
     /// of (`glEGLImageTargetRenderbufferStorageOES`), holding one
     /// reference until re-specified or destroyed.
     pub(crate) sibling: Option<u32>,
-    /// Its storage is a GL-object EGLImage's (stream version 19): a
-    /// sibling of no BO.
-    pub(crate) gl_sibling: bool,
+    /// Its storage is the GL-object EGLImage of that handle (stream
+    /// version 19): a sibling of no BO.
+    pub(crate) gl_sibling: Option<usize>,
     /// It is the source of the GL-object EGLImage of that handle, until
     /// re-specified or deleted; destroying the image leaves the mark
     /// (Task 12 review I1).
@@ -145,7 +145,7 @@ impl Renderbuffer {
     /// A new renderbuffer: a zero-sized image of `GL_RGBA4` (Table 6.23).
     pub fn new() -> Self {
         Self {
-            format: GL_RGBA4, width: 0, height: 0, stored: false, exec: None, sibling: None, gl_sibling: false,
+            format: GL_RGBA4, width: 0, height: 0, stored: false, exec: None, sibling: None, gl_sibling: None,
             source_of: None,
         }
     }
@@ -171,7 +171,7 @@ impl Renderbuffer {
         let format = if rgb_only { GL_RGB8_OES } else { GL_RGBA8_OES };
         let old = self.sibling.replace(handle);
         *self = Renderbuffer {
-            format, width, height, stored: true, exec: Some(exec), sibling: Some(handle), gl_sibling: false,
+            format, width, height, stored: true, exec: Some(exec), sibling: Some(handle), gl_sibling: None,
             source_of: None,
         };
         (old, exec)
@@ -182,7 +182,7 @@ impl Renderbuffer {
     /// `width` x `height` of renderbuffer format `format`, stored. Returns
     /// the BO reference an earlier relation held, and its executor name,
     /// made from `names` if it had none (the caller checked there is room).
-    pub(crate) fn become_gl_sibling(&mut self, format: GLenum, width: i32, height: i32,
+    pub(crate) fn become_gl_sibling(&mut self, format: GLenum, width: i32, height: i32, image: usize,
         names: &mut super::state::ExecNames, out: &mut alloc::vec::Vec<Command>) -> (Option<u32>, u32) {
         let exec = match self.exec {
             Some(exec) => exec,
@@ -194,14 +194,26 @@ impl Renderbuffer {
         };
         let old = self.sibling.take();
         *self = Renderbuffer {
-            format, width, height, stored: true, exec: Some(exec), sibling: None, gl_sibling: true, source_of: None,
+            format, width, height, stored: true, exec: Some(exec), sibling: None, gl_sibling: Some(image),
+            source_of: None,
         };
         (old, exec)
     }
 
     /// An EGLImage sibling, of a BO or of a GL object's image.
     pub fn is_sibling(&self) -> bool {
-        self.sibling.is_some() || self.gl_sibling
+        self.sibling.is_some() || self.gl_sibling.is_some()
+    }
+
+    /// The executor storage it lives in, as `Texture::storage` says.
+    pub(crate) fn storage(&self) -> alloc::vec::Vec<super::state::Storage> {
+        use super::state::Storage;
+        let mut out = alloc::vec::Vec::new();
+        out.extend(self.exec.map(Storage::Renderbuffer));
+        out.extend(self.sibling.map(Storage::Bo));
+        out.extend(self.gl_sibling.map(Storage::Image));
+        out.extend(self.source_of.map(Storage::Image));
+        out
     }
 
     /// The red, green, blue, alpha, depth and stencil bits of its image.
@@ -519,7 +531,7 @@ pub fn renderbuffer_storage(g: &mut impl Gpu, target: GLenum, internalformat: GL
         // A GL-object image's source or sibling is orphaned too: the
         // executor gives it fresh storage (stream version 19).
         *rb = Renderbuffer {
-            format: internalformat, width, height, stored: true, exec: rb.exec, sibling: None, gl_sibling: false,
+            format: internalformat, width, height, stored: true, exec: rb.exec, sibling: None, gl_sibling: None,
             source_of: None,
         };
         if let Some(handle) = orphaned {

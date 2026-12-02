@@ -9,6 +9,7 @@ use super::*;
 use crate::egl::image::{EGL_GL_RENDERBUFFER, EGL_GL_TEXTURE_2D, EGL_GL_TEXTURE_LEVEL, EGL_GL_TEXTURE_ZOFFSET};
 use crate::egl::{self, DISPLAY, EGLAttrib, EGLint, NO_HANDLE};
 use kgpu_stream::{ImageCreate, ImageDesc, img};
+use std::string::String;
 use std::vec::Vec;
 
 const CUBE_PX: EGLint = 0x30B3;
@@ -584,4 +585,135 @@ fn red_green_and_half_float_siblings_take_their_pairs() {
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     let level = state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).level(0, 0)).unwrap().unwrap();
     assert_eq!((level.format, level.type_), (GL_RGB, GL_HALF_FLOAT_OES));
+}
+
+// ---- Feedback by storage, not by name (slice 7 Task 1 review M1) ----
+
+/// A current program sampling `sampler` (`sampler2D` or
+/// `samplerExternalOES`) `s` on unit 0, with a client-array triangle.
+fn sampling_program(g: &mut Gl, sampler: &str) {
+    use core::ffi::c_char;
+    use std::ffi::CString;
+    let vs = "attribute vec4 a_pos; void main() { gl_Position = a_pos; }";
+    let fs = std::format!(
+        "#extension GL_OES_EGL_image_external : enable\nprecision mediump float; uniform {sampler} s;\n\
+         void main() {{ gl_FragColor = texture2D(s, vec2(0.5)); }}"
+    );
+    let shader = |g: &mut Gl, kind, text: &str| {
+        let s = create_shader(g, kind);
+        let text = CString::new(text).unwrap();
+        let ptr: *const c_char = text.as_ptr();
+        unsafe { shader_source(g, s, 1, &ptr, core::ptr::null()) };
+        compile_shader(g, s);
+        s
+    };
+    let (v, f) = (shader(g, GL_VERTEX_SHADER, vs), shader(g, GL_FRAGMENT_SHADER, &fs));
+    let p = create_program(g);
+    attach_shader(g, p, v);
+    attach_shader(g, p, f);
+    link_program(g, p);
+    assert_eq!(get_program(g, p, GL_LINK_STATUS), Some(1));
+    use_program(g, p);
+    static VERTICES: [f32; 12] = [0.0; 12];
+    state(g, |s| {
+        s.vertex_attrib_pointer(0, 4, GL_FLOAT, false, 0, VERTICES.as_ptr() as usize);
+        s.enable_vertex_attrib_array(0, true);
+    })
+    .unwrap();
+}
+
+/// A framebuffer object, bound.
+fn framebuffer(g: &mut Gl) -> GLuint {
+    let mut fbo = 0;
+    unsafe { gen_framebuffers(g, 1, &mut fbo) };
+    state(g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    fbo
+}
+
+/// Draws once: whether a draw record reached the stream, and the
+/// diagnostics said.
+fn draws(g: &mut Gl) -> (bool, Vec<String>) {
+    diags();
+    let from = g.dev.log().len();
+    draw::draw_arrays(g, 4, 0, 3);
+    assert_eq!(get_error(g), GL_NO_ERROR, "a feedback loop is no GL error (it is skipped)");
+    flush(g);
+    let drew = g.dev.log()[from..].iter().any(|c| match c {
+        crate::kgpu::Call::Submit { commands, .. } => commands.iter().any(|c| matches!(c, Command::Draw { .. })),
+        _ => false,
+    });
+    (drew, diags())
+}
+
+#[test]
+fn feedback_through_a_gl_image_sibling_is_caught() {
+    // Texture T is the bound framebuffer's color image; an EGLImage of T
+    // makes a sibling S, which the draw samples. S and T are different
+    // names over the one WebGL texture, which WebGL 2 refuses as a
+    // feedback loop and the executor would report as a context loss. The
+    // driver skips the draw, as it does when T itself is sampled.
+    for (target, sampler) in [(GL_TEXTURE_EXTERNAL_OES, "samplerExternalOES"), (GL_TEXTURE_2D, "sampler2D")] {
+        let (mut g, _) = Gl::current_pbuffer(4, 4);
+        let (ctx, _) = current(&mut g);
+        let t = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+        let image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, t, &[]);
+        assert_ne!(image, NO_HANDLE);
+        let mut s = 0;
+        unsafe { gen_textures(&mut g, 1, &mut s) };
+        state(&mut g, |st| st.bind_texture(target, s)).unwrap();
+        egl_image_target(&mut g, target, image, false);
+        tex_parameter_i(&mut g, target, GL_TEXTURE_MIN_FILTER, GL_LINEAR as GLint);
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+        sampling_program(&mut g, sampler);
+        // Drawn to the pbuffer, S samples freely.
+        assert_eq!(draws(&mut g), (true, vec![]), "{sampler}: no framebuffer object");
+        framebuffer(&mut g);
+        framebuffer_texture_2d(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+        assert_eq!(check_framebuffer_status(&mut g, GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
+        let (drew, said) = draws(&mut g);
+        assert!(!drew, "{sampler}: S's storage is the color image drawn to");
+        assert_eq!(said.len(), 1, "{sampler}: {said:?}");
+        assert!(said[0].contains("feedback loop"), "{said:?}");
+        // T's source relation ends when T is re-specified (orphaned): S
+        // keeps the image's storage and T gets its own, so S samples
+        // freely again.
+        unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, 0, GL_RGBA as GLint, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+        state(&mut g, |st| st.bind_texture(GL_TEXTURE_2D, 0)).unwrap();
+        assert!(draws(&mut g).0, "{sampler}: after T is orphaned");
+    }
+}
+
+#[test]
+fn feedback_through_a_dma_buf_is_caught() {
+    // A renderbuffer sibling of a dma-buf's BO is the color image drawn
+    // to; a texture sibling of the same BO is sampled. Both are the BO's
+    // one storage in the executor.
+    for (target, sampler) in [(GL_TEXTURE_EXTERNAL_OES, "samplerExternalOES"), (GL_TEXTURE_2D, "sampler2D")] {
+        let (mut g, _) = Gl::current_pbuffer(4, 4);
+        let fd = g.dev.add_dmabuf(7, false, false);
+        let image = super::image_tests::create(&mut g, fd, 0x3432_5241);
+        let mut rb = 0;
+        unsafe { gen_renderbuffers(&mut g, 1, &mut rb) };
+        state(&mut g, |s| s.bind_renderbuffer(GL_RENDERBUFFER, rb)).unwrap();
+        egl_image_target(&mut g, GL_RENDERBUFFER, image, true);
+        let mut s = 0;
+        unsafe { gen_textures(&mut g, 1, &mut s) };
+        state(&mut g, |st| st.bind_texture(target, s)).unwrap();
+        egl_image_target(&mut g, target, image, false);
+        tex_parameter_i(&mut g, target, GL_TEXTURE_MIN_FILTER, GL_LINEAR as GLint);
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+        sampling_program(&mut g, sampler);
+        framebuffer(&mut g);
+        framebuffer_renderbuffer(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+        assert_eq!(check_framebuffer_status(&mut g, GL_FRAMEBUFFER), GL_FRAMEBUFFER_COMPLETE);
+        let (drew, said) = draws(&mut g);
+        assert!(!drew, "{sampler}: the sampled BO is the color image drawn to");
+        assert!(said.iter().any(|d| d.contains("feedback loop")), "{said:?}");
+        // Another BO's sibling drawn to: no loop.
+        let other = g.dev.add_dmabuf(8, false, false);
+        let other = super::image_tests::create(&mut g, other, 0x3432_5241);
+        egl_image_target(&mut g, GL_RENDERBUFFER, other, true);
+        framebuffer_renderbuffer(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+        assert!(draws(&mut g).0, "{sampler}: another BO");
+    }
 }
