@@ -1,8 +1,9 @@
 // The KMS pane's kgpu device notice, rendered (slice 6 Task 5 review m1).
 // The session's pane_shows_down_and_restarts checks gpuDeviceNotice; this
 // renders the component the Modeset pane mounts. No DOM runs here, so the
-// Restart click is not exercised: its handler is the notice's action,
-// which the session test calls.
+// Restart click is exercised in a browser instead, against a real kernel
+// whose device went down (kgpu-reset.spec.ts,
+// `restart_button_restarts_the_device`).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as React from "react";

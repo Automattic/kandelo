@@ -197,3 +197,60 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
     expect(pageErrors).toEqual([]);
     expect(await memoryBoundaryFailures(page)).toEqual([]);
 });
+
+// Slice 6 Task 8 carry-over: the Modeset pane's Restart button, clicked. The
+// device goes down as above; the pane's notice (GpuDeviceToast, mounted on
+// its own) shows each state the kernel reports, and a real click on Restart
+// calls the embedder's `restartGpu()`, after which the kernel reports the
+// device up and the notice goes away.
+test('restart_button_restarts_the_device', async ({ page }, info) => {
+    test.setTimeout(180000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    await page.goto(`/@fs${out}/index.html`);
+    await page.evaluate(async ({ root, out, loseAfter }) => {
+        const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
+        const { mountGpuDeviceToast } = await import(`/@fs${root}/apps/browser-demos/test/support/gpu-device-toast-harness.tsx`);
+        const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
+            .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
+        const container = document.createElement('div');
+        document.body.append(container);
+        const states: { state: string; resets: number }[] = [];
+        let toast: ReturnType<typeof mountGpuDeviceToast> | undefined;
+        const host = new BrowserKernel({
+            experimentalMemoryGroup: { maximumPages: 512 },
+            gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
+            gpuTestHooks: { loseContextAfter: loseAfter, everyWorker: true },
+            onGpuDeviceState: (state: { state: string; resets: number }) => { states.push(state); toast?.show(state as never); },
+        });
+        toast = mountGpuDeviceToast(container, () => host.restartGpu());
+        (window as unknown as { kgpuRestart: unknown }).kgpuRestart = { host, states, toast };
+        await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+        // As device_state_reaches_the_embedder: each run costs one reset,
+        // and the next starts once the kernel has restarted the device.
+        for (let loss = 1; loss <= 4; loss++) {
+            const child = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
+                { executionBackend: 'memory-group', stdin: new Uint8Array() });
+            await child.exit;
+            for (const deadline = Date.now() + 30_000; states.length < (loss < 4 ? 2 * loss : 2 * loss - 1);) {
+                if (Date.now() > deadline) throw new Error(`device states: ${JSON.stringify(states)}`);
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+        }
+        if (states.at(-1)?.state !== 'down') throw new Error(`device states: ${JSON.stringify(states)}`);
+    }, { root, out, loseAfter: LOSE_AFTER });
+    const notice = page.getByTestId('kms-gpu-state');
+    await expect(notice).toContainText('GPU stopped after repeated resets');
+    await page.getByTestId('kms-gpu-restart').click();
+    await expect.poll(() => page.evaluate(() =>
+        (window as unknown as { kgpuRestart: { states: { state: string }[] } }).kgpuRestart.states.at(-1)?.state),
+    { timeout: 30_000 }).toBe('up');
+    await expect(notice).toHaveCount(0);
+    const gpu = await page.evaluate(async () => {
+        const { host, toast } = (window as unknown as { kgpuRestart: { host: any; toast: { unmount(): void } } }).kgpuRestart;
+        try { return await host.getGpuStatus(); } finally { toast.unmount(); await host.destroy(); }
+    });
+    writeFileSync(info.outputPath('restart-click.json'), JSON.stringify({ engine: info.project.name, gpu, pageErrors }, null, 2) + '\n');
+    expect(gpu).toMatchObject({ resets: 4, workersStarted: 5 });
+    expect(pageErrors).toEqual([]);
+});
