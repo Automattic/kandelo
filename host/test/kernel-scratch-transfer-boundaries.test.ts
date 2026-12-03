@@ -1955,6 +1955,38 @@ describe("kernel scratch transfer capacity regressions", () => {
     expect(harness.completeChannelRaw).not.toHaveBeenCalled();
   });
 
+  // The kernel judges the count itself: a wasm32 getgroups(-1, list) passes
+  // its int as the size_t 0xffffffff, which must reach Rust unchanged so it
+  // can answer EINVAL. Only the lent capacity is bounded.
+  it.each([
+    ["above NGROUPS_MAX", BigInt(POSIX_NGROUPS_MAX + 1)],
+    ["of a negative wasm32 int", 0xffff_ffffn],
+  ] as const)("forwards a getgroups count %s unchanged", (_name, count) => {
+    const harness = makeScratchHarness(4);
+    prepareGenericSyscallHarness(harness, 4);
+    const destination = harness.processBytes.byteLength - POSIX_NGROUPS_MAX * 4;
+    let forwarded: bigint | undefined;
+    harness.handleChannel.mockImplementation(() => {
+      const channelView = new DataView(
+        harness.kernelBytes.buffer,
+        harness.scratchOffset,
+      );
+      forwarded = channelView.getBigInt64(CH_ARGS, true);
+      channelView.setBigInt64(CH_RETURN, -1n, true);
+      channelView.setUint32(CH_ERRNO, EINVAL, true);
+      return 0;
+    });
+
+    writeChannelSyscall(harness, ABI_SYSCALLS.Getgroups, [
+      count,
+      BigInt(destination),
+    ]);
+    dispatchScratchBoundarySyscall(harness);
+
+    expect(harness.handleChannel).toHaveBeenCalledOnce();
+    expect(forwarded).toBe(count);
+  });
+
   it.each([
     ["multiplication overflow", BigInt(Number.MAX_SAFE_INTEGER), 1n, EINVAL],
     ["null output", 1n, 0n, EFAULT],
