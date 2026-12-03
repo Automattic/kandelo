@@ -186,11 +186,31 @@ cargo test --locked -p runtime-core --target "$host_target" \
   --test kifs_redo_journal --test kifs_positioned
 ```
 
-For the legacy and shipped reference arms, apply the benchmark-only
-changes from `e80ce7f19e` in the same checkout after building the exact
-reference kernel and host. Build the guest with the reference SDK. Keep
-the candidate checkout and its own projection and guest for the
-journaled arm.
+For the legacy and shipped reference arms, generate the same fixture-only
+patch and the isolated cache recipe patch from these pinned revisions.
+Apply the cache recipe while building the reference shell, then reverse
+it. Apply the fixture patch after building the exact reference kernel and
+host. Build the guest with the reference SDK. Use the candidate source,
+projection and guest for the journaled arm.
+
+```bash
+reference=90962ea67f49af763babb7e402f3943d9ba28db9
+git diff "$reference" 0adb58aa22 -- packages/registry/rootfs/build-rootfs-package.sh \
+  > .scratch/kifs-release/reference-build.diff
+git diff "$reference" e80ce7f19e -- \
+  apps/browser-demos/test/fixtures/kifs-io-profile-worker.ts \
+  apps/browser-demos/test/kifs-v3-guest.spec.ts \
+  benchmarks/kifs-io-node-preload.mjs benchmarks/kifs-io-observer.mjs \
+  benchmarks/kifs-process-rss.py host/test/fixtures/kifs-saved-shell-workload.ts \
+  host/test/fixtures/kifs-v3-guest.ts host/test/fixtures/kifs-v3-shell.ts \
+  host/test/kifs-v3-guest.test.ts programs/kifs-capacity.c \
+  > .scratch/kifs-release/reference-timing.diff
+```
+
+The build patch SHA-256 is
+`8da03c2eb5f27750ab5909aea271b3dea2a86f8d5fbaeb0e7ebc4066c9643a51`.
+The timing patch SHA-256 is
+`ff1d9059f31e35a0fa82cdc740dcf152f430c337b7205e8405650a5afa28b72e`.
 
 ```bash
 export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
@@ -221,4 +241,17 @@ from the profiling flag. On macOS wrap the browser runner with
 `benchmarks/kifs-process-rss.py --label <host-arm> --output <path> --`
 to record aggregate descendant peak RSS. Keep the observer off for both
 timing cohorts. Use the guest's `repeat-verify` results to check watch
-delivery and contents; the timed bursts include their guest fsync calls.
+delivery and contents. The timed bursts include their guest fsync calls.
+
+Run the saved-media interruption, checkpoint retry and rollover checks
+with the same freshly built artifacts. Run the OPFS checks once per engine.
+
+```bash
+(cd host && npx vitest run test/persistent-image-writer.test.ts \
+  -t 'journaled Library|replays power cuts during|after worker termination' --maxWorkers=1)
+for engine in chromium firefox webkit; do
+  (cd apps/browser-demos && npx playwright test test/persistent-image-writer.spec.ts \
+    -g 'OPFS recovers each interrupted|OPFS initializes and reopens' \
+    --project="$engine" --workers=1)
+done
+```
