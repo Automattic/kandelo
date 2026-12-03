@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { gotoApp, gotoMachineOrSkip, waitForMachineBootInput } from "./support/kandelo-machine";
+import { kmsGeometry, modePixelToClient, modePixels, sinkCanvas } from "./support/kms-geometry";
 
 /** The [[runtime_files]] packages/registry/scummvm/package.toml declares. */
 const RUNTIME_FILE_NAMES = [
@@ -421,4 +422,123 @@ test("a freeware menu entry fetches its game and starts it on its engine plugin 
   const started = await flips();
   await expect.poll(flips, { timeout: 180_000, intervals: [2_000, 5_000] })
     .toBeGreaterThan(started + 20);
+});
+
+// Play-through (Rust GPU slice 7 Task 6): a person saves Mystery House from
+// ScummVM's global main menu, changes the game, loads the save back, and
+// returns to the launcher. The menu is Ctrl+F5 (the global keymap's MENU
+// action, backends/events/default/default-events.cpp); plain F5 is the
+// engine keymap's game menu, which the ADL engine does not bind
+// (engines/adl/metaengine.cpp binds only Ctrl+Q). ScummVM reads the
+// modifier state when it translates a key (SDL_GetModState in
+// backends/events/sdl/sdl2-events.cpp), not from the key event, so Ctrl is
+// held while F5 is read, as a person holds it; a chord released within a
+// few milliseconds can be translated without Ctrl. The game's 640 x 480
+// mode is aimed and read through the published geometry (J12), and each
+// step waits for the pixels that show it. @slow: the game is fetched from
+// downloads.scummvm.org through the proxy.
+test("Mystery House saves, loads and returns to the launcher from the global main menu @slow", async ({ page }) => {
+  test.setTimeout(600_000);
+  await bootScummvm(page);
+  await openSurface(page, "Graphics");
+  const previousOwner = await page.locator(".kmodeset-surface").getAttribute("data-kms-owner-pid");
+  await page.getByTestId("kms-dock-action-freeware").click();
+  await page.getByTestId("kms-dock-menu-entry-mystery-house").click();
+  await expectReplacementDisplay(page, previousOwner);
+  const canvas = sinkCanvas(page);
+  await expect.poll(async () => (await kmsGeometry(page)).mode, { timeout: 120_000 })
+    .toEqual({ width: 640, height: 480 });
+
+  const region = (x: number, y: number, width: number, height: number) =>
+    modePixels(page, canvas, x, y, width, height);
+  const count = (pixels: number[], test: (r: number, g: number, b: number) => boolean) => {
+    let n = 0;
+    for (let i = 0; i < pixels.length; i += 4) if (test(pixels[i]!, pixels[i + 1]!, pixels[i + 2]!)) n++;
+    return n;
+  };
+  const white = (r: number, g: number, b: number) => r > 200 && g > 200 && b > 200;
+  const changed = (a: number[], b: number[]) => count(a.map((v, i) => Math.abs(v - b[i]!)), (r, g, bb) => Math.max(r, g, bb) > 40);
+  // ScummVM's dialogs are its theme's orange; the game draws none.
+  const menuOpen = async () => count(await region(200, 60, 40, 40),
+    (r, g, b) => r > 180 && g > 80 && g < 140 && b < 60) > 1200;
+  // The pane asks for pointer lock on a click, and a locked pointer moves
+  // the guest by relative motion with no page position to aim from; leave
+  // it, as a person does with Escape, before each aimed click.
+  const clickMode = async (x: number, y: number) => {
+    await page.evaluate(() => document.exitPointerLock());
+    const point = await modePixelToClient(page, canvas, x, y);
+    await page.mouse.move(point.x, point.y, { steps: 4 });
+    await page.mouse.click(point.x, point.y);
+  };
+  const openMainMenu = async () => {
+    await canvas.focus();
+    await page.keyboard.down("Control");
+    await page.keyboard.press("F5");
+    await expect.poll(menuOpen, { timeout: 30_000 }).toBe(true);
+    await page.keyboard.up("Control");
+  };
+
+  // Each page is told apart by where it draws white text: the intro's last
+  // line ends above mode row 405, a title page's "ENTER G FOR GAME" prompt
+  // sits at row 425 to 460 with nothing between rows 390 and 415, and the
+  // game page has the room's description there and "ENTER COMMAND?" on
+  // the last line. Enter turns the intro's pages; G starts the game.
+  const whiteIn = async (y: number, height: number) => count(await region(0, y, 640, height), white);
+  const titlePage = async () => await whiteIn(420, 45) > 200 && await whiteIn(390, 25) === 0;
+  const gamePage = async () => await whiteIn(390, 25) > 300 && await whiteIn(445, 15) > 200;
+  await expect.poll(async () => await whiteIn(0, 380) > 5_000, { timeout: 120_000 }).toBe(true);
+  await canvas.focus();
+  await expect.poll(async () => {
+    if (await titlePage()) return true;
+    await page.keyboard.press("Enter");
+    return false;
+  }, { timeout: 90_000, intervals: [3_000] }).toBe(true);
+  await page.keyboard.press("g");
+  await page.keyboard.press("Enter");
+  await expect.poll(gamePage, { timeout: 60_000 }).toBe(true);
+
+  // Save into a new slot. ADL takes a save only once the game runs.
+  await openMainMenu();
+  await clickMode(320, 208); // Save
+  // The save chooser's grid: "New Save" is the first tile.
+  await expect.poll(async () => count(await region(60, 60, 90, 80),
+    (r, g, b) => r > 100 && r < 160 && g < 40 && b < 30), { timeout: 30_000 }).toBeGreaterThan(5_000);
+  await clickMode(106, 103);
+  // The description prompt; Enter accepts the default description.
+  await expect.poll(async () => count(await region(180, 205, 280, 20),
+    (r, g, b) => r > 230 && g > 210 && b > 150 && b < 220), { timeout: 30_000 }).toBeGreaterThan(1_000);
+  await page.keyboard.press("Enter");
+  await expect.poll(menuOpen, { timeout: 30_000 }).toBe(false);
+  // The locked canvas covers the dock; leave the lock to reach the shell.
+  await page.evaluate(() => document.exitPointerLock());
+  await runInShell(page, `find /home/maker /var/games -name 'hires1-apple2.s00' -size +0 | grep -q . && ${marker("SAVE", "WRITTEN")}`);
+  await expect.poll(() => terminalText(page), { timeout: 60_000 }).toContain("SAVE_WRITTEN");
+  await openSurface(page, "Graphics");
+  const saved = await region(0, 380, 640, 80);
+
+  // Change the game's text, then load the save back.
+  await canvas.focus();
+  await page.keyboard.type("xyzzy");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => changed(saved, await region(0, 380, 640, 80)), { timeout: 30_000 })
+    .toBeGreaterThan(500);
+  await openMainMenu();
+  await clickMode(320, 180); // Load
+  // The restore chooser shows the slot's thumbnail in the first tile.
+  await expect.poll(async () => count(await region(60, 60, 90, 80), white), { timeout: 30_000 })
+    .toBeGreaterThan(50);
+  await clickMode(106, 103);
+  await expect.poll(menuOpen, { timeout: 30_000 }).toBe(false);
+  // The restored room's text is the saved one again; only the prompt's
+  // blinking cursor may differ.
+  await expect.poll(async () => changed(saved, await region(0, 380, 640, 80)), { timeout: 30_000 })
+    .toBeLessThan(400);
+
+  // Return to the launcher, which lists the game, selected.
+  await openMainMenu();
+  await clickMode(320, 377); // Return to Launcher
+  // The selected row is green behind the game's black title text.
+  await expect.poll(async () => count(await region(40, 126, 400, 12),
+    (r, g, b) => r < 60 && g > 160 && b < 90), { timeout: 60_000 }).toBeGreaterThan(1_500);
+  await page.screenshot({ path: test.info().outputPath("scummvm-launcher-after-game.png"), scale: "css" });
 });

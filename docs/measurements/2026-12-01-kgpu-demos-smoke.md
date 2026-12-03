@@ -504,3 +504,29 @@ IPv6 interfaces); the game itself connects. No kgpu code is on that path.
 | Render probe with the cursor throttled 500 ms | Chromium | fails as required: 9 of 120 motions reached |
 | SDL2 presets | Firefox | pass (3.8 min) |
 | modeset resize | Firefox | pass; dye at the aim 9,463 and 9,580 pixels, at the mirror 0 |
+
+## Slice 7 Task 6: ScummVM's menu, save, load and launcher (2026-12-03)
+
+F5 and Ctrl+F5 opened nothing on Firefox. With `SDL_EVENT_LOGGING=2`,
+Ctrl+F5 reaches SDL as left Ctrl down, F5 down with `mod=64`
+(`KMOD_LCTRL`), F5 up and Ctrl up, so the page, the kernel's evdev
+device and SDL deliver the chord intact. The rest is ScummVM:
+
+- plain F5 is the engine keymap's game menu, and the ADL engine (Mystery
+  House) replaces that keymap with Ctrl+Q alone
+  (`engines/adl/metaengine.cpp`), so F5 does nothing there;
+- Ctrl+F5 is the global main menu (`backends/events/default/default-events.cpp`),
+  but ScummVM takes a key's modifiers from `SDL_GetModState()` when it
+  translates the key (`backends/events/sdl/sdl2-events.cpp`), not from
+  the key event. Playwright's chord sends all four events within about
+  6 ms, so the Ctrl release is already read when F5 is translated, and
+  F5 arrives without Ctrl. Held as a person holds it, Ctrl+F5 opens the
+  menu at once.
+
+The new case "Mystery House saves, loads and returns to the launcher from
+the global main menu" holds Ctrl across F5, saves into a new slot (the
+save file appears in the guest), changes the game's text, loads the save
+(the saved text returns), and returns to the launcher. Firefox: 1 pass
+(`.context/s7t6b/ff-mh-play-9.log`). ADL refuses a save before the game
+starts ("This game cannot be saved at this time"), so the case first
+leaves the intro and starts the game.
