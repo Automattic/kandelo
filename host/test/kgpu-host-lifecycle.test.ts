@@ -289,6 +289,34 @@ describe("KgpuHost lifecycle", () => {
     expect(diagnostics.some(d => /stays down/.test(d))).toBe(false);
   });
 
+  it("restart_watch_stops_once_the_restart_serves (Task 3 review M1)", async () => {
+    // The restart watch asks the kernel while a restart is outstanding. An
+    // answer still in flight when the restarted worker serves must not
+    // re-arm it: once the device is up, a positive answer is the hang
+    // watchdog's "ms until due", which that watchdog owns.
+    const { host, calls, workers, kernel } = harness(undefined, { resetDelay: 20 });
+    let answer: ((ms: number) => void) | null = null;
+    const watchdogs = () => calls.filter(call => call === "watchdog").length;
+    kernel.watchdog = () => {
+      calls.push("watchdog");
+      return new Promise<number>(resolve => { answer = resolve; }) as unknown as number;
+    };
+    host.onKick();
+    await settle();
+    workers[0]!.simulateExit(1);
+    workers[0]!.gone();
+    await settle();
+    expect(watchdogs()).toBe(1);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    workers[1]!.simulateMessage({ type: "kandelo.kgpu.worker-ready.v1" });
+    await settle();
+    expect(host.status()).toMatchObject({ state: "running", workersStarted: 2 });
+    answer!(5);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    await settle();
+    expect(watchdogs()).toBe(1);
+  });
+
   it("stays_down_when_the_kernel_says_so (G6)", async () => {
     const { host, calls, workers, diagnostics } = harness(undefined, { resetDelay: -1 });
     host.onKick();

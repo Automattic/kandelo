@@ -248,6 +248,11 @@ export class KgpuHost {
   /** The next time the kernel's restart bound is asked, from a reset the
    * kernel answered with a delay until the restart serves (ruling T1). */
   #restartWatchTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Which restart watch is current. Disarming ends it, so an answer still
+   * in flight from an ended watch is dropped: once the restart serves, a
+   * positive answer is the hang watchdog's, which that watchdog owns
+   * (Task 3 review M1). */
+  #restartWatchGeneration = 0;
   readonly #completionBuffer = new Uint8Array(KGPU_COMPLETION_SIZE);
   /** The display size `setKmsDisplaySize` reported, for every worker. */
   #displaySize: { width: number; height: number } | null = null;
@@ -632,11 +637,12 @@ export class KgpuHost {
    * bound (ruling T1), and obey it. The kernel decides; this only asks
    * and reports. */
   #armRestartWatch(delay: number): void {
+    const generation = this.#restartWatchGeneration;
     this.#restartWatchTimer = setTimeout(() => {
       this.#restartWatchTimer = null;
-      if (this.#state === "closed") return;
+      if (this.#state === "closed" || generation !== this.#restartWatchGeneration) return;
       retryKernelEntryResult(() => this.#options.kernel.watchdog()).then(answer => {
-        if (this.#state === "closed") return;
+        if (this.#state === "closed" || generation !== this.#restartWatchGeneration) return;
         if (answer === KGPU_RESTART_TIMED_OUT) this.#restartTimedOut();
         else if (answer === 0 && this.#session !== null) {
           // The restart served and its worker already hung: the hang
@@ -648,6 +654,7 @@ export class KgpuHost {
   }
 
   #disarmRestartWatch(): void {
+    this.#restartWatchGeneration++;
     if (this.#restartWatchTimer !== null) clearTimeout(this.#restartWatchTimer);
     this.#restartWatchTimer = null;
   }
