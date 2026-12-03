@@ -258,6 +258,11 @@ struct Inode {
 }
 
 impl Inode {
+    fn has_verified_deferred_bytes(&self) -> bool {
+        matches!(self.kind, InodeKind::BaseRegular { source: BaseSource::Host, .. })
+            && self.deferred_digest != crate::sdef::DIGEST_NONE
+    }
+
     fn new(kind: InodeKind, mode: u32, uid: u32, gid: u32, nlink: u32, ino: u64) -> Self {
         let (sec, nsec) = now();
         Inode {
@@ -3193,8 +3198,14 @@ pub fn set_deferred_source(path: &[u8], uri: &[u8], digest: &[u8]) -> Result<(),
     ROOTFS.with(|state| {
         let root = state.mount_root()?;
         let idx = state.walk(root, &comps)?;
-        let inode = state.get_mut(idx).ok_or(Errno::ENOENT)?;
+        let inode = state.inodes.get_mut(idx as usize).and_then(Option::as_mut).ok_or(Errno::ENOENT)?;
         inode.deferred_uri = own_metadata(uri)?;
+        if inode.deferred_digest != digest {
+            inode.exec_content_id = None;
+            if let Some(kifs) = &mut state.kifs {
+                kifs.retire_exec_content_id(inode.ino);
+            }
+        }
         inode.deferred_digest = digest;
         Ok(())
     })
@@ -6434,12 +6445,12 @@ pub(crate) fn exec_content_id(handle: i64) -> Option<core::num::NonZeroU64> {
         if let Some(kifs) = &mut state.kifs {
             return kifs.exec_content_id(inode);
         }
-        // Archive reads supply a portable identity of their own. A length-only
-        // deferred read cannot attest a stable file version.
-        match &inode.kind {
-            InodeKind::Regular(_) | InodeKind::PersistentRegular |
-                InodeKind::BaseRegular { source: BaseSource::Image, .. } => {}
-            _ => return None,
+        // A verified standalone lazy file keeps its version when it becomes
+        // resident. A length-only deferred read cannot attest stable bytes.
+        if !matches!(inode.kind, InodeKind::Regular(_) | InodeKind::PersistentRegular |
+            InodeKind::BaseRegular { source: BaseSource::Image, .. }) && !inode.has_verified_deferred_bytes()
+        {
+            return None;
         }
         if inode.exec_content_id.is_none() {
             inode.exec_content_id = crate::exec_target::allocate_exec_content_id();
@@ -12295,9 +12306,10 @@ mod tests {
         let handle = open(b"/program", O_CREAT | O_RDWR, 0o755, 0, 0).unwrap();
         assert_eq!(write(handle, 0, b"first", no_bytes()), Ok(5));
         let first = exec_content_id(handle).unwrap();
+        link(b"/program", b"/alias").unwrap();
         assert!(release_handle(handle));
 
-        let handle = open(b"/program", O_RDWR, 0, 0, 0).unwrap();
+        let handle = open(b"/alias", O_RDWR, 0, 0, 0).unwrap();
         assert_eq!(exec_content_id(handle), Some(first));
         assert_eq!(write(handle, 0, b"after", no_bytes()), Ok(5));
         let rewritten = exec_content_id(handle).unwrap();
@@ -12307,6 +12319,28 @@ mod tests {
         let truncated = open(b"/program", O_TRUNC | O_RDWR, 0, 0, 0).unwrap();
         assert_ne!(exec_content_id(truncated).unwrap(), rewritten);
         assert!(release_handle(truncated));
+    }
+
+    #[test]
+    fn verified_deferred_file_version_survives_materialization_and_retires_on_digest_change() {
+        let _guard = TestGuard::acquire();
+        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        insert_base_file(b"/program", 7, 3, 0o755, 0, 0, 2).unwrap();
+        let uri = blob_uri(7);
+        let handle = open(b"/program", O_RDONLY, 0, 0, 0).unwrap();
+        assert_eq!(exec_content_id(handle), None);
+        set_deferred_source(b"/program", &uri, &crate::sdef::digest_of(b"bad")).unwrap();
+        let old = exec_content_id(handle).unwrap();
+        set_deferred_source(b"/program", &uri, &crate::sdef::digest_of(b"abc")).unwrap();
+        let verified = exec_content_id(handle).unwrap();
+        assert_ne!(verified, old);
+
+        let (mut source, _) = make_byte_source(alloc::vec![(7, b"abc".to_vec())], Vec::new());
+        let mut bytes = [0; 3];
+        assert_eq!(read(handle, 0, &mut bytes, &mut source), Ok(3));
+        assert_eq!(&bytes, b"abc");
+        assert_eq!(exec_content_id(handle), Some(verified));
+        assert!(release_handle(handle));
     }
 
     #[cfg(feature = "vfs-events")]

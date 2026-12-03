@@ -39,7 +39,7 @@ impl MountedKifs {
         if let Some(id) = self.exec_content_ids.get(&inode.ino) {
             return Some(*id);
         }
-        if !matches!(inode.kind, InodeKind::PersistentRegular) {
+        if !matches!(inode.kind, InodeKind::PersistentRegular) && !inode.has_verified_deferred_bytes() {
             return None;
         }
         let id = crate::exec_target::allocate_exec_content_id()?;
@@ -48,6 +48,10 @@ impl MountedKifs {
         }
         self.exec_content_ids.insert(inode.ino, id);
         Some(id)
+    }
+
+    pub(super) fn retire_exec_content_id(&mut self, ino: u64) {
+        self.exec_content_ids.remove(&ino);
     }
 
     pub(super) fn lookup(&mut self, components: &[&[u8]]) -> Result<(u64, InodeRecord), Errno> {
@@ -123,7 +127,7 @@ impl MountedKifs {
     ) -> Result<usize, Errno> {
         let inode = pins.get_mut(index as usize).and_then(Option::as_mut).ok_or(Errno::EBADF)?;
         if !buf.is_empty() {
-            self.exec_content_ids.remove(&inode.ino);
+            self.retire_exec_content_id(inode.ino);
         }
         self.namespace.write_file(inode.ino, offset, buf, now_timestamp())?;
         if !buf.is_empty() {
@@ -531,7 +535,7 @@ pub(super) fn release_unreferenced_inode(state: &mut RootfsState, index: u32) ->
             kifs.directory_paths.retain(|(number, _)| *number != inode.ino);
         }
         if inode.nlink == 0 {
-            kifs.exec_content_ids.remove(&inode.ino);
+            kifs.retire_exec_content_id(inode.ino);
             return kifs.namespace.release_orphan(inode.ino);
         }
     }
@@ -580,7 +584,7 @@ impl RootfsState {
             return Err(Errno::EOPNOTSUPP);
         }
         let kifs = self.kifs.as_mut().ok_or(Errno::EIO)?;
-        kifs.exec_content_ids.remove(&inode.ino);
+        kifs.retire_exec_content_id(inode.ino);
         kifs.namespace.truncate_file(inode.ino, size, now_timestamp())?;
         inode.content_gen = inode.content_gen.wrapping_add(1);
         Ok(())

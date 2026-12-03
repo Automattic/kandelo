@@ -2032,8 +2032,7 @@ separate, unfinished work.
    Asyncify, the expected ABI marker); a refusal is `ENOEXEC`. The host then
    runs the one check the kernel does not yet own, the fork-instrumentation
    contract (`describeWasmArtifactPolicyFailures`), obtains the module for
-   those same bytes from the kernel worker's
-   content-addressed cache (see
+   those same bytes from the kernel worker's compiled module cache (see
    [Compiled module sharing](#compiled-module-sharing)), validates the 4 MiB
    combined argv/environment
    representation and generated vector caps, and completes replacement
@@ -2472,8 +2471,8 @@ machine code however many workers it is posted to, while each separate
 compilation of the same bytes makes another copy (measurements below;
 SpiderMonkey was not measured). Compiled code is the dominant browser
 cost for large guests — SpiderMonkey caps all JIT and Wasm code at 2 GiB per
-content process — so the kernel worker compiles a given program once while a
-compiled copy is still alive.
+content process — so the kernel worker shares a compiled copy across launches
+with the same executable identity.
 
 `WasmModuleCache` (`host/src/wasm-module-cache.ts`) is that compiler. One
 instance belongs to each `CentralizedKernelWorker` (`kernelWorker.wasmModules`)
@@ -2487,7 +2486,7 @@ on both hosts:
 | `fork`/`vfork` | the parent's module; a fork never compiles |
 | `clone` | `threadModule(programBytes, patchWasmForThread)` |
 
-**Identity is the exact bytes.** The optional
+**Identity comes from the prepared executable.** The optional
 `kernel_exec_target_content_identity` export describes the complete read.
 For a verified archive member, the kernel derives a portable key from the
 archive SHA-256, decoder method, compressed data offset and length, and
@@ -2497,13 +2496,16 @@ zero. The kernel returns a key only when all observed bytes came from the
 same authenticated extent. Compiling the same bytes from an unrelated
 source may yield a separate cache entry.
 
-Other executables use their Wasm SHA-256 and byte length. For a kernel-owned
-file the host can reuse that digest while its file version remains current.
-Writes and truncations retire the version. The cache keys the program and
-thread variants separately. The thread variant uses the original program
-identity because `patchWasmForThread` is a pure function of those bytes.
-When the patch leaves the bytes unchanged, the thread module is the program
-module itself.
+Ordinary kernel-owned files use their file version scoped to the kernel
+instance. Hard links share the underlying file's version. Writes and
+truncations retire the version. A verified standalone lazy file keeps the
+same version when its bytes are fetched and stored. An executable without
+a kernel identity gets a local ID for its admitted byte buffer. Separate file
+copies or separately supplied buffers can compile separately, even with equal bytes.
+The running process keeps its module and template ID so fork works after the
+last name is unlinked. The cache keys the program and thread variants
+separately using the same executable identity. When the thread patch leaves
+the bytes unchanged, the thread module is the program module itself.
 
 **Admission is never skipped.** Exec and spawn read the current target on
 each launch. The cache reuses compilation and recognizes verified archive
@@ -2520,7 +2522,7 @@ Strong references belong to the users: each process record's
 `programModule`, the per-process thread module, and launch continuations in
 flight. A module is therefore shareable exactly while some live process
 or pending launch holds it and becomes collectable with its last user. Two
-launches of the same bytes that overlap share one in-flight compilation.
+launches with the same executable identity share one in-flight compilation.
 
 On top of that a bounded retention window keeps recently launched modules
 strongly referenced: at most 16 MiB of Wasm bytes in total, each for 30
@@ -2535,13 +2537,9 @@ coreutils 10–13 times with weak references only, and once with the window
 
 **Cost.** A verified archive launch hashes only the small identity record
 for cache and fork-template lookup. The kernel still verifies the archive
-and its reads. The host hashes other unfamiliar target bytes with WebCrypto
-SHA-256 and retains up to 128 file-version digests per kernel instance.
-Process and thread workers receive the original program's template ID from
-that lookup. In earlier measurements, hashing 78 MB took 33–42 ms on Node 24, and
-34 ms in Chromium and 53 ms in WebKit inside a dedicated worker. That is less
-than the JavaScript byte-by-byte comparison it replaced on the spawn path
-(67–294 ms, 68 ms and 59 ms for the same bytes).
+and its reads. The host can use a file version or assign a buffer ID
+without scanning the program bytes. Process and thread workers receive the
+original program's template ID from that lookup.
 
 An 11 MB synthetic module posted to 8 workers that each instantiated it
 and ran every function grew the process by about 140 MB on Node 24, 365 MB
