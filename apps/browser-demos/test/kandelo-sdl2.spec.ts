@@ -325,3 +325,73 @@ test("SDL's default cursor follows the pointer on the kgpu display", async ({ pa
   }
   await page.screenshot({ path: test.info().outputPath("sdl-kgpu-cursor.png"), scale: "css", clip: box });
 });
+
+// Play-through (Rust GPU slice 7 Task 6): a person cycles the shipped
+// shader presets with the audio on. Each image preset is compiled by
+// kandelo-gl's GLSL front end and drawn; each sound preset is rendered by
+// the GPU into the PCM the machine plays through /dev/dsp. Ctrl+L loads
+// the next preset of the active mode (programs/sdl2/main.c preset_cycle)
+// and logs "sdl2: preset load=NAME" after its recompile line.
+test("shader presets switch while the playground's audio plays", async ({ page }) => {
+  test.setTimeout(240_000);
+  await page.addInitScript(() => {
+    const Original = globalThis.AudioWorkletNode;
+    globalThis.AudioWorkletNode = class extends Original {
+      constructor(context: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions) {
+        super(context, name, options);
+        if (name === "kandelo-pcm-output") {
+          const analyser = context.createAnalyser();
+          analyser.fftSize = 2048;
+          this.connect(analyser);
+          const probe = { context, peak: 0 };
+          (globalThis as any).__sdl2Audio = probe;
+          const samples = new Float32Array(analyser.fftSize);
+          setInterval(() => {
+            analyser.getFloatTimeDomainData(samples);
+            for (const sample of samples) probe.peak = Math.max(probe.peak, Math.abs(sample));
+          }, 16);
+        }
+      }
+    };
+  });
+  await gotoMachineOrSkip(page, "sdl2");
+  const canvas = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
+  await expect(canvas).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByText(/Waiting for PAGE_FLIP on CRTC/)).toBeHidden({ timeout: 90_000 });
+  const audio = () => page.evaluate(() => {
+    const probe = (globalThis as any).__sdl2Audio;
+    return { state: probe?.context.state, peak: probe?.peak ?? 0 };
+  });
+  const resetPeak = () => page.evaluate(() => { const probe = (globalThis as any).__sdl2Audio; if (probe) probe.peak = 0; });
+  // A trusted click in the editor activates the machine's real AudioContext.
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.5);
+  await expect.poll(async () => (await audio()).state, { timeout: 30_000 }).toBe("running");
+  await expect.poll(async () => (await audio()).peak, { timeout: 30_000 }).toBeGreaterThan(0.01);
+  const rightHalf = { x: box.x + box.width / 2, y: box.y, width: box.width / 2, height: box.height };
+  await canvas.focus();
+  // The image presets, then the sound presets, in name order.
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Control+KeyL");
+    // A drawn shader, not a blank or flat pane (see the first case's sizes).
+    await expect.poll(async () => (await page.screenshot({ clip: rightHalf })).byteLength,
+      { timeout: 30_000 }).toBeGreaterThan(3_500);
+  }
+  await page.keyboard.press("F2");
+  for (let i = 0; i < 5; i++) {
+    await resetPeak();
+    await page.keyboard.press("Control+KeyL");
+    await expect.poll(async () => (await audio()).peak, { timeout: 30_000 }).toBeGreaterThan(0.01);
+  }
+  await page.screenshot({ path: test.info().outputPath("sdl2-presets.png"), scale: "css" });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Terminal", exact: true }))
+    .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  await expect.poll(() => terminalText(page), { timeout: 30_000 })
+    .toMatch(/sdl2: OK frames=\d+ elapsed=\d+ ms exit=esc/);
+  const transcript = await terminalText(page);
+  for (const name of ["audio_bars", "plasma", "tunnelwisp", "chord", "fm_bell", "noise_sweep", "sine"]) {
+    expect(transcript, transcript).toContain(`sdl2: preset load=${name}.frag`);
+  }
+  expect(transcript).not.toMatch(/real_failure=1/);
+});
