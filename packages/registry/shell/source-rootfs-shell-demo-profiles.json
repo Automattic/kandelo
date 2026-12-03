@@ -608,7 +608,7 @@
       "runtime": {
         "features": [
           "kms",
-          "kms-gl-scanout",
+          "kgpu-display",
           "evdev-input"
         ],
         "executionBackend": "memory-group"
@@ -656,7 +656,7 @@
       "runtime": {
         "features": [
           "kms",
-          "kms-gl-scanout",
+          "kgpu-display",
           "evdev-input"
         ],
         "executionBackend": "memory-group"
@@ -705,7 +705,7 @@
       "runtime": {
         "features": [
           "kms",
-          "kms-gl-scanout",
+          "kgpu-display",
           "evdev-input"
         ],
         "executionBackend": "memory-group"

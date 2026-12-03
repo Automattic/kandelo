@@ -143,8 +143,9 @@ export class CageSession {
     }, { timeout: 30_000 }).toBe(true);
     this.record({ processesBefore: rows });
     await this.graphics();
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await this.page.locator(".kdemo-surface-controls").allInnerTexts()).join(" "),
-      { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+      { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
     await this.waitForPrompt();
     await expect(this.surface).toHaveAttribute("data-kms-owner-pid", String(this.cage.pid));
   }

@@ -149,9 +149,10 @@ test("Kandelo cage renders a Foot session with wlroots' GLES2 renderer", async (
   await openSurface(page, "Graphics");
   const canvas = canvasLocator(page);
   await expect(canvas).toBeVisible({ timeout: 30_000 });
+  // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
   await expect
     .poll(() => chipText(page), { timeout: 30_000 })
-    .toMatch(/webgl2-gl/i);
+    .toMatch(/\bkgpu\b/i);
 
   // Gate 3. PNG size varies with mode and browser encoder; prove real shell
   // pixels with the configured Foot font.
@@ -228,7 +229,8 @@ test("Cage resizes, releases its display on exit and survives repeated live rest
     const children = await waitForFoot(page);
     await openSurface(page, "Graphics");
     const canvas = canvasLocator(page);
-    await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
+    await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
     await expect.poll(owner, { timeout: 60_000 }).toBeGreaterThan(0);
     // A small valid frame may compress below the old PNG-size heuristic.
     // Why: Foot and Bash can exist before the first prompt is rendered.
@@ -324,7 +326,8 @@ for (const density of [1, 2]) {
         expect(pixels.nativeWidth, "measure the actual native pixel box").toBeDefined();
         expect(pixels.nativeWidth! / pixels.cssWidth).toBeCloseTo(density, 1);
       }
-      await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+      // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
+      await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
       const mode = (await chipText(page)).match(/([0-9]+)×([0-9]+)/)!;
       const output = { width: Number(mode[1]), height: Number(mode[2]) };
       console.log("CAGE_MODE_DENSITY", JSON.stringify({ browserName, density, ...pixels, guest: output }));

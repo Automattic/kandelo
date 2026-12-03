@@ -120,7 +120,7 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     // ruling H3): the GPU worker's presenter draws it, so the surface
     // controls name kgpu where they named the kernel worker's webgl2-gl.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
-      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
+      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
     // Its kernel realm made one GPU worker and has not terminated it, as
     // the probe sees on every engine; the checks after the switch below
     // could therefore fail.
@@ -163,8 +163,9 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     await launch(page, "Cage kiosk", "cage");
     const cageCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
     await expect(cageCanvas).toBeVisible({ timeout: 180_000 });
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
-      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/webgl2-gl/);
+      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
     // PNG size depends on the guest mode and encoder. The shell-pixel check
     // below proves content even when a valid modest display compresses well.
     const cageMode = (await page.locator(".kdemo-surface-controls").allTextContents())
@@ -187,8 +188,9 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     await launch(page, "Sway tiling desktop", "sway");
     const swayCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
     await expect(swayCanvas).toBeVisible({ timeout: 180_000 });
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
-      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/webgl2-gl/);
+      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
     // Wait for the actual foot tile, rather than accepting sway's wallpaper
     // before its client loads. The full sway consumer spec checks tiling,
     // input and bar behavior; here the live session must survive teardown.
@@ -216,8 +218,9 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     await launch(page, "Sway with SFWBar", "sway-sfwbar");
     await expect(page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first())
       .toBeVisible({ timeout: 180_000 });
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
-      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/webgl2-gl/);
+      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
     await expect.poll(async () => {
       const frame = await footFrame(page);
       return frame.foot !== null;

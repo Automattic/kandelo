@@ -7428,26 +7428,36 @@ the client's status. It reaches the platform the way a Linux compositor does:
   `WLR_DRM_NO_ATOMIC=1` selects its legacy path (SETCRTC, PAGE_FLIP).
 - **Rendering.** The card has a render node, so wlroots chooses its GLES2
   renderer. It opens `/dev/dri/renderD128`, creates a gbm device on it, and
-  reaches EGL through the GBM platform (`EGL_KHR_platform_gbm`). The gbm
-  allocator gives it GPU-tier scanout buffers
-  (`gbm_bo_create_with_modifiers`); wlroots binds each one as an EGLImage
-  renderbuffer and renders into it, and the page flip that scans it out
-  blits it onto the display canvas, which cage's GL context claimed. A
-  client's `wl_shm` buffer is uploaded as a texture with
-  `GL_EXT_texture_format_BGRA8888` and `GL_EXT_unpack_subimage`. A
-  readback into an XRGB8888 or ARGB8888 buffer (screencopy, for example)
-  uses `glReadPixels` with `GL_BGRA_EXT`, which wlroots refuses without
-  `GL_EXT_read_format_bgra`. WebGL 2 reads no BGRA layout, so the guest
-  encoder asks the host for the native RGBA/UNSIGNED_BYTE read and
-  converts the rows itself (byte swizzle, or ARGB4444/ARGB1555 packing)
-  under the caller's pack alignment. A
-  `linux-dmabuf` buffer is imported with `EGL_EXT_image_dma_buf_import`,
-  zero-copy for a GPU-tier buffer (a GL client's) and copied from the
-  dma-buf mapping for a CPU-tier one. The Node host has no WebGL2, so the
-  GLES2 renderer cannot start there and a session must ask for the pixman
-  renderer with `WLR_RENDERER=pixman`; pixman composites into DRM dumb
-  buffers and reads a client's `wl_shm` pool by mapping the pool fd, a
-  PRIME fd or a memfd.
+  reaches EGL through the GBM platform (`eglGetPlatformDisplayEXT` with
+  `EGL_KHR_platform_gbm`). cage and sway link `kandelo-gl`, the Rust
+  EGL/GLES2 driver, and reach the GPU only through kgpu
+  (`kandelo.kgpu.v2`), as members of the machine's memory group. The gbm
+  allocator gives wlroots kgpu BOs for its scanout and cursor buffers
+  (`gbm_bo_create_with_modifiers`); wlroots binds each one as a dma-buf
+  EGLImage renderbuffer, renders into it, and commits it with atomic KMS,
+  which on a kgpu display machine becomes display records queued in the
+  kgpu ring behind the rendering they show (ruling G8). Each frame's render
+  pass exports a native fence (`eglDupNativeFenceFDANDROID`) into the
+  output's timeline syncobj, and the commit names that point, exported as a
+  sync file, as the primary plane's `IN_FENCE_FD` (explicit sync, ruling
+  J4). A client's `wl_shm` buffer is uploaded as a texture with
+  `GL_EXT_texture_format_BGRA8888` and `GL_EXT_unpack_subimage`; WebGL 2
+  stores RGBA8, so kandelo-gl swizzles and repacks the rows while it copies
+  them into upload staging. A readback into an XRGB8888 or ARGB8888 buffer
+  (screencopy, for example) uses `glReadPixels` with `GL_BGRA_EXT`
+  (`GL_EXT_read_format_bgra`), which the driver converts after the RGBA
+  read under the caller's pack alignment. A GL client's `linux-dmabuf`
+  buffer (a `libwayland-egl` front, an XBGR8888 kgpu BO) is imported with
+  `EGL_EXT_image_dma_buf_import` and sampled in place through
+  `GL_OES_EGL_image_external`; the compositor's submissions name it READ
+  only, so its read never serializes the client's next frame (ruling F19).
+  A CPU-tier dma-buf import is `EGL_BAD_MATCH` (ruling J14), which the
+  client sees as a refused `linux-dmabuf` buffer. `WLR_RENDERER=pixman`
+  composites into DRM dumb buffers, which the GPU worker's presenter scans
+  out from the CPU, and reads a client's `wl_shm` pool by mapping the pool
+  fd, a PRIME fd or a memfd. The Node smokes run pixman on ordinary
+  machines; `host/test/kgpu-desktop.test.ts` runs the GLES2 renderer on a
+  Node display machine against the WebGL 2 test double.
 - **Input.** libinput's udev backend reads the evdev devices, and cage
   routes keys and buttons to the focused toplevel.
 
@@ -7456,10 +7466,12 @@ the desktops (`wldesktop`, `omarchydesktop`, `hyprdesktop`) and their shell
 clients (Waybar, mako, quickshell, kclipd, qtgallery) stay on `wlcompositor`.
 
 The browser shell image carries cage as a lazy file, and its `cage` machine
-runs `cage -- wlterm`. The machine declares `kms-gl-scanout`, so the vblank
-pump's WebGL2 scanout presenter shows the CRTC whenever no GL context owns
-the canvas: before cage's GLES2 context claims it, after that context ends,
-and for a session on the pixman renderer. The connector's preferred mode
+runs `cage -- foot`. The machine is a kgpu display machine
+(`kgpu-display`, with `memory-group` and `evdev-input`; slice 7 ruling J2):
+the GPU worker's presenter shows every display record on the pane's sink
+canvas, GLES2 frames and pixman's dumb buffers alike. Cage 0.3.1 has no
+renderer-lost listener, so after a kgpu device reset a Cage session stays
+black until it is restarted; that is Cage's boundary, not a platform one. The connector's preferred mode
 follows the containing layout viewport's device pixels (or its explicit
 bitmap render scale). The fitted guest canvas is not display authority:
 changing a guest framebuffer's backing size or aspect must not withdraw
@@ -7528,11 +7540,19 @@ starts swaynag, which reserves the top of the workspace, and a click on its
 "Exit sway" button ends the session with status 0.
 
 The browser shell image carries sway, swaybar, swaynag, swaymsg and swaybg as
-lazy files, and its `sway` machine runs sway on the GLES2 renderer. Like the
-`cage` machine it declares `kms-gl-scanout`, so a sway started again from
-the machine's shell on the pixman renderer still reaches the canvas.
-`apps/browser-demos/test/kandelo-sway.spec.ts` gates the GLES2 renderer,
-swaybar, workspaces, tiling, swaynag's exit button and that restart.
+lazy files, and its `sway` and `sway-sfwbar` machines run sway on the GLES2
+renderer. Like the `cage` machine they are kgpu display machines, so a sway
+started again from the machine's shell on the pixman renderer still reaches
+the sink canvas, as CPU scanout. wlroots learns of a lost context through
+`glGetGraphicsResetStatusKHR` and emits its renderer-lost event, on which
+sway makes a new renderer (ruling J5); the browser recovery case is not yet
+written (slice 7 Task 3 report). SFWBar draws through GTK's `wl_shm` path
+and makes no GL call. `apps/browser-demos/test/kandelo-sway.spec.ts` gates
+the GLES2 renderer, swaybar, workspaces, tiling, swaynag's exit button and
+that restart; `apps/browser-demos/test/kgpu-desktop.spec.ts` gates the
+display machine (the presenter, aims through the published KMS geometry,
+SFWBar's absence of GL, and the GPU worker's retirement at a switch), and
+`host/test/kgpu-desktop.test.ts` the GLES2 path on Node.
 
 ## Wayland compositor (`wlcompositor`, `wlterm`)
 

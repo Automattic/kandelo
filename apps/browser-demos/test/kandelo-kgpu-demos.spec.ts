@@ -9,7 +9,7 @@
 // what slice 6 promises: the program starts and presents on kgpu. What it
 // finds after the first frame is recorded in
 // docs/measurements/2026-12-01-kgpu-demos-smoke.md, not fixed here.
-import { kmsModePixelToClient, parseKmsGeometry, type KmsPointerGeometry } from "../../../web-libs/kandelo-session/src/kms-pointer";
+import { kmsGeometry, kmsSurface, modePixels, modePixelToClient, sinkCanvas } from "./support/kms-geometry";
 import { test } from "./support/persistent-page";
 import { setInternalsOpen } from "./support/dock";
 import { expect, type Locator, type Page } from "../playwright-test";
@@ -17,8 +17,7 @@ import { gotoMachine } from "./support/kandelo-machine";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 
-const surface = (page: Page) => page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
-const sinkCanvas = (page: Page) => surface(page).locator(".kmodeset-canvas").first();
+const surface = kmsSurface;
 const controls = (page: Page) => page.locator(".kdemo-surface-controls")
   .filter({ has: page.locator(".kdemo-surface-title", { hasText: /MODESET/ }) }).first();
 const presents = async (page: Page) => Number(await surface(page).getAttribute("data-kms-present-count") ?? 0);
@@ -155,32 +154,19 @@ const INPUTS: Record<string, Input> = {
   // "Options" title and its close button (observed on Firefox at 852x480,
   // 2026-12-01).
   freeciv: async (page, canvas) => {
-    const geometry = async () => {
-      let parsed: KmsPointerGeometry | null = null;
-      await expect.poll(async () => (parsed = parseKmsGeometry(await surface(page).getAttribute("data-kms-geometry"))) !== null)
-        .toBe(true);
-      return parsed!;
-    };
-    const g = await geometry();
-    const titlebar = () => canvas.evaluate((element: HTMLCanvasElement, at: number[]) => {
-      // Mode pixels [x0, x0 + 100) of row y, through the published
-      // viewport into the frame the canvas holds.
-      const [x0, y, fw, mw, mh, vx, vy, vw, vh] = at as [number, number, number, number, number, number, number, number, number];
-      const sx = element.width / fw;
-      const context = new OffscreenCanvas(100, 1).getContext("2d")!;
-      context.drawImage(element, (vx + x0 * vw / mw) * sx, (vy + y * vh / mh) * sx, 100 * vw / mw * sx, sx, 0, 0, 100, 1);
-      const pixels = context.getImageData(0, 0, 100, 1).data;
+    const g = await kmsGeometry(page);
+    // Mode pixels [x0, x0 + 100) of the titlebar row, through the
+    // published viewport into the frame the canvas holds.
+    const titlebar = async () => {
+      const pixels = await modePixels(page, canvas, g.mode.width / 2 - 40, g.mode.height / 2 - 148, 100, 1);
       let light = 0;
       for (let i = 0; i < pixels.length; i += 4) {
         if (pixels[i]! > 220 && pixels[i + 1]! > 210 && pixels[i + 2]! > 180) light++;
       }
       return light;
-    }, [g.mode.width / 2 - 40, g.mode.height / 2 - 148, g.frame.width, g.mode.width, g.mode.height,
-      g.viewport.x, g.viewport.y, g.viewport.width, g.viewport.height]);
+    };
     expect(await titlebar()).toBeLessThan(95);
-    const box = (await canvas.boundingBox())!;
-    const at = kmsModePixelToClient({ left: box.x, top: box.y, width: box.width, height: box.height }, g,
-      g.mode.width - 100, g.mode.height - 55);
+    const at = await modePixelToClient(page, canvas, g.mode.width - 100, g.mode.height - 55);
     await page.mouse.click(at.x, at.y);
     await expect.poll(titlebar, { timeout: 60_000, intervals: [500, 1_000, 2_000] }).toBeGreaterThanOrEqual(95);
   },
@@ -310,15 +296,11 @@ test("the shell after the Freeciv client quits is ordinary", async ({ page }) =>
   page.on("pageerror", error => pageErrors.push(error.message));
   await gotoMachine(page, "freeciv");
   await expect.poll(() => presents(page), { timeout: 240_000 }).toBeGreaterThan(30);
-  let g: KmsPointerGeometry | null = null;
-  await expect.poll(async () => (g = parseKmsGeometry(await surface(page).getAttribute("data-kms-geometry"))) !== null)
-    .toBe(true);
+  const g = await kmsGeometry(page);
   // The main menu's Quit entry, 100 mode px left of the right edge and 32
   // above the bottom (kandelo-freeciv.spec.ts `menuPosition`), aimed through
   // the geometry the pane publishes.
-  const box = (await sinkCanvas(page).boundingBox())!;
-  const quit = kmsModePixelToClient({ left: box.x, top: box.y, width: box.width, height: box.height }, g!,
-    g!.mode.width - 100, g!.mode.height - 32);
+  const quit = await modePixelToClient(page, sinkCanvas(page), g.mode.width - 100, g.mode.height - 32);
   await page.mouse.click(quit.x, quit.y);
   await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
     .toHaveAttribute("aria-current", "true", { timeout: 60_000 });

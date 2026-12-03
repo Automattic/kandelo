@@ -24,12 +24,12 @@ test.describe("ScummVM's static Wayland GLES launcher inside shared Sway", () =>
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 1000 } });
 
   test("paints the launcher, handles its dialog and quits without taking the compositor's DRM master", async ({ page }) => {
-    test.fail(true, "Rust GPU slice 6 (Open decision 1): scummvm-static links kandelo-gl, and Sway is not a kgpu display machine until slice 7, so the engine is expected to fail to draw there (ruling H2). Slice 7 moves the desktops to kgpu and removes this mark; an unexpected pass is reported.");
     test.setTimeout(480_000);
     await gotoMachine(page, "sway");
     await showDemo(page);
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await page.locator(".kdemo-surface-controls").allInnerTexts()).join(" "),
-      { timeout: 180_000 }).toMatch(/webgl2-gl/i);
+      { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
     await expect.poll(async () => {
       const p = await painted(page); return p.footPixels / (p.width * p.height);
     }, { timeout: 180_000, intervals: [1_000] }).toBeGreaterThan(0.5);

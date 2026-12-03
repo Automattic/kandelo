@@ -348,13 +348,15 @@ async function exitSway(page: Page, out: Output, marker: string) {
 
 /**
  * Browser gate for the sway machine: upstream sway on wlroots' GLES2
- * renderer, which reaches the host's WebGL2 bridge through libEGL's GBM
- * platform. The Node gates (host/test/sway-smoke.test.ts) run the pixman
- * renderer, so this spec is the only gate on that path for sway.
+ * renderer, which runs on kandelo-gl on a kgpu display machine (slice 7
+ * Task 3). The Node gates (host/test/sway-smoke.test.ts) run the pixman
+ * renderer, and host/test/kgpu-desktop.test.ts runs GLES2 against the
+ * WebGL 2 double, so this spec is the browser gate on that path.
  *
  * Gates:
- *   1. The machine runs sway, and sway's GL context owns the canvas: the
- *      Modeset chip reports the `webgl2-gl` renderer.
+ *   1. The machine runs sway, and its frames reach the sink canvas through
+ *      the GPU worker's presenter: the Modeset chip reports `kgpu` (J12:
+ *      it reported the kernel worker's `webgl2-gl` before).
  *   2. The native Swaybar paints its clock glyphs and redraws
  *      HH:MM:SS every second, without input.
  *   3. The config's `exec $term` starts foot, whose window fills the
@@ -387,9 +389,10 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   await openSurface(page, "Graphics");
   const canvas = canvasLocator(page);
   await expect(canvas).toBeVisible({ timeout: 30_000 });
+  // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
   await expect
     .poll(() => chipText(page), { timeout: 120_000 })
-    .toMatch(/webgl2-gl/i);
+    .toMatch(/\bkgpu\b/i);
   await expect.poll(() => displayOwner(page), { timeout: 120_000 }).toBeGreaterThan(0);
   const glesOwner = await displayOwner(page);
   let out = await output(page);
@@ -536,7 +539,8 @@ test("Sway gallery launch preserves the shell, tiles another Foot and exits clea
 
   await openSurface(page, "Graphics");
   await expect(canvasLocator(page)).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+  // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
+  await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
   await expect.poll(() => displayOwner(page), { timeout: 120_000 }).toBeGreaterThan(0);
   const compositorOwner = await displayOwner(page);
   const out = await output(page);
@@ -710,7 +714,8 @@ for (const deviceScaleFactor of [1, 2]) {
         expect(Math.abs(pixels.width - pixels.cssWidth * deviceScaleFactor)).toBeLessThanOrEqual(1);
         expect(Math.abs(pixels.height - pixels.cssHeight * deviceScaleFactor)).toBeLessThanOrEqual(1);
       }
-      await expect.poll(() => chipText(page), { timeout: 180_000 }).toMatch(/webgl2-gl/i);
+      // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
+      await expect.poll(() => chipText(page), { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
       const out = await output(page);
       await expect.poll(async () => isFoot(await meanColor(page, await middle(out))),
         { timeout: 180_000, intervals: [1_000] }).toBe(true);

@@ -55,8 +55,9 @@ test('trusted desktop keeps twelve terminals usable and reuses closed capacity',
       { timeout: 180_000 }).toMatch(/running .*\/usr\/bin\/sway/);
 
     await footPids(page, 1, samples);
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await page.locator('.kdemo-surface-controls').allInnerTexts()).join(' '),
-      { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+      { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
     let twelve: number[] = [];
     for (let count = 2; count <= 12; count++) {
       await page.keyboard.press('Alt+Enter');

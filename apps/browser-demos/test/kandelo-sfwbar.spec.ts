@@ -580,8 +580,9 @@ for (const compositor of ["sway", "labwc"] as const) {
     // Why: the GTK panel is an explicit preset; plain Sway owns its native bar.
     await gotoMachine(page, compositor === "sway" ? "sway-sfwbar" : compositor);
     await surface(page, "Graphics");
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await page.locator(".kdemo-surface-controls").allInnerTexts()).join(" "),
-      { timeout: 180_000 }).toMatch(/webgl2-gl/i);
+      { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
     await expect.poll(() => owner(page), { timeout: 180_000 }).toBeGreaterThan(0);
     const compositorOwner = await owner(page);
     await expect.poll(async () => (await paint(page)).start !== null,
