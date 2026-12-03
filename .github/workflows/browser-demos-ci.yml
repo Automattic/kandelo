@@ -110,3 +110,12 @@ jobs:
             --project=chromium \
             --project=firefox \
             --project=webkit
+
+      - name: Run usage-stats browser tests
+        working-directory: apps/browser-demos
+        run: |
+          npx playwright test \
+            --config playwright.usage-stats.config.ts \
+            --project=chromium \
+            --project=firefox \
+            --project=webkit

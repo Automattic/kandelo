@@ -277,10 +277,26 @@ guessed from text or UI:
 ## Validation
 
 ```sh
-# Catalog, README agreement, client normalisation and batching.
+# Catalog and README agreement.
 scripts/dev-shell.sh npm --prefix apps/usage-stats test
 
-# The collector against real MariaDB through mysqli and a Spacefast sf_db() double.
+# The collector against real MariaDB through mysqli and a Spacefast sf_db()
+# double, including every query in this README.
 tools="$(nix build --impure --no-link --print-out-paths -f apps/signalling/spacefast/test/tools.nix)"
 scripts/dev-shell.sh env KANDELO_SIGNALLING_TEST_TOOLS="$tools" npm --prefix apps/usage-stats run test:database
+
+# The real app in Chromium, Firefox and WebKit with counting on: what the
+# browser sends, GPC and Do Not Track, and the Help opt-out. Needs no image;
+# browser demos CI runs it.
+scripts/dev-shell.sh bash -c 'cd apps/browser-demos &&
+  npx playwright test --config playwright.usage-stats.config.ts'
+
+# Local only: a booted partial shell image counted through the real PHP
+# collector into MariaDB. CI has neither the image nor PHP and MariaDB.
+./run.sh partial shell
+scripts/dev-shell.sh env KANDELO_SIGNALLING_TEST_TOOLS="$tools" bash -c 'cd apps/browser-demos &&
+  npx playwright test --config playwright.usage-stats-collector.config.ts --project=chromium'
 ```
+
+The browser-side normalisation and batching unit tests run with
+`npm --prefix apps/browser-demos run test:unit`.
