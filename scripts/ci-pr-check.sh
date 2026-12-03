@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Run one lane in the Kandelo dev shell.
+# Run one targeted check with its own tools.
 set -euo pipefail
 
 check="$1"
 shift
 case "$check" in
     selector) python3 scripts/test-ci-pr-checks.py ;;
-    workflow) actionlint "$@" ;;
+    workflow)
+        # Use the locked nixpkgs tools without realizing the full SDK shell.
+        nix shell --inputs-from . nixpkgs#actionlint nixpkgs#shellcheck --command actionlint "$@"
+        ;;
     scope) bash .github/actions/detect-change-scope/test-ci-scope-paths.sh ;;
     docs)
         npm ci --no-audit --no-fund
@@ -48,7 +51,6 @@ case "$check" in
             done
         fi
         ;;
-    abi) bash scripts/check-abi-version.sh ;;
     package-inputs)
         # The matcher parses build.toml during selection. Also parse package
         # recipes here to catch TOML syntax errors before source builds.

@@ -63,11 +63,16 @@ ran or were skipped, with matching path examples and any unmapped paths.
 Documentation edits outside the published guide get a whitespace check.
 A shared input can select several affected lanes.
 
-The initial lanes cover published docs, workflow and classifier changes,
-selected Rust crates and ABI inputs, host types, browser unit tests, SDK
-tests, proxy unit tests, and package configuration and shell syntax.
-Guest, browser end-to-end, and conformance coverage comes from the daily
-gate. Keep this PR check advisory while measuring turnaround and coverage.
+The initial checks cover published docs, workflow syntax, change-detection
+rules, selected Rust crates, host types, browser unit tests, SDK tests,
+proxy unit tests, and package configuration and shell syntax. They use
+the runner's Python and Bash, Node 24 for JavaScript, and the toolchain
+from `rust-toolchain.toml` for Rust. Workflow lint uses the tools pinned
+in `flake.lock`.
+
+The daily gate covers ABI validation with both musl sysroots, guest
+tests, browser end-to-end tests, and conformance. Keep the PR checks
+advisory while measuring turnaround and coverage.
 
 ## Daily validation and promotion
 

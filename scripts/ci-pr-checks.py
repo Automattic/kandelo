@@ -20,7 +20,6 @@ SELF_PATHS = {
 }
 
 CHECK_NAMES = {
-    "abi": "Validate the ABI snapshot",
     "browser-unit": "Run browser app unit tests",
     "docs": "Build the documentation site",
     "host": "Type-check the JavaScript host",
@@ -88,8 +87,6 @@ def select(paths):
                 selected.add(("rust", name))
         if path in {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"}:
             selected.add(("rust", ""))
-        if path.startswith(("abi/", "crates/program-abi/", "crates/shared/")) or path == "scripts/check-abi-version.sh":
-            selected.add(("abi", ""))
         if path.startswith("packages/registry/") or matcher["matches_declared_input"](path, package_inputs):
             # Parse the current manifests in selection. Shell syntax checks run
             # only on changed recipes, without building the package graph.
