@@ -9058,7 +9058,11 @@ and `ImageBitmap` effects only.
   and has it `exec` the command, so no shell stays behind the program, and
   when the program exits the terminal's after-exit program, on a display
   machine the same automatic login as a new terminal's, starts ordinary
-  (`applyMachineTerminalBackend`). A dock action on the machine terminal
+  (`applyMachineTerminalBackend`). Because the program replaced the shell
+  that would have waited for it, `$?` in that after-exit shell is not the
+  program's status; the boot log reports it instead (`<command> exited
+  with status N`), from the status the kernel gave at the process's exit,
+  which `startMachineProgram` resolves with under `untilExit`. A dock action on the machine terminal
   stops the display's owner and starts its command that way, ending the
   shell left there if the program had already exited. Every other KMS
   launch is grouped too (`launchBackendOnMachine`: Activities, package

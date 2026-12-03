@@ -1087,15 +1087,22 @@ export interface KernelHost {
    * A kgpu display machine starts its command and its dock actions this way,
    * grouped, so the shell a user lands in afterwards is ordinary (Rust GPU
    * slice 6, maintainer ruling 2026-12-02). With `untilExit` it resolves
-   * once the after-exit program prints its prompt, i.e. once the command's
-   * program has exited, as `runShellCommand` does.
+   * once the command's program has exited and the after-exit program prints
+   * its prompt, as `runShellCommand` does, and resolves with the program's
+   * exit status: the status the kernel reported when that process exited
+   * (its exit code, or 128 + the signal number), the value `spawnFromVfs`'s
+   * `exit` carries. The program is the terminal's login shell process after
+   * `exec`, so its pid, and this status, are the program's own. A shell's
+   * `$?` cannot report it: the program replaced the shell that would have
+   * waited for it (Rust GPU slice 7, ruling C1). Without `untilExit` it
+   * resolves with `undefined`.
    */
   startMachineProgram(command: string, opts: {
     executionBackend: "ordinary" | "memory-group";
     /** Awaited after the shell is ready, immediately before writing. */
     beforeWrite?: () => void | Promise<void>;
     untilExit?: boolean;
-  }): Promise<void>;
+  }): Promise<number | undefined>;
   /**
    * Show `text` on the terminal attached at `path` without sending anything
    * to the guest: the bytes reach the terminal's output listeners and its
@@ -1979,7 +1986,7 @@ export class LiveKernelHost implements KernelHost {
     executionBackend: "ordinary" | "memory-group";
     beforeWrite?: () => void | Promise<void>;
     untilExit?: boolean;
-  }): Promise<void> {
+  }): Promise<number | undefined> {
     const kernel = this.kernel;
     const policy = this.terminalSessions;
     if (!kernel) throw new Error("LiveKernelHost.startMachineProgram: no kernel attached");
@@ -1988,6 +1995,7 @@ export class LiveKernelHost implements KernelHost {
     const sessionKey = "/dev/pts/0";
     const prompt = shellPrompt(policy.initial);
     let freshPrompt: Promise<void> = Promise.resolve();
+    let programExit: Promise<number> | undefined;
     await this.withPtyAttachLock(sessionKey, async () => {
       // Create the terminal without starting its login: the program below
       // is its first.
@@ -2027,13 +2035,15 @@ export class LiveKernelHost implements KernelHost {
           if (ptyBufferEndsWithPrompt(buffer, prompt)) { clearTimeout(timer); off(); resolve(); }
         });
       });
-      await this.startPtyProgram(sessionKey, session, kernel, policy.initial, undefined, opts.executionBackend);
+      programExit = (await this.startPtyProgram(sessionKey, session, kernel, policy.initial, undefined, opts.executionBackend)).exit;
       return session;
     });
     await freshPrompt;
     // The login shell runs the command with exec: the program replaces it.
     const { completion } = await this.startShellCommand(execShellCommand(command), opts.beforeWrite);
-    if (opts.untilExit) await completion;
+    if (!opts.untilExit) return undefined;
+    const [status] = await Promise.all([programExit!, completion]);
+    return status;
   }
 
   injectPtyOutput(path: string, text: string): boolean {
@@ -2580,7 +2590,7 @@ export class LiveKernelHost implements KernelHost {
     ownedJob?: { id: string; timeoutMs: number },
     /** This start's backend, over the program's own (startMachineProgram). */
     backendOverride?: "ordinary" | "memory-group",
-  ): Promise<void> {
+  ): Promise<{ pid: number; exit: Promise<number> }> {
     const logicalGeneration = session.logicalGeneration;
     const processGeneration = ++session.processGeneration;
     let pid: number;
@@ -2674,6 +2684,7 @@ export class LiveKernelHost implements KernelHost {
         error,
       ),
     );
+    return { pid, exit: exitPromise };
   }
 
   private handlePtyProcessExit(

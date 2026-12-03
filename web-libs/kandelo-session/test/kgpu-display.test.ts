@@ -397,6 +397,30 @@ describe("display_launches_are_grouped", () => {
     close();
   });
 
+  // Ruling C1 (slice 7): the program replaced the shell that would have
+  // waited for it, so `$?` in the after-exit shell is not its status. With
+  // untilExit the start resolves with the kernel's exit status of the
+  // terminal process that ran the command, zero or not.
+  it("resolves untilExit with the machine program's own exit status", async () => {
+    const policy = terminalPolicy();
+    applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms", "kgpu-display"] }, true);
+    const { host, spawnFromVfs, exits, writes, close } = displayMachineHost();
+    host.setTerminalSessionPolicy(policy);
+    for (const [index, status] of [[0, 0], [2, 3], [4, 128 + 9]] as const) {
+      const start = host.startMachineProgram("/usr/bin/cage -- /usr/bin/foot",
+        { executionBackend: "memory-group", untilExit: true });
+      await vi.waitFor(() => expect(spawnFromVfs).toHaveBeenCalledTimes(index + 1));
+      await vi.waitFor(() => expect(writes().split("exec /usr/bin/cage -- /usr/bin/foot\n").length - 1).toBe(index / 2 + 1));
+      // The next start ends the after-exit shell (143); that status belongs
+      // to the shell and is never this start's.
+      exits[index]!(status);
+      await expect(start).resolves.toBe(status);
+    }
+    // Without untilExit nothing is waited for or reported.
+    await expect(host.startMachineProgram("/usr/bin/cage", { executionBackend: "memory-group" })).resolves.toBeUndefined();
+    close();
+  });
+
   it("starts every terminal grouped on a memory-group desktop", async () => {
     const policy = terminalPolicy();
     applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms", "kms-gl-scanout"] }, true);

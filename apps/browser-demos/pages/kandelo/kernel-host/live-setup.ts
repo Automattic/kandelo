@@ -2501,7 +2501,11 @@ async function bootProfile(
         ? host.startMachineProgram(autoCommand, { executionBackend: "memory-group", untilExit: true })
         : host.runShellCommand(autoCommand);
       void started.then(
-        () => tick(`${autoCommand} exited`),
+        // A display machine's program replaced the terminal's shell, so the
+        // kernel's exit status is the only report of how it ended.
+        (status: number | void) => tick(typeof status === "number"
+          ? `${autoCommand} exited with status ${status}`
+          : `${autoCommand} exited`),
         (err) => {
           const message = err instanceof Error ? err.message : String(err);
           // A machine whose configured command never returns (an editor, an

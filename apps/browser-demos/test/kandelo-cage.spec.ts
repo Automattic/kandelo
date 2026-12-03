@@ -32,26 +32,6 @@ async function syslogText(page: Page): Promise<string> {
   return lines.join("\n");
 }
 
-/** The launching shell's terminal, including the actual foreground exit status. */
-async function terminalText(page: Page): Promise<string> {
-  const terminal = page.locator(".kshell-terminal-slot:not([hidden])");
-  if ((await terminal.locator(".xterm-screen:visible").count()) === 0) return "";
-  // Why: old terminals survive a machine switch; only the selected terminal's
-  // actual repaint proves that this session produced its readiness/exit log.
-  await terminal.locator(".xterm-screen").screenshot({ timeout: 2_000 });
-  const rows = await terminal.locator(".xterm-rows").locator(":scope > div").allInnerTexts();
-  return rows.join("\n");
-}
-
-async function expectTerminal(page: Page, pattern: RegExp, timeout: number) {
-  // Why: the first graphics frame may select Graphics after an early click.
-  // Select the terminal again on observation instead of reading a hidden pane.
-  await expect(async () => {
-    await openSurface(page, "Terminal");
-    expect(await terminalText(page)).toMatch(pattern);
-  }).toPass({ timeout });
-}
-
 const canvasLocator = (page: Page) =>
   page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
 
@@ -108,15 +88,21 @@ async function waitForFoot(page: Page): Promise<number[]> {
   return pids;
 }
 
-async function expectCleanCageExit(page: Page, marker: string, children: number[]) {
+async function expectCleanCageExit(page: Page, children: number[]) {
   const surface = page.locator(".kmachine-primary .kmodeset-surface");
   await expect(surface).toHaveAttribute("data-kms-owner-pid", "0", { timeout: 60_000 });
   await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
     .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
-  await page.locator(".kshell-host:visible .xterm").first().click();
-  await typePhysicalText(page, `echo ${marker}=$?\n`, { delay: 40 });
-  await expectTerminal(page, new RegExp(`${marker}=0(?:\\s|$)`), 30_000);
+  // Ruling C1 (slice 7 Task 3): a kgpu display machine's login shell execs
+  // Cage, so the shell the user lands in afterwards never waited for Cage
+  // and its `$?` (which this check typed before) is not Cage's status. The
+  // boot log reports the status the kernel gave at Cage's exit
+  // (`startMachineProgram`'s untilExit result). The boot clears the log, so
+  // exactly one such line belongs to this machine.
   await openSurface(page, "Internals");
+  await page.getByRole("tab", { name: "Syslog", exact: true }).click();
+  await expect.poll(async () => (await syslogText(page)).match(/\/usr\/bin\/cage\b.* exited with status \d+/g) ?? [],
+    { timeout: 30_000 }).toEqual([expect.stringMatching(/ exited with status 0$/)]);
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   // Loading/empty tables cannot establish that the graphical processes retired.
   await expect.poll(async () => page.locator(".ktable tbody tr td:first-child").evaluateAll(
@@ -191,7 +177,7 @@ test("Kandelo cage renders a Foot session with wlroots' GLES2 renderer", async (
   // invisible text. A zero exit proves the shell parsed the actual uppercase
   // and shifted punctuation, beyond merely repainting the typed command.
   await typePhysicalText(page, 'test "CAGE" = "CAGE" && test "$((5+7))" -eq 12; exit $?\n', { delay: 40 });
-  await expectCleanCageExit(page, "CAGE_EXIT_STATUS", children);
+  await expectCleanCageExit(page, children);
 });
 
 test("Cage resizes, releases its display on exit and survives repeated live restarts", async ({ page }) => {
@@ -260,7 +246,7 @@ test("Cage resizes, releases its display on exit and survives repeated live rest
     await expect.poll(owner, { timeout: 60_000 }).toBe(0);
     await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
       .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
-    await expectCleanCageExit(page, `CAGE_STATUS_${cycle}`, children);
+    await expectCleanCageExit(page, children);
   }
   expect(await memoryBoundaryRealmId(page)).toBe(realm);
   expect(await memoryBoundaryFailures(page)).toEqual([]);
@@ -350,7 +336,7 @@ for (const density of [1, 2]) {
       await expect.poll(async () => (await screenshotPixelDelta(page, before, await canvas.screenshot())).same,
         { timeout: 60_000 }).toBe(false);
       await page.keyboard.type("exit\n", { delay: 40 });
-      await expectCleanCageExit(page, "CAGE_EXIT_STATUS", children);
+      await expectCleanCageExit(page, children);
     });
   });
 }
