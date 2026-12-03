@@ -54,6 +54,20 @@ in the ABI needs an explicit ownership review. Explain the platform primitive
 that needs the host and how a host without it reports failure. Removals pass
 the check automatically.
 
+## Targeted PR checks
+
+The Targeted PR checks workflow runs on pull requests into `develop`. It
+uses the full diff against the PR merge base to pick fast checks and runs
+them on GitHub's PR merge commit. It reports the selected lanes and any
+unmapped paths. Documentation edits outside the published guide get a
+whitespace check. A shared input can select several affected lanes.
+
+The initial lanes cover published docs, workflow and classifier changes,
+selected Rust crates and ABI inputs, host types, browser unit tests, SDK
+tests, proxy unit tests, and package configuration and shell syntax.
+Guest, browser end-to-end, and conformance coverage comes from the daily
+gate. Keep this PR check advisory while measuring turnaround and coverage.
+
 ## Daily validation and promotion
 
 The following is the required design for the replacement CI, not a claim

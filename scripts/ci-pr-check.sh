@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Run one lane in the Kandelo dev shell.
+set -euo pipefail
+
+check="$1"
+shift
+case "$check" in
+    selector) python3 scripts/test-ci-pr-checks.py ;;
+    workflow) actionlint "$@" ;;
+    scope) bash .github/actions/detect-change-scope/test-ci-scope-paths.sh ;;
+    docs)
+        npm ci --no-audit --no-fund
+        npm run docs:build
+        ;;
+    host)
+        npm ci --no-audit --no-fund
+        npm --prefix host ci --no-audit --no-fund
+        npm --prefix host run typecheck
+        ;;
+    browser-unit)
+        npm ci --no-audit --no-fund
+        npm --prefix host ci --no-audit --no-fund
+        npm --prefix apps/browser-demos ci --no-audit --no-fund
+        npm --prefix apps/browser-demos run test:unit
+        ;;
+    sdk)
+        npm --prefix sdk ci --no-audit --no-fund
+        (cd sdk && npx --no-install vitest run)
+        ;;
+    proxy-unit)
+        npm ci --no-audit --no-fund
+        npm --prefix apps/spacefast-cors-proxy test
+        ;;
+    rust)
+        target="$(rustc -vV | awk '/^host: / { print $2 }')"
+        if [ "$#" -eq 0 ]; then
+            cargo check --locked --workspace --target "$target"
+        else
+            for crate in "$@"; do
+                case "$crate" in
+                    # These packages have artifact-dependent tests. Type-check
+                    # the selected package here and run its tests daily.
+                    kandelo|host-native|xtask)
+                        cargo check --locked --package "$crate" --target "$target" ;;
+                    *)
+                        cargo test --locked --package "$crate" --target "$target" --lib ;;
+                esac
+            done
+        fi
+        ;;
+    abi) bash scripts/check-abi-version.sh ;;
+    package-inputs)
+        # The matcher parses build.toml during selection. Also parse package
+        # recipes here to catch TOML syntax errors before source builds.
+        python3 -c 'from pathlib import Path; import tomllib
+for path in sorted(Path("packages/registry").glob("*/package.toml")):
+    try:
+        tomllib.loads(path.read_text())
+    except ValueError as exc:
+        raise SystemExit(f"{path}: {exc}") from exc'
+        ;;
+    shell-syntax)
+        for path in "$@"; do bash -n "$path"; done
+        ;;
+    *) echo "Unknown PR check: $check" >&2; exit 2 ;;
+esac

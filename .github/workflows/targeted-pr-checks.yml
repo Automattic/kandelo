@@ -1,0 +1,54 @@
+name: Targeted PR checks
+
+on:
+  pull_request:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: targeted-pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      has_checks: ${{ steps.select.outputs.has_checks }}
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci-pr-checks.py "$BASE_SHA" "$HEAD_SHA"
+
+  check:
+    needs: select
+    if: needs.select.outputs.has_checks == 'true'
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+      - name: Run selected check
+        env:
+          CHECK: ${{ matrix.check }}
+          ARGUMENTS: ${{ toJSON(matrix.arguments) }}
+        run: |
+          args=()
+          while IFS= read -r -d '' arg; do args+=("$arg"); done < <(jq --raw-output0 '.[]' <<<"$ARGUMENTS")
+          scripts/dev-shell.sh bash scripts/ci-pr-check.sh "$CHECK" "${args[@]}"

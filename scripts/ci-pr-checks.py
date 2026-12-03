@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Select small PR checks from a complete base-to-head Git diff."""
+
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parent.parent
+MATCHER = ".github/actions/detect-change-scope/package-build-input-matches.py"
+SELF_PATHS = {
+    ".github/workflows/targeted-pr-checks.yml",
+    "scripts/ci-pr-checks.py",
+    "scripts/ci-pr-check.sh",
+    "scripts/test-ci-pr-checks.py",
+}
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
+def changed_paths(base, head):
+    for sha in (base, head):
+        if not re.fullmatch(r"[0-9a-f]{40}", sha):
+            raise ValueError(f"Expected a full commit SHA, got {sha!r}")
+    common = git("merge-base", base, head).decode().strip()
+    # Treat a rename as a deletion and an addition so both owners are checked.
+    paths = git("diff", "--no-renames", "--name-only", "-z", common, head)
+    return common, [os.fsdecode(path) for path in paths.split(b"\0") if path]
+
+
+def select(paths):
+    tasks = set()
+    unmatched = []
+    registry = ROOT / "packages/registry"
+    matcher = runpy.run_path(str(ROOT / MATCHER))
+    package_inputs = matcher["load_declared_inputs"](registry)
+    for path in paths:
+        selected = set()
+        if path in SELF_PATHS:
+            selected.add(("selector", ""))
+        if path.startswith("docs-site/"):
+            selected.add(("docs", ""))
+        if (path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))
+                and (ROOT / path).is_file()):
+            selected.add(("workflow", path))
+        if path.startswith(".github/actions/detect-change-scope/"):
+            selected.add(("scope", ""))
+        if path.startswith(("host/", "web-libs/kandelo-session/")):
+            selected.add(("host", ""))
+        if path.startswith(("apps/browser-demos/", "web-libs/")):
+            selected.add(("browser-unit", ""))
+        if path.startswith("sdk/") and path.endswith((".ts", ".mjs", ".json")):
+            selected.add(("sdk", ""))
+        if path.startswith("apps/spacefast-cors-proxy/"):
+            selected.add(("proxy-unit", ""))
+        if path in {"package.json", "package-lock.json"}:
+            selected.update((lane, "") for lane in ("docs", "host", "browser-unit", "proxy-unit"))
+        parts = path.split("/")
+        if len(parts) >= 3 and (parts[0] == "crates" or parts[:2] == ["tools", "xtask"]):
+            manifest = ROOT.joinpath(*parts[:2], "Cargo.toml")
+            if manifest.is_file():
+                name = tomllib.loads(manifest.read_text())["package"]["name"]
+                if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
+                    raise ValueError(f"Invalid crate name in {manifest}")
+                selected.add(("rust", name))
+        if path in {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"}:
+            selected.add(("rust", ""))
+        if path.startswith(("abi/", "crates/program-abi/", "crates/shared/")) or path == "scripts/check-abi-version.sh":
+            selected.add(("abi", ""))
+        if path.startswith("packages/registry/") or matcher["matches_declared_input"](path, package_inputs):
+            # Parse the current manifests in selection. Shell syntax checks run
+            # only on changed recipes, without building the package graph.
+            selected.add(("package-inputs", ""))
+            if path.startswith("packages/registry/") and path.endswith(".sh") and (ROOT / path).is_file():
+                selected.add(("shell-syntax", path))
+        if not selected and not path.endswith(".md") and not path.startswith("docs/"):
+            unmatched.append(path)
+        tasks.update(selected)
+    if ("rust", "") in tasks:
+        tasks = {task for task in tasks if task[0] != "rust" or not task[1]}
+    # Collapse path-based checks into one job per lane. Inputs stay a JSON
+    # array, so names with spaces never turn into separate shell arguments.
+    matrix = []
+    for lane in sorted({lane for lane, _ in tasks}):
+        matrix.append({
+            "check": lane,
+            "arguments": [arg for key, arg in sorted(tasks) if key == lane and arg],
+        })
+    return matrix, unmatched
+
+
+def main():
+    base, head = sys.argv[1:]
+    common, paths = changed_paths(base, head)
+    subprocess.run(
+        ["git", "diff", "--check", common, head], cwd=ROOT, check=True,
+    )
+    matrix, unmatched = select(paths)
+    print(json.dumps({"include": matrix}))
+    if output := os.environ.get("GITHUB_OUTPUT"):
+        with open(output, "a") as out:
+            print(f"has_checks={str(bool(matrix)).lower()}", file=out)
+            print(f"matrix={json.dumps({'include': matrix})}", file=out)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as out:
+            print("### PR checks selected", file=out)
+            for item in matrix:
+                print(f"- {item['check']}", file=out)
+            if not matrix:
+                print("Whitespace check only.", file=out)
+            if unmatched:
+                print("\nPaths without a targeted check (covered by daily validation):", file=out)
+                print("\n```text", file=out)
+                for path in unmatched:
+                    print(json.dumps(path), file=out)
+                print("```", file=out)
+
+
+if __name__ == "__main__":
+    main()
