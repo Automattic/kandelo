@@ -316,6 +316,57 @@ describe('Freeciv and scummvm-static to their first swap (slice 6 Task 2b)', () 
   }, 360_000);
 });
 
+// Slice 7 Task 3c: an SDL2 Wayland client whose GL cannot start. On a
+// display machine with no WebGL 2, kandelo-gl's eglInitialize fails with
+// ENODEV. SDL's GLES2 renderer recreates the window as an OpenGL window and
+// tears the native window down before loading EGL; when the load fails it
+// recreates the original window, and SDL 2.32.10's Wayland_DestroyWindow
+// then dereferences the NULL window data (upstream 99ecc409cf75, "Fix
+// Wayland_DestroyWindow SEGFAULT"). Linux faults there; Wasm has no
+// unmapped page at address 0, so the read went on into libwayland, which
+// aborted ("data is non-NULL with zero alloc", wl_array_add). sdl2's
+// patch 0014 carries the upstream fix: the client reports its failure and
+// exits instead. The compositor is pixman Sway, which needs no renderer.
+describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
+  it.skipIf(without('freeciv-browser-bundle') || without('sway'))(`sdl2_wayland_client_reports_failed_egl_without_abort${
+    without('freeciv-browser-bundle') || without('sway') ? ' (needs ./run.sh partial shell sway freeciv-browser-bundle ...)' : ''}`, async () => {
+    let stderr = '';
+    const host = new NodeKernelHost({
+      rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxWorkers: 16,
+      experimentalMemoryGroup: { maximumPages: 16384 },
+      // No kgpuWebGL2Factory: the GPU worker runs the null backend.
+      kgpuDisplay: {},
+      onStdout: () => {},
+      onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    });
+    try {
+      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+      const sab = new SharedArrayBuffer(64);
+      host.kmsSetDisplaySize(1, 640, 480);
+      host.kmsAttachStats(1, sab);
+      const swayEnv = ['LIBSEAT_BACKEND=noop', 'XDG_RUNTIME_DIR=/tmp', 'HOME=/home/maker', 'PATH=/usr/bin:/bin',
+        'XDG_CONFIG_HOME=/usr/share/kandelo', 'FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf', 'WLR_RENDERER=pixman'];
+      await host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/sway -c /usr/share/kandelo/sway/config'],
+        { executionBackend: 'memory-group', uid: 1000, gid: 1000, env: swayEnv, stdin: new Uint8Array() });
+      // Foot's start-up line: Sway's socket is up and serving clients.
+      await until(() => /dead keys will not work/.test(stderr), 180_000, () => stderr.slice(-4000));
+      const { exit } = await host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/freeciv'], {
+        executionBackend: 'memory-group', uid: 1000, gid: 1000,
+        env: ['HOME=/tmp', 'PATH=/usr/bin:/bin', 'XDG_RUNTIME_DIR=/tmp', 'WAYLAND_DISPLAY=wayland-1'],
+        stdin: new Uint8Array() });
+      const code = await within(exit, 240_000, 'freeciv exit');
+      const detail = `exit ${code}; ${stderr.slice(-3000)}`;
+      expect(stderr, detail).toContain('Using Video Output: wayland');
+      expect(stderr, detail).toContain('kandelo-gl: eglInitialize: this machine has no GPU renderer (ENODEV)');
+      expect(stderr, detail).not.toContain('data is non-NULL with zero alloc');
+      // SIGABRT is 128 + 6.
+      expect(code, detail).not.toBe(134);
+    } finally {
+      await host.destroy();
+    }
+  }, 480_000);
+});
+
 // D6-1 and D6-2 (slice 6 Task 5 re-check): the grouped scummvm-static
 // exec under a small kernel heap. Its SDK group image is a 34.6 MB
 // DEFLATE member of a lazy archive; reading it under kernelMaxPages 1280

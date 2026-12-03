@@ -94,6 +94,9 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0010-kandelo-disable-dynamic-api.
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0011-match-test-timeout-timer-callback.patch"
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0012-keep-direct-kms-absolute-pointer-focused.patch"
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0013-interrupt-oss-playback-at-shutdown.patch"
+# Upstream's fix for Wayland_DestroyWindow on a window with no data, which a
+# failed GL renderer start reaches (patch header).
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0014-wayland-destroy-window-without-window-data.patch"
 
 # --- Wayland pkg-config wiring (step 12b) ------------------------------
 # SDL2's configure gates the Wayland backend on a hard pkg-config probe
