@@ -136,8 +136,9 @@ const typedArrayByteLength = intrinsicObjectGetOwnPropertyDescriptor(
  * active task binding;
  * `kernel_process_metadata_stage` copies one complete entry into a token-owned
  * Rust vector before returning; both executable-target prepare exports copy
- * the path before returning. `kernel_exec_target_admit` and
- * `kernel_process_metadata_read` only write their record into the lease. The transfer execute export names no raw pointer,
+ * the path before returning. Executable admission, executable content
+ * identity, and process metadata reads write only their record into the lease.
+ * The transfer execute export names no raw pointer,
  * but its token authorizes Rust to borrow the allocation represented by this
  * exact lease. Adding a name requires the same lifetime review and a pointer-
  * position update below.
@@ -165,6 +166,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_exchange_stream_read",
   "kernel_exchange_stream_start",
   "kernel_exec_target_admit",
+  "kernel_exec_target_content_identity",
   "kernel_initial_group_exec_target_admit",
   "kernel_exec_target_prepare",
   "kernel_exec_target_read",
@@ -417,6 +419,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_tcgetattr":
       return REQUIRED_POINTER_1;
     case "kernel_dequeue_signal":
+    case "kernel_exec_target_content_identity":
     case "kernel_get_dirfd_path":
     case "kernel_get_fd_path":
     case "kernel_ioctl":
@@ -532,6 +535,7 @@ function isKernelScratchExportName(
     case "kernel_initial_group_exec_target_admit":
     case "kernel_exec_target_prepare":
     case "kernel_exec_target_read":
+    case "kernel_exec_target_content_identity":
     case "kernel_get_cwd":
     case "kernel_get_dirfd_path":
     case "kernel_get_fd_path":

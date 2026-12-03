@@ -5800,6 +5800,38 @@ pub extern "C" fn kernel_exec_target_size(owner_pid: u32, target: u32) -> i64 {
     }
 }
 
+/// Write the identity of the prepared byte observation. Zero means no proof,
+/// eight bytes carry a LE kernel-local file version, and 32 a portable archive key.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_target_content_identity(
+    owner_pid: u32, target: u32, out_ptr: usize, out_len: usize,
+) -> i32 {
+    if out_ptr == 0 || out_len < 32 || out_ptr.checked_add(32).is_none() {
+        return -(Errno::EFAULT as i32);
+    }
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get(owner_pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    use crate::exec_target::ExecContentIdentity;
+    let identity = match crate::exec_target::content_identity(proc, owner_pid, target) {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return 0,
+        Err(error) => return -(error as i32),
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, 32) };
+    match identity {
+        ExecContentIdentity::FileVersion(id) => {
+            out[..8].copy_from_slice(&id.get().to_le_bytes());
+            8
+        }
+        ExecContentIdentity::Archive(key) => {
+            out.copy_from_slice(&key);
+            32
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_exec_target_read(
     owner_pid: u32,

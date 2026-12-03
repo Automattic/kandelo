@@ -245,6 +245,7 @@ struct Inode {
     group_read_leases: u32,
     /// Bumped by every content mutation (see [`content_generation`]).
     content_gen: u64,
+    exec_content_id: Option<core::num::NonZeroU64>,
     synced_content_gen: u64,
     ino: u64,
     persistent_size: Option<u64>,
@@ -257,6 +258,11 @@ struct Inode {
 }
 
 impl Inode {
+    fn has_verified_deferred_bytes(&self) -> bool {
+        matches!(self.kind, InodeKind::BaseRegular { source: BaseSource::Host, .. })
+            && self.deferred_digest != crate::sdef::DIGEST_NONE
+    }
+
     fn new(kind: InodeKind, mode: u32, uid: u32, gid: u32, nlink: u32, ino: u64) -> Self {
         let (sec, nsec) = now();
         Inode {
@@ -276,6 +282,7 @@ impl Inode {
             map_pins: 0,
             group_read_leases: 0,
             content_gen: 0,
+            exec_content_id: None,
             synced_content_gen: 0,
             ino,
             persistent_size: None,
@@ -343,6 +350,7 @@ impl Inode {
     /// the content generation.
     fn touch_modified(&mut self) {
         self.content_gen = self.content_gen.wrapping_add(1);
+        self.exec_content_id = None;
         let (sec, nsec) = now();
         self.mtime_sec = sec;
         self.mtime_nsec = nsec;
@@ -507,8 +515,49 @@ struct ArchiveEntry {
     size: u64,
     raw: Option<Arc<Vec<u8>>>,
     directory: Option<Arc<Vec<crate::zip::ZipEntry>>>,
-    members: BTreeMap<Vec<u8>, Arc<Vec<u8>>>,
+    members: BTreeMap<Vec<u8>, DecodedArchiveMember>,
     _metadata: MetadataReservation<'static>,
+}
+
+#[derive(Clone)]
+struct DecodedArchiveMember {
+    bytes: Arc<Vec<u8>>,
+    identity: Option<VerifiedArchiveMember>,
+}
+
+/// The exact input to an archive decoder, independent of its URI and mount.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct VerifiedArchiveMember {
+    archive_digest: [u8; crate::sdef::DIGEST_LEN],
+    method: u16,
+    data_offset: u64,
+    packed_size: u64,
+    decoded_size: u64,
+}
+
+impl VerifiedArchiveMember {
+    fn new(
+        archive_digest: [u8; crate::sdef::DIGEST_LEN],
+        method: u16,
+        data_offset: u64,
+        packed_size: u64,
+        decoded_size: u64,
+    ) -> Option<Self> {
+        (archive_digest != crate::sdef::DIGEST_NONE).then_some(Self {
+            archive_digest, method, data_offset, packed_size, decoded_size,
+        })
+    }
+
+    pub(crate) fn cache_key(self) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(b"kandelo:decoded-archive-member:v1\0");
+        digest.update(self.archive_digest);
+        digest.update(self.method.to_le_bytes());
+        digest.update(self.data_offset.to_le_bytes());
+        digest.update(self.packed_size.to_le_bytes());
+        digest.update(self.decoded_size.to_le_bytes());
+        digest.finalize().into()
+    }
 }
 
 impl ArchiveEntry {
@@ -3149,8 +3198,14 @@ pub fn set_deferred_source(path: &[u8], uri: &[u8], digest: &[u8]) -> Result<(),
     ROOTFS.with(|state| {
         let root = state.mount_root()?;
         let idx = state.walk(root, &comps)?;
-        let inode = state.get_mut(idx).ok_or(Errno::ENOENT)?;
+        let inode = state.inodes.get_mut(idx as usize).and_then(Option::as_mut).ok_or(Errno::ENOENT)?;
         inode.deferred_uri = own_metadata(uri)?;
+        if inode.deferred_digest != digest {
+            inode.exec_content_id = None;
+            if let Some(kifs) = &mut state.kifs {
+                kifs.retire_exec_content_id(inode.ino);
+            }
+        }
         inode.deferred_digest = digest;
         Ok(())
     })
@@ -4666,6 +4721,7 @@ fn read_streamed_archive_member<F>(
     offset: u64,
     target: &mut [u8],
     byte_source: &mut F,
+    identity: Option<&mut Option<VerifiedArchiveMember>>,
 ) -> Result<usize, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
@@ -4699,6 +4755,12 @@ where
     };
     if reader.entry.uncompressed_size as u64 != expected_size { return Err(Errno::EIO); }
     let count = reader.read_at(&source, offset, target)?;
+    if let Some(identity) = identity {
+        *identity = VerifiedArchiveMember::new(
+            source.plan.digest, reader.entry.method, reader.data_start(),
+            u64::from(reader.entry.compressed_size), expected_size,
+        );
+    }
     ROOTFS.with(|state| {
         if state.archive_readers.len() == 2 { state.archive_readers.remove(0); }
         state.archive_readers.push((archive, reader));
@@ -4715,22 +4777,22 @@ fn ensure_archive_member<F>(
     source_path: &[u8],
     expected_size: u64,
     byte_source: &mut F,
-) -> Result<Arc<Vec<u8>>, Errno>
+) -> Result<DecodedArchiveMember, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
     enum Plan {
         /// Already inflated and cached: return this clone directly.
-        Member(Arc<Vec<u8>>),
+        Member(DecodedArchiveMember),
         /// Not yet inflated; `raw_present` says whether the whole-archive
         /// fetch has already happened for a previous member.
         NeedRaw { size: u64, raw_present: bool },
     }
     let plan = ROOTFS.with(|state| {
         let entry = state.archives.get(&archive_id).ok_or(Errno::ENOENT)?;
-        if let Some(bytes) = entry.members.get(source_path) {
-            if bytes.len() as u64 != expected_size { return Err(Errno::EIO); }
-            return Ok(Plan::Member(bytes.clone()));
+        if let Some(member) = entry.members.get(source_path) {
+            if member.bytes.len() as u64 != expected_size { return Err(Errno::EIO); }
+            return Ok(Plan::Member(member.clone()));
         }
         Ok(Plan::NeedRaw {
             size: entry.size,
@@ -4799,9 +4861,12 @@ where
         .with(|state| state.archives.get(&archive_id).and_then(|e| e.raw.clone()))
         .ok_or(Errno::ENOENT)?;
 
-    let decoded = if zstd_file {
-        let size = usize::try_from(expected_size).map_err(|_| Errno::EFBIG)?;
-        crate::zstd::decompress(&raw, size)?
+    let (decoded, identity) = if zstd_file {
+        let output_size = usize::try_from(expected_size).map_err(|_| Errno::EFBIG)?;
+        (
+            crate::zstd::decompress(&raw, output_size)?,
+            VerifiedArchiveMember::new(expected, crate::zip::METHOD_ZSTD, 0, size, expected_size),
+        )
     } else {
         let cached_directory =
             ROOTFS.with(|state| state.archives.get(&archive_id).and_then(|e| e.directory.clone()));
@@ -4825,20 +4890,25 @@ where
             .find(|e| e.name == source_path)
             .ok_or(Errno::ENOENT)?;
         if zip_entry.uncompressed_size as u64 != expected_size { return Err(Errno::EIO); }
-        crate::zip::extract(&raw, zip_entry)?
+        let (decoded, start) = crate::zip::extract_with_offset(&raw, zip_entry)?;
+        (
+            decoded,
+            VerifiedArchiveMember::new(expected, zip_entry.method, start as u64,
+                u64::from(zip_entry.compressed_size), expected_size),
+        )
     };
-    let bytes = Arc::new(decoded);
+    let member = DecodedArchiveMember { bytes: Arc::new(decoded), identity };
 
     ROOTFS.with(|state| {
         if let Some(entry) = state.archives.get_mut(&archive_id) {
             entry
                 .members
                 .entry(source_path.to_vec())
-                .or_insert_with(|| bytes.clone());
+                .or_insert_with(|| member.clone());
         }
     });
 
-    Ok(bytes)
+    Ok(member)
 }
 
 /// Materialize a base file's or lazy-archive member's bytes into a Rust-owned
@@ -4945,7 +5015,7 @@ where
             Ok(())
         }
         Base::LazyMember(archive_id, source_path, size) => {
-            let bytes = ensure_archive_member(archive_id, &source_path, size, byte_source)?;
+            let bytes = ensure_archive_member(archive_id, &source_path, size, byte_source)?.bytes;
             // The member's own digest covers the INFLATED bytes, which the
             // archive's cannot: that one covers the archive, and an archive
             // that hashes correctly can still be unpacked wrongly — a zip entry
@@ -5569,7 +5639,7 @@ where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
     if let VerifiedSource::Archive(archive, path) = &plan.source {
-        read_streamed_archive_member(*archive, path, plan.size, 0, &mut [], byte_source)?;
+        read_streamed_archive_member(*archive, path, plan.size, 0, &mut [], byte_source, None)?;
     }
     Ok(())
 }
@@ -5595,7 +5665,7 @@ where
                 fetch_at(&mut *byte_source, uri, plan.size, position, destination)?
             }
             VerifiedSource::Archive(archive, path) => {
-                read_streamed_archive_member(*archive, path, plan.size, position, destination, byte_source)?
+                read_streamed_archive_member(*archive, path, plan.size, position, destination, byte_source, None)?
             }
         };
         if count == 0 || count > destination.len() {
@@ -5816,7 +5886,20 @@ pub fn read<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    read_file_bytes(handle, offset, buf, false, byte_source)
+    read_file_bytes(handle, offset, buf, false, byte_source, None)
+}
+
+pub(crate) fn read_for_exec<F>(
+    handle: i64,
+    offset: i64,
+    buf: &mut [u8],
+    byte_source: F,
+    identity: Option<&mut Option<VerifiedArchiveMember>>,
+) -> Result<usize, Errno>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
+    read_file_bytes(handle, offset, buf, false, byte_source, identity)
 }
 
 fn read_file_bytes<F>(
@@ -5825,6 +5908,7 @@ fn read_file_bytes<F>(
     buf: &mut [u8],
     stream_archives: bool,
     mut byte_source: F,
+    identity: Option<&mut Option<VerifiedArchiveMember>>,
 ) -> Result<usize, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
@@ -5939,20 +6023,23 @@ where
             if start >= size {
                 return Ok(0);
             }
-            let bytes = if stream_archives || positioned_reads_enabled() {
+            let member = if stream_archives || positioned_reads_enabled() {
                 let cached = ROOTFS.with(|state| {
                     state.archives.get(&archive_id)?.members.get(&source_path).cloned()
                 });
                 match cached {
-                    Some(bytes) => bytes,
+                    Some(member) => member,
                     None => {
                         let length = buf.len().min((size - start) as usize);
-                        return read_streamed_archive_member(archive_id, &source_path, size, start, &mut buf[..length], &mut byte_source);
+                        return read_streamed_archive_member(
+                            archive_id, &source_path, size, start, &mut buf[..length], &mut byte_source, identity,
+                        );
                     }
                 }
             } else {
                 ensure_archive_member(archive_id, &source_path, size, &mut byte_source)?
             };
+            let bytes = &member.bytes;
             // Defensive: clamp to the member's actual decoded length too, in
             // case it ever disagrees with the manifest-declared `size`.
             let avail = core::cmp::min(size, bytes.len() as u64);
@@ -5962,6 +6049,9 @@ where
             let start_us = start as usize;
             let n = core::cmp::min(buf.len() as u64, avail - start) as usize;
             buf[..n].copy_from_slice(&bytes[start_us..start_us + n]);
+            if let Some(identity) = identity {
+                *identity = member.identity;
+            }
             Ok(n)
         }
     }
@@ -6034,7 +6124,7 @@ where
         Plan::Ready => Ok(()),
         Plan::Lazy(archive_id, source_path, size) => {
             if positioned_reads_enabled() {
-                return read_streamed_archive_member(archive_id, &source_path, size, 0, &mut [], &mut byte_source).map(|_| ());
+                return read_streamed_archive_member(archive_id, &source_path, size, 0, &mut [], &mut byte_source, None).map(|_| ());
             }
             ensure_archive_member(archive_id, &source_path, size, &mut byte_source).map(|_| ())
         }
@@ -6162,7 +6252,7 @@ where
     let handle = open(&resolved, O_RDONLY, 0, 0, 0)?;
     // Inspection can walk an entire image, including many lazy archives.
     // Keep archive reads bounded even when the inspected image has no journal.
-    let result = read_file_bytes(handle, offset, buf, true, byte_source);
+    let result = read_file_bytes(handle, offset, buf, true, byte_source, None);
     release_handle(handle);
     result
 }
@@ -6346,6 +6436,27 @@ pub fn unpin_mapping(handle: i64) -> bool {
 pub fn content_generation(handle: i64) -> Result<u64, Errno> {
     let idx = file_handle_to_inode(handle)?;
     ROOTFS.with(|state| Ok(state.get(idx).ok_or(Errno::EBADF)?.content_gen))
+}
+
+pub(crate) fn exec_content_id(handle: i64) -> Option<core::num::NonZeroU64> {
+    let index = file_handle_to_inode(handle).ok()?;
+    ROOTFS.with(|state| {
+        let inode = state.inodes.get_mut(index as usize)?.as_mut()?;
+        if let Some(kifs) = &mut state.kifs {
+            return kifs.exec_content_id(inode);
+        }
+        // A verified standalone lazy file keeps its version when it becomes
+        // resident. A length-only deferred read cannot attest stable bytes.
+        if !matches!(inode.kind, InodeKind::Regular(_) | InodeKind::PersistentRegular |
+            InodeKind::BaseRegular { source: BaseSource::Image, .. }) && !inode.has_verified_deferred_bytes()
+        {
+            return None;
+        }
+        if inode.exec_content_id.is_none() {
+            inode.exec_content_id = crate::exec_target::allocate_exec_content_id();
+        }
+        inode.exec_content_id
+    })
 }
 
 /// Whether a rootfs handle still names a live backing (trust-boundary check).
@@ -8346,13 +8457,20 @@ pub fn set_archive_source(archive_id: u32, uri: &[u8], digest: &[u8]) -> Result<
         return Err(Errno::EINVAL);
     }
     let digest = crate::sdef::digest_from(digest)?;
-    ROOTFS.with(|state| match state.archives.get_mut(&archive_id) {
-        Some(entry) => {
-            entry.uri = own_metadata(uri)?;
-            entry.digest = digest;
-            Ok(())
+    ROOTFS.with(|state| {
+        let entry = state.archives.get(&archive_id).ok_or(Errno::ENOENT)?;
+        if entry.uri.as_slice() == uri && entry.digest == digest {
+            return Ok(());
         }
-        None => Err(Errno::ENOENT),
+        let next_uri = own_metadata(uri)?;
+        let old_uri = entry.uri.to_vec();
+        // The raw bytes and decoded members were proved against the previous
+        // descriptor. Discard them before publishing the new descriptor.
+        state.invalidate_verified_uri(&old_uri);
+        let entry = state.archives.get_mut(&archive_id).ok_or(Errno::ENOENT)?;
+        entry.uri = next_uri;
+        entry.digest = digest;
+        Ok(())
     })
 }
 
@@ -10916,6 +11034,38 @@ mod tests {
     }
 
     #[test]
+    fn verified_archive_exec_key_is_identical_for_buffered_and_streamed_reads() {
+        let _guard = TestGuard::acquire();
+        build_lazy_tree();
+        let (mut source, _) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
+        let handle = open(b"/lazy/f", O_RDONLY, 0, 0, 0).unwrap();
+        let mut decoded = [0; 4096];
+        let mut identity = None;
+        assert_eq!(read_for_exec(handle, 0, &mut decoded, &mut source, Some(&mut identity)), Ok(4096));
+        assert!(identity.is_none(), "a length check alone cannot attest the archive");
+
+        // Replace the descriptor after a length-only read warmed the cache.
+        // The portable key must be earned from a fresh authenticated fetch.
+        let expected = crate::sdef::digest_of(TINY_ZIP);
+        set_archive_source(7, &archive_uri(7), &[1; 32]).unwrap();
+        assert_eq!(read_for_exec(handle, 0, &mut decoded, &mut source, Some(&mut identity)), Err(Errno::EIO));
+        assert!(identity.is_none());
+        set_archive_source(7, &archive_uri(7), &expected).unwrap();
+        assert_eq!(read_for_exec(handle, 0, &mut decoded, &mut source, Some(&mut identity)), Ok(4096));
+        let buffered_key = identity.unwrap().cache_key();
+        assert_ne!(buffered_key, crate::sdef::digest_of(&decoded));
+
+        let mut streamed = [0; 4096];
+        let mut streamed_identity = None;
+        assert_eq!(read_streamed_archive_member(
+            7, b"bin/big.txt", 4096, 0, &mut streamed, &mut source, Some(&mut streamed_identity),
+        ), Ok(4096));
+        assert_eq!(streamed, decoded);
+        assert_eq!(streamed_identity.unwrap().cache_key(), buffered_key);
+        assert!(release_handle(handle));
+    }
+
+    #[test]
     fn owns_path_excludes_tmpfs_scratch_and_relative() {
         assert!(owns_path(b"/usr/bin/ls"));
         assert!(owns_path(b"/"));
@@ -12147,6 +12297,50 @@ mod tests {
         }
         set_enabled(true);
         assert_eq!(supports_stat_certification(), standalone);
+    }
+
+    #[test]
+    fn kifs_exec_content_identity_survives_reopen_and_changes_on_rewrite() {
+        let _guard = TestGuard::acquire();
+        mount_namespace_test_root(true);
+        let handle = open(b"/program", O_CREAT | O_RDWR, 0o755, 0, 0).unwrap();
+        assert_eq!(write(handle, 0, b"first", no_bytes()), Ok(5));
+        let first = exec_content_id(handle).unwrap();
+        link(b"/program", b"/alias").unwrap();
+        assert!(release_handle(handle));
+
+        let handle = open(b"/alias", O_RDWR, 0, 0, 0).unwrap();
+        assert_eq!(exec_content_id(handle), Some(first));
+        assert_eq!(write(handle, 0, b"after", no_bytes()), Ok(5));
+        let rewritten = exec_content_id(handle).unwrap();
+        assert_ne!(rewritten, first);
+        assert!(release_handle(handle));
+
+        let truncated = open(b"/program", O_TRUNC | O_RDWR, 0, 0, 0).unwrap();
+        assert_ne!(exec_content_id(truncated).unwrap(), rewritten);
+        assert!(release_handle(truncated));
+    }
+
+    #[test]
+    fn verified_deferred_file_version_survives_materialization_and_retires_on_digest_change() {
+        let _guard = TestGuard::acquire();
+        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        insert_base_file(b"/program", 7, 3, 0o755, 0, 0, 2).unwrap();
+        let uri = blob_uri(7);
+        let handle = open(b"/program", O_RDONLY, 0, 0, 0).unwrap();
+        assert_eq!(exec_content_id(handle), None);
+        set_deferred_source(b"/program", &uri, &crate::sdef::digest_of(b"bad")).unwrap();
+        let old = exec_content_id(handle).unwrap();
+        set_deferred_source(b"/program", &uri, &crate::sdef::digest_of(b"abc")).unwrap();
+        let verified = exec_content_id(handle).unwrap();
+        assert_ne!(verified, old);
+
+        let (mut source, _) = make_byte_source(alloc::vec![(7, b"abc".to_vec())], Vec::new());
+        let mut bytes = [0; 3];
+        assert_eq!(read(handle, 0, &mut bytes, &mut source), Ok(3));
+        assert_eq!(&bytes, b"abc");
+        assert_eq!(exec_content_id(handle), Some(verified));
+        assert!(release_handle(handle));
     }
 
     #[cfg(feature = "vfs-events")]
