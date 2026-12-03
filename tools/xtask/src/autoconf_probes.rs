@@ -631,12 +631,28 @@ fn render_block(merged: &BTreeMap<String, BTreeMap<Arch, String>>) -> String {
          # Kandelo with `scripts/autoconf-probes.sh update` (sdk/autoconf-probes.toml).\n\
          # Run `scripts/autoconf-probes.sh check` after a kernel or libc change.\n",
     );
-    if !only32.is_empty() || !only64.is_empty() {
-        block.push_str("if [ \"${WASM_POSIX_TARGET_ARCH:-wasm32}\" = \"wasm64\" ]; then\n");
-        block.push_str(&indent(&only64));
-        block.push_str("else\n");
-        block.push_str(&indent(&only32));
-        block.push_str("fi\n");
+    // A shell branch may not be empty, so a target with no values of its
+    // own gets no branch.
+    let arch_test = |op: &str| format!("if [ \"${{WASM_POSIX_TARGET_ARCH:-wasm32}}\" {op} \"wasm64\" ]; then\n");
+    match (only32.is_empty(), only64.is_empty()) {
+        (true, true) => {}
+        (false, false) => {
+            block.push_str(&arch_test("="));
+            block.push_str(&indent(&only64));
+            block.push_str("else\n");
+            block.push_str(&indent(&only32));
+            block.push_str("fi\n");
+        }
+        (true, false) => {
+            block.push_str(&arch_test("="));
+            block.push_str(&indent(&only64));
+            block.push_str("fi\n");
+        }
+        (false, true) => {
+            block.push_str(&arch_test("!="));
+            block.push_str(&indent(&only32));
+            block.push_str("fi\n");
+        }
     }
     block.push_str(&common);
     block.push_str(BLOCK_END);
@@ -1001,6 +1017,24 @@ fi
         assert!(merged(&results, &listed).unwrap().values.is_empty());
         let agreeing = vec![Measurement { package: "a".into(), arch: Arch::Wasm32, values: BTreeMap::from([("v".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() }];
         assert!(merged(&agreeing, &listed).unwrap_err().contains("remove it from sdk/autoconf-probes.toml"));
+    }
+
+    #[test]
+    fn rendered_block_has_no_empty_shell_branch() {
+        let per_arch = |pairs: &[(Arch, &str)]| -> BTreeMap<Arch, String> {
+            pairs.iter().map(|(a, v)| (*a, v.to_string())).collect()
+        };
+        let only64 = BTreeMap::from([("v".to_string(), per_arch(&[(Arch::Wasm64, "yes")]))]);
+        let block = render_block(&only64);
+        assert!(block.contains("= \"wasm64\" ]; then\n    v=${v=yes}\nfi\n"), "{block}");
+        assert!(!block.contains("else"));
+        let only32 = BTreeMap::from([("v".to_string(), per_arch(&[(Arch::Wasm32, "no")]))]);
+        let block = render_block(&only32);
+        assert!(block.contains("!= \"wasm64\" ]; then\n    v=${v=no}\nfi\n"), "{block}");
+        for block in [render_block(&only64), render_block(&only32)] {
+            let status = Command::new("sh").arg("-n").arg("-c").arg(&block).status().unwrap();
+            assert!(status.success(), "{block}");
+        }
     }
 
     #[test]

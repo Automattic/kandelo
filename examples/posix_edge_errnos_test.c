@@ -82,14 +82,17 @@ int main(void)
         failures++;
     }
 
-    /* getgroups: a negative size is smaller than any count. Known wasm32 gap:
-     * the channel transport declares the count a size_t, so -1 arrives as a
-     * huge buffer and is clamped to NGROUPS_MAX entries (posix-status.md). */
-    if (sizeof(void *) == 8) {
-        errno = 0;
-        expect_errno(getgroups(-1, groups), EINVAL, "getgroups(-1)");
-    } else {
-        (void)groups;
+    /* getgroups: a negative size is smaller than any count (POSIX). A
+     * count larger than NGROUPS_MAX is valid and needs no larger buffer. */
+    errno = 0;
+    expect_errno(getgroups(-1, groups), EINVAL, "getgroups(-1)");
+    {
+        int count = getgroups(0, NULL);
+        int large = getgroups(1000, groups);
+        if (count < 0 || large != count) {
+            printf("FAIL: getgroups(1000) = %d, getgroups(0) = %d\n", large, count);
+            failures++;
+        }
     }
 
     /* futimens on a value that is not a descriptor is EBADF (POSIX). */

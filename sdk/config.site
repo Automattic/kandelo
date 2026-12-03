@@ -35,9 +35,6 @@
 if [ "${WASM_POSIX_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
     ac_cv_func_calloc_0_nonnull=${ac_cv_func_calloc_0_nonnull=yes}
     gl_cv_func_calloc_0_nonnull=${gl_cv_func_calloc_0_nonnull=yes}
-    gl_cv_func_getgroups_works=${gl_cv_func_getgroups_works=yes}
-else
-    gl_cv_func_getgroups_works=${gl_cv_func_getgroups_works=no}
 fi
 M4_cv_func_rename_open_file_works=${M4_cv_func_rename_open_file_works=yes}
 ac_cv_c_bigendian=${ac_cv_c_bigendian=no}
@@ -114,6 +111,7 @@ gl_cv_func_futimens_works=${gl_cv_func_futimens_works=yes}
 gl_cv_func_getcwd_null=${gl_cv_func_getcwd_null=yes}
 gl_cv_func_getcwd_succeeds_beyond_4k=${gl_cv_func_getcwd_succeeds_beyond_4k=no}
 gl_cv_func_getdtablesize_works=${gl_cv_func_getdtablesize_works=yes}
+gl_cv_func_getgroups_works=${gl_cv_func_getgroups_works=yes}
 gl_cv_func_getopt_posix=${gl_cv_func_getopt_posix=no}
 gl_cv_func_isfinitel_works=${gl_cv_func_isfinitel_works=yes}
 gl_cv_func_isinfl_works=${gl_cv_func_isinfl_works=yes}

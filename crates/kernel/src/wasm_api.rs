@@ -7892,12 +7892,17 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         ), // SYS_GETRESGID
         135 => {
             let size = process_size_u32!(0);
-            let list_pointer = if size == 0 {
-                core::ptr::null_mut()
+            let (list_pointer, capacity) = if size == 0 {
+                (core::ptr::null_mut(), 0)
             } else {
-                channel_mut_ptr!(1, u32)
+                // The host lends at most NGROUPS_MAX entries and forwards the
+                // caller's count unchanged (see `descriptor_size`).
+                match validated_scratch.len(1) {
+                    Ok(capacity) => (channel_mut_ptr!(1, u32), capacity as u32),
+                    Err(error) => return -(error as i32),
+                }
             };
-            kernel_getgroups(size, list_pointer)
+            getgroups_into(size, list_pointer, capacity)
         } // SYS_GETGROUPS
         136 => kernel_setgroups(process_size_u32!(0), channel_const_ptr!(1, u32)), // SYS_SETGROUPS
 
@@ -12683,18 +12688,27 @@ fn validate_getgroups_destination(size: u32, list_ptr: *mut u32) -> Result<(), E
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_getgroups(size: u32, list_ptr: *mut u32) -> i32 {
+    // WHY: a direct caller lends size * sizeof(gid_t), bounded to
+    // NGROUPS_MAX entries (no list is longer).
+    getgroups_into(
+        size,
+        list_ptr,
+        size.min(crate::credentials::NGROUPS_MAX as u32) * size_of::<u32>() as u32,
+    )
+}
+
+/// getgroups with the caller's count and the bytes actually lent at
+/// `list_ptr`. A count-only query never names or inspects a destination.
+fn getgroups_into(size: u32, list_ptr: *mut u32, capacity: u32) -> i32 {
     if let Err(error) = validate_getgroups_destination(size, list_ptr) {
         return -(error as i32);
     }
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let result = match syscalls::sys_getgroups(proc, size) {
-        // WHY: the host lends size * sizeof(gid_t), bounded to NGROUPS_MAX
-        // entries (no list is longer). Count-only queries never name or
-        // inspect a destination.
         Ok(groups) => match syscalls::copy_getgroups_to_destination(
             size,
             list_ptr,
-            size.min(crate::credentials::NGROUPS_MAX as u32) * size_of::<u32>() as u32,
+            capacity,
             groups,
         ) {
             Ok(count) => count as i32,
