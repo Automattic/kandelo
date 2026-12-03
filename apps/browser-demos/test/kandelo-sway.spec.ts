@@ -9,6 +9,7 @@ import { configureNewComputer, bootStoredComputer } from "./support/computer-lib
 import { runTerminalCommand } from "./support/terminal-command";
 import { waitForSwayFootPrompt } from "./support/sway-foot-prompt";
 import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
+import { attachProcs } from "./support/procs-evidence";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
@@ -240,12 +241,17 @@ async function workspaceEvidence(page: Page, file: string, focused: string) {
   }).first();
   await row("tmp/").click();
   const preview = page.locator("pre").filter({ hasText: /^\s*\[[\s\S]*\]\s*$/ });
-  await expect.poll(async () => {
-    await page.getByRole("button", { name: "refresh", exact: true }).click();
-    if (await row(file).count() !== 1) return false;
-    await row(file).click();
-    return preview.isVisible();
-  }, { timeout: 60_000, intervals: [500, 1_000] }).toBe(true);
+  try {
+    await expect.poll(async () => {
+      await page.getByRole("button", { name: "refresh", exact: true }).click();
+      if (await row(file).count() !== 1) return false;
+      await row(file).click();
+      return preview.isVisible();
+    }, { timeout: 60_000, intervals: [500, 1_000] }).toBe(true);
+  } catch (error) {
+    await attachProcs(page, `${file}-procs.txt`);
+    throw error;
+  }
   const text = await preview.innerText();
   await test.info().attach(file, { body: text, contentType: "application/json" });
   const workspaces = JSON.parse(text) as { name: string; focused: boolean; visible: boolean }[];

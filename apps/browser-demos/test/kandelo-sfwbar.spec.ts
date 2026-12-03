@@ -6,6 +6,7 @@ import { setInternalsOpen } from "./support/dock";
 import { footFrame, type Rect } from "./support/labwc-frame";
 import { typePhysicalText } from "./support/physical-typing";
 import { runTerminalCommand } from "./support/terminal-command";
+import { attachProcs } from "./support/procs-evidence";
 
 // Every normal runner project exercises its real renderer without taking
 // desktop focus. Worker-scoped headless belongs at file scope.
@@ -525,7 +526,13 @@ async function workspaceRoundTrip(page: Page, initial: Paint) {
     await typePhysicalText(page, snapshotFunction + "sfw_snap before && "
       + "swaymsg -r 'workspace 2' > /tmp/sfwbar-switch.raw && "
       + "sfw_snap on2; " + report("on2"), { delay: 20 });
-    const [before, on2] = await readEvidence("on2");
+    // The desktop as the line was typed, and the processes if its files
+    // never appear (slice 7 Task 3c, the intermittent workspace file).
+    await test.info().attach("sfwbar-on2-desktop.png", { body: await page.screenshot(), contentType: "image/png" });
+    const [before, on2] = await readEvidence("on2").catch(async (error: unknown) => {
+      await attachProcs(page, "sfwbar-on2-procs.txt");
+      throw error;
+    });
     expect(before.phase).toBe("before"); expect(on2.phase).toBe("on2");
     focusedWorkspace(before, "1"); focusedWorkspace(on2, "2");
     expect(before.windows).toHaveLength(1);
