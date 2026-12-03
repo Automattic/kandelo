@@ -29,7 +29,7 @@ concurrency:
 jobs:
   self-check:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,16 +37,12 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-nix
       - run: |
-          # The loop expands in the Bash process inside the dev shell.
-          # shellcheck disable=SC2016
-          scripts/dev-shell.sh bash -e -c '
-            actionlint .github/workflows/daily-develop-promotion.yml
-            bash scripts/test-daily-promotion-ref.sh
-            python3 scripts/test-publish-daily-web-release.py
-            for script in scripts/*daily-promotion-ref.sh scripts/ci-daily-validation.sh scripts/*-daily-*-release.sh; do
-              bash -n "$script"
-            done
-          '
+          bash scripts/ci-pr-check.sh workflow .github/workflows/daily-develop-promotion.yml
+          bash scripts/test-daily-promotion-ref.sh
+          python3 scripts/test-publish-daily-web-release.py
+          for script in scripts/*daily-promotion-ref.sh scripts/ci-daily-validation.sh scripts/*-daily-*-release.sh; do
+            bash -n "$script"
+          done
 
   capture:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

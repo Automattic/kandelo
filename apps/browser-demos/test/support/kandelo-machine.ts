@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type FrameLocator, type Page } from "../../playwright-test";
 import { parseGalleryRoster } from "../../../../web-libs/kandelo-session/src/gallery-roster";
+import { validateVfsAssetGroupManifest } from "../../../../web-libs/kandelo-session/src/vfs-asset-group";
 import { readLocalSupportedSet } from "../../../../scripts/local-supported-set.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -82,6 +83,24 @@ async function resolveVfsImageUrl(
   page: Page,
   productId: string,
 ): Promise<string> {
+  if (process.env.KANDELO_PLAYWRIGHT_SERVE_DIST === "1") {
+    // The sealed build serves its manifest, with no Vite source routes.
+    const manifestUrl = new URL(
+      "vfs-groups/release-1/manifest.json",
+      test.info().project.use.baseURL,
+    );
+    const response = await page.request.get(manifestUrl.href);
+    if (!response.ok()) {
+      throw new Error(`Could not read the built VFS manifest (HTTP ${response.status()})`);
+    }
+    const manifest = validateVfsAssetGroupManifest(await response.json());
+    const product = manifest.products.find((entry) => entry.id === productId);
+    if (product === undefined) {
+      throw new Error(`The built VFS manifest is missing product ${productId}`);
+    }
+    return new URL(product.image.path, manifestUrl).href;
+  }
+
   // Resolve on a throwaway page so the caller's page keeps a clean history:
   // several specs assert first-load behavior (the service worker's one-time
   // takeover reload, for instance) on the page they navigate themselves.
