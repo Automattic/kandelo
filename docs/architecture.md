@@ -9106,8 +9106,13 @@ and `ImageBitmap` effects only.
   that would have waited for it, `$?` in that after-exit shell is not the
   program's status; the boot log reports it instead (`<command> exited
   with status N`), from the status the kernel gave at the process's exit,
-  which `startMachineProgram` resolves with under `untilExit`. A dock action on the machine terminal
-  stops the display's owner and starts its command that way, ending the
+  which `startMachineProgram` resolves with under `untilExit`, without
+  waiting for the after-exit prompt (a session longer than that wait's
+  300 s still reports). The command is written as `exec <command> || exit
+  $?`: an interactive shell prints a failed exec's error and a new prompt
+  instead of exiting, so the shell exits with exec's status (127, 126) and
+  the kernel's report covers that failure too. A dock action on the
+  machine terminal stops the display's owner and starts its command that way, ending the
   shell left there if the program had already exited. Every other KMS
   launch is grouped too (`launchBackendOnMachine`: Activities, package
   sessions and `kandelo-page-terminal --display=kms` requests, each in a

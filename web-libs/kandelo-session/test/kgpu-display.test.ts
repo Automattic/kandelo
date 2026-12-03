@@ -41,9 +41,9 @@ const withRuntime = (runtime: unknown): KandeloDemoConfig =>
 
 describe("machine_program_exec_command", () => {
   it("puts a command's leading assignments before exec", () => {
-    expect(execShellCommand("/usr/bin/freeciv-play")).toBe("exec /usr/bin/freeciv-play");
+    expect(execShellCommand("/usr/bin/freeciv-play")).toBe("exec /usr/bin/freeciv-play || exit $?");
     expect(execShellCommand("A=1 B=/tmp/x /usr/bin/sway -c /etc/sway/config"))
-      .toBe("A=1 B=/tmp/x exec /usr/bin/sway -c /etc/sway/config");
+      .toBe("A=1 B=/tmp/x exec /usr/bin/sway -c /etc/sway/config || exit $?");
     expect(() => execShellCommand("A='x y' /usr/bin/sway")).toThrow("plain NAME=value");
     expect(() => execShellCommand("A=1")).toThrow();
   });
@@ -339,7 +339,7 @@ describe("display_launches_are_grouped", () => {
     host.setTerminalSessionPolicy(policy);
     await host.startMachineProgram("LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp /usr/bin/cage -- /usr/bin/foot",
       { executionBackend: "memory-group" });
-    expect(writes()).toContain("LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp exec /usr/bin/cage -- /usr/bin/foot\n");
+    expect(writes()).toContain("LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp exec /usr/bin/cage -- /usr/bin/foot || exit $?\n");
     close();
   });
 
@@ -358,7 +358,7 @@ describe("display_launches_are_grouped", () => {
     // which execs the command: no shell stays behind the program.
     expect(spawnFromVfs).toHaveBeenCalledTimes(1);
     expect(spawnFromVfs.mock.calls[0]![2]).toMatchObject({ executionBackend: "memory-group" });
-    expect(writes()).toContain("exec /usr/bin/freeciv-play\n");
+    expect(writes()).toContain("exec /usr/bin/freeciv-play || exit $?\n");
     expect(host.terminalExecutionBackend()).toBe("memory-group");
     // The program exits: the terminal's next process is an ordinary shell.
     exits[0]!(0);
@@ -375,20 +375,21 @@ describe("display_launches_are_grouped", () => {
     expect(spawnFromVfs).toHaveBeenCalledTimes(4);
     expect(spawnFromVfs.mock.calls[3]![2]).toMatchObject({ executionBackend: "memory-group" });
     expect(host.terminalExecutionBackend()).toBe("memory-group");
-    expect(writes()).toContain("exec /usr/bin/scummvm-static-play mystery-house\n");
+    expect(writes()).toContain("exec /usr/bin/scummvm-static-play mystery-house || exit $?\n");
     exits[1]!(143);
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(spawnFromVfs).toHaveBeenCalledTimes(4);
-    // With untilExit it resolves only once the program has exited and the
-    // ordinary shell after it is at its prompt (the boot log's "exited").
+    // With untilExit it resolves once the program has exited (the boot
+    // log's "exited"), from the kernel's report alone (review I1).
     let exited = false;
     const boot = host.startMachineProgram("/usr/bin/sdl2", { executionBackend: "memory-group", untilExit: true })
       .then(() => { exited = true; });
-    await vi.waitFor(() => expect(writes()).toContain("exec /usr/bin/sdl2\n"));
+    await vi.waitFor(() => expect(writes()).toContain("exec /usr/bin/sdl2 || exit $?\n"));
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(exited).toBe(false);
     exits[4]!(0);
     await boot;
+    await vi.waitFor(() => expect(spawnFromVfs).toHaveBeenCalledTimes(6));
     expect(spawnFromVfs.mock.calls[5]![2]).not.toMatchObject({ executionBackend: "memory-group" });
     // An Activity or a --display=kms request still asks for its own
     // grouped terminal.
@@ -410,15 +411,54 @@ describe("display_launches_are_grouped", () => {
       const start = host.startMachineProgram("/usr/bin/cage -- /usr/bin/foot",
         { executionBackend: "memory-group", untilExit: true });
       await vi.waitFor(() => expect(spawnFromVfs).toHaveBeenCalledTimes(index + 1));
-      await vi.waitFor(() => expect(writes().split("exec /usr/bin/cage -- /usr/bin/foot\n").length - 1).toBe(index / 2 + 1));
+      await vi.waitFor(() => expect(writes().split("exec /usr/bin/cage -- /usr/bin/foot || exit $?\n").length - 1).toBe(index / 2 + 1));
       // The next start ends the after-exit shell (143); that status belongs
       // to the shell and is never this start's.
       exits[index]!(status);
       await expect(start).resolves.toBe(status);
+      // The after-exit shell follows the report; the next start ends it.
+      await vi.waitFor(() => expect(spawnFromVfs).toHaveBeenCalledTimes(index + 2));
     }
     // Without untilExit nothing is waited for or reported.
     await expect(host.startMachineProgram("/usr/bin/cage", { executionBackend: "memory-group" })).resolves.toBeUndefined();
     close();
+  });
+
+  // Slice 7 Task 3 review I1: an interactive bash does not exit when exec
+  // fails; it prints the error and a new prompt. The command ends the
+  // shell with exec's status instead, and that status is the report.
+  it("reports a failed exec's status, which ends the shell", async () => {
+    const policy = terminalPolicy();
+    applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms", "kgpu-display"] }, true);
+    const { host, exits, writes, close } = displayMachineHost();
+    host.setTerminalSessionPolicy(policy);
+    const start = host.startMachineProgram("A=1 /usr/bin/missing", { executionBackend: "memory-group", untilExit: true });
+    await vi.waitFor(() => expect(writes()).toContain("A=1 exec /usr/bin/missing || exit $?\n"));
+    // bash: "exec: /usr/bin/missing: not found", then `exit 127`.
+    exits[0]!(127);
+    await expect(start).resolves.toBe(127);
+    close();
+  });
+
+  // Review I1: the prompt wait times out after 300 s; a desktop session
+  // lasts longer, and its exit status is still reported when it ends.
+  it("reports the status of a program that runs past the prompt timeout", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const policy = terminalPolicy();
+      applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms", "kgpu-display"] }, true);
+      const { host, exits, writes, close } = displayMachineHost();
+      host.setTerminalSessionPolicy(policy);
+      let settled: unknown = "pending";
+      const start = host.startMachineProgram("/usr/bin/sway", { executionBackend: "memory-group", untilExit: true });
+      void start.then(status => { settled = status; }, error => { settled = error; });
+      await vi.waitFor(() => expect(writes()).toContain("exec /usr/bin/sway"));
+      await vi.advanceTimersByTimeAsync(301_000);
+      expect(settled).toBe("pending");
+      exits[0]!(0);
+      await expect(start).resolves.toBe(0);
+      close();
+    } finally { vi.useRealTimers(); }
   });
 
   it("starts every terminal grouped on a memory-group desktop", async () => {

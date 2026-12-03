@@ -1556,6 +1556,13 @@ const NOT_IMPLEMENTED = (m: string) =>
  * `NAME=value` words are moved; one with quoting or expansion is refused
  * rather than split wrongly (slice 7 Task 3: the desktops' commands, once
  * they became kgpu display machines, which start their command this way).
+ *
+ * `|| exit $?` ends the shell when exec fails (slice 7 Task 3 review I1):
+ * an interactive bash prints the error and a new prompt instead of
+ * exiting, so the terminal process would live on, the kernel would report
+ * no exit, and the failure would show nowhere but the terminal. Exiting
+ * with exec's status (127 not found, 126 not executable) makes the
+ * kernel's report of that process the failure's report.
  */
 export function execShellCommand(command: string): string {
   const match = /^((?:[A-Za-z_][A-Za-z0-9_]*=[^\s'"\\$`]*\s+)*)(.*)$/s.exec(command.trim())!;
@@ -1564,7 +1571,7 @@ export function execShellCommand(command: string): string {
   if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest)) {
     throw new Error("LiveKernelHost.startMachineProgram: a leading assignment must be a plain NAME=value word");
   }
-  return `${assignments}exec ${rest}`;
+  return `${assignments}exec ${rest} || exit $?`;
 }
 
 export class LiveKernelHost implements KernelHost {
@@ -2041,9 +2048,15 @@ export class LiveKernelHost implements KernelHost {
     await freshPrompt;
     // The login shell runs the command with exec: the program replaces it.
     const { completion } = await this.startShellCommand(execShellCommand(command), opts.beforeWrite);
+    // The prompt wait only orders later commands on this terminal (the
+    // after-exit shell's first prompt). It times out for a program that
+    // runs longer than its 300 s, and never resolves when a failed exec
+    // ends the shell, so the exit status must not wait on it (slice 7 Task
+    // 3 review I1): the status is the kernel's report of the terminal
+    // process that ran the command, and nothing else.
+    void completion.catch(() => {});
     if (!opts.untilExit) return undefined;
-    const [status] = await Promise.all([programExit!, completion]);
-    return status;
+    return programExit!;
   }
 
   injectPtyOutput(path: string, text: string): boolean {
