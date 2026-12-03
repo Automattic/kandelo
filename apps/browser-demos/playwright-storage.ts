@@ -1,7 +1,6 @@
 import type { LaunchOptions } from "@playwright/test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -55,10 +54,63 @@ export function ownedBrowserStorageRoot(): string | undefined {
   return owner.pid === process.pid ? root : undefined;
 }
 
-export async function removeBrowserStorageRoot(root: string): Promise<void> {
+export async function removeBrowserStorageRoot(root: string): Promise<string[]> {
   if (root !== ownedBrowserStorageRoot()) throw new Error("Cannot remove another runner's browser storage");
-  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   delete process.env[storageKey];
+  return removeTreeBestEffort(root);
+}
+
+/**
+ * Remove `path` entry by entry and return the paths the OS refused, with
+ * every other entry gone. WHY: on macOS a browser profile's empty
+ * Documents, Downloads and Library folders carry com.apple.provenance and
+ * com.apple.quarantine, and rmdir answers EACCES for them. A recursive rm
+ * stops at the first refusal, which left whole run trees (the Vite
+ * source-only copy alone is about 600 MB) behind. Symbolic links are
+ * removed, never followed.
+ */
+export function removeTreeBestEffort(path: string): string[] {
+  const refused: string[] = [];
+  const visit = (entry: string): boolean => {
+    let stat;
+    try {
+      stat = lstatSync(entry);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      refused.push(entry);
+      return false;
+    }
+    if (stat.isDirectory()) {
+      let names: string[] = [];
+      try {
+        names = readdirSync(entry);
+      } catch {
+        refused.push(entry);
+        return false;
+      }
+      let empty = true;
+      for (const name of names) empty = visit(join(entry, name)) && empty;
+      if (!empty) return false;
+      try {
+        rmdirSync(entry);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+        refused.push(entry);
+        return false;
+      }
+    }
+    try {
+      unlinkSync(entry);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      refused.push(entry);
+      return false;
+    }
+  };
+  visit(path);
+  return refused;
 }
 
 export function webkitTemporaryDirectory(): string | undefined {

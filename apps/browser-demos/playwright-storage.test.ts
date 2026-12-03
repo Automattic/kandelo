@@ -3,8 +3,9 @@ import { linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { browserStorageHome, ownedBrowserStorageRoot, removeBrowserStorageRoot,
-  removeNewWritableStreams, writableStreamFiles } from "./playwright-storage";
+  removeNewWritableStreams, removeTreeBestEffort, writableStreamFiles } from "./playwright-storage";
 
 test("browser homes share one owned root and are removed together", async () => {
   const previous = process.env.KANDELO_PLAYWRIGHT_STORAGE_ROOT;
@@ -138,5 +139,31 @@ test("staging cleanup rejects a redirected directory", () => {
       () => false, () => true), /owned directory/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("best-effort removal keeps only what the OS refuses", () => {
+  // A read-only directory stands in for macOS's protected profile folders:
+  // its entry cannot be unlinked, so it and its ancestors stay, and every
+  // sibling (the Vite copies, in a real run) is removed.
+  const root = mkdtempSync(join(tmpdir(), "kandelo-best-effort-"));
+  const locked = join(root, "profile", "Documents");
+  mkdirSync(locked, { recursive: true });
+  writeFileSync(join(locked, "kept"), "x");
+  mkdirSync(join(root, "vite-copy", "deep"), { recursive: true });
+  writeFileSync(join(root, "vite-copy", "deep", "snapshot"), "y".repeat(1024));
+  writeFileSync(join(root, "profile", "cache"), "z");
+  symlinkSync("/", join(root, "link-to-root"));
+  chmodSync(locked, 0o500);
+  try {
+    const refused = removeTreeBestEffort(root);
+    assert.deepEqual(refused, [join(locked, "kept")]);
+    assert.equal(existsSync(join(root, "vite-copy")), false);
+    assert.equal(existsSync(join(root, "profile", "cache")), false);
+    assert.equal(existsSync(join(root, "link-to-root")), false);
+    assert.equal(existsSync(join(locked, "kept")), true);
+  } finally {
+    chmodSync(locked, 0o700);
+    rmSync(root, { recursive: true, force: true });
   }
 });
