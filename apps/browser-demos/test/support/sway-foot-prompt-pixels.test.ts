@@ -76,6 +76,15 @@ test("'any' accepts whichever tile Sway focused, and still checks the workspace"
   assert.equal(swayFootPromptReady(image, box, 2, { tile: "any", workspaceButton: 2 }), false);
 });
 
+test("a focus ring around the desktop does not hide the bar", () => {
+  const image = frame();
+  foot(image, 0, W, true); bar(image, 2, 2);
+  const RING: Color = [153, 200, 255];
+  fill(image, 0, 0, 1, H, RING); fill(image, W - 1, 0, W, H, RING); fill(image, 0, H - 1, W, H, RING);
+  fill(image, W - 3, H - 3, W, H, [114, 143, 177]);
+  assert.equal(focusedWorkspaceButton(image, box), 2);
+});
+
 test("a focused title bar is not read as the focused workspace button", () => {
   const image = frame();
   foot(image, 0, W, true);

@@ -46,14 +46,17 @@ export function focusedPromptTiles(pixels: Pixels, box: DesktopBox, windows: num
  * focused one, at 1x with one-character workspace names; null if none is.
  * Only the bar's rows are read: a focused title bar and the focused
  * window's border have the same blue. The bar is the run of rows at the
- * bottom of the desktop whose right edge has the bar's own background. */
+ * bottom of the desktop whose right end has the bar's own background,
+ * sampled a few rows up from the corner, where an engine may round the
+ * canvas's focus ring (Chromium); the status text ends before the edge. */
 export function focusedWorkspaceButton(pixels: Pixels, box: DesktopBox, maximumBarHeight = 80): number | null {
   const x0 = Math.max(0, Math.round(box.x)), bottom = Math.min(pixels.height, Math.round(box.y + box.height)) - 1;
   const w = Math.min(pixels.width - x0, Math.round(box.width));
   if (w <= 2 || bottom < 0) return null;
-  const edge = x0 + w - 2;
-  const same = (y: number) => [0, 1, 2].every(c => pixels.data[(y * pixels.width + edge) * 4 + c] === pixels.data[(bottom * pixels.width + edge) * 4 + c]);
-  let top = bottom;
+  const edge = x0 + w - 2, reference = bottom - 4;
+  if (edge < x0 || reference < 0) return null;
+  const same = (y: number) => [0, 1, 2].every(c => pixels.data[(y * pixels.width + edge) * 4 + c] === pixels.data[(reference * pixels.width + edge) * 4 + c]);
+  let top = reference;
   while (top > Math.max(0, bottom - maximumBarHeight) && same(top - 1)) top--;
   const h = bottom - top + 1;
   const data = new Uint8Array(w * h * 4);
