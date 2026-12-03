@@ -49,7 +49,7 @@ const LOCAL_PHP_SRC = join(REPO_ROOT, "packages/registry/php/php-src");
 const BROWSER_PUBLIC_DIR = join(REPO_ROOT, "apps/browser-demos/public");
 const PHP_TEST_VFS = resolve(
   process.env.PHP_TEST_VFS_OUT ??
-    join(REPO_ROOT, "apps/browser-demos/public/php-test.vfs.zst"),
+    join(REPO_ROOT, "apps/browser-demos/public/php-test.kandelo-disk"),
 );
 const BROWSER_DIR = join(REPO_ROOT, "apps/browser-demos");
 const VITE_HOST = "127.0.0.1";
@@ -2093,7 +2093,7 @@ Options:
                         for the same effect)
   --json                Emit JSON lines
   --report              Write docs/php-upstream-test-report.md
-  --rebuild-vfs         Rebuild php-test.vfs.zst before browser runs
+  --rebuild-vfs         Rebuild php-test.kandelo-disk before browser runs
   --print-source-dir    Resolve php-src from package metadata/cache and exit
 
 Environment:

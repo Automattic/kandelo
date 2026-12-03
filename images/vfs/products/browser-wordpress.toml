@@ -1,7 +1,7 @@
 schema = 1
 id = "browser-wordpress"
 architecture = "wasm32"
-output = "wordpress.vfs.zst"
+output = "wordpress.kandelo-disk"
 builder = "images/vfs/scripts/build-wp-vfs-image.sh"
 
 [[composition.product]]

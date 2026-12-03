@@ -31,7 +31,7 @@ test("the exact source-rootfs product shell runs Bash, Vim, and NetHack", async 
     process.env.KANDELO_TEST_BASE_URL ?? baseURL,
   );
   const imageResponse = await page.request.get(
-    new URL("shell.vfs.zst", productBase).href,
+    new URL("shell.kandelo-disk", productBase).href,
   );
   expect(imageResponse.ok()).toBe(true);
   const image = await imageResponse.body();

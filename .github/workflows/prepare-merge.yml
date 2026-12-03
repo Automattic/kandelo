@@ -807,13 +807,13 @@ jobs:
           set -euo pipefail
           source_root="$RUNNER_TEMP/staging-shell-source"
           if find "$source_root" -type l \
-              \( -name main-shell.vfs.zst -o \
+              \( -name main-shell.kandelo-disk -o \
                  -name main-shell-report.json \) | grep -q .; then
             echo "::error::staging shell artifact contains a symlinked input"
             exit 1
           fi
           mapfile -t images < <(
-            find "$source_root" -type f -name main-shell.vfs.zst -print
+            find "$source_root" -type f -name main-shell.kandelo-disk -print
           )
           mapfile -t reports < <(
             find "$source_root" -type f -name main-shell-report.json -print
@@ -827,7 +827,7 @@ jobs:
           jq -e \
             --arg repository "$GITHUB_REPOSITORY" '
               .schema == 1 and
-              .image == "main-shell.vfs.zst" and
+              .image == "main-shell.kandelo-disk" and
               .metadata.kandelo_repository == $repository and
               (.package_deferred_trees | type == "array" and length > 0) and
               (.bottle_mirror.assets | type == "array" and length > 0)
@@ -837,7 +837,7 @@ jobs:
             }
           handoff="$RUNNER_TEMP/trusted-staging-shell"
           mkdir "$handoff"
-          cp -p -- "$image" "$handoff/main-shell.vfs.zst"
+          cp -p -- "$image" "$handoff/main-shell.kandelo-disk"
           cp -p -- "$report" "$handoff/main-shell-report.json"
           image_sha="$(sha256sum "$image" | awk '{print $1}')"
           image_bytes="$(wc -c < "$image" | tr -d '[:space:]')"
@@ -2548,7 +2548,7 @@ jobs:
             bash scripts/dev-shell.sh bash \
               scripts/verify-ci-staging-shell-handoff.sh \
                 "$handoff/receipt.json" \
-                "$handoff/main-shell.vfs.zst" \
+                "$handoff/main-shell.kandelo-disk" \
                 "$handoff/main-shell-report.json" \
                 "$expected_base" \
                 "$expected_head" \
@@ -2556,7 +2556,7 @@ jobs:
                 "$STAGING_SHELL_RUN_ID"
             bash scripts/dev-shell.sh bash \
               scripts/install-local-shell-artifact.sh \
-                "$handoff/main-shell.vfs.zst" \
+                "$handoff/main-shell.kandelo-disk" \
                 "prepare-staging-shell-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             use_staging_shell_handoff=true
             echo "USE_STAGING_SHELL_HANDOFF=true" >> "$GITHUB_ENV"
@@ -2569,7 +2569,7 @@ jobs:
               "$BLOCKED" >/dev/null; then
             if [ "$use_staging_shell_handoff" = true ]; then
               selected_shell="$(
-                bash scripts/resolve-binary.sh programs/shell.vfs.zst
+                bash scripts/resolve-binary.sh programs/shell.kandelo-disk
               )"
               SHELL_IMAGE="$(realpath "$selected_shell")"
               state_receipt="$RUNNER_TEMP/trusted-staging-shell/receipt.json"
@@ -2578,7 +2578,7 @@ jobs:
             fi
           else
             SHELL_IMAGE="$(
-              bash scripts/resolve-binary.sh programs/shell.vfs.zst \
+              bash scripts/resolve-binary.sh programs/shell.kandelo-disk \
                 2>/dev/null || true
             )"
             [ -n "$SHELL_IMAGE" ] || SHELL_IMAGE="-"

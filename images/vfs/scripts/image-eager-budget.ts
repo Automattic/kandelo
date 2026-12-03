@@ -22,7 +22,7 @@
  * - Eager files: the same set, counted. Many small files (a keymap tree, a
  *   theme) cost directory and inode records and boot-time work beyond their
  *   bytes; the xkb regression added 293 of them.
- * - Compressed bytes: the size of the serialized `.vfs.zst`, the number a
+ * - Compressed bytes: the size of the serialized `.kandelo-disk`, the number a
  *   visitor actually downloads. It also covers growth the eager count cannot
  *   see -- thousands of new lazy-file records or directories add to every
  *   boot download without adding an eager byte. It depends on the zstd

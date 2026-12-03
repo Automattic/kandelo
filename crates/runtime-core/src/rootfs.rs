@@ -50,6 +50,7 @@ use wasm_posix_shared::WasmStatfs;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
 mod kifs_import;
+mod kifs_export;
 mod kifs_mount;
 mod legacy_mount;
 mod metadata_export;
@@ -4742,17 +4743,18 @@ fn read_streamed_archive_member<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    let (plan, raw, zstd_file, cached) = ROOTFS.with(|state| {
+    let (plan, raw, cached) = ROOTFS.with(|state| {
         let plan = state.archive_read_plan(archive)?;
-        // An ordinary read may have already verified and retained the ZIP.
-        let entry = state.archives.get(&archive).ok_or(Errno::ENOENT)?;
-        let (raw, zstd_file) = (entry.raw.clone(), entry.is_zstd_file());
+        // The mounted filesystem supplies the descriptor. An ordinary read
+        // on a legacy mount may also have retained the verified ZIP in RAM.
+        let raw = state.archives.get(&archive).and_then(|entry| entry.raw.clone());
         let capacity = 2usize.saturating_sub(state.archive_readers.len());
         state.archive_readers.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM)?;
         let cached = state.archive_readers.iter().position(|(id, reader)| *id == archive && reader.entry.name == path)
             .map(|index| state.archive_readers.remove(index).1);
-        Ok((plan, raw, zstd_file, cached))
+        Ok((plan, raw, cached))
     })?;
+    let zstd_file = matches!(&plan.source, VerifiedSource::Deferred(uri) if uri.ends_with(b".zst"));
     let size = plan.size;
     let source = ArchiveByteSource { plan, raw, byte_source: core::cell::RefCell::new(byte_source) };
     let mut reader = match cached {
@@ -7388,6 +7390,7 @@ enum ImageContent {
     Image(u32),
     /// Bytes the overlay owns, at arena index N. Already resident.
     Overlay(u32),
+    Positioned(u64),
     Persistent {
         inode: u64,
         image_inode: Option<u32>,
@@ -7399,6 +7402,7 @@ enum ImageContent {
 pub struct ExportPlan {
     image: crate::kandelo_image_write::KandeloImage,
     contents: crate::io_buffer::IoBuffer<ImageContent>,
+    portable_metadata: Option<crate::IoBuffer<u8>>,
 }
 
 impl ExportPlan {
@@ -7428,6 +7432,13 @@ where
             .get(usize::try_from(id).map_err(|_| Errno::EIO)?)
             .ok_or(Errno::EIO)?;
         match entry {
+            ImageContent::Positioned(inode) => ROOTFS.with(|state| {
+                let namespace = &mut state.kifs.as_mut().ok_or(Errno::EIO)?.namespace;
+                if namespace.read_file(*inode, offset, dst)? != dst.len() {
+                    return Err(Errno::EIO);
+                }
+                Ok(())
+            }),
             ImageContent::Image(ino) => {
                 let mut byte_source = self.byte_source.borrow_mut();
                 let n = self.image_read.borrow_mut().read(*ino, offset, dst, &mut **byte_source)?;
@@ -7630,13 +7641,33 @@ fn own_export_metadata(bytes: &[u8]) -> Result<OwnedMetadata, Errno> {
     OwnedMetadata::copy_from(&crate::io_buffer::IO_MEMORY, bytes)
 }
 
-fn insert_export_identity(
-    identities: &mut crate::prepared_map::PreparedMap<u32, u32>,
-    key: u32,
+#[derive(Default)]
+struct ExportArchiveCohorts(crate::IoBuffer<OwnedMetadata>);
+
+impl ExportArchiveCohorts {
+    fn record(&mut self, payload: &[u8]) -> Result<(), Errno> {
+        if let Some((id, _, _)) = crate::seal::decode_ref(payload)?.seal.cohort()
+            && !self.0.iter().any(|entry| entry.as_slice() == id)
+        {
+            self.0.try_push(own_export_metadata(id)?)?;
+        }
+        Ok(())
+    }
+
+    fn contains(&self, payload: &[u8]) -> Result<bool, Errno> {
+        if self.0.is_empty() { return Ok(false); }
+        Ok(crate::seal::decode_ref(payload)?.seal.cohort()
+            .is_some_and(|(id, _, _)| self.0.iter().any(|entry| entry.as_slice() == id)))
+    }
+}
+
+fn insert_export_identity<K: Ord + crate::prepared_map::MapMemory>(
+    identities: &mut crate::prepared_map::PreparedMap<K, u32>,
+    key: K,
     value: u32,
 ) -> Result<(), Errno> {
     let budget = &crate::io_buffer::IO_MEMORY;
-    let reservation = crate::prepared_map::PreparedEntry::<u32, u32>::reserve_in(budget, 0)?;
+    let reservation = crate::prepared_map::PreparedEntry::<K, u32>::reserve_in(budget, 0)?;
     let prepared = crate::prepared_map::PreparedEntry::new_reserved_in(budget, key, value, reservation)?;
     identities.insert_prepared(prepared);
     Ok(())
@@ -7690,13 +7721,23 @@ fn apply_export_metadata(
 pub fn build_export_image(
     byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<ExportPlan, Errno> {
-    let preserve_capacity = fixed_persistence_enabled();
-    let result = build_export_image_with_capacity(preserve_capacity, byte_source);
+    build_export_image_with_urls(byte_source, None)
+}
+
+pub type ExportLazyUrlResolver = dyn Fn(&[u8]) -> Result<crate::IoBuffer<u8>, Errno>;
+const PORTABLE_IMAGE_HEADROOM_BLOCKS: u64 = 64 * 1024 * 1024 / 4096;
+
+fn build_export_image_with_urls(
+    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    resolve: Option<&ExportLazyUrlResolver>,
+) -> Result<ExportPlan, Errno> {
+    let preserve_capacity = resolve.is_none() && fixed_persistence_enabled();
+    let result = build_export_image_with_capacity(preserve_capacity, byte_source, resolve);
     if matches!(result, Err(Errno::ENOMEM)) {
         let used = crate::io_buffer::IO_MEMORY.usage().0;
         reclaim_io_read_caches(None);
         if crate::io_buffer::IO_MEMORY.usage().0 < used {
-            return build_export_image_with_capacity(preserve_capacity, byte_source);
+            return build_export_image_with_capacity(preserve_capacity, byte_source, resolve);
         }
     }
     result
@@ -7705,6 +7746,7 @@ pub fn build_export_image(
 fn build_export_image_with_capacity(
     preserve_capacity: bool,
     mut byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    resolve: Option<&ExportLazyUrlResolver>,
 ) -> Result<ExportPlan, Errno> {
     use crate::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter};
     let persistent = fixed_persistence_enabled();
@@ -7813,7 +7855,11 @@ fn build_export_image_with_capacity(
     // Bare trees keep the legacy mkfs defaults until their caller supplies an
     // entry policy. A loaded image carries its own policy through a byte rebase.
     let legacy_blocks = if requested_inodes.is_none() { u64::from(required_inodes) * 4 } else { 0 };
-    let builder_capacity = requested_blocks.max(legacy_blocks).max(64);
+    let builder_capacity = if resolve.is_some() {
+        data_blocks.checked_add(PORTABLE_IMAGE_HEADROOM_BLOCKS).ok_or(Errno::EFBIG)?
+    } else {
+        requested_blocks.max(legacy_blocks).max(64)
+    };
     let mut max_blocks = u32::try_from(
         mounted_capacity.map_or(builder_capacity, |(blocks, _)| blocks),
     ).map_err(|_| Errno::EIO)?;
@@ -7876,6 +7922,7 @@ fn build_export_image_with_capacity(
     // Archives already declared to the writer, so one is declared once however
     // many of its members the tree holds.
     let mut declared_archives = crate::prepared_map::PreparedMap::default();
+    let mut archive_cohorts = ExportArchiveCohorts::default();
 
     let root_idx = ROOTFS.with(|state| state.root).ok_or(Errno::EIO)?;
     let root_out = writer.root();
@@ -8003,7 +8050,11 @@ fn build_export_image_with_capacity(
                                 entry.digest,
                             ))
                         })?;
-                    writer.declare_lazy_archive(archive_id, bytes, &uri, &digest, &payload)?;
+                    let resolved = resolve.map(|resolve| resolve(&uri)).transpose()?;
+                    if resolve.is_some() { archive_cohorts.record(&payload)?; }
+                    writer.declare_lazy_archive(
+                        archive_id, bytes, resolved.as_deref().unwrap_or(&uri), &digest, &payload,
+                    )?;
                     insert_export_identity(&mut declared_archives, archive_id, 0)?;
                 }
                 // Usually empty: an archive MEMBER has no fetch description of
@@ -8011,6 +8062,11 @@ fn build_export_image_with_capacity(
                 // two linkage fields beside this one locate the member inside
                 // it. A file fetched standalone has nothing else, and its
                 // payload is the whole of what says where its bytes are.
+                let resolved = if archive_id == 0 {
+                    resolve.map(|resolve| resolve(&uri)).transpose()?
+                } else {
+                    None
+                };
                 writer.create_deferred_file(
                     item.parent_out,
                     &item.name,
@@ -8018,7 +8074,7 @@ fn build_export_image_with_capacity(
                     size,
                     archive_id,
                     &source_path,
-                    &uri,
+                    resolved.as_deref().unwrap_or(&uri),
                     &digest,
                     &payload,
                 )?
@@ -8033,6 +8089,7 @@ fn build_export_image_with_capacity(
                 // is exactly what `archive_id == 0` with an empty member path
                 // means. The URI is the whole of what says where they are; the
                 // payload is passed through without being read.
+                let resolved = resolve.map(|resolve| resolve(&uri)).transpose()?;
                 writer.create_deferred_file(
                     item.parent_out,
                     &item.name,
@@ -8040,12 +8097,13 @@ fn build_export_image_with_capacity(
                     size,
                     0,
                     b"",
-                    &uri,
+                    resolved.as_deref().unwrap_or(&uri),
                     &digest,
                     &payload,
                 )?
             }
             ExportNode::LazyStub => {
+                if resolve.is_some() { return Err(Errno::ENOTSUP); }
                 // A lazy stub is what `open(O_CREAT)` plus a forced truncate
                 // produced in the KIFS images that predate this writer, which
                 // lands on the same bytes as a created empty file: size 0,
@@ -8110,10 +8168,26 @@ fn build_export_image_with_capacity(
 
     drop(stack);
     drop(emitted);
+    if let Some(resolve) = resolve
+        && !archive_cohorts.0.is_empty()
+    {
+        // A guest may remove the last file of one archive in a sealed
+        // cohort. The remaining archives still require the original seal.
+        ROOTFS.with(|state| {
+            for (id, archive) in &state.archives {
+                if !declared_archives.contains_key(id) && archive_cohorts.contains(&archive.payload)? {
+                    let url = resolve(&archive.uri)?;
+                    writer.declare_lazy_archive(*id, archive.size, &url, &archive.digest, &archive.payload)?;
+                }
+            }
+            Ok::<_, Errno>(())
+        })?;
+    }
     drop(declared_archives);
     Ok(ExportPlan {
         image: writer.finish()?,
         contents,
+        portable_metadata: None,
     })
 }
 
@@ -8581,29 +8655,50 @@ pub fn export_container_read<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
+    export_container_read_with_urls(offset, out, None, byte_source)
+}
+
+pub fn export_container_read_with_urls<F>(
+    offset: i64,
+    out: &mut [u8],
+    resolve: Option<&ExportLazyUrlResolver>,
+    byte_source: &mut F,
+) -> Result<usize, Errno>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
     if offset < 0 {
         return Err(Errno::EINVAL);
     }
     let offset = offset as u64;
-
-    let (flags, trailer_len) = ROOTFS.with(|state| -> Result<_, Errno> {
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: state.image_metadata.as_ref().map(|metadata| metadata.as_slice()),
-            kernel_lazy: None,
-        };
-        Ok((sections.flags(), crate::vfsi_container::trailer_len(&sections)?))
-    })?;
 
     // Building the plan is what `export_image_read(0, ..)` does; asking for the
     // body length has to happen first, and that is the call that does it.
     let body_len = IMAGE_EXPORT_CACHE.with(|slot| -> Result<u64, Errno> {
         if offset == 0 || slot.is_none() {
             *slot = None;
-            *slot = Some(build_export_image(byte_source)?);
+            let positioned = resolve.is_some() && ROOTFS.with(|state| state.kifs.is_some());
+            let mut plan = if positioned {
+                ROOTFS.with(|state| kifs_export::build(
+                    &mut state.kifs.as_mut().ok_or(Errno::EIO)?.namespace,
+                    resolve.ok_or(Errno::EINVAL)?,
+                ))?
+            } else {
+                build_export_image_with_urls(byte_source, resolve)?
+            };
+            // A newly derived artifact has its own capacity and provenance.
+            if resolve.is_some() {
+                plan.portable_metadata = Some(crate::IoBuffer::copy_from(alloc::format!(
+                    r#"{{"version":1,"kernelAbi":{},"createdBy":"Kandelo live export"}}"#,
+                    wasm_posix_shared::ABI_VERSION,
+                ).as_bytes())?);
+            }
+            *slot = Some(plan);
         }
         Ok(slot.as_ref().map(|plan| plan.len()).unwrap_or(0))
+    })?;
+    let (flags, trailer_len) = with_export_sections(|sections| {
+        Ok((sections.flags(), crate::vfsi_container::trailer_len(sections)?))
     })?;
 
     let head = crate::vfsi_container::header_for_body(body_len, flags)?;
@@ -8629,15 +8724,24 @@ where
     if offset < head_len + body_len {
         return read_prepared_export_image(offset - head_len, out, byte_source);
     }
-    ROOTFS.with(|state| {
-        let sections = crate::vfsi_container::ContainerSections {
+    with_export_sections(|sections| {
+        crate::vfsi_container::trailer_read(sections, offset - head_len - body_len, out)
+    })
+}
+
+fn with_export_sections<T>(
+    visit: impl FnOnce(&crate::vfsi_container::ContainerSections<'_>) -> T,
+) -> T {
+    IMAGE_EXPORT_CACHE.with(|slot| ROOTFS.with(|state| {
+        let metadata = slot.as_ref().and_then(|plan| plan.portable_metadata.as_deref())
+            .or_else(|| state.image_metadata.as_ref().map(|metadata| metadata.as_slice()));
+        visit(&crate::vfsi_container::ContainerSections {
             lazy_json: b"",
             archive_json: None,
-            metadata_json: state.image_metadata.as_ref().map(|metadata| metadata.as_slice()),
+            metadata_json: metadata,
             kernel_lazy: None,
-        };
-        crate::vfsi_container::trailer_read(&sections, offset - head_len - body_len, out)
-    })
+        })
+    }))
 }
 
 pub fn prepared_export_container_length() -> Result<u64, Errno> {
@@ -13613,6 +13717,30 @@ mod tests {
         assert_eq!(discards.get(), 2);
         assert_eq!(statfs(b"/").unwrap().f_bfree, before);
         release_handle(handle);
+    }
+
+    #[test]
+    fn kifs_v3_reads_archive_members_from_the_mounted_descriptor() {
+        let _guard = TestGuard::acquire();
+        build_lazy_tree();
+        set_archive_source(7, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP)).unwrap();
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let identity = [17; 32];
+        stage_kifs_v3(
+            storage.clone(),
+            crate::kifs_v3::DEFAULT_VOLUME_BLOCKS,
+            identity,
+            no_bytes(),
+        ).unwrap();
+        mount_kifs_v3(Box::new(storage), identity).unwrap();
+
+        let (mut source, calls) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
+        let handle = open(b"/lazy/f", O_RDONLY, 0, 0, 0).unwrap();
+        let mut bytes = [0; 32];
+        assert_eq!(read(handle, 0, &mut bytes, &mut source), Ok(bytes.len()));
+        assert_eq!(bytes, [b'a'; 32]);
+        assert!(calls.get() > 0);
+        assert!(release_handle(handle));
     }
 
     #[test]

@@ -30,7 +30,7 @@ else
 fi
 
 # Step 3: nginx service VFS image
-if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/nginx-vfs.vfs.zst >/dev/null 2>&1; then
+if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/nginx-vfs.kandelo-disk >/dev/null 2>&1; then
     echo "--- Building nginx VFS image ---"
     bash "$REPO_ROOT/run.sh" build nginx-vfs
 else

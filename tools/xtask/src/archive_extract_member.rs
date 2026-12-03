@@ -577,17 +577,17 @@ mod tests {
             &root,
             &package_archive(&[
                 FixtureEntry::File("manifest.toml", b"metadata"),
-                FixtureEntry::File("artifacts/shell.vfs.zst", b"wanted bytes"),
+                FixtureEntry::File("artifacts/shell.kandelo-disk", b"wanted bytes"),
                 FixtureEntry::File("artifacts/other", b"other bytes"),
             ]),
         );
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
 
         run(vec![
             "--archive".into(),
             archive.display().to_string(),
             "--member".into(),
-            "artifacts/shell.vfs.zst".into(),
+            "artifacts/shell.kandelo-disk".into(),
             "--out".into(),
             out.display().to_string(),
         ])
@@ -606,13 +606,13 @@ mod tests {
         let archive = write_archive(
             &root,
             &package_archive(&[FixtureEntry::File(
-                "artifacts/shell.vfs.zst",
+                "artifacts/shell.kandelo-disk",
                 b"wanted bytes",
             )]),
         );
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
 
-        extract_member(&archive, "artifacts/shell.vfs.zst", &out, PACKAGE_LIMITS).unwrap();
+        extract_member(&archive, "artifacts/shell.kandelo-disk", &out, PACKAGE_LIMITS).unwrap();
 
         assert_eq!(
             fs::metadata(out).unwrap().permissions().mode() & 0o777,
@@ -628,7 +628,7 @@ mod tests {
             &root,
             &package_archive(&[FixtureEntry::File("artifacts/other", b"other")]),
         );
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
 
         let error = extract_member(&archive, "artifacts/missing", &out, PACKAGE_LIMITS)
             .expect_err("missing member must fail");
@@ -644,14 +644,14 @@ mod tests {
         let archive = write_archive(
             &root,
             &package_archive(&[
-                FixtureEntry::File("artifacts/shell.vfs.zst", b"first"),
+                FixtureEntry::File("artifacts/shell.kandelo-disk", b"first"),
                 FixtureEntry::File("artifacts/padding", b"padding"),
-                FixtureEntry::File("artifacts/shell.vfs.zst", b"second"),
+                FixtureEntry::File("artifacts/shell.kandelo-disk", b"second"),
             ]),
         );
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
 
-        let error = extract_member(&archive, "artifacts/shell.vfs.zst", &out, PACKAGE_LIMITS)
+        let error = extract_member(&archive, "artifacts/shell.kandelo-disk", &out, PACKAGE_LIMITS)
             .expect_err("duplicate member must fail");
 
         assert!(error.contains("appears more than once"), "{error}");
@@ -664,22 +664,22 @@ mod tests {
         for (label, fixture) in [
             (
                 "directory",
-                FixtureEntry::Directory("artifacts/shell.vfs.zst"),
+                FixtureEntry::Directory("artifacts/shell.kandelo-disk"),
             ),
             (
                 "symlink",
-                FixtureEntry::Symlink("artifacts/shell.vfs.zst", "other"),
+                FixtureEntry::Symlink("artifacts/shell.kandelo-disk", "other"),
             ),
             (
                 "hardlink",
-                FixtureEntry::Hardlink("artifacts/shell.vfs.zst", "other"),
+                FixtureEntry::Hardlink("artifacts/shell.kandelo-disk", "other"),
             ),
         ] {
             let root = tempfile::tempdir().unwrap();
             let archive = write_archive(&root, &package_archive(&[fixture]));
-            let out = root.path().join("shell.vfs.zst");
+            let out = root.path().join("shell.kandelo-disk");
 
-            let error = extract_member(&archive, "artifacts/shell.vfs.zst", &out, PACKAGE_LIMITS)
+            let error = extract_member(&archive, "artifacts/shell.kandelo-disk", &out, PACKAGE_LIMITS)
                 .expect_err(label);
 
             assert!(error.contains("not a regular file"), "{label}: {error}");
@@ -693,13 +693,13 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let archive = write_archive(
             &root,
-            &package_archive(&[FixtureEntry::File("artifacts/shell.vfs.zst", b"12345")]),
+            &package_archive(&[FixtureEntry::File("artifacts/shell.kandelo-disk", b"12345")]),
         );
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
 
         let error = extract_member(
             &archive,
-            "artifacts/shell.vfs.zst",
+            "artifacts/shell.kandelo-disk",
             &out,
             Limits {
                 decompressed_bytes: 16 * 1024,
@@ -719,15 +719,15 @@ mod tests {
         let archive = write_archive(
             &root,
             &package_archive(&[
-                FixtureEntry::File("artifacts/shell.vfs.zst", b"complete"),
+                FixtureEntry::File("artifacts/shell.kandelo-disk", b"complete"),
                 FixtureEntry::File("artifacts/padding", &[b'x'; 2_048]),
             ]),
         );
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
 
         let error = extract_member(
             &archive,
-            "artifacts/shell.vfs.zst",
+            "artifacts/shell.kandelo-disk",
             &out,
             Limits {
                 decompressed_bytes: 1_536,
@@ -745,14 +745,14 @@ mod tests {
     fn truncated_archive_never_publishes_the_member() {
         let root = tempfile::tempdir().unwrap();
         let mut bytes = package_archive(&[
-            FixtureEntry::File("artifacts/shell.vfs.zst", &[b'a'; 32 * 1024]),
+            FixtureEntry::File("artifacts/shell.kandelo-disk", &[b'a'; 32 * 1024]),
             FixtureEntry::File("artifacts/padding", &[b'b'; 32 * 1024]),
         ]);
         bytes.truncate(bytes.len() / 2);
         let archive = write_archive(&root, &bytes);
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
 
-        extract_member(&archive, "artifacts/shell.vfs.zst", &out, PACKAGE_LIMITS)
+        extract_member(&archive, "artifacts/shell.kandelo-disk", &out, PACKAGE_LIMITS)
             .expect_err("truncated archive must fail");
 
         assert!(!out.exists());
@@ -763,9 +763,9 @@ mod tests {
     fn malformed_non_zstd_input_never_creates_an_output() {
         let root = tempfile::tempdir().unwrap();
         let archive = write_archive(&root, b"this is not a zstd frame");
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
 
-        extract_member(&archive, "artifacts/shell.vfs.zst", &out, PACKAGE_LIMITS)
+        extract_member(&archive, "artifacts/shell.kandelo-disk", &out, PACKAGE_LIMITS)
             .expect_err("malformed zstd input must fail");
 
         assert!(!out.exists());
@@ -789,7 +789,7 @@ mod tests {
             let error = validate_member_request(member).expect_err(member);
             assert!(error.contains("normalized portable relative"), "{error}");
         }
-        validate_member_request("artifacts/shell.vfs.zst").unwrap();
+        validate_member_request("artifacts/shell.kandelo-disk").unwrap();
     }
 
     #[test]
@@ -797,10 +797,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("not-even-an-archive");
         fs::write(&archive, b"invalid").unwrap();
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
         fs::write(&out, b"existing").unwrap();
 
-        let error = extract_member(&archive, "artifacts/shell.vfs.zst", &out, PACKAGE_LIMITS)
+        let error = extract_member(&archive, "artifacts/shell.kandelo-disk", &out, PACKAGE_LIMITS)
             .expect_err("occupied output must fail first");
 
         assert!(error.contains("refusing to replace"), "{error}");
@@ -817,16 +817,16 @@ mod tests {
         let archive = write_archive(
             &root,
             &package_archive(&[FixtureEntry::File(
-                "artifacts/shell.vfs.zst",
+                "artifacts/shell.kandelo-disk",
                 b"replacement",
             )]),
         );
         let target = root.path().join("target");
         fs::write(&target, b"sentinel").unwrap();
-        let out = root.path().join("shell.vfs.zst");
+        let out = root.path().join("shell.kandelo-disk");
         symlink(&target, &out).unwrap();
 
-        let error = extract_member(&archive, "artifacts/shell.vfs.zst", &out, PACKAGE_LIMITS)
+        let error = extract_member(&archive, "artifacts/shell.kandelo-disk", &out, PACKAGE_LIMITS)
             .expect_err("symlink output must fail");
 
         assert!(error.contains("refusing to replace"), "{error}");
@@ -855,16 +855,16 @@ mod tests {
         let parsed = parse_args(vec![
             "--archive=a.tar.zst".into(),
             "--member".into(),
-            "artifacts/shell.vfs.zst".into(),
-            "--out=out.vfs.zst".into(),
+            "artifacts/shell.kandelo-disk".into(),
+            "--out=out.kandelo-disk".into(),
         ])
         .unwrap();
         assert_eq!(
             parsed,
             Options {
                 archive: PathBuf::from("a.tar.zst"),
-                member: "artifacts/shell.vfs.zst".into(),
-                out: PathBuf::from("out.vfs.zst"),
+                member: "artifacts/shell.kandelo-disk".into(),
+                out: PathBuf::from("out.kandelo-disk"),
             }
         );
 

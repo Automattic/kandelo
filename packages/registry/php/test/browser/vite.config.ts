@@ -49,11 +49,11 @@ function resolveKernelArtifactsAlias(): Plugin {
       }
 
       if (pathPart === ROOTFS) {
-        const file = tryResolveBinary("rootfs.vfs.zst")
-          ?? tryResolveBinary("programs/rootfs.vfs.zst");
+        const file = tryResolveBinary("rootfs.kandelo-disk")
+          ?? tryResolveBinary("programs/rootfs.kandelo-disk");
         if (file) return file + query;
         this.error(
-          "rootfs.vfs.zst was not accepted from the standard local, fetched, or packaged locations. " +
+          "rootfs.kandelo-disk was not accepted from the standard local, fetched, or packaged locations. " +
           "Run `bash build.sh` from the repo root or fetch the rootfs package.",
         );
       }

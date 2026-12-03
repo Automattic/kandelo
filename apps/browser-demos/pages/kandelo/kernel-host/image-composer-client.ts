@@ -153,7 +153,8 @@ export function composeImageInWorker(
             job.persistentImage.identity,
             { chunks: imageChunks(), payloadLength: data.payloadLength, integrityPolicy: job.persistentImage.integrityPolicy },
             job.persistentImage.lazyAssets,
-            data.composition,
+            { ...data.composition, ...(job.persistentImage.lazyUrlBase === undefined
+              ? {} : { lazyUrlBase: job.persistentImage.lazyUrlBase }) },
             () => {
               controller.signal.throwIfAborted();
               if (!options.isCurrent()) throw options.supersededError();

@@ -47,7 +47,7 @@ if jq -e 'any(.entries[]; .package == "shell")' "$report" >/dev/null; then
     fi
     expected_run_id="$(jq -er '.run_id' "$receipt")"
     selected_image="$(
-        bash scripts/resolve-binary.sh programs/shell.vfs.zst
+        bash scripts/resolve-binary.sh programs/shell.kandelo-disk
     )" || {
         echo "materialize-ci-publication-blockers: transported staging shell is not resolver-selected" >&2
         exit 1

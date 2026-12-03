@@ -1320,7 +1320,7 @@ jobs:
         # is built fresh (and copied into local-binaries/ where the
         # resolver finds it ahead of binaries/), as are programs/*.wasm
         # fixtures consumed by vitest. build-rootfs.sh installs only its
-        # own missing Node dependencies and produces host/wasm/rootfs.vfs,
+        # own missing Node dependencies and produces host/wasm/rootfs.kandelo-disk,
         # which NodeKernelHost loads for `rootfsImage:"default"`.
         run: |
           bash scripts/dev-shell.sh bash -c '

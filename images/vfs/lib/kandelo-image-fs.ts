@@ -1678,7 +1678,7 @@ export class KandeloImageFs {
    * at build time where the cost is a few milliseconds.
    */
   static readImageMetadata(image: Uint8Array): VfsImageMetadata | null {
-    // `loadImage` decompresses, so this reads a `.vfs.zst` too.
+    // `loadImage` decompresses, so this reads a `.kandelo-disk` too.
     const fs = KandeloImageFs.create();
     fs.loadImage(image);
     return fs.getImageMetadata();
@@ -1728,12 +1728,12 @@ export class KandeloImageFs {
     compressedOrPlain: Uint8Array,
     options: { maxDecompressedBytes?: number } = {},
   ): number {
-    // Shipped images are `.vfs.zst`. The module reads IMAGES, not archives, so
+    // Shipped images are `.kandelo-disk`. The module reads IMAGES, not archives, so
     // a compressed one reached it as `EINVAL` -- a truthful refusal of the
     // wrong question. Decompression is transport, and it happens here for the
     // same reason it happened inside the filesystem this bridge replaces:
     // callers should not have to know whether the bytes they were handed came
-    // from a `.vfs` or a `.vfs.zst`. The bound is the caller's, and the frame
+    // from a `.vfs` or a `.kandelo-disk`. The bound is the caller's, and the frame
     // walk that enforces it runs before a byte is decompressed.
     const image = maybeDecompressImage(
       compressedOrPlain,

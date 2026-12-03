@@ -16,11 +16,11 @@
  * shell still fails, and the canonical Pages build maps it to its product.
  */
 // @ts-expect-error vite/client types `*?url`, not this `?url&optional` form.
-import canonicalShellUrl from "@binaries/programs/wasm32/shell.vfs.zst?url&optional";
+import canonicalShellUrl from "@binaries/programs/wasm32/shell.kandelo-disk?url&optional";
 
 export const CANONICAL_SHELL_REL_PATHS = [
-  "../../../../../local-binaries/programs/wasm32/shell.vfs.zst",
-  "../../../../../binaries/programs/wasm32/shell.vfs.zst",
+  "../../../../../local-binaries/programs/wasm32/shell.kandelo-disk",
+  "../../../../../binaries/programs/wasm32/shell.kandelo-disk",
 ];
 
 export const CANONICAL_SHELL_IMAGE_URL: string | null =

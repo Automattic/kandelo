@@ -415,7 +415,7 @@ const PreBoot: React.FC<{ status: string }> = ({ status }) => {
         lineHeight: 1.1,
       }}>
 {`      (        Kandelo Linux 6.8.0
-       )       Booting a browser VFS image.
+       )       Starting a Kandelo computer.
       (
  ___|||___     status: ${status}
 |  | | |  |    image: ${image}

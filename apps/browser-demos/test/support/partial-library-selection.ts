@@ -1,4 +1,4 @@
-import { parsePartialImageManifest } from "../../vite/dev-partial-image.ts";
+import { isPartialImageRequest, parsePartialImageManifest, PARTIAL_IMAGE_ROUTE } from "../../vite/dev-partial-image.ts";
 
 export function partialLibrarySelection(
   profileId: string,
@@ -9,8 +9,6 @@ export function partialLibrarySelection(
   if (manifestText === undefined) return null;
   if (preparedUrlsText === undefined) throw new Error("partial Library opt-in requires KANDELO_TEST_MACHINE_URLS");
   const manifest = parsePartialImageManifest(manifestText);
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(manifest.image)
-      || manifest.file !== `${manifest.image}-partial.vfs.zst`) throw new Error("partial Library manifest image/file mismatch");
   if (!manifest.activities.includes(profileId)
       || manifest.excludedActivities.some(entry => entry.profile === profileId)) {
     throw new Error(`partial Library manifest does not admit profile ${profileId}`);
@@ -28,7 +26,9 @@ export function partialLibrarySelection(
   const image = new URL(machine.searchParams.get("vfs")!, machine);
   // An opt-in may select only the actual dev-partial route. Otherwise an
   // absent partial row could silently turn this run into canonical evidence.
-  if (image.origin !== page.origin || !image.pathname.endsWith("/@kandelo-partial/image.vfs.zst")
+  const routeStart = image.pathname.lastIndexOf(`/${PARTIAL_IMAGE_ROUTE}`);
+  if (image.origin !== page.origin || routeStart < 0
+      || !isPartialImageRequest(image.pathname, image.pathname.slice(0, routeStart + 1))
       || image.search || image.hash || image.username || image.password) {
     throw new Error(`prepared image is not the partial route for ${profileId}`);
   }

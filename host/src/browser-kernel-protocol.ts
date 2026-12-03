@@ -175,7 +175,7 @@ export interface InitMessage {
   kernelWasmBytes: ArrayBuffer;
   /**
    * Decoded VFS image bytes (a `KandeloImageFs.saveImage()` result, or a
-   * zstd-decoded `.vfs.zst`). The kernel worker hands them to the kernel,
+   * zstd-decoded `.kandelo-disk`). The kernel worker hands them to the kernel,
    * which parses the image and owns `/`; an imported image's seal is checked
    * by the verified image-mount resolver first. No VFS buffer is shared with
    * the main thread. Demos that need `/etc/{passwd,group,hosts,services}` bake
@@ -460,6 +460,7 @@ export interface ExportRootfsImageToFileMessage {
   requestId: number;
   file: OpfsFileReference;
   reportProgress?: boolean;
+  portable?: true;
 }
 
 export interface RootfsImageExportProgressMessage {

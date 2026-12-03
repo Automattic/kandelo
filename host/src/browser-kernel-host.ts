@@ -241,7 +241,7 @@ export interface BrowserKernelBootOptions {
   kernelWasm?: ArrayBuffer;
   /**
    * Pre-built VFS image bytes from `KandeloImageFs.saveImage()`, OR
-   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.vfs.zst`
+   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.kandelo-disk`
    * shipped with the worker entry. The worker takes ownership; the main
    * thread no longer has FS access.
    */
@@ -357,7 +357,7 @@ async function fetchDefaultRootfsVfsImage(): Promise<ArrayBuffer> {
 }
 
 /**
- * Decode a zstd-compressed VFS image (`rootfs.vfs.zst`, `*.vfs.zst`) into one
+ * Decode a zstd-compressed VFS image (`rootfs.kandelo-disk`, `*.kandelo-disk`) into one
  * whole ordinary ArrayBuffer view; return any other image unchanged.
  *
  * The kernel's image reader takes decoded bytes — zstd is a host-side
@@ -2024,6 +2024,22 @@ export class BrowserKernel {
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
   ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress);
+  }
+
+  /** Stage a portable VFS image of the live root filesystem in an empty OPFS file. */
+  async exportBootableImage(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress, true);
+  }
+
+  async #exportRootfsFile(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+    portable?: true,
+  ): Promise<OpfsImageIntegrity> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
@@ -2035,6 +2051,7 @@ export class BrowserKernel {
         requestId,
         file: await referenceOpfsFile(file),
         reportProgress: onProgress !== undefined,
+        ...(portable ? { portable } : {}),
       });
       if (!isStagedRootfsImageIntegrity(result)) {
         throw new Error("kernel worker returned invalid rootfs image integrity");

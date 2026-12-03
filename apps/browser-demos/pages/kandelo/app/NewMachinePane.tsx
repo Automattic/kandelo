@@ -12,7 +12,7 @@ type NewMachineSource = "presets" | "url" | "image";
 const SOURCE_TABS: Array<{ id: NewMachineSource; label: string }> = [
   { id: "presets", label: "Presets" },
   { id: "url", label: "Kandelo URL" },
-  { id: "image", label: "VFS image" },
+  { id: "image", label: "Disk image" },
 ];
 
 export const NewMachinePane: React.FC<{
@@ -65,7 +65,7 @@ export const NewMachinePane: React.FC<{
           <div className="knew-section-head">
             <div>
               <h3>Start from a preset</h3>
-              <p>Boot a published Kandelo VFS image through the normal gallery descriptor path.</p>
+              <p>Choose a ready-made computer from the gallery.</p>
             </div>
             <button type="button" className="knew-link" onClick={onBrowseAll}>
               Browse all
@@ -131,7 +131,7 @@ export const NewMachinePane: React.FC<{
         <section className="knew-panel knew-boundary" role="tabpanel">
           <div className="knew-section-head">
             <div>
-              <h3>Bring a VFS image</h3>
+              <h3>Bring a disk image</h3>
               <p>Direct image import remains a platform boundary until the host has a durable upload/mount contract.</p>
             </div>
           </div>

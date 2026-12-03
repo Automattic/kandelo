@@ -170,7 +170,7 @@ const sourceOnlyViteAssets = configuredSourceOnlyRoot === null
     createSourceOnlyBinarySnapshotSession(),
     [
       "kernel.wasm",
-      "programs/wasm32/rootfs.vfs.zst",
+      "programs/wasm32/rootfs.kandelo-disk",
       ...authoredBrowserBinaryRelPaths,
     ],
     {
@@ -354,7 +354,7 @@ function injectBlobIframeInterceptorPlaceholder(content: string): string {
  * installed-package tiers). There is no legacy fallback path; a missing
  * kernel fails loudly instead.
  *
- * `@rootfs-vfs` resolves to `<repoRoot>/host/wasm/rootfs.vfs.zst` (built by
+ * `@rootfs-vfs` resolves to `<repoRoot>/host/wasm/rootfs.kandelo-disk` (built by
  * mkrootfs during `./run.sh setup`).
  *
  * `@kandelo-image-module32-wasm` resolves `kandelo_image_module32.wasm`, the
@@ -429,7 +429,7 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
       if (pathPart === ROOTFS) {
         if (configuredSourceOnlyRoot !== null) {
           return sourceOnlyViteAssets!.resolve(
-            "programs/wasm32/rootfs.vfs.zst",
+            "programs/wasm32/rootfs.kandelo-disk",
           );
         }
         const candidates = browserRootfsCandidates(repoRoot);
@@ -437,7 +437,7 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
           if (fs.existsSync(file)) return access.approve(file) + query;
         }
         this.error(
-          "rootfs.vfs.zst not found. Run `bash build.sh` from the repo root, or fetch/build the rootfs package.\n" +
+          "rootfs.kandelo-disk not found. Run `bash build.sh` from the repo root, or fetch/build the rootfs package.\n" +
             candidates.map((file) => `  Looked at: ${file}`).join("\n"),
         );
       }
@@ -1152,6 +1152,7 @@ export default defineConfig(() => {
       "**/*.sql",
       "**/*.vfs",
       "**/*.vfs.zst",
+      "**/*.kandelo-disk",
       "**/*.zip",
     ],
   };

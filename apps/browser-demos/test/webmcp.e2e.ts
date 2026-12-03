@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { compactToolCatalog } from "../pages/kandelo/webmcp/discovery";
 import { chromium, expect, test, type Page } from "../playwright-test";
 
@@ -41,7 +44,7 @@ async function open(page: Page, profile = "shell") {
     (await (document as any).modelContext.getTools()).filter((tool: any) => tool.name.startsWith("kandelo_")).length,
   // Only the launch tool is available while the computer is still booting.
   // Use the same readiness budget as the running-state check below.
-  ), { timeout: 120_000 }).toBe(17);
+  ), { timeout: 120_000 }).toBe(18);
   if (await running(page) === profile) return;
   expect((await call(page, "launch_computer", { profileId: profile })).initiated).toBe(true);
   await expect.poll(() => running(page), { timeout: 120_000 }).toBe(profile);
@@ -63,7 +66,7 @@ test("native discovery exposes only the agreed tools with useful schemas and rea
   const tools = await page.evaluate(async () => (await (document as any).modelContext.getTools()).map((tool: any) => ({
     name: tool.name, description: tool.description, inputSchema: tool.inputSchema, annotations: tool.annotations,
   })));
-  const expected = ["list_profiles", "launch_computer", "get_computer_status", "run_command", "read_job", "cancel_job", "list_terminals", "create_terminal", "switch_terminal", "send_terminal_input", "read_terminal_output", "list_files", "read_file", "write_file", "navigate_preview", "read_logs", "create_launch_link"];
+  const expected = ["list_profiles", "launch_computer", "get_computer_status", "run_command", "read_job", "cancel_job", "list_terminals", "create_terminal", "switch_terminal", "send_terminal_input", "read_terminal_output", "list_files", "read_file", "write_file", "navigate_preview", "read_logs", "create_launch_link", "export_disk_image"];
   expect(tools.map((tool: any) => tool.name).sort()).toEqual(expected.map(name => `kandelo_${name}`).sort());
   for (const tool of tools) {
     expect(tool.description.length).toBeGreaterThan(50);
@@ -72,16 +75,70 @@ test("native discovery exposes only the agreed tools with useful schemas and rea
   }
   expect(tools.find((tool: any) => tool.name === "kandelo_read_file").annotations.readOnlyHint).toBe(true);
   expect(tools.find((tool: any) => tool.name === "kandelo_write_file").annotations.readOnlyHint).toBe(false);
+  expect(tools.find((tool: any) => tool.name === "kandelo_export_disk_image").description).toContain("Kandelo disk (.kandelo-disk)");
   const status = await call(page, "get_computer_status");
   const catalog = compactToolCatalog({ generationId: status.generationId, ...status.document }, tools);
   expect(catalog.documents).toHaveLength(1);
-  expect(catalog.tools).toHaveLength(17);
+  expect(catalog.tools).toHaveLength(18);
   expect(catalog.tools.every(tool => tool.documentId === status.generationId)).toBe(true);
   expect(catalog.tools.every(tool => !('url' in tool))).toBe(true);
   const profiles = await call(page, "list_profiles");
   expect(profiles.ok).toBe(true);
   expect(profiles.profiles.some((profile: any) => profile.profileId === "shell" || profile.id === "shell")).toBe(true);
   expect((await call(page, "launch_computer", { profileId: "missing-webmcp-profile" })).error.code).toBe("UNKNOWN_PROFILE");
+});
+
+test("exports a bootable disk image while keeping the terminal session alive", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
+  });
+  await open(page);
+  const { generationId } = await call(page, "get_computer_status");
+  const { terminalId } = (await call(page, "list_terminals")).terminals[0];
+  await readyTerminal(page, terminalId);
+  const marker = "/home/maker/live-export.txt";
+  expect((await call(page, "write_file", {
+    path: marker, content: "saved from the running computer", overwrite: true,
+  })).ok).toBe(true);
+  const result = await call(page, "export_disk_image");
+  expect(result).toMatchObject({ ok: true, downloadReady: true });
+  expect(result.name).toMatch(/\.kandelo-disk$/);
+  expect(result.sha256).toMatch(/^[0-9a-f]{64}$/);
+  expect(result.bytes).toBeGreaterThan(0);
+  expect((await call(page, "get_computer_status")).generationId).toBe(generationId);
+  expect((await call(page, "list_terminals")).terminals[0].terminalId).toBe(terminalId);
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save image" }).click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe(result.name);
+  expect(await download.failure()).toBeNull();
+  const bytes = await readFile(await download.path());
+  expect(bytes.length).toBe(result.bytes);
+  const pathname = "/relocated/live-export.kandelo-disk";
+  const server = createServer((request, response) => {
+    if (request.url !== pathname) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, {
+      "Access-Control-Allow-Origin": "*",
+      "Content-Length": bytes.length,
+      "Content-Type": "application/octet-stream",
+    }).end(bytes);
+  });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Disk image test source has no port");
+    const relocated = `http://127.0.0.1:${address.port}${pathname}`;
+    await page.goto(`/?vfs=${encodeURIComponent(relocated)}`);
+    await running(page);
+    expect(await call(page, "read_file", { path: marker })).toMatchObject({
+      ok: true, content: "saved from the running computer",
+    });
+  } finally {
+    await once(server.close(), "close");
+  }
 });
 
 test("two live terminals preserve independent shell state, retry keys, selection and incremental output", async ({ page }) => {
@@ -163,7 +220,7 @@ test("a generated launch link has no immediate side effect and executes its scri
   expect(await output(page, original)).not.toContain("webmcp-link:42");
   const linked = await context.newPage();
   await linked.goto(link.url, { waitUntil: "domcontentloaded" });
-  await linked.waitForFunction(async () => (await (document as any).modelContext?.getTools())?.length === 17);
+  await linked.waitForFunction(async () => (await (document as any).modelContext?.getTools())?.length === 18);
   await expect.poll(async () => {
     try {
       const terminals = await call(linked, "list_terminals");
@@ -225,7 +282,7 @@ test("gallery launch boots in place and the new computer rejects previous IDs", 
   expect(acknowledgement.initiated).toBe(true);
   expect(acknowledgement.destinationUrl).toContain("profile=nginx");
   await addressBar;
-  expect(await page.evaluate(async () => (await (document as any).modelContext.getTools()).length)).toBe(17);
+  expect(await page.evaluate(async () => (await (document as any).modelContext.getTools()).length)).toBe(18);
   await expect.poll(async () => {
     try { return (await call(page, "get_computer_status")).status; } catch { return "registering"; }
   }, { timeout: 120_000 }).toBe("running");

@@ -1195,11 +1195,11 @@ kandelo_sdk_private_sysroot="$(find "$kandelo_sdk_work" -mindepth 1 -maxdepth 1 
 [ ! -e "$kandelo_sdk_private_sysroot/lib/libc++-pic.a" ] &&
     [ ! -e "$kandelo_sdk_private_sysroot/lib/libc++abi-pic.a" ] ||
     fail "kandelo-sdk private sysroot changed the VFS payload with PIC archives"
-[ -f "$kandelo_sdk_out/kandelo-sdk.vfs.zst" ] ||
+[ -f "$kandelo_sdk_out/kandelo-sdk.kandelo-disk" ] ||
     fail "kandelo-sdk resolver build did not publish its declared VFS output"
 [ "$(find "$kandelo_sdk_out" -type f | wc -l | tr -d ' ')" = 1 ] ||
     fail "kandelo-sdk resolver output contains undeclared files"
-[ ! -e "$kandelo_sdk_recipe_dir/kandelo-sdk.vfs.zst" ] ||
+[ ! -e "$kandelo_sdk_recipe_dir/kandelo-sdk.kandelo-disk" ] ||
     fail "kandelo-sdk resolver build wrote checkout-local artifacts"
 [ ! -e "$kandelo_sdk_fixture/local-mirror-called" ] ||
     fail "kandelo-sdk resolver build published a local mirror"
@@ -1226,7 +1226,7 @@ kandelo_sdk_rejects() {
     set -e
     [ "$status" -ne 0 ] && grep -F "$expected" "$kandelo_sdk_fixture/stderr" >/dev/null ||
         fail "kandelo-sdk accepted $label"
-    [ ! -e "$out/kandelo-sdk.vfs.zst" ] ||
+    [ ! -e "$out/kandelo-sdk.kandelo-disk" ] ||
         fail "kandelo-sdk published output for $label"
 }
 kandelo_sdk_variant="$kandelo_sdk_fixture/variant"

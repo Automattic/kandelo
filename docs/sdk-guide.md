@@ -1268,7 +1268,7 @@ See the [Porting Guide](porting-guide.md) for preparing browser-facing package i
 ## Compile inside the base shell
 
 The `browser-main-shell` product registers the compiler tools as lazy
-references in `shell.vfs.zst`. Opening a compiler or SDK file fetches
+references in `shell.kandelo-disk`. Opening a compiler or SDK file fetches
 `kandelo-sdk.zip` once and materializes the complete toolchain under
 `/usr`. Shell startup does not fetch the ZIP. Its compressed byte count
 and SHA-256 are recorded in the shell image and verified on download.

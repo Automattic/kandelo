@@ -10,7 +10,7 @@ import { runCentralizedProgram } from "../../../../host/test/centralized-test-he
 async function compile(source: string, update?: string, stdin = false) {
   const image = KandeloImageFs.create();
   image.loadImage(
-    new Uint8Array(readFileSync(resolveBinary("rootfs.vfs.zst"))),
+    new Uint8Array(readFileSync(resolveBinary("rootfs.kandelo-disk"))),
   );
   // /tmp is a separate per-boot scratch mount; fixture inputs belong on the
   // image's root mount so that normal mount composition does not hide them.

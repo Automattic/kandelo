@@ -185,8 +185,8 @@ export interface NodeKernelHostOptions {
   /**
    * Opt in to mount-based VFS for this kernel boot.
    *
-   *   - `"default"` — load `<repoRoot>/host/wasm/rootfs.vfs.zst`, falling back
-   *     to the resolver-managed `programs/rootfs.vfs.zst` artifact, and apply
+   *   - `"default"` — load `<repoRoot>/host/wasm/rootfs.kandelo-disk`, falling back
+   *     to the resolver-managed `programs/rootfs.kandelo-disk` artifact, and apply
    *     `DEFAULT_MOUNT_SPEC` via `resolveForNode`. The kernel parses the
    *     image and serves `/` and the scratch mounts (`/tmp` etc.) itself;
    *     the worker's `VirtualPlatformIO` holds only host-backed mounts
@@ -1363,6 +1363,15 @@ export class NodeKernelHost {
 
   /** Write a quiescent snapshot to a new staging path without buffering its bytes in JS. */
   async exportRootfsImageToFile(path: string): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(path);
+  }
+
+  /** Save a portable VFS image of the live root filesystem to a new path. */
+  async exportBootableImage(path: string): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(path, true);
+  }
+
+  async #exportRootfsFile(path: string, portable?: true): Promise<OpfsImageIntegrity> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
@@ -1371,6 +1380,7 @@ export class NodeKernelHost {
       type: "export_rootfs_image_to_file",
       requestId,
       path,
+      ...(portable ? { portable } : {}),
     });
     if (!isStagedRootfsImageIntegrity(result)) {
       throw new Error("kernel worker returned invalid rootfs image integrity");
@@ -1712,7 +1722,7 @@ function resolveRootfsImage(
   override: "default" | ArrayBuffer | Uint8Array | undefined,
 ): ArrayBuffer | null {
   if (override === undefined) return null;
-  // Shipped images are zstd-compressed (`rootfs.vfs.zst`, `*.vfs.zst`), and
+  // Shipped images are zstd-compressed (`rootfs.kandelo-disk`, `*.kandelo-disk`), and
   // the kernel's image reader takes decoded bytes: zstd is a host-side
   // transport codec. Decode here, once, for every way a caller can hand an
   // image over, so no caller has to know which encoding it read.
@@ -1731,11 +1741,11 @@ function resolveRootfsImage(
 }
 
 export interface ResolvedRootfsArtifact {
-  resolverRequest: "rootfs.vfs.zst" | "programs/rootfs.vfs.zst";
+  resolverRequest: "rootfs.kandelo-disk" | "programs/rootfs.kandelo-disk";
   selectedPath: string;
 }
 
-export const ROOTFS_ARTIFACT_REQUESTS = ["programs/rootfs.vfs.zst", "rootfs.vfs.zst"] as const;
+export const ROOTFS_ARTIFACT_REQUESTS = ["programs/rootfs.kandelo-disk", "rootfs.kandelo-disk"] as const;
 
 export function resolveRootfsArtifact(
   resolver: (request: string) => string = resolveBinary,

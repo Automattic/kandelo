@@ -30,7 +30,7 @@ rm -rf "$RUNTIME_ROOT"
 mkdir -p "$RUNTIME_ROOT"
 python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "$PYTHON_RUNTIME" "$RUNTIME_ROOT"
 
-VFS="$WORK_DIR/python-vfs.vfs.zst"
+VFS="$WORK_DIR/python-vfs.kandelo-disk"
 KANDELO_PYTHON_RUNTIME_ROOT="$RUNTIME_ROOT" \
 KANDELO_PYTHON_WASM="$PYTHON_WASM" \
 KANDELO_PYTHON_VFS_OUT="$VFS" \

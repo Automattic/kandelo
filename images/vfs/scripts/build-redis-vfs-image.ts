@@ -5,7 +5,7 @@ import { EXPERIMENTAL_TERMINAL_SESSION_PATH } from "../../../web-libs/kandelo-se
  * Build a fully-bootable VFS image for the Redis demo. dinit, the first user process,
  * brings up redis-server on port 6379 and a PHP voting board on port 8080.
  *
- * Produces: apps/browser-demos/public/redis-vfs.vfs.zst, or the path given as
+ * Produces: apps/browser-demos/public/redis-vfs.kandelo-disk, or the path given as
  * the first argument (a resolver build passes one under its work root).
  *
  * Usage: npx tsx images/vfs/scripts/build-redis-vfs-image.ts [output]
@@ -177,7 +177,7 @@ async function main(): Promise<void> {
         "apps",
         "browser-demos",
         "public",
-        "redis-vfs.vfs.zst",
+        "redis-vfs.kandelo-disk",
       ),
   });
 }

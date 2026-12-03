@@ -1290,7 +1290,7 @@ describe("generate-rootfs-package-manifest without an explicit input asks the bi
     expect(first.stdout).toContain("==> Built");
     const again = build();
     expect(again.status, again.stderr).toBe(0);
-    expect(again.stdout).toMatch(/rootfs\.vfs(?:\.zst)? up to date/);
+    expect(again.stdout).toMatch(/rootfs\.vfs up to date/);
 
     // Same path, new bytes: the eager file, whose fragment line names only a
     // path.

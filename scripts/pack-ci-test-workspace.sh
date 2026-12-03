@@ -68,7 +68,7 @@ required_items=(
     local-binaries/kernel.wasm
     local-binaries/test-fixtures/wasm32/kms-cursor.wasm
     local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm
-    host/wasm/rootfs.vfs.zst
+    host/wasm/rootfs.kandelo-disk
     examples/gencat.wasm
     examples/pthread_channel_reuse_test.wasm
     examples/wait_lifecycle_test.wasm
@@ -430,7 +430,7 @@ fi
 if [ -n "$staging_shell_handoff" ]; then
     receipt="$staging_shell_handoff/receipt.json"
     report="$staging_shell_handoff/main-shell-report.json"
-    image="$staging_shell_handoff/main-shell.vfs.zst"
+    image="$staging_shell_handoff/main-shell.kandelo-disk"
     if [ -z "$publication_blockers" ] ||
        ! jq -e 'any(.entries[]; .package == "shell")' \
            "$publication_blockers" >/dev/null; then
@@ -456,7 +456,7 @@ if [ -n "$staging_shell_handoff" ]; then
         "$receipt" "$image" "$report" \
         "$expected_base" "$expected_head" "$expected_tree" \
         "$expected_run_id"
-    staged_shell_link="$stage/local-binaries/programs/wasm32/shell.vfs.zst"
+    staged_shell_link="$stage/local-binaries/programs/wasm32/shell.kandelo-disk"
     staged_shell="$(realpath "$staged_shell_link" 2>/dev/null || true)"
     case "$staged_shell" in
         "$stage/local-binaries"/*) ;;

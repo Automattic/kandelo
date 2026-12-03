@@ -952,7 +952,7 @@ describe("KandeloImageFs", () => {
   });
 
   it("loads a zstd-compressed image without the caller unwrapping it", () => {
-    // Shipped images are `.vfs.zst`. The module reads IMAGES, not archives, so
+    // Shipped images are `.kandelo-disk`. The module reads IMAGES, not archives, so
     // a compressed one reaches it as EINVAL -- a truthful refusal of the wrong
     // question, and a confusing one to meet from a builder that was handed the
     // bytes of a shipped artifact. Decompression is transport and happens in

@@ -415,7 +415,7 @@ for packer_support in \
     browser-memory64-example-fixtures.txt; do
     cp "$REPO_ROOT/scripts/$packer_support" "$composed_repo/scripts/"
 done
-: >"$composed_repo/host/wasm/rootfs.vfs.zst"
+: >"$composed_repo/host/wasm/rootfs.kandelo-disk"
 for required in \
     gencat.wasm \
     pthread_channel_reuse_test.wasm \

@@ -20,7 +20,7 @@ describe("DOS and content imports in the built Kandelo shell", () => {
     vi.stubEnv("WASM_POSIX_SOURCE_ONLY_BINARY_ROOT", join(root, "local-binaries/source-only-v1"));
     vi.stubEnv("WASM_POSIX_BINARY_RESOLVER_REPO_ROOT", root);
     kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer;
-    image = new Uint8Array(readFileSync(resolveBinary("programs/shell.vfs.zst")));
+    image = new Uint8Array(readFileSync(resolveBinary("programs/shell.kandelo-disk")));
   }, 600_000);
   afterAll(() => vi.unstubAllEnvs());
 

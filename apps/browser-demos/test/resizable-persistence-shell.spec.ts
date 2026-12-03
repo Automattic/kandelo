@@ -11,7 +11,7 @@ import { installPcmRetirementTrace } from "./support/pcm-retirement-trace";
 
 const shellImageReady = [
   "programs/wasm32/bash/bash.wasm",
-  "programs/wasm32/shell.vfs.zst",
+  "programs/wasm32/shell.kandelo-disk",
 ].every((path) => {
   try {
     return tryResolveBinary(path) !== null;

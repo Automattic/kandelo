@@ -16,7 +16,7 @@ it("serializes the SQLite test work tree under /var with canonical tool paths", 
     writeFileSync(join(source, "test/layout.test"), "# upstream test fixture\n");
     writeFileSync(join(source, "discard.o"), "build output");
     writeFileSync(join(tcl, "init.tcl"), "# Tcl runtime fixture\n");
-    const outputPath = join(directory, "sqlite-test.vfs.zst");
+    const outputPath = join(directory, "sqlite-test.kandelo-disk");
     // This is a layout test: empty Wasm modules stand in for program bytes.
     // Runtime execution belongs to the upstream SQLite suite.
     const program = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);

@@ -9,6 +9,33 @@ import { compareSavedShell, requireSavedShellSpeedTarget, savedShellComputer, ty
 import { readSavedShellPrograms, shellWorkloadCount, stagePartialShell, writeCheckedPartialShell } from "./fixtures/kifs-v3-shell";
 import { compareWarmSavedStat } from "./fixtures/kifs-warm-stat-workload";
 
+it("boots a portable VFS image exported from a positioned KIFS v3 volume", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-portable-"));
+  const fixture = buildKifsGuestFixture(directory);
+  const { kernel } = readSavedShellPrograms(capacityProgram);
+  const kernelBytes = Uint8Array.from(kernel).buffer;
+  const path = join(directory, "snapshot.vfs");
+  const source = new NodeKernelHost({
+    rootfsImageFile: fixture.path, experimentalKifsV3Identity: fixture.identity, rootfsLazyAssets: fixture.assets,
+  });
+  const restored = new NodeKernelHost({ rootfsImageFile: path, rootfsLazyAssets: fixture.assets });
+  try {
+    await source.init(kernelBytes);
+    await source.writeFileToVfs("/opt/captured", new Uint8Array([7]));
+    const exported = await source.exportBootableImage(path);
+    expect(exported.length).toBe(statSync(path).size);
+    await source.writeFileToVfs("/opt/captured", new Uint8Array([8]));
+    await restored.init(kernelBytes);
+    await expect(restored.readFileFromVfs("/opt/captured")).resolves.toEqual(new Uint8Array([7]));
+    const member = await restored.readFileFromVfs("/opt/deferred/member");
+    expect(new TextDecoder().decode(member ?? undefined)).toBe("deferred KIFS guest file\n");
+    expect(await restored.statVfsPath("/opt/kifs-guest/link")).not.toBeNull();
+  } finally {
+    await Promise.all([source.destroy(), restored.destroy()]);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("preserves guest file and directory identities across namespace changes and restart on a KIFS v3 Node volume", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-guest-"));
   try {

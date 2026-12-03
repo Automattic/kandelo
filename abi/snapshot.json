@@ -2523,7 +2523,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 45,
+      "required_host_adapter_version": 46,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2638,6 +2638,7 @@
       "kernel_rootfs_activate_kifs_handoff",
       "kernel_rootfs_cancel_kifs_handoff",
       "kernel_rootfs_compact_kifs_v3",
+      "kernel_rootfs_export_portable_read",
       "kernel_rootfs_format_version",
       "kernel_rootfs_kifs_compaction_needed",
       "kernel_rootfs_mount_kifs_v3",
@@ -2769,7 +2770,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 45,
+    "version": 46,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5235,6 +5236,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_rootfs_export_portable_read",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_rootfs_export_tree",
       "signature": "(i32,i32,i32,i32) -> (i32)"
     },
@@ -6437,6 +6443,12 @@
       "module": "env",
       "name": "host_renameat",
       "signature": "(i64,i32,i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_resolve_export_lazy_url",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

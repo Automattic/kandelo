@@ -86,7 +86,7 @@ describe("Kandelo FHS image layout", () => {
   });
 
   it("retains /var/tmp and logs across Node reboots while clearing runtime files", async () => {
-    const image = new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.vfs.zst")));
+    const image = new Uint8Array(readFileSync(resolveBinary("programs/wasm32/shell.kandelo-disk")));
     const directory = mkdtempSync(join(tmpdir(), "kandelo-fhs-reboot-"));
     let closed = true;
     try {

@@ -416,7 +416,7 @@ fn load_into_kernel(bytes: &[u8], what: &str) -> Result<usize, String> {
 /// capacity and carrier). It is not byte equality, and must not be: the
 /// export may describe its deferred files in SDEF where the input used KLZY.
 fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
-    // `load_container` already handles the `.vfs.zst` every production image
+    // `load_container` already handles the `.kandelo-disk` every production image
     // but the rootfs ships as; reusing it rather than writing a second reader
     // keeps one answer to "what is an image file".
     let original = load_container(path)?;
@@ -601,7 +601,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 ///
 /// The determinism check (`xtask check-determinism`) compares build outputs
 /// as opaque files, so a non-reproducible VFS image shows up there as one
-/// differing `.vfs.zst` -- which names the package but not the producer step
+/// differing `.kandelo-disk` -- which names the package but not the producer step
 /// at fault. Reporting the differing paths inside it (an opcache `.bin`, a
 /// database file) is what points at that step. Returns the differing entry
 /// paths; the full report goes to stderr like the `vfs-image diff` command.
@@ -877,7 +877,7 @@ mod corpus_tests {
         };
         let mut out: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.to_string_lossy().ends_with(".vfs.zst"))
+            .filter(|p| p.to_string_lossy().ends_with(".kandelo-disk"))
             .collect();
         out.sort();
         out

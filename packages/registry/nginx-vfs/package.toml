@@ -26,6 +26,6 @@ script_path = "images/vfs/scripts/build-nginx-vfs-image.sh"
 
 [[outputs]]
 name = "nginx-vfs"
-wasm = "nginx-vfs.vfs.zst"
+wasm = "nginx-vfs.kandelo-disk"
 # This output is a VFS image, not a Wasm executable.
 fork_instrumentation = "disabled"

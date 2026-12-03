@@ -111,7 +111,7 @@ base-rootfs build also audits its artifact before stamping success. For a
 manual audit, run under the repository dev shell:
 
 ```sh
-node --import tsx scripts/check-image-layout.ts IMAGE.vfs.zst
+node --import tsx scripts/check-image-layout.ts IMAGE.kandelo-disk
 ```
 
 This checks duplicate command locations, shipped files under `/usr/local`

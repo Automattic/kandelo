@@ -7437,7 +7437,7 @@ fn compute_sha_with_identity_context_for_platform(
             // unchanged — the resolver then serves a canonical
             // directory that doesn't match the new declaration and
             // archive-stage packs broken archives. Bug discovered in
-            // PR #384 (lamp.vfs → lamp.vfs.zst).
+            // PR #384 (lamp.vfs → lamp.kandelo-disk).
             //
             // Ordering: hashed in authored Vec order (no sort). That
             // matches how consumers like `mirror_program_outputs`
@@ -26426,7 +26426,7 @@ spdx = "TestLicense"
     }
 
     /// The exact failure mode from PR #384: a program changes its
-    /// declared output filename (e.g. `lamp.vfs` → `lamp.vfs.zst`) but
+    /// declared output filename (e.g. `lamp.vfs` → `lamp.kandelo-disk`) but
     /// nothing else. Before the fix, cache_key_sha was unchanged so
     /// the resolver served the old canonical directory containing the
     /// old filename, and `archive-stage` silently packed broken
@@ -26449,7 +26449,7 @@ spdx = "TestLicense"
         // PR #384 transition.
         let toml_path = root.join("lamp/package.toml");
         let text = std::fs::read_to_string(&toml_path).unwrap();
-        std::fs::write(&toml_path, text.replace("lamp.vfs", "lamp.vfs.zst")).unwrap();
+        std::fs::write(&toml_path, text.replace("lamp.vfs", "lamp.kandelo-disk")).unwrap();
         let sha_after = sha_of(&reg, "lamp");
 
         assert_ne!(
@@ -31115,7 +31115,7 @@ sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
 spdx = "MIT"
 [[outputs]]
 name = "shell"
-wasm = "image/shell.vfs.zst"
+wasm = "image/shell.kandelo-disk"
 [[outputs]]
 name = "extras"
 wasm = "archives/extras-bootstrap.zip"
@@ -31380,8 +31380,8 @@ wasm = "shell.zip"
             "scalar publication must not delete a path a concurrent package publisher can own"
         );
         assert_eq!(
-            fs::read(old_live.join("shell.vfs.zst")).unwrap(),
-            b"old-output-image/shell.vfs.zst\n"
+            fs::read(old_live.join("shell.kandelo-disk")).unwrap(),
+            b"old-output-image/shell.kandelo-disk\n"
         );
         assert_eq!(
             fs::read_link(binaries.join("programs/wasm32/shell.zip")).unwrap(),
@@ -31541,7 +31541,7 @@ wasm = "scalar.zip"
         // already-validated fixture to prove the installer independently
         // preserves the invariant before touching a preexisting live tree.
         let mut collision_manifest = atomic_mirror_manifest("share/runtime/nested/index.dat");
-        collision_manifest.runtime_files[0].artifact = "shell.vfs.zst".to_string();
+        collision_manifest.runtime_files[0].artifact = "shell.kandelo-disk".to_string();
         let collision_canonical = root.join("cache/collision-identity");
         populate_atomic_mirror_identity(&collision_canonical, &collision_manifest, "collision");
         let collision_error = place_binaries_symlinks(

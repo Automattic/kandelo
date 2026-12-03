@@ -148,16 +148,16 @@ export function selectNodeBenchmarkRuntimeArtifacts(
     try {
       const resolved = resolveRootfs();
       rootfs = {
-        logicalPath: "rootfs.vfs.zst",
+        logicalPath: "rootfs.kandelo-disk",
         selectedPath: resolved.selectedPath,
         resolverRequest: resolved.resolverRequest,
         resolverSelectedPath: resolved.selectedPath,
       };
     } catch (error) {
       rootfs = {
-        logicalPath: "rootfs.vfs.zst",
+        logicalPath: "rootfs.kandelo-disk",
         selectedPath: null,
-        resolverRequest: "rootfs.vfs.zst -> programs/rootfs.vfs.zst",
+        resolverRequest: "rootfs.kandelo-disk -> programs/rootfs.kandelo-disk",
         error: errorMessage(error),
       };
     }

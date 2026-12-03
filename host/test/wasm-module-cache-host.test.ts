@@ -18,13 +18,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../..");
 const [kernel, shellImage, coreutils] = tryResolveBinaries([
   "kernel.wasm",
-  "programs/wasm32/shell.vfs.zst",
+  "programs/wasm32/shell.kandelo-disk",
   "programs/wasm32/coreutils/coreutils.wasm",
 ]);
 const pthreadProgram = join(repoRoot, "examples/test-pthread.wasm");
 const available = kernel !== null && shellImage !== null && coreutils !== null;
 
-// shell.vfs.zst stores coreutils as a lazy file at this image-relative URL.
+// shell.kandelo-disk stores coreutils as a lazy file at this image-relative URL.
 const LAZY_URL_BASE = "https://kandelo.invalid/";
 const COREUTILS_URL = `${LAZY_URL_BASE}binaries/programs/wasm32/coreutils/coreutils.wasm`;
 
