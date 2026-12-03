@@ -610,7 +610,7 @@ describe('the desktop programs reach the GPU only through kandelo-gl (J2)', () =
   });
   // The grouped (fork-instrumented, shared-memory) programs a display
   // machine runs (Task 2 review M5).
-  it.each(['programs/cage/cage-shared.zip', 'programs/sway/sway-shared.zip'])('%s links kandelo-gl', path => {
+  const checkGrouped = (path: string, ...flags: string[]) => {
     const archive = new Uint8Array(readFileSync(resolveBinary(path)!));
     const entries = parseZipCentralDirectory(archive);
     mkdirSync(join(root, '.scratch'), { recursive: true });
@@ -618,13 +618,26 @@ describe('the desktop programs reach the GPU only through kandelo-gl (J2)', () =
     try {
       const file = join(directory, 'program.wasm');
       writeFileSync(file, extractZipEntry(archive, entries.find(entry => entry.fileName === 'program.wasm')!));
-      const r = checkFile(file);
-      expect(r.status, r.stderr).toBe(0);
+      return checkFile(file, ...flags);
     } finally { rmSync(directory, { recursive: true, force: true }); }
+  };
+  it.each(['programs/cage/cage-shared.zip', 'programs/sway/sway-shared.zip'])('%s links kandelo-gl', path => {
+    const r = checkGrouped(path);
+    expect(r.status, r.stderr).toBe(0);
   });
+  // SFWBar (Task 3 review I2): its installed binary, plain and grouped,
+  // imports no kgpu interface, so it does not link kandelo-gl and makes no
+  // kgpu call; the package installs no loadable module beside it. Old-stack
+  // GL leaves no import (slice 7 Task 0 census), so this cannot rule it
+  // out: the browser's sfwbar_makes_no_gl_call checks that no old-stack
+  // refusal line appears while SFWBar runs.
   it.each(['programs/sway/swaybar.wasm', 'programs/sway/swaynag.wasm', 'programs/sway/swaymsg.wasm',
-    'programs/swaybg/swaybg.wasm', 'programs/foot/foot.wasm'])('%s has no GPU import', path => {
+    'programs/swaybg/swaybg.wasm', 'programs/foot/foot.wasm', 'programs/sfwbar/sfwbar.wasm'])('%s has no GPU import', path => {
     const r = check(path, '--no-gpu');
+    expect(r.status, r.stderr).toBe(0);
+  });
+  it('programs/sfwbar/sfwbar-shared.zip has no GPU import', () => {
+    const r = checkGrouped('programs/sfwbar/sfwbar-shared.zip', '--no-gpu');
     expect(r.status, r.stderr).toBe(0);
   });
 });

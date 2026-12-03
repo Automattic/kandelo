@@ -7547,8 +7547,11 @@ the sink canvas, as CPU scanout. wlroots learns of a lost context through
 `glGetGraphicsResetStatusKHR` and emits its renderer-lost event, on which
 sway makes a new renderer (ruling J5); a context create made while the
 device restarts waits for the new executor, within the kernel's bound
-("Loss, status and restart"). SFWBar draws through GTK's `wl_shm` path
-and makes no GL call. SDL2 clients started from sway are sway's children
+("Loss, status and restart"). SFWBar draws through GTK's `wl_shm` path.
+Its installed binary, plain and grouped, imports no kgpu interface, so it
+does not link kandelo-gl; old-stack GL leaves no import, and while SFWBar
+runs in the browser no old-stack refusal line appears, so it created no
+old-stack GL context in that run. SDL2 clients started from sway are sway's children
 in its memory group and draw through kandelo-gl: Freeciv asks for a fixed
 640x480 window, so sway floats it, and ScummVM's resizable window is
 tiled and redrawn at each new tile size. A client takes sway's configure
@@ -7561,9 +7564,9 @@ swaybar, workspaces, tiling, swaynag's exit button and that restart;
 `apps/browser-demos/test/kgpu-desktop.spec.ts` gates the display machine
 (the presenter, aims through the published KMS geometry, recovery after a
 GPU reset, Freeciv floating in sway and taking an aimed click, ScummVM
-redrawn at a halved tile, SFWBar's absence of GL, and the GPU worker's
-retirement at a switch), and `host/test/kgpu-desktop.test.ts` the GLES2
-path on Node.
+redrawn at a halved tile, no old-stack refusal while SFWBar runs, and the
+GPU worker's retirement at a switch), and `host/test/kgpu-desktop.test.ts`
+the GLES2 path on Node and SFWBar's import list.
 
 ## Wayland compositor (`wlcompositor`, `wlterm`)
 
