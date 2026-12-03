@@ -14,7 +14,7 @@ vi.mock("../../../host/src/kgpu/display-sink", () => ({
   },
 }));
 
-import { LiveKernelHost, type KernelHost, type TerminalSessionPolicy } from "../src/kernel-host";
+import { LiveKernelHost, execShellCommand, type KernelHost, type TerminalSessionPolicy } from "../src/kernel-host";
 import { GPU_DOWN_TEXT, gpuDeviceNotice } from "../src/gpu-device-state";
 import { validateKandeloDemoConfig, type KandeloDemoConfig } from "../src/demo-config";
 import { imageActivity } from "../src/image-activities";
@@ -38,6 +38,16 @@ afterEach(() => {
 
 const withRuntime = (runtime: unknown): KandeloDemoConfig =>
   ({ version: 1, profiles: { m: { runtime } } }) as unknown as KandeloDemoConfig;
+
+describe("machine_program_exec_command", () => {
+  it("puts a command's leading assignments before exec", () => {
+    expect(execShellCommand("/usr/bin/freeciv-play")).toBe("exec /usr/bin/freeciv-play");
+    expect(execShellCommand("A=1 B=/tmp/x /usr/bin/sway -c /etc/sway/config"))
+      .toBe("A=1 B=/tmp/x exec /usr/bin/sway -c /etc/sway/config");
+    expect(() => execShellCommand("A='x y' /usr/bin/sway")).toThrow("plain NAME=value");
+    expect(() => execShellCommand("A=1")).toThrow();
+  });
+});
 
 describe("kgpu_display_feature_validation", () => {
   it("accepts kgpu-display with kms and the memory-group backend", () => {
@@ -320,6 +330,19 @@ describe("display_launches_are_grouped", () => {
   // every terminal is ordinary, including the one a user lands in after the
   // machine's command exits, so packages with no grouped output (find, less,
   // tar, ...) run there. The command itself starts grouped in its own right.
+  it("starts a desktop's command, which begins with its environment, grouped", async () => {
+    // Slice 7 Task 3: Cage and Sway became display machines, whose command
+    // the login shell execs; `exec A=1 prog` is "exec: A=1: not found".
+    const policy = terminalPolicy();
+    applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms", "kgpu-display"] }, true);
+    const { host, writes, close } = displayMachineHost();
+    host.setTerminalSessionPolicy(policy);
+    await host.startMachineProgram("LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp /usr/bin/cage -- /usr/bin/foot",
+      { executionBackend: "memory-group" });
+    expect(writes()).toContain("LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp exec /usr/bin/cage -- /usr/bin/foot\n");
+    close();
+  });
+
   it("starts the machine's command grouped and lands in an ordinary shell after it", async () => {
     const policy = terminalPolicy();
     applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms", "kgpu-display"] }, true);

@@ -1539,6 +1539,27 @@ const NOT_IMPLEMENTED = (m: string) =>
     `(see docs/plans/2026-05-14-kandelo-ui-followups.md).`
   );
 
+/**
+ * `command` (one line of shell) as the login shell's last command: the
+ * program replaces the shell (`exec`). A profile's command may begin with
+ * variable assignments (`LIBSEAT_BACKEND=noop ... /usr/bin/cage`); `exec`
+ * takes no assignment words after it (bash: "exec: LIBSEAT_BACKEND=noop:
+ * not found"), so they go before it, where the shell puts them in the
+ * program's environment (`A=1 exec prog`, as bash and dash do). Only plain
+ * `NAME=value` words are moved; one with quoting or expansion is refused
+ * rather than split wrongly (slice 7 Task 3: the desktops' commands, once
+ * they became kgpu display machines, which start their command this way).
+ */
+export function execShellCommand(command: string): string {
+  const match = /^((?:[A-Za-z_][A-Za-z0-9_]*=[^\s'"\\$`]*\s+)*)(.*)$/s.exec(command.trim())!;
+  const [, assignments, rest] = match as unknown as [string, string, string];
+  if (rest === "") throw new Error("LiveKernelHost.startMachineProgram: the command names no program");
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest)) {
+    throw new Error("LiveKernelHost.startMachineProgram: a leading assignment must be a plain NAME=value word");
+  }
+  return `${assignments}exec ${rest}`;
+}
+
 export class LiveKernelHost implements KernelHost {
   referenceFiles?: ReferenceFiles;
   services?: import("./computer-services").ComputerServiceController;
@@ -2011,7 +2032,7 @@ export class LiveKernelHost implements KernelHost {
     });
     await freshPrompt;
     // The login shell runs the command with exec: the program replaces it.
-    const { completion } = await this.startShellCommand(`exec ${command}`, opts.beforeWrite);
+    const { completion } = await this.startShellCommand(execShellCommand(command), opts.beforeWrite);
     if (opts.untilExit) await completion;
   }
 
