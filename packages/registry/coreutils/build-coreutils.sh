@@ -73,7 +73,6 @@ if [ ! -f Makefile ]; then
 
     # Force some gnulib values for wasm32
     export gl_cv_func_printf_enomem=yes
-    export gl_cv_func_getcwd_path_max=yes
     export gl_cv_func_getcwd_abort_bug=no
     export gl_cv_func_fnmatch_posix=yes
     export gl_cv_func_gettimeofday_clobber=no

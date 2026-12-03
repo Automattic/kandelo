@@ -109,6 +109,7 @@ gl_cv_func_fstatat_zero_flag=${gl_cv_func_fstatat_zero_flag=yes}
 gl_cv_func_ftello_works=${gl_cv_func_ftello_works=yes}
 gl_cv_func_futimens_works=${gl_cv_func_futimens_works=yes}
 gl_cv_func_getcwd_null=${gl_cv_func_getcwd_null=yes}
+gl_cv_func_getcwd_path_max=${gl_cv_func_getcwd_path_max=yes}
 gl_cv_func_getcwd_succeeds_beyond_4k=${gl_cv_func_getcwd_succeeds_beyond_4k=no}
 gl_cv_func_getdtablesize_works=${gl_cv_func_getdtablesize_works=yes}
 gl_cv_func_getgroups_works=${gl_cv_func_getgroups_works=yes}
@@ -898,10 +899,6 @@ ac_cv_have_decl_program_invocation_short_name=${ac_cv_have_decl_program_invocati
 
 gl_cv_func_fnmatch_posix=${gl_cv_func_fnmatch_posix=yes}
 gl_cv_func_getcwd_abort_bug=${gl_cv_func_getcwd_abort_bug=no}
-# Version-dependent (sdk/autoconf-probes.toml): getcwd's answers are correct at
-# any depth, but newer gnulib gives the deep-directory test 5 seconds and
-# Kandelo's deep-path operations take longer, so that test says no.
-gl_cv_func_getcwd_path_max=${gl_cv_func_getcwd_path_max=yes}
 gl_cv_func_getopt_gnu=${gl_cv_func_getopt_gnu=yes}
 gl_cv_func_getopt_long_gnu=${gl_cv_func_getopt_long_gnu=yes}
 gl_cv_func_gettimeofday_clobber=${gl_cv_func_gettimeofday_clobber=no}

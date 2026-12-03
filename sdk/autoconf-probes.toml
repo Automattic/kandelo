@@ -87,9 +87,5 @@ args = ["--disable-nls", "--disable-iri", "--without-metalink", "--disable-pcre"
 # and on an entry here that no longer disagrees.
 
 [[version_dependent]]
-name = "gl_cv_func_getcwd_path_max"
-reason = "Newer gnulib (coreutils, findutils, wget) gives the deep-directory test 5 seconds; Kandelo's deep-path operations take longer, though getcwd's answers are correct, which older gnulib (bison, m4, tar) without the limit confirms."
-
-[[version_dependent]]
 name = "gl_cv_func_printf_directive_lc"
 reason = "Older gnulib (gzip) expects %lc with a NUL wide character to print nothing; newer gnulib (coreutils) expects the NUL to be written, as C23 clarified and as Kandelo does."

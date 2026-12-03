@@ -49,7 +49,6 @@ cd "$SRC"
 # gnulib run-time probes cannot execute while cross-compiling. Answer them
 # with what musl on Kandelo provides, as the other GNU ports do.
 export gl_cv_func_printf_enomem=yes
-export gl_cv_func_getcwd_path_max=yes
 export gl_cv_func_getcwd_abort_bug=no
 export gl_cv_func_gettimeofday_clobber=no
 export gl_cv_func_mbrtowc_sanitycheck=yes
