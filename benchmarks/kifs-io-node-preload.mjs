@@ -84,7 +84,7 @@ if (!isMainThread) {
   const { openSync, closeSync, fstatSync, fsyncSync, ftruncateSync, readSync, writeSync } = fs;
   fs.openSync = function (path, ...args) {
     const fd = openSync(path, ...args);
-    const match = typeof path === "string" && /^computer(?:\.g[01]\.(volume|volume-seal|volume\.redo|journal))?$/.exec(basename(path));
+    const match = typeof path === "string" && /^computer(?:\.g[01]\.(volume|volume-seal|volume-redo|volume\.redo|journal))?$/.exec(basename(path));
     // 2026-11-30: Count replacement checkpoint, log and authority writes
     // in the same computer as its immutable seed.
     const rolled = typeof path === "string" && basename(dirname(path)) === "computer.g0.volume.redo.d"

@@ -8,7 +8,9 @@ import { resolveBinary } from "../../src/binary-resolver";
 import { HostFileSystem } from "../../src/vfs/host-fs";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
-export const capacityProgram = resolve(import.meta.dirname, "../../../local-binaries/test-fixtures/wasm32/kifs-capacity.wasm");
+export const capacityProgram = process.env.KANDELO_KIFS_BENCH_GUEST === undefined
+  ? resolve(import.meta.dirname, "../../../local-binaries/test-fixtures/wasm32/kifs-capacity.wasm")
+  : resolve(process.env.KANDELO_KIFS_BENCH_GUEST);
 export const kifsGuestPath = "/usr/libexec/kandelo/kifs-v3-guest";
 export const kifsGuestSuccess = "KIFS v3 guest read passed";
 const fixtureName = "guest.kifs";

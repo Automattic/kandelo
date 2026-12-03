@@ -7,7 +7,8 @@ import type { OpfsImageIntegrity } from "../src/vfs/image-integrity";
 import { buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestSuccess } from "./fixtures/kifs-v3-guest";
 
 import { compareSavedShell, requireSavedShellSpeedTarget, savedShellComputer, type ShellBootPhase } from "./fixtures/kifs-saved-shell-workload";
-import { readSavedShellPrograms, shellMeasurementFormat, shellWatchComparison, shellWorkloadCount, shellWorkloadFocus, stagePartialShell, standaloneKifsExperiment, writeCheckedPartialShell } from "./fixtures/kifs-v3-shell";
+import { readSavedShellPrograms, savedLibraryKifsFormat, shellMeasurementFormat, shellWatchComparison,
+  shellWorkloadCount, shellWorkloadFocus, stagePartialShell, standaloneKifsExperiment, writeCheckedPartialShell } from "./fixtures/kifs-v3-shell";
 import { compareWarmSavedStat } from "./fixtures/kifs-warm-stat-workload";
 
 it("exports a journaled KIFS snapshot that opens without the source journal", async () => {
@@ -214,6 +215,8 @@ it.skipIf(process.env.KANDELO_KIFS_COMPARE !== "1")("compares a saved package sh
   const measureWatchers = shellWatchComparison();
   const measureOnly = shellMeasurementFormat();
   const format = measureOnly === "legacy" ? undefined : standaloneKifsExperiment();
+  const library = savedLibraryKifsFormat();
+  if (library && (format || measureOnly !== "v3")) throw new Error("Library timing uses one saved v3 volume");
   const focus = shellWorkloadFocus();
   const entries = shellWorkloadCount();
   if (measureOnly && (warmStat || requireSpeed || entries !== undefined)) {
@@ -250,7 +253,9 @@ it.skipIf(process.env.KANDELO_KIFS_COMPARE !== "1")("compares a saved package sh
         rootfsPersistentImageBinding: { identitySha256: checked.identity, dataCachePages: 1, indexCachePages: 1 },
         experimentalResizablePersistencePath: join(stateDirectory(phase), "computer"),
         requireExistingRootfsPersistence: !seeding,
-        kifsUpgradeProfile: phase === "upgrade" ? "development" : seeding || phase === "legacy" ? "legacy" : undefined,
+        kifsUpgradeProfile: phase === "upgrade" || library && seeding
+          ? "development" : seeding || phase === "legacy" ? "legacy" : undefined,
+        journalEnabled: library === "journaled" && seeding,
       }),
         exchange: { activation: "off" }, onStdout: (_pid, bytes) => write(bytes), onStderr: (_pid, bytes) => write(bytes),
         onHostDiagnostic(diagnostic) {
@@ -268,10 +273,17 @@ it.skipIf(process.env.KANDELO_KIFS_COMPARE !== "1")("compares a saved package sh
     const rounds = await compareSavedShell(program, boot, async phase => {
       const dir = stateDirectory(phase);
       const bytes = (name: string) => statSync(join(dir, name)).size;
-      let total = readdirSync(dir)
+      const backing = readdirSync(dir)
         .filter(name => name === "computer" || name.startsWith("computer.") && !name.endsWith(".lock"))
-        .filter(name => statSync(join(dir, name)).isFile())
-        .reduce((sum, name) => sum + bytes(name), 0);
+        .filter(name => statSync(join(dir, name)).isFile());
+      let total = backing.reduce((sum, name) => sum + bytes(name), 0);
+      if (library) {
+        const sum = (suffix: string) => backing.filter(name => name.endsWith(suffix))
+          .reduce((size, name) => size + bytes(name), 0);
+        const journal = sum(".volume-redo");
+        expect(journal > 0).toBe(library === "journaled");
+        return { total, checkpoint: sum(".volume"), journal };
+      }
       if (format !== "journaled" || dir !== directory) return total;
       const generations = "computer.g0.volume.redo.d";
       let checkpoint = bytes("computer.g0.volume");
@@ -290,11 +302,12 @@ it.skipIf(process.env.KANDELO_KIFS_COMPARE !== "1")("compares a saved package sh
     }, entries, process.memoryUsage.rss,
       observer,
       process.env.KANDELO_KIFS_TMPFS_CONTROL === "1", process.env.KANDELO_KIFS_PROFILE_READS === "1", reverseOrder,
-      measureWatchers, profileCpu, Boolean(process.env.KANDELO_KIFS_BURST_TRACE_DIR), Boolean(staged), measureOnly, focus);
+      measureWatchers, profileCpu, Boolean(process.env.KANDELO_KIFS_BURST_TRACE_DIR), Boolean(staged || library), measureOnly, focus);
     console.info("KIFS saved shell IO " + JSON.stringify({ source: checked.source, ...inputs.digests,
       ...(measureOnly ? { measureOnly } : {}),
       ...(focus ? { focus } : {}),
       ...(staged ? { format, imageSha256: staged.imageSha256, imageModuleSha256: staged.imageModuleSha256 } : {}),
+      ...(library ? { format: library, authority: "library" } : {}),
       peakProcessRssBytes: process.resourceUsage().maxRSS * 1024, rounds }));
     if (requireSpeed) requireSavedShellSpeedTarget(rounds, measureWatchers === "all");
   } finally {

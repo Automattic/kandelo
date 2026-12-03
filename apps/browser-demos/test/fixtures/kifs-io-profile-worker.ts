@@ -16,7 +16,7 @@ const open = FileSystemFileHandle.prototype.createSyncAccessHandle;
 FileSystemFileHandle.prototype.createSyncAccessHandle = async function (...args: Parameters<typeof open>) {
   const handle = await open.apply(this, args);
   const name = generationFiles.get(this)
-    ?? /^(shell-comparison-[\w-]+)(?:\.g[01])?\.(?:volume(?:-seal|\.redo)?|journal)$/.exec(this.name)?.[1];
+    ?? /^(shell-comparison-[\w-]+)(?:\.g[01])?\.(?:volume(?:-seal|-redo|\.redo)?|journal)$/.exec(this.name)?.[1];
   if (!name) return handle;
   const observer = computers.get(name) ?? observeComputer(name);
   computers.set(name, observer);

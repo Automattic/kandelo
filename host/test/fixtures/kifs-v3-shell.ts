@@ -41,6 +41,14 @@ export function standaloneKifsExperiment(): "classic" | "single-flush" | "journa
   return requested;
 }
 
+export function savedLibraryKifsFormat(): "classic" | "journaled" | undefined {
+  const requested = process.env.KANDELO_KIFS_BENCH_LIBRARY_FORMAT;
+  if (requested !== undefined && requested !== "classic" && requested !== "journaled") {
+    throw new Error("Unexpected saved Library KIFS format " + requested);
+  }
+  return requested;
+}
+
 export function shellWorkloadFocus(): string | undefined {
   const focus = process.env.KANDELO_KIFS_WORKLOAD;
   if (focus !== undefined && !/^(?:(?:overwrite|append|burst|spread)(?:-watched)?|companion|directory-watch|stream(?:-single)?-profile)$/.test(focus)) {
