@@ -117,7 +117,7 @@ Evidence: `strings` of the built archive `~/.cache/kandelo/libs/wlroots-0.20.2-r
 - **G1 stays per-machine until slice 8.** This slice makes more machines display machines through `kgpu-display`. It does not delete the choice, `kms-gl-scanout`, the kernel worker's presenters or `kandelo.kgpu.v1`.
 - **F16 and the slice-8 version batch stay in slice 8.** These wait for its world rebuild:
   - the kandelo-cc freshness stamp;
-  - the `kgpu_v2::ERRORS` additions;
+  - the `kgpu_v2::ERRORS` additions, including that a v2 context create may answer `EINTR` while it waits for a device restart (Task 3 ruling T1; Task 3 review M4);
   - v2 in `libc/glue/kandelo-link-imports.txt`;
   - the removal of v1 and `<kandelo/kgpu.h>`;
   - the non-blocking-submit flag;
@@ -714,7 +714,8 @@ pub fn read_replay(bytes: &[u8]) -> Result<Replay, ReplayError>; // ReplayError:
     - whether sfwbar and other GTK programs gain the kgpu import at that relink, and its size;
     - the wlroots `package.toml` comment;
     - the libc/glue items under Open decision 4;
-    - the plugin `scummvm`'s fate.
+    - the plugin `scummvm`'s fate;
+    - `HOST_ADAPTER_VERSION` (Task 3 review I3): `origin/develop` published 44 for the process-shared POSIX requests (`b7a6e05586`), while this branch's 44 is develop's 42 plus the kgpu contracts, extended by T1's restart watch (`kernel_kgpu_watchdog` answering -2). At the batch merge the branch's kgpu line moves to the next number above develop's, and `abi/snapshot.json` is regenerated, so a kernel and host from the two trees fail the exact check. Merge-blocking.
 - [ ] **Step 8: Commit** `Docs: Record the shipped GL programs on kgpu`. Push.
 - [ ] **Step 9: PR text.** Update PR #1839's description (`## Why`, `## What changed`, `## Validation`) with a slice 7 section: what moved, the engines and bars, the measured account, what ran and what did not. Do not hard-wrap it, and do not credit AI tools.
 
