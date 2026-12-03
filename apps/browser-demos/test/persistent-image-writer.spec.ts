@@ -129,6 +129,79 @@ for (const policy of ["crc32c", "sha256"] as const) {
   });
 }
 
+test("OPFS initializes and reopens a journaled Library computer", async ({ page, baseURL }) => {
+  test.setTimeout(180_000);
+  const temporary = mkdtempSync(resolve(tmpdir(), "kifs-library-browser-"));
+  try {
+    const { identity, path } = await writeCheckedUpgradeSource(temporary);
+    const url = (part: string) => new URL(part, baseURL).href;
+    const image = url("/library-journal.img");
+    const kernel = url("/library-journal-kernel.wasm");
+    const guest = url("/library-journal-capacity.wasm");
+    await page.route(image, route => route.fulfill({ body: readFileSync(path) }));
+    await page.route(kernel, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
+    await page.route(guest, route => route.fulfill({ body: readFileSync(capacityProgram) }));
+    await page.goto(url("/trap-signal-test.html"));
+    const states = await page.evaluate(async ({ identity, image, kernel, guest, hostUrl }) => {
+      const { BrowserKernel } = await import(hostUrl) as typeof import("../../../host/src/browser-kernel-host");
+      const name = "kifs-library-" + crypto.randomUUID();
+      const root = await navigator.storage.getDirectory();
+      const overlay = await root.getDirectoryHandle("kandelo-persistent-overlay", { create: true });
+      const base = await root.getFileHandle(name, { create: true });
+      const bytes = async (url: string) => (await fetch(url)).arrayBuffer();
+      const writer = await base.createWritable();
+      await writer.write(await bytes(image));
+      await writer.close();
+      const [kernelWasm, program] = await Promise.all([bytes(kernel), bytes(guest)]);
+      try {
+        const runs = [];
+        for (const create of [true, false]) {
+          let output = "";
+          const collect = (bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
+          const host = new BrowserKernel({ kernelOwnedFs: true, memoryProfile: "constrained",
+            onStdout: collect, onStderr: collect });
+          try {
+            await host.initFromOpfsImage({
+              kernelWasm, vfsImageFile: base,
+              persistentImageBinding: { identitySha256: identity, dataCachePages: 1, indexCachePages: 1 },
+              experimentalResizablePersistenceName: name, persistentComputerName: name,
+              requireExistingRootfsPersistence: !create,
+              ...(create ? { kifsUpgradeProfile: "development", journalEnabled: true } as const : {}),
+            });
+            if (!host.getRootfsJournalEnabled()) throw new Error("Saved journal was not mounted");
+            const action = create ? "sustain-journal" : "verify-journal";
+            if (await host.spawn(program, ["kifs-capacity", action, "/"], { uid: 0, gid: 0 }) !== 0) {
+              throw new Error(output);
+            }
+            runs.push(output.match(/^journal rollover inode=\d+ links=2 bytes=\d+$/m)?.[0]);
+          } finally {
+            await host.destroy();
+            if (host.getPersistenceShutdownFailure() !== null) throw new Error("Storage teardown failed");
+          }
+        }
+        const seals: number[] = [];
+        for await (const [file, handle] of overlay.entries()) {
+          if (file.startsWith(`${name}.`) && file.endsWith(".volume-seal") && handle.kind === "file") {
+            seals.push(new DataView(await (await handle.getFile()).arrayBuffer()).getUint32(4, true));
+          }
+        }
+        return { runs, seals };
+      } finally {
+        for await (const file of overlay.keys()) {
+          if (file.startsWith(`${name}.`)) await overlay.removeEntry(file);
+        }
+        await root.removeEntry(name);
+      }
+    }, {
+      identity, image, kernel, guest,
+      hostUrl: url(`/@fs/${resolve(repository, "host/src/browser-kernel-host.ts")}`),
+    });
+    expect(states.runs[0]).toMatch(/bytes=229376$/);
+    expect(states.runs[1]).toBe(states.runs[0]);
+    expect(states.seals).toEqual([5]);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+});
+
 test("OPFS recovers each interrupted KIFS upgrade and reuses its staging files", async ({ page, baseURL }) => {
   test.setTimeout(180_000);
   const temporary = mkdtempSync(resolve(tmpdir(), "kifs-upgrade-cuts-"));
@@ -140,7 +213,8 @@ test("OPFS recovers each interrupted KIFS upgrade and reuses its staging files",
     await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(process.env.KANDELO_KIFS_BENCH_KERNEL ?? resolveBinary("kernel.wasm")) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     await page.evaluate(async ({ identity, sourceUrl, kernelUrl, cutsUrl, locksUrl, expectIndexAppendQuota }) => {
-      const { exerciseOwnerLoss, upgradeCuts } = await import(cutsUrl) as typeof import("../../../host/test/fixtures/kifs-upgrade-cuts");
+      const { exerciseOwnerLoss, upgradeCuts, exerciseLibraryJournalBootLoss, libraryJournalCuts } =
+        await import(cutsUrl) as typeof import("../../../host/test/fixtures/kifs-upgrade-cuts");
       const { browserPersistenceJournalLockName } = await import(locksUrl);
       const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
       const root = await navigator.storage.getDirectory();
@@ -151,12 +225,10 @@ test("OPFS recovers each interrupted KIFS upgrade and reuses its staging files",
       await writer.write(await (await fetch(sourceUrl)).arrayBuffer());
       await writer.close();
       try {
-        for (const cut of upgradeCuts) {
-          const name = prefix + "-" + cut;
-          await exerciseOwnerLoss(cut, async action => {
+        const boot = async (name: string, action: import("../../../host/test/fixtures/kifs-upgrade-cuts").OwnerAction) => {
             const worker = new Worker("/test/fixtures/kifs-upgrade-cut-worker.ts", { type: "module" });
             try {
-              return await new Promise((resolve, reject) => {
+              return await new Promise<import("../../../host/test/fixtures/kifs-upgrade-cuts").OwnerResult>((resolve, reject) => {
                 worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data);
                 worker.onerror = event => reject(new Error(event.message));
                 worker.postMessage({ action, name, base, identity, kernelWasm });
@@ -165,7 +237,12 @@ test("OPFS recovers each interrupted KIFS upgrade and reuses its staging files",
               worker.terminate();
               await navigator.locks.request(browserPersistenceJournalLockName(name), () => {});
             }
-          }, expectIndexAppendQuota);
+        };
+        for (const cut of upgradeCuts) {
+          await exerciseOwnerLoss(cut, action => boot(prefix + "-" + cut, action), expectIndexAppendQuota);
+        }
+        for (const cut of libraryJournalCuts) {
+          await exerciseLibraryJournalBootLoss(cut, action => boot(prefix + "-library-" + cut, action));
         }
       } finally {
         for await (const filename of overlay.keys()) {

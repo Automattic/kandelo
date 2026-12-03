@@ -2,7 +2,8 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
-import { upgradeCuts, exerciseOwnerLoss, findActiveBlockOffset, type OwnerAction, type OwnerResult } from "./fixtures/kifs-upgrade-cuts";
+import { upgradeCuts, exerciseOwnerLoss, exerciseLibraryJournalBootLoss, libraryJournalCuts,
+  findActiveBlockOffset, type OwnerAction, type OwnerResult } from "./fixtures/kifs-upgrade-cuts";
 import { replayPowerCut, type DiskImage, type StorageEvent, type UnflushedWrites } from "./fixtures/kifs-power-loss";
 import { writeCheckedUpgradeSource } from "./fixtures/kifs-upgrade-source";
 import { tmpdir } from "node:os";
@@ -79,6 +80,14 @@ async function temporary(operation: (directory: string, filesystem: KandeloImage
 }
 
 describe("Rust persistent image writer through real Wasm and Node files", () => {
+  it.each(libraryJournalCuts)("recovers a journaled Library boot interrupted at %s", async cut => {
+    const directory = mkdtempSync(join(tmpdir(), "kifs-library-first-cut-"));
+    try {
+      const { identity } = await writeCheckedUpgradeSource(directory);
+      await exerciseLibraryJournalBootLoss(cut, upgradeWorker(directory, identity));
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, 90_000);
+
   it.each(upgradeCuts)("recovers a real saved volume after worker termination at %s", async cut => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-upgrade-cut-"));
     try {
@@ -292,6 +301,54 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
       }
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 90_000);
+
+  it("initializes, rotates, and reopens a saved journaled Library computer", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "kifs-saved-journal-"));
+    try {
+      const checked = await writeCheckedUpgradeSource(directory);
+      const kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer;
+      const guest = Uint8Array.from(readFileSync(capacityProgram)).buffer;
+      const journal = join(directory, "library");
+      const run = async (mode: "create" | "reopen") => {
+        let output = "";
+        const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
+        const host = new NodeKernelHost({
+          rootfsImageFile: checked.path,
+          rootfsPersistentImageBinding: { identitySha256: checked.identity, dataCachePages: 1, indexCachePages: 1 },
+          experimentalResizablePersistencePath: journal,
+          requireExistingRootfsPersistence: mode === "reopen",
+          ...(mode === "create" ? { kifsUpgradeProfile: "development", journalEnabled: true } as const : {}),
+          onStdout: collect, onStderr: collect,
+        });
+        try {
+          await host.init(kernel);
+          const action = mode === "create" ? "sustain-journal" : "verify-journal";
+          expect(await host.spawn(guest, ["kifs-capacity", action, "/"], { uid: 0, gid: 0 }), output).toBe(0);
+          return output.match(/^journal rollover inode=\d+ links=2 bytes=\d+$/m)?.[0];
+        } finally {
+          await host.destroy();
+          expect(host.getPersistenceShutdownFailure()).toBeNull();
+        }
+      };
+      const saved = await run("create");
+      expect(saved).toMatch(/bytes=229376$/);
+      expect(await run("reopen")).toBe(saved);
+      const names = readdirSync(directory);
+      const log = names.find(name => name.endsWith(".volume-redo"));
+      const seal = names.find(name => name.endsWith(".volume-seal"));
+      expect(log).toBeDefined();
+      expect(seal).toBeDefined();
+      expect(readFileSync(join(directory, seal!)).readUInt32LE(4)).toBe(5);
+      expect(readFileSync(join(directory, log!)).subarray(0, 8)).toEqual(Buffer.from("KIFSWAL\x02"));
+      const missingLog = join(directory, log!);
+      const bytes = readFileSync(missingLog);
+      rmSync(missingLog);
+      await expect(run("reopen")).rejects.toThrow(/no valid journal generation/);
+      expect(existsSync(missingLog)).toBe(false);
+      writeFileSync(missingLog, bytes);
+      expect(await run("reopen")).toBe(saved);
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, 120_000);
 
   it.each(["development", "custom"] as const)("upgrades a checked saved %s computer and boots its activated volume", async profile => {
     await temporary(async (directory, filesystem, open) => {

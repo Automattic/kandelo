@@ -8,12 +8,10 @@ import { VirtualPlatformIO } from "../../../../host/src/vfs/vfs";
 import { inspectOpfsJournalBinding } from "../../../../host/src/vfs/opfs-journal-binding";
 import { runUpgradeOwner, type OwnerAction, type StorageBoundary } from "../../../../host/test/fixtures/kifs-upgrade-cuts";
 
-import type { Trigger } from "../../../../benchmarks/kifs-storage-power-checks";
-
 installBrowserSetImmediatePolyfill();
 self.onmessage = async ({ data }: MessageEvent<{
   name: string; action: OwnerAction; base: FileSystemFileHandle; identity: string; kernelWasm: ArrayBuffer;
-  pauseBoundary?: Trigger;
+  pauseBoundary?: { phase: string; occurrence: number };
 }>) => {
   const trigger = data.pauseBoundary;
   let occurrences = 0;

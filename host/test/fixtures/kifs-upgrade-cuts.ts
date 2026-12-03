@@ -6,6 +6,9 @@ import { compactOverlayGeneration, type OverlayGenerationFiles, type OverlayGene
 export const upgradeCuts = ["target-reset", "copying", "trial-complete", "seal-flushed",
   "seal-verified", "first-control-flushed", "both-controls-flushed"] as const;
 export type UpgradeCut = typeof upgradeCuts[number];
+export const libraryJournalCuts = ["copying", "redo-flushed", "seal-verified",
+  "first-control-flushed", "both-controls-flushed"] as const;
+type LibraryJournalCut = typeof libraryJournalCuts[number];
 const activeCuts = ["data-prefix", "index-prefix", "index-flushed", "first-root-prefix",
   "first-root-flushed", "second-root-prefix", "sync-returned"] as const;
 type ActiveCut = typeof activeCuts[number];
@@ -26,13 +29,15 @@ export function findActiveBlockOffset(bytes: Uint8Array, value: number): number 
 
 export type OwnerAction = "seed" | "seed-sealed" | "verify-deferred" | "retire-interrupted" | "recover-changed" | "quota" | "directory-quota" | "retry" | "recover" | "reopen" | UpgradeCut | `compact-${UpgradeCut}` | "interrupt-writeback" | "retry-writeback" | "verify-retried-writeback" | "verify-writeback" | "compact" | "recover-live" | "confirm-live" | "churn"
   | `active-${ActiveCut}` | "read-active-boundary" | "seed-active-boundary" | "publish-active-boundary" | "inspect-power-boundary" | "inspect-generation-power"
-  | "seed-shared-block-cut" | "publish-shared-block-cut" | "inspect-shared-block-cut";
+  | "seed-shared-block-cut" | "publish-shared-block-cut" | "inspect-shared-block-cut"
+  | `journal-${LibraryJournalCut}` | "journal-init" | "journal-recover" | "journal-reopen";
 
 export interface OwnerResult {
-  cut?: UpgradeCut;
+  cut?: UpgradeCut | LibraryJournalCut;
   activeCut?: ActiveCut;
   refusedAt?: "append" | "flush";
   volume?: boolean;
+  journaled?: boolean;
   generation?: number;
   reclaimed?: string[];
   value?: number;
@@ -70,8 +75,8 @@ export async function runUpgradeOwner(
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     throw new Error("interrupted storage owner resumed");
   };
-  const stop = (at: UpgradeCut) => {
-    if (action !== at && action !== `compact-${at}`) return;
+  const stop = (at: UpgradeCut | LibraryJournalCut) => {
+    if (action !== at && action !== `compact-${at}` && action !== `journal-${at}`) return;
     loseOwner({ cut: at });
   };
   const activeCut = activeCuts.find(cut => action === `active-${cut}`);
@@ -193,6 +198,7 @@ export async function runUpgradeOwner(
           }
           if (file === "volume" && !wrote) stop("target-reset");
           if (file === "volume-seal" && wrote) stop("seal-flushed");
+          if (file === "volume-redo" && wrote) stop("redo-flushed");
           if (publishing && wrote && file === "activation0") stop("first-control-flushed");
           if (publishing && wrote && file === "activation1") stop("both-controls-flushed");
         },
@@ -207,14 +213,26 @@ export async function runUpgradeOwner(
     finally { different.close(); }
   }
   const quotaUpgrade = action === "quota" || directoryQuota;
-  const upgrade = action === "retry" || quotaUpgrade || upgradeCuts.some(cut => cut === action);
+  const journalInit = action === "journal-init" || libraryJournalCuts.some(cut => action === `journal-${cut}`);
+  const upgrade = journalInit || action === "retry" || quotaUpgrade || upgradeCuts.some(cut => cut === action);
   const seed = action === "seed" || action === "seed-sealed";
   const diagnostics: string[] = [];
-  const boot = await kernel.bootComputerPersistence(observed, true, !seed,
-    message => diagnostics.push(message), upgrade ? "development" : "legacy", () => {});
+  const boot = await kernel.bootComputerPersistence(observed, true, !seed && !journalInit,
+    message => diagnostics.push(message), upgrade ? "development" : "legacy", () => {}, journalInit);
   let volume = "volume" in boot ? boot.volume : undefined;
   let legacy = "active" in boot ? boot.active : undefined;
   try {
+    if (action.startsWith("journal-")) {
+      if (kernel.rootfsReadFile("/base-file")[0] !== 9) throw new Error("lost the checked base");
+      const journaled = "volume" in boot && boot.redo !== undefined;
+      if (action === "journal-init") {
+        if (!journaled) throw new Error("journal was not activated");
+        kernel.rootfsWriteFile("/library-synced", Uint8Array.of(83), 0o640);
+        kernel.syncRootfsPersistence();
+      }
+      return { volume: "volume" in boot, journaled, value: action === "journal-reopen"
+        ? kernel.rootfsReadFile("/library-synced")[0] : undefined };
+    }
     const seedActive = action === "seed-active-boundary" || action === "seed-shared-block-cut";
     if (seedActive || action === "publish-active-boundary" || action === "publish-shared-block-cut") {
       if (!volume) throw new Error("active publication requires a KIFS volume");
@@ -402,8 +420,24 @@ export async function runUpgradeOwner(
     kernel.syncRootfsPersistence();
     return { volume: "volume" in boot, generation: "volume" in boot ? boot.authority.generation : legacy!.generation, reclaimed: reclaimed.sort(), value };
   } finally {
-    if ("volume" in boot) volume!.close();
+    if ("volume" in boot) { try { boot.redo?.close(); } finally { volume!.close(); } }
     else if (legacy) { try { legacy.index?.close(); } finally { legacy.journal.close(); } }
+  }
+}
+
+export async function exerciseLibraryJournalBootLoss(
+  cut: LibraryJournalCut, boot: (action: OwnerAction) => Promise<OwnerResult>,
+): Promise<void> {
+  if ((await boot(`journal-${cut}`)).cut !== cut) throw new Error("worker did not reach " + cut);
+  const published = cut === "first-control-flushed" || cut === "both-controls-flushed";
+  const recovered = await boot("journal-recover");
+  if (recovered.volume !== published || recovered.journaled !== published) {
+    throw new Error("incorrect Library journal authority after " + cut);
+  }
+  if (!(await boot("journal-init")).journaled) throw new Error("initialization retry did not mount the journal");
+  for (let restart = 0; restart < 2; restart++) {
+    const reopened = await boot("journal-reopen");
+    if (!reopened.journaled || reopened.value !== 83) throw new Error("lost acknowledged Library journal data");
   }
 }
 
