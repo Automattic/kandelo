@@ -10072,7 +10072,14 @@ a program learns of the reset from `glGetGraphicsResetStatus*` on the
 current context, and wlroots binds its context afresh at every render pass,
 so a refused bind would leave Sway black after a reset instead of making a
 new renderer (EGL 1.5 §3.7.3 keeps `EGL_CONTEXT_LOST` for power management
-events, which kgpu has none of). Context creation maps `-ENOSPC` and `-ENOMEM`
+events, which kgpu has none of). dEQP-EGL does not reach this path on kgpu:
+its `functional.robustness` cases need an ES3 config and report
+NotSupported. After the change, the make-current families it does run
+(`create_context`, `query_context`, `surfaceless_context`, `multithread`,
+`negative_api`, `thread_cleanup`) and dEQP-GLES2 `functional.fbo` and
+`capability.extensions` gave the same results on Firefox as before it
+(slice 7 Task 3c); the reset path is pinned by kandelo-gl's native
+`lost_context_*` tests and the Sway reset spec. Context creation maps `-ENOSPC` and `-ENOMEM`
 to `EGL_BAD_ALLOC`, and `-EIO` or `-ENODEV` after initialization to
 `EGL_CONTEXT_LOST`. Any other errno is reported as a driver defect: context
 creation then fails with `EGL_BAD_ALLOC`, and any other call loses the
