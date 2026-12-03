@@ -1,0 +1,170 @@
+name: Daily develop validation
+
+on:
+  # Only workflow implementation changes get the short PR self-check.
+  pull_request:
+    branches: [develop]
+    paths:
+      - .github/workflows/daily-develop-promotion.yml
+      - scripts/ci-daily-validation.sh
+      - scripts/*-daily-*-release.sh
+      - scripts/*daily-promotion-ref.sh
+      - scripts/test-publish-daily-web-release.py
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      promote:
+        description: Publish and promote if daily promotion is enabled
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-develop-${{ github.event.pull_request.number || 'promotion' }}
+  cancel-in-progress: false
+
+jobs:
+  self-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+      - run: |
+          # The loop expands in the Bash process inside the dev shell.
+          # shellcheck disable=SC2016
+          scripts/dev-shell.sh bash -e -c '
+            actionlint .github/workflows/daily-develop-promotion.yml
+            bash scripts/test-daily-promotion-ref.sh
+            python3 scripts/test-publish-daily-web-release.py
+            for script in scripts/*daily-promotion-ref.sh scripts/ci-daily-validation.sh scripts/*-daily-*-release.sh; do
+              bash -n "$script"
+            done
+          '
+
+  capture:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      candidate: ${{ steps.capture.outputs.candidate }}
+      main_sha: ${{ steps.capture.outputs.main_sha }}
+      result: ${{ steps.capture.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: capture
+        run: bash scripts/daily-promotion-ref.sh capture origin
+      - run: |
+          {
+            echo "Captured main: $MAIN_SHA"
+            echo "Candidate: $CANDIDATE"
+            echo "Selection: $RESULT"
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          MAIN_SHA: ${{ steps.capture.outputs.main_sha }}
+          CANDIDATE: ${{ steps.capture.outputs.candidate }}
+          RESULT: ${{ steps.capture.outputs.result }}
+
+  validate:
+    needs: capture
+    if: needs.capture.outputs.result == 'ready'
+    runs-on: ${{ vars.KANDELO_DAILY_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 360
+    outputs:
+      artifact: ${{ steps.bundle.outputs.artifact }}
+    env:
+      MAIN_SHA: ${{ needs.capture.outputs.main_sha }}
+      CANDIDATE: ${{ needs.capture.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Switch to the selected candidate
+        # The workflow on main owns the test inventory. A candidate cannot
+        # change the gate simply by editing its orchestration script.
+        run: |
+          cp scripts/ci-daily-validation.sh scripts/package-daily-web-release.sh "$RUNNER_TEMP/"
+          git checkout --detach "$CANDIDATE"
+      - uses: ./.github/actions/fetch-submodules
+        with:
+          submodules: libc/musl sdk/rust/libc-upstream tests/libc/libc-test tests/sortix/os-test
+      - uses: ./.github/actions/setup-nix
+      - name: Build and test the candidate
+        run: |
+          scripts/dev-shell.sh bash "$RUNNER_TEMP/ci-daily-validation.sh" "$MAIN_SHA" "$CANDIDATE" "$RUNNER_TEMP/daily-evidence"
+      - id: bundle
+        name: Package the tested web app
+        run: |
+          scripts/dev-shell.sh bash "$RUNNER_TEMP/package-daily-web-release.sh" "$CANDIDATE" "$RUNNER_TEMP/daily-web-release"
+          echo "artifact=daily-web-release-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.bundle.outputs.artifact }}
+          path: ${{ runner.temp }}/daily-web-release/
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: daily-test-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/daily-evidence/
+          if-no-files-found: warn
+
+  publish-and-promote:
+    needs: [capture, validate]
+    if: >-
+      needs.validate.result == 'success' &&
+      github.repository == 'Automattic/kandelo' &&
+      github.ref == 'refs/heads/main' &&
+      vars.KANDELO_DAILY_PROMOTE == 'true' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.promote))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    # Configure deployment protection to admit only main before adding the key.
+    environment: daily-promotion
+    env:
+      CANDIDATE: ${{ needs.capture.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.validate.outputs.artifact }}
+          path: ${{ runner.temp }}/daily-web-release
+      - name: Check promotion credential is configured
+        env:
+          PROMOTION_KEY: ${{ secrets.KANDELO_PROMOTION_DEPLOY_KEY }}
+        run: ': "${PROMOTION_KEY:?Configure the main-only promotion key}"'
+      - name: Publish and verify the immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-daily-web-release.sh "$CANDIDATE" "$RUNNER_TEMP/daily-web-release"
+      - name: Fast-forward main to the tested commit
+        env:
+          PROMOTION_KEY: ${{ secrets.KANDELO_PROMOTION_DEPLOY_KEY }}
+        run: |
+          umask 077
+          key_dir=$(mktemp -d "$RUNNER_TEMP/kandelo-promotion.XXXXXX")
+          trap 'rm -rf "$key_dir"' EXIT
+          printf '%s\n' "${PROMOTION_KEY:?Configure the main-only promotion key}" > "$key_dir/key"
+          unset PROMOTION_KEY
+          curl -fsSL https://api.github.com/meta |
+            jq -er '.ssh_keys[] | "github.com " + .' > "$key_dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i '$key_dir/key' -o IdentitiesOnly=yes -o UserKnownHostsFile='$key_dir/known_hosts' -o StrictHostKeyChecking=yes -o BatchMode=yes"
+          git remote set-url --push origin "git@github.com:$GITHUB_REPOSITORY.git"
+          bash scripts/daily-promotion-ref.sh promote origin "$CANDIDATE" | tee -a "$GITHUB_STEP_SUMMARY"
