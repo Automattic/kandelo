@@ -3,11 +3,42 @@
 // package's Node tests; this test intentionally uses the real upstream URLs.
 import { expect } from "../playwright-test";
 import { test } from "./support/persistent-page";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { findRepoRoot } from "../../../host/src/binary-resolver";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { quitDosAndCheck } from "./support/dos-exit";
+import { DEFAULT_BROWSER_CORS_PROXY_CONFIG } from "../lib/browser-cors-proxy";
+import { corsProxyFetchUrl } from "../../../host/src/networking/cors-proxy-url";
+
+test("Keen catalog archive verifies through the public browser proxy @slow", async ({ page }) => {
+  test.setTimeout(90_000);
+  const catalog = readFileSync(join(findRepoRoot(), "packages/registry/dosbox-pure/games.tsv"), "utf8");
+  const keenEntry = catalog.split("\n").find(line => line.startsWith("keen1\t"));
+  if (!keenEntry) throw new Error("Missing keen1 in the DOS game catalog");
+  const [, size, hash, url] = keenEntry.split("\t");
+  // The public proxy admits the deployed origin, not loopback origins. Serve
+  // only a blank fixture here; no deployed app or machine is loaded or changed.
+  const fixtureUrl = "https://kandelo.dev/__catalog-network-fixture__.html";
+  await page.route(fixtureUrl, route => route.fulfill({
+    contentType: "text/html",
+    body: "<!doctype html><title>Catalog network fixture</title>",
+  }));
+  await page.goto(fixtureUrl);
+  // Node's request client does not send browser identity headers. The public
+  // relay forwards those headers, and SourceForge answered them with HTML 200.
+  const result = await page.evaluate(async (url) => {
+    const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+    const bytes = await response.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return {
+      status: response.status,
+      size: bytes.byteLength,
+      hash: Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join(""),
+    };
+  }, corsProxyFetchUrl(DEFAULT_BROWSER_CORS_PROXY_CONFIG.url, url));
+  expect(result).toEqual({ status: 200, size: Number(size), hash });
+});
 
 test("dos-play fetches the three freely licensed DOS demos @slow", async ({ page }) => {
   test.setTimeout(600_000);
