@@ -1526,13 +1526,15 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       (message, source) => post({
         type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
       }),
-      msg.kifsUpgradeProfile, () => finalizeRootfsTransport?.(),
+      msg.kifsUpgradeProfile, () => finalizeRootfsTransport?.(), msg.journalEnabled,
     );
     if ("volume" in boot) {
       persistentOverlay = boot.volume;
+      persistentOverlayIndex = boot.redo ?? null;
       finalizeRootfsTransport?.(true);
-      liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, volume => {
+      liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
         persistentOverlay = volume;
+        persistentOverlayIndex = redo ?? null;
       }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
         message: `KIFS compaction failed: ${error}` }));
     } else {
@@ -1577,7 +1579,10 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   pcmConnection.onmessage = event => {
     if (event.data?.type === "attach") pcmConnection?.postMessage(pcmMirror?.transport);
   };
-  post({ type: "ready", pcmPort: connection.port2, rootfsFormatVersion: kernelWorker.getRootfsFormatVersion() }, [connection.port2]);
+  post({
+    type: "ready", pcmPort: connection.port2, rootfsFormatVersion: kernelWorker.getRootfsFormatVersion(),
+    rootfsJournalEnabled: kernelWorker.getRootfsJournalEnabled(),
+  }, [connection.port2]);
 }
 
 // ── Spawn ──

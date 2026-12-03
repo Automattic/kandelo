@@ -2035,7 +2035,7 @@ async function bootProfile(
             persistentComputerName: experimentalPersistenceName,
             persistenceComputerLease: experimentalPersistenceLease,
             requireExistingRootfsPersistence: opfsImage.journalInitialized,
-            ...(initializeKifsV3 ? { kifsUpgradeProfile: "development" } : {}),
+            ...(initializeKifsV3 ? { kifsUpgradeProfile: "development", journalEnabled: true } : {}),
           });
         } catch (error) {
           if (isNoValidOverlayGenerationError(error) &&
@@ -2047,9 +2047,9 @@ async function bootProfile(
           }
           throw error;
         }
-        if (initializeKifsV3 && kernel.getRootfsFormatVersion() !== 3) {
+        if (initializeKifsV3 && (kernel.getRootfsFormatVersion() !== 3 || !kernel.getRootfsJournalEnabled())) {
           const reason = filesystemUpgradeMessage === undefined ? "" : ` ${filesystemUpgradeMessage}`;
-          throw new Error(`Could not initialize the new computer as KIFS v3.${reason}`);
+          throw new Error(`Could not initialize the new computer as journaled KIFS v3.${reason}`);
         }
         await assertPersistentImageBootMetadata(kernel, opfsImage.composition);
         if (profileId !== opfsImage.composition.profileId) {

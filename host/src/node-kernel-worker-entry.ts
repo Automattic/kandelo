@@ -1543,13 +1543,15 @@ async function handleInit(msg: InitMessage) {
         (message, source) => post({
           type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
         }),
-        msg.kifsUpgradeProfile, () => finishTransport(),
+        msg.kifsUpgradeProfile, () => finishTransport(), msg.journalEnabled,
       );
       if ("volume" in boot) {
         persistentOverlay = boot.volume;
+        persistentOverlayIndex = boot.redo ?? null;
         finishTransport(true);
-        liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, volume => {
+        liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
           persistentOverlay = volume;
+          persistentOverlayIndex = redo ?? null;
         }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
           message: `KIFS compaction failed: ${error}` }));
       } else {

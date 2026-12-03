@@ -2517,6 +2517,21 @@ fn read_physical_persistent_image(offset: u64, destination: &mut [u8]) -> Result
     WasmHostIO.image_read(destination, offset)
 }
 
+/// Flush the initial log without replacing the mounted legacy source.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_rootfs_initialize_saved_kifs_journal(
+    id0: u32, id1: u32, id2: u32, id3: u32,
+    id4: u32, id5: u32, id6: u32, id7: u32,
+) -> i32 {
+    let identity = volume_identity([id0, id1, id2, id3, id4, id5, id6, id7]);
+    match crate::rootfs::initialize_saved_kifs_journal(
+        HostOverlayStorage, HostOverlayCompactionStorage, identity,
+    ) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_kifs_compaction_needed() -> i32 {
     match crate::rootfs::kifs_compaction_needed() {

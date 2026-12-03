@@ -107,6 +107,7 @@ export interface NodeKernelHostOptions {
   /** Opt-in resizable image-file persistence at this absolute journal path. */
   experimentalResizablePersistencePath?: string;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Maximum concurrent workers (default: 4) */
   maxWorkers?: number;
@@ -580,6 +581,7 @@ export class NodeKernelHost {
           experimentalFixedPersistencePath: this.options.experimentalFixedPersistencePath,
           experimentalResizablePersistencePath: this.options.experimentalResizablePersistencePath,
           kifsUpgradeProfile: this.options.kifsUpgradeProfile,
+          journalEnabled: this.options.journalEnabled,
           requireExistingRootfsPersistence: this.options.requireExistingRootfsPersistence,
           rootfsLazyUrlBase: this.options.rootfsLazyUrlBase,
           rootfsLazyAssetDirectory: this.options.rootfsLazyAssetDirectory,

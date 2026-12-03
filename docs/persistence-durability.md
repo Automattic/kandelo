@@ -298,10 +298,12 @@ Both export APIs leave the original generation active.
 The shared Node and browser boot protocol accepts an explicit upgrade
 profile for checked resizable computers. The development profile selects
 at least 1 GiB. The custom profile keeps a computer's declared capacity.
-The Kandelo app uses the development profile automatically when it first
-initializes a Library computer. It marks the filesystem initialized after
-the v3 mount succeeds. An interrupted initialization can retry with the
-same checked base. Existing computers reopen their saved format. The app
+The Kandelo app enables the CRC32C journal on the first initialization of
+a new Library computer. The host's positive `journalEnabled` option
+selects the journal for a development-profile first boot. The app marks
+the filesystem initialized after checking that the journal is mounted.
+An interrupted initialization can retry with the same checked base.
+Existing computers reopen their saved format. The app
 shows the mounted version in Internals → Config. An activated KIFS volume takes
 precedence over every profile. Raw images without a checked binding retain
 their existing default. Fixed computers keep their declared geometry. On v3,
@@ -310,6 +312,20 @@ grows as records are written, and `statvfs` reports zero for the separate
 inode-limit fields.
 
 ### Live writes, synchronization and power failure
+
+On a journaled volume, a successful `write` admits logical quota and
+makes the accepted bytes visible in the live mount. Accepted writes
+remain buffered until the log drains. Backing-store quota and I/O
+errors can surface at that point, including during `fsync`. Failed syncs
+leave accepted dirty bytes available for retry while the mount is alive.
+The journal bounds memory and log space and applies backpressure before
+admitting more changes.
+
+Successful `fsync` means Node's `fsyncSync` or Chromium, Firefox, and
+WebKit's OPFS access-handle `flush()` acknowledged the log and its commit
+descriptor. Clean shutdown synchronizes pending changes and confirms
+both handles closed. These are host acknowledgements. Survival of an
+actual physical power loss remains pending qualification.
 
 A mounted KIFS v3 transaction combines adjacent appends in an optional
 16 KiB buffer charged to the kernel I/O budget. The first buffered
@@ -355,6 +371,23 @@ live root remains available for retry. A failure writing or flushing a
 root replica leaves publication uncertain and stops the writer until reopen.
 
 ### Upgrade activation and retirement
+
+A journaled saved generation uses a distinct KIFG seal revision to
+require CRC32C redo revision 2. Revision 4 selects a journaled
+successor from a SHA-256 predecessor. Revision 5 selects one from a
+CRC32C predecessor. The current activation record binds the seal
+and the checkpoint identity. The redo descriptors bind the log to
+the checkpoint's identity and committed root. The reader requires
+both files. A missing or unreadable redo file prevents the mount.
+
+Boot prepares the first checkpoint and initializes the redo file in
+the inactive slot. Later rotations flush the active journal before
+building the inactive checkpoint. Both activation controls must
+acknowledge the replacement before the next generation can accept
+guest writes. Reclamation follows successful activation. Older
+readers must refuse the new generation after publication. A rollback
+that needs the saved data requires an export compatible with its
+target reader.
 
 Boot replays the source under its exclusive lease. Rust copies the effective
 namespace into a separate positioned file and opens the result for a

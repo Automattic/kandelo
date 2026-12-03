@@ -1886,6 +1886,22 @@ export class WasmPosixKernel {
     this.#persistentOverlayCompactionStorage = storage;
   }
 
+  withInactiveKifsPair<Result>(
+    checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage, run: () => Result,
+  ): Result {
+    // 2026-12-02: Boot can verify a staged pair in a synchronous entry
+    // while the legacy mount keeps its exact storage slots for retry.
+    const previousCheckpoint = this.#persistentOverlayStorage;
+    const previousRedo = this.#persistentOverlayCompactionStorage;
+    this.#persistentOverlayStorage = checkpoint;
+    this.#persistentOverlayCompactionStorage = redo;
+    try { return run(); }
+    finally {
+      this.#persistentOverlayStorage = previousCheckpoint;
+      this.#persistentOverlayCompactionStorage = previousRedo;
+    }
+  }
+
   constructor(
     config: KernelConfig,
     io: PlatformIO,

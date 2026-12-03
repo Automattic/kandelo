@@ -3820,6 +3820,18 @@ pub fn stage_saved_kifs_v3(
     Ok(())
 }
 
+/// Initialize the log from an inert, verified saved checkpoint.
+pub fn initialize_saved_kifs_journal(
+    checkpoint: impl crate::positioned_storage::PositionedStorage,
+    journal: impl crate::positioned_storage::PositionedStorage,
+    identity: [u8; 32],
+) -> Result<(), Errno> {
+    use crate::kifs_v3::{KifsVolume, redo_journal::{RedoJournal, checkpoint_identity}};
+    let checkpoint = KifsVolume::open(checkpoint, identity)?;
+    RedoJournal::create_with_checksum(journal, checkpoint_identity(&checkpoint), checkpoint.checksum())?;
+    Ok(())
+}
+
 /// Copy and verify the reachable records while holding the mounted root stable.
 pub fn compact_kifs_v3(target: impl crate::positioned_storage::PositionedStorage) -> Result<(), Errno> {
     ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.compact_into(target))

@@ -43,7 +43,7 @@ const COMPACTION_SLOTS = ["g0", "g1", "g2"] as const;
 const INITIAL_GENERATION_SLOTS = [...COMPACTION_SLOTS, "g3"] as const;
 
 export type OverlayGenerationSlot = "legacy" | `g${number}`;
-export type OverlayGenerationFile = "journal" | "seal" | "index" | "activation0" | "activation1" | "volume" | "volume-seal" | "retirement";
+export type OverlayGenerationFile = "journal" | "seal" | "index" | "activation0" | "activation1" | "volume" | "volume-seal" | "volume-redo" | "retirement";
 
 export interface OverlayGenerationFiles {
   readonly activationCodec: OverlayActivationCodec;
@@ -1097,7 +1097,7 @@ export function validateSavedKifsProfile(profile: unknown, resizable: boolean): 
 }
 
 type SavedKifsBootKernel = BootPersistenceKernel & Pick<CentralizedKernelWorker,
-  "loadConfiguredRootfs" | "mountSavedKifsV3" | "stageSavedKifsV3">;
+  "loadConfiguredRootfs" | "mountSavedKifsV3" | "stageSavedKifsV3" | "initializeSavedKifsJournal">;
 
 class DeferredKifsUpgrade extends Error {
   constructor(limit: string, cause: unknown) {
@@ -1126,6 +1126,7 @@ async function mountSavedGeneration(
     return null;
   }
   const bytes = new Uint8Array(KIFS_GENERATION_SEAL_BYTES);
+  let journalRevision: 2 | undefined;
   try {
     // A legacy journal can use the same numbered slot as an abandoned KIFS
     // staging attempt. Only the exact seal named by KOGA can select a volume.
@@ -1138,21 +1139,28 @@ async function mountSavedGeneration(
       if (!digest.every((b, i) => b === authority.sealDigest[i])) return null;
     }
     seal.readExactAt(0, bytes);
-    nativeGenerationPolicy(() => files.activationCodec.kifsGenerationSource(authority, bytes));
+    journalRevision = nativeGenerationPolicy(() =>
+      files.activationCodec.kifsGenerationSource(authority, bytes)).journalRevision;
     if (expectedBase !== undefined && bytesToHex(authority.baseDigest) !== expectedBase) {
       throw new NoValidOverlayGenerationError();
     }
   } finally { seal.close(); }
   const storage = await files.open(authority.slot, "volume", false);
   if (storage === null) throw new NoValidOverlayGenerationError();
+  let redo: PersistentOverlayStorage | undefined;
   try {
+    if (journalRevision !== undefined) {
+      const log = await files.open(authority.slot, "volume-redo", false);
+      if (log === null) throw new NoValidOverlayGenerationError();
+      redo = log;
+    }
     await controls.prepare();
-    kernel.mountSavedKifsV3(storage, bytesToHex(authority.sealDigest), authority.checksum);
-    const active = { volume: storage, authority, retryRetirement: () => finishKifsRetirement(files, authority, bytes, report) };
+    kernel.mountSavedKifsV3(storage, bytesToHex(authority.sealDigest), authority.checksum, redo);
+    const active = { volume: storage, redo, authority, retryRetirement: () => finishKifsRetirement(files, authority, bytes, report) };
     await retireVerifiedSource(active, report);
     return active;
   } catch (error) {
-    storage.close();
+    try { redo?.close(); } finally { storage.close(); }
     throw error;
   }
 }
@@ -1161,7 +1169,7 @@ async function mountSavedGeneration(
 export async function bootResizableComputer(
   kernel: SavedKifsBootKernel, files: OverlayGenerationFiles, requireExisting: boolean | undefined,
   profile: SavedKifsProfile | undefined, expectedBase: string | undefined, report: PersistenceBootReport,
-  afterLegacyMount: () => void,
+  afterLegacyMount: () => void, journalEnabled = false,
 ) {
   const controls = await openActivationControls(files);
   try {
@@ -1173,7 +1181,7 @@ export async function bootResizableComputer(
       // KIFS staging always follows durable anchoring of its predecessor.
       // Even a lone staging file without either control is ambiguous.
       for (const slot of ["g0", "g1"] as const) {
-        for (const kind of ["volume-seal", "volume", "retirement"] as const) {
+        for (const kind of ["volume-seal", "volume", "volume-redo", "retirement"] as const) {
           const orphan = await files.open(slot, kind, false);
           if (orphan !== null) { orphan.close(); throw new NoValidOverlayGenerationError(); }
         }
@@ -1187,7 +1195,10 @@ export async function bootResizableComputer(
   if (profile === undefined || profile === "legacy") return legacy;
   let next: SavedKifsGeneration;
   try {
-    next = await upgradeSavedGeneration(kernel, files, legacy.active, profile, report);
+    // 2026-12-02: First initialization can opt into redo. Opening an
+    // existing save selects its format from the durable authority above.
+    next = await upgradeSavedGeneration(kernel, files, legacy.active, profile, report,
+      journalEnabled && profile === "development" && requireExisting !== true);
   } catch (error) {
     if (error instanceof DeferredKifsUpgrade) {
       report(error.message, "Filesystem upgrade");
@@ -1207,6 +1218,7 @@ function closeCandidateStorage(source: SelectedOverlayGeneration) {
 
 export interface SavedKifsGeneration {
   volume: PersistentOverlayStorage;
+  redo?: PersistentOverlayStorage;
   authority: OverlayActivationRecord;
   retryRetirement?: () => Promise<void>;
 }
@@ -1223,9 +1235,10 @@ async function retireVerifiedSource(active: SavedKifsGeneration, report: Persist
 }
 
 interface KifsGenerationHandoff {
-  stage(target: PersistentOverlayStorage, identity: string): void;
+  stage(target: SavedKifsGeneration, identity: string): void;
   cancel?(): void;
   activate(next: SavedKifsGeneration, identity: string): void;
+  rotateJournal?(next: SavedKifsGeneration, identity: string, publish: () => true): void;
   fail(error: UnconfirmedOverlayActivationError): void;
 }
 
@@ -1233,10 +1246,11 @@ async function publishKifsGeneration(
   files: OverlayGenerationFiles, controls: OverlayActivationControlPair, source: OverlayActivationRecord,
   handoff: KifsGenerationHandoff, reportCleanup: (error: unknown) => void,
   retirement?: { receipt: Uint8Array; nonce: Uint8Array; crcSuccessor: boolean; report: PersistenceBootReport },
+  journaled = false,
 ): Promise<SavedKifsGeneration> {
   await controls.prepare();
   const seal = files.activationCodec.kifsGenerationSeal(
-    source, retirement?.nonce ?? crypto.getRandomValues(new Uint8Array(32)), retirement?.crcSuccessor,
+    source, retirement?.nonce ?? crypto.getRandomValues(new Uint8Array(32)), retirement?.crcSuccessor, journaled,
   );
   const authority = files.activationCodec.kifsGenerationNext(source, seal);
   let target: PersistentOverlayStorage | null;
@@ -1256,6 +1270,13 @@ async function publishKifsGeneration(
   let mounted = false;
   let publishing = false;
   try {
+    if (journaled) {
+      const redo = await files.open(authority.slot, "volume-redo", true);
+      if (redo === null) throw new Error("Could not open KIFS staging journal");
+      candidate.redo = redo;
+      redo.truncate(0);
+      redo.flush();
+    }
     if (retirement) {
       await stageRetirementReceipt(files, authority, seal, retirement.receipt);
       candidate.retryRetirement = () => finishKifsRetirement(files, authority, seal, retirement.report);
@@ -1269,10 +1290,7 @@ async function publishKifsGeneration(
       marker.flush();
       target.truncate(0);
       target.flush();
-      // No event-loop yield between staging, publication and switching the
-      // native writer. A live source also rejects transactions while prepared.
-      handoff.stage(target, identity);
-      try {
+      const writeSeal = () => {
         marker.writeAllAt(0, seal);
         marker.flush();
         if (marker.len() !== seal.length) throw new NoValidOverlayGenerationError();
@@ -1282,21 +1300,38 @@ async function publishKifsGeneration(
         // 2026-11-27: File flushes cover contents. Confirm the volume, seal
         // and receipt names before either control can name this generation.
         files.flushDirectory?.();
-      } catch (error) {
-        try { handoff.cancel?.(); }
-        catch (cancelError) {
-          const failed = new UnconfirmedOverlayActivationError(new AggregateError([error, cancelError]));
-          handoff.fail(failed);
-          throw failed;
-        }
-        throw error;
-      }
-      try {
+      };
+      const publish = (): true => {
         publishing = true;
         controls.publish(authority);
-        handoff.activate(candidate, identity);
+        return true;
+      };
+      let staged = false;
+      try {
+        if (handoff.rotateJournal !== undefined) {
+          // 2026-12-02: The inactive pair's names and seal can be
+          // flushed before checkpointing. Only publication selects it.
+          writeSeal();
+          handoff.rotateJournal(candidate, identity, publish);
+        } else {
+          // Keep the staged target and source quiescent up to activation.
+          handoff.stage(candidate, identity);
+          staged = true;
+          writeSeal();
+          publish();
+          handoff.activate(candidate, identity);
+        }
         mounted = true;
       } catch (error) {
+        if (!publishing) {
+          try { if (staged) handoff.cancel?.(); }
+          catch (cancelError) {
+            const failed = new UnconfirmedOverlayActivationError(new AggregateError([error, cancelError]));
+            handoff.fail(failed);
+            throw failed;
+          }
+          throw error;
+        }
         const failed = new UnconfirmedOverlayActivationError(error);
         handoff.fail(failed);
         throw failed;
@@ -1313,13 +1348,19 @@ async function publishKifsGeneration(
     // its writer. A failure to release the target remains a storage error.
     target.truncate(0);
     target.flush();
+    candidate.redo?.truncate(0);
+    candidate.redo?.flush();
     throw new DeferredKifsUpgrade(limit, error);
-  } finally { if (!mounted) target.close(); }
+  } finally {
+    if (!mounted) {
+      try { candidate.redo?.close(); } finally { target.close(); }
+    }
+  }
 }
 
 async function upgradeSavedGeneration(
   kernel: SavedKifsBootKernel, files: OverlayGenerationFiles, selected: SelectedOverlayGeneration,
-  profile: Exclude<SavedKifsProfile, "legacy">, report: PersistenceBootReport,
+  profile: Exclude<SavedKifsProfile, "legacy">, report: PersistenceBootReport, journaled: boolean,
 ): Promise<SavedKifsGeneration> {
   const controls = await openActivationControls(files);
   const reportCleanup = (error: unknown) => report(`KIFS upgrade cleanup failed (${error}).`);
@@ -1332,12 +1373,13 @@ async function upgradeSavedGeneration(
     const retirement = createRetirementReceipt(files, selected);
     return await publishKifsGeneration(files, controls, source, {
       stage(target, volumeId) {
-        kernel.stageSavedKifsV3(target, volumeId, profile === "development");
+        kernel.stageSavedKifsV3(target.volume, volumeId, profile === "development");
+        if (target.redo !== undefined) kernel.initializeSavedKifsJournal(target.volume, target.redo, volumeId);
         report("Verified the upgraded filesystem. Activating KIFS v3.", "Filesystem upgrade");
       },
-      activate: (next, volumeId) => kernel.mountSavedKifsV3(next.volume, volumeId, next.authority.checksum),
+      activate: (next, volumeId) => kernel.mountSavedKifsV3(next.volume, volumeId, next.authority.checksum, next.redo),
       fail: error => kernel.failPersistenceWriter(error),
-    }, reportCleanup, { ...retirement, report });
+    }, reportCleanup, { ...retirement, report }, journaled);
   } finally { closeActivationControls(controls, files, reportCleanup); }
 }
 
@@ -1417,11 +1459,13 @@ export class LiveOverlayCompactor extends LiveFilesystemCompactor {
 }
 
 type LiveKifsKernel = Pick<CentralizedKernelWorker,
-  "kifsCompactionNeeded" | "prepareKifsHandoff" | "activateKifsHandoff" | "cancelKifsHandoff" | "failPersistenceWriter">;
+  "kifsCompactionNeeded" | "prepareKifsHandoff" | "activateKifsHandoff" | "cancelKifsHandoff"
+  | "failPersistenceWriter" | "rotateKifsJournal">;
 
 export function liveKifsCompactor(
   active: SavedKifsGeneration, files: OverlayGenerationFiles, kernel: LiveKifsKernel,
-  onGeneration: (volume: PersistentOverlayStorage) => void, onError: (error: unknown) => void,
+  onGeneration: (volume: PersistentOverlayStorage, redo?: PersistentOverlayStorage) => void,
+  onError: (error: unknown) => void,
 ): LiveFilesystemCompactor {
   return new LiveFilesystemCompactor(async (force, proceed) => {
     if (!force && !kernel.kifsCompactionNeeded()) return;
@@ -1440,21 +1484,29 @@ export function liveKifsCompactor(
         await publishKifsGeneration(files, controls, source, {
           stage(target, identity) {
             if (!proceed()) throw new Error("KIFS compaction stopped before staging");
-            kernel.prepareKifsHandoff(target, identity);
+            kernel.prepareKifsHandoff(target.volume, identity);
           },
-          cancel: () => kernel.cancelKifsHandoff(),
+          cancel: previous.redo === undefined ? () => kernel.cancelKifsHandoff() : undefined,
           activate(next, identity) {
             kernel.activateKifsHandoff(next.volume, identity);
             active = next;
             onGeneration(next.volume);
           },
+          rotateJournal: previous.redo === undefined ? undefined : (next, identity, publish) => {
+            if (!proceed()) throw new Error("KIFS compaction stopped before staging");
+            if (next.redo === undefined) throw new Error("Missing staged KIFS journal");
+            kernel.rotateKifsJournal(next.volume, next.redo, identity, publish);
+            active = next;
+            onGeneration(next.volume, next.redo);
+          },
           fail: error => kernel.failPersistenceWriter(error),
-        }, onError);
+        }, onError, undefined, previous.redo !== undefined);
         // Both controls and the live mount now name the verified successor.
         // Retire only the KIFS files of the previously mounted generation.
-        previous.volume.close();
+        try { previous.redo?.close(); } finally { previous.volume.close(); }
         await files.remove(source.slot, "volume");
         await files.remove(source.slot, "volume-seal");
+        if (previous.redo !== undefined) await files.remove(source.slot, "volume-redo");
         files.flushDirectory?.();
       } finally { closeActivationControls(controls, files, onError); }
     });

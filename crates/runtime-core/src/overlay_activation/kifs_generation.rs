@@ -5,6 +5,11 @@ use crate::kifs_v3::{NEW_VOLUME_CHECKSUM, checksum::Checksum};
 use wasm_posix_shared::Errno;
 
 const SEAL_BYTES: usize = 136;
+const JOURNALED_FROM_SHA: u32 = 4;
+const JOURNALED_FROM_CRC: u32 = 5;
+// The verified source response uses the existing wire flags field. The
+// journal requirement belongs to the selected seal, not the predecessor.
+const REQUIRED_JOURNAL: u32 = 2;
 
 // These two slots contain only KIFS volume files. Legacy journals and
 // checkpoints in the same numbered slots use separate filenames.
@@ -31,8 +36,8 @@ fn seal_format(seal: &[u8]) -> Result<(Checksum, Checksum), Errno> {
     let version = u32::from_le_bytes(seal[4..8].try_into().unwrap());
     match version {
         1 => Ok((Checksum::Sha256, Checksum::Sha256)),
-        2 => Ok((Checksum::Sha256, Checksum::Crc32c)),
-        3 => Ok((Checksum::Crc32c, Checksum::Crc32c)),
+        2 | JOURNALED_FROM_SHA => Ok((Checksum::Sha256, Checksum::Crc32c)),
+        3 | JOURNALED_FROM_CRC => Ok((Checksum::Crc32c, Checksum::Crc32c)),
         _ => Err(Errno::EIO),
     }
 }
@@ -103,6 +108,10 @@ pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, E
                 (Checksum::Sha256, Some([])) => 1u32,
                 (Checksum::Sha256, Some([1])) if NEW_VOLUME_CHECKSUM == Checksum::Crc32c => 2,
                 (Checksum::Crc32c, Some([])) => 3,
+                // 2026-12-02: Bind replay support to the selected seal.
+                // Older readers can select its control and refuse the mount.
+                (Checksum::Sha256, Some([2])) => JOURNALED_FROM_SHA,
+                (Checksum::Crc32c, Some([2])) => JOURNALED_FROM_CRC,
                 _ => return Err(Errno::EINVAL),
             };
             if output.len() < SEAL_BYTES { return Err(Errno::EINVAL); }
@@ -127,6 +136,11 @@ pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, E
                 _ => return Err(Errno::EIO),
             };
             output[..WIRE_BYTES].copy_from_slice(&to_wire(&record));
+            let version = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+            if op == 27 && matches!(version, JOURNALED_FROM_SHA | JOURNALED_FROM_CRC) {
+                let flags = u32::from_le_bytes(output[28..32].try_into().unwrap());
+                output[28..32].copy_from_slice(&(flags | REQUIRED_JOURNAL).to_le_bytes());
+            }
             Ok(WIRE_BYTES)
         }
         30 => {
@@ -237,6 +251,29 @@ mod tests {
         damaged[135] ^= 1;
         let input = [to_wire(&active).as_slice(), &damaged].concat();
         assert_eq!(codec(27, &input, &mut [0; WIRE_BYTES]), Err(Errno::EIO));
+    }
+
+    #[test]
+    fn journal_requirement_is_bound_to_the_selected_generation() {
+        for (checksum, revision) in [(Checksum::Sha256, JOURNALED_FROM_SHA),
+                                      (Checksum::Crc32c, JOURNALED_FROM_CRC)] {
+            let source = ActivationRecord { checksum, ..predecessor(Some(0)) };
+            let mut seal = [0; SEAL_BYTES];
+            let input = [to_wire(&source).as_slice(), &[7; 32], &[2]].concat();
+            assert_eq!(codec(26, &input, &mut seal), Ok(SEAL_BYTES));
+            assert_eq!(seal[4..8], revision.to_le_bytes());
+            let (_, active) = lineage(&seal).unwrap();
+            assert_eq!(active.checksum, Checksum::Crc32c);
+            let mut response = [0; WIRE_BYTES];
+            let verify = |seal: &[u8], out: &mut [u8]| {
+                codec(27, &[to_wire(&active).as_slice(), seal].concat(), out)
+            };
+            assert_eq!(verify(&seal, &mut response), Ok(WIRE_BYTES));
+            let flags = u32::from_le_bytes(response[28..32].try_into().unwrap());
+            assert_eq!(flags & REQUIRED_JOURNAL, REQUIRED_JOURNAL);
+            seal[4..8].copy_from_slice(&(revision - 2).to_le_bytes());
+            assert_eq!(verify(&seal, &mut response), Err(Errno::EIO));
+        }
     }
 
     #[test]

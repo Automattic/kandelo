@@ -5733,9 +5733,10 @@ export class CentralizedKernelWorker {
   bootComputerPersistence(
     files: OverlayGenerationFiles, resizable: boolean, requireExisting: boolean | undefined,
     report: PersistenceBootReport, profile: SavedKifsProfile | undefined, afterLegacyMount: () => void,
+    journalEnabled = false,
   ) {
     if (resizable) return bootResizableComputer(this, files, requireExisting, profile,
-      this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount);
+      this.#rootfsPersistentImageBinding?.identitySha256, report, afterLegacyMount, journalEnabled);
     if (profile !== undefined) throw new Error("KIFS upgrade requires a resizable computer");
     return bootOverlayPersistence(this, files, false, requireExisting, report);
   }
@@ -5749,13 +5750,15 @@ export class CentralizedKernelWorker {
     return this.#rootfsChecksum;
   }
 
-  mountSavedKifsV3(storage: PersistentOverlayStorage, identity: string, checksum?: "crc32c"): void {
-    this.configureKifsV3Root(storage, identity, this.#rootfsNosuid);
+  mountSavedKifsV3(storage: PersistentOverlayStorage, identity: string, checksum?: "crc32c",
+    redo?: PersistentOverlayStorage): void {
+    this.configureKifsV3Root(storage, identity, this.#rootfsNosuid,
+      redo === undefined ? undefined : { storage: redo, initialize: false });
     if (this.loadConfiguredRootfs() !== checksum) {
       throw new Error("The saved KIFS volume and activation record use different checksum formats");
     }
     this.#kernel.setPersistentOverlayTargetStorage(null);
-    this.#kernel.setPersistentOverlayCompactionStorage(null);
+    if (redo === undefined) this.#kernel.setPersistentOverlayCompactionStorage(null);
     this.#persistentOverlayActiveStorage = null;
     this.#persistentOverlayIndexSlot = null;
   }
@@ -5782,6 +5785,10 @@ export class CentralizedKernelWorker {
 
   getRootfsFormatVersion(): number | undefined {
     return this.#rootfsFormatVersion;
+  }
+
+  getRootfsJournalEnabled(): boolean {
+    return this.#positionedRootfs?.journal !== undefined;
   }
 
   startRootfsWriteback(): void {
@@ -6026,9 +6033,28 @@ export class CentralizedKernelWorker {
     }
   }
 
+  initializeSavedKifsJournal(checkpoint: PersistentOverlayStorage, redo: PersistentOverlayStorage,
+    identity: string): void {
+    const words = persistentImageIdentityWords(identity);
+    const observed = { failure: null as { cause: unknown } | null };
+    let status: number = -ERRNO.EIO;
+    this.#runImmediateKernelEntry("initialize staged KIFS journal", entry => {
+      const initialize = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_initialize_saved_kifs_journal;
+      if (typeof initialize !== "function") throw new Error("kernel lacks saved KIFS journal initialization");
+      status = this.#kernel.withInactiveKifsPair(
+        this.#monitorPersistentOverlayStorage(checkpoint, observed),
+        this.#monitorPersistentOverlayStorage(redo, observed),
+        () => initialize(...words),
+      );
+    });
+    if (observed.failure !== null) throw observed.failure.cause;
+    if (status !== 0) throw new KernelScratchError("KIFS journal initialization failed", -status);
+  }
+
   createLiveKifsCompactor(
     active: SavedKifsGeneration, files: OverlayGenerationFiles,
-    onGeneration: (volume: PersistentOverlayStorage) => void, onError: (error: unknown) => void,
+    onGeneration: (volume: PersistentOverlayStorage, redo?: PersistentOverlayStorage) => void,
+    onError: (error: unknown) => void,
   ) {
     return liveKifsCompactor(active, files, this, onGeneration, onError);
   }
