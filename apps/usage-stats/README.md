@@ -79,9 +79,6 @@ identity, keyed by a random per-deployment secret. The key is deleted one
 day after its last request and is never linked to counters. Hosting
 platforms may keep their own access logs; those are outside this feature.
 
-This is a technical description, not legal advice. Each deployment's
-operator is responsible for disclosing the counting in its privacy notice.
-
 ## Deployment
 
 Counting is enabled only by a build flag. Without it the browser bundle
@@ -127,9 +124,9 @@ Each accepted event increments:
 - `name:property` with the property's value, once per valid property;
 - `name:first+second` with `firstValue|secondValue`, for each declared pair.
 
-For example, a `computer.created` event with `source=preset` and
+For example, a `computer.created` event with `source=library` and
 `template=shell` increments `computer.created`,
-`computer.created:source = preset` and `computer.created:template = shell`.
+`computer.created:source = library` and `computer.created:template = shell`.
 
 Useful queries:
 
@@ -143,6 +140,19 @@ SELECT value, SUM(count) AS total FROM kandelo_usage_daily
   WHERE name = 'computer.created:template' AND day >= UTC_DATE() - INTERVAL 30 DAY
   GROUP BY value ORDER BY total DESC;
 ```
+
+Where to run them:
+
+- **WP Cloud or another PHP host:** any MySQL client connected to the
+  site's database, such as `wp db query` or phpMyAdmin.
+- **Spacefast:** `sf db console --space "$KANDELO_SPACE_URL"` opens a
+  phpMyAdmin console on the Space's database in a browser, where the SQL
+  tab runs these queries. The console URL is single-use and grants full SQL
+  access, so it is not printed unless you pass `--show-secret`. `sf db`
+  lists the tables and columns. `sf db dump` and `sf db export` are
+  documented to read the tables a Space declares; the collector creates its
+  tables at runtime, and whether those commands include them has not been
+  checked, so use the console.
 
 ## Event catalog
 
