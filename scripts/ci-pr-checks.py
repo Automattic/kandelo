@@ -115,7 +115,7 @@ def main():
             if not matrix:
                 print("Whitespace check only.", file=out)
             if unmatched:
-                print("\nPaths without a targeted check (covered by daily validation):", file=out)
+                print("\nPaths without a targeted check. Review these for missing coverage:", file=out)
                 print("\n```text", file=out)
                 for path in unmatched:
                     print(json.dumps(path), file=out)

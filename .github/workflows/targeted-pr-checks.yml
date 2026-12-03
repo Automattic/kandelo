@@ -49,6 +49,6 @@ jobs:
           CHECK: ${{ matrix.check }}
           ARGUMENTS: ${{ toJSON(matrix.arguments) }}
         run: |
-          args=()
-          while IFS= read -r -d '' arg; do args+=("$arg"); done < <(jq --raw-output0 '.[]' <<<"$ARGUMENTS")
+          jq --raw-output0 '.[]' <<<"$ARGUMENTS" > "$RUNNER_TEMP/pr-check-args"
+          mapfile -d '' -t args < "$RUNNER_TEMP/pr-check-args"
           scripts/dev-shell.sh bash scripts/ci-pr-check.sh "$CHECK" "${args[@]}"
