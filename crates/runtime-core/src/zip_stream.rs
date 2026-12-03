@@ -214,6 +214,9 @@ pub(crate) struct MemberReader {
 }
 
 impl MemberReader {
+    pub(crate) fn data_start(&self) -> u64 {
+        self.data_start
+    }
     pub(crate) fn new<S: BlockSource>(
         source: &S,
         size: u64,

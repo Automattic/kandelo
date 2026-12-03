@@ -5872,6 +5872,38 @@ pub extern "C" fn kernel_exec_target_size(owner_pid: u32, target: u32) -> i64 {
     }
 }
 
+/// Write the identity of the prepared byte observation. Zero means no proof,
+/// eight bytes carry a LE kernel-local file version, and 32 a portable archive key.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_target_content_identity(
+    owner_pid: u32, target: u32, out_ptr: usize, out_len: usize,
+) -> i32 {
+    if out_ptr == 0 || out_len < 32 || out_ptr.checked_add(32).is_none() {
+        return -(Errno::EFAULT as i32);
+    }
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let Some(proc) = table.get(owner_pid) else {
+        return -(Errno::ESRCH as i32);
+    };
+    use crate::exec_target::ExecContentIdentity;
+    let identity = match crate::exec_target::content_identity(proc, owner_pid, target) {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return 0,
+        Err(error) => return -(error as i32),
+    };
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, 32) };
+    match identity {
+        ExecContentIdentity::FileVersion(id) => {
+            out[..8].copy_from_slice(&id.get().to_le_bytes());
+            8
+        }
+        ExecContentIdentity::Archive(key) => {
+            out.copy_from_slice(&key);
+            32
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_exec_target_read(
     owner_pid: u32,
@@ -7932,12 +7964,17 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         ), // SYS_GETRESGID
         135 => {
             let size = process_size_u32!(0);
-            let list_pointer = if size == 0 {
-                core::ptr::null_mut()
+            let (list_pointer, capacity) = if size == 0 {
+                (core::ptr::null_mut(), 0)
             } else {
-                channel_mut_ptr!(1, u32)
+                // The host lends at most NGROUPS_MAX entries and forwards the
+                // caller's count unchanged (see `descriptor_size`).
+                match validated_scratch.len(1) {
+                    Ok(capacity) => (channel_mut_ptr!(1, u32), capacity as u32),
+                    Err(error) => return -(error as i32),
+                }
             };
-            kernel_getgroups(size, list_pointer)
+            getgroups_into(size, list_pointer, capacity)
         } // SYS_GETGROUPS
         136 => kernel_setgroups(process_size_u32!(0), channel_const_ptr!(1, u32)), // SYS_SETGROUPS
 
@@ -12514,6 +12551,11 @@ pub fn kernel_utimensat(
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     // WHY: a null path with length zero is the futimens form of utimensat.
     // Rust still requires raw slice pointers to be non-null when empty.
+    if path_ptr.is_null() && path_len == 0 {
+        if let Err(e) = syscalls::check_utimensat_null_path(dirfd) {
+            return -(e as i32);
+        }
+    }
     let path = if path_len == 0 {
         &[]
     } else if path_ptr.is_null() {
@@ -12703,6 +12745,13 @@ pub fn kernel_getresgid(
 /// getgroups — get supplementary group IDs.
 /// Returns count on success, negative errno on error.
 fn validate_getgroups_destination(size: u32, list_ptr: *mut u32) -> Result<(), Errno> {
+    // A negative int size is EINVAL (POSIX: smaller than the number of
+    // groups) whatever the destination; runtime-core's sys_getgroups owns
+    // the same rule. Checking it first keeps a NULL list from turning the
+    // answer into EFAULT.
+    if (size as i32) < 0 {
+        return Err(Errno::EINVAL);
+    }
     if size > 0 && list_ptr.is_null() {
         return Err(Errno::EFAULT);
     }
@@ -12711,18 +12760,27 @@ fn validate_getgroups_destination(size: u32, list_ptr: *mut u32) -> Result<(), E
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_getgroups(size: u32, list_ptr: *mut u32) -> i32 {
+    // WHY: a direct caller lends size * sizeof(gid_t), bounded to
+    // NGROUPS_MAX entries (no list is longer).
+    getgroups_into(
+        size,
+        list_ptr,
+        size.min(crate::credentials::NGROUPS_MAX as u32) * size_of::<u32>() as u32,
+    )
+}
+
+/// getgroups with the caller's count and the bytes actually lent at
+/// `list_ptr`. A count-only query never names or inspects a destination.
+fn getgroups_into(size: u32, list_ptr: *mut u32, capacity: u32) -> i32 {
     if let Err(error) = validate_getgroups_destination(size, list_ptr) {
         return -(error as i32);
     }
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let result = match syscalls::sys_getgroups(proc, size) {
-        // WHY: the host lends size * sizeof(gid_t), bounded to NGROUPS_MAX
-        // entries (no list is longer). Count-only queries never name or
-        // inspect a destination.
         Ok(groups) => match syscalls::copy_getgroups_to_destination(
             size,
             list_ptr,
-            size.min(crate::credentials::NGROUPS_MAX as u32) * size_of::<u32>() as u32,
+            capacity,
             groups,
         ) {
             Ok(count) => count as i32,
@@ -15035,7 +15093,7 @@ pub extern "C" fn kernel_umask(mask: u32) -> u32 {
 pub extern "C" fn kernel_uname(buf_ptr: *mut u8, buf_len: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_uname(buf) {
+    let result = match syscalls::sys_uname(buf, proc.pointer_width) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };

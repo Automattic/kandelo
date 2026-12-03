@@ -2523,7 +2523,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 44,
+      "required_host_adapter_version": 45,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2589,6 +2589,7 @@
       "kernel_clipboard_guest_read",
       "kernel_clipboard_offer",
       "kernel_clipboard_stage",
+      "kernel_exec_target_content_identity",
       "kernel_group_completion",
       "kernel_group_exec_control",
       "kernel_group_exec_target_bind_image",
@@ -2774,7 +2775,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 44,
+    "version": 45,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4337,6 +4338,11 @@
       "kind": "func",
       "name": "kernel_exec_target_cancel",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_exec_target_content_identity",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

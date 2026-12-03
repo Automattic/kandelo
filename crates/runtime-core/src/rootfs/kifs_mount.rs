@@ -13,6 +13,7 @@ use crate::ofd::OfdPath;
 pub(super) struct MountedKifs {
     pub(super) directory_paths: crate::IoBuffer<(u64, OfdPath)>,
     pub(super) namespace: KifsNamespace<Box<dyn PositionedStorage + Send>>,
+    exec_content_ids: BTreeMap<u64, core::num::NonZeroU64>,
     journal: Option<RedoJournal<Box<dyn PositionedStorage + Send>>>,
     orphan_error: Option<Errno>,
     rotation_error: Option<Errno>,
@@ -42,6 +43,7 @@ impl MountedKifs {
         namespace.enable_group_commit();
         Ok(Self {
             namespace,
+            exec_content_ids: BTreeMap::new(),
             directory_paths: crate::IoBuffer::new(),
             journal: None,
             orphan_error: None,
@@ -86,6 +88,7 @@ impl MountedKifs {
         }
         Ok(Self {
             namespace,
+            exec_content_ids: BTreeMap::new(),
             directory_paths: crate::IoBuffer::new(),
             journal: Some(journal),
             orphan_error,
@@ -293,6 +296,27 @@ impl MountedKifs {
         result
     }
 
+    // KIFS drops the open inode pin on last close. Keep a bounded set of IDs
+    // on the mount so an unchanged file can be recognized after reopening.
+    pub(super) fn exec_content_id(&mut self, inode: &Inode) -> Option<core::num::NonZeroU64> {
+        if let Some(id) = self.exec_content_ids.get(&inode.ino) {
+            return Some(*id);
+        }
+        if !matches!(inode.kind, InodeKind::PersistentRegular) && !inode.has_verified_deferred_bytes() {
+            return None;
+        }
+        let id = crate::exec_target::allocate_exec_content_id()?;
+        if self.exec_content_ids.len() >= 128 {
+            self.exec_content_ids.pop_first();
+        }
+        self.exec_content_ids.insert(inode.ino, id);
+        Some(id)
+    }
+
+    pub(super) fn retire_exec_content_id(&mut self, ino: u64) {
+        self.exec_content_ids.remove(&ino);
+    }
+
     pub(super) fn lookup(&mut self, components: &[&[u8]]) -> Result<(u64, InodeRecord), Errno> {
         self.namespace.walk(ROOT_INODE, components.iter().copied())
     }
@@ -382,6 +406,9 @@ impl MountedKifs {
         } else {
             buf
         };
+        // 2026-12-03: Retire the compiled-image key on both write paths.
+        // Buffered bytes are visible to exec before the journal is synced.
+        self.retire_exec_content_id(number);
         match &mut self.journal {
             Some(journal) => {
                 let result = journal.stage_live_write(&mut self.namespace, number, offset, buf, time);
@@ -820,6 +847,7 @@ pub(super) fn release_unreferenced_inode(state: &mut RootfsState, index: u32) ->
             kifs.directory_paths.retain(|(number, _)| *number != inode.ino);
         }
         if inode.nlink == 0 {
+            kifs.retire_exec_content_id(inode.ino);
             return kifs.release_orphan(inode.ino);
         }
     }
@@ -870,6 +898,7 @@ impl RootfsState {
         let kifs = self.kifs.as_mut().ok_or(Errno::EIO)?;
         let number = inode.ino;
         let time = now_timestamp();
+        kifs.retire_exec_content_id(number);
         kifs.mutate(Mutation::Truncate { inode: number, size, time }, |namespace| {
             namespace.truncate_file(number, size, time)
         })?;

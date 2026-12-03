@@ -109,9 +109,13 @@ if [ "$(cat "$DIR/.download-sha256" 2>/dev/null || true)" != "$SHA256" ] ||
     if [ "$ROOT" != . ]; then SOURCE="$SOURCE/$ROOT"; fi
     [ -f "$SOURCE/$EXE" ] || { say 'Executable missing from download'; exit 1; }
     printf '%s\n' "$SHA256" > "$SOURCE/.download-sha256"
-    # Keep every upstream file, including licenses and DOS extenders. The
-    # downloaded archive itself is discarded after the installation commits.
-    rm -rf "$DIR"
+    # DOS writes beside the extracted executable. Keep the old directory
+    # outside the download lock so an archive refresh cannot delete saves.
+    if [ -e "$DIR" ]; then
+        BACKUP=$(mktemp -d "$GAMES/$ID.previous.XXXXXX")
+        mv "$DIR" "$BACKUP/install"
+        say "Previous installation and saves kept at $BACKUP/install"
+    fi
     mv "$SOURCE" "$DIR"
     cleanup
     trap - EXIT INT TERM HUP

@@ -95,6 +95,38 @@ impl MountedFilesystem<'_> {
         }
     }
 
+    /// lstat `path`, and return where the walk stands. A `parent` cursor for
+    /// the path's parent makes this one directory lookup.
+    pub(super) fn lstat_from(
+        &mut self,
+        path: &[u8],
+        parent: Option<super::RootfsCursor>,
+    ) -> Result<(WasmStat, super::RootfsCursor), Errno> {
+        use super::RootfsCursor;
+        let name = path.rsplit(|&b| b == b'/').next().filter(|name| !name.is_empty());
+        match self {
+            Self::Legacy(state) => {
+                let index = match (parent, name) {
+                    (Some(RootfsCursor::Legacy(parent)), Some(name)) => state.walk(parent, &[name])?,
+                    _ => {
+                        let root = state.mount_root()?;
+                        state.walk(root, &split_components(path))?
+                    }
+                };
+                Ok((state.get(index).ok_or(Errno::ENOENT)?.stat(), RootfsCursor::Legacy(index)))
+            }
+            Self::Standalone(mount, _) => {
+                let (number, record) = match (parent, name) {
+                    (Some(RootfsCursor::Kifs(parent)), Some(name)) => {
+                        mount.namespace.lookup(parent, name)?.ok_or(Errno::ENOENT)?
+                    }
+                    _ => mount.namespace.lookup_path(path)?,
+                };
+                Ok((kifs_mount::stat(number, record), RootfsCursor::Kifs(number)))
+            }
+        }
+    }
+
     pub(super) fn readlink(&mut self, components: &[&[u8]], buf: &mut [u8]) -> Result<usize, Errno> {
         match self {
             Self::Legacy(state) => {
