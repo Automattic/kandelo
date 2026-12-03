@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "../playwright-test";
 import { gotoMachine as gotoDefaultMachine } from "./support/kandelo-machine";
 import { writeFileSync } from "node:fs";
 import { buildTerminalCommand, parseTerminalCommandResult } from "./support/terminal-command";
-import { canvasPosition, kmsGeometry, modeBox, modePixelToClient, sinkCanvas } from "./support/kms-geometry";
+import { canvasPosition, kmsGeometry, modeBox, modePixels, modePixelToClient, sinkCanvas } from "./support/kms-geometry";
 
 // Parameters<T> retains only the last overload. Preserve both native
 // putImageData forms so probes never pad a three-argument call with undefined.
@@ -319,6 +319,28 @@ test("Freeciv's SDL2 client renders its main menu", async ({ page }) => {
   await showGame(page);
   await waitForMainMenu(page);
   await page.screenshot({ path: test.info().outputPath("freeciv-main-menu.png") });
+  // The presented frame reproduces Freeciv's own main-page art. The theme's
+  // themes/gui-sdl2/human/intro.png (640 x 480) darkens its middle third
+  // (x 212-429) by a factor of 0.80 from row 220 down, and draw_intro_gfx
+  // scales it to the mode, so the slice 6 screenshots' "shade bands" are the
+  // art (slice 7 Task 5). Red channel values below are the asset's at the
+  // same fractions of the mode: just outside and just inside each edge of
+  // that third, below the globe (row 0.8) and in the undarkened red band
+  // above the Messages window (row 0.025). A blend, alpha or colour defect
+  // that darkened, lightened or flattened the scene would move them.
+  const { mode } = await kmsGeometry(page);
+  const red = async (fx: number, fy: number) => {
+    const px = await modePixels(page, canvas(page), Math.round(fx * mode.width) - 1, Math.round(fy * mode.height) - 1, 3, 3);
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) sum += px[i]!;
+    return sum / (px.length / 4);
+  };
+  const columns = [0.32, 0.345, 0.655, 0.68];
+  const below = await Promise.all(columns.map(fx => red(fx, 0.8)));
+  const above = await Promise.all(columns.map(fx => red(fx, 0.025)));
+  console.log(`Main-page art red, row 0.8: ${below.map(v => v.toFixed(1))}; row 0.025: ${above.map(v => v.toFixed(1))}`);
+  [107, 89, 89, 107].forEach((expected, i) => expect(Math.abs(below[i]! - expected), `row 0.8 column ${columns[i]}`).toBeLessThanOrEqual(6));
+  [107, 111, 111, 107].forEach((expected, i) => expect(Math.abs(above[i]! - expected), `row 0.025 column ${columns[i]}`).toBeLessThanOrEqual(6));
 });
 
 test("overlapping mouse buttons produce distinct kernel input records", async ({ page, browserName }) => {
