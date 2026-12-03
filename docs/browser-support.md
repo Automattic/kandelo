@@ -384,8 +384,9 @@ pipe pair.
   gap -- POSIX declares `syslog(3)` to return `void`, so neither `logger` nor
   any other program can be told the message went nowhere. Use `logger -s` to
   see it locally regardless: that also writes it to standard error.
-- The Kandelo page creates temporary, resizable, OPFS-backed KIFS v3 computers
-  by default. A new computer starts with at least 1 GiB of logical capacity.
+- The Kandelo page creates temporary, resizable, OPFS-backed computers with
+  the KIFS v3 transaction journal by default. A new computer starts with at
+  least 1 GiB of logical capacity.
   Existing computers reopen their saved filesystem format.
   **Release compatibility warning:** saved computers from this release will not
   work in the next release. Export important files before updating Kandelo.
@@ -403,6 +404,9 @@ pipe pair.
   reopens, renames, keeps, and deletes computers. Both retention modes use the
   same live journal and bounded caches, not manual snapshots. See
   [Computer library and retention](#computer-library-and-retention).
+  The OPFS adapter reports a quota error when Chromium returns its
+  unsigned no-space value from a positioned write.
+  [Runtime reproduction](../tests/runtime-workarounds/CHROMIUM-OPFS-NO-SPACE-BYTE-COUNT/entry.md)
 - The explicit experimental persistence controls remain available for
   storage experiments. Their default mode is fixed-overwrite:
   `?experimentalPersistence=<name>` (1–128 ASCII letters, digits, `_`, or

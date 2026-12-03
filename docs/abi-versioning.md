@@ -2114,11 +2114,18 @@ this explicit boot mode refuses an older kernel that lacks the entry. Existing
 adapters and program binaries keep their existing interfaces.
 
 The optional `kernel_rootfs_mount_kifs_v3_journaled(initialize, id0 … id7)`
-is the disposable transaction-journal boot entry. Slot 0 holds the frozen
+mounts a transaction-journal checkpoint. Slot 0 holds the frozen
 KIFS v3 checkpoint. Slot 2 holds its redo file for the lifetime of the
 mount. Mode 1 initializes an empty redo file. Mode 0 requires an
 existing redo file bound to that exact checkpoint. The entry uses the
 existing positioned imports and adds no guest ABI surface.
+
+`kernel_rootfs_initialize_saved_kifs_journal(id0 … id7)` checks an
+inactive checkpoint in slot 0 and initializes the redo file in slot 2.
+It leaves the mounted filesystem in place. After publication, the
+normal journal mount reopens the prepared files. For the codec's
+verified-source reply, flag bit 0 describes the predecessor's checksum
+and bit 1 indicates that the selected seal requires redo revision 2.
 
 The optional scalar `kernel_rootfs_format_version()` reports the mounted
 KIFS format version. It returns zero when the root has no mounted KIFS
