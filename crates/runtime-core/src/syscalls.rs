@@ -22563,9 +22563,10 @@ const UTSNAME_FIELD_LEN: usize = 65;
 /// - sysname is the operating system's name.
 /// - release identifies the interfaces this kernel serves, as
 ///   `<program ABI>.<host adapter>-<extensions>` (see [`uname_release`]).
-///   Kandelo has no release numbering of its own; these three versions are
-///   what actually changes when the system a program runs on changes.
-/// - version spells the same three components out for people.
+///   Kandelo has no release numbering of its own; these three are what
+///   actually changes when the system a program runs on changes.
+/// - version names the program extensions the kernel serves (see
+///   [`uname_version`]), the way Linux's version field carries build traits.
 /// - machine is the calling process's architecture: one kernel serves both
 ///   wasm32 and wasm64 images, so it comes from the process's pointer width.
 /// nodename stays "localhost" until sethostname is implemented.
@@ -22578,22 +22579,16 @@ pub fn sys_uname(buf: &mut [u8], pointer_width: u8) -> Result<(), Errno> {
     for b in buf[..fill_len].iter_mut() {
         *b = 0;
     }
-    let extensions = uname_extension_digest(
-        wasm_posix_shared::program_extensions::EXTENSIONS
-            .iter()
-            .map(|(module, _)| *module),
-    );
+    let modules: Vec<&str> = wasm_posix_shared::program_extensions::EXTENSIONS
+        .iter()
+        .map(|(module, _)| *module)
+        .collect();
     let release = uname_release(
         wasm_posix_shared::ABI_VERSION,
         wasm_posix_shared::abi::HOST_ADAPTER_VERSION,
-        extensions,
+        uname_extension_digest(modules.iter().copied()),
     );
-    let version = alloc::format!(
-        "ABI {}, host adapter {}, extensions {:08x}",
-        wasm_posix_shared::ABI_VERSION,
-        wasm_posix_shared::abi::HOST_ADAPTER_VERSION,
-        extensions,
-    );
+    let version = uname_version(&modules);
     let machine: &[u8] = if pointer_width == 8 { b"wasm64" } else { b"wasm32" };
     let fields: [&[u8]; 6] = [
         b"Kandelo",         // sysname
@@ -22613,20 +22608,64 @@ pub fn sys_uname(buf: &mut [u8], pointer_width: u8) -> Result<(), Errno> {
 }
 
 /// The `uname` release: `<program ABI>.<host adapter>-<extensions>`, e.g.
-/// `56.44-0123abcd`. The leading `major.minor` stays numeric so scripts that
-/// split a release on dots keep working.
+/// `56.44-f0b16798`. The extension-set digest belongs here because the
+/// release is the field scripts compare, so it must change whenever the
+/// served extensions do. The leading `major.minor` stays numeric so scripts
+/// that split a release on dots keep working.
 fn uname_release(abi: u32, host_adapter: u32, extensions: u32) -> alloc::string::String {
     alloc::format!("{abi}.{host_adapter}-{extensions:08x}")
+}
+
+/// The `uname` version: the extension-set digest, then the extensions by
+/// name, e.g. `f0b16798 klog.v1 loader.v1 psync.v1 stack.v1 stat-cache.v1`.
+///
+/// WHY both: each extension is identified by its versioned module name and
+/// there is no set-wide version. The names are what a person wants to read,
+/// but a 64-byte field holds only a handful of them, so the digest (see
+/// [`uname_extension_digest`]) always leads and identifies the whole set.
+/// Names follow in sorted order without the shared `kandelo.` prefix while
+/// they fit; when the next name would leave no room to say how many are
+/// missing, the list ends with `+N` for the N names left out. Names are never
+/// cut partway, so every name shown is a real module name.
+fn uname_version(modules: &[&str]) -> alloc::string::String {
+    let capacity = UTSNAME_FIELD_LEN - 1;
+    let prefix = wasm_posix_shared::program_extensions::RESERVED_MODULE_PREFIX;
+    let mut names: Vec<&str> = modules
+        .iter()
+        .map(|module| module.strip_prefix(prefix).unwrap_or(module))
+        .collect();
+    names.sort_unstable();
+    let mut version = alloc::format!(
+        "{:08x}",
+        uname_extension_digest(modules.iter().copied())
+    );
+    for (i, name) in names.iter().enumerate() {
+        let left_after = names.len() - i - 1;
+        // Room for " +<left_after>" in case the following name does not fit.
+        let reserve = if left_after == 0 {
+            0
+        } else {
+            2 + alloc::format!("{left_after}").len()
+        };
+        if version.len() + 1 + name.len() + reserve > capacity {
+            // The previous step reserved room for exactly this marker.
+            version.push_str(&alloc::format!(" +{}", names.len() - i));
+            break;
+        }
+        version.push(' ');
+        version.push_str(name);
+    }
+    version
 }
 
 /// Identifies the set of program extensions the kernel serves.
 ///
 /// WHY a digest: each extension is versioned by its own module name
 /// (`kandelo.klog.v1`, ...) and there is no set-wide version, while the
-/// names together already outgrow a 64-byte `uname` field. FNV-1a (32-bit)
-/// over the module names, sorted and each followed by a newline, gives a
-/// fixed-width value that changes whenever an extension is added, removed or
-/// re-versioned, and that anyone can recompute from the list.
+/// names together soon outgrow a 64-byte `uname` field. FNV-1a (32-bit)
+/// over the full module names, sorted and each followed by a newline, gives
+/// a fixed-width value that changes whenever an extension is added, removed
+/// or re-versioned, and that anyone can recompute from the list.
 fn uname_extension_digest<'a>(modules: impl Iterator<Item = &'a str>) -> u32 {
     let mut modules: Vec<&str> = modules.collect();
     modules.sort_unstable();
@@ -41266,19 +41305,24 @@ mod tests {
         };
         let abi = wasm_posix_shared::ABI_VERSION;
         let host = wasm_posix_shared::abi::HOST_ADAPTER_VERSION;
-        let extensions = uname_extension_digest(
-            wasm_posix_shared::program_extensions::EXTENSIONS.iter().map(|(m, _)| *m),
-        );
+        let modules: Vec<&str> = wasm_posix_shared::program_extensions::EXTENSIONS
+            .iter()
+            .map(|(m, _)| *m)
+            .collect();
         assert_eq!(field(0), "Kandelo");
         assert_eq!(field(1), "localhost");
-        assert_eq!(field(2), alloc::format!("{abi}.{host}-{extensions:08x}"));
-        assert_eq!(
-            field(3),
-            alloc::format!("ABI {abi}, host adapter {host}, extensions {extensions:08x}")
-        );
+        let digest = uname_extension_digest(modules.iter().copied());
+        assert_eq!(field(2), alloc::format!("{abi}.{host}-{digest:08x}"));
+        assert_eq!(field(3), uname_version(&modules));
         assert_eq!(field(4), "wasm32");
-        // Every field fits without truncation.
-        assert!(field(3).len() < 65);
+        // The version leads with the digest and every name is a served module.
+        let mut words = field(3).split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(words.remove(0), alloc::format!("{digest:08x}"));
+        for word in &words {
+            if !word.starts_with('+') {
+                assert!(modules.contains(&alloc::format!("kandelo.{word}").as_str()), "{word}");
+            }
+        }
     }
 
     #[test]
@@ -41298,6 +41342,41 @@ mod tests {
         );
         assert_ne!(uname_extension_digest(["kandelo.stack.v1"].into_iter()), digest);
         assert_eq!(uname_release(56, 44, 0xabc), "56.44-00000abc");
+    }
+
+    #[test]
+    fn test_uname_version_lists_sorted_names_after_the_digest() {
+        let modules = ["kandelo.stack.v1", "kandelo.klog.v1"];
+        let digest = uname_extension_digest(modules.iter().copied());
+        assert_eq!(
+            uname_version(&modules),
+            alloc::format!("{digest:08x} klog.v1 stack.v1")
+        );
+        assert_eq!(uname_version(&[]), alloc::format!("{:08x}", 0x811c_9dc5u32));
+    }
+
+    #[test]
+    fn test_uname_version_counts_the_names_that_do_not_fit() {
+        // 15-byte names: the digest plus three fit, with room for " +9".
+        let owned: Vec<alloc::string::String> = (0..12)
+            .map(|i| alloc::format!("kandelo.extension-{i:02}.v1"))
+            .collect();
+        let modules: Vec<&str> = owned.iter().map(|m| m.as_str()).collect();
+        let version = uname_version(&modules);
+        let digest = uname_extension_digest(modules.iter().copied());
+        assert_eq!(
+            version,
+            alloc::format!("{digest:08x} extension-00.v1 extension-01.v1 extension-02.v1 +9")
+        );
+        assert!(version.len() < 65);
+
+        // When the last name fits exactly, no marker is needed.
+        let exact = ["kandelo.0123456789012345678901234567890123456789012345678901234"];
+        assert_eq!(uname_version(&exact).len(), 64);
+        assert!(!uname_version(&exact).contains('+'));
+        // One byte more and the name gives way to the count.
+        let over = ["kandelo.01234567890123456789012345678901234567890123456789012345"];
+        assert!(uname_version(&over).ends_with(" +1"));
     }
 
     #[test]

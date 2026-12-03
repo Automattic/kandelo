@@ -221,13 +221,15 @@ describe.skipIf(!hasCoreutils)("GNU coreutils", () => {
     };
     expect(await uname("-s")).toBe("Kandelo");
     expect(await uname("-o")).toBe("Kandelo");
-    // <program ABI>.<host adapter>-<extension-set digest>, and the same
-    // three spelled out.
+    // Release is <program ABI>.<host adapter>-<extension-set digest>;
+    // version is the same digest followed by the extensions, by name.
     const release = await uname("-r");
     const version = await uname("-v");
-    const [, abi, host, extensions] = release.match(/^(\d+)\.(\d+)-([0-9a-f]{8})$/) ?? [];
-    expect(abi, release).toBeDefined();
-    expect(version).toBe(`ABI ${abi}, host adapter ${host}, extensions ${extensions}`);
+    const [, extensions] = release.match(/^\d+\.\d+-([0-9a-f]{8})$/) ?? [];
+    expect(extensions, release).toBeDefined();
+    expect(version).toMatch(/^[0-9a-f]{8}( [a-z0-9-]+\.v\d+)*( \+\d+)?$/);
+    expect(version.split(" ")[0]).toBe(extensions);
+    expect(version.length).toBeLessThan(65);
     // sysname nodename release version machine, then the OS; -a omits
     // the processor and hardware platform because both are "unknown".
     expect(await uname("-a")).toBe(
