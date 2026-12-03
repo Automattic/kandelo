@@ -486,7 +486,11 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   // CPU frames reached the scanout presenter; then measure its moving clock.
   await expect.poll(() => displayOwner(page), { timeout: 180_000 }).toBeGreaterThan(0);
   expect(await displayOwner(page)).not.toBe(glesOwner);
-  await expect.poll(() => chipText(page), { timeout: 180_000 }).toMatch(/·\s*webgl2\s*$/i);
+  // J12 (slice 7 Task 3): on a kgpu display machine the pixman session's
+  // dumb buffers are CPU scanout records the GPU worker's presenter shows,
+  // so the label stays kgpu, where the kernel worker's webgl2 scanout
+  // presenter took over before.
+  await expect.poll(() => chipText(page), { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
   out = await output(page);
   await expect
     .poll(async () => isFoot(await meanColor(page, await middle(out))), { timeout: 180_000, intervals: [2_000] })
