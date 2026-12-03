@@ -8825,7 +8825,7 @@ mod tests {
         fn truncate(&mut self, len: u64) -> Result<(), Errno> {
             self.0
                 .lock()
-                .truncate(usize::try_from(len).map_err(|_| Errno::EIO)?);
+                .resize(usize::try_from(len).map_err(|_| Errno::EIO)?, 0);
             Ok(())
         }
     }
@@ -11505,21 +11505,24 @@ mod tests {
         mkdir(directory, 0o710, 1234, 5678).unwrap();
         write_file_at(file, 0, b"123", 0o600, true, &mut no_bytes()).unwrap();
         let volume = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let redo = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         let identity = [21; 32];
         stage_kifs_v3(
             volume.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity, no_bytes(),
         ).unwrap();
-        initialize_saved_kifs_journal(volume.clone(), redo.clone(), identity).unwrap();
+        let checkpoint = volume.0.lock().clone();
 
         let _restore = RestoreTmpfs(crate::tmpfs::set_enabled(true));
         for journaled in [false, true] {
+            reset();
+            let volume = SharedJournalStorage(Arc::new(Mutex::new(checkpoint.clone())));
             if journaled {
+                let redo = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+                initialize_saved_kifs_journal(volume.clone(), redo.clone(), identity).unwrap();
                 mount_kifs_v3_journaled(
-                    Box::new(volume.clone()), Box::new(redo.clone()), identity, false,
+                    Box::new(volume), Box::new(redo), identity, false,
                 ).unwrap();
             } else {
-                mount_kifs_v3(Box::new(volume.clone()), identity).unwrap();
+                mount_kifs_v3(Box::new(volume), identity).unwrap();
             }
             let stat = crate::tmpfs::lstat(directory).unwrap();
             assert_eq!((stat.st_uid, stat.st_gid, stat.st_mode & 0o7777), (1234, 5678, 0o710));
