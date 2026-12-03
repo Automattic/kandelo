@@ -1,0 +1,214 @@
+# KIFS saved Library journal qualification
+
+The candidate is `3aed67482a7b5575be182d62b811f2eb919d9f53`.
+The comparison and rollback readers use `develop` at
+`90962ea67f49af763babb7e402f3943d9ba28db9`, including PR #1838.
+The runs used macOS 27.2.1 (26B131) on Mac17,6. A Bash and Coreutils
+partial shell drives the saved Library workload. Both images came through
+the normal package and image builder in the same checkout. The reference
+build applied the candidate's isolated SourceOnly cache recipe change
+only while building the shell. The reference timing checkout added the
+measurement harness without changing the kernel or host runtime.
+
+## Saved-volume checks
+
+| Evidence | Result |
+| --- | --- |
+| Native redo and positioned integration tests | 33 redo and 6 classic tests passed |
+| Node saved Library first boot | 5 interruption points passed, followed by a successful sync and two restarts |
+| Chromium, Firefox and WebKit saved Library first boot | Each engine passed 5 journaled and 7 classic interruption points |
+| Saved Library rotation and reopen | Node and each browser passed the targeted suite |
+| Chromium Library UI | New save contained the synced marker in redo revision 2. An existing v2 volume reopened as v2 and passed the separately requested staged classic upgrade. |
+| Fresh older-reader rollback | Node and all three browsers refused the published journaled generation with intact controls and with one control damaged. Each saved file retained its original hash. A valid legacy precursor was present for every refusal test. |
+
+The native model exercised discarded, complete and torn unflushed writes,
+short writes, interrupted reads, and backing-store quota failures. After
+a successful sync it interrupted checkpoint application and rechecked
+contents, inode identities, hard links, namespace and space accounting
+after reopening. It also verified retry after releasing space. The
+packaged interruption tests covered checkpoint copy, redo flush, seal
+verification and both activation-control flushes. See the
+[host durability contract](../persistence-durability.md) for the limits of
+those acknowledgements and the procedure for physical qualification.
+
+## Isolated performance
+
+The [benchmark archive](2026-12-02-kifs-library-release.json) records every
+uninstrumented timing, each separate I/O profile, and the exact artifact hashes. Its SHA-256 is
+`534c89de95fd0b274d0ce81d8c93055f219fdfb1c45ecb1e51993e65c15cedeb`. Each filesystem ran in its own process or profile.
+Each timed phase reopens only the selected filesystem. The initial v3
+installer stages a v2 root while preparing the first saved generation.
+The candidate and shipped arm use the normal saved Library path. The
+two cohorts reverse the launch order and use three guest samples per
+cohort. Watch-enabled trials check the delivered events. The original
+v2 column uses the faster of the two historical medians in each case
+and retains both historical inputs in the archive. The fresh v2 column
+uses the matching new cohort. Companion cases have no fixed original gate.
+
+A case counts only when both rounds meet the threshold. The 32 repeated-write
+cases all improved against shipped v3. All 12 creation, synced-stream and
+directory-change comparisons also improved against shipped v3 in both rounds.
+
+| Host | Faster than shipped v3 | ≤1.10× fresh v2 | ≤1.10× original v2 | ≤1.00× original v2 | ≤0.75× original v2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Node | 8/8 | 7/8 | 7/8 | 7/8 | 4/8 |
+| Chromium | 8/8 | 2/8 | 4/8 | 4/8 | 0/8 |
+| Firefox | 8/8 | 5/8 | 4/8 | 2/8 | 0/8 |
+| WebKit | 8/8 | 8/8 | 5/8 | 2/8 | 0/8 |
+
+### Node
+
+| Guest workload | v2 ms A / B | Shipped v3 ms A / B | Journal ms A / B | Journal / original v2 A / B |
+| --- | ---: | ---: | ---: | ---: |
+| Overwrite | 22.03 / 18.52 | 139.49 / 139.03 | 19.50 / 25.47 | 0.75× / 0.97× |
+| Append | 21.13 / 17.57 | 131.01 / 138.14 | 20.26 / 16.66 | 0.86× / 0.71× |
+| Fsync bursts | 106.39 / 83.02 | 142.40 / 147.07 | 55.08 / 48.49 | 0.57× / 0.50× |
+| Spread | 125.17 / 123.76 | 138.60 / 169.73 | 47.41 / 45.80 | 0.34× / 0.33× |
+| Overwrite, watched | 34.22 / 23.44 | 137.61 / 137.30 | 25.42 / 24.31 | 0.93× / 0.89× |
+| Append, watched | 29.70 / 24.08 | 145.18 / 136.50 | 31.51 / 25.83 | 1.23× / 1.01× |
+| Fsync bursts, watched | 118.66 / 109.27 | 151.33 / 140.14 | 64.05 / 70.69 | 0.47× / 0.51× |
+| Spread, watched | 145.73 / 116.99 | 155.01 / 166.07 | 64.00 / 53.65 | 0.43× / 0.36× |
+| File creation | 4066.66 / 3596.21 | 236.74 / 209.70 | 48.71 / 54.30 | — |
+| Synced stream | 141.20 / 130.59 | 29.65 / 25.89 | 9.14 / 9.99 | — |
+| Watched directory changes | 2116.06 / 2023.97 | 165.37 / 147.47 | 40.80 / 46.13 | — |
+
+### Chromium
+
+| Guest workload | v2 ms A / B | Shipped v3 ms A / B | Journal ms A / B | Journal / original v2 A / B |
+| --- | ---: | ---: | ---: | ---: |
+| Overwrite | 17.32 / 14.60 | 50.15 / 57.60 | 16.59 / 16.48 | 0.92× / 0.92× |
+| Append | 16.59 / 12.45 | 52.84 / 46.48 | 15.47 / 15.46 | 0.99× / 0.98× |
+| Fsync bursts | 30.82 / 24.27 | 55.59 / 49.13 | 26.08 / 29.73 | 1.08× / 1.23× |
+| Spread | 60.26 / 43.62 | 76.40 / 75.31 | 45.35 / 44.83 | 0.82× / 0.81× |
+| Overwrite, watched | 26.87 / 17.46 | 60.70 / 57.94 | 26.07 / 26.23 | 1.69× / 1.70× |
+| Append, watched | 28.53 / 18.64 | 68.35 / 59.38 | 26.68 / 25.68 | 1.62× / 1.56× |
+| Fsync bursts, watched | 42.28 / 28.56 | 64.84 / 57.78 | 36.27 / 38.12 | 1.12× / 1.17× |
+| Spread, watched | 75.26 / 57.87 | 90.19 / 84.02 | 57.10 / 59.81 | 0.85× / 0.89× |
+| File creation | 238.77 / 223.61 | 95.19 / 75.76 | 49.70 / 44.33 | — |
+| Synced stream | 29.48 / 17.39 | 13.12 / 8.77 | 9.47 / 6.24 | — |
+| Watched directory changes | 213.31 / 478.85 | 58.08 / 45.14 | 45.56 / 37.52 | — |
+
+### Firefox
+
+| Guest workload | v2 ms A / B | Shipped v3 ms A / B | Journal ms A / B | Journal / original v2 A / B |
+| --- | ---: | ---: | ---: | ---: |
+| Overwrite | 27.98 / 24.52 | 85.96 / 68.20 | 31.46 / 30.00 | 1.21× / 1.15× |
+| Append | 25.76 / 19.94 | 79.52 / 62.38 | 26.24 / 21.86 | 1.09× / 0.91× |
+| Fsync bursts | 29.02 / 19.26 | 78.24 / 61.94 | 29.72 / 25.08 | 1.09× / 0.92× |
+| Spread | 85.84 / 68.96 | 106.60 / 87.72 | 66.02 / 64.08 | 0.88× / 0.85× |
+| Overwrite, watched | 40.80 / 39.66 | 134.84 / 83.76 | 40.44 / 36.76 | 1.24× / 1.13× |
+| Append, watched | 60.36 / 29.98 | 178.96 / 75.92 | 42.98 / 34.62 | 1.47× / 1.18× |
+| Fsync bursts, watched | 53.24 / 40.18 | 205.46 / 75.16 | 45.22 / 32.74 | 1.50× / 1.09× |
+| Spread, watched | 100.52 / 89.36 | 147.72 / 93.88 | 85.84 / 66.16 | 0.93× / 0.72× |
+| File creation | 234.98 / 143.06 | 128.80 / 99.20 | 65.44 / 56.72 | — |
+| Synced stream | 19.58 / 15.06 | 9.72 / 7.96 | 7.72 / 5.10 | — |
+| Watched directory changes | 130.48 / 90.54 | 66.64 / 49.60 | 51.82 / 44.54 | — |
+
+### WebKit
+
+| Guest workload | v2 ms A / B | Shipped v3 ms A / B | Journal ms A / B | Journal / original v2 A / B |
+| --- | ---: | ---: | ---: | ---: |
+| Overwrite | 25.36 / 25.46 | 43.36 / 49.06 | 24.36 / 26.96 | 0.99× / 1.10× |
+| Append | 23.00 / 22.10 | 44.90 / 43.98 | 23.48 / 21.86 | 1.08× / 1.01× |
+| Fsync bursts | 24.86 / 27.66 | 41.24 / 43.92 | 24.00 / 22.86 | 1.02× / 0.97× |
+| Spread | 76.26 / 77.28 | 73.50 / 65.76 | 56.34 / 53.66 | 0.83× / 0.79× |
+| Overwrite, watched | 35.30 / 39.74 | 55.48 / 57.58 | 36.42 / 34.22 | 1.11× / 1.04× |
+| Append, watched | 36.96 / 38.96 | 62.96 / 60.88 | 36.64 / 37.02 | 1.23× / 1.25× |
+| Fsync bursts, watched | 42.56 / 41.50 | 62.08 / 62.84 | 37.60 / 43.10 | 1.09× / 1.26× |
+| Spread, watched | 88.04 / 86.26 | 87.32 / 81.98 | 70.44 / 66.16 | 0.88× / 0.83× |
+| File creation | 114.78 / 90.58 | 78.52 / 75.16 | 48.90 / 61.94 | — |
+| Synced stream | 17.06 / 16.40 | 6.58 / 6.14 | 4.00 / 4.80 | — |
+| Watched directory changes | 86.48 / 51.58 | 48.90 / 53.70 | 43.36 / 41.30 | — |
+
+## Host I/O and memory
+
+The following instrumented observations cover the eight timed write phases
+and exclude the seed, verification, shutdown, and generation-control I/O.
+The counters observe writes and flushes on the backing volume and redo files.
+Resident memory is Node's process high-water
+mark or the browser process tree's sampled sum. Browser RSS can count shared
+pages more than once. Saved bytes are logical backing file lengths at
+shutdown, including the controls. They do not measure physical disk blocks.
+
+| Host | Arm | Writes | Bytes written | Flushes | Flush ms | Kernel MiB | Peak RSS MiB | Checkpoint B | Redo B | Saved B |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Node | v2 | 64 | 3,864,932 | 96 | 293.75 | 18.88 | 477.0 | — | — | 32,427,311 |
+| Node | shipped | 4,316 | 17,983,136 | 198 | 744.37 | 16.06 | 519.2 | 10,960,896 | 0 | 10,961,288 |
+| Node | journal | 36 | 3,978 | 18 | 66.46 | 32.12 | 584.0 | 4,756,480 | 2,412,559 | 7,169,431 |
+| Chromium | v2 | 64 | 3,864,932 | 96 | 31.15 | 19.25 | 2549.1 | — | — | 32,437,025 |
+| Chromium | shipped | 4,316 | 17,984,160 | 198 | 123.48 | 16.06 | 2117.0 | 7,266,304 | 0 | 7,266,696 |
+| Chromium | journal | 36 | 3,978 | 18 | 26.95 | 28.81 | 2725.1 | 4,759,552 | 2,416,792 | 7,176,736 |
+| Firefox | v2 | 64 | 3,864,932 | 96 | 8.58 | 19.25 | 2903.9 | — | — | 32,437,025 |
+| Firefox | shipped | 4,315 | 18,015,904 | 198 | 23.18 | 16.06 | 2535.4 | 20,203,520 | 0 | 20,203,912 |
+| Firefox | journal | 38 | 19,057 | 19 | 3.12 | 28.81 | 3009.3 | 4,759,552 | 2,416,840 | 7,176,784 |
+| WebKit | v2 | 64 | 3,864,932 | 96 | 4.64 | 19.25 | 1294.2 | — | — | 32,437,025 |
+| WebKit | shipped | 4,316 | 17,984,160 | 198 | 7.96 | 16.06 | 1371.3 | 7,258,112 | 0 | 7,258,504 |
+| WebKit | journal | 36 | 3,978 | 18 | 1.66 | 28.81 | 1375.8 | 4,759,552 | 2,416,792 | 7,176,736 |
+
+The system power log covered all 36 launch windows without a recorded sleep overlap.
+
+## Reproduction
+
+Use the commands from the repository root through
+`scripts/dev-shell.sh bash`. Use a new output and source cache inside the
+checkout. The official partial-image command publishes its products into
+`local-binaries`. Save that projection before building the other revision
+in the same checkout.
+
+```bash
+host_target=$(rustc -vV | sed -n 's/^host: //p')
+cargo build --locked -p xtask --target "$host_target"
+xtask="target/$host_target/debug/xtask"
+export KANDELO_SOURCE_CACHE_ROOT="$PWD/.scratch/kifs-release/cache"
+export WASM_POSIX_SOURCE_ONLY_CACHE_ROOT="$KANDELO_SOURCE_CACHE_ROOT"
+"$xtask" local-build run --set packages/sets/local-supported.toml \
+  --source-cache-root "$KANDELO_SOURCE_CACHE_ROOT" \
+  --output-root "$PWD/.scratch/kifs-release/products" --product kernel --jobs 1
+"$xtask" dump-abi --check --kernel-wasm .scratch/kifs-release/products/kernel.wasm
+"$xtask" check-program-baseline
+"$xtask" partial-image shell bash coreutils --jobs 3
+npm --prefix host run build
+sdk/bin/wasm32posix-cc -O2 programs/kifs-capacity.c -o .scratch/kifs-release/guest.raw.wasm
+scripts/run-wasm-fork-instrument.sh .scratch/kifs-release/guest.raw.wasm \
+  -o .scratch/kifs-release/guest.wasm
+"$xtask" stamp-abi-contract .scratch/kifs-release/guest.wasm
+cargo test --locked -p runtime-core --target "$host_target" \
+  --test kifs_redo_journal --test kifs_positioned
+```
+
+For the legacy and shipped reference arms, apply the benchmark-only
+changes from `e80ce7f19e` in the same checkout after building the exact
+reference kernel and host. Build the guest with the reference SDK. Keep
+the candidate checkout and its own projection and guest for the
+journaled arm.
+
+```bash
+export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
+export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/local-binaries/source-only-v1"
+export KANDELO_KIFS_BENCH_KERNEL="$PWD/.scratch/kifs-release/products/kernel.wasm"
+export KANDELO_KIFS_KERNEL_SHA256=$(sha256sum "$KANDELO_KIFS_BENCH_KERNEL" | cut -d ' ' -f 1)
+export KANDELO_KIFS_BENCH_GUEST="$PWD/.scratch/kifs-release/guest.wasm"
+export KANDELO_KIFS_BENCH_PARTIAL="$PWD/local-binaries/partial"
+export KANDELO_KIFS_BENCH_IMAGE_MODULE="$PWD/.scratch/kifs-release/products/kandelo_image_module_positioned32.wasm"
+export KANDELO_KIFS_COMPARE=1 KANDELO_KIFS_COMPARE_WATCHES=all KANDELO_KIFS_V3_FIRST=0
+# Choose exactly one arm in each launch.
+export KANDELO_KIFS_COMPARE_ONLY=legacy
+unset KANDELO_KIFS_BENCH_LIBRARY_FORMAT
+# Shipped v3 uses COMPARE_ONLY=v3 and BENCH_LIBRARY_FORMAT=classic.
+# Journaled v3 uses COMPARE_ONLY=v3 and BENCH_LIBRARY_FORMAT=journaled.
+(cd host && npx vitest run test/kifs-v3-guest.test.ts \
+  -t 'compares a saved package shell' --maxWorkers=1)
+# Repeat for chromium, firefox and webkit. Close the profile between launches.
+(cd apps/browser-demos && npx playwright test test/kifs-v3-guest.spec.ts \
+  -g 'compares a saved package shell' --project=chromium --workers=1)
+```
+
+For the I/O cohort set `KANDELO_KIFS_IO_PROFILE=1` and
+`KANDELO_KIFS_PROFILE_READS=1`. Preload
+`../benchmarks/kifs-io-node-preload.mjs` through `NODE_OPTIONS=--import=…`
+in the Node runner. The browser suite selects its I/O-observer worker
+from the profiling flag. On macOS wrap the browser runner with
+`benchmarks/kifs-process-rss.py --label <host-arm> --output <path> --`
+to record aggregate descendant peak RSS. Keep the observer off for both
+timing cohorts. Use the guest's `repeat-verify` results to check watch
+delivery and contents; the timed bursts include their guest fsync calls.
