@@ -56,6 +56,12 @@ export interface UsageStatsOptions {
   cancel?: (handle: unknown) => void;
   /** Development builds report catalog violations loudly. */
   strict?: boolean;
+  /**
+   * Request body limit; defaults to the collector's. Catalogued events are
+   * small enough that a full batch fits, so tests lower it to exercise the
+   * split that guards against a future catalog with longer values.
+   */
+  maxBodyBytes?: number;
 }
 
 /** Label of the bucket containing `value` (bounds are exclusive upper edges). */
@@ -133,6 +139,7 @@ export class UsageStats {
   private readonly schedule: (callback: () => void, ms: number) => unknown;
   private readonly cancel: (handle: unknown) => void;
   private readonly strict: boolean;
+  private readonly maxBodyBytes: number;
   private queue: UsageEvent[] = [];
   private timer: unknown = null;
   private readonly seen = new Set<string>();
@@ -150,6 +157,7 @@ export class UsageStats {
     this.schedule = options.schedule ?? ((callback, ms) => setTimeout(callback, ms));
     this.cancel = options.cancel ?? (handle => clearTimeout(handle as ReturnType<typeof setTimeout>));
     this.strict = options.strict ?? false;
+    this.maxBodyBytes = options.maxBodyBytes ?? MAX_BODY_BYTES;
   }
 
   /** The deployment collects counts at all. */
@@ -242,12 +250,12 @@ export class UsageStats {
     while (this.queue.length) {
       let take = Math.min(this.queue.length, MAX_EVENTS_PER_BATCH);
       let body = this.body(this.queue.slice(0, take));
-      while (body.length > MAX_BODY_BYTES && take > 1) {
+      while (body.length > this.maxBodyBytes && take > 1) {
         take = Math.max(1, Math.floor(take / 2));
         body = this.body(this.queue.slice(0, take));
       }
       this.queue.splice(0, take);
-      if (body.length <= MAX_BODY_BYTES) this.transport.send(this.url, body, unloading);
+      if (body.length <= this.maxBodyBytes) this.transport.send(this.url, body, unloading);
     }
   }
 

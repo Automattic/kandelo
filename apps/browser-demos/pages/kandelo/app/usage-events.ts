@@ -65,9 +65,55 @@ export function deviceOf(userAgent: string, maxTouchPoints: number): "mobile" | 
 }
 
 /**
- * Reduce a referrer to the referring site's hostname. Paths and queries
- * never leave the browser, and intranet names and IP literals become
- * "private-address".
+ * Known referring sites, each matched by hostname or any subdomain of one.
+ * A blog's subdomain (jane.wordpress.com) reduces to its host's value, so a
+ * person's name never leaves the browser. Every value must also be listed
+ * for visit.referrer in apps/usage-stats/catalog.json.
+ */
+export const REFERRER_SITES: readonly (readonly [string, readonly string[]])[] = [
+  ["github", ["github.com", "github.io", "githubusercontent.com"]],
+  ["spacefast", ["spacefast.com"]],
+  // Blog hosts.
+  ["wordpress_com", ["wordpress.com", "wp.com"]],
+  ["wordpress_org", ["wordpress.org"]],
+  ["blogger", ["blogger.com", "blogspot.com"]],
+  ["medium", ["medium.com"]],
+  ["substack", ["substack.com"]],
+  ["tumblr", ["tumblr.com"]],
+  ["ghost", ["ghost.io"]],
+  ["dev_to", ["dev.to"]],
+  ["hashnode", ["hashnode.com", "hashnode.dev"]],
+  // Link aggregators and social networks. Fediverse servers are too many to
+  // list; the largest Mastodon servers are named and the rest count as other.
+  ["hacker_news", ["news.ycombinator.com"]],
+  ["lobsters", ["lobste.rs"]],
+  ["reddit", ["reddit.com", "redd.it"]],
+  ["x", ["x.com", "twitter.com", "t.co"]],
+  ["bluesky", ["bsky.app", "bsky.social"]],
+  ["mastodon", ["mastodon.social", "mastodon.online", "mstdn.social", "mas.to", "fosstodon.org", "hachyderm.io", "infosec.exchange", "techhub.social"]],
+  ["threads", ["threads.net", "threads.com"]],
+  ["facebook", ["facebook.com", "fb.com", "fb.me", "messenger.com"]],
+  ["instagram", ["instagram.com"]],
+  ["linkedin", ["linkedin.com", "lnkd.in"]],
+  ["youtube", ["youtube.com", "youtu.be"]],
+  ["tiktok", ["tiktok.com"]],
+  ["discord", ["discord.com", "discordapp.com", "discord.gg"]],
+  ["slack", ["slack.com"]],
+  ["telegram", ["t.me", "telegram.me", "telegram.org"]],
+  ["stack_overflow", ["stackoverflow.com", "stackexchange.com"]],
+  ["ai_assistant", ["chatgpt.com", "chat.openai.com", "claude.ai", "perplexity.ai", "gemini.google.com", "copilot.microsoft.com", "chat.mistral.ai"]],
+  ["search", ["bing.com", "duckduckgo.com", "search.brave.com", "ecosia.org", "kagi.com", "search.yahoo.com", "baidu.com", "yandex.com", "yandex.ru", "startpage.com", "qwant.com"]],
+];
+
+/** Google search on any country domain (google.com, google.co.uk, ...). */
+const GOOGLE_SEARCH = /^google\.(?:com?\.)?[a-z]{2,3}$/;
+/** Suffixes reserved for local networks. */
+const LOCAL_SUFFIXES = [".local", ".localhost", ".internal", ".lan", ".home.arpa"];
+
+/**
+ * Reduce a referrer to a catalogued source. Only known sites are named;
+ * every other public site is "other", so no hostname, path or query leaves
+ * the browser. Intranet names and IP literals become "private-address".
  */
 export function referrerSource(referrer: string, pageOrigin: string): string {
   if (!referrer) return "direct";
@@ -78,8 +124,13 @@ export function referrerSource(referrer: string, pageOrigin: string): string {
   const host = url.hostname.toLowerCase().replace(/^www\./, "").replace(/\.$/, "");
   if (host.startsWith("[")) return "private-address";
   const labels = host.split(".");
-  if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!)) return "private-address";
-  return host.length <= 128 && valueAllowed("pattern:referrer", host) ? host : "unknown";
+  if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!) || LOCAL_SUFFIXES.some(suffix => host.endsWith(suffix))) {
+    return "private-address";
+  }
+  for (const [value, domains] of REFERRER_SITES) {
+    if (domains.some(domain => host === domain || host.endsWith(`.${domain}`))) return value;
+  }
+  return GOOGLE_SEARCH.test(host) ? "search" : "other";
 }
 
 /** Count this page load. Call once the URL has been parsed. */

@@ -123,8 +123,8 @@ for (const mode of ["mysqli", "spacefast"] as const) {
       { name: "computer.created", props: { source: "elsewhere", template: "Has Spaces", retention: 7 } },
       { name: "network.join_result", props: { result: "ice_failed", engine: "webkit", duration: "15-60s" } },
       { name: "webmcp.tool_called", props: { tool: "run_command", outcome: "ok" } },
-      // A value longer than the counter table stores is dropped, not truncated.
-      { name: "visit", props: { entry: "direct", referrer: `${"a".repeat(130)}.example.com` } },
+      // A hostname is not a catalogued referrer, so it is dropped.
+      { name: "visit", props: { entry: "direct", referrer: "jane-doe.com" } },
       // Unknown events and malformed entries are ignored.
       { name: "not.catalogued", props: { source: "library" } },
       "computer.created",
@@ -235,10 +235,17 @@ test("mysqli: the bucket caps a burst from one source", { timeout: 120000 }, asy
   const { sql, post } = await fixture(t, "mysqli");
   const one = batch([{ name: "preview.navigated" }]);
   assert.equal(await post({ body: one }), 204);
-  // Leave two tokens: two more requests pass, the third is refused.
-  await sql.query("UPDATE kandelo_usage_rate SET tokens = 2, updated_at = UTC_TIMESTAMP()");
+  // Leave two tokens: two more requests pass, the third is refused. Each
+  // PHP request can take over a second under load, so the last update is
+  // moved ahead of the database clock before each one; no time elapses as
+  // far as the refill is concerned.
+  await sql.query("UPDATE kandelo_usage_rate SET tokens = 2");
+  const noRefill = () => sql.query("UPDATE kandelo_usage_rate SET updated_at = UTC_TIMESTAMP() + INTERVAL 1 HOUR");
+  await noRefill();
   assert.equal(await post({ body: one }), 204);
+  await noRefill();
   assert.equal(await post({ body: one }), 204);
+  await noRefill();
   assert.equal(await post({ body: one }), 429);
 });
 

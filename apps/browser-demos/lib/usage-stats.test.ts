@@ -35,8 +35,7 @@ test("buckets use exclusive upper bounds and saturate", () => {
 test("catalog values are closed: unknown events, properties and values never leave the page", () => {
   assert.equal(valueAllowed("pattern:id", "browser-main-shell"), true);
   assert.equal(valueAllowed("pattern:id", "https://example.com/image.vfs?token=x"), false);
-  assert.equal(valueAllowed("pattern:referrer", "news.ycombinator.com"), true);
-  assert.equal(valueAllowed("pattern:referrer", `${"a".repeat(120)}.example.com`), false);
+  assert.equal(valueAllowed("pattern:id", "a".repeat(97)), false);
   assert.equal(valueAllowed("bucket:count", "2-5"), true);
   assert.equal(valueAllowed("bucket:nope", "2-5"), false);
   assert.equal(valueAllowed(["a"], "b"), false);
@@ -72,13 +71,12 @@ test("full batches flush at once and large batches split under the body limit", 
   assert.equal(sent.length, 1, "the 64th event flushes the batch");
   assert.equal(sent[0]!.body.events.length, 64);
 
-  const big = harness();
-  const host = `${"a".repeat(60)}.${"b".repeat(56)}.example`;
+  const big = harness({ maxBodyBytes: 4096 });
   const build = "f".repeat(40);
-  for (let i = 0; i < 63; i++) big.stats.count("visit", { referrer: host, build, entry: "descriptor_link", script: "no", engine: "blink", device: "desktop" });
+  for (let i = 0; i < 63; i++) big.stats.count("visit", { referrer: "github", build, entry: "descriptor_link", script: "no", engine: "blink", device: "desktop" });
   big.stats.flush(false);
-  assert.ok(big.sent.length > 1, "a body over 16 KiB is split");
-  for (const request of big.sent) assert.ok(JSON.stringify(request.body).length <= 16384);
+  assert.ok(big.sent.length > 1, "a body over the limit is split");
+  for (const request of big.sent) assert.ok(JSON.stringify(request.body).length <= 4096);
   assert.equal(big.sent.reduce((total, request) => total + request.body.events.length, 0), 63);
 });
 

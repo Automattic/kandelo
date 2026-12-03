@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { setUsageStatsForTesting, UsageStats } from "../../../lib/usage-stats.ts";
+import { catalogEvent, setUsageStatsForTesting, UsageStats } from "../../../lib/usage-stats.ts";
 import {
   builtInIdOrCustom, classifyEntry, customImageLocation, deviceOf, engineOf, failedStage, joinFailure,
   noteBootImage, noteBootStage, noteComputerCreated, noteComputerOpened, offerFiles, recordActivityLaunched,
-  referrerSource, templateValue, trackBoots, trackNetworkSession,
+  REFERRER_SITES, referrerSource, templateValue, trackBoots, trackNetworkSession,
 } from "./usage-events.ts";
 import type { KernelHost, MachineProgress } from "../../../../../web-libs/kandelo-session/src/kernel-host.ts";
 import type { SessionState } from "../../../lib/network-session.ts";
@@ -51,16 +51,33 @@ test("browser engine and device classes", () => {
   assert.equal(deviceOf(safari, 0), "desktop");
 });
 
-test("referrers reduce to a site hostname", () => {
+test("referrers reduce to a named site or other, never a hostname", () => {
   const origin = "https://kandelo.example";
   assert.equal(referrerSource("", origin), "direct");
   assert.equal(referrerSource("https://kandelo.example/?computer=x", origin), "internal");
-  assert.equal(referrerSource("https://www.News.Example.com/item?id=1#c", origin), "news.example.com");
+  assert.equal(referrerSource("https://news.ycombinator.com/item?id=1", origin), "hacker_news");
+  assert.equal(referrerSource("https://gist.github.com/me/abc", origin), "github");
+  assert.equal(referrerSource("https://jane.wordpress.com/2026/12/post/", origin), "wordpress_com");
+  assert.equal(referrerSource("https://jane.substack.com/p/x", origin), "substack");
+  assert.equal(referrerSource("https://jane.spacefast.com/", origin), "spacefast");
+  assert.equal(referrerSource("https://t.co/abc", origin), "x");
+  assert.equal(referrerSource("https://l.facebook.com/l.php?u=x", origin), "facebook");
+  assert.equal(referrerSource("https://www.google.co.uk/", origin), "search");
+  assert.equal(referrerSource("https://mail.google.com/", origin), "other");
+  assert.equal(referrerSource("https://claude.ai/chat/1", origin), "ai_assistant");
+  assert.equal(referrerSource("https://www.News.Example.com/item?id=1#c", origin), "other");
+  assert.equal(referrerSource("https://jane-doe.com/", origin), "other");
+  assert.equal(referrerSource("https://github.com.evil.example/", origin), "other");
+  assert.equal(referrerSource("http://printer.local/", origin), "private-address");
   assert.equal(referrerSource("http://intranet/wiki", origin), "private-address");
   assert.equal(referrerSource("http://192.168.1.20/", origin), "private-address");
   assert.equal(referrerSource("http://[::1]:8080/", origin), "private-address");
   assert.equal(referrerSource("android-app://com.example", origin), "unknown");
   assert.equal(referrerSource("not a url", origin), "unknown");
+  // Every named site is a catalogued value, or the browser would drop it.
+  for (const [value] of REFERRER_SITES) {
+    assert.deepEqual(catalogEvent("visit", { referrer: value }).event?.props, { referrer: value }, value);
+  }
 });
 
 test("templates and custom image locations never carry an address", () => {

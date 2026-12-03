@@ -54,7 +54,9 @@ meet them does not belong in the catalog.
   counting. The only stored preference is a visitor's own opt-out.
 - **Counters, not events.** The collector stores only
   `(UTC day, counter name, value) → count`. It keeps no event rows, times,
-  addresses, user agents or referrers.
+  addresses, user agents or referrers. A referring site is reported only
+  when it is a catalogued site such as a social network, search engine or
+  blog host; every other site is `other`.
 - **Closed values.** Every property value is a catalogued enum, a bucket
   label, or an ID that a built-in image ships (for example a gallery
   template or an activity key). The app reports `custom` for anything a
@@ -160,7 +162,7 @@ Where to run them:
 
 | Event | Meaning | Properties |
 |---|---|---|
-| `visit` | A page load of the Kandelo app, counted once per load. | `entry`: `direct`, `vfs_link`, `computer`, `descriptor_link`, `network_invite`, `activity_invite`<br>`script`: `yes`, `no`<br>`engine`: `blink`, `webkit`, `gecko`, `other`<br>`device`: `mobile`, `desktop`<br>`referrer`: the referring site's hostname, or `direct`, `internal`, `private-address`, `unknown`<br>`build`: the deployed commit |
+| `visit` | A page load of the Kandelo app, counted once per load. | `entry`: `direct`, `vfs_link`, `computer`, `descriptor_link`, `network_invite`, `activity_invite`<br>`script`: `yes`, `no`<br>`engine`: `blink`, `webkit`, `gecko`, `other`<br>`device`: `mobile`, `desktop`<br>`referrer`: `direct`, `internal`, `private-address`, `github`, `spacefast`, `wordpress_com`, `wordpress_org`, `blogger`, `medium`, `substack`, `tumblr`, `ghost`, `dev_to`, `hashnode`, `hacker_news`, `lobsters`, `reddit`, `x`, `bluesky`, `mastodon`, `threads`, `facebook`, `instagram`, `linkedin`, `youtube`, `tiktok`, `discord`, `slack`, `telegram`, `stack_overflow`, `ai_assistant`, `search`, `other`, `unknown`<br>`build`: the deployed commit |
 | `capability` | Browser features present on this page load, counted once per load. Each feature is its own counter. | `cross_origin_isolated`: `yes`, `no`<br>`opfs`: `yes`, `no`<br>`webgpu`: `yes`, `no`<br>`webgl2`: `yes`, `no`<br>`audioworklet`: `yes`, `no`<br>`webmcp`: `yes`, `no` |
 | `coi_reload` | The app reloaded itself to become cross-origin isolated, and whether that worked. | `result`: `recovered`, `failed` |
 | `library.loaded` | The computer library as first read on this page load. | `saved`: `0`, `1`, `2-5`, `6-20`, `21+`<br>`temporary`: `0`, `1`, `2-5`, `6-20`, `21+`<br>`storage_protected`: `yes`, `no` |

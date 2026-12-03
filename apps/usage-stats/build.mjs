@@ -95,7 +95,6 @@ function describeRule(catalog, rule) {
     id: "a built-in ID, or `custom`",
     build: "the deployed commit",
     outcome: "`ok` or an error code",
-    referrer: "the referring site's hostname, or `direct`, `internal`, `private-address`, `unknown`",
   }[name] ?? `pattern \`${name}\``;
 }
 

@@ -3,7 +3,6 @@
   "patterns": {
     "id": "^[a-z0-9][a-z0-9._+/:-]{0,95}$",
     "build": "^[0-9a-f]{7,40}$",
-    "referrer": "^(?=.{1,128}$)(direct|internal|private-address|unknown|[a-z0-9][a-z0-9-]*(\\.[a-z0-9-]+)+)$",
     "outcome": "^(ok|[A-Z][A-Z0-9_]{1,47})$"
   },
   "buckets": {
@@ -111,7 +110,42 @@
           "mobile",
           "desktop"
         ],
-        "referrer": "pattern:referrer",
+        "referrer": [
+          "direct",
+          "internal",
+          "private-address",
+          "github",
+          "spacefast",
+          "wordpress_com",
+          "wordpress_org",
+          "blogger",
+          "medium",
+          "substack",
+          "tumblr",
+          "ghost",
+          "dev_to",
+          "hashnode",
+          "hacker_news",
+          "lobsters",
+          "reddit",
+          "x",
+          "bluesky",
+          "mastodon",
+          "threads",
+          "facebook",
+          "instagram",
+          "linkedin",
+          "youtube",
+          "tiktok",
+          "discord",
+          "slack",
+          "telegram",
+          "stack_overflow",
+          "ai_assistant",
+          "search",
+          "other",
+          "unknown"
+        ],
         "build": "pattern:build"
       }
     },
