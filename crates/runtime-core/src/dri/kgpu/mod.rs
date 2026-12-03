@@ -149,6 +149,21 @@ pub const RESTART_LIMIT: usize = 3;
 pub const RESTART_WINDOW_NS: u64 = 60_000_000_000;
 /// How long after a reset the host starts the new GPU worker.
 pub const RESTART_DELAY_MS: i32 = 100;
+/// How long after a reset its restart may take to serve (slice 7 Task 3,
+/// ruling T1): a replacement executor that has not reported ready by then
+/// declares the device down, and every context create still waiting for
+/// it answers `ENODEV`. A context create waits for a restart (`create`),
+/// so without a bound a restart the host never completes (a GPU worker
+/// whose init never finishes) would park every creator forever. The bound
+/// is the hang watchdog's, `GPU_HANG_TIMEOUT_NS`: the time a submission
+/// may take to make progress is also ample for a new GPU worker to start
+/// (it starts in well under a second when it starts at all), and the reset
+/// spec's 10 s recovery bar fits inside it with the 100 ms delay.
+pub const RESTART_SERVE_TIMEOUT_NS: u64 = GPU_HANG_TIMEOUT_NS;
+/// The watchdog's answer when a restart has not served within
+/// `RESTART_SERVE_TIMEOUT_NS` (`KgpuDevice::watchdog`): the kernel has
+/// declared the device down, and the host stops the restart it started.
+pub const RESTART_TIMED_OUT: i64 = -2;
 
 /// The GPU hang watchdog's timeout (ruling F17): the device is hung when
 /// its oldest forwarded submission has made no progress for this long, and
@@ -290,6 +305,10 @@ pub struct KgpuDevice {
     /// no replacement executor serves yet. A context create waits for it
     /// rather than failing (`create`).
     restarting: bool,
+    /// While `restarting`: the host monotonic time the restart's
+    /// `RESTART_SERVE_TIMEOUT_NS` counts from (the reset, or the call that
+    /// found the host stalled), which the watchdog watches (ruling T1).
+    restart_since_ns: u64,
     contexts: Contexts,
     queue: Outbox,
     /// Every committed, unretired submission by sequence number, whether
@@ -344,6 +363,7 @@ impl KgpuDevice {
         Self {
             renderer_available: false,
             restarting: false,
+            restart_since_ns: 0,
             contexts: Contexts::new(),
             queue: Outbox::new(),
             in_flight: BTreeMap::new(),
@@ -385,7 +405,13 @@ impl KgpuDevice {
     /// first one already past the timeout) means the host was stalled, so
     /// the timeout restarts from `now_ns` (Task 6 review I1). So a hang is
     /// found late, never early: the host pumps completions before it asks.
+    ///
+    /// While a restart is scheduled it watches the restart instead
+    /// (`restart_watch`).
     pub fn watchdog(&mut self, now_ns: u64) -> i64 {
+        if self.restarting {
+            return self.restart_watch(now_ns);
+        }
         if self.hung {
             return -1;
         }
@@ -404,6 +430,37 @@ impl KgpuDevice {
             }
             self.last_progress_ns = now_ns;
             due = now_ns.saturating_add(GPU_HANG_TIMEOUT_NS);
+        }
+        self.watch_due_ns = Some(due);
+        i64::try_from(due - now_ns).unwrap_or(i64::MAX)
+    }
+
+    /// The restart's bound (slice 7 Task 3, ruling T1), at host monotonic
+    /// time `now_ns`: the ns until the restart must have served, or
+    /// `RESTART_TIMED_OUT` once `RESTART_SERVE_TIMEOUT_NS` has passed since
+    /// the reset with no replacement executor ready. The device is then
+    /// down, as at the restart limit: the renderer stays unavailable, a
+    /// waiting create re-executes and answers `ENODEV`, and the device
+    /// stays down until the embedder restarts it. Reported once.
+    ///
+    /// As for a hang, only a call that comes when the watchdog asked for
+    /// it, within `WATCHDOG_STALL_SLACK_NS`, may declare it: a later one
+    /// means the host was stalled (a frozen or throttled tab cannot start
+    /// a worker either), so the bound starts again from `now_ns`.
+    fn restart_watch(&mut self, now_ns: u64) -> i64 {
+        let mut due = self.restart_since_ns.saturating_add(RESTART_SERVE_TIMEOUT_NS);
+        if now_ns >= due {
+            let asked = self.watch_due_ns.is_some_and(|asked| now_ns <= asked.saturating_add(WATCHDOG_STALL_SLACK_NS));
+            if asked {
+                self.restarting = false;
+                self.watch_due_ns = None;
+                // Every create waiting for the restart re-executes and
+                // meets the missing renderer.
+                crate::wakeup::push_kgpu_outbox_changed();
+                return RESTART_TIMED_OUT;
+            }
+            self.restart_since_ns = now_ns;
+            due = now_ns.saturating_add(RESTART_SERVE_TIMEOUT_NS);
         }
         self.watch_due_ns = Some(due);
         i64::try_from(due - now_ns).unwrap_or(i64::MAX)
@@ -440,6 +497,7 @@ impl KgpuDevice {
         // The restart is over, with or without a renderer: a create the
         // host is retrying re-executes and meets the answer.
         if core::mem::replace(&mut self.restarting, false) {
+            self.watch_due_ns = None;
             crate::wakeup::push_kgpu_outbox_changed();
         }
         if self.replay_pending {
@@ -892,6 +950,7 @@ impl KgpuDevice {
         crate::wakeup::push_kgpu_outbox_changed();
         let delay = self.restart_delay(now_ns);
         self.restarting = delay >= 0;
+        self.restart_since_ns = now_ns;
         delay
     }
 
@@ -1111,7 +1170,9 @@ impl KgpuDevice {
         Ok(())
     }
 
-    fn create(&mut self, pid: u32, arg: &mut [u8]) -> Result<ParkOutcome, Errno> {
+    /// `wait_for_restart`: whether the caller's interface may wait for a
+    /// scheduled restart (v2 only; `kgpu_dispatch`).
+    fn create(&mut self, pid: u32, arg: &mut [u8], wait_for_restart: bool) -> Result<ParkOutcome, Errno> {
         if u32_at(arg, offset_of!(KgpuContextCreate, flags)) != 0 {
             return Err(Errno::EINVAL);
         }
@@ -1123,9 +1184,12 @@ impl KgpuDevice {
             // ENODEV would tell the caller there is no renderer at all, and
             // wlroots, which makes its new renderer as soon as it reads the
             // reset, would give up for good (slice 7 Task 3). Only a device
-            // that stays down (the restart limit) or never had a renderer
-            // answers ENODEV.
-            return Err(if self.restarting { Errno::EAGAIN } else { Errno::ENODEV });
+            // that stays down (the restart limit, or a restart that did
+            // not serve within `RESTART_SERVE_TIMEOUT_NS`) or never had a
+            // renderer answers ENODEV. v1 does not wait: its parks are
+            // never interrupted, and its create answered ENODEV here as it
+            // shipped (ruling G7).
+            return Err(if self.restarting && wait_for_restart { Errno::EAGAIN } else { Errno::ENODEV });
         }
         self.require_room(abi::SUBMISSION_HEADER_SIZE)?;
         let id = self.contexts.create(pid)?;
@@ -2157,7 +2221,7 @@ impl ProcessTable {
         // v2's ops 1-4 are v1's (the size check above has admitted only
         // the interface's own ops).
         match op {
-            abi::KGPU_OP_CONTEXT_CREATE => device.create(pid, arg),
+            abi::KGPU_OP_CONTEXT_CREATE => device.create(pid, arg, interface == KgpuInterface::V2),
             abi::KGPU_OP_CONTEXT_DESTROY => device.destroy(pid, arg),
             abi::KGPU_OP_SUBMIT => device.submit(groups, host, caller, pid, proc, interface, arg),
             abi::KGPU_OP_WAIT => device.wait(host, pid, tid, arg),
@@ -2208,13 +2272,24 @@ impl ProcessTable {
     }
 
     /// The GPU hang watchdog at host monotonic time `now_ns`
-    /// (`KgpuDevice::watchdog`): -1 idle, 0 hung, else ns until it would
-    /// be. A hang is written to the kernel log once, naming the submission.
+    /// (`KgpuDevice::watchdog`): -1 idle, 0 hung, `RESTART_TIMED_OUT` when
+    /// a restart did not serve in time, else ns until it would be. A hang
+    /// is written to the kernel log once, naming the submission, and so is
+    /// a restart that timed out.
     pub fn kgpu_watchdog(&mut self, host: &mut dyn HostIO, now_ns: u64) -> i64 {
         let device = self.kgpu_parts().0;
         let oldest = device.oldest_forwarded();
         let answer = device.watchdog(now_ns);
-        if answer == 0 {
+        if answer == RESTART_TIMED_OUT {
+            crate::kmsg::klog(
+                host,
+                crate::kmsg::KlogSite::HostCapabilityUnavailable,
+                format_args!(
+                    "kgpu: the device restart did not serve within {} s of the reset; the device is down until it is restarted",
+                    RESTART_SERVE_TIMEOUT_NS / 1_000_000_000
+                ),
+            );
+        } else if answer == 0 {
             let (context, seqno) = oldest.unwrap_or((0, 0));
             crate::kmsg::klog(
                 host,
@@ -3129,7 +3204,7 @@ mod tests {
         // No renderer until the host has started a new executor: a create
         // waits for it (the host retries EAGAIN), as it would through a
         // Linux GPU reset, rather than hearing there is no renderer.
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
         // The new executor never knew the old contexts: destroying one
         // sends it nothing.
         assert_eq!(
@@ -3680,7 +3755,7 @@ mod tests {
         assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
         f.table.kgpu_settle(&f.host);
         wake_events();
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
         f.table.kgpu_set_renderer(true);
         assert!(wake_events() != 0, "the parked create re-executes");
         let context = f.create();
@@ -3692,16 +3767,113 @@ mod tests {
         f.table.kgpu_set_renderer(true);
         assert_eq!(f.table.kgpu_reset(2 * SECOND), RESTART_DELAY_MS);
         f.table.kgpu_settle(&f.host);
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
         wake_events();
         assert_eq!(f.table.kgpu_reset(3 * SECOND), -1);
         assert!(wake_events() != 0, "the parked create re-executes");
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::ENODEV));
         // A display-only executor (no WebGL 2) ends a restart too.
         let mut f = grouped();
         assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
         f.table.kgpu_executor_ready();
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+    }
+
+    #[test]
+    fn a_restart_that_does_not_serve_in_time_takes_the_device_down() {
+        // Slice 7 Task 3 ruling T1: the create's wait for a restart is
+        // bounded. The host asks the kernel's watchdog while a restart is
+        // outstanding; a restart that has not served
+        // `RESTART_SERVE_TIMEOUT_NS` after the reset declares the device
+        // down (once), and every create still waiting learns it has no
+        // renderer. The host obeys: it stops the restart it started.
+        let mut f = grouped();
+        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
+        f.table.kgpu_settle(&f.host);
+        wake_events();
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
+        // Asked at once, it names the time left; asked early, again.
+        let left = f.table.kgpu_watchdog(&mut f.host, 1);
+        assert_eq!(left, i64::try_from(RESTART_SERVE_TIMEOUT_NS - 1).unwrap());
+        let half = RESTART_SERVE_TIMEOUT_NS / 2;
+        assert_eq!(f.table.kgpu_watchdog(&mut f.host, half), i64::try_from(RESTART_SERVE_TIMEOUT_NS - half).unwrap());
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::EAGAIN), "still waiting");
+        assert_eq!(wake_events(), 0, "nothing decided yet");
+        // At the bound: down, said once, and the waiter re-executes.
+        assert_eq!(f.table.kgpu_watchdog(&mut f.host, RESTART_SERVE_TIMEOUT_NS), RESTART_TIMED_OUT);
+        assert!(wake_events() != 0, "the parked create re-executes");
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+        assert_eq!(f.table.kgpu_watchdog(&mut f.host, RESTART_SERVE_TIMEOUT_NS + 1), -1);
+        // The embedder's restart brings it back, with the device state.
+        f.table.kgpu_set_renderer(true);
+        let context = f.create();
+        assert!(records(&f.drain()).contains(&(SubmissionKind::ContextCreate, context, 0)));
+    }
+
+    #[test]
+    fn a_host_stall_restarts_the_restart_timeout() {
+        // As the hang watchdog (Task 6 review I1): a call well past the
+        // time the kernel asked for says the host was stalled (a frozen or
+        // throttled tab), not that the restart failed, so the bound starts
+        // again from that call.
+        let mut f = grouped();
+        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
+        assert!(f.table.kgpu_watchdog(&mut f.host, 0) > 0);
+        let late = RESTART_SERVE_TIMEOUT_NS + WATCHDOG_STALL_SLACK_NS + 1;
+        assert_eq!(f.table.kgpu_watchdog(&mut f.host, late), i64::try_from(RESTART_SERVE_TIMEOUT_NS).unwrap());
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
+        assert_eq!(f.table.kgpu_watchdog(&mut f.host, late + RESTART_SERVE_TIMEOUT_NS), RESTART_TIMED_OUT);
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+        // A restart that serves in time ends the watch: the hang watchdog
+        // answers again (nothing forwarded: idle).
+        let mut f = grouped();
+        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
+        assert!(f.table.kgpu_watchdog(&mut f.host, 0) > 0);
+        f.table.kgpu_set_renderer(true);
+        assert_eq!(f.table.kgpu_watchdog(&mut f.host, RESTART_SERVE_TIMEOUT_NS), -1);
+        f.create();
+    }
+
+    #[test]
+    fn a_caught_signal_ends_a_create_waiting_for_a_restart_with_eintr() {
+        // Ruling T1: the wait is interruptible, as the ioctl's other parks
+        // are (`interrupt_host_park`): EINTR while a caught signal is
+        // pending, nothing allocated; the driver delivers it and re-issues
+        // the create, which waits again. A blocked signal leaves the wait.
+        use crate::signal::{SignalAction, SignalHandler};
+        use wasm_posix_shared::signal::SIGUSR1;
+        let mut f = grouped();
+        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
+        let pid = f.pid;
+        let proc = f.table.get_mut(pid).unwrap();
+        proc.signals
+            .set_action(SIGUSR1, SignalAction { handler: SignalHandler::Handler(1), ..SignalAction::default() })
+            .unwrap();
+        proc.set_blocked_for(pid, crate::signal::sig_bit(SIGUSR1));
+        proc.raise_signal(SIGUSR1);
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::EAGAIN), "blocked");
+        f.table.get_mut(pid).unwrap().set_blocked_for(pid, 0);
+        let mut arg = create_arg();
+        assert_eq!(f.request_v2(CREATE, &mut arg), Err(Errno::EINTR));
+        assert_eq!(arg, create_arg(), "an interrupted create allocates no id");
+        let (proc, locks) = f.table.task_and_advisory_locks(pid, pid).unwrap();
+        let delivered = crate::signal::dequeue_caught_signal_for_task(proc, locks, &mut f.host, pid).unwrap();
+        assert_eq!(delivered.map(|signal| signal.signum), Some(SIGUSR1));
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::EAGAIN), "re-issued, it waits again");
+        f.table.kgpu_set_renderer(true);
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Ok(ParkOutcome::Done(0)));
+    }
+
+    #[test]
+    fn v1_create_during_a_restart_answers_enodev_as_shipped() {
+        // v1 stays as it shipped (ruling G7): its only park is for outbox
+        // room, never interrupted, and its create answered ENODEV while the
+        // device restarted. A wait no signal could end would break ruling
+        // T1, so v1 does not wait for a restart.
+        let mut f = grouped();
+        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+        assert_eq!(f.request_v2(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
     }
 
     #[test]

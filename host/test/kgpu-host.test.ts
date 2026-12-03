@@ -46,7 +46,7 @@ const root = resolve(import.meta.dirname, '../..');
 /** kgpu-stream's KGPU_STREAM_VERSION, from the derived header, so a
  * version bump cannot leave these streams stale (Task 4 review m8). */
 const STREAM_VERSION = kgpuStreamConstant('KGPU_STREAM_VERSION');
-const ENODEV = 19, EIO = 5;
+const ENODEV = 19, EIO = 5, EINTR = 4;
 /** The Rust GL driver (crates/kandelo-gl/build-archive.sh). */
 const glArchive = join(root, 'local-binaries/libkandelo_gl.a');
 /** <kandelo/kgpu_stream.h> is not a sysroot header (tools/xtask/src/dump_abi.rs). */
@@ -78,6 +78,8 @@ beforeAll(async () => {
     fs.mkdir('/tmp', 0o1777); fs.mkdir('/bin', 0o755);
     fs.writeFile('/bin/kgpu-host', grouped(new URL('./fixtures/kgpu-host.c', import.meta.url), [streamInclude]), 0o755);
     fs.writeFile('/bin/kgpu-bo', grouped(new URL('./fixtures/kgpu-bo.c', import.meta.url), [streamInclude]), 0o755);
+    fs.writeFile('/bin/kgpu-restart-wait', grouped(new URL('./fixtures/kgpu-restart-wait.c', import.meta.url), [streamInclude]),
+      0o755);
     for (const name of ['kgpu-egl-clear', 'kgpu-egl-fork', 'kgpu-egl-fbo', 'kgpu-egl-triangle', 'kgpu-egl-robust', 'kgpu-egl-fence']) {
       fs.writeFile(`/bin/${name}`, grouped(new URL(`../../programs/${name}.c`, import.meta.url), [glArchive]), 0o755);
     }
@@ -184,9 +186,10 @@ describe('kgpu host', () => {
     expect(r.status.resets).toBe(1);
     expect(r.pinnedAfter).toBe(0);
     expect(r.imagesAfter).toBe(0);
-    // The renderer is gone until the host starts a new worker, and a
+    // The renderer is gone until the host starts a new worker, and a v2
     // create waits for it (slice 7 Task 3): ENODEV would say the machine
-    // has no renderer.
+    // has no renderer. v1 does not wait (ruling T1): ENODEV, as shipped.
+    expect(r.v1CreateWhileRestarting).toBe(-ENODEV);
     expect(r.createWaitedWhileRestarting).toBe(true);
     expect(r.createAfterReset).toBe(0);
     expect(r.createAfterRestart).toBe(0);
@@ -343,12 +346,11 @@ describe('kgpu host', () => {
     expect(lines(r.stdout, 'submit')[0]![0]).toBe(0);
     expect(r.waitedWhileHeld).toBe(false);
     // The renderer was lost during the clear: the parked wait fails, the
-    // context that was idle is lost too, and with the worker gone a new
-    // context waits until the host has started a new one.
+    // context that was idle is lost too, and with the worker gone a v1
+    // create answers ENODEV (v1 does not wait for a restart, ruling T1).
     expect(lines(r.stdout, 'wait')).toEqual([[-EIO]]);
     expect(lines(r.stdout, 'idle-submit')).toEqual([[-EIO]]);
-    expect(r.createWaitedWhileRestarting).toBe(true);
-    expect(lines(r.stdout, 'create-after')).toEqual([[0]]);
+    expect(lines(r.stdout, 'create-after')).toEqual([[-ENODEV]]);
     expect(r.status.resets).toBe(1);
     expect(r.pinnedAfter).toBe(0);
     expect(r.imagesAfter).toBe(0);
@@ -357,6 +359,37 @@ describe('kgpu host', () => {
     expect(r.createAfterRestart).toBe(0);
     expect(r.pixelsAfterRestart).toEqual(Array.from({ length: 16 }, (_, i) => [i, 51, 102, 153, 255]));
     expect(r.status.workersStarted).toBe(2);
+  }, 240_000);
+
+  // Slice 7 Task 3, ruling T1: a v2 create waits for a restart, and the
+  // wait is bounded by the kernel and interruptible by a signal.
+  it('restart_that_never_serves_takes_the_device_down', async () => {
+    const r = await scenario('restart-timeout', 'webgl2', { stderr: 'any' });
+    // The kernel's bound is 10 s from the reset; the create answers ENODEV
+    // once it passes, not before, and not long after.
+    expect(r.createAnswer, JSON.stringify(r)).toBe(-ENODEV);
+    expect(r.createMs).toBeGreaterThan(8_000);
+    expect(r.createMs).toBeLessThan(14_000);
+    expect(r.deviceStates.map((state: { state: string }) => state.state)).toEqual(['restarting', 'down', 'up']);
+    expect(r.deviceStates[1].restartTimedOut).toBe(true);
+    expect(r.statusAfterTimeout.state).toBe('down');
+    expect(r.diagnostics.join('\n')).toMatch(/restart did not serve in time/);
+    // Down stays down: a later create answers at once.
+    expect(r.lateCreateAnswer).toBe(-ENODEV);
+    // The embedder's restart starts a third worker, which serves.
+    expect(r.createAfterRestart).toBe(0);
+    expect(r.status.workersStarted).toBe(3);
+    expect(r.status.resets).toBe(1);
+  }, 240_000);
+
+  it('signal_ends_a_create_waiting_for_a_restart_with_eintr', async () => {
+    const r = await scenario('restart-signal', 'webgl2', { stderr: 'any' });
+    // The handler ran before the raw create answered -EINTR; re-issued, the
+    // create waited again (no spin) and succeeded once the restart served.
+    expect(r.stdout, JSON.stringify(r)).toBe(`parking\nhandler\ncreate ${-EINTR}\ncreate-again 0\n`);
+    expect(r.waitingAfterSignal).toBe(true);
+    expect(r.code).toBe(0);
+    expect(r.deviceStates.map((state: { state: string }) => state.state)).toEqual(['restarting', 'up']);
   }, 240_000);
 
   it('node_null_renderer_create_is_enodev', async () => {

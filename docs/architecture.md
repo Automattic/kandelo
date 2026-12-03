@@ -8322,7 +8322,29 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   window, and an `ENODEV` there ("no GPU renderer") made Sway's
   re-creation fail for good ("Unable to create renderer"), so the desktop
   stayed black after the device came back (slice 7 Task 3,
-  `create_during_a_restart_waits_for_the_new_executor`). A device the
+  `create_during_a_restart_waits_for_the_new_executor`). The wait is
+  bounded and interruptible (slice 7 ruling T1). From the reset until the
+  restart serves, `KgpuHost` asks `kernel_kgpu_watchdog`, which then
+  watches the restart: it answers the ms until the restart must have
+  served, and once `RESTART_SERVE_TIMEOUT_NS` (10 s, the hang watchdog's
+  bound) has passed since the reset with no replacement executor ready it
+  declares the device down, writes one kernel log line, wakes the waiting
+  creates, which answer `ENODEV`, and answers -2
+  (`RESTART_TIMED_OUT`, once). The host stops the worker it was starting
+  and reports `down` with `restartTimedOut`. As for a hang, a call more
+  than 2 s past the time the kernel asked for is a host stall (a frozen
+  or throttled tab starts no worker either) and starts the bound again.
+  WHY: a restart the host never completes (a GPU worker whose init never
+  finishes) would otherwise park every creator forever. A caught signal
+  ends the waiting create with `EINTR`, nothing allocated, as the
+  import's other parks (`interrupt_host_park`); the driver runs the
+  handler and re-issues it, as `drmIoctl` does, since the import has no
+  libc `SA_RESTART` path. Only `kandelo.kgpu.v2` waits: a v1 create
+  answers `ENODEV` during a restart, as it shipped, because v1's parks
+  are never interrupted (ruling G7) and an uninterruptible wait would
+  break T1. Node tests: `restart_that_never_serves_takes_the_device_down`
+  and `signal_ends_a_create_waiting_for_a_restart_with_eintr`
+  (`host/test/kgpu-host.test.ts`). A device the
   kernel keeps down stays so until
   `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
   `setRenderer` the kernel's entry gate retries is made only while the
@@ -8333,7 +8355,8 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
 - **The device's state reaches the user (slice 6 ruling H9).** `KgpuHost`
   relays each decision to the embedder as a `GpuDeviceState`:
   `restarting` with the delay `kernel_kgpu_reset()` answered, `down` when
-  it answered -1, and `up` once a restarted worker serves, each with the
+  it answered -1 or when the restart did not serve within the kernel's
+  bound (`restartTimedOut`), and `up` once a restarted worker serves, each with the
   resets so far. The kernel worker posts it (`gpu_device_state`) to
   `BrowserKernelOptions.onGpuDeviceState` and
   `NodeKernelHostOptions.onGpuDeviceState` alike; nothing is reported

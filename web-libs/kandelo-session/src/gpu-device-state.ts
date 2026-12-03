@@ -12,6 +12,9 @@ export type { GpuDeviceState };
 
 /** The text a KMS pane shows while the kernel keeps the device down. */
 export const GPU_DOWN_TEXT = "GPU stopped after repeated resets";
+/** The text while the device is down because its restart did not finish
+ * within the kernel's bound. */
+export const GPU_RESTART_TIMED_OUT_TEXT = "GPU stopped: its restart did not finish";
 
 export interface GpuDeviceNotice {
   /** What the pane shows over the display. */
@@ -33,6 +36,9 @@ export function gpuDeviceNotice(
   }
   // A reset whose kernel entry failed decided no restart: say so, not the
   // restart limit (slice 6 Task 5 review m3).
-  const text = state.resetFailed === undefined ? GPU_DOWN_TEXT : `GPU stopped: its reset failed (${state.resetFailed})`;
+  // Nor is a restart that did not serve within the kernel's bound
+  // (slice 7 ruling T1).
+  const text = state.resetFailed !== undefined ? `GPU stopped: its reset failed (${state.resetFailed})`
+    : state.restartTimedOut === true ? GPU_RESTART_TIMED_OUT_TEXT : GPU_DOWN_TEXT;
   return { text, action: { label: "Restart", run: restartGpu } };
 }

@@ -535,6 +535,9 @@ describe("pane_shows_down_and_restarts (slice 6 Task 5, H9)", () => {
     expect(gpuDeviceNotice({ state: "restarting", resets: 2, delayMs: 100 }, restart))
       .toEqual({ text: "GPU reset 2; restarting", action: null });
     expect(gpuDeviceNotice({ state: "up", resets: 2 }, restart)).toBeNull();
+    // A restart that did not serve within the kernel's bound (ruling T1).
+    expect(gpuDeviceNotice({ state: "down", resets: 1, restartTimedOut: true }, restart))
+      .toEqual({ text: "GPU stopped: its restart did not finish", action: { label: "Restart", run: restart } });
     expect(gpuDeviceNotice(null, restart)).toBeNull();
     expect(restart).not.toHaveBeenCalled();
   });

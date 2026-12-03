@@ -16872,6 +16872,14 @@ pub extern "C" fn kernel_kgpu_drain(out_ptr: *mut u8, out_len: u32) -> u32 {
 /// worker, then `kernel_kgpu_reset`), or the ms until the host should ask
 /// again. A hang is reported once per reset. Without a monotonic clock
 /// there is no watchdog (-1).
+///
+/// While a restart the kernel scheduled is outstanding, it watches the
+/// restart instead (slice 7 Task 3, ruling T1): the ms until the restart
+/// must have served, or -2 (`RESTART_TIMED_OUT`) once
+/// `RESTART_SERVE_TIMEOUT_NS` (10 s) has passed since the reset with no
+/// replacement executor ready. The kernel has then declared the device
+/// down (creates waiting for the restart answer `ENODEV`), and the host
+/// stops the restart it started. Reported once.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kgpu_watchdog() -> i32 {
     let Some(now) = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()) else {

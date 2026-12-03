@@ -2445,7 +2445,9 @@ pub mod abi {
     ///    highest applied sequence, age in `time_us`) answer, on a display
     ///    machine instead of the `host_kms_*` presenter imports; and the
     ///    `kernel_kgpu_executor_ready` and `kernel_kms_crtc_scanning`
-    ///    exports (Rust GPU slices 1-5).
+    ///    exports (Rust GPU slices 1-5); and, while a restart is
+    ///    outstanding, `kernel_kgpu_watchdog` watches it, answering -2 once
+    ///    it did not serve within the kernel's bound (slice 7 ruling T1).
     pub const HOST_ADAPTER_VERSION: u32 = 44;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.

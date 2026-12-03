@@ -24,7 +24,8 @@ const { scenario, renderer } = workerData as { scenario: string; renderer: 'webg
  * another kgpu program (host/test/kgpu-gl-link.test.ts, the EGL cases of
  * host/test/kgpu-host.test.ts) with no arguments. */
 const program: string = workerData.program ?? '/bin/kgpu-host';
-const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie', 'robust-crash', 'bo-crash'].includes(scenario);
+const hold = ['exit', 'crash-exit', 'crash-wait', 'lose', 'run-crash', 'zombie', 'robust-crash', 'bo-crash', 'restart-timeout',
+  'restart-signal'].includes(scenario);
 /** Scenarios on a kgpu display machine (Rust GPU slice 5 ruling G1). */
 const display = ['bo-crash', 'display-attach', 'run-display', 'display-down', 'run-display-novblank'].includes(scenario);
 /** The `display-down` scenario (slice 5 Task 8a) kills every GPU worker
@@ -34,7 +35,7 @@ const workers: WorkerHandle[] = [];
  * worker too: the kernel restarts the device 100 ms after a reset (ruling
  * G6), and the renderer is set only once that worker is ready, so holding
  * its init keeps the down state observable for as long as the case needs. */
-const holdRestart = ['crash-exit', 'lose'].includes(scenario);
+const holdRestart = ['crash-exit', 'lose', 'restart-timeout', 'restart-signal'].includes(scenario);
 /** The `zombie` scenario's first GPU worker outlives `terminate()`, as a
  * browser worker can (R21/R22): terminating it only resolves, and `crash`
  * raises an error event the GPU host sees as the worker failing. */
@@ -93,6 +94,8 @@ async function execute() {
   let fatal: string | undefined;
   const stdout = new Map<number, string>(); let stderr = '';
   const diagnostics: string[] = [];
+  /** The device states the GPU host reported, each with its time. */
+  const deviceStates: Record<string, unknown>[] = [];
   const exits = new Map<number, (code: number) => void>();
   // The Node kernel worker's own configuration, with the factory standing
   // in for the embedder's and the GPU worker wrapped for holding.
@@ -125,6 +128,7 @@ async function execute() {
     onExit: (pid, code) => { session.exit(pid, code); }, onGroupedFork: r => session.fork(r), onGroupedClone: r => session.clone(r),
     onGroupedExec: r => session.exec(r), onThreadExit: (pid, tid) => session.threadExit(pid, tid),
     onKernelFatal: e => { fatal = e.message; }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
+    onGpuDeviceState: state => deviceStates.push({ ...state, ms: Math.round(performance.now()) }),
   });
   const image: Uint8Array = readFileSync(workerData.image);
   kernel.configureRootfsOverlay(() => -2, [], false, image.byteLength, (offset, destination) => {
@@ -265,10 +269,14 @@ async function execute() {
       result.code = await within(p.exited, 30_000, 'exit after kill');
       result.exitedAfterKill = p.done();
       // The kernel's 100 ms restart has started a new worker, whose init
-      // is held: the renderer stays unset until it is ready, and a create
-      // waits for it (slice 7 Task 3) rather than hearing ENODEV.
+      // is held: the renderer stays unset until it is ready. A v2 create
+      // waits for it (slice 7 Task 3) rather than hearing ENODEV; v1's
+      // answers ENODEV at once, as it shipped (ruling T1).
       await restartStarted();
-      const create = await launch('create');
+      const v1 = await launch('create');
+      await within(v1.exited, 30_000, 'v1 create exit');
+      result.v1CreateWhileRestarting = lines(v1.pid, 'create')[0]?.[0];
+      const create = await launchPath('/bin/kgpu-restart-wait', 'create');
       await sleep(500);
       result.createWaitedWhileRestarting = lines(create.pid, 'create').length === 0 && !create.done();
       heldRestart!.release();
@@ -319,14 +327,12 @@ async function execute() {
     // kernel's restart then starts a new worker, held here.
     await restartStarted();
     kernel.appendStdinData(p.pid, new Uint8Array([0x67]));
-    // Its create waits for the held restart (slice 7 Task 3).
-    await waitFor(p.pid, 'idle-submit');
-    await sleep(500);
-    result.createWaitedWhileRestarting = lines(p.pid, 'create-after').length === 0 && !p.done();
-    heldRestart!.release();
-    await kernel.restartKgpu();
+    // Its v1 create answers ENODEV while the restart is held: v1 does not
+    // wait for a restart (slice 7 ruling T1).
     result.code = await within(p.exited, 30_000, 'exit after loss');
     result.stdout = p.out();
+    heldRestart!.release();
+    await kernel.restartKgpu();
     const again = await launch('clear');
     await within(again.exited, 60_000, 'clear after restart');
     result.createAfterRestart = lines(again.pid, 'create')[0]?.[0];
@@ -350,6 +356,46 @@ async function execute() {
     const again = await launchPath('/bin/kgpu-egl-clear');
     result.againCode = await within(again.exited, 60_000, 'clear after the restart');
     result.againStdout = again.out();
+  } else if (scenario === 'restart-timeout' || scenario === 'restart-signal') {
+    // Slice 7 ruling T1. A submission is in flight on the held first
+    // worker, which is killed; the kernel's restart starts a second worker
+    // whose init stays held, so the restart never serves.
+    const p = await launch('exit');
+    await waitFor(p.pid, 'submit');
+    await held!.kill();
+    await within(p.exited, 30_000, 'exit after kill');
+    await restartStarted();
+    const started = performance.now();
+    if (scenario === 'restart-timeout') {
+      // The v2 create waits until the kernel's bound declares the device
+      // down, then answers ENODEV; the GPU host stops the held worker.
+      const create = await launchPath('/bin/kgpu-restart-wait', 'create');
+      await within(create.exited, 30_000, 'create exit');
+      result.createMs = Math.round(performance.now() - started);
+      result.createAnswer = lines(create.pid, 'create')[0]?.[0];
+      result.statusAfterTimeout = status();
+      const late = await launchPath('/bin/kgpu-restart-wait', 'create');
+      await within(late.exited, 30_000, 'late create exit');
+      result.lateCreateAnswer = lines(late.pid, 'create')[0]?.[0];
+      // The embedder's restart brings the device back.
+      await kernel.restartKgpu();
+      const again = await launchPath('/bin/kgpu-restart-wait', 'create');
+      await within(again.exited, 30_000, 'create after restart');
+      result.createAfterRestart = lines(again.pid, 'create')[0]?.[0];
+    } else {
+      // A caught signal ends the waiting create with EINTR after its
+      // handler; re-issued, the create waits again until the restart
+      // serves.
+      const create = await launchPath('/bin/kgpu-restart-wait', 'signal');
+      await waitFor(create.pid, 'create');
+      await sleep(300);
+      result.waitingAfterSignal = !create.done() && lines(create.pid, 'create-again').length === 0;
+      heldRestart!.release();
+      await kernel.restartKgpu();
+      result.code = await within(create.exited, 30_000, 'create exit');
+      result.stdout = create.out();
+    }
+    result.deviceStates = deviceStates.map(state => ({ ...state, ms: Number(state.ms) - Math.round(started) }));
   } else if (scenario === 'bo-crash') {
     // Slice 5 Task 6 (rulings G6, G9): kgpu-bo makes a GPU BO and lists it
     // in submission after submission; its GPU worker is killed after the

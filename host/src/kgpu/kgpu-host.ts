@@ -42,6 +42,12 @@
  *   context create waits (the kernel answers EAGAIN, which the host
  *   retries); a device the kernel keeps down answers ENODEV, and stays so until
  *   the embedder calls `restart()`.
+ * - The wait is bounded by the kernel (slice 7 ruling T1): from the reset
+ *   until the restart serves, this host asks `kernel_kgpu_watchdog` when
+ *   the kernel says, and a restart that has not served within the kernel's
+ *   bound (10 s) is answered `KGPU_RESTART_TIMED_OUT`. The kernel has then
+ *   declared the device down and woken the waiting creates with ENODEV;
+ *   this host stops the worker it was starting and reports `down`.
  */
 import { ByteRing } from "../device-worker/ring";
 import { retryKernelEntryResult } from "../kernel-entry-retry";
@@ -80,6 +86,10 @@ export interface KgpuFrameStats {
   viewport: [number, number, number, number];
 }
 
+/** `kernel_kgpu_watchdog`'s answer when a restart did not serve within
+ * the kernel's bound (runtime-core `kgpu::RESTART_TIMED_OUT`). */
+export const KGPU_RESTART_TIMED_OUT = -2;
+
 /** `count` non-negative integers below 2^31 from a GPU worker's frame
  * field, or zeros if it is not that: the stats slots never hold a guess. */
 function frameInts(value: unknown, count: number): number[] {
@@ -95,7 +105,10 @@ export interface KgpuKernelPort {
   reset(): number;
   /** The kernel's GPU hang watchdog (ruling F17): -1 when nothing
    * forwarded is pending, 0 when the device is hung and must be reset,
-   * else the ms until it should be asked again. */
+   * else the ms until it should be asked again. While a restart is
+   * outstanding it watches the restart (ruling T1): the ms until it must
+   * have served, or `KGPU_RESTART_TIMED_OUT` once the kernel has declared
+   * the device down. */
   watchdog(): number;
   setRenderer(available: boolean): void;
   /** A GPU worker's executor runs with no renderer (a display machine
@@ -165,6 +178,10 @@ export interface GpuDeviceState {
   state: "up" | "restarting" | "down";
   resets: number;
   delayMs?: number;
+  /** Set on `down` when the kernel declared the device down because the
+   * restart did not serve within its bound (ruling T1), rather than at the
+   * restart limit. */
+  restartTimedOut?: boolean;
   /** Set on `down` when the kernel's reset entry threw rather than
    * answering: the error, so a down device is never reported as the
    * kernel's restart limit when the kernel decided nothing (slice 6 Task
@@ -228,6 +245,9 @@ export class KgpuHost {
   /** The next time the kernel's hang watchdog is asked, while forwarded
    * work is pending (ruling F17). The kernel decides; this only asks. */
   #watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The next time the kernel's restart bound is asked, from a reset the
+   * kernel answered with a delay until the restart serves (ruling T1). */
+  #restartWatchTimer: ReturnType<typeof setTimeout> | null = null;
   readonly #completionBuffer = new Uint8Array(KGPU_COMPLETION_SIZE);
   /** The display size `setKmsDisplaySize` reported, for every worker. */
   #displaySize: { width: number; height: number } | null = null;
@@ -307,6 +327,8 @@ export class KgpuHost {
       else this.#options.kernel.executorReady();
     });
     if (this.#isLive(session)) {
+      // Served: the kernel watches no restart now.
+      this.#disarmRestartWatch();
       this.#options.onUp?.();
       this.#options.onDeviceState?.({ state: "up", resets: this.#stats.resets });
     }
@@ -325,6 +347,7 @@ export class KgpuHost {
     if (this.#restartTimer !== null) clearTimeout(this.#restartTimer);
     this.#restartTimer = null;
     this.#disarmWatchdog();
+    this.#disarmRestartWatch();
     const session = this.#session;
     this.#session = null;
     if (!session) return;
@@ -448,6 +471,9 @@ export class KgpuHost {
       return;
     }
     this.#options.onDeviceState?.({ state: "restarting", resets: this.#stats.resets, delayMs: delay });
+    // The kernel bounds the restart; ask it at once, then when it says.
+    this.#disarmRestartWatch();
+    this.#armRestartWatch(0);
     this.#restartTimer = setTimeout(() => {
       this.#restartTimer = null;
       this.restart().catch(error => this.#diagnostic(`kgpu restart failed: ${String(error)}`));
@@ -583,6 +609,13 @@ export class KgpuHost {
       // asked for as a host stall.
       this.#pump().then(() => retryKernelEntryResult(() => this.#options.kernel.watchdog())).then(answer => {
         if (this.#session !== s || s.failing) return;
+        // While a restart is outstanding the kernel watches it, and says
+        // once that it did not serve in time (ruling T1).
+        if (answer === KGPU_RESTART_TIMED_OUT) {
+          this.#disarmWatchdog();
+          this.#restartTimedOut();
+          return;
+        }
         // A hang is reported once per reset (Task 7 review I2), so it is
         // acted on even when the pump above re-armed the timer: that timer
         // would only meet the kernel's -1. The kernel log names the
@@ -593,6 +626,50 @@ export class KgpuHost {
         } else if (answer > 0 && this.#watchdogTimer === null) this.#armWatchdog(s, answer);
       }, error => this.#fail(s, `kgpu watchdog failed: ${String(error)}`));
     }, delay);
+  }
+
+  /** Ask the kernel whether the restart it scheduled is still within its
+   * bound (ruling T1), and obey it. The kernel decides; this only asks
+   * and reports. */
+  #armRestartWatch(delay: number): void {
+    this.#restartWatchTimer = setTimeout(() => {
+      this.#restartWatchTimer = null;
+      if (this.#state === "closed") return;
+      retryKernelEntryResult(() => this.#options.kernel.watchdog()).then(answer => {
+        if (this.#state === "closed") return;
+        if (answer === KGPU_RESTART_TIMED_OUT) this.#restartTimedOut();
+        else if (answer === 0 && this.#session !== null) {
+          // The restart served and its worker already hung: the hang
+          // watchdog's answer, reported once, so act on it here.
+          this.#fail(this.#session, "kgpu: GPU hang: the oldest forwarded submission made no progress (see the kernel log)");
+        } else if (answer > 0 && this.#restartWatchTimer === null) this.#armRestartWatch(answer);
+      }, error => this.#diagnostic(`kgpu restart watch failed: ${String(error)}`));
+    }, delay);
+  }
+
+  #disarmRestartWatch(): void {
+    if (this.#restartWatchTimer !== null) clearTimeout(this.#restartWatchTimer);
+    this.#restartWatchTimer = null;
+  }
+
+  /** The kernel declared the device down: its restart did not serve in
+   * time. Stop the worker being started (it never served, so the kernel
+   * has nothing of it to reset) and report the device down until the
+   * embedder's `restart()`. */
+  #restartTimedOut(): void {
+    if (this.#restartTimer !== null) clearTimeout(this.#restartTimer);
+    this.#restartTimer = null;
+    const session = this.#session;
+    this.#session = null;
+    if (session && !session.failing) {
+      session.failing = true;
+      session.port.close();
+      void Promise.resolve(session.handle.terminate()).catch(error =>
+        this.#diagnostic(`GPU worker termination failed: ${String(error)}`));
+    }
+    this.#setState("down");
+    this.#diagnostic("kgpu: the device restart did not serve in time; the device stays down (see the kernel log); restart() starts it");
+    this.#options.onDeviceState?.({ state: "down", resets: this.#stats.resets, restartTimedOut: true });
   }
 
   #disarmWatchdog(): void {
