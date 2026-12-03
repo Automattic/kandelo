@@ -62,10 +62,14 @@ async function showGame(page: Page, { pointerLock = false } = {}) {
 }
 async function terminalLines(page: Page) {
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
-  // The launcher runs in TTY1. A hidden xterm keeps parsing output but
-  // does not necessarily repaint its DOM, so reading the first terminal's
-  // hidden rows can mistake an old server log for a still-running process.
-  await page.getByRole("tab", { name: "TTY1", exact: true }).click();
+  // The machine's own launcher runs in TTY1. A relaunch asks the page for a
+  // display terminal (kandelo-page-terminal), which runs the launcher in a
+  // tab of its own named by its command line, so read the newest such tab
+  // when there is one. A hidden xterm keeps parsing output but does not
+  // necessarily repaint its DOM, so reading a hidden terminal's rows can
+  // mistake an old server log for a still-running process.
+  const relaunched = page.getByRole("tab", { name: /^freeciv-play\b/ }).last();
+  await (await relaunched.count() ? relaunched : page.getByRole("tab", { name: "TTY1", exact: true })).click();
   const screen = page.locator(".kshell-terminal-slot:not([hidden]) .xterm-screen");
   await screen.screenshot(); // Observe its painted screen before hiding it again.
   const output = await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").evaluate(
