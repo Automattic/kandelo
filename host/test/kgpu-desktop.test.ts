@@ -456,6 +456,28 @@ describe('Sway on kandelo-gl (slice 7 Task 2)', () => {
     }
   }, 360_000);
 
+  it('ordinary_pixman_sway_on_display_machine_is_refused_dumb_buffers', async () => {
+    // Slice 7 Task 3, the Gate 7 ruling: the GPU worker scans out only a
+    // dumb buffer's memory-group storage, so an ordinary process is refused
+    // one (EOPNOTSUPP from MODE_CREATE_DUMB, runtime-core
+    // `ordinary_dumb_buffer_refused_on_display_machine`) rather than
+    // shown black. Here pixman Sway runs ordinary, as one typed in a
+    // display machine's ordinary terminal does: no frame reaches the CRTC.
+    const m = await machine('sway', swayFiles(`exec ${FOOT}\n`));
+    try {
+      await m.host.spawnFromVfs('/usr/bin/sway', ['sway', '-V'], { env: [...WLROOTS_KGPU_ENV, 'WLR_RENDERER=pixman'] });
+      // wlroots' drm_dumb allocator reports the ioctl's errno (musl's
+      // strerror(EOPNOTSUPP) is "Not supported").
+      await until(() => m.err().includes('Failed to create DRM dumb buffer: Not supported'), 120_000, m.detail);
+      expect(m.err(), m.detail()).toContain('Creating pixman renderer');
+      expect(m.err(), m.detail()).not.toContain('Allocated ');
+      expect(Atomics.load(m.stats, COMMITS), m.detail()).toBe(0);
+      expect(Atomics.load(m.stats, SCANNING), m.detail()).toBe(0);
+    } finally {
+      await m.close();
+    }
+  }, 360_000);
+
   it('sway_gles2_composites_foot_and_gl_client, then client_exit_releases_dmabuf_bo', async () => {
     // Slice 7 Task 2 review I1/I2: a Wayland EGL client on kandelo-gl
     // (fixtures/kgpu-wayland-client.c, built here, so CI runs this) inside

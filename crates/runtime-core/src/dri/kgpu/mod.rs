@@ -546,7 +546,10 @@ impl KgpuDevice {
     /// one record per plane waits, however fast the master calls (Task 8a
     /// review M3). The replaced record's holds pass to this one. A CPU BO
     /// whose storage the GPU worker cannot reach (no group storage) is
-    /// named by no buffer, and scans out black.
+    /// named by no buffer, and scans out black. Only a grouped process's
+    /// dumb buffer it has not mapped yet gets here, whose zeros are black:
+    /// an ordinary process's dumb buffer is refused at `MODE_CREATE_DUMB`
+    /// and `mmap` (`refuse_ordinary_dumb`).
     ///
     /// `ENOMEM` leaves everything as it was, for `apply_display_events`
     /// to try again.
@@ -1697,11 +1700,13 @@ fn take_bo_holds(entries: &[Entry]) -> Result<Vec<BoId>, Errno> {
 /// State the device shares with code that has no process table in hand:
 /// whether this is a kgpu display machine (ruling G1), the BO changes the
 /// DRM ioctls and the BO registry note for the device's next entry, and
-/// which processes have had the old-stack GL refusal reported.
+/// which processes have had the old-stack GL refusal or the ordinary dumb
+/// buffer refusal reported.
 struct Shared {
     display: bool,
     bo_events: Vec<BoEvent>,
     gl_refused: Vec<u32>,
+    dumb_refused: Vec<u32>,
     /// The last display sequence assigned (Task 8a), and the records
     /// noted with it and not yet queued.
     display_seq: u64,
@@ -1724,6 +1729,7 @@ static SHARED: SharedGlobal = SharedGlobal(core::cell::UnsafeCell::new(Shared {
     display: false,
     bo_events: Vec::new(),
     gl_refused: Vec::new(),
+    dumb_refused: Vec::new(),
     display_seq: 0,
     display_events: [None; DisplayPlane::COUNT],
     down: false,
@@ -1735,6 +1741,7 @@ std::thread_local! {
         display: false,
         bo_events: Vec::new(),
         gl_refused: Vec::new(),
+        dumb_refused: Vec::new(),
         display_seq: 0,
         display_events: [None; DisplayPlane::COUNT],
         down: false,
@@ -1905,6 +1912,41 @@ pub(crate) fn refuse_old_gl(host: &mut dyn HostIO, pid: u32) -> Errno {
     Errno::ENODEV
 }
 
+/// The answer to a dumb buffer asked of a process outside a memory group
+/// on a kgpu display machine (slice 7 Task 3, Gate 7 ruling): `EOPNOTSUPP`,
+/// with one named diagnostic per process that says how to start the
+/// program grouped, as the driver's `eglInitialize` refusal does.
+///
+/// WHY refuse rather than serve: on a display machine the GPU worker scans
+/// a CPU BO out of its memory-group storage, the only storage it can reach.
+/// An ordinary process's dumb buffer has none, so every frame it drew would
+/// scan out black while its commits succeeded. `MODE_CREATE_DUMB` decides,
+/// because it is where the buffer's owner is first known; `mmap` refuses
+/// as well for a dumb buffer an ordinary process maps from elsewhere (a
+/// PRIME import), which would otherwise get ordinary storage. A grouped
+/// process's dumb buffer it has not mapped yet holds zeros, so its black
+/// scanout is its true content.
+pub(crate) fn refuse_ordinary_dumb(host: &mut dyn HostIO, pid: u32) -> Errno {
+    let first = with_shared(|shared| {
+        if shared.dumb_refused.contains(&pid) {
+            return false;
+        }
+        shared.dumb_refused.push(pid);
+        true
+    });
+    if first {
+        crate::kmsg::klog(
+            host,
+            crate::kmsg::KlogSite::HostCapabilityUnavailable,
+            format_args!(
+                "kandelo: a dumb buffer on a kgpu display machine needs a memory-group process (pid {pid}); \
+                 start the program from the dock or with `kandelo-page-terminal --display=kms COMMAND`"
+            ),
+        );
+    }
+    Errno::EOPNOTSUPP
+}
+
 #[cfg(test)]
 pub(crate) fn old_gl_refusals_reported(pid: u32) -> bool {
     with_shared(|shared| shared.gl_refused.contains(&pid))
@@ -1921,6 +1963,7 @@ impl DisplayGuard {
             shared.display = true;
             shared.bo_events.clear();
             shared.gl_refused.clear();
+            shared.dumb_refused.clear();
             shared.display_seq = 0;
             shared.display_events = [None; DisplayPlane::COUNT];
             shared.down = false;
@@ -1936,6 +1979,7 @@ impl Drop for DisplayGuard {
             shared.display = false;
             shared.bo_events.clear();
             shared.gl_refused.clear();
+            shared.dumb_refused.clear();
             shared.display_seq = 0;
             shared.display_events = [None; DisplayPlane::COUNT];
             shared.down = false;
@@ -2299,8 +2343,11 @@ pub(crate) fn note_process_retired(pid: u32) {
             pids.push(pid);
         }
     });
-    // A later image of the pid gets its own old-stack GL diagnostic.
-    with_shared(|shared| shared.gl_refused.retain(|&p| p != pid));
+    // A later image of the pid gets its own refusal diagnostics.
+    with_shared(|shared| {
+        shared.gl_refused.retain(|&p| p != pid);
+        shared.dumb_refused.retain(|&p| p != pid);
+    });
 }
 
 fn take_retired_processes() -> Vec<u32> {

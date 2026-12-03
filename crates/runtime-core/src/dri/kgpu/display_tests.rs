@@ -26,6 +26,14 @@ struct Display<H: HostIO> {
 fn machine() -> (Locked, Display<impl HostIO>) {
     let locked = display();
     let mut f = grouped();
+    // The fixture admits its process to a group; a grouped image's memory
+    // also has the group's linear layout, which is what the DRM ioctls and
+    // `mmap` read to tell a grouped process (`refuse_ordinary_dumb`).
+    const P: usize = crate::memory::linear::PAGE;
+    f.table.get_mut(f.pid).unwrap().memory.install_group_linear_layout(crate::memory::linear::InitialLayout {
+        initial_pages: 4, maximum_pages: 16, brk_base: 3 * P, mmap_base: 4 * P, brk_limit: 16 * P,
+        control_start: 0, control_end: 3 * P,
+    }).unwrap();
     let mut m = MockHostIO::new();
     m.cursor_supported = true;
     let card = kms_master_card0(f.table.get_mut(f.pid).unwrap(), &mut m);

@@ -10439,9 +10439,21 @@ develop merge
   as its own 64x64 texture, where Linux would reinterpret the bytes.
   Only the importer's own view is affected; isolation holds. Closing it
   needs a dma-buf geometry query, an ABI change.
-- **A CPU scanout without group storage is black.** A display machine's
-  CPU scanout whose BO has no memory-group storage names no buffer, so
-  the presenter shows black for it.
+- **Dumb buffers on a display machine are memory-group storage.** The
+  GPU worker scans a CPU BO out of its memory-group storage, the only
+  storage it can reach. A process outside a memory group therefore gets
+  `EOPNOTSUPP` from `DRM_IOCTL_MODE_CREATE_DUMB`, and from `mmap` of a
+  dumb buffer it got some other way (a PRIME import), with one kernel
+  log line per process: "a dumb buffer on a kgpu display machine needs a
+  memory-group process (pid N); start the program from the dock or with
+  `kandelo-page-terminal --display=kms COMMAND`" (slice 7 Task 3, the
+  Gate 7 ruling; `dri::kgpu::refuse_ordinary_dumb`). Before, such a
+  buffer was created and committed, and every frame scanned out black
+  while the commits succeeded: wlroots' pixman Sway typed in an ordinary
+  terminal showed a black screen. Its error is now wlroots' own failed
+  dumb-buffer allocation. A grouped process's dumb buffer it has not
+  mapped yet names no buffer and shows black, which is its content
+  (zeros).
 
 ## Signal Subsystem
 

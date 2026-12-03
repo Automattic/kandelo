@@ -2137,6 +2137,12 @@ pub(crate) fn handle_dri_ioctl_target(
             {
                 return Err(Errno::EINVAL);
             }
+            // A kgpu display machine scans out only memory-group storage, so
+            // an ordinary process's dumb buffer would show black: refused
+            // here, where its owner is known (`dri::kgpu::refuse_ordinary_dumb`).
+            if crate::dri::kgpu::display_attached() && proc.memory.group_virtual_extent().is_none() {
+                return Err(crate::dri::kgpu::refuse_ordinary_dumb(host, pid as u32));
+            }
             // Allocate in registry first so we know the size/stride
             // before asking the host.
             let (next_handle, mut prepared_handle) = prepare_dri_handle(proc, ofd_idx)?;
@@ -13881,7 +13887,7 @@ impl Drop for DriMappingHold {
 }
 
 fn mmap_dri_bo(proc:&mut Process,host:&mut dyn HostIO,addr:usize,len:usize,prot:u32,flags:u32,bo_id:crate::dri::BoId)->Result<usize,Errno> {
-    OwnedMappingPlan::bo(proc,addr,len,prot,flags,bo_id)?.commit(proc,host)
+    OwnedMappingPlan::bo(proc,host,addr,len,prot,flags,bo_id)?.commit(proc,host)
 }
 
 /// Reserve device-mapping retirement before the address allocator changes.
@@ -71666,6 +71672,56 @@ impl HostIO for RelSymlinkMock {
                 .filter(|&seq| ring.read_at(seq).is_ok_and(|r| r.text.windows(needle.len()).any(|w| w == needle)))
                 .count());
             assert_eq!(logged, 1, "one diagnostic per process");
+        }
+
+        fn dumb_refusals_logged(pid: u32) -> usize {
+            let needle = alloc::format!(
+                "kandelo: a dumb buffer on a kgpu display machine needs a memory-group process (pid {pid}); \
+                 start the program from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
+            let needle = needle.as_bytes();
+            crate::kmsg::with_ring(|ring| (ring.oldest_seq()..ring.head_seq())
+                .filter(|&seq| ring.read_at(seq).is_ok_and(|r| r.text.windows(needle.len()).any(|w| w == needle)))
+                .count())
+        }
+
+        #[test]
+        fn ordinary_dumb_buffer_refused_on_display_machine() {
+            // Slice 7 Task 3, Gate 7 ruling: an ordinary process's dumb
+            // buffer has no memory-group storage, which is all the GPU
+            // worker scans out, so it would show black. CREATE_DUMB refuses
+            // it with EOPNOTSUPP and one diagnostic naming the launch path.
+            let _r = registry();
+            crate::kmsg::reset_test_ring();
+            let mut proc = Process::new(7);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
+            let _display = DisplayGuard::on();
+            let next = crate::dri::bo::next_id_for_test();
+            for _ in 0..2 {
+                assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
+                    WpkDrmModeCreateDumb { width: 64, height: 32, bpp: 32, ..Default::default() }).map(|_| ()),
+                    Err(Errno::EOPNOTSUPP));
+            }
+            assert_eq!(crate::dri::bo::next_id_for_test(), next, "no BO was made");
+            assert_eq!(dumb_refusals_logged(7), 1, "one diagnostic per process");
+        }
+
+        #[test]
+        fn ordinary_mapping_of_a_dumb_buffer_refused_on_display_machine() {
+            // The same rule at mmap: a dumb buffer that reached an ordinary
+            // process without its own CREATE_DUMB (here made before the
+            // machine became a display machine) gets no ordinary storage.
+            use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+            let _r = registry();
+            crate::kmsg::reset_test_ring();
+            let mut proc = Process::new(9);
+            let mut host = MockHostIO::new();
+            let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 16, 16);
+            let _display = DisplayGuard::on();
+            assert_eq!(sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset as i64),
+                Err(Errno::EOPNOTSUPP));
+            assert!(host.gbm_bo_bind_calls.is_empty(), "the host binds nothing");
+            assert_eq!(dumb_refusals_logged(9), 1);
         }
     }
 }

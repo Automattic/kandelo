@@ -388,8 +388,13 @@ async function exitSway(page: Page, out: Output,
  *   6. Alt+M then Q starts swaynag, and its "Yes, exit sway" button runs
  *      `swaymsg exit`: sway exits with status 0 to the machine's shell.
  *   7. A sway started next on the pixman renderer reaches the canvas that
- *      the GLES2 session gave up: the vblank pump presents its CPU frames,
- *      so the same native Swaybar clock moves again.
+ *      the GLES2 session gave up: the GPU worker's presenter scans out its
+ *      dumb buffers, so the same native Swaybar clock moves again. It is
+ *      started the supported way, grouped: the after-exit shell is
+ *      ordinary (maintainer ruling 2026-12-02), and an ordinary process
+ *      is refused a dumb buffer on a display machine (slice 7 Task 3,
+ *      Gate 7 ruling), so it asks the page for a `--display=kms`
+ *      terminal, as the dock and the kernel's diagnostic say to.
  */
 test("Kandelo sway tiles foot terminals above its native workspace bar with wlroots' GLES2 renderer", async ({ page }) => {
   test.setTimeout(420_000);
@@ -494,10 +499,12 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   // status 0 (from the boot log: the machine's Sway, ruling C1).
   await exitSway(page, out, { machineProgram: true });
 
-  // Gate 7.
+  // Gate 7: a grouped terminal of its own types the command (the Gate 7
+  // ruling); its shell waits for Sway, so `$?` there is Sway's status.
   await typePhysicalText(page,
-    "WLR_RENDERER=pixman LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo"
-      + " FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config\n",
+    "kandelo-page-terminal --display=kms 'WLR_RENDERER=pixman LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp"
+      + " XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf"
+      + " /usr/bin/sway -c /usr/share/kandelo/sway/config'\n",
     { delay: 20 },
   );
   await openSurface(page, "Graphics");
