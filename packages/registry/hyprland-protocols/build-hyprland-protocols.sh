@@ -17,20 +17,16 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/package-build-roots.sh"
+kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/hyprland-protocols-src"
 INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$WORK_DIR/hyprland-protocols-install}"
 
-PROTOCOLS_VERSION="${WASM_POSIX_DEP_VERSION:-0.6.4}"
-SOURCE_URL="${WASM_POSIX_DEP_SOURCE_URL:-https://github.com/hyprwm/hyprland-protocols/archive/refs/tags/v${PROTOCOLS_VERSION}.tar.gz}"
-SOURCE_SHA256="${WASM_POSIX_DEP_SOURCE_SHA256:-0d4f99abc21b04fc126dd754e306bb84cd334131d542ff2e0c172190c6570384}"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+PROTOCOLS_VERSION="$WASM_POSIX_DEP_VERSION"
 
 echo "==> Staging verified hyprland-protocols $PROTOCOLS_VERSION source..."
-rm -rf "$SRC_DIR"
-kandelo_package_stage_verified_source hyprland-protocols "$SRC_DIR" \
-    "$VERIFIED_SOURCE_DIR" "$SOURCE_URL" "$SOURCE_SHA256" "$WORK_DIR"
+kandelo_package_stage_primary_source hyprland-protocols "$SRC_DIR" "$WORK_DIR"
 
 if [ "$(tr -d '[:space:]' < "$SRC_DIR/VERSION")" != "$PROTOCOLS_VERSION" ]; then
     echo "ERROR: staged source is version $(cat "$SRC_DIR/VERSION"), expected $PROTOCOLS_VERSION" >&2

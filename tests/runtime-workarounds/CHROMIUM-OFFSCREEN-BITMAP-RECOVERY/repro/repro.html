@@ -1,0 +1,58 @@
+<!doctype html>
+<title>Offscreen bitmap presentation after a GPU process crash</title>
+<canvas width="1280" height="612" style="width: 128px; height: 128px"></canvas>
+<script type="module">
+  const canvas = document.querySelector('canvas');
+  const sample = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+  const channel = new MessageChannel();
+  const source = new Worker('source.js');
+  const display = new Worker('display.js');
+  const target = canvas.transferControlToOffscreen();
+  const mode = new URL(location.href).searchParams.get('display') ?? 'bitmaprenderer';
+  let restored = false;
+  let greenFrames = 0;
+  let workerError;
+  source.onmessage = ({ data }) => {
+    if (data === 'restored') restored = true;
+    if (data?.error) workerError = data.error;
+  };
+  display.onmessage = ({ data }) => { if (data === 'green') greenFrames++; };
+  source.onerror = display.onerror = event => { workerError = event.message || 'worker error'; };
+  display.postMessage({ target, port: channel.port1, mode }, [target, channel.port1]);
+  source.postMessage(channel.port2, [channel.port2]);
+
+  const pixel = () => {
+    sample.clearRect(0, 0, 1, 1);
+    sample.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+    return Array.from(sample.getImageData(0, 0, 1, 1).data);
+  };
+  const waitFor = async (predicate, timeout) => {
+    const deadline = performance.now() + timeout;
+    while (!workerError && performance.now() < deadline) {
+      if (predicate()) return true;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    return false;
+  };
+  function result(verdict, details) {
+    window.__reproVerdict = { verdict, details };
+    source.terminate();
+    display.terminate();
+  }
+  if (typeof globalThis.chrome?.gpuBenchmarking?.crashGpuProcess !== 'function') {
+    result('inconclusive', 'Launch Chromium with --enable-gpu-benchmarking');
+  } else if (!await waitFor(() => pixel().join() === '255,0,0,255', 5000)) {
+    result('inconclusive', workerError ?? 'The initial red frame never became visible');
+  } else {
+    chrome.gpuBenchmarking.crashGpuProcess();
+    if (!await waitFor(() => restored && greenFrames >= 3, 12000)) {
+      result('inconclusive', workerError ?? `Restored: ${restored}, confirmed green frames: ${greenFrames}`);
+    } else if (await waitFor(() => pixel().join() === '0,255,0,255', 2500)) {
+      result('not-reproduced', `${mode} displayed a green frame after the GPU restart`);
+    } else if (workerError || greenFrames < 8) {
+      result('inconclusive', workerError ?? 'The display did not receive a sustained green stream');
+    } else {
+      result('reproduced', `${mode} submitted ${greenFrames} confirmed green frames, but the visible canvas read ${pixel()}`);
+    }
+  }
+</script>

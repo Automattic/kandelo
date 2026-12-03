@@ -33,11 +33,13 @@ export const browserPagesVfsProductsModuleSpecifier =
   "virtual:kandelo-pages-vfs-products";
 export const browserPartialImageModuleSpecifier = "virtual:kandelo-partial-image";
 
-// The dev plugin validates partial-image metadata, but emits null in production.
-// Requiring an artifact binding here would make ordinary production builds
-// depend on an optional worktree image. Keep this exact; unknown IDs still fail.
-export const browserOptionalDataModules = Object.freeze([
+export const browserTerminalFontsModuleSpecifier = "virtual:kandelo-terminal-fonts";
+
+// These Vite data modules require no Kandelo package artifact. Partial-image
+// metadata is optional in production, and terminal fonts come from npm.
+export const browserNonArtifactDataModules = Object.freeze([
   browserPartialImageModuleSpecifier,
+  browserTerminalFontsModuleSpecifier,
 ]);
 
 export const browserVirtualModuleCapabilities = Object.freeze({

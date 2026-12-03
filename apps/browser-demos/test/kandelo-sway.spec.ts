@@ -320,9 +320,17 @@ async function clickOutput({ canvas, ...size }: Output, x: number, y: number) {
 
 /** Exit through Sway's actual confirmation action, then observe its shell. */
 async function exitSway(page: Page, out: Output, marker: string) {
-  await canvasLocator(page).focus();
-  await page.keyboard.press("Alt+m");
-  await page.keyboard.press("q");
+  const canvas = canvasLocator(page);
+  await canvas.focus();
+  await expect(canvas).toBeFocused();
+  // Wait for the native bar to show desktop mode before sending its exit key.
+  const bar = await barHeight(out);
+  const bindingMode = () => outputShot(out, 24, out.height - bar, out.width / 2 - 24, bar);
+  const defaultMode = await bindingMode();
+  await page.keyboard.press("Alt+KeyM");
+  await expect.poll(async () => !(await bindingMode()).equals(defaultMode),
+    { timeout: 15_000, message: "Swaybar shows the desktop keyboard mode before Q" }).toBe(true);
+  await page.keyboard.press("KeyQ");
   // swaynag lays out Yes, exit sway about 56–155 pixels from the right edge.
   const top = 120;
   let band: number[] = [];

@@ -91,7 +91,7 @@ packed and use DOSBox Pure's save overlays.
 
 | ID | Pinned download | License and input |
 |---|---|---|
-| `keen1` | Commander Keen 1 v1.31, 153,012-byte ZIP from the Commander Genius project's SourceForge archive | Apogee shareware, copyright id Software. Complete first episode; preserves every original file including `VENDOR.DOC` and `ORDER.FRM`. Arrows move, Ctrl jumps, Alt uses the pogo stick once collected. |
+| `keen1` | Commander Keen 1 v1.31, 203,686-byte ZIP from DOS Games Archive | Apogee shareware, copyright id Software. Complete first episode; preserves every original file including `VENDOR.DOC` and `ORDER.FRM`. Arrows move, Ctrl jumps, Alt uses the pogo stick once collected. |
 | `dosdefender` | DOS Defender 1.0.1, 10,012-byte COM | Unlicense; mouse. Version 1.1 removed mouse input in favor of gamepads, which this frontend does not yet support. |
 | `vitetris` | DOS 0.55, 177,514-byte ZIP | BSD-2-Clause; keyboard. Runs the bundled 16-bit `TETRIS16.EXE`; DOSBox provides the ANSI console support it uses. Retains both executables and all documentation. |
 | `anarch` | DOS port commit `c447c17754c4b2472a6899f18ded3d3c888d7fd9`, 236,370-byte ZIP | CC0-1.0 for the game/port; DOS32/A has its own notice. Keyboard and mouse; upstream does not implement saving. |
@@ -112,7 +112,7 @@ error reports and which can be removed after confirming no download runs.
 
 Installed games, notices and DOS writes live under
 `$XDG_DATA_HOME/dos-play`, defaulting to `$HOME/.local/share/dos-play`.
-Downloads require network access to SourceForge, GitHub, victornils.net and GitLab
+Downloads require network access to image.dosgamesarchive.com, GitHub, victornils.net and GitLab
 (through the configured network proxy on browser hosts). The games are not
 bundled into the image. Like other guest files, these persist across machine
 restarts only if the machine is saved. The script does not delete game files
@@ -134,9 +134,24 @@ Kandelo includes the URL and pinned hash; the game is downloaded on demand and
 its data is absent from Kandelo package archives and shell images. All program
 files, notices and ordering information are kept intact in the user's computer.
 
-The exact archive is the Commander Genius project's
-[keen1.zip](https://sourceforge.net/projects/clonekeenplus/files/Downloads/keen1.zip/),
-SHA-256 `3d0730f7e4b7c10967609faf5290768eae40b9b6f685060a0ac17c258521a364`.
+The exact archive is DOS Games Archive's
+[keen-box.zip](https://www.dosgamesarchive.com/file/commander-keen-invasion-of-the-vorticons/keen-box/),
+203,686 bytes, SHA-256 `1fa30e6bf1f00834cf61a9a807c8f93b7699317931dcd11a172c148e5efa6ac3`.
+Every original game file and `VENDOR.DOC` is byte-identical to the previously
+selected Commander Genius `keen1.zip`. The complete archive, including its
+additional documentation, is retained; the launcher runs `KEEN/KEEN1.EXE`
+directly. When the pinned archive hash changes, the launcher saves the prior
+installation, including any DOS writes, under `keen1.previous.*/install`
+beside the new installation. You can copy saved games from that backup into
+the new `keen1/KEEN/` directory.
+
+SourceForge's download endpoint returned an HTML download page with HTTP 200
+through the public browser proxy. The proxy forwards the browser's `User-Agent`
+and `Referer`; either header reproduced the HTML response in probes, while
+ordinary curl requests received the ZIP. The catalog therefore uses a direct
+archive endpoint that also works with browser requests. Size and SHA-256 checks
+remain mandatory; HTML responses are never accepted as game data.
+
 The [archived publisher page](https://www.frag-net.com/past/www.3drealms.com/keen1/index.html)
 distinguishes shareware episode 1 from the paid episodes. Full commercial Keen
 episodes remain user-supplied content; an engine's open-source license does not
@@ -234,7 +249,8 @@ This is a continuity check, not a general game audio-quality claim.
 curl, digest checking, extraction, notice retention, cached execution and
 checksum-failure cleanup using a deterministic local archive.
 `apps/browser-demos/test/dos-play-catalog.spec.ts` is the network acceptance
-check for the shipped shell image and real upstream downloads. These checks
+check for the shipped shell image and real upstream downloads, plus a browser
+fetch of the pinned Keen archive through the public production proxy. These checks
 do not establish general DOS game compatibility or audio quality.
 `apps/browser-demos/test/game-content-drop.spec.ts` checks the base shell's
 DOS, ROM and ScummVM imports, mixed-content picker and rejected archives.

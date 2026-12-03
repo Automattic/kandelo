@@ -1,5 +1,6 @@
 import { setInternalsOpen } from "./support/dock";
-import { expect, test, type Page } from "../playwright-test";
+import { expect, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { gotoMachine } from "./support/kandelo-machine";
 import { encodeBootDescriptor } from "../../../web-libs/kandelo-session/src/boot-descriptor";
 import { createInlineBootInput } from "../../../web-libs/kandelo-session/src/boot-inputs";
@@ -127,10 +128,44 @@ test("LÖVE menu launches all six games through the native renderer @slow", asyn
     const before = await flips(page);
     await expect.poll(() => flips(page), { timeout: 30_000 }).toBeGreaterThan(before + 5);
     if (id === "bytepath") {
-      // Exercise the full upstream intro, including delayed text-glitch
-      // callbacks, rather than stopping at its first visible frame.
-      await expect.poll(() => flips(page), { timeout: 120_000 })
-        .toBeGreaterThan(before + 2_000);
+      // The completed intro draws a gold input prompt and an orange command
+      // list in the lower console. Earlier boot text can also be gold.
+      await expect.poll(async () => {
+        const screenshot = await canvas.screenshot();
+        return page.evaluate(async encoded => {
+          const bitmap = await createImageBitmap(await (await fetch(
+            `data:image/png;base64,${encoded}`,
+          )).blob());
+          const { width, height } = bitmap;
+          const context = new OffscreenCanvas(width, height).getContext("2d")!;
+          context.drawImage(bitmap, 0, 0);
+          bitmap.close();
+
+          const consoleWidth = Math.floor(width * 0.26);
+          const consoleTop = Math.floor(height * 0.55);
+          const pixels = context.getImageData(0, consoleTop, consoleWidth, height - consoleTop).data;
+          let promptPixels = 0;
+          let commandPixels = 0;
+          for (let y = consoleTop; y < height; y++) {
+            for (let x = 0; x < consoleWidth; x++) {
+              const i = ((y - consoleTop) * consoleWidth + x) * 4;
+              const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+              if (x >= width * 0.02 && x < width * 0.055 && y >= height * 0.8 &&
+                  r > 205 && g > 145 && b < 150 && r - g > 28 && g - b > 52) {
+                promptPixels++;
+              }
+              if (x >= width * 0.09 && y < height * 0.92 &&
+                  r > 170 && g >= 45 && g < 133 && b < 103 && r - g > 70 && g - b > 20) {
+                commandPixels++;
+              }
+            }
+          }
+          return { promptVisible: promptPixels > 20, commandsVisible: commandPixels > 200 };
+        }, screenshot.toString("base64"));
+      }, { timeout: 120_000, intervals: [1_000] }).toEqual({
+        promptVisible: true,
+        commandsVisible: true,
+      });
     }
     // BYTEPATH's upstream introduction starts dark. Require visible rendering,
     // as well as flips, before capturing the selected game's surface.

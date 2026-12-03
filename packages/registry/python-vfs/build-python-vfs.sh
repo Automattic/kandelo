@@ -28,7 +28,7 @@ fi
 RUNTIME_ROOT="$WORK_DIR/python-runtime"
 rm -rf "$RUNTIME_ROOT"
 mkdir -p "$RUNTIME_ROOT"
-unzip -q "$PYTHON_RUNTIME" -d "$RUNTIME_ROOT"
+python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "$PYTHON_RUNTIME" "$RUNTIME_ROOT"
 
 VFS="$WORK_DIR/python-vfs.vfs.zst"
 KANDELO_PYTHON_RUNTIME_ROOT="$RUNTIME_ROOT" \

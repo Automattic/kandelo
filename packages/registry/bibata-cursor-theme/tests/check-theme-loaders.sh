@@ -14,4 +14,4 @@ clang -std=gnu11 -O2 -DCONTROL_WLROOTS -I"$work" -I"$wlroots/include" \
   "$wlroots/xcursor/xcursor.c" "$tests/load-theme.c" -o "$work/wlroots-loader"
 clang -std=gnu11 -O2 -I"$wayland/cursor" \
   "$wayland/cursor/xcursor.c" "$tests/load-theme.c" -o "$work/wayland-loader"
-python3 "$tests/verify-theme-loaders.py" "$archive" "$work"
+python3.14 "$tests/verify-theme-loaders.py" "$archive" "$work"

@@ -22,6 +22,19 @@ async function terminalText(page: Page): Promise<string> {
 test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page }) => {
   test.setTimeout(240_000);
 
+  await page.addInitScript(() => {
+    const keyRecords: Array<[number, number]> = [];
+    Object.assign(globalThis, { __candidateSdlKeys: keyRecords });
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message: any, ...rest: any[]) {
+      const inputs = message?.type === "input_event_batch_inject" ? message.records
+        : message?.type === "input_event_inject" ? [message] : [];
+      for (const input of inputs) {
+        if (input.device === 0 && input.ev_type === 1) keyRecords.push([input.code, input.value]);
+      }
+      return Reflect.apply(post, this, [message, ...rest]);
+    };
+  });
   await gotoMachineOrSkip(page, "sdl2");
 
   await openInternals(page);
@@ -40,12 +53,14 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
   const surface = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
   const canvas = surface.locator(".kmodeset-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 30_000 });
-  const presents = async () => Number(await surface.getAttribute("data-kms-present-count"));
+  const kmsState = () => page.locator(".kmodeset-surface").evaluateAll(elements => ({
+    owner: Number(elements[0]?.getAttribute("data-kms-owner-pid")),
+    presents: Number(elements[0]?.getAttribute("data-kms-present-count")),
+  }));
   let firstPresent: number | undefined;
   await expect.poll(async () => {
-    const currentOwner = Number(await surface.getAttribute("data-kms-owner-pid"));
-    const count = await presents();
-    if (!(currentOwner > 0 && count > 0)) return false;
+    const { owner, presents: count } = await kmsState();
+    if (!(owner > 0 && count > 0)) return false;
     firstPresent ??= count;
     return count > firstPresent;
   }, { timeout: 90_000, message: "actual KMS owner and advancing presented frames" }).toBe(true);
@@ -137,10 +152,25 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
 
   /* ESC exits through the ordinary keyboard source. */
   await canvas.focus();
+  const presentBeforeExit = (await kmsState()).presents;
   await page.keyboard.press("Escape");
 
-  await expect(page.getByRole("button", { name: "Terminal", exact: true }))
-    .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  try {
+    await expect(page.getByRole("button", { name: "Terminal", exact: true }))
+      .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      keys: (globalThis as any).__candidateSdlKeys,
+      focused: document.activeElement?.className,
+      audio: document.querySelector("[data-audio-state]")?.getAttribute("data-audio-state"),
+    }));
+    await page.getByRole("button", { name: "Terminal", exact: true }).click();
+    await test.info().attach("sdl2-exit", {
+      body: JSON.stringify({ ...state, ...await kmsState(), presentBeforeExit, terminal: await terminalText(page) }),
+      contentType: "application/json",
+    });
+    throw error;
+  }
   await expect(canvas).toBeHidden();
   await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains("xterm-helper-textarea")))
     .toBe(true);
@@ -238,11 +268,16 @@ test("SDL's default cursor uses the shared KMS cursor plane", async ({ page, bro
       return Reflect.apply(put, this, args);
     };
   });
+  const scanout = page.getByText(/\d+×\d+ · \d+ flips/);
+  await expect(scanout).toContainText(/webgl2-gl/i);
+  const [, width, height] = (await scanout.innerText()).match(/(\d+)×(\d+)/)!;
+  // The pane initially fits a placeholder. Observe the fitted live scanout
+  // before deriving page-space pointer coordinates from its bounds.
+  await expect.poll(async () => {
+    const bounds = (await canvas.boundingBox())!;
+    return Math.abs(bounds.width * Number(height) / Number(width) - bounds.height);
+  }).toBeLessThan(1);
   const box = (await canvas.boundingBox())!;
-  await expect.poll(() => page.getByText(/\d+×\d+ · \d+ flips/).innerText())
-    .toMatch(/webgl2-gl/i);
-  const status = await page.getByText(/\d+×\d+ · \d+ flips/).innerText();
-  const [, width, height] = status.match(/(\d+)×(\d+)/)!;
   for (const point of [{ x: 180, y: 90 }, { x: 320, y: 160 }]) {
     await page.mouse.move(box.x + point.x, box.y + point.y);
     const expected = { x: point.x * Number(width) / box.width,

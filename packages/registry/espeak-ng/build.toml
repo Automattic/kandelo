@@ -13,4 +13,4 @@ inputs = [
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = ""
 # Revision 6: SDK link flags change the executable bytes.
-revision    = 6
+revision    = 7

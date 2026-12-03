@@ -1,11 +1,5 @@
-/* wasm32posix override: pshared barrier_wait routes to the kernel. The
- * non-pshared path (and the trivial count==1 shortcut) is copied verbatim
- * from libc/musl/src/thread/pthread_barrier_wait.c. */
 #include "pthread_impl.h"
-#include <limits.h>
-
-/* Must match crates/kernel/src/wasm_api.rs. */
-#define SYS_PSHARED_BARRIER_WAIT 412
+#include "kandelo_psync_impl.h"
 
 struct instance
 {
@@ -23,13 +17,11 @@ int pthread_barrier_wait(pthread_barrier_t *b)
 	/* Trivial case: count was set at 1 */
 	if (!limit) return PTHREAD_BARRIER_SERIAL_THREAD;
 
-	/* Process-shared barriers route to the kernel; each process has its
-	 * own linear memory so futex-based waits won't synchronize. */
 	if (limit < 0) {
-		long r = __syscall(SYS_PSHARED_BARRIER_WAIT, b->__u.__i[4]);
-		if (r == PTHREAD_BARRIER_SERIAL_THREAD) return PTHREAD_BARRIER_SERIAL_THREAD;
-		if (r >= 0) return 0;
-		return -r;
+		unsigned count = (limit & INT_MAX) + 1u;
+		long result = __kandelo_pthread_call(KANDELO_PSYNC_BARRIER_WAIT, b, count, 0, 0, 0, 1);
+		return result == KANDELO_PSYNC_BARRIER_SERIAL
+			? PTHREAD_BARRIER_SERIAL_THREAD : __kandelo_pthread_result(result);
 	}
 
 	/* Otherwise we need a lock on the barrier object */

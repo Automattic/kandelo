@@ -1,4 +1,4 @@
-# Normal Node/Amaro executable payload and unchanged bundled npm, lazily at /usr.
+# Standalone Node executable, lazy native helpers, and upstream npm at /usr.
 kind = "program"
 name = "node-browser-bundle"
 version = "0.1.0"
@@ -27,5 +27,15 @@ install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run thro
 
 [[outputs]]
 name = "spidermonkey-node"
-wasm = "spidermonkey-node.zip"
+wasm = "spidermonkey-node.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "node-native"
+wasm = "node-native.zip"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "npm"
+wasm = "npm.zip"
 fork_instrumentation = "disabled"

@@ -1,6 +1,31 @@
 # shellcheck shell=bash
 # Shared setup checks for the Node, browser and CI conformance entry points.
 
+# Each side fixture follows the fork contract selected by its executable.
+conformance_build_shared_fixture() (
+    local src="$1"
+    local wasm="$2"
+    if ! grep -q '#ifdef SHARED' "$src"; then
+        return 0
+    fi
+
+    local so="${wasm%.wasm}.so"
+    rm -f "$so"
+    if "$WASM32_CC" -fPIC -O2 -DSHARED "$src" -shared -o "$so"; then
+        source "$REPO_ROOT/scripts/wasm-artifact-guards.sh"
+        local fork_status=0
+        wasm_imports_kernel_fork "$wasm" || fork_status=$?
+        case "$fork_status" in
+            0) "$FORK_INSTRUMENT" --entry env.fork "$so" -o "$so" &&
+               abi_contract_stamp "$so" && return 0 ;;
+            1) abi_contract_stamp "$so" && return 0 ;;
+        esac
+    fi
+
+    rm -f "$wasm" "$so"
+    return 1
+)
+
 conformance_setup_error() {
     printf 'SETUP ERROR: %s\n' "$*" >&2
     return 1
@@ -86,7 +111,7 @@ conformance_preflight() {
     else
         local request
         for request in kandelo_image_module32.wasm kandelo_image_module_positioned32.wasm \
-            programs/bash.wasm programs/coreutils.wasm programs/grep.wasm programs/sed.wasm \
+            programs/bash/bash.wasm programs/coreutils/coreutils.wasm programs/grep/grep.wasm programs/sed/sed.wasm \
             programs/posix-utils-lite/gencat.wasm; do
             conformance_require_candidate './run.sh setup --all' "$request" || return 1
         done
@@ -100,7 +125,7 @@ conformance_check_browser_artifacts() {
         { conformance_setup_error 'unavailable rootfs.vfs.zst. Run scripts/dev-shell.sh bash scripts/build-rootfs.sh.'; return 1; }
     artifacts=$("$REPO_ROOT/scripts/resolve-binary.sh" \
         kandelo_image_module32.wasm kandelo_image_module_positioned32.wasm \
-        programs/bash.wasm programs/coreutils.wasm programs/grep.wasm programs/sed.wasm \
+        programs/bash/bash.wasm programs/coreutils/coreutils.wasm programs/grep/grep.wasm programs/sed/sed.wasm \
         programs/posix-utils-lite/gencat.wasm) ||
         { conformance_setup_error 'browser test runner artifacts could not be resolved. Run ./run.sh setup --all.'; return 1; }
     export KANDELO_BROWSER_CONFORMANCE_ARTIFACTS

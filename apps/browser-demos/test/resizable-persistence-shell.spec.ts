@@ -43,7 +43,7 @@ test("guest df enumerates filesystems without persistence", async ({ page, baseU
   for (const directory of ["/bin", "/etc", "/home", "/home/maker"]) filesystem.mkdir(directory, 0o755);
   for (const program of ["bash", "coreutils"]) {
     filesystem.writeFile("/bin/" + program,
-      readFileSync(resolveBinary(`programs/wasm32/${program}.wasm`)), 0o755);
+      readFileSync(resolveBinary(`programs/wasm32/${program}/${program}.wasm`)), 0o755);
   }
   for (const command of ["df", "stat", "cat"]) filesystem.symlink("/bin/coreutils", "/bin/" + command);
   const image = await filesystem.saveImage();

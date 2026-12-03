@@ -1,6 +1,7 @@
 id = "FIREFOX-RAB-NONINLINE-CAPACITY"
 kind = "bug"
-status = "suspected"
+status = "retired"
 runtimes = ["firefox-stable"]
 summary = "SpiderMonkey non-inline stabilization appears to lose resizable ArrayBuffer capacity"
 reports = "human-only"
+retired_reason = "The integrated SpiderMonkey 153 port dropped the marker-only patch 0040. The upstream stabilization helper already requests maxByteLength(); the original capacity issue remains suspected."

@@ -46,7 +46,7 @@ while IFS= read -r variable; do
         echo "build-man-index: $variable must hold exactly one docs ZIP: $dir" >&2
         exit 1
     }
-    unzip -q -o "${zips[0]}" -d "$MANROOT"
+    python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" "${zips[0]}" "$MANROOT"
     count=$((count + 1))
 done < <(compgen -v WASM_POSIX_DEP_ | grep -E '^WASM_POSIX_DEP_[A-Z0-9_]+_DOCS_DIR$' | sort)
 [ "$count" -gt 0 ] || { echo "build-man-index: no docs dependencies" >&2; exit 1; }

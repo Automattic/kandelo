@@ -384,7 +384,9 @@ pipe pair.
   gap -- POSIX declares `syslog(3)` to return `void`, so neither `logger` nor
   any other program can be told the message went nowhere. Use `logger -s` to
   see it locally regardless: that also writes it to standard error.
-- The Kandelo page creates temporary, resizable, OPFS-backed computers by default.
+- The Kandelo page creates temporary, resizable, OPFS-backed KIFS v3 computers
+  by default. A new computer starts with at least 1 GiB of logical capacity.
+  Existing computers reopen their saved filesystem format.
   **Release compatibility warning:** saved computers from this release will not
   work in the next release. Export important files before updating Kandelo.
   The app shows this warning when you choose to save a computer: in the
@@ -881,9 +883,11 @@ speaker and microphone settings are never changed by the test policy.
   128-frame worklet render quantum adds about 2.7 ms at 48 kHz; the browser's
   `AudioContext.baseLatency` and `outputLatency` are device-specific and must
   be measured separately. Machine teardown first waits for the shared PCM ring
-  to drain. Driver close refuses new resume/suspend requests, bounds already
-  admitted transitions, and obtains worklet detach acknowledgement before
-  suspending the context. If the context is running, it then suspends it so Web
+  to drain. Driver close refuses new resume/suspend requests and allows up to
+  three seconds for a native transition already in progress. Starting an
+  idle output can take nearly two seconds even after trusted input. The
+  worklet keeps its separate detach acknowledgement deadline before the
+  driver suspends the context. If the context is running, it then suspends it so Web
   Audio hands already-rendered blocks to the output device and waits a bounded
   interval covering the reported base/output latency and final render quantum
   before disconnecting this machine's worklet. The processor clears both mirror
@@ -1031,7 +1035,6 @@ kernel, image writer, images, and package artifacts through `run.sh`.
 | scummvm | ScummVM 2026.3.0 | dinit | SCUMM engine fullscreen on SDL2's KMSDRM backend with OSS audio — see [ScummVM demo](#scummvm-demo). The image declares `/usr/bin/scummvm`, a wrapper that sets SDL's environment and the user's config, then execs the lazy engine. Dock actions fetch and play the freeware games the ScummVM project distributes; any other game is a zipped upload. |
 | freeciv | Freeciv 3.2.6 SDL2 client + server | dinit | Lazy game/data archive, GLES2 presentation, and direct TCP multiplayer through network sessions. The Freeciv game session activity hosts on port 5556, and players join the session host. Audio and multicast discovery are disabled; see [Freeciv](../packages/registry/freeciv/README.md). |
 | love | Native LÖVE 11.5 games | dinit | SDL2 KMSDRM/EGL/GLES port with Pong, Snake, Breakout, Asteroids, BYTEPATH and SNKRX selectable through the Games dock menu. Starts Pong; switching restarts the process with the selected game directory. The executable and game tree download lazily. SDL2/OSS audio output is verified in Chromium. Steam integration is disabled. See `packages/registry/love/README.md` for the port's compatibility boundaries. |
-| wayland | wlcompositor + wlclock + wlpaint + wlterm | dinit | Full Wayland desktop — see [Wayland desktop demo](#wayland-desktop-demo) below. Not listed in the gallery (Omarchy is the desktop shown there); boot it with `?profile=wayland`, which its browser specs use. The four binaries come from the `wayland-demo` package as lazy files in the image, fetched when the desktop first starts them; the image declares one command, `/usr/bin/wldesktop`, which brings the compositor up (it takes DRM master and drives KMS) and then starts the three clients once its socket exists. The image also declares `kms-gl-scanout`, so the pump presents the CRTC through the WebGL2 scanout presenter until the compositor's own GL context claims the canvas. |
 | omarchy | wlcompositor (dwindle) + dbus-daemon + Quickshell (wallpaper, bar, launcher, notifications, OSD, lock screen) + qtgallery | dinit | Omarchy-shaped desktop — see [Omarchy desktop demo](#omarchy-desktop-demo). The image declares `/usr/bin/omarchydesktop`, which starts a session bus, the compositor and the Quickshell shell; windows, including the Qt gallery, are opened from the launcher and keybinds. The shell's binaries are lazy files of the shell image, fetched when the machine boots: `quickshell.wasm` (82 MB), `qtgallery.wasm` (26 MB), `foot.wasm` (6.5 MB) and `dbus-daemon.wasm` (1.5 MB). The desktop data archive also fetches on first read; the terminal-only boot does not download it. |
 
 The "Boot pattern" column reflects how the demo enters the kernel:
@@ -1044,7 +1047,7 @@ The "Boot pattern" column reflects how the demo enters the kernel:
 
 Cage and Sway shared-memory desktops support Chromium and Firefox within the opt-in preview contract. WebKit is experimental: repeated live desktop replacement can time out during Worker retirement, leaving the computer locked because storage quiescence is unconfirmed. This failure reproduced on both the scanner candidate and the preceding qualified runtime; its cause is unresolved. The [current receipt](measurements/2026-11-25-shared-memory-scanner.md) supersedes the support claim in the earlier [WebKit qualification](measurements/2026-11-25-shared-memory-webkit-qualification.md), retaining those successful runs as historical evidence. Native Safari and iOS remain untested. WebKit retains its 512 MiB group preallocation workaround; no memory saving is implied.
 
-The supported desktop selection is Cage with Foot, Sway with its native bar, and the Sway configuration using SFWBar. The gallery no longer exposes labwc, Omarchy or the custom Wayland desktop. Their recipes and sources are retained for explicit follow-up builds, while the normal supported build excludes their exclusive dependencies, including Quickshell/Qt and the custom compositor. The `desktop-data` package supplies shared fonts, keymaps, Foot and Sway configuration without compiling those retired programs.
+The public desktop selection is Cage with Foot, Sway with its native bar, and the Sway configuration using SFWBar. The supported build includes labwc and the custom Wayland compositor as test fixtures for the Node host and browser suites. Omarchy and its exclusive dependencies, including Quickshell/Qt, are available for explicit builds. The `desktop-data` package supplies shared fonts, keymaps, and Foot and Sway configuration.
 
 The retained gallery profiles use `browser-main-shell`. Desktop Activities
 select the shared backend for their own process family in the same computer;
@@ -1053,12 +1056,16 @@ computer's storage policy. The shell supplies independently lazy SDK
 alternatives without replacing ordinary executable identities. Custom image
 metadata cannot grant the host capability. SFWBar links its application-menu
 implementation into its executable because grouped side modules remain
-unsupported. See [the shell desktop contract](shared-memory-groups.md#ordinary-shell-image-integration).
+unsupported. Installed Node is the exception: its Amaro and Undici libraries
+have translated variants and share the calling process's page table. That
+exception is not a general `dlopen` capability. See [the shell desktop contract](shared-memory-groups.md#ordinary-shell-image-integration).
 
 ### Wayland desktop demo (retired from the default build)
 
-The Wayland desktop machine (launched from the gallery, or directly with
-`?vfs=<shell image>&profile=wayland`) boots four programs:
+The desktop and GPU recovery browser tests boot a dedicated VFS image with the
+`wayland` profile and four programs from the `wayland-demo` package. The
+fixture enables `kms-gl-scanout` so the kernel can present CPU-drawn frames
+after the compositor unbinds its EGL context following a GPU reset.
 
 - **wlcompositor** — a floating-window Wayland server (`wl_shm`,
   `xdg_shell`, `wl_seat`, `wl_output`) built on the wasm32 libwayland
@@ -1824,9 +1831,15 @@ select the fbDOOM demo, and click the framebuffer to satisfy the browser's
 audio-activation requirement. The title-screen music checks the software OPL
 path; starting a game and firing the pistol checks mixed sound effects. Quit
 through DOOM's menu to exercise the normal `/dev/dsp` drain-and-close path.
-This demo is a direct OSS consumer, not an SDL test; the `sdl-dsp-test` package
-and host audio integration suite exercise the unmodified SDL2 and SDL3 `dsp`
-backends. That suite also runs SDL_mixer 2.8.2's unmodified `playwave` example
+Replacing a managed DOOM activity sends `SIGTERM`. DOOM returns through its
+normal cleanup callbacks and resets its own OSS stream so a suspended sink
+cannot retain the device while the replacement program opens it.
+
+The SDL2 OSS backend checks for shutdown while waiting for device capacity.
+It gives queued samples time to play before resetting a stalled stream at
+close. The `sdl-dsp-test` package and host audio integration suite exercise
+the SDL2 and SDL3 `dsp` backends. The suite also runs SDL_mixer 2.8.2's
+unmodified `playwave` example
 against deterministic WAVs and compares the Node sink's consumed PCM exactly.
 Browser output remains a manual audible check because the production
 AudioWorklet intentionally exposes transport cursors, not rendered samples.
@@ -2901,23 +2914,18 @@ the target's origin, never its path or query, and the dev server logs the same
 line, so a guest's failed download says whether a name, a connection or a
 timeout failed.
 
-**Cancellation through the service worker.** Cancelling a proxied read
-reaches the relay once response headers have arrived: cancelling the body
-cancels the proxied transfer. Before headers it depends on the browser. The
-service worker copies the page request's abort signal onto the proxied
-request, but measured on 2026-09-26 in Playwright Chromium and WebKit, a page
-abort before headers never fired that signal (a plain pass-through
-`fetch(event.request)` behaved the same way). The upstream request then runs
-until it answers. This is a browser boundary, not relay behavior: a direct
-abort of a relay request cancels upstream in both engines.
+**Cancellation through the service worker.** Aborting a proxied range
+read after response bytes arrive closes the upstream transfer in Chromium,
+Firefox and WebKit. Firefox needs a worker-owned response stream to
+propagate the abort. Cancelling the response reader alone still leaves the
+connection open on the tested Firefox path. See the
+[Firefox range abort reproduction](../tests/runtime-workarounds/FIREFOX-SERVICE-WORKER-RANGE-ABORT/entry.md).
 
-The 2026-10-19 Playwright Firefox check did not close the upstream transfer
-within ten seconds after aborting a page read after its first body chunk.
-The same failure reproduced using current main's service worker and the
-unchanged development relay; Chromium and WebKit passed that check.
-Service-worker body cancellation propagation is therefore not guaranteed
-on the tested Firefox path either. This does not affect the proxy's
-ability to return range bytes, but an abandoned transfer can remain open.
+Before headers, cancellation depends on the browser. The service worker
+carries the page request's abort signal into the proxied fetch. In
+Playwright Chromium and WebKit on 2026-09-26, an abort before headers left
+that signal pending, including in a plain pass-through worker. A direct
+abort of a relay request cancels upstream in both engines.
 
 **Reading an answer.** A `200` answer to a ranged request is legal HTTP: any
 server or relay may ignore `Range`. Kandelo code that issues a ranged read
@@ -3105,6 +3113,14 @@ that header. A policy that does not govern scripts, such as WordPress admin's
 blob-iframe adapter is therefore unavailable in those documents; ordinary
 HTML, assets, requests and same-origin iframes still use the bridge.
 
+Firefox 155 sends same-origin `fetch()` requests with `keepalive: true` to
+its network endpoint even when a service worker controls the page. The
+WordPress site editor uses that option to save user preferences. On Firefox,
+the bridge helper issues these requests as ordinary fetches when their URLs
+address the current computer's app. The request then reaches the guest HTTP
+server while the document is alive. See the
+[standalone routing check](../tests/runtime-workarounds/FIREFOX-KEEPALIVE-SERVICE-WORKER/entry.md).
+
 ## VFS Images
 
 Kandelo-provided images follow the [FHS layout](filesystem-layout.md).
@@ -3228,7 +3244,9 @@ resolves it under the lazy-asset directory the page passes
   (`apps/browser-demos/vite/dev-lazy-assets.ts`). The route passes the
   member path to the same binary resolver the Node host uses for lazy
   assets (the pinned SourceOnly store under `./run.sh browser`), and only
-  that exact answer is served. Outside SourceOnly the route streams the
+  that exact answer is served. Outside SourceOnly, the browser test server resolves the
+  projected package members before listening so the first guest download
+  can start without waiting for index validation. The route streams the
   resolver's file itself, byte for byte. It does not hand the file to
   Vite's `/@fs/` route, which runs a path with no extension (a shell
   script such as sfwbar's `kandelo-sfwbar`) or a JavaScript or CSS
@@ -3284,7 +3302,16 @@ Machine-booting Playwright specs treat a missing image the same way.
 declares, and any Vite error overlay fails the spec with its message. Only a
 product outside the supported set is skipped as optional content.
 
-The canonical package shell has a 512 MiB filesystem ceiling. Products that
+Kandelo opens saved OPFS computers in their activated filesystem format.
+Internals → Config shows the KIFS version reported by the mounted root.
+The upgraded development shell gets at least 1 GiB of sparse logical space.
+Custom volumes retain their declared capacity when an explicit host
+upgrade is requested. Subsequent boots inspect the checked-image header and the small
+activation records, then open the selected volume directly. Staging requires
+origin storage for the live data and metadata while the old generation
+is still present. See [saved-computer upgrades](persistence-durability.md#upgrading-a-saved-computer).
+
+The legacy image used to distribute the canonical shell has a 512 MiB filesystem ceiling. Products that
 copy that shell and add their own application tree use a separate 768 MiB
 profile: the image writer accounts free data bytes and free inodes
 separately against the declared ceiling, so merely having free data space
@@ -4001,7 +4028,11 @@ The main shell target resolves the canonical `packages/registry/shell` package
 into `local-binaries`; it does not invoke another package's source tree or
 fbDOOM build directly. The package recipe restores the exact package-built
 platform rootfs, adds the package-owned shell demo data, and serializes one
-image. Bash and `login` are embedded boot inputs. `sudo-lite`, upstream `sudo`,
+image. The shell declares 512 MiB of logical space and 65,536 inode slots,
+and the build requires at least 32,768 slots free after composition. In a
+stored computer, `df -i /` reports the entry limit and `df -k /` reports the
+block limit. Browser storage quota and runtime memory can impose separate
+limits. Bash and `login` are embedded boot inputs. `sudo-lite`, upstream `sudo`,
 and the ordinary command set retain authenticated package-backed lazy outputs
 that resolve through the normal VFS path on first use.
 The command set includes jq 1.8.2 at `/usr/bin/jq` (also `/bin/jq`),
@@ -4878,6 +4909,19 @@ The image-view path avoids copying a base image that the next command
 replaces. Stable Chrome and other backends have not been established as
 affected; the default Playwright headless shell did not reproduce it.
 
+### Chromium KMS presentation after a GPU restart
+
+On Playwright Chromium 153.0.8010.12 on macOS, the worker's bitmap renderer
+can accept a valid frame while continuing to display transparent pixels
+after a GPU process restart. Kandelo uses a software 2D context in the
+same display worker on that platform. Independently, a restored WebGL
+canvas can produce transparent snapshots even when its framebuffer is
+valid. After restoration, Kandelo reads the framebuffer into a reusable
+device image and flips the WebGL row order during bitmap capture. The same
+bounded handoff and display retirement apply to those bitmaps. See the
+[worker display reproduction](../tests/runtime-workarounds/CHROMIUM-OFFSCREEN-BITMAP-RECOVERY/entry.md)
+and the [WebGL snapshot reproduction](../tests/runtime-workarounds/CHROMIUM-WEBGL-SNAPSHOT-RECOVERY/entry.md).
+
 ### Chromium and WebKit WebGL finish() returns early
 
 WebGL defines `finish()` by OpenGL ES 2.0 section 5.1, which does not let
@@ -5019,16 +5063,13 @@ the shell reports an I/O error before Clang starts. The compiler browser
 test checks that exact boundary and tests fresh-session C++ separately;
 large-module sharing/reclamation remains follow-up work.
 
-That template-heavy case fails during compilation on the tested WebKit
-engine: Clang's recursive template instantiation exhausts the engine's
-native Wasm call stack. The worker reports `Maximum call stack size
-exceeded` inside `clang::Sema`; the compile job (`clang -cc1`) dies with
-SIGSEGV, and the clang driver reports it and exits 1.
-This is separate from the C stack stored in Wasm linear memory. Raising
-the compiled program's linker stack size does not enlarge the running
-compiler's engine stack. The compiler browser test checks this exact
-diagnostic and exit status as a known boundary; it does not treat the
-failed compilation as success. See [in-guest compilation](sdk-guide.md#compile-inside-the-base-shell).
+WebKit runs have also reached a native Wasm call-stack limit during this
+case. The worker reports `Maximum call stack size exceeded` inside
+`clang::Sema`; the `clang -cc1` compile job dies with SIGSEGV and the driver
+exits 1. The compiled program's linker stack size applies to the program's
+linear-memory C stack. The compiler browser test verifies actual program
+output when compilation succeeds and records the specific stack diagnostic
+and exit status when this limit occurs. See [in-guest compilation](sdk-guide.md#compile-inside-the-base-shell).
 
 ### Engine stack depth
 

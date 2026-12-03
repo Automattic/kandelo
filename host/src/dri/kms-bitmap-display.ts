@@ -1,4 +1,28 @@
 import { KmsCursorPlane, type KmsCursorUpdate } from "./cursor-plane.js";
+import { useChromiumKmsBitmapRecovery } from "./kms-bitmap-recovery";
+
+function createPrimaryPlane(canvas: OffscreenCanvas) {
+  if (useChromiumKmsBitmapRecovery()) {
+    // [RUNTIME-WORKAROUND: CHROMIUM-OFFSCREEN-BITMAP-RECOVERY] A transferred
+    // bitmaprenderer can keep accepting frames while its canvas stays blank
+    // after a GPU restart. Keep the software replacement in this worker.
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) throw new Error("KMS bitmap recovery requires a 2D context");
+    return {
+      draw(frame: ImageBitmap) {
+        context.globalCompositeOperation = "copy";
+        context.drawImage(frame, 0, 0);
+      },
+      clear() { context.clearRect(0, 0, canvas.width, canvas.height); },
+    };
+  }
+  const context = canvas.getContext("bitmaprenderer");
+  if (!context) throw new Error("KMS bitmap display requires bitmaprenderer");
+  return {
+    draw: (frame: ImageBitmap) => context.transferFromImageBitmap(frame),
+    clear: () => context.transferFromImageBitmap(null),
+  };
+}
 
 function validateCursor(value: KmsCursorUpdate): void {
   const { cursor, width, height, composited } = value;
@@ -23,8 +47,7 @@ function validateCursor(value: KmsCursorUpdate): void {
 export function attachKmsBitmapDisplay(canvases: OffscreenCanvas[], port: MessagePort): void {
   if (canvases.length < 1 || canvases.length > 2) throw new Error('Invalid KMS bitmap planes');
   const [canvas, cursorCanvas] = canvases;
-  const context = canvas.getContext('bitmaprenderer');
-  if (!context) throw new Error('KMS bitmap display requires bitmaprenderer');
+  const primary = createPrimaryPlane(canvas);
   const plane = cursorCanvas ? new KmsCursorPlane(cursorCanvas) : undefined;
   let last = 0;
   let lastCursor: KmsCursorUpdate | undefined;
@@ -40,7 +63,7 @@ export function attachKmsBitmapDisplay(canvases: OffscreenCanvas[], port: Messag
     const value = event.data;
     if (value?.type === 'retire') {
       if (value.sequence !== last) throw new Error('Invalid KMS bitmap retirement sequence');
-      context.transferFromImageBitmap(null);
+      primary.clear();
       plane?.clear();
       lastCursor = undefined;
       cursorCanvas?.removeEventListener('contextrestored', restoreCursor);
@@ -70,7 +93,7 @@ export function attachKmsBitmapDisplay(canvases: OffscreenCanvas[], port: Messag
       if (frame) {
         if (canvas.width !== frame.width) canvas.width = frame.width;
         if (canvas.height !== frame.height) canvas.height = frame.height;
-        context.transferFromImageBitmap(frame);
+        primary.draw(frame);
       }
       if (cursor) {
         lastCursor = cursor;
@@ -83,7 +106,8 @@ export function attachKmsBitmapDisplay(canvases: OffscreenCanvas[], port: Messag
       last = sequence;
       port.postMessage({ type: 'ack', sequence });
     } finally {
-      // Native transfer consumes an image. Closing a consumed image is harmless.
+      // Native transfer consumes an image, while software recovery copies it.
+      // Closing a consumed image is harmless.
       if (frame instanceof ImageBitmap) frame.close();
     }
   };

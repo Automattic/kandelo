@@ -10,19 +10,22 @@ const hostRoot = fileURLToPath(new URL("..", import.meta.url));
 const cli = fileURLToPath(new URL("../vitest.mjs", import.meta.resolve("vitest")));
 const reporter = fileURLToPath(new URL("./support/suite-health-reporter.ts", import.meta.url));
 
-async function runWorker(source: string): Promise<{ code: number | null; output: string }> {
+async function runWorker(source: string, shard?: string): Promise<{ code: number | null; output: string }> {
   const cache = join(hostRoot, "node_modules/.cache");
   await mkdir(cache, { recursive: true });
   const root = await mkdtemp(join(cache, "suite-health-"));
   try {
-    await writeFile(join(root, "worker.test.js"), source);
+    const files = shard ? ["first.test.js", "second.test.js"] : ["worker.test.js"];
+    await Promise.all(files.map((file) => writeFile(join(root, file), source)));
     const config = join(root, "vitest.config.mjs");
     await writeFile(config, `export default ${JSON.stringify({ test: {
-      root, include: ["worker.test.js"], globals: true,
+      root, include: files, globals: true,
       pool: "forks", maxWorkers: 1, reporters: [reporter],
     } })};`);
     return await new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [cli, "run", "--config", config], {
+      const args = [cli, "run", "--config", config];
+      if (shard) args.push(`--shard=${shard}`);
+      const child = spawn(process.execPath, args, {
         cwd: root, stdio: ["ignore", "pipe", "pipe"],
         env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
       });
@@ -67,6 +70,12 @@ it("preserves successful and skipped test counts for a healthy worker", async ()
   expect(result.output).toMatch(/files 1 \(0 did not load, 0 fully skipped\); tests 2: 1 passed, 0 failed, 1 skipped; run passed/);
 }, 40_000);
 
+it("accounts only for files selected by the actual Vitest shard", async () => {
+  const result = await runWorker('test("completed control", () => expect(true).toBe(true));', "1/2");
+  expect(result.code, result.output).toBe(0);
+  expect(result.output).toContain("files 1 (0 did not load, 0 fully skipped); tests 1: 1 passed, 0 failed, 0 skipped; run passed");
+}, 40_000);
+
 function moduleResult(id: string, state: "passed" | "failed" | "pending" | "queued" | "skipped", tests: string[] = []): TestModule {
   return {
     id, relativeModuleId: `${id}.test.ts`, state: () => state, ok: () => state !== "failed",
@@ -90,13 +99,13 @@ function summary(reporter: SuiteHealthReporter, modules: TestModule[], reason: "
   }
 }
 
-it("fails a selected worker with no returned module and resets selection on a rerun", () => {
+it("fails a selected worker with no returned module and resets selection on a rerun", async () => {
   const reporter = new SuiteHealthReporter();
-  reporter.onTestRunStart(selection("project-a", "project-b"));
+  await reporter.onTestRunStart(selection("project-a", "project-b"));
   const output = summary(reporter, [moduleResult("project-a", "passed", ["passed", "skipped"])]);
   expect(output).toContain("tests 2: 1 passed, 0 failed, 1 skipped; run failed");
   expect(output).toContain("1 selected file(s) did not finish: 1 missing reports, 0 pending tests");
-  reporter.onTestRunStart(selection("project-a"));
+  await reporter.onTestRunStart(selection("project-a"));
   expect(summary(reporter, [moduleResult("project-a", "passed", ["passed"])])).toContain("; run passed");
 });
 
@@ -116,9 +125,9 @@ it("preserves fully skipped files as skipped rather than incomplete", () => {
   expect(output).not.toContain("did not finish");
 });
 
-it("keeps intentional cancellation interrupted while reporting incomplete coverage", () => {
+it("keeps intentional cancellation interrupted while reporting incomplete coverage", async () => {
   const reporter = new SuiteHealthReporter();
-  reporter.onTestRunStart(selection("not-started"));
+  await reporter.onTestRunStart(selection("not-started"));
   const output = summary(reporter, [], "interrupted");
   expect(output).toContain("; run interrupted");
   expect(output).toContain("1 missing reports");

@@ -132,6 +132,7 @@ mkdir -p \
     "$FIXTURE/benchmarks/wasm" \
     "$FIXTURE/apps/browser-demos" \
     "$FIXTURE/apps/browser-demos/public" \
+    "$FIXTURE/crates/program-policy" \
     "$FIXTURE/crates/shared/src" \
     "$FIXTURE/packages/registry/zip/test" \
     "$FIXTURE/bin"
@@ -170,6 +171,8 @@ printf '%s\t%s\n' \
     > "$FIXTURE/scripts/ci-vitest-evidence-classes.tsv"
 printf '%s\n' 'pub const ABI_VERSION: u32 = 42;' \
     > "$FIXTURE/crates/shared/src/lib.rs"
+printf '%s\n' '#!/bin/bash' '[ "${1:-}" = --verify-fresh ]' \
+    > "$FIXTURE/crates/program-policy/build-wasm.sh"
 mkdir -p "$FIXTURE/packages/registry/ruby/test"
 : > "$FIXTURE/packages/registry/ruby/test/posix-spawn.test.ts"
 
@@ -215,6 +218,11 @@ EOF
 
 cat > "$FIXTURE/bin/npx" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = playwright ]; then
+    [ -z "${WASM_POSIX_RESOLUTION_POLICY+x}" ] &&
+        [ -z "${WASM_POSIX_SOURCE_ONLY_BINARY_ROOT+x}" ]
+    exit $?
+fi
 select_vitest_files() {
     local -a filters=()
     local -a excludes=()
@@ -323,7 +331,8 @@ EOF
 
 cat > "$FIXTURE/scripts/ci-check-browser-assets.sh" <<'EOF'
 #!/usr/bin/env bash
-exit 0
+[ "${WASM_POSIX_RESOLUTION_POLICY:-}" = source-only-v1 ] &&
+    [ "${WASM_POSIX_SOURCE_ONLY_BINARY_ROOT:-}" = "$PWD/local-binaries/source-only-v1" ]
 EOF
 
 cat > "$FIXTURE/scripts/resolve-binary.sh" <<'EOF'
@@ -583,6 +592,12 @@ run_vitest_group 1/2 \
 run_vitest_group 2/2 \
     "vitest run --shard=2/2 $resource_exclude $disabled_software_excludes" 0
 run_vitest_group resource-isolated "$resource_invocations" 0
+
+mkdir -p "$FIXTURE/host/node_modules"
+ln -s "$REPO_ROOT/host/node_modules/typescript" "$FIXTURE/host/node_modules/typescript"
+# Test data that contains import syntax must remain data to the closure check.
+printf '%s\n' "const example = 'import \"./missing-example\";';" \
+    >> "$FIXTURE/host/test/source-only.test.ts"
 
 exact_vitest_capture="$TMP_DIR/vitest-exact-abi-source.args"
 exact_vitest_selected="$TMP_DIR/vitest-exact-abi-source.selected"
@@ -850,6 +865,8 @@ PATH="$FIXTURE/bin:$PATH" RUN_CAPTURE="$browser_capture" \
     BLOCKER_CAPTURE="$blocker_capture" \
     PRODUCTION_BUILD_CAPTURE="$production_build_capture" \
     RUNNER_TEMP="$runner_temp" \
+    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
+    WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$TMP_DIR/inherited-source-only" \
     PREPARE_BROWSER_ASSETS=true \
     VERIFY_BROWSER_PRODUCTION_BUILD=true \
     bash "$FIXTURE/scripts/ci-run-test-suite.sh" browser
@@ -1196,10 +1213,13 @@ rm -rf "$FIXTURE/.ci-test-binary-cache"
 prepared_files=(
     target/fixture-host/release/xtask
     local-binaries/kernel.wasm
+    local-binaries/test-fixtures/wasm32/kms-cursor.wasm
+    local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm
     host/wasm/rootfs.vfs.zst
     examples/gencat.wasm
     examples/pthread_channel_reuse_test.wasm
     examples/wait_lifecycle_test.wasm
+    examples/orphan_reparent_test.wasm
 )
 BROWSER_MEMORY64_FIXTURES_REPO_ROOT="$FIXTURE"
 BROWSER_MEMORY64_FIXTURES_MANIFEST="$FIXTURE/scripts/browser-memory64-example-fixtures.txt"
@@ -1656,6 +1676,7 @@ fi
 mkdir -p \
     "$pack_extract/scripts" \
     "$pack_extract/host" \
+    "$pack_extract/crates/program-policy" \
     "$pack_extract/apps/browser-demos"
 cp \
     "$FIXTURE/scripts/activate-ci-test-workspace.sh" \
@@ -1663,11 +1684,13 @@ cp \
     "$FIXTURE/scripts/ci-run-test-suite.sh" \
     "$FIXTURE/scripts/conformance-prerequisites.sh" \
     "$FIXTURE/scripts/ci-check-browser-assets.sh" \
+    "$FIXTURE/scripts/record-test-report.sh" \
     "$FIXTURE/scripts/resolve-binary.sh" \
     "$FIXTURE/scripts/materialize-ci-publication-blockers.sh" \
     "$FIXTURE/scripts/validate-publication-blocker-report.sh" \
     "$pack_extract/scripts/"
 cp "$FIXTURE/run.sh" "$pack_extract/run.sh"
+cp "$FIXTURE/crates/program-policy/build-wasm.sh" "$pack_extract/crates/program-policy/"
 git -C "$pack_extract" init -q
 git -C "$pack_extract" fetch -q "$FIXTURE" HEAD
 fixture_source_commit="$(git -C "$FIXTURE" rev-parse HEAD)"
@@ -1702,7 +1725,7 @@ grep -Fxq \
     exit 1
 }
 grep -Fxq -- \
-    "--already-materialized --fetch-only prepare-browser" \
+    "prepare-browser" \
     "$TMP_DIR/relocated-browser-run.args"
 grep -Fxq materialized "$TMP_DIR/relocated-browser-blockers"
 

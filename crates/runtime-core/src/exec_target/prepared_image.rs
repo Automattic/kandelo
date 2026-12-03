@@ -150,6 +150,7 @@ fn bind_verified_image(
             image_handle,
             &mut replacement.observed_bytes[offset..offset + wanted],
             offset as i64,
+            None,
         )?;
         if count == 0 || count > wanted {
             return Err(Errno::EIO);

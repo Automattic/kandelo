@@ -1,5 +1,5 @@
 #!/bin/bash
-# Drop-in nginx binary replacement for the upstream test suite.
-# Delegates to nginx-wrapper.ts which runs nginx through the kernel worker.
+# The upstream launcher runs in its checkout, outside Kandelo's node_modules.
+set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-exec npx tsx "$SCRIPT_DIR/nginx-wrapper.ts" "$@"
+exec node --import "$SCRIPT_DIR/../../../../node_modules/tsx/dist/loader.mjs" "$SCRIPT_DIR/nginx-wrapper.ts" "$@"

@@ -1,0 +1,134 @@
+# Keep SDL's OSS playback cancellable when the browser's audio clock stalls.
+# On Firefox, the shader playground reached SDL's thread join after Escape
+# while all 8192 PCM bytes remained queued and the consumer stayed at zero.
+# Preserve backpressure and short writes during playback. On close, allow
+# the negotiated playback buffer to drain before cancelling a stalled tail.
+# The kernel's blocking OSS writes and explicit close continue to drain.
+# Drop this patch when the packaged backend handles cancellable shutdown.
+# @suggest-upstream
+
+--- a/src/audio/dsp/SDL_dspaudio.c
++++ b/src/audio/dsp/SDL_dspaudio.c
+@@ -30,6 +30,9 @@
+ #include <unistd.h>
+ #include <fcntl.h>
+ #include <signal.h>
++#ifdef SDL_DSP_INTERRUPTIBLE_PLAYBACK
++#include <poll.h>
++#endif
+ #include <sys/time.h>
+ #include <sys/ioctl.h>
+ #include <sys/stat.h>
+@@ -47,9 +50,37 @@
+     SDL_EnumUnixAudioDevices(0, NULL);
+ }
+ 
++#ifdef SDL_DSP_INTERRUPTIBLE_PLAYBACK
++static void DSP_FinishPlayback(_THIS)
++{
++    const int fd = this->hidden->audio_fd;
++    const Uint64 deadline = SDL_GetTicks64() +
++        (this->spec.freq > 0 ? 2000ULL * this->spec.samples / this->spec.freq : 0) + 10;
++    int queued;
++
++    /* The browser can stop its playback clock. Give a running device time
++       to drain its two fragments before cancelling an unplayed tail. */
++    while (ioctl(fd, SNDCTL_DSP_GETODELAY, &queued) == 0) {
++        if (queued <= 0) {
++            return;
++        }
++        if (SDL_GetTicks64() >= deadline) {
++            break;
++        }
++        SDL_Delay(5);
++    }
++    (void)ioctl(fd, SNDCTL_DSP_RESET, 0);
++}
++#endif
++
+ static void DSP_CloseDevice(_THIS)
+ {
+     if (this->hidden->audio_fd >= 0) {
++#ifdef SDL_DSP_INTERRUPTIBLE_PLAYBACK
++        if (!this->iscapture) {
++            DSP_FinishPlayback(this);
++        }
++#endif
+         close(this->hidden->audio_fd);
+     }
+     SDL_free(this->hidden->mixbuf);
+@@ -97,12 +128,19 @@
+         return SDL_SetError("Couldn't open %s: %s", devname, strerror(errno));
+     }
+ 
+-    /* Make the file descriptor use blocking i/o with fcntl() */
++    /* Keep playback interruptible so SDL's audio thread can observe shutdown. */
+     {
+         long ctlflags;
+         ctlflags = fcntl(this->hidden->audio_fd, F_GETFL);
+-        ctlflags &= ~O_NONBLOCK;
+-        if (fcntl(this->hidden->audio_fd, F_SETFL, ctlflags) < 0) {
++#ifdef SDL_DSP_INTERRUPTIBLE_PLAYBACK
++        if (!iscapture) {
++            ctlflags |= O_NONBLOCK;
++        } else
++#endif
++        {
++            ctlflags &= ~O_NONBLOCK;
++        }
++        if (ctlflags < 0 || fcntl(this->hidden->audio_fd, F_SETFL, ctlflags) < 0) {
+             return SDL_SetError("Couldn't set audio blocking mode");
+         }
+     }
+@@ -241,12 +279,50 @@
+ static void DSP_PlayDevice(_THIS)
+ {
+     struct SDL_PrivateAudioData *h = this->hidden;
++#ifdef SDL_DSP_INTERRUPTIBLE_PLAYBACK
++    int offset = 0;
++    Uint64 shutdown_deadline = 0;
++    struct pollfd writable = { h->audio_fd, POLLOUT, 0 };
++
++    while (offset < h->mixlen) {
++        ssize_t written;
++        if (SDL_AtomicGet(&this->shutdown)) {
++            const Uint64 now = SDL_GetTicks64();
++            /* A live sink still needs the entire callback-sized period. */
++            if (shutdown_deadline == 0) {
++                shutdown_deadline = now + (this->spec.freq > 0 ?
++                    1000ULL * this->spec.samples / this->spec.freq : 0) + 10;
++            } else if (now >= shutdown_deadline) {
++                return;
++            }
++        }
++        written = write(h->audio_fd, h->mixbuf + offset, h->mixlen - offset);
++        if (written > 0) {
++            offset += (int)written;
++            continue;
++        }
++        if (written < 0 && errno == EINTR) {
++            continue;
++        }
++        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) &&
++            (poll(&writable, 1, 10) >= 0 || errno == EINTR)) {
++            continue;
++        }
++        if (written == 0) {
++            errno = EIO;
++        }
++        perror("Audio write");
++        SDL_OpenedAudioDeviceDisconnected(this);
++        return;
++    }
++#else
+     if (write(h->audio_fd, h->mixbuf, h->mixlen) == -1) {
+         perror("Audio write");
+         SDL_OpenedAudioDeviceDisconnected(this);
+     }
++#endif
+ #ifdef DEBUG_AUDIO
+-    fprintf(stderr, "Wrote %d bytes of audio data\n", h->mixlen);
++    fprintf(stderr, "Audio playback buffer completed or cancelled\n");
+ #endif
+ }
+ 

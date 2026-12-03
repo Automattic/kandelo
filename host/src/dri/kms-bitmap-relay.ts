@@ -25,7 +25,7 @@ export class KmsBitmapRelay {
 
   constructor(private readonly port: MessagePort, private readonly fail: (error: Error) => void,
     readonly hasCursor: boolean,
-    private readonly captureImage: (source: OffscreenCanvas) => ImageBitmap | Promise<ImageBitmap>
+    private readonly captureImage: (source: OffscreenCanvas) => ImageBitmap | null | Promise<ImageBitmap | null>
       = source => createImageBitmap(source),
     private readonly retirementTimeoutMs = 3000) {
     port.onmessage = event => {
@@ -100,7 +100,7 @@ export class KmsBitmapRelay {
 
   private async publish(canvas: OffscreenCanvas | undefined, update: KmsCursorUpdate | undefined,
     version: number): Promise<void> {
-    let frame: ImageBitmap | undefined;
+    let frame: ImageBitmap | null | undefined;
     try {
       // Snapshot the primary's retained canvas. Consuming it would invalidate
       // renderer caches and partial redraws that still own its previous pixels.
@@ -110,7 +110,9 @@ export class KmsBitmapRelay {
       if (!this.retiring) this.stop(new Error('KMS bitmap capture failed', { cause: error }));
       return;
     }
-    if (this.retiring) {
+    // A null capture leaves the primary and any cursor transition dirty for a
+    // later present, so the display still sees contiguous sequences.
+    if (this.retiring || frame === null) {
       frame?.close();
       this.active = 0;
       return;

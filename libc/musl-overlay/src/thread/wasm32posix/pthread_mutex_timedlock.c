@@ -1,18 +1,5 @@
-/* wasm32posix override: kernel-managed pshared mutexes route through the
- * kernel; everything else falls through to musl's native timedlock logic
- * (copied verbatim from libc/musl/src/thread/pthread_mutex_timedlock.c).
- *
- * For kernel-managed mutexes we ignore the timeout — the kernel's lock
- * entry is serviced synchronously inside the single-threaded kernel, and
- * the host retry loop re-invokes on EAGAIN until either the lock is
- * acquired or the process is killed. Real time-bounded
- * blocking would require a kernel-side timer per waiter; none of the
- * currently-ported software uses pthread_mutex_timedlock on pshared
- * mutexes in a way that depends on the timeout bounding behavior.
- */
 #include "pthread_impl.h"
-
-#define SYS_PSHARED_MUTEX_LOCK 401
+#include "kandelo_psync_impl.h"
 
 #define IS32BIT(x) !((x)+0x80000000ULL>>32)
 #define CLAMP(x) (int)(IS32BIT(x) ? (x) : 0x7fffffffU+((0ULL+(x))>>63))
@@ -69,6 +56,8 @@ static int pthread_mutex_timedlock_pi(pthread_mutex_t *restrict m, const struct 
 
 int __pthread_mutex_timedlock(pthread_mutex_t *restrict m, const struct timespec *restrict at)
 {
+	if (m->_m_type & KANDELO_MUTEX_SHARED)
+		return __kandelo_pthread_result(__kandelo_pthread_call(KANDELO_PSYNC_MUTEX_LOCK, m, __kandelo_mutex_attributes(m->_m_type), CLOCK_REALTIME, at, 0, 1));
 	if ((m->_m_type&15) == PTHREAD_MUTEX_NORMAL
 	    && !a_cas(&m->_m_lock, 0, EBUSY))
 		return 0;
@@ -103,11 +92,4 @@ int __pthread_mutex_timedlock(pthread_mutex_t *restrict m, const struct timespec
 	return r;
 }
 
-int pthread_mutex_timedlock(pthread_mutex_t *restrict m, const struct timespec *restrict at)
-{
-	if ((m->_m_type & 128) && !(m->_m_type & 4)) {
-		long r = __syscall(SYS_PSHARED_MUTEX_LOCK, m->__u.__i[1]);
-		return r < 0 ? -r : 0;
-	}
-	return __pthread_mutex_timedlock(m, at);
-}
+weak_alias(__pthread_mutex_timedlock, pthread_mutex_timedlock);

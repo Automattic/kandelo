@@ -32,12 +32,10 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
   const image = Buffer.from(await fs.saveImage());
   await page.route(imageUrl, route => route.fulfill({ body: image }));
   await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
-  const blankUrl = new URL("/harper-probe", baseURL).href;
-  await page.route(blankUrl, route => route.fulfill({
-    body: "<!doctype html><title>Harper package probe</title>", contentType: "text/html",
-    headers: { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" },
-  }));
-  await page.goto(blankUrl);
+  // Use the server's cross-origin-isolated document for the kernel worker.
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  expect(await page.evaluate(() => crossOriginIsolated && typeof SharedArrayBuffer === "function"))
+    .toBe(true);
   const moduleUrl = (relative: string) => new URL(
     `/@fs/${fileURLToPath(new URL(relative, import.meta.url))}`, baseURL).href;
   const results = await page.evaluate(async ({ kernelModule, probeModule, kernelUrl, imageUrl }) => {

@@ -140,7 +140,11 @@ describe("install_package_man_pages", () => {
     expect(result.stderr).toBe("");
     expect(result.status).toBe(0);
     const unpacked = join(result.root, "unpacked");
-    execFileSync("unzip", ["-q", join(result.out, "demo-docs.zip"), "-d", unpacked]);
+    execFileSync("python3.14", [
+      join(repoRoot, "images/vfs/scripts/extract-deterministic-zip.py"),
+      join(result.out, "demo-docs.zip"),
+      unpacked,
+    ]);
     expect(readlinkSync(join(unpacked, "lib/npm/man/man1/npm.1"))).toBe(
       "../../../../share/man/man1/npm.1",
     );

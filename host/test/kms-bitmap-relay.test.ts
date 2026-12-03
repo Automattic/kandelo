@@ -3,6 +3,7 @@ import type { KmsCursorUpdate } from '../src/dri/cursor-plane';
 import { KmsBitmapRelay } from '../src/dri/kms-bitmap-relay';
 import { startKmsBitmapDisplay } from '../src/dri/kms-bitmap-display-bootstrap';
 import { attachKmsBitmapDisplay } from '../src/dri/kms-bitmap-display';
+import { confirmLossAfterCaptureError } from '../src/dri/kms-bitmap-recovery';
 import { createCentralizedKernelWorkerTestDouble } from '../src/kernel-worker';
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -10,7 +11,11 @@ function deferred<T>() {
     const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
     return { promise, resolve, reject };
 }
-function setup(useDefaultCapture = false, ready = true) {
+function setup(
+    useDefaultCapture = false,
+    ready = true,
+    capture: (source: OffscreenCanvas) => ImageBitmap | null | Promise<ImageBitmap | null> = source => createImageBitmap(source),
+) {
     const packets: any[] = [];
     const waiters: ((value: any) => void)[] = [];
     const port = { onmessage: null as ((event: any) => void) | null, onmessageerror: null as (() => void) | null,
@@ -24,7 +29,7 @@ function setup(useDefaultCapture = false, ready = true) {
     const fail = vi.fn((value: Error) => error.resolve(value));
     const relay = useDefaultCapture
         ? new KmsBitmapRelay(port as unknown as MessagePort, fail, true)
-        : new KmsBitmapRelay(port as unknown as MessagePort, fail, true, source => createImageBitmap(source));
+        : new KmsBitmapRelay(port as unknown as MessagePort, fail, true, capture);
     relay.changed();
     const canvas = { width: 3072, height: 1728 } as OffscreenCanvas;
     const cursor = cursorUpdate();
@@ -63,6 +68,22 @@ describe('bounded KMS bitmap device ownership and retirement', () => {
         s.receive({ type: 'ready' });
         s.relay.present(s.canvas, s.cursor);
         expect(await s.next()).toMatchObject({ frame: expect.anything(), cursor: s.cursor });
+        s.ack(1);
+        await s.close();
+    });
+    it('retries a deferred primary capture without skipping a sequence or dropping its cursor', async () => {
+        const frame = bitmap();
+        const capture = vi.fn()
+            .mockReturnValueOnce(null)
+            .mockResolvedValueOnce(frame);
+        const s = setup(false, true, capture);
+        s.relay.present(s.canvas, s.cursor);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(s.port.postMessage).not.toHaveBeenCalled();
+        expect(s.fail).not.toHaveBeenCalled();
+
+        s.relay.present(s.canvas, s.cursor);
+        expect(await s.next()).toEqual({ type: 'frame', sequence: 1, frame, cursor: s.cursor });
         s.ack(1);
         await s.close();
     });
@@ -361,16 +382,16 @@ describe('display consumption and exact retirement', () => {
         height = 1728;
         close = vi.fn();
     }
-    function display() {
+    // The primary context is bitmaprenderer, or 2D under software recovery.
+    function display(primary: any = { transferFromImageBitmap: vi.fn() }) {
         vi.stubGlobal('ImageBitmap', Bitmap);
         vi.stubGlobal('ImageData', class {
             constructor(readonly data: Uint8ClampedArray, readonly width: number, readonly height: number) {}
         });
-        const primary = { transferFromImageBitmap: vi.fn() };
         const overlay = { putImageData: vi.fn(), clearRect: vi.fn() };
         const cursorEvents = new EventTarget();
         const canvases = [primary, overlay].map(context => ({
-            width: 1280, height: 720, getContext: () => context,
+            width: 1280, height: 720, getContext: vi.fn(() => context),
             addEventListener: cursorEvents.addEventListener.bind(cursorEvents),
             removeEventListener: cursorEvents.removeEventListener.bind(cursorEvents),
         }));
@@ -428,6 +449,23 @@ describe('display consumption and exact retirement', () => {
         expect(frame.close).toHaveBeenCalledOnce();
         expect(s.port.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'ack', sequence: 1 });
     });
+    it.each(['Chrome', 'HeadlessChrome'])('replaces and retires the software primary plane on macOS %s', browser => {
+        vi.stubGlobal('navigator', { userAgent: `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${browser}/153.0.0.0` });
+        const s = display({ drawImage: vi.fn(), clearRect: vi.fn(), globalCompositeOperation: '' });
+        const frame = new Bitmap(), cursor = cursorUpdate();
+        s.send({ type: 'frame', sequence: 1, frame, cursor });
+        expect(s.port.postMessage).toHaveBeenLastCalledWith({ type: 'ack', sequence: 1 });
+        expect(s.canvases[0].getContext).toHaveBeenCalledWith('2d', { willReadFrequently: true });
+        expect(s.primary.globalCompositeOperation).toBe('copy');
+        expect(s.primary.drawImage).toHaveBeenCalledExactlyOnceWith(frame, 0, 0);
+        expect(frame.close).toHaveBeenCalledOnce();
+        expect(s.overlay.putImageData).toHaveBeenCalledWith(expect.objectContaining({ data: cursor.cursor.pixels }), 20, 30);
+        s.send({ type: 'retire', sequence: 1 });
+        expect(s.primary.clearRect).toHaveBeenCalledWith(0, 0, 3072, 1728);
+        expect(s.overlay.clearRect).toHaveBeenLastCalledWith(0, 0, 3072, 1728);
+        expect(s.port.postMessage).toHaveBeenLastCalledWith({ type: 'retired', sequence: 1 });
+        expect(s.port.close).toHaveBeenCalledOnce();
+    });
     it('retires a never-painted display with sequence zero', () => { const s = display(); s.send({ type: 'retire', sequence: 0 }); expect(s.port.postMessage).toHaveBeenCalledWith({ type: 'retired', sequence: 0 }); });
     it('rejects mismatched retirement without acknowledging or dropping the owner', () => { const s = display(); expect(() => s.send({ type: 'retire', sequence: 1 })).toThrow('retirement sequence'); expect(s.port.close).not.toHaveBeenCalled(); expect(s.port.postMessage).not.toHaveBeenCalled(); });
     it.each(['oversize', 'shared-pixels', 'wrong-sequence'])('rejects the whole bundle and closes its bitmap for %s', kind => {
@@ -454,6 +492,25 @@ describe('display consumption and exact retirement', () => {
 
 });
 
+
+describe('restored KMS capture errors', () => {
+    it('waits for a native loss event before deferring a failed read', async () => {
+        const canvas = new EventTarget();
+        const gl = { isContextLost: () => false } as WebGL2RenderingContext;
+        const error = new Error('native read failed');
+        const pending = confirmLossAfterCaptureError(canvas as OffscreenCanvas, gl, error);
+        canvas.dispatchEvent(new Event('webglcontextlost'));
+        await expect(pending).resolves.toBeNull();
+    });
+    it('preserves the error when the renderer stays live', async () => {
+        const canvas = new EventTarget();
+        const gl = { isContextLost: () => false } as WebGL2RenderingContext;
+        const error = new Error('native read failed');
+        const rejected = expect(confirmLossAfterCaptureError(canvas as OffscreenCanvas, gl, error)).rejects.toBe(error);
+        await vi.runAllTimersAsync();
+        await rejected;
+    });
+});
 
 describe('KMS display module bootstrap ownership', () => {
     function setupBootstrap() {
