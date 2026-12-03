@@ -284,7 +284,8 @@ async function relaunch(page: Page, mode: "host" | "join" | "local") {
   await slot.locator(".xterm-screen").click();
   // TTY1 is an ordinary shell on a kgpu display machine (maintainer ruling
   // 2026-12-02); the client starts grouped through a display terminal.
-  await page.keyboard.insertText(`kandelo-page-terminal --display=kms freeciv-play ${mode}`);
+  // kandelo-page-terminal takes the command line as one argument.
+  await page.keyboard.insertText(`kandelo-page-terminal --display=kms 'freeciv-play ${mode}'`);
   await page.keyboard.press("Enter");
   // The new client owns the display once it presents its first frame.
   await expect(graphics).toBeEnabled({ timeout: 60_000 });
