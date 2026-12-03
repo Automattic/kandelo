@@ -180,11 +180,85 @@ increases shown above repeated. The application runs do not isolate
 the cause of those increases. Use the isolated saved-filesystem matrix
 for claims about the journal on new Library computers.
 
-The full canonical build stopped compiling LÖVE 11.5 at two uses of
-`std::nothrow` in `src/modules/data/Compressor.cpp`. The application
-comparison used the supported partial WordPress image instead. It used
-fresh package outputs for the kernel, platform rootfs, PHP and both
-MariaDB image architectures. The full canonical image gate remains open.
+The application comparison used the supported partial WordPress image
+with Bash and Coreutils. It used fresh package outputs for the kernel,
+platform rootfs, PHP and both MariaDB image architectures.
+
+## Canonical images
+
+The first full build stopped at `std::nothrow` in LÖVE 11.5. Git had
+found the Kandelo repository above the unpacked source and skipped
+the existing patch that includes `<new>`. The recipe used the shared
+archive patch helper on the retry. A fresh SourceOnly LÖVE build and
+the normal canonical product build both passed. The canonical shell's
+Chromium reboot check recovered its synced file and discarded its
+scratch file. It exposed a separate cold-mount bug that left the fresh
+`/run` directory tree without the image's permissions. The shared
+mount path now seeds those permissions for classic and journaled v3.
+
+The final canonical build at `7404e8ff4d47dc5779d2a30f3c1add309366e822`
+completed all 311 nodes using package outputs built in this checkout.
+The exact kernel passed the ABI snapshot and program baseline checks.
+Node started ordinary and grouped commands from the canonical shell.
+Chromium opened a saved Library shell, wrote and synced a persistent
+marker, then passed the contents, scratch cleanup and permission
+assertions after reload. The serial native suite passed 4,202 unit
+tests with two ignored, six positioned tests and 33 journal tests.
+The paired application timings above describe the earlier partial
+images. The runtime-directory fix runs during mount.
+
+The Chromium graphical desktop check still timed out waiting for the
+Sway canvas on the final canonical image. The terminal reported
+`Cannot release SDK image target (errno 22)`. A separate diagnostic
+reproduced the underlying first-read `EINVAL` on classic and journaled
+v3 using the first canonical build at `64316dcc975bb9bf859c198b2d280fa6b4f85e70`.
+It verified that the classic control had zero redo files and the
+journaled run had a redo file. This comparison used a test-only host
+option override to select classic and a diagnostic message to preserve
+the read error.
+
+| Canonical build output | SHA-256 |
+| --- | --- |
+| `kernel.wasm` | `71441ede287b612dff7651db5aeae5ce7517600aa5a2123db4f40f9e428666ac` |
+| `programs/wasm32/rootfs.vfs.zst` | `74d7cd5fc3d9c76491f9520e206858a0ae649f2e2684e904672166075845eebe` |
+| `programs/wasm32/shell.vfs.zst` | `83067b1353f91e77ddac28bd3b183584925e200f26314e1583863080e56d6d5b` |
+| `programs/wasm32/wordpress.vfs.zst` | `620abf2492fb14b86c5f17d1860c5b1cd073d1f350ff80593768cb0d5a753156` |
+| `programs/wasm32/mariadb-vfs.vfs.zst` | `8b2491e011b00e3641ee88eb5b0ca0a3bd2a01faf1e6494e1cea78f4cecc03a9` |
+| `programs/wasm64/mariadb-vfs.vfs.zst` | `e7ab5622645f5b8c00fc59b32bac453be3c4dc425f6a9d3aeee5e738e04fbd5b` |
+| `.kandelo/source-only-program-projection-v1.json` | `c195cdfa3abb2cafdb10bdeab71eb615c8098649dc1d44632c52e3dd98d24f80` |
+| `love.wasm` from the standalone SourceOnly build | `e1f78d61ea81be2a14e32c5732cc8571e3138d271b87b949345771cb016de487` |
+| `host/dist/node-kernel-worker-entry.js` from the fresh host build | `f4ff36e89e1089eef4debd2ef25dd634d1968629681a08b195e7a3fd9d73ae54` |
+
+Build the canonical products from the repository root through
+`scripts/dev-shell.sh bash`.
+
+```bash
+host_target=$(rustc -vV | sed -n 's/^host: //p')
+cargo build --locked -p xtask --target "$host_target"
+xtask="target/$host_target/debug/xtask"
+cache_root="$PWD/.scratch/kifs-canonical/cache"
+product_root="$PWD/.scratch/kifs-canonical/products"
+export KANDELO_SOURCE_CACHE_ROOT="$cache_root"
+export WASM_POSIX_SOURCE_ONLY_CACHE_ROOT="$cache_root"
+export XDG_CACHE_HOME="$PWD/.scratch/kifs-canonical/source-cache"
+bash scripts/build-musl.sh --ensure
+bash scripts/build-musl.sh --arch wasm64posix --ensure
+"$xtask" local-build run --set packages/sets/local-supported.toml \
+  --product kernel --product platform-rootfs \
+  --product browser-main-shell --product browser-wordpress \
+  --product mariadb-vfs --product mariadb-vfs64 \
+  --source-cache-root "$cache_root" --output-root "$product_root" --jobs 12
+"$xtask" dump-abi --check --kernel-wasm "$product_root/kernel.wasm"
+"$xtask" check-program-baseline
+npm --prefix host run build
+export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
+export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$product_root"
+(cd host && npx vitest run test/shared-desktop-image.test.ts --maxWorkers=1)
+(cd apps/browser-demos && npx playwright test test/filesystem-layout.spec.ts \
+  -g 'the main shell uses FHS' --project=chromium --workers=1)
+(cd apps/browser-demos && npx playwright test test/shared-desktop-startup.spec.ts \
+  --project=chromium --workers=1)
+```
 
 ## Reproduction
 
