@@ -64,6 +64,9 @@ export function deviceOf(userAgent: string, maxTouchPoints: number): "mobile" | 
     ? "mobile" : "desktop";
 }
 
+/** Spaces are served under space.fast; spacefast.com is the service itself. */
+const SPACEFAST_DOMAINS = ["space.fast", "spacefast.com"] as const;
+
 /**
  * Known referring sites, each matched by hostname or any subdomain of one.
  * A blog's subdomain (jane.wordpress.com) reduces to its host's value, so a
@@ -72,7 +75,7 @@ export function deviceOf(userAgent: string, maxTouchPoints: number): "mobile" | 
  */
 export const REFERRER_SITES: readonly (readonly [string, readonly string[]])[] = [
   ["github", ["github.com", "github.io", "githubusercontent.com"]],
-  ["spacefast", ["spacefast.com"]],
+  ["spacefast", SPACEFAST_DOMAINS],
   // Blog hosts.
   ["wordpress_com", ["wordpress.com", "wp.com"]],
   ["wordpress_org", ["wordpress.org"]],
@@ -201,8 +204,8 @@ export function templateValue(productId: string | null | undefined): string | un
 
 /**
  * Where a custom root image came from, never its address. GitHub covers
- * repositories, raw files, gists and Pages; Spacefast covers Spaces served
- * under spacefast.com.
+ * repositories, raw files, gists and Pages; Spacefast covers Spaces, which
+ * are served under space.fast, and spacefast.com itself.
  */
 export function customImageLocation(vfsUrl: string, pageOrigin: string): "same_origin" | "github" | "spacefast" | "other_https" | "other" {
   let url: URL;
@@ -211,7 +214,7 @@ export function customImageLocation(vfsUrl: string, pageOrigin: string): "same_o
   const host = url.hostname.toLowerCase();
   if (host === "github.com" || host.endsWith(".github.com") || host === "raw.githubusercontent.com" ||
       host.endsWith(".githubusercontent.com") || host.endsWith(".github.io")) return "github";
-  if (host === "spacefast.com" || host.endsWith(".spacefast.com")) return "spacefast";
+  if (SPACEFAST_DOMAINS.some(domain => host === domain || host.endsWith(`.${domain}`))) return "spacefast";
   return url.protocol === "https:" ? "other_https" : "other";
 }
 

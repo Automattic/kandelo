@@ -59,7 +59,8 @@ test("referrers reduce to a named site or other, never a hostname", () => {
   assert.equal(referrerSource("https://gist.github.com/me/abc", origin), "github");
   assert.equal(referrerSource("https://jane.wordpress.com/2026/12/post/", origin), "wordpress_com");
   assert.equal(referrerSource("https://jane.substack.com/p/x", origin), "substack");
-  assert.equal(referrerSource("https://jane.spacefast.com/", origin), "spacefast");
+  assert.equal(referrerSource("https://jane.space.fast/", origin), "spacefast");
+  assert.equal(referrerSource("https://my.spacefast.com/team/space", origin), "spacefast");
   assert.equal(referrerSource("https://t.co/abc", origin), "x");
   assert.equal(referrerSource("https://l.facebook.com/l.php?u=x", origin), "facebook");
   assert.equal(referrerSource("https://www.google.co.uk/", origin), "search");
@@ -91,7 +92,9 @@ test("templates and custom image locations never carry an address", () => {
   assert.equal(customImageLocation("https://me.github.io/a.vfs", origin), "github");
   assert.equal(customImageLocation("https://gist.github.com/me/0123abcd/raw/a.vfs", origin), "github");
   assert.equal(customImageLocation("https://gist.githubusercontent.com/me/0123abcd/raw/a.vfs", origin), "github");
+  assert.equal(customImageLocation("https://my-images.space.fast/a.vfs", origin), "spacefast");
   assert.equal(customImageLocation("https://my-images.spacefast.com/a.vfs", origin), "spacefast");
+  assert.equal(customImageLocation("https://space.fast.evil.example/a.vfs", origin), "other_https");
   assert.equal(customImageLocation("https://spacefast.com.evil.example/a.vfs", origin), "other_https");
   assert.equal(customImageLocation("https://cdn.example.net/a.vfs", origin), "other_https");
   assert.equal(customImageLocation("http://cdn.example.net/a.vfs", origin), "other");
