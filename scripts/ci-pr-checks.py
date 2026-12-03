@@ -33,6 +33,7 @@ CHECK_NAMES = {
     "shell-syntax": "Check package script syntax",
     "workflow": "Lint GitHub Actions workflows",
 }
+MAX_PATH_EXAMPLES = 5
 
 
 def git(*args):
@@ -51,6 +52,7 @@ def changed_paths(base, head):
 
 def select(paths):
     tasks = set()
+    matched_paths = {}
     unmatched = []
     registry = ROOT / "packages/registry"
     matcher = runpy.run_path(str(ROOT / MATCHER))
@@ -96,6 +98,8 @@ def select(paths):
                 selected.add(("shell-syntax", path))
         if not selected and not path.endswith(".md") and not path.startswith("docs/"):
             unmatched.append(path)
+        for lane in {lane for lane, _ in selected}:
+            matched_paths.setdefault(lane, []).append(path)
         tasks.update(selected)
     if ("rust", "") in tasks:
         tasks = {task for task in tasks if task[0] != "rust" or not task[1]}
@@ -108,7 +112,37 @@ def select(paths):
             "name": CHECK_NAMES[lane],
             "arguments": [arg for key, arg in sorted(tasks) if key == lane and arg],
         })
-    return matrix, unmatched
+    return matrix, matched_paths, unmatched
+
+
+def report_paths(paths, limit=None):
+    # Quote filenames as data. Escape the legacy runner command prefix for
+    # the job log and keep newlines and Markdown fences inside the strings.
+    lines = [
+        json.dumps(path).replace("##[", r"##\u005b")
+        for path in sorted(paths)[:limit]
+    ]
+    if len(lines) < len(paths):
+        lines.append(f"... and {len(paths) - len(lines)} more")
+    return "\n".join(["```text", *lines, "```"])
+
+
+def selection_report(matrix, matched_paths, unmatched):
+    sections = ["### PR checks selected"]
+    for item in matrix:
+        matching = matched_paths[item["check"]]
+        sections.append(f"**{item['name']}** · Matching changed paths ({len(matching)})")
+        sections.append(report_paths(matching, MAX_PATH_EXAMPLES))
+    if not matrix:
+        sections.append("Whitespace check only.")
+    skipped = [name for lane, name in CHECK_NAMES.items() if lane not in matched_paths]
+    if skipped:
+        sections.append("### Skipped checks had no eligible changed paths")
+        sections.append("\n".join(f"- {name}" for name in skipped))
+    if unmatched:
+        sections.append(f"### Changed paths without a targeted check ({len(unmatched)})")
+        sections.append(report_paths(unmatched))
+    return "\n\n".join(sections)
 
 
 def main():
@@ -117,25 +151,17 @@ def main():
     subprocess.run(
         ["git", "diff", "--check", common, head], cwd=ROOT, check=True,
     )
-    matrix, unmatched = select(paths)
+    matrix, matched_paths, unmatched = select(paths)
     print(json.dumps({"include": matrix}))
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a") as out:
             print(f"has_checks={str(bool(matrix)).lower()}", file=out)
             print(f"matrix={json.dumps({'include': matrix})}", file=out)
+    report = selection_report(matrix, matched_paths, unmatched)
+    print(report, file=sys.stderr)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a") as out:
-            print("### PR checks selected", file=out)
-            for item in matrix:
-                print(f"- {item['name']}", file=out)
-            if not matrix:
-                print("Whitespace check only.", file=out)
-            if unmatched:
-                print("\nPaths without a targeted check. Review these for missing coverage:", file=out)
-                print("\n```text", file=out)
-                for path in unmatched:
-                    print(json.dumps(path), file=out)
-                print("```", file=out)
+            print(report, file=out)
 
 
 if __name__ == "__main__":

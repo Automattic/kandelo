@@ -58,9 +58,10 @@ the check automatically.
 
 The Targeted PR checks workflow runs on pull requests into `develop`. It
 uses the full diff against the PR merge base to pick fast checks and runs
-them on GitHub's PR merge commit. It reports the selected lanes and any
-unmapped paths. Documentation edits outside the published guide get a
-whitespace check. A shared input can select several affected lanes.
+them on GitHub's PR merge commit. The selection job reports why checks
+ran or were skipped, with matching path examples and any unmapped paths.
+Documentation edits outside the published guide get a whitespace check.
+A shared input can select several affected lanes.
 
 The initial lanes cover published docs, workflow and classifier changes,
 selected Rust crates and ABI inputs, host types, browser unit tests, SDK
