@@ -2487,16 +2487,27 @@ on both hosts:
 | `fork`/`vfork` | the parent's module; a fork never compiles |
 | `clone` | `threadModule(programBytes, patchWasmForThread)` |
 
-**Identity is the exact bytes.** The key is the SHA-256 digest and byte
-length of the bytes being launched, plus the variant (`program` or `thread`),
-never a path. Exec and spawn read the target's current bytes from the kernel
-for every launch, so a file rewritten in place hashes differently at its next
-exec and can never run a module compiled from older contents. The thread
-variant is keyed on the *program's* digest; `patchWasmForThread` is a pure
-function of those bytes. When the patch leaves the bytes unchanged (a module
-without a start section), the thread module is the program module itself.
+**Identity is the exact bytes.** The optional
+`kernel_exec_target_content_identity` export describes the complete read.
+For a verified archive member, the kernel derives a portable key from the
+archive SHA-256, decoder method, compressed data offset and length, and
+decoded length. The key uses a versioned domain and is independent of the
+URL, inode, and filesystem format. A raw Zstandard asset starts at offset
+zero. The kernel returns a key only when all observed bytes came from the
+same authenticated extent. Compiling the same bytes from an unrelated
+source may yield a separate cache entry.
 
-**Admission is never skipped.** The cache replaces only the compile step.
+Other executables use their Wasm SHA-256 and byte length. For a kernel-owned
+file the host can reuse that digest while its file version remains current.
+Writes and truncations retire the version. The cache keys the program and
+thread variants separately. The thread variant uses the original program
+identity because `patchWasmForThread` is a pure function of those bytes.
+When the patch leaves the bytes unchanged, the thread module is the program
+module itself.
+
+**Admission is never skipped.** Exec and spawn read the current target on
+each launch. The cache reuses compilation and recognizes verified archive
+extents and unchanged file versions.
 The ABI marker and artifact-policy checks still run on every launch's bytes
 before the lookup, exec permission and set-ID policy are still decided by the
 kernel's prepared target, and the process worker still re-runs the artifact
@@ -2522,12 +2533,12 @@ coreutils 10–13 times with weak references only, and once with the window
 (Node 24, measured). The bound keeps the retained code small next to the
 2 GiB SpiderMonkey arena; the timer never keeps a Node kernel worker alive.
 
-**Cost.** Each spawn or exec hashes its target bytes with WebCrypto SHA-256
-in the kernel worker. A thread lookup reuses the digest recorded for the
-process's own bytes buffer. The kernel worker also sends that digest to
-process and thread workers as the fork template ID of the original program.
-Those workers can use it without hashing their copies of the executable.
-Hashing 78 MB took 33–42 ms on Node 24, and
+**Cost.** A verified archive launch hashes only the small identity record
+for cache and fork-template lookup. The kernel still verifies the archive
+and its reads. The host hashes other unfamiliar target bytes with WebCrypto
+SHA-256 and retains up to 128 file-version digests per kernel instance.
+Process and thread workers receive the original program's template ID from
+that lookup. In earlier measurements, hashing 78 MB took 33–42 ms on Node 24, and
 34 ms in Chromium and 53 ms in WebKit inside a dedicated worker. That is less
 than the JavaScript byte-by-byte comparison it replaced on the spawn path
 (67–294 ms, 68 ms and 59 ms for the same bytes).

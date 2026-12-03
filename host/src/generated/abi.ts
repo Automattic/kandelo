@@ -952,6 +952,7 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_clipboard_guest_read",
   "kernel_clipboard_offer",
   "kernel_clipboard_stage",
+  "kernel_exec_target_content_identity",
   "kernel_group_completion",
   "kernel_group_exec_control",
   "kernel_group_exec_target_bind_image",

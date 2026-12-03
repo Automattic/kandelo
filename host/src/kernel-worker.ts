@@ -171,7 +171,7 @@ import {
   type ExchangeRangeRequester,
   type ExchangeWorkerRequest,
 } from "./exchange-host";
-import { WasmModuleCache } from "./wasm-module-cache";
+import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
 import {
   BoundedHttpResponseChunks,
   buildRawHttpRequest,
@@ -12227,6 +12227,52 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("kernel exec target size");
     }
     return result;
+  }
+
+  execTargetContentIdentity(ownerPid: number, target: number): KernelExecContentIdentity | undefined {
+    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+    const region = this.#requireMainScratchRegion();
+    let identity: KernelExecContentIdentity | undefined;
+    let result = 0;
+    this.#runImmediateKernelEntry(
+      `kernel exec target content identity pid=${ownerPid} target=${target}`,
+      (entry) => {
+        const name = "kernel_exec_target_content_identity";
+        if (typeof entry.instance.exports[name] !== "function") return undefined;
+        const previousPid = this.currentHandlePid;
+        this.currentHandlePid = ownerPid;
+        try {
+          region.withLease((lease) => {
+            result = this.#invokeEntryScratchExport(entry, lease, name, [
+              ownerPid, target, lease.exportPointer(0, 32), 32,
+            ]);
+            if (result <= 0) return;
+            if (result === 32) {
+              identity = { archiveKey: lease.copyOut(0, 32) };
+              return;
+            }
+            // The installed instance scopes versions across gate turns.
+            const kernel = this.#kernelInstance;
+            if (result === 8 && kernel !== null) {
+              const bytes = lease.copyOut(0, 8);
+              const version = new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
+              if (version !== 0n) {
+                identity = { kernel, version };
+                return;
+              }
+            }
+            result = -EIO;
+          });
+        } finally {
+          this.currentHandlePid = previousPid;
+        }
+        return undefined;
+      },
+    );
+    if (result < 0) {
+      throw new PreparedExecTargetError("prepared exec target content identity failed", result >= -4095 ? -result : EIO);
+    }
+    return identity;
   }
 
   execTargetRead(
@@ -25408,6 +25454,7 @@ export class CentralizedKernelWorker {
       execTargetRead: (owner, target, offset, bytes) => this.execTargetRead(owner, target, offset, bytes),
       execTargetCancel: (owner, target) => this.execTargetCancel(owner, target),
       execTargetAdmit: (owner, target, abi) => this.execTargetAdmit(owner, target, abi, initialGroup),
+      execTargetContentIdentity: (owner, target) => this.execTargetContentIdentity(owner, target),
       deferredFetchSettled: () => this.deferredFetchSettled(),
     };
   }
@@ -25438,7 +25485,7 @@ export class CentralizedKernelWorker {
       prepareInitialTarget: () => this.execTargetPrepare(pid, pid, AT_FDCWD, path, 0),
       prepareInterpreterTarget: (interpreter) => this.execTargetPrepare(pid, pid, AT_FDCWD, interpreter, 0),
       commitTarget: (target, size, consumed) => this.kernelInitialExecCommit(pid, target, size, consumed),
-      compileModule: (bytes) => this.wasmModules.programModule(bytes),
+      compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
     }, async (request) => {
       assertInitialExecutionBackend(requestedBackend, WebAssembly.Module.customSections(request.targetModule, MEMORY_GROUP_SECTION).length > 0, initialGroup !== undefined);
       const metadata = this.validateExecMetadata(request.argv, request.envp, detectPtrWidth(request.targetBytes));
@@ -25482,7 +25529,7 @@ export class CentralizedKernelWorker {
             expectedSize,
             markTargetConsumed,
           ),
-        compileModule: (bytes) => this.wasmModules.programModule(bytes),
+        compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
       }, async (request) => ({
         // onSpawn owns no replacement image before commit. If a future host
         // adds staged resources, they must remain bounded to this hook.
@@ -25563,7 +25610,7 @@ export class CentralizedKernelWorker {
             expectedMemory,
             expectedCaller,
           ),
-        compileModule: (bytes) => this.wasmModules.programModule(bytes),
+        compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
         prepareImage: grouped ? (target, bytes, prepare) => this.#prepareMemoryGroupProgram(pid, target, bytes, prepare, registration.grouped!.receipt.group) : undefined,
         prepareBackend: grouped ? (target, bytes) => this.#prepareGroupedExecBackend(expectedCaller, target, bytes) : undefined,
       }, callback);

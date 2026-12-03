@@ -286,6 +286,7 @@ struct Inode {
     map_pins: u32,
     /// Bumped by every content mutation (see [`content_generation`]).
     content_gen: u64,
+    exec_content_id: Option<core::num::NonZeroU64>,
     /// Extended attributes, by full name (`user.mime_type`). Only the
     /// exchange mount stores any; which names a caller may read or change is
     /// the exchange layer's decision, not this store's.
@@ -325,6 +326,7 @@ impl Inode {
             open_count: 0,
             map_pins: 0,
             content_gen: 0,
+            exec_content_id: None,
             xattrs: BTreeMap::new(),
             frozen: false,
             st_dev,
@@ -342,6 +344,7 @@ impl Inode {
     /// content mutation: write, truncate), and advance the content generation.
     fn touch_modified(&mut self) {
         self.content_gen = self.content_gen.wrapping_add(1);
+        self.exec_content_id = None;
         let (sec, nsec) = now();
         self.mtime_sec = sec;
         self.mtime_nsec = nsec;
@@ -1562,6 +1565,20 @@ pub fn unpin_mapping(handle: i64) -> bool {
 pub fn content_generation(handle: i64) -> Result<u64, Errno> {
     let idx = file_handle_to_inode(handle)?;
     TMPFS.with(|state| Ok(state.get(idx).ok_or(Errno::EBADF)?.content_gen))
+}
+
+pub(crate) fn exec_content_id(handle: i64) -> Option<core::num::NonZeroU64> {
+    let index = file_handle_to_inode(handle).ok()?;
+    TMPFS.with(|state| {
+        let inode = state.get_mut(index)?;
+        if !matches!(inode.kind, InodeKind::Regular(_)) || inode.group_storage.is_some() {
+            return None;
+        }
+        if inode.exec_content_id.is_none() {
+            inode.exec_content_id = crate::exec_target::allocate_exec_content_id();
+        }
+        inode.exec_content_id
+    })
 }
 
 /// Whether a tmpfs handle still names a live backing (trust-boundary check).

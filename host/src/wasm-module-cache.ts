@@ -10,12 +10,10 @@
  * compiles a given program once and posts that one module to every process
  * and thread worker that runs the same bytes.
  *
- * Identity is the exact bytes: a SHA-256 digest plus the byte length, never a
- * path. A file rewritten in place hashes differently at its next exec, so it
- * can never run a module compiled from older contents. The cache only
- * replaces the compile step; callers keep running every admission check
- * (ABI marker, artifact policy, exec permission, fork-instrumentation
- * validation) on the bytes of each launch, hit or miss.
+ * A verified archive extent identifies its decoded bytes directly. Other
+ * inputs use the SHA-256 digest and byte length. Rewriting a file retires its
+ * kernel version, so its next exec cannot reuse an older module's identity.
+ * Callers run ABI, artifact, permission, and fork validation on each launch.
  *
  * Lifetime. The cache holds no module alive by itself beyond the bounded
  * retention window below. Each entry is a `WeakRef`: the strong references
@@ -97,11 +95,28 @@ export interface WasmModuleCacheOptions {
 }
 
 interface ContentIdentity {
-  /** `<byte length>:<sha-256 hex>` of the exact bytes. */
+  /** The digest of the Wasm, or the key of its verified archive extent. */
   readonly id: string;
   readonly byteLength: number;
-  readonly digest: ArrayBuffer;
+  readonly templateId: ArrayBuffer;
 }
+
+interface FileContentIdentity {
+  readonly byteLength: number;
+  readonly identity: Promise<ContentIdentity>;
+}
+
+interface KernelFileVersion {
+  readonly kernel: WebAssembly.Instance;
+  readonly version: bigint;
+}
+
+/** A proof issued by the kernel for the complete prepared executable read. */
+export type KernelExecContentIdentity =
+  | KernelFileVersion
+  | { readonly archiveKey: Uint8Array };
+
+const FILE_DIGEST_LIMIT = 128;
 
 interface WeakEntry {
   readonly ref: WeakRef<WebAssembly.Module>;
@@ -154,12 +169,14 @@ export class WasmModuleCache {
   readonly #entries = new Map<string, WeakEntry>();
   readonly #inflight = new Map<string, Promise<WebAssembly.Module>>();
   /**
-   * Digests of byte buffers this cache already hashed, by buffer identity.
+   * Identities of buffers already hashed or proved by the kernel.
    * A process record keeps the exact `ArrayBuffer` its module was looked up
    * with, and admitted program bytes are never written afterwards, so a
    * later thread-variant lookup for that process need not hash them again.
    */
   readonly #identities = new WeakMap<ArrayBuffer, ContentIdentity>();
+  /** Digests for kernel-attested file versions. Entries retain no Wasm bytes. */
+  #fileIdentities = new WeakMap<WebAssembly.Instance, Map<bigint, FileContentIdentity>>();
   readonly #retained = new Map<string, RetainedEntry>();
   #retainedBytes = 0;
   #sweepTimer: ReturnType<typeof setTimeout> | null = null;
@@ -196,8 +213,8 @@ export class WasmModuleCache {
    * `WebAssembly.CompileError`) when the bytes do not compile; failures are
    * never cached.
    */
-  async programModule(bytes: ArrayBuffer): Promise<WebAssembly.Module> {
-    const identity = await this.#identify(bytes);
+  async programModule(bytes: ArrayBuffer, proof?: KernelExecContentIdentity): Promise<WebAssembly.Module> {
+    const identity = await this.#identify(bytes, proof);
     return this.#getOrCompile(
       "program",
       identity,
@@ -209,8 +226,8 @@ export class WasmModuleCache {
   programTemplateId(bytes: ArrayBuffer): Uint8Array | undefined {
     const identity = this.#identities.get(bytes);
     if (identity?.byteLength !== bytes.byteLength) return undefined;
-    // The init message gets its own copy, so it cannot change the cached digest.
-    return new Uint8Array(identity.digest.slice(0));
+    // The init message gets its own copy of the cached template ID.
+    return new Uint8Array(identity.templateId.slice(0));
   }
 
   /**
@@ -255,27 +272,64 @@ export class WasmModuleCache {
   clear(): void {
     this.#entries.clear();
     this.#inflight.clear();
+    this.#fileIdentities = new WeakMap();
     this.#retained.clear();
     this.#retainedBytes = 0;
     this.#cancelSweep();
   }
 
-  async #identify(bytes: ArrayBuffer): Promise<ContentIdentity> {
+  async #identify(bytes: ArrayBuffer, proof?: KernelExecContentIdentity): Promise<ContentIdentity> {
     const known = this.#identities.get(bytes);
     if (known && known.byteLength === bytes.byteLength) return known;
+    let identity: ContentIdentity;
+    if (proof && "archiveKey" in proof) {
+      const templateId = proof.archiveKey.slice().buffer;
+      const byteLength = bytes.byteLength;
+      identity = { id: `archive:${byteLength}:${toHex(templateId)}`, byteLength, templateId };
+    } else {
+      identity = await (proof ? this.#identifyFileContent(bytes, proof) : this.#hash(bytes));
+    }
+    this.#identities.set(bytes, identity);
+    return identity;
+  }
+
+  #identifyFileContent(bytes: ArrayBuffer, { kernel, version }: KernelFileVersion): Promise<ContentIdentity> {
+    let versions = this.#fileIdentities.get(kernel);
+    if (!versions) {
+      versions = new Map();
+      this.#fileIdentities.set(kernel, versions);
+    }
+    const known = versions.get(version);
+    if (known) {
+      if (known.byteLength !== bytes.byteLength) return this.#hash(bytes);
+      versions.delete(version);
+      versions.set(version, known);
+      return known.identity;
+    }
+    const entry = { byteLength: bytes.byteLength, identity: this.#hash(bytes) };
+    versions.set(version, entry);
+    if (versions.size > FILE_DIGEST_LIMIT) {
+      const oldest = versions.keys().next();
+      if (!oldest.done) versions.delete(oldest.value);
+    }
+    void entry.identity.catch(() => {
+      if (versions.get(version) === entry) versions.delete(version);
+    });
+    return entry.identity;
+  }
+
+  async #hash(bytes: ArrayBuffer): Promise<ContentIdentity> {
     const byteLength = bytes.byteLength;
     const start = this.#now();
     const digest = await this.#digest(bytes);
     this.#stats.digests += 1;
     this.#stats.digestMs += this.#now() - start;
     this.#stats.digestedBytes += byteLength;
-    const identity: ContentIdentity = {
+    return {
       id: `${byteLength}:${toHex(digest)}`,
       byteLength,
-      digest,
+      templateId: digest,
     };
-    this.#identities.set(bytes, identity);
-    return identity;
   }
 
   #getOrCompile(

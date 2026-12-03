@@ -86,6 +86,18 @@ function delta(
 }
 
 describe.skipIf(!available)("compiled-module sharing on the Node host", () => {
+  it("reuses the digest when reopening an unchanged executable by path", async () => {
+    await withShellHost(async (host, output) => {
+      expect(await bash(host, "echo first"), output()).toBe(0);
+      const first = await host.getWasmModuleCacheStats();
+      expect(await bash(host, "echo second"), output()).toBe(0);
+      const second = await host.getWasmModuleCacheStats();
+      expect(output()).toMatch(/^first\nsecond$/m);
+      expect(second.digests).toBe(first.digests);
+      expect(delta(second, first)).toEqual({ compiles: 0, reused: 1, failures: 0 });
+    });
+  }, 120_000);
+
   it("compiles one binary once across sequential exec, concurrent exec and fork", async () => {
     await withShellHost(async (host, output) => {
       const start = await host.getWasmModuleCacheStats();

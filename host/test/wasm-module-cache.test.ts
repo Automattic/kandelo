@@ -59,6 +59,42 @@ describe("WasmModuleCache", () => {
     expect(cache.stats().compiles).toBe(2);
   });
 
+  it("shares one digest across launches of a kernel-attested file version", async () => {
+    const cache = new WasmModuleCache();
+    const kernelModule = await WebAssembly.compile(moduleBytes("kernel"));
+    const kernel = new WebAssembly.Instance(kernelModule);
+    const version = { kernel, version: 1n };
+    const bytes = moduleBytes("a");
+    const reopened = copy(bytes);
+    const [first, second] = await Promise.all([
+      cache.programModule(bytes, version),
+      cache.programModule(reopened, version),
+    ]);
+    expect(second).toBe(first);
+    expect(cache.programTemplateId(reopened)).toEqual(cache.programTemplateId(bytes));
+    expect(cache.stats().digests).toBe(1);
+
+    const rewritten = await cache.programModule(moduleBytes("b"), { kernel, version: 2n });
+    expect(rewritten).not.toBe(first);
+    const otherKernel = new WebAssembly.Instance(kernelModule);
+    const otherFile = await cache.programModule(moduleBytes("c"), { kernel: otherKernel, version: 1n });
+    expect(otherFile).not.toBe(first);
+    expect(cache.stats()).toMatchObject({ compiles: 3, digests: 3 });
+  });
+
+  it("uses a verified archive key for compilation and fork setup without hashing the Wasm", async () => {
+    const cache = new WasmModuleCache();
+    const bytes = moduleBytes("a");
+    const reopened = copy(bytes);
+    const archiveKey = new Uint8Array(32).fill(1);
+    const module = await cache.programModule(bytes, { archiveKey });
+    expect(await cache.programModule(reopened, { archiveKey: archiveKey.slice() })).toBe(module);
+    expect(cache.programTemplateId(reopened)).toEqual(archiveKey);
+    expect(await cache.programModule(moduleBytes("b"), { archiveKey: new Uint8Array(32).fill(2) }))
+      .not.toBe(module);
+    expect(cache.stats()).toMatchObject({ digests: 0, compiles: 2, hits: 1 });
+  });
+
   it("returns a copy of the fork template ID for the exact identified buffer", async () => {
     const cache = new WasmModuleCache();
     const bytes = moduleBytes("original");

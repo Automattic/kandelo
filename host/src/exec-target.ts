@@ -7,6 +7,7 @@ import {
 import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
+import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
 const EAGAIN = 11;
 const EFBIG = 27;
@@ -50,6 +51,8 @@ export interface PreparedExecKernel {
   ): number;
   execTargetCancel(ownerPid: number, target: number): number;
   execTargetAdmit(ownerPid: number, target: number, expectedAbi: number): ExecTargetAdmission;
+  /** Attest the exact fully observed bytes of a kernel-owned file version. */
+  execTargetContentIdentity?(ownerPid: number, target: number): KernelExecContentIdentity | undefined;
   /** The next settlement of a deferred fetch in flight, or `null` when none
    *  is; see `CentralizedKernelWorker.deferredFetchSettled`. Optional: a
    *  kernel without a deferred pipe never returns EAGAIN for one. */
@@ -287,6 +290,7 @@ export interface PreparedExecLaunchOptions {
 
 export type CompileWasmModule = (
   bytes: ArrayBuffer,
+  identity?: KernelExecContentIdentity,
 ) => Promise<WebAssembly.Module>;
 
 /** Decode the record `kernel_exec_target_admit` writes. */
@@ -401,11 +405,14 @@ export async function launchPreparedExecTarget(
       );
     }
 
-    // Every admission check above ran on these exact bytes; the cache only
-    // replaces the compile step, never the checks.
+    // All admission checks still run on these bytes. The kernel can attest
+    // their verified archive extent or identify a previously hashed version.
     let targetModule: WebAssembly.Module;
     try {
-      targetModule = await options.compileModule(targetBytes);
+      const identity = options.kernel.execTargetContentIdentity
+        ? await retryKernelEntryResult(() => options.kernel.execTargetContentIdentity!(options.ownerPid, target))
+        : undefined;
+      targetModule = await options.compileModule(targetBytes, identity);
     } catch (cause) {
       if (cause instanceof WebAssembly.CompileError) {
         throw new PreparedExecTargetError(

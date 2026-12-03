@@ -220,9 +220,14 @@ fn member_data_range(data: &[u8], e: &ZipEntry) -> Result<(usize, usize), Errno>
 /// verbatim. Method 8 (deflate) raw-inflates via `miniz_oxide` and requires
 /// the decompressed length to match the declared `uncompressed_size`.
 pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> {
+    extract_with_offset(data, e).map(|(decoded, _)| decoded)
+}
+
+/// Decode a member and return the start of the validated compressed extent.
+pub(crate) fn extract_with_offset(data: &[u8], e: &ZipEntry) -> Result<(alloc::vec::Vec<u8>, usize), Errno> {
     let (start, end) = member_data_range(data, e)?;
 
-    match e.method {
+    let decoded = match e.method {
         METHOD_STORE => {
             if e.compressed_size != e.uncompressed_size {
                 return Err(Errno::EINVAL);
@@ -251,7 +256,8 @@ pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> 
         }
         METHOD_ZSTD => crate::zstd::decompress(&data[start..end], e.uncompressed_size as usize),
         _ => Err(Errno::EINVAL),
-    }
+    }?;
+    Ok((decoded, start))
 }
 
 /// Mode bits shared with `host/src/generated/abi.ts` `FILE_MODES`.
