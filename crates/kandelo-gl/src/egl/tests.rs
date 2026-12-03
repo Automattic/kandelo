@@ -719,7 +719,7 @@ fn swap_pbuffer_submits_without_wait() {
 }
 
 #[test]
-fn lost_context_fails_swap_and_bind() {
+fn lost_context_fails_swap_and_binds_again() {
     diags();
     let mut e = Egl::init();
     let c = e.context();
@@ -731,10 +731,14 @@ fn lost_context_fails_swap_and_bind() {
     assert_eq!(e.drv.swap_buffers(&mut e.dev, DISPLAY, s), F);
     assert_eq!(error(), EGL_CONTEXT_LOST);
     let calls = e.dev.calls();
-    // Releasing a lost context succeeds; binding it again does not.
+    // Releasing a lost context succeeds, and so does binding it again, so
+    // its reset can be queried there (slice 7 J5; EGL 1.5 §3.7.3 keeps
+    // EGL_CONTEXT_LOST for power management events). A swap still fails.
     assert_eq!(e.release(), T);
-    assert_eq!(e.make_current(s, c), F);
+    assert_eq!(e.make_current(s, c), T);
+    assert_eq!(e.drv.swap_buffers(&mut e.dev, DISPLAY, s), F);
     assert_eq!(error(), EGL_CONTEXT_LOST);
+    assert_eq!(e.release(), T);
     assert_eq!(e.dev.calls(), calls, "a lost context submits nothing more");
     // It can still be destroyed.
     assert_eq!(e.drv.destroy_context(&mut e.dev, DISPLAY, c), T);

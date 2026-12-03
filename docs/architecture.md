@@ -10056,8 +10056,13 @@ executor faulted the context with `EPROTO` (found by dEQP's
 from the initialization probe, which are the expected boundary. `-EIO` from
 a submit or wait means the renderer lost the context: the driver writes
 `kandelo-gl: <call>: GPU context lost` once and marks the context lost.
-Later GL calls on it do nothing, and `eglSwapBuffers` and `eglMakeCurrent`
-fail with `EGL_CONTEXT_LOST`. Context creation maps `-ENOSPC` and `-ENOMEM`
+Later GL calls on it do nothing, and `eglSwapBuffers` fails with
+`EGL_CONTEXT_LOST`. `eglMakeCurrent` still binds it, with no kgpu call:
+a program learns of the reset from `glGetGraphicsResetStatus*` on the
+current context, and wlroots binds its context afresh at every render pass,
+so a refused bind would leave Sway black after a reset instead of making a
+new renderer (EGL 1.5 §3.7.3 keeps `EGL_CONTEXT_LOST` for power management
+events, which kgpu has none of). Context creation maps `-ENOSPC` and `-ENOMEM`
 to `EGL_BAD_ALLOC`, and `-EIO` or `-ENODEV` after initialization to
 `EGL_CONTEXT_LOST`. Any other errno is reported as a driver defect: context
 creation then fails with `EGL_BAD_ALLOC`, and any other call loses the

@@ -2511,6 +2511,45 @@ fn khr_robustness_after_loss() {
 }
 
 #[test]
+fn lost_context_binds_again_and_reports_its_reset() {
+    // Slice 7 J5: wlroots makes its renderer's context current with no
+    // surface at each render pass and releases it afterwards
+    // (render/egl.c `wlr_egl_make_current`, `wlr_egl_restore_context`), and
+    // learns of a reset only from glGetGraphicsResetStatusKHR inside the
+    // next pass (render/gles2/pass.c:312-318), on which Sway makes a new
+    // renderer. A lost context must therefore bind again, or the reset is
+    // never reported and the desktop stays black (seen on Firefox: one
+    // `eglMakeCurrent failed` per frame after the loss). EGL 1.5 §3.7.3
+    // keeps EGL_CONTEXT_LOST for a power management event; kgpu has none.
+    let mut g = current_with(&LOSE_ON_RESET);
+    let c = g.drv.get_current_context();
+    let s = g.drv.get_current_surface(egl::EGL_DRAW);
+    lose_at_finish(&mut g, -5, crate::kgpu::KGPU_RESET_INNOCENT);
+    diags();
+    assert_eq!(get_error(&mut g), GL_CONTEXT_LOST_KHR);
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1, "releasing a lost context");
+    let calls = g.dev.calls();
+    // Bound again, surfaceless as wlroots binds it: the reset is reported
+    // there, once, and the context stays lost.
+    assert_eq!(g.make_current(NO_HANDLE, c), 1);
+    assert_eq!(egl::thread::get_error(), egl::EGL_SUCCESS);
+    assert_eq!(graphics_reset_status(&mut g), GL_INNOCENT_CONTEXT_RESET_EXT);
+    assert_eq!(graphics_reset_status(&mut g), GL_NO_ERROR);
+    clear(&mut g, GL_COLOR_BUFFER_BIT);
+    assert_eq!(get_error(&mut g), GL_CONTEXT_LOST_KHR);
+    // With its surface too; a swap still fails as before.
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    assert_eq!(g.make_current(s, c), 1);
+    assert_eq!(g.drv.swap_buffers(&mut g.dev, DISPLAY, s), 0);
+    assert_eq!(egl::thread::get_error(), egl::EGL_CONTEXT_LOST);
+    assert_eq!(g.dev.calls(), calls, "binding a lost context makes no kgpu call");
+    assert!(diags().is_empty(), "the loss was reported once, at the wait");
+    // It is destroyed as any context is.
+    assert_eq!(g.make_current(NO_HANDLE, NO_HANDLE), 1);
+    assert_eq!(g.drv.destroy_context(&mut g.dev, DISPLAY, c), 1);
+}
+
+#[test]
 fn bgra_read_converts() {
     // GL_EXT_read_format_bgra: BGRA bytes and the two reversed packed
     // types, converted from the RGBA8 the executor reads, under the

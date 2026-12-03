@@ -38,8 +38,11 @@ pub struct Context {
     /// The config's key (`config::by_key`), or `None` for
     /// `EGL_NO_CONFIG_KHR`.
     pub(crate) config_id: Option<EGLint>,
-    /// Lost: every later submission is refused, and binding it fails with
-    /// `EGL_CONTEXT_LOST`.
+    /// Lost: every later submission is refused. It still binds: a program
+    /// learns of the reset from `glGetGraphicsResetStatus*` on the current
+    /// context, so binding must not fail (EGL 1.5 §3.7.3 keeps
+    /// `EGL_CONTEXT_LOST` for power management events; slice 7 J5, where
+    /// wlroots binds its context at every render pass).
     pub(crate) lost: bool,
     /// Marked by `eglDestroyContext` or `eglTerminate`.
     pub(crate) deleted: bool,
@@ -490,9 +493,9 @@ impl Driver {
         if c.thread.is_some_and(|t| t != me) {
             return Err(EGL_BAD_ACCESS);
         }
-        if c.lost {
-            return Err(EGL_CONTEXT_LOST);
-        }
+        // A lost context binds, so its reset can be queried (`lost`); it
+        // makes no kgpu call and claims no surface storage it cannot hold.
+        let lost = c.lost;
         let config_id = c.config_id;
         let previous = self.current();
         if previous.is_some_and(|p| p.context == context && p.surface == draw) {
@@ -535,6 +538,7 @@ impl Driver {
                     ));
                     return Err(EGL_BAD_MATCH);
                 }
+                Storage::None if lost => {}
                 Storage::None => {
                     if self.contexts[&context].storage_count >= MAX_SURFACES_PER_CONTEXT {
                         return Err(EGL_BAD_ALLOC);
@@ -614,7 +618,7 @@ impl Driver {
         if draw != NO_HANDLE {
             let s = self.surfaces.get_mut(&draw).expect("live");
             s.thread = Some(me);
-            if !s.is_window {
+            if !s.is_window && !(lost && s.storage == Storage::None) {
                 s.storage = Storage::In(context);
             }
         }
