@@ -9183,20 +9183,29 @@ fn classify_host_adapter(
                 .push(format!("removed host_adapter field {key:?}"));
             continue;
         };
-        if key == "optional_kernel_exports" {
-            classify_additive_array(
-                "host_adapter.optional_kernel_exports",
-                &old_obj[key],
-                new_value,
-                report,
-                |entry| {
-                    entry.as_str().map(ToOwned::to_owned).ok_or_else(|| {
-                        format!(
-                            "host_adapter.optional_kernel_exports entry must be a string: {entry}",
-                        )
-                    })
-                },
-            )?;
+        if matches!(
+            key.as_str(),
+            "required_kernel_exports" | "optional_kernel_exports"
+        ) {
+            let section = format!("host_adapter.{key}");
+            let export_name = |entry: &Value| {
+                entry
+                    .as_str()
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| format!("{section} entry must be a string: {entry}"))
+            };
+            if key == "required_kernel_exports" {
+                // Hosts look up exports by name, independent of snapshot order.
+                if keyed_array(&section, &old_obj[key], export_name)?
+                    != keyed_array(&section, new_value, export_name)?
+                {
+                    report
+                        .breaking
+                        .push(format!("changed host_adapter field {key:?}"));
+                }
+            } else {
+                classify_additive_array(&section, &old_obj[key], new_value, report, export_name)?;
+            }
         } else if key == "kernel_export_lifecycles" {
             classify_additive_array_by_name(
                 "host_adapter.kernel_export_lifecycles",
@@ -11432,6 +11441,21 @@ mod tests {
         assert_eq!(
             report.breaking,
             vec!["changed host_adapter field \"required_kernel_exports\""],
+        );
+    }
+
+    #[test]
+    fn reordering_required_host_adapter_exports_is_compatible() {
+        let mut old = base_snapshot();
+        old["host_adapter"]["required_kernel_exports"] = json!(["kernel_existing", "__abi_version"]);
+        let mut new = old.clone();
+        new["host_adapter"]["required_kernel_exports"] =
+            json!(["__abi_version", "kernel_existing"]);
+
+        let report = classify_compat_change(&old, &new).unwrap();
+        assert!(
+            report.breaking.is_empty() && report.additive.is_empty(),
+            "{report:?}"
         );
     }
 
