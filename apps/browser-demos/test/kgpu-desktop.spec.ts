@@ -16,11 +16,11 @@ import { kmsGeometry, kmsSurface, modePixels, modePixelToClient, sinkCanvas } fr
 import { typePhysicalText } from "./support/physical-typing";
 import { waitForSwayFootPrompt } from "./support/sway-foot-prompt";
 import { isLauncher, painted } from "./support/scummvm-paint";
+import { gpuWorkerSnapshot, installGpuWorkerProbe, nestedListed, realmGpuWorkers } from "./support/gpu-worker-probe";
 
 const controls = (page: Page) => page.locator(".kdemo-surface-controls").filter({ hasText: "flips" }).first();
 const presents = async (page: Page) => Number(await kmsSurface(page).getAttribute("data-kms-present-count") ?? 0);
 const owner = async (page: Page) => Number(await kmsSurface(page).getAttribute("data-kms-owner-pid") ?? 0);
-const gpuWorkers = (page: Page) => page.workers().filter(worker => /gpu-worker/.test(worker.url())).length;
 const OLD_STACK_REFUSAL = /old-stack GL is not served/;
 
 function differing(a: number[], b: number[]): number {
@@ -72,9 +72,20 @@ async function presentsOnKgpu(page: Page): Promise<void> {
 }
 
 /** Replace this computer with a new shell computer; the display machine's
- * GPU worker retires with it. */
-async function switchToShellRetiresGpuWorker(page: Page): Promise<void> {
-  const before = gpuWorkers(page);
+ * GPU worker retires with it. The GPU worker is nested in the kernel
+ * worker, which Playwright lists on Chromium and Firefox but not on WebKit
+ * (Task 3 review I4), so the retirement is read from the kernel realm's own
+ * reports (gpu-worker-probe.ts, as kandelo-memory-switch.spec.ts does): the
+ * desktop's realm made one GPU worker, terminated it, and then ended; where
+ * the engine lists nested workers, none is left either. Needs
+ * installGpuWorkerProbe before the machine boots. */
+async function switchToShellRetiresGpuWorker(page: Page, browserName: string): Promise<void> {
+  const during = await gpuWorkerSnapshot(page);
+  const desktopRealms = during.liveRealms.filter(id => (during.realms[id]?.created ?? 0) > 0);
+  expect(desktopRealms.length, JSON.stringify(during)).toBe(1);
+  expect(realmGpuWorkers(during), JSON.stringify(during)).toBe(1);
+  const listing = nestedListed(browserName);
+  if (listing) expect(during.listed, JSON.stringify(during)).toBe(1);
   if (await page.evaluate(() => document.pointerLockElement !== null)) await page.keyboard.press("Escape");
   const previousId = new URL(page.url()).searchParams.get("computer");
   await configureNewComputer(page, "shell");
@@ -83,15 +94,23 @@ async function switchToShellRetiresGpuWorker(page: Page): Promise<void> {
   await expect.poll(() => new URL(page.url()).searchParams.get("computer") !== previousId, { timeout: 240_000 }).toBe(true);
   await expect.poll(async () => (await currentComputerMetadata(page)).profileId, { timeout: 240_000 }).toBe("shell");
   await expect(page.locator(".kmprogress-card")).toHaveCount(0, { timeout: 240_000 });
-  // Playwright lists the page's dedicated workers; a GPU worker nested in
-  // the kernel worker may not be listed, so the check applies when one is.
-  test.info().annotations.push({ type: "gpu-workers", description: `${before} before the switch, ${gpuWorkers(page)} after` });
-  if (before > 0) await expect.poll(() => gpuWorkers(page), { timeout: 30_000 }).toBe(0);
+  await expect.poll(async () => {
+    const after = await gpuWorkerSnapshot(page);
+    return {
+      reports: desktopRealms.map(id => after.realms[id]),
+      realmLive: desktopRealms.some(id => after.liveRealms.includes(id)),
+      listed: listing ? after.listed : 0,
+    };
+  }, { timeout: 60_000 }).toEqual({ reports: [{ created: 1, terminated: 1 }], realmLive: false, listed: 0 });
+  test.info().annotations.push({ type: "gpu-worker-retirement", description: listing
+    ? "listed 1 -> 0; realm created 1, terminated 1, then ended"
+    : "realm created 1, terminated 1, then ended (nested workers not listed on this engine)" });
 }
 
-test("cage is a kgpu display machine: Foot draws, takes keys, and the switch retires the GPU worker", async ({ page }) => {
+test("cage is a kgpu display machine: Foot draws, takes keys, and the switch retires the GPU worker", async ({ page, browserName }) => {
   test.setTimeout(600_000);
   const seen = watch(page);
+  await installGpuWorkerProbe(page);
   await gotoMachine(page, "cage");
   await presentsOnKgpu(page);
   const canvas = sinkCanvas(page);
@@ -105,13 +124,14 @@ test("cage is a kgpu display machine: Foot draws, takes keys, and the switch ret
     return differing(before, await modePixels(page, canvas, 0, 0, Math.min(400, g.mode.width), Math.min(120, g.mode.height)));
   }, { timeout: 120_000, intervals: [2_000] }).toBeGreaterThan(50);
   expect((await syslog(page)) + seen.console.join("\n")).not.toMatch(OLD_STACK_REFUSAL);
-  await switchToShellRetiresGpuWorker(page);
+  await switchToShellRetiresGpuWorker(page, browserName);
   expect(seen.errors).toEqual([]);
 });
 
-test("sway is a kgpu display machine: two Foots tile, and a click aimed through the geometry focuses one", async ({ page }) => {
+test("sway is a kgpu display machine: two Foots tile, and a click aimed through the geometry focuses one", async ({ page, browserName }) => {
   test.setTimeout(900_000);
   const seen = watch(page);
+  await installGpuWorkerProbe(page);
   await gotoMachine(page, "sway");
   await presentsOnKgpu(page);
   const canvas = sinkCanvas(page);
@@ -144,7 +164,7 @@ test("sway is a kgpu display machine: two Foots tile, and a click aimed through 
   await page.mouse.click(at.x, at.y);
   await expect.poll(leftTitleFocused, { timeout: 30_000 }).toBe(true);
   expect((await syslog(page)) + seen.console.join("\n")).not.toMatch(OLD_STACK_REFUSAL);
-  await switchToShellRetiresGpuWorker(page);
+  await switchToShellRetiresGpuWorker(page, browserName);
   expect(seen.errors).toEqual([]);
 });
 
