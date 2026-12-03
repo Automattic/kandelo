@@ -734,6 +734,15 @@ export class GpuShell {
     if (!this.#pumping) this.#failRendererLost();
   }
 
+  /** A device run failed its error check (`GE_DEVICE_FAULT`). If the
+   * renderer is lost by then, the loss is the cause: a WebGL call made
+   * after the context was lost (before the browser dispatches its event,
+   * or after the specs' `loseContext`) fails like a refused call, and the
+   * report must name the loss, not a refused call (slice 7 Task 3, J5). */
+  #deviceFault(): Error {
+    return new Error(this.backend.isLost() ? RENDERER_LOST : DEVICE_FAULT);
+  }
+
   #failRendererLost(): void {
     if (this.#failed) return;
     this.#failed = true;
@@ -808,7 +817,7 @@ export class GpuShell {
     const started = performance.now();
     const written = exports.ge_vblank(timeUs, this.#displaySize[0], this.#displaySize[1], this.#frameOutstanding ? 0 : 1,
       this.#out, cap);
-    if (written >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
+    if (written >>> 0 === GE_DEVICE_FAULT) throw this.#deviceFault();
     if (written !== KGPU_COMPLETION_SIZE) throw new Error(`ge_vblank answered ${written}, expected one completion`);
     // A frame the presenter drew and took in this vblank goes to the sink
     // (Task 8b, ruling G2); the executor drew one only if the last was
@@ -909,7 +918,7 @@ export class GpuShell {
     if (!this.#rendererLost) {
       // End the pump's batch, then answer every batch already complete.
       // Wasm answers i32, so the executor's u32::MAX arrives as -1.
-      if (this.#exports!.ge_flush() >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
+      if (this.#exports!.ge_flush() >>> 0 === GE_DEVICE_FAULT) throw this.#deviceFault();
       this.#poll();
     }
     if (this.#completions.wakeConsumer()) doorbell = true;
@@ -948,7 +957,7 @@ export class GpuShell {
     const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
     for (;;) {
       const written = exports.ge_poll(this.#out, cap);
-      if (written >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
+      if (written >>> 0 === GE_DEVICE_FAULT) throw this.#deviceFault();
       if (written < 0 || written > cap || written % KGPU_COMPLETION_SIZE !== 0) {
         throw new Error(`ge_poll answered ${written}, expected whole completions`);
       }
@@ -975,7 +984,7 @@ export class GpuShell {
     const streamLength = kind === KGPU_SUBMISSION_SUBMIT && !this.#lost.has(context) ? this.#copyStream(record) : 0;
     const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
     const written = exports.ge_handle(this.#record, record.byteLength, this.#stream, streamLength, this.#out, cap);
-    if (written >>> 0 === GE_DEVICE_FAULT) throw new Error(DEVICE_FAULT);
+    if (written >>> 0 === GE_DEVICE_FAULT) throw this.#deviceFault();
     // Every completion the record decided, the record's own last; a
     // submit that ran may answer none (interface 4: never dropped), and a
     // display record answers none: the next vblank covers it (interface 7).

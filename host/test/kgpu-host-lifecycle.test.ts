@@ -1837,15 +1837,16 @@ describe("WebGL 2 backend error checks (ruling G4)", () => {
 });
 
 describe("Task 3 review fixes", () => {
-  const nullShell = async (exports: Record<string, unknown>) => {
+  const nullShell = async (exports: Record<string, unknown>, lost = false) => {
     const { GpuShell, SHELL_INTERFACE_VERSION } = await import("../src/kgpu/gpu-worker");
     const { createNullBackend } = await import("../src/kgpu/null-backend");
+    const backend = { ...createNullBackend(), isLost: () => lost };
     const failures: unknown[] = [];
     const shell = new GpuShell({
       type: "kandelo.kgpu.worker-init.v1", groupMemory: new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }),
       submissions: ByteRing.create().buffer, completions: ByteRing.create().buffer, port: new MessageChannel().port1,
       renderer: "null",
-    } as GpuWorkerInit, createNullBackend(), new WebAssembly.Memory({ initial: 1 }), error => failures.push(error));
+    } as GpuWorkerInit, backend, new WebAssembly.Memory({ initial: 1 }), error => failures.push(error));
     let next = 16;
     shell.attach({
       ge_version: () => 2, ge_interface: () => SHELL_INTERFACE_VERSION, ge_alloc: (n: number) => { const at = next; next += n; return at; },
@@ -1859,6 +1860,14 @@ describe("Task 3 review fixes", () => {
     const { shell, failures } = await nullShell({ ge_flush: () => -1 });
     shell.pump();
     expect(failures.map(String)).toEqual(["Error: kgpu device work refused a WebGL call"]);
+  });
+
+  it("a device fault on a lost renderer reports the loss (slice 7 J5)", async () => {
+    // A WebGL call made after the context was lost fails its error check
+    // like a refused call; the worker names the loss that caused it.
+    const { shell, failures } = await nullShell({ ge_flush: () => -1 }, true);
+    shell.pump();
+    expect(failures.map(String)).toEqual(["Error: WebGL context lost"]);
   });
 
   it("check_each_call_drains_to_a_device_fault (M4)", () => {
