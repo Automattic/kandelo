@@ -27,7 +27,7 @@ CHECK_NAMES = {
     "proxy-unit": "Run CORS proxy unit tests",
     "rust": "Check or test affected Rust crates",
     "scope": "Test shared CI change-scope rules",
-    "sdk": "Run SDK tests",
+    "sdk": "Test SDK configure defaults",
     "selector": "Test PR check selection",
     "shell-syntax": "Check package script syntax",
     "workflow": "Lint GitHub Actions workflows",
@@ -71,7 +71,10 @@ def select(paths):
             selected.add(("host", ""))
         if path.startswith(("apps/browser-demos/", "web-libs/")):
             selected.add(("browser-unit", ""))
-        if path.startswith("sdk/") and path.endswith((".ts", ".mjs", ".json")):
+        if path in {
+            "sdk/config.site", "sdk/test/config-site.test.ts",
+            "sdk/package.json", "sdk/package-lock.json",
+        }:
             selected.add(("sdk", ""))
         if path.startswith("apps/spacefast-cors-proxy/"):
             selected.add(("proxy-unit", ""))

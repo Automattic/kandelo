@@ -26,6 +26,11 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(selected, {"package-inputs": []})
         self.assertEqual(unmatched, ["unknown.txt"])
 
+    def test_sdk_check_only_uses_configure_inputs(self):
+        self.assertIn("sdk", checks("sdk/config.site")[0])
+        self.assertIn("sdk", checks("sdk/test/config-site.test.ts")[0])
+        self.assertNotIn("sdk", checks("sdk/test/integration.test.ts")[0])
+
     def test_workflow_checks_itself(self):
         path = ".github/workflows/targeted-pr-checks.yml"
         matrix, matched_paths, unmatched = selector["select"]([path])
@@ -45,7 +50,7 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("... and 1 more", report)
         self.assertNotIn("docs-site/page-5.md", report)
         self.assertIn("Skipped checks had no eligible changed paths\n\n", report)
-        self.assertIn("- Run SDK tests", report)
+        self.assertIn("- Test SDK configure defaults", report)
         self.assertIn('Changed paths without a targeted check (1)\n\n```text\n"unknown.txt"', report)
 
 

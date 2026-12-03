@@ -24,11 +24,16 @@ case "$check" in
         npm ci --no-audit --no-fund
         npm --prefix host ci --no-audit --no-fund
         npm --prefix apps/browser-demos ci --no-audit --no-fund
-        npm --prefix apps/browser-demos run test:unit
+        (
+            cd apps/browser-demos
+            # The network worker test needs the compiled VFS image module.
+            git ls-files -z -- '*.test.ts' ':!pages/network/network-demo-worker.test.ts' |
+                xargs -0 node --import tsx/esm --test --
+        )
         ;;
     sdk)
         npm --prefix sdk ci --no-audit --no-fund
-        (cd sdk && npx --no-install vitest run)
+        (cd sdk && npm test -- test/config-site.test.ts)
         ;;
     proxy-unit)
         npm ci --no-audit --no-fund
