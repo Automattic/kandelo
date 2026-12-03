@@ -174,13 +174,31 @@ describe("buildVirtualConnectorMode", () => {
       .toEqual({ w: 2176, h: 1226 });
   });
 
-  it("even-aligns and clamps to [640, 3840] x [480, 2160]", () => {
+  it("even-aligns and scales uniformly into [640, 3840] x [480, 2160]", () => {
     expect(modeDims(buildVirtualConnectorMode(1, { width: 1471, height: 1081 })))
       .toEqual({ w: 1470, h: 1080 });
+    // 16:10 under the minimum: the width needs x2 and the height x2.4; the
+    // larger factor applies to both axes, so the aspect holds.
     expect(modeDims(buildVirtualConnectorMode(1, { width: 320, height: 200 })))
-      .toEqual({ w: 640, h: 480 });
+      .toEqual({ w: 768, h: 480 });
+    // 2:1 over the maximum: scaled down until the width fits; the height
+    // stays inside the range, so the aspect holds.
     expect(modeDims(buildVirtualConnectorMode(1, { width: 10000, height: 5000 })))
-      .toEqual({ w: 3840, h: 2160 });
+      .toEqual({ w: 3840, h: 1920 });
+  });
+
+  it("keeps a small pane's aspect instead of clamping it to 4:3", () => {
+    // An 800x567 pane at the image's 150% asks for 533x378. Clamping each
+    // axis made that 640x480 (4:3), letterboxed inside the wider pane.
+    const mode = modeDims(buildVirtualConnectorMode(1, { width: 800 / 1.5, height: 567 / 1.5 }));
+    expect(mode).toEqual({ w: 676, h: 480 });
+    expect(Math.abs(mode.w / mode.h - 800 / 567)).toBeLessThan(0.01);
+  });
+
+  it("clamps per axis only for an aspect the range cannot hold", () => {
+    // 20:1 is wider than 3840:480; no uniform scale fits both bounds.
+    expect(modeDims(buildVirtualConnectorMode(1, { width: 2000, height: 100 })))
+      .toEqual({ w: 3840, h: 480 });
   });
 
   it("ignores degenerate display sizes", () => {

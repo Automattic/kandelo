@@ -3304,7 +3304,9 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
       host.attachKmsDisplay(makeCanvas());
       const ro = FakeResizeObserver.instances[0];
       fireResize(ro, 500, 320);
-      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 640, 480, mmFor(640, 480));
+      // 333x213 at 150% is under the 640x480 minimum: scaled up as a whole,
+      // keeping the pane's aspect (connectorModeSize).
+      expect(kernel.kmsSetDisplaySize).toHaveBeenLastCalledWith(1, 750, 480, mmFor(750, 480));
       fireResize(ro, 0, 0);
       expect(kernel.kmsSetDisplaySize).toHaveBeenCalledTimes(1);
       fireResize(ro, 1439, 809);
@@ -3334,7 +3336,9 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
       host.setPresentation({ ...host.getPresentation(), displayScale: 2 });
       host.setKmsDisplayScale(null);
       report();
-      expect(host.getKmsDisplaySize()).toEqual({ width: 720, height: 480 });
+      // 720x405 is under the 480-line minimum: scaled up as a whole to keep
+      // the pane's 16:9 (connectorModeSize).
+      expect(host.getKmsDisplaySize()).toEqual({ width: 852, height: 480 });
     });
     expect(await sized).toEqual({ width: 960, height: 540 });
   });
@@ -3393,7 +3397,7 @@ describe("LiveKernelHost: KMS display size lifecycle", () => {
     [3840, 2052, 1280, 684],
     [2560, 1332, 1280, 666],
     [800, 600, 800, 600],
-    [480, 320, 640, 480],
+    [480, 320, 720, 480],
   ])("fits the maximum and connector minimum for %sx%s", (w, h, width, height) => {
     withFakeResizeObserver(() => {
       const host = new LiveKernelHost(); host.attachKernel(makeKmsKernel() as any);

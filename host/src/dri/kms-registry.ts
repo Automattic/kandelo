@@ -27,19 +27,31 @@ export type KmsViewport = { x: number; y: number; width: number; height: number 
 export type HostScanout = HostFb & { x: number; y: number; offset: number };
 
 /** The size the virtual connector advertises for a reported display size:
- *  even-aligned and clamped to the mode range, or the 1920x1080 default
- *  when the embedder reported nothing. Anything that sizes a drawing
- *  buffer to the advertised mode derives it here, so the buffer and the
- *  mode can never disagree by a pixel. */
+ *  scaled uniformly into the mode range, even-aligned, or the 1920x1080
+ *  default when the embedder reported nothing. Anything that sizes a
+ *  drawing buffer to the advertised mode derives it here, so the buffer
+ *  and the mode can never disagree by a pixel.
+ *
+ *  WHY uniform: the mode is what the pane shows. A pane smaller than the
+ *  640x480 minimum (for example 533x378 at a 150% image scale) is scaled
+ *  up as a whole until both axes meet the minimum, so the mode keeps the
+ *  pane's aspect and fills it. Clamping each axis on its own made such a
+ *  pane a 4:3 mode, which the browser then letterboxed inside the pane.
+ *  The same holds above the 3840x2160 maximum. Only an aspect the range
+ *  cannot hold at all (wider than 3840:480 or taller than 640:2160) is
+ *  clamped per axis as a last step. */
 export function connectorModeSize(
   display?: { width: number; height: number },
 ): { width: number; height: number } {
   if (!display || !(display.width >= 1) || !(display.height >= 1)) {
     return { width: 1920, height: 1080 };
   }
+  const up = Math.max(1, 640 / display.width, 480 / display.height);
+  const down = Math.min(1, 3840 / (display.width * up), 2160 / (display.height * up));
+  const scale = up * down;
   return {
-    width: Math.min(3840, Math.max(640, Math.round(display.width) & ~1)),
-    height: Math.min(2160, Math.max(480, Math.round(display.height) & ~1)),
+    width: Math.min(3840, Math.max(640, Math.round(display.width * scale) & ~1)),
+    height: Math.min(2160, Math.max(480, Math.round(display.height * scale) & ~1)),
   };
 }
 

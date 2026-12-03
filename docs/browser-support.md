@@ -3843,7 +3843,9 @@ This uses the CSS-reference grid without HiDPI supersampling, then fits
 that grid within the declared maximum while preserving aspect ratio within
 the connector's bounds. Width must be a whole number from 640 through
 3840 and height from 480 through 2160. A smaller pane keeps its reference
-size unless the 640×480 connector minimum applies. If `displayScale` is
+size unless it is under the 640×480 connector minimum; then it is scaled
+up as a whole until both axes meet the minimum, so the mode keeps the
+pane's aspect and fills the pane. If `displayScale` is
 also declared, that scale is applied before the maximum. The bounded
 monitor reports 96 reference DPI, and the chosen scanout, cursor and input
 coordinates all use the actual guest grid.
