@@ -16,6 +16,16 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Caller-sized getgroups capacity
+
+Host-adapter 45 forwards the caller's `getgroups` count unchanged. The host
+still lends at most `NGROUPS_MAX` entries, and Rust derives the same extent
+from the shared descriptor's result bound. Before, the host rewrote a larger
+count to `NGROUPS_MAX`, so a wasm32 `getgroups(-1, list)` (whose `int`
+arrives as a `size_t`) succeeded instead of failing with `EINVAL`. An older
+kernel would refuse the unclamped count, so rebuild the kernel and host
+together. Program ABI 56 and its digest are unchanged.
+
 ## Positioned root filesystem
 
 Host-adapter 42 publishes the address of a read-only, little-endian u64

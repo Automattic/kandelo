@@ -920,10 +920,50 @@ name, `Kandelo`, as the `uname(2)` sysname at run time.
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
 functions present in the Kandelo musl sysroot and extension functions that are
-absent from it. Keep package-specific runtime or semantic probe results in the
-package recipe, but add reusable sysroot availability facts to `config.site`
+absent from it. Add reusable sysroot availability facts to `config.site`
 instead of duplicating them across packages. An explicitly exported
 `CONFIG_SITE` overrides the SDK default.
+
+Run-test answers are measured, not written by hand. A run-test compiles a
+small program and runs it to learn how the target behaves, which a cross build
+cannot do, so Autoconf and gnulib fall back to guesses tuned for Linux and
+glibc. A wrong guess either hides a Kandelo bug (gnulib trusts a broken
+function) or swaps in a replacement built on Linux-only behavior. GNU
+`chmod -R` failed on every file and symlink for that reason: gnulib guessed
+that `fchmodat` was broken and used an emulation that needs Linux `O_PATH`
+symlink descriptors. `xtask autoconf-probes update` runs the configure
+scripts of the packages in `sdk/autoconf-probes.toml` with every test program
+executed on Kandelo itself (a booted kernel, the canonical rootfs, an
+unprivileged user, a fresh directory in tmpfs), and writes the answers into the
+generated block of `config.site`. A measured variable may appear only in that
+block, and package recipes must not export their own value for it.
+
+Run `scripts/autoconf-probes.sh check` after changing the kernel, libc or
+SDK. It measures again (both targets, about two hours, so run it under
+`scripts/agent-job`) and fails when the block no longer matches: either a
+regression, or a fix whose new answer should be reviewed and committed with
+`scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh measure
+PACKAGE` compares one package's answers with `config.site`. Add a package to
+the manifest when its configure script has run-tests the others lack. A
+manifest entry's `env` is configure's environment as the build script sets
+it; a value may name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the
+package's `depends_on`, which the tool resolves per target as a build does.
+A package is measured only on targets every such library lists in its
+`arches` (nano needs ncurses, built for wasm32 only), and its answers apply
+only there. A
+measured "no" is still the truth: gnulib then uses its replacement, and the
+underlying gap belongs in [POSIX status](posix-status.md) or a fix.
+
+Two kinds of variable stay out of the block. One measured only on some targets
+(gnulib skips the `calloc (0, n)` test on wasm32 because it replaces `calloc`
+there anyway) keeps a hand-written fallback below the block. One whose test
+changed between gnulib versions, so packages disagree on the same Kandelo, is
+listed under `version_dependent` in the manifest with the reason. A third kind
+is never recorded at all: a test that passes or fails on timing (gnulib's
+`pthread_sigmask` unblock test races a background `sleep 1; kill` against
+its own `sleep 2`), listed under `timing_dependent`. A recipe
+that writes its own site file and sets `CONFIG_SITE` (Ruby, Erlang) bypasses
+`config.site` entirely and is not covered.
 
 An availability answer must agree with the kernel as well as the sysroot. For
 example, `config.site` reports `mremap` and `madvise` present because they link
