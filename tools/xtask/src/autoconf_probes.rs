@@ -326,7 +326,7 @@ fn measure_package(
 
     let site = fs::read_to_string(root.join("sdk/config.site")).map_err(|e| format!("read config.site: {e}"))?;
     let site_path = dir.join(".autoconf-probes-config.site");
-    fs::write(&site_path, without_variables(&site, &run_vars.keys().cloned().collect()))
+    fs::write(&site_path, measurement_site(&site, &run_vars.keys().cloned().collect())?)
         .map_err(|e| format!("write {}: {e}", site_path.display()))?;
 
     let triple = format!("{}-unknown-linux-musl", arch.name());
@@ -459,6 +459,13 @@ fn route_conftest_runs(configure: &str, runner: &str) -> String {
         i += ch.len_utf8();
     }
     out
+}
+
+/// The config.site a measurement runs with: no generated block (its answers
+/// are what is being measured) and no hand-written answer to a run-test.
+fn measurement_site(site: &str, run_vars: &BTreeSet<String>) -> Result<String, String> {
+    let (before, _, after) = split_config_site(site)?;
+    Ok(without_variables(&format!("{before}{after}"), run_vars))
 }
 
 /// config.site with every assignment to the given variables removed.
@@ -975,6 +982,11 @@ fi
         assert_eq!(parsed["gl_cv_text"], "yes (0)");
         let (before, found, after) = split_config_site(&format!("a=1\n{block}b=2\n")).unwrap();
         assert_eq!((before.as_str(), found.as_str(), after.as_str()), ("a=1\n", block.as_str(), "b=2\n"));
+        // A measurement drops the whole block, so its arch conditional
+        // cannot be left with empty branches.
+        let site = format!("a=1\n{block}gl_cv_size=${{gl_cv_size=9}}\nb=2\n");
+        let run_vars: BTreeSet<String> = ["gl_cv_size".to_string()].into_iter().collect();
+        assert_eq!(measurement_site(&site, &run_vars).unwrap(), "a=1\nb=2\n");
     }
 
     #[test]
