@@ -28,12 +28,19 @@ if (protectedBrowserBaseUrl !== undefined && assembledSiteRoot !== undefined) {
 const serveSealedDist = process.env.KANDELO_PLAYWRIGHT_SERVE_DIST === "1";
 const scopedDeploymentsRun =
   process.env.KANDELO_SCOPED_DEPLOYMENT_SOURCE_ONLY_ROOT !== undefined;
+const effectiveViteMode =
+  serveSealedDist || assembledSiteRoot !== undefined
+    ? "production"
+    : "development";
 const webServerEnvironment = playwrightWebServerEnvironment(
   process.env,
 );
 if (assembledSiteRoot !== undefined) {
   webServerEnvironment.VITE_BASE = "/kandelo/";
 }
+const viteModeArgument = effectiveViteMode === "production"
+  ? " --mode production"
+  : "";
 
 const browserEnvironmentKeys = [
   "CI",
@@ -167,9 +174,9 @@ export default defineConfig<{}, KandeloWorkerOptions>({
     // dynamically gzips them and switches to chunked transfer, unlike the
     // content-length-bearing static Pages objects this gate models.
     extraHTTPHeaders:
-      serveSealedDist || assembledSiteRoot !== undefined
-        ? { "Accept-Encoding": "identity" }
-        : undefined,
+      assembledSiteRoot === undefined
+        ? undefined
+        : { "Accept-Encoding": "identity" },
     // Nix dev-shell build/linker paths are for toolchain commands, not
     // downloaded Playwright browser binaries. WebKitGTK reads more host
     // environment than Chromium/Firefox and can crash before navigation.
@@ -192,11 +199,11 @@ export default defineConfig<{}, KandeloWorkerOptions>({
     protectedBrowserBaseUrl === undefined && !scopedDeploymentsRun
     ? {
           command:
-            assembledSiteRoot !== undefined
-              ? staticPreviewCommand(assembledSiteRoot, port, "/kandelo/")
-              : serveSealedDist
-                ? staticPreviewCommand(join(__dirname, "dist"), port, "/")
-                : `npx vite --config ${join(__dirname, "vite.config.ts")} --host 127.0.0.1 --port ${port} --strictPort`,
+            serveSealedDist || assembledSiteRoot !== undefined
+              ? assembledSiteRoot === undefined
+        ? `npx vite preview${viteModeArgument} --config ${join(__dirname, "vite.config.ts")} --host 127.0.0.1 --port ${port} --strictPort`
+                : exactAssembledPreviewCommand(assembledSiteRoot, port)
+        : `npx vite${viteModeArgument} --config ${join(__dirname, "vite.config.ts")} --host 127.0.0.1 --port ${port} --strictPort`,
       port,
       env: webServerEnvironment,
       reuseExistingServer: false,
@@ -289,10 +296,9 @@ function shellWord(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-function staticPreviewCommand(
+function exactAssembledPreviewCommand(
   root: string,
   previewPort: number,
-  base: string,
 ): string {
   const viteModule = pathToFileURL(
     join(__dirname, "node_modules/vite/dist/node/index.js"),
@@ -300,7 +306,7 @@ function staticPreviewCommand(
   const source = `
 import { preview } from ${JSON.stringify(viteModule)};
 await preview({
-  base: ${JSON.stringify(base)},
+  base: "/kandelo/",
   build: { outDir: ${JSON.stringify(root)} },
   configFile: false,
   preview: {
