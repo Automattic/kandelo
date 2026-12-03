@@ -659,6 +659,12 @@ ac_cv_have_decl_program_invocation_short_name=${ac_cv_have_decl_program_invocati
 
 gl_cv_func_btowc_nul=${gl_cv_func_btowc_nul=yes}
 gl_cv_func_fflush_stdin=${gl_cv_func_fflush_stdin=yes}
+# Kandelo's fchmodat passes gnulib's run probe (host/test/fchmodat-gnulib-probe
+# runs it on wasm32 and wasm64). Without this, gnulib guesses no and replaces
+# fchmodat with an emulation that needs Linux's O_PATH|O_NOFOLLOW symlink
+# descriptors. Under POSIX, O_NOFOLLOW on a symlink is ELOOP, so that
+# emulation fails `chmod -R` on every symlink in a tree.
+gl_cv_func_fchmodat_works=${gl_cv_func_fchmodat_works=yes}
 gl_cv_func_fcntl_f_dupfd_cloexec=${gl_cv_func_fcntl_f_dupfd_cloexec=yes}
 gl_cv_func_fcntl_f_dupfd_works=${gl_cv_func_fcntl_f_dupfd_works=yes}
 gl_cv_func_fdopendir_works=${gl_cv_func_fdopendir_works=yes}

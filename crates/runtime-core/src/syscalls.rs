@@ -19218,6 +19218,13 @@ fn directory_description_path(ofd: &crate::ofd::OpenFileDesc) -> Result<crate::o
 /// Resolve a path relative to a directory fd through the global namespace.
 /// Absolute paths ignore `dirfd`; relative paths use either cwd or the
 /// canonical path captured by the directory OFD.
+///
+/// An empty path names nothing and is ENOENT before `dirfd` is examined, as
+/// Linux rejects an empty name before it looks up the descriptor. Checking
+/// `dirfd` first turned `(fd of a regular file, "")` into ENOTDIR, which
+/// callers probing for empty-path support (gnulib's `fchmodat`) took as a
+/// hard failure. Calls whose contract gives an empty path a meaning
+/// (`readlinkat`, `AT_EMPTY_PATH`) handle it before calling this.
 fn resolve_at_path(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -19227,7 +19234,10 @@ fn resolve_at_path(
 ) -> Result<ResolvedNamespacePath, Errno> {
     use wasm_posix_shared::flags::AT_FDCWD;
 
-    if !path.is_empty() && path[0] == b'/' {
+    if path.is_empty() {
+        return Err(Errno::ENOENT);
+    }
+    if path[0] == b'/' {
         return resolve_namespace_path(proc, host, path, options);
     }
     if dirfd == AT_FDCWD {
@@ -23903,6 +23913,16 @@ pub fn sys_readlinkat(
     path: &[u8],
     buf: &mut [u8],
 ) -> Result<usize, Errno> {
+    // Since Linux 2.6.39 an empty path names the object `dirfd` refers to
+    // (the cwd for AT_FDCWD), and an object that is not a symlink is ENOENT.
+    // Every object a Kandelo descriptor can hold is a non-symlink, so the
+    // answer for a valid descriptor is ENOENT.
+    if path.is_empty() {
+        if dirfd != wasm_posix_shared::flags::AT_FDCWD {
+            proc.fd_table.get(dirfd)?;
+        }
+        return Err(Errno::ENOENT);
+    }
     let resolved = resolve_at_path(proc, host, dirfd, path, PathResolveOptions::NOFOLLOW)?.path;
 
     // Procfs symlinks — /proc/self, /proc/self/fd/N, /proc/self/cwd, etc.
@@ -44283,6 +44303,44 @@ mod tests {
         let result = sys_readlinkat(&mut proc, &mut host, -100, b"/some/link", &mut buf);
         // MockHostIO host_readlink returns placeholder data
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_at_calls_reject_empty_path_before_dirfd_type() {
+        // Linux rejects an empty name with ENOENT before looking at dirfd, so
+        // a non-directory or even a closed dirfd still reports ENOENT. Only
+        // calls that accept an empty path (readlinkat, AT_EMPTY_PATH) differ.
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.set_file_with_owner(b"/tmp/file", 0, 0, 0o644, b"data");
+        let file_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_RDONLY, 0).unwrap();
+        let dir_fd = open_dir_fd(&mut proc, &mut host, b"/tmp");
+        for dirfd in [file_fd, dir_fd, 9999] {
+            assert_eq!(sys_fchmodat(&mut proc, &mut host, dirfd, b"", 0o600, 0), Err(Errno::ENOENT), "fchmodat dirfd={dirfd}");
+            assert_eq!(sys_faccessat(&mut proc, &mut host, dirfd, b"", 0, 0), Err(Errno::ENOENT), "faccessat dirfd={dirfd}");
+            assert!(matches!(sys_openat(&mut proc, &mut host, dirfd, b"", O_RDONLY, 0), Err(Errno::ENOENT)), "openat dirfd={dirfd}");
+        }
+        // A non-empty relative name still needs a directory dirfd.
+        assert_eq!(sys_fchmodat(&mut proc, &mut host, file_fd, b"name", 0o600, 0), Err(Errno::ENOTDIR));
+    }
+
+    #[test]
+    fn test_readlinkat_empty_path_names_dirfd_object() {
+        // Since Linux 2.6.39, readlinkat with an empty path acts on the object
+        // dirfd refers to; one that is not a symlink is ENOENT. gnulib's
+        // fchmodat(AT_SYMLINK_NOFOLLOW) relies on this for every file GNU
+        // `chmod -R` changes.
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.set_file_with_owner(b"/tmp/file", 0, 0, 0o644, b"data");
+        let mut buf = [0u8; 64];
+        let file_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_RDONLY, 0).unwrap();
+        let path_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_PATH | O_NOFOLLOW, 0).unwrap();
+        let dir_fd = open_dir_fd(&mut proc, &mut host, b"/tmp");
+        for dirfd in [file_fd, path_fd, dir_fd, AT_FDCWD] {
+            assert_eq!(sys_readlinkat(&mut proc, &mut host, dirfd, b"", &mut buf), Err(Errno::ENOENT), "dirfd={dirfd}");
+        }
+        assert_eq!(sys_readlinkat(&mut proc, &mut host, 9999, b"", &mut buf), Err(Errno::EBADF));
     }
 
     #[test]
