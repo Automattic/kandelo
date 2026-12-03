@@ -147,8 +147,6 @@ fi
 
 if [ ! -f Makefile ]; then
     echo "==> Configuring GNU Netcat for wasm32..."
-    export ac_cv_func_malloc_0_nonnull=yes
-    export ac_cv_func_realloc_0_nonnull=yes
     export ac_cv_func_gethostbyname=yes
     export ac_cv_func_getservbyname=yes
     export ac_cv_func_getaddrinfo=yes

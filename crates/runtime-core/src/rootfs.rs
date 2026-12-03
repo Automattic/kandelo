@@ -4526,6 +4526,22 @@ pub fn lstat(path: &[u8]) -> Result<WasmStat, Errno> {
     ROOTFS.with(|state| state.mounted_filesystem().lstat(path))
 }
 
+/// Where a path walk stands in the root filesystem: the directory it
+/// reached. Valid only for the path walk that produced it, which holds the
+/// kernel lock throughout, so no rename or removal can intervene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootfsCursor {
+    Legacy(u32),
+    Kifs(u64),
+}
+
+/// lstat a canonical rootfs path, and return where the walk stands. When
+/// `parent` is the cursor for the path's parent, this is one directory
+/// lookup instead of a walk from the root.
+pub fn lstat_from(path: &[u8], parent: Option<RootfsCursor>) -> Result<(WasmStat, RootfsCursor), Errno> {
+    ROOTFS.with(|state| state.mounted_filesystem().lstat_from(path, parent))
+}
+
 /// readlink a rootfs symlink.
 pub fn readlink(path: &[u8], buf: &mut [u8]) -> Result<usize, Errno> {
     let comps = split_components(path);

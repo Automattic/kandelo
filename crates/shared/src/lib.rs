@@ -2417,7 +2417,7 @@ pub mod abi {
     /// 42: publish a kernel-owned transfer bound for the deferred byte import.
     /// 43: detach fragmented SysV attachments through the ordinary channel.
     /// 44: register and transport the negotiated process-shared POSIX requests.
-    pub const HOST_ADAPTER_VERSION: u32 = 44;
+    pub const HOST_ADAPTER_VERSION: u32 = 45;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

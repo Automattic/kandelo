@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Run one targeted check with its own tools.
+set -euo pipefail
+
+check="$1"
+shift
+case "$check" in
+    selector) python3 scripts/test-ci-pr-checks.py ;;
+    workflow)
+        # Use the locked nixpkgs tools without realizing the full SDK shell.
+        nix shell --inputs-from . nixpkgs#actionlint nixpkgs#shellcheck --command actionlint "$@"
+        ;;
+    scope) bash .github/actions/detect-change-scope/test-ci-scope-paths.sh ;;
+    docs)
+        npm ci --no-audit --no-fund
+        npm run docs:build
+        ;;
+    host)
+        npm ci --no-audit --no-fund
+        npm --prefix host ci --no-audit --no-fund
+        npm --prefix host run typecheck
+        ;;
+    browser-unit)
+        npm ci --no-audit --no-fund
+        npm --prefix host ci --no-audit --no-fund
+        npm --prefix apps/browser-demos ci --no-audit --no-fund
+        (
+            cd apps/browser-demos
+            # The network worker test needs the compiled VFS image module.
+            git ls-files -z -- '*.test.ts' ':!pages/network/network-demo-worker.test.ts' |
+                xargs -0 node --import tsx/esm --test --
+        )
+        ;;
+    sdk)
+        npm --prefix sdk ci --no-audit --no-fund
+        (cd sdk && npm test -- test/config-site.test.ts)
+        ;;
+    proxy-unit)
+        npm ci --no-audit --no-fund
+        npm --prefix apps/spacefast-cors-proxy test
+        ;;
+    rust)
+        target="$(rustc -vV | awk '/^host: / { print $2 }')"
+        if [ "$#" -eq 0 ]; then
+            cargo check --locked --workspace --target "$target"
+        else
+            for crate in "$@"; do
+                case "$crate" in
+                    # These packages have artifact-dependent tests. Type-check
+                    # the selected package here and run its tests daily.
+                    kandelo|host-native|kandelo-program-policy|runtime-core|xtask)
+                        cargo check --locked --package "$crate" --target "$target" ;;
+                    *)
+                        cargo test --locked --package "$crate" --target "$target" --lib ;;
+                esac
+            done
+        fi
+        ;;
+    package-inputs)
+        # The matcher parses build.toml during selection. Also parse package
+        # recipes here to catch TOML syntax errors before source builds.
+        python3 -c 'from pathlib import Path; import tomllib
+for path in sorted(Path("packages/registry").glob("*/package.toml")):
+    try:
+        tomllib.loads(path.read_text())
+    except ValueError as exc:
+        raise SystemExit(f"{path}: {exc}") from exc'
+        ;;
+    shell-syntax)
+        for path in "$@"; do bash -n "$path"; done
+        ;;
+    *) echo "Unknown PR check: $check" >&2; exit 2 ;;
+esac
