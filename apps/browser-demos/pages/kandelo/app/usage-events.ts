@@ -65,9 +65,9 @@ export function deviceOf(userAgent: string, maxTouchPoints: number): "mobile" | 
 }
 
 /**
- * Reduce a referrer to the referring site's hostname, the rule
- * WordPress Playground's personal-wp uses: paths and queries never leave the
- * browser, and intranet names and IP literals become "private-address".
+ * Reduce a referrer to the referring site's hostname. Paths and queries
+ * never leave the browser, and intranet names and IP literals become
+ * "private-address".
  */
 export function referrerSource(referrer: string, pageOrigin: string): string {
   if (!referrer) return "direct";
