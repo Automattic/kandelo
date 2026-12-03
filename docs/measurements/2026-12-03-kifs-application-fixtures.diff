@@ -1,0 +1,87 @@
+--- a/benchmarks/browser/run-browser.ts
++++ b/benchmarks/browser/run-browser.ts
+@@ -8,8 +8,9 @@
+  */
+ import { chromium, type Browser, type Page } from "playwright";
+ import { createServer, type ViteDevServer } from "vite";
+-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "fs";
+-import { resolve, dirname } from "path";
++import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, readFileSync } from "fs";
++import { createHash } from "node:crypto";
++import { basename, resolve, dirname } from "path";
+ import { fileURLToPath } from "url";
+ import { tryResolveBinary } from "../../host/src/binary-resolver.js";
+ import {
+@@ -140,10 +141,24 @@
+ ): Record<string, BrowserBenchmarkAssetSelection> {
+   const selections: Record<string, BrowserBenchmarkAssetSelection> = {};
+   if (suiteNames.includes("wordpress")) {
+-    selections["browser.wordpress.vfs"] = materializePublicAsset(
+-      "programs/wordpress.vfs.zst",
+-      "wordpress.vfs.zst",
+-    );
++    const partialPath = process.env.KANDELO_BENCH_WORDPRESS_PARTIAL_MANIFEST;
++    if (partialPath === undefined) {
++      selections["browser.wordpress.vfs"] = materializePublicAsset(
++        "programs/wordpress.vfs.zst",
++        "wordpress.vfs.zst",
++      );
++    } else {
++      const manifest = JSON.parse(readFileSync(partialPath, "utf8"));
++      if (manifest.schema !== 1 || manifest.image !== "wordpress" || manifest.file !== "wordpress-partial.vfs.zst") {
++        throw new Error("Expected normal partial-image WordPress output");
++      }
++      const image = resolve(dirname(partialPath), manifest.file);
++      const bytes = readFileSync(image);
++      if (bytes.length !== manifest.bytes || createHash("sha256").update(bytes).digest("hex") !== manifest.sha256) {
++        throw new Error("Partial WordPress image differs from the build manifest");
++      }
++      selections["browser.wordpress.vfs"] = materializePublicAsset(image, "wordpress.vfs.zst", undefined, () => image);
++    }
+   }
+
+   if (suiteNames.some((suite) => suite === "mariadb-aria" || suite === "mariadb-innodb")) {
+@@ -208,7 +223,7 @@
+   const runtimeSelections = options.runtimeSelections ??
+     selectBrowserBenchmarkRuntimeArtifacts();
+   assertBrowserArtifactsAvailable(runtimeSelections, suiteNames);
+-  prepareBrowserBenchmarkAssets(suiteNames);
++  const applicationAssets = prepareBrowserBenchmarkAssets(suiteNames);
+
+   // Start Vite dev server
+   console.log("Starting Vite dev server...");
+@@ -238,6 +253,18 @@
+     browser = await chromium.launch({ args: ["--mute-audio"] });
+     const context = await browser.newContext();
+     const page: Page = await context.newPage();
++    if (process.env.KANDELO_BENCH_WORDPRESS_PARTIAL_MANIFEST !== undefined) {
++      const urls: Record<string, string> = {};
++      for (const asset of Object.values(applicationAssets)) {
++        const selectedPath = asset.selectedPath;
++        if (selectedPath === null) throw new Error(`Missing benchmark image ${asset.resolverRequest}`);
++        const name = basename(asset.publicPath);
++        const url = `/__kandelo_application_benchmark/${name}`;
++        urls[`../../public/${name}`] = url;
++        await page.route(`**${url}`, route => route.fulfill({ path: selectedPath, contentType: "application/octet-stream" }));
++      }
++      await page.addInitScript(assets => Object.assign(window, { __kandeloApplicationBenchmarkAssets: assets }), urls);
++    }
+
+     // Surface page-side log() calls and errors so suite-skip reasons (e.g.
+     // "missing binary, run …") and assertion failures are visible in the
+--- a/apps/browser-demos/pages/benchmark/main.ts
++++ b/apps/browser-demos/pages/benchmark/main.ts
+@@ -71,6 +71,13 @@
+   label: string,
+   buildHint: string,
+ ): Promise<string> {
++  const applicationBenchmarkAssets = (window as Window & {
++    __kandeloApplicationBenchmarkAssets?: Record<string, string>;
++  }).__kandeloApplicationBenchmarkAssets;
++  for (const relPath of relPaths) {
++    const benchmarkAsset = applicationBenchmarkAssets?.[relPath];
++    if (benchmarkAsset !== undefined) return benchmarkAsset;
++  }
+   const loaders = await optionalUrlLoaders();
+   for (const relPath of relPaths) {
+     const loader = loaders[relPath];

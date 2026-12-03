@@ -25,6 +25,7 @@ measurement harness without changing the kernel or host runtime.
 | Checkpoint quota refusal after sync | On all four hosts, a successor checkpoint accepted a short prefix and returned `ENOSPC`. After abrupt owner loss, the old generation recovered the synced value. A fresh checkpoint attempt published the successor and the next reopen recovered the same value. |
 | Packaged Node cut simulation | 255 cuts across classic root publication, staged upgrade and live compaction with unflushed writes discarded, kept or torn. All model checks passed. |
 | Activation, storage and build checks | 12 native activation tests passed using exact rebuilt ABI-55 and ABI-56 fixtures. 234 host storage, authority and compaction checks, three real Chromium quota checks, and 54 rootfs package-manifest checks passed. |
+| Full native runtime suite | 4,201 passed and two ignored under the repository's serial test configuration. |
 
 The native model exercised discarded, complete and torn unflushed writes,
 short writes, interrupted reads, and backing-store quota failures. After
@@ -157,6 +158,34 @@ shutdown, including the controls. They do not measure physical disk blocks.
 
 The system power log covered all 36 launch windows without a recorded sleep overlap.
 
+## Application benchmarks
+
+All nine standard Node suites and all nine Chromium suites completed on
+both revisions, with three rounds per suite and both launch orders.
+The [reference-first archive](2026-12-03-kifs-application-results.json)
+contains the timings, exact artifact hashes, and repository-relative
+paths. That run extracted the package-pinned MariaDB bootstrap source
+into the checkout's isolated cache.
+
+| Application metric | Candidate-first change | Reference-first change |
+| --- | ---: | ---: |
+| Node file-write throughput | −15.8% | +4.2% |
+| Node `getpid` latency | +11.5% | +6.1% |
+| Node ready `epoll` latency | +6.4% | +7.2% |
+| Node multi-file lock acquisition latency | +7.7% | +5.5% |
+| Chromium repeated large spawn latency | +7.4% | +7.0% |
+
+The Node file-write result reversed with launch order. The latency
+increases shown above repeated. The application runs do not isolate
+the cause of those increases. Use the isolated saved-filesystem matrix
+for claims about the journal on new Library computers.
+
+The full canonical build stopped compiling LÖVE 11.5 at two uses of
+`std::nothrow` in `src/modules/data/Compressor.cpp`. The application
+comparison used the supported partial WordPress image instead. It used
+fresh package outputs for the kernel, platform rootfs, PHP and both
+MariaDB image architectures. The full canonical image gate remains open.
+
 ## Reproduction
 
 Use the commands from the repository root through
@@ -255,3 +284,52 @@ for engine in chromium firefox webkit; do
     --project="$engine" --workers=1)
 done
 ```
+
+The application comparison used the dev shell and these package and
+image commands for each pinned revision. The output directory and image
+manifest must come from the same revision as the running host code. Copy
+the fixture patch to `.scratch/kifs-release/application-fixtures.diff`
+before switching to `develop`.
+
+```bash
+app_root=.scratch/kifs-release/application
+"$xtask" local-build run --set packages/sets/local-supported.toml \
+  --product kernel --product platform-rootfs --product php \
+  --product mariadb-vfs --product mariadb-vfs64 \
+  --source-cache-root "$KANDELO_SOURCE_CACHE_ROOT" \
+  --output-root "$PWD/$app_root" --jobs 8
+"$xtask" partial-image wordpress bash coreutils --jobs 8
+npm --prefix host run build
+bash packages/registry/wordpress/setup.sh
+cp "$app_root/kandelo_image_module32.wasm" local-binaries/
+
+mkdir -p benchmarks/wasm .scratch/kifs-release/microprograms
+outputs=()
+for source in benchmarks/programs/*.c; do
+  name=$(basename "$source" .c)
+  sdk/bin/wasm32posix-cc -O2 -I"$PWD/sysroot/include/libdrm" \
+    -I"$PWD/sysroot/include/drm" "$source" \
+    -o ".scratch/kifs-release/microprograms/$name.raw.wasm"
+  scripts/run-wasm-fork-instrument.sh \
+    ".scratch/kifs-release/microprograms/$name.raw.wasm" -o "benchmarks/wasm/$name.wasm"
+  outputs+=("benchmarks/wasm/$name.wasm")
+done
+"$xtask" stamp-abi-contract "${outputs[@]}"
+
+git apply .scratch/kifs-release/application-fixtures.diff
+export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
+export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$PWD/$app_root"
+export KANDELO_BENCH_WORDPRESS_PARTIAL_MANIFEST="$PWD/local-binaries/partial/partial.json"
+env XDG_CACHE_HOME="$PWD/.scratch/kifs-release/app-source-cache" \
+  npx tsx benchmarks/run.ts --host=node --rounds=3
+npx tsx benchmarks/run.ts --host=browser --rounds=3
+git apply -R .scratch/kifs-release/application-fixtures.diff
+```
+
+Keep the package build patch above scoped to the reference build. The
+application fixture validates the partial image manifest and serves the
+recorded image bytes to the existing browser benchmark entry points.
+The [published fixture patch](2026-12-03-kifs-application-fixtures.diff) has SHA-256
+`1647fa8b511f2c579d595d264fc0aab18b1b12e4a8c2e2d1bfa1bf913448c50a`.
+The archived patch used during measurement has the same changes and a
+space on otherwise empty context lines.
