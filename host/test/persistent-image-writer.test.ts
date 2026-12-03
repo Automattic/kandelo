@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
-import { upgradeCuts, exerciseOwnerLoss, exerciseLibraryJournalBootLoss, libraryJournalCuts,
+import { upgradeCuts, exerciseOwnerLoss, exerciseLibraryJournalBootLoss, exerciseLibraryJournalCheckpointQuota, libraryJournalCuts,
   findActiveBlockOffset, type OwnerAction, type OwnerResult } from "./fixtures/kifs-upgrade-cuts";
 import { replayPowerCut, type DiskImage, type StorageEvent, type UnflushedWrites } from "./fixtures/kifs-power-loss";
 import { writeCheckedUpgradeSource } from "./fixtures/kifs-upgrade-source";
@@ -85,6 +85,14 @@ describe("Rust persistent image writer through real Wasm and Node files", () => 
     try {
       const { identity } = await writeCheckedUpgradeSource(directory);
       await exerciseLibraryJournalBootLoss(cut, upgradeWorker(directory, identity));
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, 90_000);
+
+  it("recovers an acknowledged journaled Library write after checkpoint quota and owner loss", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "kifs-library-checkpoint-quota-"));
+    try {
+      const { identity } = await writeCheckedUpgradeSource(directory);
+      await exerciseLibraryJournalCheckpointQuota(upgradeWorker(directory, identity));
     } finally { rmSync(directory, { recursive: true, force: true }); }
   }, 90_000);
 

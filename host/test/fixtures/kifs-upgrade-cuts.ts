@@ -30,7 +30,8 @@ export function findActiveBlockOffset(bytes: Uint8Array, value: number): number 
 export type OwnerAction = "seed" | "seed-sealed" | "verify-deferred" | "retire-interrupted" | "recover-changed" | "quota" | "directory-quota" | "retry" | "recover" | "reopen" | UpgradeCut | `compact-${UpgradeCut}` | "interrupt-writeback" | "retry-writeback" | "verify-retried-writeback" | "verify-writeback" | "compact" | "recover-live" | "confirm-live" | "churn"
   | `active-${ActiveCut}` | "read-active-boundary" | "seed-active-boundary" | "publish-active-boundary" | "inspect-power-boundary" | "inspect-generation-power"
   | "seed-shared-block-cut" | "publish-shared-block-cut" | "inspect-shared-block-cut"
-  | `journal-${LibraryJournalCut}` | "journal-init" | "journal-recover" | "journal-reopen";
+  | `journal-${LibraryJournalCut}` | "journal-init" | "journal-recover" | "journal-reopen"
+  | "journal-checkpoint-quota" | "journal-checkpoint-retry";
 
 export interface OwnerResult {
   cut?: UpgradeCut | LibraryJournalCut;
@@ -135,6 +136,10 @@ export async function runUpgradeOwner(
         },
         writeAllAt: (offset, bytes) => {
           if (file === "volume-seal") stop("trial-complete");
+          if (action === "journal-checkpoint-quota" && file === "volume" && create) {
+            storage.writeAllAt(offset, bytes.subarray(0, Math.min(bytes.length, 7)));
+            throw Object.assign(new Error("injected journal checkpoint quota"), { code: "ENOSPC" });
+          }
           if (action === "quota" && file === "volume" && wrote) {
             throw Object.assign(new Error("injected host quota"), { code: "ENOSPC" });
           }
@@ -220,6 +225,7 @@ export async function runUpgradeOwner(
   const boot = await kernel.bootComputerPersistence(observed, true, !seed && !journalInit,
     message => diagnostics.push(message), upgrade ? "development" : "legacy", () => {}, journalInit);
   let volume = "volume" in boot ? boot.volume : undefined;
+  let redo = "volume" in boot ? boot.redo : undefined;
   let legacy = "active" in boot ? boot.active : undefined;
   try {
     if (action.startsWith("journal-")) {
@@ -230,8 +236,35 @@ export async function runUpgradeOwner(
         kernel.rootfsWriteFile("/library-synced", Uint8Array.of(83), 0o640);
         kernel.syncRootfsPersistence();
       }
-      return { volume: "volume" in boot, journaled, value: action === "journal-reopen"
-        ? kernel.rootfsReadFile("/library-synced")[0] : undefined };
+      if (action === "journal-checkpoint-quota" || action === "journal-checkpoint-retry") {
+        if (!("volume" in boot) || !journaled) throw new Error("checkpoint requires a journaled save");
+        const shouldFail = action === "journal-checkpoint-quota";
+        if (shouldFail) {
+          kernel.rootfsWriteFile("/library-synced", Uint8Array.of(97), 0o640);
+          kernel.syncRootfsPersistence();
+        }
+        let rotated = false;
+        const compactor = kernel.createLiveKifsCompactor(boot, observed, (checkpoint, journal) => {
+          volume = checkpoint;
+          redo = journal;
+          rotated = true;
+        }, () => {});
+        try {
+          await compactor.compactNow();
+          if (shouldFail) throw new Error("expected checkpoint quota failure");
+        } catch (error) {
+          if (!shouldFail || (error as NodeJS.ErrnoException).code !== "ENOSPC") throw error;
+        } finally { await compactor.stop(); }
+        if (rotated === shouldFail || kernel.rootfsReadFile("/library-synced")[0] !== 97) {
+          throw new Error("checkpoint changed the acknowledged file or selected the wrong authority");
+        }
+        const result = { journaled, generation: boot.authority.generation, value: 97 };
+        if (shouldFail) loseOwner(result);
+        return result;
+      }
+      return { volume: "volume" in boot, journaled,
+        generation: "volume" in boot ? boot.authority.generation : undefined,
+        value: action === "journal-reopen" ? kernel.rootfsReadFile("/library-synced")[0] : undefined };
     }
     const seedActive = action === "seed-active-boundary" || action === "seed-shared-block-cut";
     if (seedActive || action === "publish-active-boundary" || action === "publish-shared-block-cut") {
@@ -420,7 +453,7 @@ export async function runUpgradeOwner(
     kernel.syncRootfsPersistence();
     return { volume: "volume" in boot, generation: "volume" in boot ? boot.authority.generation : legacy!.generation, reclaimed: reclaimed.sort(), value };
   } finally {
-    if ("volume" in boot) { try { boot.redo?.close(); } finally { volume!.close(); } }
+    if ("volume" in boot) { try { redo?.close(); } finally { volume!.close(); } }
     else if (legacy) { try { legacy.index?.close(); } finally { legacy.journal.close(); } }
   }
 }
@@ -438,6 +471,24 @@ export async function exerciseLibraryJournalBootLoss(
   for (let restart = 0; restart < 2; restart++) {
     const reopened = await boot("journal-reopen");
     if (!reopened.journaled || reopened.value !== 83) throw new Error("lost acknowledged Library journal data");
+  }
+}
+
+export async function exerciseLibraryJournalCheckpointQuota(
+  boot: (action: OwnerAction) => Promise<OwnerResult>,
+): Promise<void> {
+  const initial = await boot("journal-init");
+  if (!initial.journaled || initial.generation === undefined) throw new Error("missing journaled generation");
+  const failure = await boot("journal-checkpoint-quota");
+  const recovered = await boot("journal-reopen");
+  if (failure.generation !== initial.generation || recovered.generation !== initial.generation
+      || !recovered.journaled || recovered.value !== 97) {
+    throw new Error("lost the acknowledged commit after checkpoint quota and owner loss");
+  }
+  await boot("journal-checkpoint-retry");
+  const retried = await boot("journal-reopen");
+  if (!retried.journaled || retried.generation !== initial.generation + 1 || retried.value !== 97) {
+    throw new Error("checkpoint retry did not publish the acknowledged commit");
   }
 }
 
