@@ -44,6 +44,11 @@ struct ProbeManifest {
     /// packages, so no single answer is right for every package.
     #[serde(default)]
     version_dependent: Vec<VersionDependent>,
+    /// Variables whose test passes or fails on timing (a background `sleep`
+    /// racing the test), so a measurement under load can record a failure
+    /// Kandelo does not have. The tool records none of them.
+    #[serde(default)]
+    timing_dependent: Vec<VersionDependent>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,6 +63,12 @@ struct ProbePackage {
     name: String,
     #[serde(default)]
     args: Vec<String>,
+    /// Environment for configure, as the package's build script sets it. A
+    /// value may name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library the
+    /// package declares in `depends_on`; the tool resolves that library for
+    /// the arch being measured, as the package resolver does for a build.
+    #[serde(default)]
+    env: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -175,10 +186,25 @@ fn measure_all(manifest: &ProbeManifest, opts: &Options, subset_allowed: bool) -
     };
     fs::create_dir_all(&opts.work).map_err(|e| format!("create {}: {e}", opts.work.display()))?;
     let wrapper = build_probe_wrapper(&opts.work)?;
-    // Fetch every archive once before the arches run side by side.
+    // Fetch every archive and resolve every dependency once, before the
+    // arches run side by side.
+    let mut dependency_env = BTreeMap::new();
     for package in &selected {
         package_archive(package, &opts.work)?;
+        for arch in &opts.arches {
+            match resolve_dependency_env(package, *arch)? {
+                Some(env) => {
+                    dependency_env.insert((package.name.clone(), *arch), env);
+                }
+                None => eprintln!(
+                    "autoconf-probes: {} is not measured for {}: a dependency it stages is not built for that arch",
+                    package.name,
+                    arch.name()
+                ),
+            }
+        }
     }
+    let dependency_env = &dependency_env;
     // Each arch gets its own kernel and server: configure is mostly serial
     // compile work, so the arches overlap well.
     let per_arch: Vec<Result<Vec<Measurement>, String>> = std::thread::scope(|scope| {
@@ -192,8 +218,11 @@ fn measure_all(manifest: &ProbeManifest, opts: &Options, subset_allowed: bool) -
                     let mut server = ProbeServer::start(wrapper)?;
                     let mut results = Vec::new();
                     for package in selected {
+                        let Some(env) = dependency_env.get(&(package.name.clone(), *arch)) else {
+                            continue;
+                        };
                         eprintln!("autoconf-probes: measuring {} ({})", package.name, arch.name());
-                        match measure_package(package, *arch, &opts.work, &server.url) {
+                        match measure_package(package, *arch, env, &opts.work, &server.url) {
                             Ok(measurement) => results.push(measurement),
                             // `measure` is exploratory: report and go on.
                             // `update` and `check` need every package.
@@ -215,6 +244,84 @@ fn measure_all(manifest: &ProbeManifest, opts: &Options, subset_allowed: bool) -
         results.extend(outcome?);
     }
     Ok(results)
+}
+
+/// The `WASM_POSIX_DEP_<NAME>_DIR` variables a package's `env` names, each
+/// set to its library resolved for `arch` (`xtask build-deps resolve`), and
+/// the package's `env` with those references expanded. `None` when one of
+/// those libraries does not declare `arch` in its `arches`: the package is
+/// then measured only on the arches its dependencies are built for, and
+/// its answers apply only there.
+fn resolve_dependency_env(package: &ProbePackage, arch: Arch) -> Result<Option<BTreeMap<String, String>>, String> {
+    let manifest = crate::pkg_manifest::DepsManifest::load(
+        &repo_root().join("packages/registry").join(&package.name).join("package.toml"),
+    )?;
+    let mut env = BTreeMap::new();
+    for value in package.env.values() {
+        for variable in dependency_references(value)? {
+            if env.contains_key(&variable) {
+                continue;
+            }
+            let dependency = manifest
+                .depends_on
+                .iter()
+                .find(|dep| dependency_dir_variable(&dep.name) == variable)
+                .ok_or_else(|| {
+                    format!("{}: ${{{variable}}} names no library in its depends_on", package.name)
+                })?;
+            let dependency_manifest = crate::pkg_manifest::DepsManifest::load(
+                &repo_root().join("packages/registry").join(&dependency.name).join("package.toml"),
+            )?;
+            if !dependency_manifest.target_arches.iter().any(|a| a.as_str() == arch.name()) {
+                return Ok(None);
+            }
+            let xtask = std::env::current_exe().map_err(|e| format!("locate xtask: {e}"))?;
+            let output = Command::new(xtask)
+                .args(["build-deps", "resolve", &dependency.name, "--arch", arch.name()])
+                .current_dir(repo_root())
+                .stderr(Stdio::inherit())
+                .output()
+                .map_err(|e| format!("resolve {}: {e}", dependency.name))?;
+            if !output.status.success() {
+                return Err(format!("resolve {} for {} failed ({})", dependency.name, arch.name(), output.status));
+            }
+            let prefix = String::from_utf8(output.stdout)
+                .map_err(|_| format!("resolve {}: prefix is not UTF-8", dependency.name))?
+                .trim()
+                .to_owned();
+            env.insert(variable, prefix);
+        }
+    }
+    let mut expanded = env.clone();
+    for (name, value) in &package.env {
+        let mut value = value.clone();
+        for (variable, prefix) in &env {
+            value = value.replace(&format!("${{{variable}}}"), prefix);
+        }
+        expanded.insert(name.clone(), value);
+    }
+    Ok(Some(expanded))
+}
+
+fn dependency_dir_variable(name: &str) -> String {
+    format!("WASM_POSIX_DEP_{}_DIR", name.to_uppercase().replace('-', "_"))
+}
+
+/// Every `${WASM_POSIX_DEP_<NAME>_DIR}` in a value. Any other `${...}` is an
+/// error: the tool expands nothing else.
+fn dependency_references(value: &str) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        let end = rest[start..].find('}').ok_or_else(|| format!("unclosed ${{ in {value:?}"))?;
+        let name = &rest[start + 2..start + end];
+        if !(name.starts_with("WASM_POSIX_DEP_") && name.ends_with("_DIR")) {
+            return Err(format!("{value:?}: only ${{WASM_POSIX_DEP_<NAME>_DIR}} is expanded"));
+        }
+        found.push(name.to_owned());
+        rest = &rest[start + end + 1..];
+    }
+    Ok(found)
 }
 
 /// The verified source archive for a package, fetched into the work cache.
@@ -300,6 +407,7 @@ impl Drop for ProbeServer {
 fn measure_package(
     package: &ProbePackage,
     arch: Arch,
+    env: &BTreeMap<String, String>,
     work: &Path,
     server_url: &str,
 ) -> Result<Measurement, String> {
@@ -337,6 +445,7 @@ fn measure_package(
         .arg("-C")
         .args(&package.args)
         .current_dir(&dir)
+        .envs(env)
         .env("CONFIG_SITE", &site_path)
         .env(SERVER_ENV, server_url)
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -542,7 +651,11 @@ impl Merged {
 /// variable differently run different tests under one name (newer gnulib
 /// revised several); that is an error unless the manifest lists the variable
 /// as version-dependent, and then the variable is left out entirely.
-fn merged(results: &[Measurement], version_dependent: &BTreeSet<String>) -> Result<Merged, String> {
+fn merged(
+    results: &[Measurement],
+    version_dependent: &BTreeSet<String>,
+    timing_dependent: &BTreeSet<String>,
+) -> Result<Merged, String> {
     let mut out: BTreeMap<String, BTreeMap<Arch, (String, String)>> = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
     let mut errors = Vec::new();
@@ -550,6 +663,9 @@ fn merged(results: &[Measurement], version_dependent: &BTreeSet<String>) -> Resu
     for m in results {
         arches.insert(m.arch);
         for (var, value) in &m.values {
+            if timing_dependent.contains(var) {
+                continue;
+            }
             let slot = out.entry(var.clone()).or_default();
             match slot.get(&m.arch) {
                 Some((existing, from)) if existing != value => {
@@ -745,10 +861,14 @@ fn version_dependent_names(manifest: &ProbeManifest) -> BTreeSet<String> {
     manifest.version_dependent.iter().map(|v| v.name.clone()).collect()
 }
 
+fn timing_dependent_names(manifest: &ProbeManifest) -> BTreeSet<String> {
+    manifest.timing_dependent.iter().map(|v| v.name.clone()).collect()
+}
+
 fn update_config_site(manifest: &ProbeManifest, results: &[Measurement]) -> Result<(), String> {
     let path = repo_root().join("sdk/config.site");
     let site = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let merged = merged(results, &version_dependent_names(manifest))?;
+    let merged = merged(results, &version_dependent_names(manifest), &timing_dependent_names(manifest))?;
     let (before, _, after) = split_config_site(&site)?;
     let vars = merged.fully_measured();
     check_no_hand_seeds(&before, &after, &vars)?;
@@ -762,7 +882,7 @@ fn update_config_site(manifest: &ProbeManifest, results: &[Measurement]) -> Resu
 fn check_config_site(manifest: &ProbeManifest, results: &[Measurement]) -> Result<(), String> {
     let path = repo_root().join("sdk/config.site");
     let site = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let merged = merged(results, &version_dependent_names(manifest))?;
+    let merged = merged(results, &version_dependent_names(manifest), &timing_dependent_names(manifest))?;
     let (before, block, after) = split_config_site(&site)?;
     let vars = merged.fully_measured();
     check_no_hand_seeds(&before, &after, &vars)?;
@@ -929,6 +1049,18 @@ fn collect_entry(
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn dependency_references_name_only_resolver_dirs() {
+        assert_eq!(
+            dependency_references("-L${WASM_POSIX_DEP_NCURSES_DIR}/lib -lncursesw").unwrap(),
+            vec!["WASM_POSIX_DEP_NCURSES_DIR".to_owned()]
+        );
+        assert_eq!(dependency_references("-lncursesw").unwrap(), Vec::<String>::new());
+        assert!(dependency_references("${HOME}/lib").is_err());
+        assert!(dependency_references("${WASM_POSIX_DEP_NCURSES_DIR").is_err());
+        assert_eq!(dependency_dir_variable("libxml2-utils"), "WASM_POSIX_DEP_LIBXML2_UTILS_DIR");
+    }
     #[test]
     fn finds_run_test_variables_and_messages() {
         let configure = r#"
@@ -1012,11 +1144,13 @@ fi
             Measurement { package: "b".into(), arch: Arch::Wasm32, values: BTreeMap::from([("v".to_string(), "no".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() },
         ];
         let none = BTreeSet::new();
-        assert!(merged(&results, &none).unwrap_err().contains("measured \"yes\" in a but \"no\" in b"));
+        assert!(merged(&results, &none, &none).unwrap_err().contains("measured \"yes\" in a but \"no\" in b"));
         let listed: BTreeSet<String> = ["v".to_string()].into_iter().collect();
-        assert!(merged(&results, &listed).unwrap().values.is_empty());
+        assert!(merged(&results, &listed, &none).unwrap().values.is_empty());
+        // A timing-dependent variable is never recorded, whatever it measured.
+        assert!(merged(&results, &none, &listed).unwrap().values.is_empty());
         let agreeing = vec![Measurement { package: "a".into(), arch: Arch::Wasm32, values: BTreeMap::from([("v".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() }];
-        assert!(merged(&agreeing, &listed).unwrap_err().contains("remove it from sdk/autoconf-probes.toml"));
+        assert!(merged(&agreeing, &listed, &none).unwrap_err().contains("remove it from sdk/autoconf-probes.toml"));
     }
 
     #[test]
@@ -1043,7 +1177,7 @@ fi
             Measurement { package: "a".into(), arch: Arch::Wasm32, values: BTreeMap::from([("both".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() },
             Measurement { package: "a".into(), arch: Arch::Wasm64, values: BTreeMap::from([("both".to_string(), "yes".to_string()), ("only64".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() },
         ];
-        let merged = merged(&results, &BTreeSet::new()).unwrap();
+        let merged = merged(&results, &BTreeSet::new(), &BTreeSet::new()).unwrap();
         assert_eq!(merged.fully_measured(), ["both".to_string()].into_iter().collect());
     }
 }

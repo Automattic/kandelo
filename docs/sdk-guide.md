@@ -945,6 +945,12 @@ regression, or a fix whose new answer should be reviewed and committed with
 `scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh measure
 PACKAGE` compares one package's answers with `config.site`. Add a package to
 the manifest when its configure script has run-tests the others lack. A
+manifest entry's `env` is configure's environment as the build script sets
+it; a value may name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the
+package's `depends_on`, which the tool resolves per target as a build does.
+A package is measured only on targets every such library lists in its
+`arches` (nano needs ncurses, built for wasm32 only), and its answers apply
+only there. A
 measured "no" is still the truth: gnulib then uses its replacement, and the
 underlying gap belongs in [POSIX status](posix-status.md) or a fix.
 
@@ -952,7 +958,10 @@ Two kinds of variable stay out of the block. One measured only on some targets
 (gnulib skips the `calloc (0, n)` test on wasm32 because it replaces `calloc`
 there anyway) keeps a hand-written fallback below the block. One whose test
 changed between gnulib versions, so packages disagree on the same Kandelo, is
-listed under `version_dependent` in the manifest with the reason. A recipe
+listed under `version_dependent` in the manifest with the reason. A third kind
+is never recorded at all: a test that passes or fails on timing (gnulib's
+`pthread_sigmask` unblock test races a background `sleep 1; kill` against
+its own `sleep 2`), listed under `timing_dependent`. A recipe
 that writes its own site file and sets `CONFIG_SITE` (Ruby, Erlang) bypasses
 `config.site` entirely and is not covered.
 

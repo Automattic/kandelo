@@ -8,9 +8,12 @@
 # measurement does not stage; they decide which tests run, not their answers.
 # See docs/sdk-guide.md ("Run-test answers are measured").
 #
-# Not listed: nano (its configure stops without ncurses, which this tool does
-# not stage) and packages whose configure scripts have no run-tests (bc,
-# gperf, gettext's top-level script).
+# `env` is configure's environment as the build script sets it. A value may
+# name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the package's
+# `depends_on`; the tool resolves that library for each arch.
+#
+# Not listed: packages whose configure scripts have no run-tests (bc, gperf,
+# gettext's top-level script).
 
 [[package]]
 name = "coreutils"
@@ -61,6 +64,11 @@ name = "make"
 args = ["--disable-nls", "--disable-load"]
 
 [[package]]
+name = "nano"
+args = ["--disable-nls", "--disable-browser", "--disable-speller", "--disable-libmagic", "--enable-utf8", "--disable-extra"]
+env = { NCURSESW_CFLAGS = "-I${WASM_POSIX_DEP_NCURSES_DIR}/include", NCURSESW_LIBS = "-L${WASM_POSIX_DEP_NCURSES_DIR}/lib -lncursesw -ltinfow" }
+
+[[package]]
 name = "patch"
 args = ["--disable-nls"]
 
@@ -89,3 +97,10 @@ args = ["--disable-nls", "--disable-iri", "--without-metalink", "--disable-pcre"
 [[version_dependent]]
 name = "gl_cv_func_printf_directive_lc"
 reason = "Older gnulib (gzip) expects %lc with a NUL wide character to print nothing; newer gnulib (coreutils) expects the NUL to be written, as C23 clarified and as Kandelo does."
+
+# Variables whose test passes or fails on timing, so a measurement under load
+# can record a failure Kandelo does not have. The tool records none of them.
+
+[[timing_dependent]]
+name = "gl_cv_func_pthread_sigmask_unblock_works"
+reason = "The test blocks SIGINT, has a background `sh -c 'sleep 1; kill -INT'` send it while the test sleeps 2 seconds, then checks delivery on unblock. Starting that shell can take over a second under load, which fails the test; idle, it passes. A pass is reported as a guess, so only the load-induced failure could ever be recorded."
