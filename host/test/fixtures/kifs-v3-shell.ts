@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
@@ -33,21 +33,51 @@ function readPartialShell() {
   return { raw, digest };
 }
 
+export function standaloneKifsExperiment(): "classic" | "single-flush" | "journaled" | undefined {
+  const requested = process.env.KANDELO_KIFS_STANDALONE_EXPERIMENT;
+  if (requested !== undefined && requested !== "classic" && requested !== "single-flush" && requested !== "journaled") {
+    throw new Error("Unexpected disposable KIFS format " + requested);
+  }
+  return requested;
+}
+
+export function shellWorkloadFocus(): string | undefined {
+  const focus = process.env.KANDELO_KIFS_WORKLOAD;
+  if (focus !== undefined && !/^(?:(?:overwrite|append|burst|spread)(?:-watched)?|companion|directory-watch|stream(?:-single)?-profile)$/.test(focus)) {
+    throw new Error("Unexpected KIFS workload " + focus);
+  }
+  return focus;
+}
+
 /** Stage the exact local package artifact into an empty disposable volume. */
-export function stagePartialShell(directory: string) {
+export function stagePartialShell(directory: string, format?: ReturnType<typeof standaloneKifsExperiment>) {
   const { raw, digest } = readPartialShell();
+  const modulePath = format ? process.env.KANDELO_KIFS_BENCH_IMAGE_MODULE : undefined;
+  if (format && !modulePath) throw new Error("The standalone KIFS experiment needs its freshly packaged image module");
+  const moduleBytes = readFileSync(modulePath ?? resolveBinary("kandelo_image_module_positioned32.wasm"));
   const image = KandeloImageFs.createFromPositionedImage(
-    Uint8Array.from(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"))),
-    raw.length, imageReadFromContainer(raw),
+    Uint8Array.from(moduleBytes), raw.length, imageReadFromContainer(raw),
   );
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), "/shell.kifs");
+  const file = format ? "computer.g0.volume" : "shell.kifs";
+  const path = join(directory, file);
+  // 2026-11-28: Opt in only for this fresh standalone image and keep each
+  // experiment's identity distinct when validating the descriptor lineage.
+  const identity = format === "single-flush"
+    ? Buffer.concat([Buffer.from("KIFS!FLUSH!TEST!"), randomBytes(16)]) : digest;
+  const target = OverlayStorageFile.open(new HostFileSystem(directory), `/${file}`);
   try {
-    image.stageKifsV3To(target, 1024 ** 3 / 4096, digest);
+    image.stageKifsV3To(target, 1024 ** 3 / 4096, identity);
   } finally {
     target.close();
     image.reset();
   }
-  return { path: join(directory, "shell.kifs"), identity: digest.toString("hex") };
+  const bytes = format ? readFileSync(path) : undefined;
+  const magic = format === "single-flush" ? "KIFX" : "KIFS";
+  if (bytes && bytes.toString("ascii", 0, 4) !== magic) throw new Error(`Image module did not create ${magic}`);
+  return { path, identity: identity.toString("hex"), source: digest.toString("hex"), ...(bytes ? {
+    imageSha256: createHash("sha256").update(bytes).digest("hex"),
+    imageModuleSha256: createHash("sha256").update(moduleBytes).digest("hex"),
+  } : {}) };
 }
 
 /** Use the same checked-base container as a saved product computer. */
@@ -67,4 +97,17 @@ export function shellWorkloadCount(): number | undefined {
   const count = Number(value);
   if (!Number.isSafeInteger(count) || count < 1 || count > 1000000) throw new Error("Invalid shell workload count");
   return count;
+}
+
+export function shellWatchComparison(): boolean | "all" {
+  const mode = process.env.KANDELO_KIFS_COMPARE_WATCHES;
+  return mode === "all" ? mode : mode === "1";
+}
+
+export function shellMeasurementFormat(): "legacy" | "v3" | undefined {
+  const requested = process.env.KANDELO_KIFS_COMPARE_ONLY;
+  if (requested !== undefined && requested !== "legacy" && requested !== "v3") {
+    throw new Error("KANDELO_KIFS_COMPARE_ONLY must be legacy or v3");
+  }
+  return requested;
 }

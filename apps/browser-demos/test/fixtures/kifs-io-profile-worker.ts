@@ -2,10 +2,21 @@ import "../../../../host/src/browser-kernel-worker-entry";
 import { observeComputer } from "../../../../benchmarks/kifs-io-observer.mjs";
 
 const computers = new Map<string, ReturnType<typeof observeComputer>>();
+const generationFiles = new WeakMap<FileSystemFileHandle, string>();
+const lookup = FileSystemDirectoryHandle.prototype.getFileHandle;
+// 2026-11-30: The access handle only knows its own name. Remember its
+// owning computer when the adapter opens a generation file.
+FileSystemDirectoryHandle.prototype.getFileHandle = async function (...args: Parameters<typeof lookup>) {
+  const file = await lookup.apply(this, args);
+  const name = /^(shell-comparison-[\w-]+)\.volume\.redo\.d$/.exec(this.name)?.[1];
+  if (name !== undefined) generationFiles.set(file, name);
+  return file;
+};
 const open = FileSystemFileHandle.prototype.createSyncAccessHandle;
 FileSystemFileHandle.prototype.createSyncAccessHandle = async function (...args: Parameters<typeof open>) {
   const handle = await open.apply(this, args);
-  const name = /^(shell-comparison-[\w-]+)(?:\.g[01])?\.(?:volume(?:-seal)?|journal)$/.exec(this.name)?.[1];
+  const name = generationFiles.get(this)
+    ?? /^(shell-comparison-[\w-]+)(?:\.g[01])?\.(?:volume(?:-seal|\.redo)?|journal)$/.exec(this.name)?.[1];
   if (!name) return handle;
   const observer = computers.get(name) ?? observeComputer(name);
   computers.set(name, observer);
@@ -26,21 +37,16 @@ FileSystemFileHandle.prototype.createSyncAccessHandle = async function (...args:
     handle.close = () => { observer.endPreparation(); close(); };
     return handle;
   }
-  const volume = this.name.endsWith(".volume");
+  const volume = this.name.endsWith(".volume") || this.name.endsWith(".checkpoint");
+  const io = volume ? observer.volume() : observer;
   const read = handle.read.bind(handle);
-  handle.read = (...parameters: Parameters<typeof read>) => {
-    const bytes = read(...parameters);
-    observer.read(bytes);
-    return bytes;
-  };
+  handle.read = (...parameters: Parameters<typeof read>) => io.read(() => read(...parameters), parameters[1]?.at);
   const write = handle.write.bind(handle);
   handle.write = (...parameters: Parameters<typeof write>) => {
-    const bytes = write(...parameters);
     const at = parameters[1]?.at;
-    observer.written(bytes, volume && bytes === 168 && (at === 0 || at === 4096));
-    return bytes;
+    return io.write(() => write(...parameters), at);
   };
   const flush = handle.flush.bind(handle);
-  handle.flush = () => observer.flush(flush);
+  handle.flush = () => io.flush(flush);
   return handle;
 };

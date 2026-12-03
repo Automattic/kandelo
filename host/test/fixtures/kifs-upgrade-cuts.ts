@@ -1,13 +1,36 @@
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { compactOverlayGeneration, type OverlayGenerationFiles } from "../../src/vfs/overlay-generation-selection";
+import { ERRNO } from "../../src/generated/abi";
+import { KernelScratchError } from "../../src/kernel-scratch";
+import { compactOverlayGeneration, type OverlayGenerationFiles, type OverlayGenerationSlot } from "../../src/vfs/overlay-generation-selection";
 
 export const upgradeCuts = ["target-reset", "copying", "trial-complete", "seal-flushed",
   "seal-verified", "first-control-flushed", "both-controls-flushed"] as const;
 export type UpgradeCut = typeof upgradeCuts[number];
-export type OwnerAction = "seed" | "seed-sealed" | "verify-deferred" | "retire-interrupted" | "recover-changed" | "quota" | "retry" | "recover" | "reopen" | UpgradeCut | `compact-${UpgradeCut}` | "interrupt-writeback" | "retry-writeback" | "verify-retried-writeback" | "verify-writeback" | "compact" | "recover-live" | "confirm-live" | "churn";
+const activeCuts = ["data-prefix", "index-prefix", "index-flushed", "first-root-prefix",
+  "first-root-flushed", "second-root-prefix", "sync-returned"] as const;
+type ActiveCut = typeof activeCuts[number];
+const activeBlockBytes = 4096;
+const activeIndexPageBytes = 1024;
+const tornPrefixBytes = 73;
+const sharedBlockPaths = ["/shared-cut-left", "/shared-cut-right"];
+export const sharedCutPayload = new TextEncoder().encode("two independently owned files");
+
+export function findActiveBlockOffset(bytes: Uint8Array, value: number): number | undefined {
+  // 2026-11-28: Match the test block inside a positioned run. Buffered
+  // storage can submit the guest's data and its index together at sync.
+  for (let start = 0; start + activeBlockBytes <= bytes.length; start += activeIndexPageBytes) {
+    if (bytes[start] === value && bytes.subarray(start, start + activeBlockBytes).every(byte => byte === value)) return start;
+  }
+  return undefined;
+}
+
+export type OwnerAction = "seed" | "seed-sealed" | "verify-deferred" | "retire-interrupted" | "recover-changed" | "quota" | "directory-quota" | "retry" | "recover" | "reopen" | UpgradeCut | `compact-${UpgradeCut}` | "interrupt-writeback" | "retry-writeback" | "verify-retried-writeback" | "verify-writeback" | "compact" | "recover-live" | "confirm-live" | "churn"
+  | `active-${ActiveCut}` | "read-active-boundary" | "seed-active-boundary" | "publish-active-boundary" | "inspect-power-boundary" | "inspect-generation-power"
+  | "seed-shared-block-cut" | "publish-shared-block-cut" | "inspect-shared-block-cut";
 
 export interface OwnerResult {
   cut?: UpgradeCut;
+  activeCut?: ActiveCut;
   refusedAt?: "append" | "flush";
   volume?: boolean;
   generation?: number;
@@ -18,10 +41,20 @@ export interface OwnerResult {
   physicalAfter?: number;
 }
 
+export interface StorageBoundary {
+  phase: string;
+  slot?: OverlayGenerationSlot;
+  offset?: number;
+  length?: number;
+  create?: boolean;
+}
+
 /** Each call runs in a fresh kernel worker with exclusive storage ownership. */
 export async function runUpgradeOwner(
   kernel: CentralizedKernelWorker, files: OverlayGenerationFiles, action: OwnerAction,
   reportCut: (message: OwnerResult) => void,
+  markAcknowledgement?: (phase: "write" | "sync") => void,
+  markStorageBoundary?: (boundary: StorageBoundary) => void,
 ): Promise<OwnerResult> {
   const reclaimed: string[] = [];
   let publishing = false;
@@ -41,8 +74,25 @@ export async function runUpgradeOwner(
     if (action !== at && action !== `compact-${at}`) return;
     loseOwner({ cut: at });
   };
+  const activeCut = activeCuts.find(cut => action === `active-${cut}`);
+  let activePhase: "data" | "index" | undefined;
+  let rootWrites = 0;
+  let stagedVolume: OverlayGenerationSlot | undefined;
+  const stopActive = (at: ActiveCut) => {
+    if (activeCut === at) loseOwner({ activeCut: at });
+  };
+  const directoryQuota = action === "directory-quota";
+  const boundary = (phase: string, edge: "before" | "after", details: Omit<StorageBoundary, "phase"> = {}) =>
+    markStorageBoundary?.({ phase: `${phase}.${edge}`, ...details });
   const observed: OverlayGenerationFiles = {
     ...files,
+    flushDirectory: files.flushDirectory === undefined ? undefined : () => {
+      if (directoryQuota && publishing) throw Object.assign(new Error("injected directory quota"), { code: "ENOSPC" });
+      const phase = publishing ? "candidate-directory-flush" : "directory-flush";
+      boundary(phase, "before");
+      files.flushDirectory!();
+      boundary(phase, "after");
+    },
     async remove(slot, kind) {
       await files.remove(slot, kind);
       if (action === "retire-interrupted" && kind === "journal") loseOwner({ retiredFirstFile: true });
@@ -55,9 +105,18 @@ export async function runUpgradeOwner(
       if ((action === "reopen" || action === "confirm-live") && (file === "journal" || file === "index" || file === "seal")) {
         throw new Error("active volume boot opened a legacy generation file");
       }
+      if (file === "volume" && create) stagedVolume = slot;
+      if (create) boundary(`${file}-open`, "before", { slot, create });
       const storage = await files.open(slot, file, create);
       if (storage === null) return null;
+      if (create) boundary(`${file}-open`, "after", { slot, create });
       let wrote = false;
+      const operation = (name: "write" | "flush") => {
+        // 2026-11-28: Startup also flushes the old activation replicas.
+        // Only the candidate's controls can acknowledge new authority.
+        const startup = (file === "activation0" || file === "activation1") && !publishing;
+        return `${startup ? "startup-" : ""}${file}-${name}`;
+      };
       return {
         len: () => storage.len(),
         close: () => storage.close(),
@@ -65,7 +124,9 @@ export async function runUpgradeOwner(
           if (Number(length) === 0 && storage.len() > 0 && (file === "volume" || file === "volume-seal")) {
             reclaimed.push(file);
           }
+          boundary(`${file}-truncate`, "before", { slot, length: Number(length) });
           storage.truncate(length);
+          boundary(`${file}-truncate`, "after", { slot, length: Number(length) });
         },
         writeAllAt: (offset, bytes) => {
           if (file === "volume-seal") stop("trial-complete");
@@ -78,7 +139,36 @@ export async function runUpgradeOwner(
             storage.writeAllAt(offset, bytes.subarray(0, Math.min(bytes.length, 7)));
             quota("append");
           }
+          if (activePhase && file === "volume") {
+            const root = Number(offset) < 8192;
+            let tearAt: number | undefined;
+            if (root) {
+              rootWrites++;
+              if (activeCut === (rootWrites === 1 ? "first-root-prefix" : "second-root-prefix")) tearAt = tornPrefixBytes;
+            } else if (activeCut === "data-prefix") {
+              const data = findActiveBlockOffset(bytes, 40) ?? findActiveBlockOffset(bytes, 42);
+              if (data !== undefined) tearAt = data + tornPrefixBytes;
+            } else if (activeCut === "index-prefix" && activePhase === "index"
+                && bytes.length >= activeIndexPageBytes && bytes.length % activeIndexPageBytes === 0) {
+              // 2026-11-28: This small fixture appends its final index page
+              // at the end of the sync run, after any buffered file blocks.
+              tearAt = bytes.length - activeIndexPageBytes + tornPrefixBytes;
+            }
+            if (activeCut && tearAt !== undefined) {
+              storage.writeAllAt(offset, bytes.subarray(0, tearAt));
+              stopActive(activeCut);
+            }
+          }
+          // 2026-11-28: Use the known operation phase and actual offset.
+          // A single positioned call can include both payload and index bytes.
+          const phase = activePhase && file === "volume"
+            ? Number(offset) < 8192 ? `root-${rootWrites}-write`
+              : activePhase === "data" ? "guest-volume-write" : "sync-volume-write"
+            : operation("write");
+          const details = { slot, offset: Number(offset), length: bytes.length };
+          boundary(phase, "before", details);
           storage.writeAllAt(offset, bytes);
+          boundary(phase, "after", details);
           wrote = true;
           if (file === "volume") stop("copying");
         },
@@ -91,7 +181,16 @@ export async function runUpgradeOwner(
         },
         flush: () => {
           if (refuseSync && file === "volume") quota("flush");
+          const phase = activePhase && file === "volume"
+            ? rootWrites === 0 ? "payload-flush" : `root-${rootWrites}-flush`
+            : operation("flush");
+          boundary(phase, "before", { slot });
           storage.flush();
+          boundary(phase, "after", { slot });
+          if (activePhase === "index" && file === "volume") {
+            if (rootWrites === 0) stopActive("index-flushed");
+            if (rootWrites === 1) stopActive("first-root-flushed");
+          }
           if (file === "volume" && !wrote) stop("target-reset");
           if (file === "volume-seal" && wrote) stop("seal-flushed");
           if (publishing && wrote && file === "activation0") stop("first-control-flushed");
@@ -107,7 +206,8 @@ export async function runUpgradeOwner(
     try { different.writeAllAt(different.len(), Uint8Array.of(111)); different.flush(); }
     finally { different.close(); }
   }
-  const upgrade = action === "retry" || action === "quota" || upgradeCuts.some(cut => cut === action);
+  const quotaUpgrade = action === "quota" || directoryQuota;
+  const upgrade = action === "retry" || quotaUpgrade || upgradeCuts.some(cut => cut === action);
   const seed = action === "seed" || action === "seed-sealed";
   const diagnostics: string[] = [];
   const boot = await kernel.bootComputerPersistence(observed, true, !seed,
@@ -115,6 +215,84 @@ export async function runUpgradeOwner(
   let volume = "volume" in boot ? boot.volume : undefined;
   let legacy = "active" in boot ? boot.active : undefined;
   try {
+    const seedActive = action === "seed-active-boundary" || action === "seed-shared-block-cut";
+    if (seedActive || action === "publish-active-boundary" || action === "publish-shared-block-cut") {
+      if (!volume) throw new Error("active publication requires a KIFS volume");
+      if (seedActive) {
+        kernel.rootfsWriteFile("/active-boundary", new Uint8Array(4096).fill(41), 0o600);
+        kernel.rootfsWriteFile("/active-old", Uint8Array.of(57), 0o600);
+        if (action === "seed-shared-block-cut") {
+          for (const path of sharedBlockPaths) kernel.rootfsWriteFile(path, new Uint8Array(), 0o600);
+        }
+      } else {
+        if (markStorageBoundary) activePhase = "data";
+        kernel.rootfsWriteFile("/active-boundary", new Uint8Array(4096).fill(40), 0o600);
+        kernel.rootfsWriteFile("/active-boundary", new Uint8Array(8192).fill(42), 0o600);
+        if (action === "publish-shared-block-cut") {
+          // 2026-11-28: Put two separately owned payload references and
+          // the original rename in the same acknowledged publication.
+          for (const path of sharedBlockPaths) kernel.rootfsWriteFile(path, sharedCutPayload, 0o600);
+        }
+        markAcknowledgement?.("write");
+        kernel.rootfsRenameFile("/active-old", "/active-new");
+        if (markStorageBoundary) activePhase = "index";
+      }
+      kernel.syncRootfsPersistence();
+      markAcknowledgement?.("sync");
+      return { value: seedActive ? 41 : 42 };
+    }
+    if (activeCut) {
+      if (!volume) throw new Error("active publication cut requires a KIFS volume");
+      kernel.rootfsWriteFile("/active-boundary", new Uint8Array(activeBlockBytes).fill(41), 0o600);
+      kernel.syncRootfsPersistence();
+      rootWrites = 0;
+      activePhase = "data";
+      kernel.rootfsWriteFile("/active-boundary", new Uint8Array(activeBlockBytes).fill(40), 0o600);
+      kernel.rootfsWriteFile("/active-boundary", new Uint8Array(activeBlockBytes).fill(42), 0o600);
+      activePhase = "index";
+      kernel.syncRootfsPersistence();
+      stopActive("sync-returned");
+      throw new Error(`active publication missed ${activeCut}`);
+    }
+    if (action === "read-active-boundary") {
+      const value = kernel.rootfsReadFile("/active-boundary");
+      const stat = kernel.rootfsStat("/active-boundary");
+      if (value.length !== activeBlockBytes || stat.size !== activeBlockBytes || (stat.mode & 0o777) !== 0o600
+          || !value.every(byte => byte === value[0])) {
+        throw new Error("active publication recovered inconsistent file metadata");
+      }
+      return { value: value[0] };
+    }
+    if (action === "inspect-power-boundary" || action === "inspect-shared-block-cut") {
+      const bytes = kernel.rootfsReadFile("/active-boundary");
+      const stat = kernel.rootfsStat("/active-boundary");
+      const value = bytes[0];
+      if (!((value === 41 && bytes.length === 4096) || (value === 42 && bytes.length === 8192))
+        || !bytes.every(byte => byte === value) || stat.size !== bytes.length || (stat.mode & 0o777) !== 0o600) {
+        throw new Error("power interruption recovered an incomplete publication");
+      }
+      const [present, absent] = value === 41 ? ["/active-old", "/active-new"] : ["/active-new", "/active-old"];
+      const entry = kernel.rootfsReadFile(present);
+      if (entry.length !== 1 || entry[0] !== 57) throw new Error("power interruption changed the renamed file");
+      try {
+        kernel.rootfsStat(absent);
+        throw new Error("power interruption recovered both directory names");
+      } catch (error) {
+        if (!(error instanceof KernelScratchError) || error.errno !== ERRNO.ENOENT) throw error;
+      }
+      if (action === "inspect-shared-block-cut") {
+        const expected = value === 42 ? sharedCutPayload : new Uint8Array();
+        for (const path of sharedBlockPaths) {
+          const contents = kernel.rootfsReadFile(path);
+          const stat = kernel.rootfsStat(path);
+          if (stat.size !== expected.length || (stat.mode & 0o777) !== 0o600
+              || contents.length !== expected.length || !contents.every((byte, index) => byte === expected[index])) {
+            throw new Error("power interruption recovered an incomplete shared-block publication");
+          }
+        }
+      }
+      return { value, volume: true, generation: "volume" in boot ? boot.authority.generation : undefined };
+    }
     if (action === "interrupt-writeback" || action === "retry-writeback") {
       kernel.rootfsWriteFile("/sync-boundary", Uint8Array.of(41), 0o600);
       kernel.syncRootfsPersistence();
@@ -148,6 +326,9 @@ export async function runUpgradeOwner(
         kernel.rootfsWriteFile("/churn", data, 0o600);
       }
       if (!kernel.kifsCompactionNeeded()) throw new Error("physical growth did not request compaction");
+      // 2026-11-28: Measure the old backing file after draining accepted
+      // bytes. The compaction threshold includes the live journal tail.
+      kernel.syncRootfsPersistence();
       const physicalBefore = boot.volume.len();
       let timer: ReturnType<typeof setTimeout> | undefined;
       let switched!: () => void;
@@ -194,9 +375,10 @@ export async function runUpgradeOwner(
       } finally { preserved.close(); }
     }
     if (action === "recover" || action === "recover-changed") kernel.rootfsWriteFile("/saved-after-cut", Uint8Array.of(83), 0o600);
-    if (action === "quota") {
+    if (quotaUpgrade) {
       if (!legacy || !diagnostics.some(message => message.includes("host storage quota"))) throw new Error("upgrade quota was not reported");
-      const target = await files.open("g0", "volume", false);
+      if (stagedVolume === undefined) throw new Error("quota was refused before the target opened");
+      const target = await files.open(stagedVolume, "volume", false);
       try { if (target?.len() !== 0) throw new Error("failed upgrade retained partial data"); }
       finally { target?.close(); }
       kernel.rootfsWriteFile("/after-deferred-upgrade", Uint8Array.of(39), 0o600);
@@ -204,9 +386,9 @@ export async function runUpgradeOwner(
     if (action === "verify-deferred" && kernel.rootfsReadFile("/after-deferred-upgrade")[0] !== 39) {
       throw new Error("upgrade retry lost a write acknowledged after the quota refusal");
     }
-    const value = seed || action === "quota" ? saved[0] : kernel.rootfsReadFile("/saved-after-cut")[0];
+    const value = seed || quotaUpgrade ? saved[0] : kernel.rootfsReadFile("/saved-after-cut")[0];
     if (action === "recover-live") kernel.rootfsWriteFile("/live-after-cut", Uint8Array.of(91), 0o600);
-    if (action === "recover" && "volume" in boot && boot.authority.slot === "g1") {
+    if ((action === "recover" || action === "inspect-generation-power") && "volume" in boot && boot.authority.slot === "g1") {
       // The interrupted sealed-source cleanup already removed the journal.
       // Recovery must finish the remaining independently authenticated files.
       for (const [slot, kind] of [["g0", "journal"], ["g0", "index"], ["g0", "seal"], ["g1", "retirement"]] as const) {
@@ -273,6 +455,14 @@ export async function exerciseOwnerLoss(
       throw new Error("expected both quota refusals while building the final index");
     }
     console.log("KIFS sync quota recovery", { crash: failed.refusedAt, retry: retried.refusedAt });
+    for (const activeCut of activeCuts) {
+      if ((await boot(`active-${activeCut}`)).activeCut !== activeCut) throw new Error("missed " + activeCut);
+      const reopened = await boot("read-active-boundary");
+      const committed = activeCut === "first-root-flushed" || activeCut === "second-root-prefix" || activeCut === "sync-returned";
+      if (reopened.value !== (committed ? 42 : 41)) {
+        throw new Error(`inconsistent root after ${activeCut}: ${JSON.stringify(reopened)}`);
+      }
+    }
   }
   if (cut === "both-controls-flushed") {
     const { physicalBefore, physicalAfter } = await boot("churn");

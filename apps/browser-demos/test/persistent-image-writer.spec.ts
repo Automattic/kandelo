@@ -124,7 +124,7 @@ for (const policy of ["crc32c", "sha256"] as const) {
       blocks: result.profile === "development" ? "262144" : result.seeded.blocks, files: "0" });
     expect(result.confirmed).toEqual(result.after);
     expect(result.newByte).toBe(83);
-    expect(result.staged).toEqual({ magic: "KIFS", version: 3, capacity: 262_144, length: result.volumeLength });
+    expect(result.staged).toEqual({ magic: "KIFS", version: 4, capacity: 262_144, length: result.volumeLength });
     expect(result.volumeLength).toBeLessThan(1024 * 1024);
   });
 }

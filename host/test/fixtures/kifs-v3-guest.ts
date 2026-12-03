@@ -46,7 +46,7 @@ export function buildKifsGuestFixture(directory: string) {
   }
   const path = join(directory, fixtureName);
   const image = readFileSync(path);
-  if (image.subarray(0, 4).toString() !== "KIFS" || image.readUInt32LE(4) !== 3) {
+  if (image.subarray(0, 4).toString() !== "KIFS" || ![3, 4].includes(image.readUInt32LE(4))) {
     throw new Error("The guest fixture builder did not produce KIFS v3");
   }
   return { path, image, assets, identity: identity.toString("hex"), sha256: createHash("sha256").update(image).digest("hex") };
