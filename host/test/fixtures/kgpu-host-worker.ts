@@ -155,7 +155,7 @@ async function execute() {
   const launch = (...args: string[]) => launchPath(program, ...args);
   const launchPath = async (program: string, ...args: string[]) => {
     const pid = await retry(() => kernel.createProcess(CAPTURED_STDIO));
-    if (args[0] === 'lose') await retry(() => kernel.installHostStdinPipe(pid));
+    if (args[0] === 'lose' || scenario === 'bo-crash') await retry(() => kernel.installHostStdinPipe(pid));
     let done = false;
     const exited = new Promise<number>(resolve => exits.set(pid, code => { done = true; resolve(code); }));
     const launched = await kernel.launchInitialPath(pid, program, [program.slice(program.lastIndexOf('/') + 1), ...args], [],
@@ -265,13 +265,16 @@ async function execute() {
       result.code = await within(p.exited, 30_000, 'exit after kill');
       result.exitedAfterKill = p.done();
       // The kernel's 100 ms restart has started a new worker, whose init
-      // is held: the renderer stays unset until it is ready.
+      // is held: the renderer stays unset until it is ready, and a create
+      // waits for it (slice 7 Task 3) rather than hearing ENODEV.
       await restartStarted();
       const create = await launch('create');
-      await within(create.exited, 30_000, 'create exit');
-      result.createAfterReset = lines(create.pid, 'create')[0]?.[0];
+      await sleep(500);
+      result.createWaitedWhileRestarting = lines(create.pid, 'create').length === 0 && !create.done();
       heldRestart!.release();
       await kernel.restartKgpu();
+      await within(create.exited, 30_000, 'create exit');
+      result.createAfterReset = lines(create.pid, 'create')[0]?.[0];
       const again = await launch('clear');
       await within(again.exited, 60_000, 'clear after restart');
       result.createAfterRestart = lines(again.pid, 'create')[0]?.[0];
@@ -316,10 +319,14 @@ async function execute() {
     // kernel's restart then starts a new worker, held here.
     await restartStarted();
     kernel.appendStdinData(p.pid, new Uint8Array([0x67]));
-    result.code = await within(p.exited, 30_000, 'exit after loss');
-    result.stdout = p.out();
+    // Its create waits for the held restart (slice 7 Task 3).
+    await waitFor(p.pid, 'idle-submit');
+    await sleep(500);
+    result.createWaitedWhileRestarting = lines(p.pid, 'create-after').length === 0 && !p.done();
     heldRestart!.release();
     await kernel.restartKgpu();
+    result.code = await within(p.exited, 30_000, 'exit after loss');
+    result.stdout = p.out();
     const again = await launch('clear');
     await within(again.exited, 60_000, 'clear after restart');
     result.createAfterRestart = lines(again.pid, 'create')[0]?.[0];
@@ -352,6 +359,10 @@ async function execute() {
     await waitFor(p.pid, 'round');
     result.firstRound = lines(p.pid, 'round')[0];
     await held!.kill();
+    // The restarted worker is ready (the kernel's restart started it); the
+    // program's rounds from here on run on the new executor.
+    await kernel.restartKgpu();
+    kernel.appendStdinData(p.pid, new Uint8Array([0x72]));
     result.code = await within(p.exited, 60_000, 'exit after the restart');
     result.stdout = p.out();
   } else if (scenario === 'display-down') {

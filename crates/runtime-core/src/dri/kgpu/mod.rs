@@ -286,6 +286,10 @@ enum BoEvent {
 
 pub struct KgpuDevice {
     renderer_available: bool,
+    /// A reset's restart is scheduled (the kernel answered it a delay) and
+    /// no replacement executor serves yet. A context create waits for it
+    /// rather than failing (`create`).
+    restarting: bool,
     contexts: Contexts,
     queue: Outbox,
     /// Every committed, unretired submission by sequence number, whether
@@ -339,6 +343,7 @@ impl KgpuDevice {
     pub const fn new() -> Self {
         Self {
             renderer_available: false,
+            restarting: false,
             contexts: Contexts::new(),
             queue: Outbox::new(),
             in_flight: BTreeMap::new(),
@@ -414,7 +419,8 @@ impl KgpuDevice {
     }
 
     /// Whether the host can render. Without a renderer, context creation
-    /// fails with `ENODEV` rather than appearing to succeed.
+    /// fails with `ENODEV` rather than appearing to succeed, except while a
+    /// restart is scheduled, when it waits (`create`).
     ///
     /// The host sets it after starting a GPU worker; after a reset, that
     /// is the replacement executor, which first gets the device state
@@ -431,6 +437,11 @@ impl KgpuDevice {
     /// ruling G13): after a reset it first gets the device state
     /// (`restart_replay`).
     pub fn executor_ready(&mut self) {
+        // The restart is over, with or without a renderer: a create the
+        // host is retrying re-executes and meets the answer.
+        if core::mem::replace(&mut self.restarting, false) {
+            crate::wakeup::push_kgpu_outbox_changed();
+        }
         if self.replay_pending {
             self.replay_pending = false;
             with_shared(|shared| shared.down = false);
@@ -876,9 +887,12 @@ impl KgpuDevice {
             fence.signal(-(Errno::EIO as i32), now);
         }
         // A request the host is retrying now fails for good, or (a create)
-        // meets the missing renderer.
+        // waits for the restart, or meets the missing renderer if the
+        // device stays down.
         crate::wakeup::push_kgpu_outbox_changed();
-        self.restart_delay(now_ns)
+        let delay = self.restart_delay(now_ns);
+        self.restarting = delay >= 0;
+        delay
     }
 
     /// Decode and check a completion batch without applying any of it.
@@ -1102,7 +1116,16 @@ impl KgpuDevice {
             return Err(Errno::EINVAL);
         }
         if !self.renderer_available {
-            return Err(Errno::ENODEV);
+            // While a restart is scheduled the machine has a renderer that
+            // is coming back: the create waits for the replacement executor
+            // (EAGAIN, which the host retries; a signal ends it with EINTR),
+            // as context creation waits out a recoverable Linux GPU reset.
+            // ENODEV would tell the caller there is no renderer at all, and
+            // wlroots, which makes its new renderer as soon as it reads the
+            // reset, would give up for good (slice 7 Task 3). Only a device
+            // that stays down (the restart limit) or never had a renderer
+            // answers ENODEV.
+            return Err(if self.restarting { Errno::EAGAIN } else { Errno::ENODEV });
         }
         self.require_room(abi::SUBMISSION_HEADER_SIZE)?;
         let id = self.contexts.create(pid)?;
@@ -3103,8 +3126,10 @@ mod tests {
                 Err(Errno::EIO)
             );
         }
-        // No renderer until the host has started a new executor.
-        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+        // No renderer until the host has started a new executor: a create
+        // waits for it (the host retries EAGAIN), as it would through a
+        // Linux GPU reset, rather than hearing there is no renderer.
+        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
         // The new executor never knew the old contexts: destroying one
         // sends it nothing.
         assert_eq!(
@@ -3639,6 +3664,44 @@ mod tests {
         assert_eq!(f.status(idle), Ok((EIO, abi::KGPU_RESET_UNKNOWN)));
         // A context the executor had already faulted keeps its own cause.
         assert_eq!(f.status(guilty), Ok((EPROTO, abi::KGPU_RESET_GUILTY)));
+    }
+
+    #[test]
+    fn create_during_a_restart_waits_for_the_new_executor() {
+        // Slice 7 Task 3 (the reset spec's black desktop): wlroots makes its
+        // new renderer at once when it reads the reset, which can be inside
+        // the restart window. ENODEV there said the machine has no renderer,
+        // so Sway's re-creation failed for good ("Unable to create
+        // renderer") and the desktop stayed black. A create while the
+        // kernel has scheduled a restart parks (EAGAIN, retried by the host)
+        // until the new executor serves, and fails with ENODEV only once the
+        // kernel keeps the device down.
+        let mut f = grouped();
+        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
+        f.table.kgpu_settle(&f.host);
+        wake_events();
+        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
+        f.table.kgpu_set_renderer(true);
+        assert!(wake_events() != 0, "the parked create re-executes");
+        let context = f.create();
+        assert!(records(&f.drain()).contains(&(SubmissionKind::ContextCreate, context, 0)));
+
+        // The third reset in the window restarts; the fourth keeps the
+        // device down, and a parked create then learns it has no renderer.
+        assert_eq!(f.table.kgpu_reset(SECOND), RESTART_DELAY_MS);
+        f.table.kgpu_set_renderer(true);
+        assert_eq!(f.table.kgpu_reset(2 * SECOND), RESTART_DELAY_MS);
+        f.table.kgpu_settle(&f.host);
+        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
+        wake_events();
+        assert_eq!(f.table.kgpu_reset(3 * SECOND), -1);
+        assert!(wake_events() != 0, "the parked create re-executes");
+        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+        // A display-only executor (no WebGL 2) ends a restart too.
+        let mut f = grouped();
+        assert_eq!(f.table.kgpu_reset(0), RESTART_DELAY_MS);
+        f.table.kgpu_executor_ready();
+        assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
     }
 
     #[test]

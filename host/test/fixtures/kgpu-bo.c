@@ -7,11 +7,14 @@
  * readback whose buffer table lists the BO by its GEM handle (a
  * `kandelo.kgpu.v2` BO entry), waits, and destroys the context, printing
  * `round <n> <create> <submit> <wait>` (0 or a negative errno). The test
- * kills the GPU worker after the first round. Rounds then fail while the
- * device is down; once the kernel has restarted it, a round succeeds only if
- * the new executor was given the BO again (an executor that does not know a
- * listed BO faults the whole device). The program then prints `recovered`
- * and exits 0, or exits 1 after `ROUNDS` rounds without recovering.
+ * kills the GPU worker after the first round. A round in flight then fails
+ * with EIO, and a context create waits until the kernel has restarted the
+ * device (slice 7 Task 3: it answered ENODEV before). Once the test has
+ * seen the restart it writes a byte to stdin. A round after the restart
+ * succeeds only if the new executor was given the BO again (an executor
+ * that does not know a listed BO faults the whole device). The program
+ * then prints `recovered` and exits 0, or exits 1 after `ROUNDS` rounds
+ * without recovering.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -22,6 +25,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <time.h>
+#include <unistd.h>
 
 /* wasm_posix_shared::dri::DRM_IOCTL_WPK_CREATE_GPU_BO and its argument
  * (WpkDrmGpuBoCreate: format and usage come back as handle and stride). */
@@ -77,8 +81,12 @@ int main(void) {
     return 1;
   }
   printf("bo %u %u\n", bo.format, bo.usage);
-  int failed = 0;
+  /* The test's restart notice arrives on stdin, read without blocking. */
+  fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+  int failed = 0, restarted = 0;
   for (int n = 0; n < ROUNDS; n++) {
+    char notice;
+    if (!restarted && read(0, &notice, 1) == 1) restarted = 1;
     struct kgpu2_context_create create = {0};
     int c = __kandelo_kgpu_v2(&create, sizeof create, KGPU2_OP_CONTEXT_CREATE);
     int s = c, w = c;
@@ -108,7 +116,7 @@ int main(void) {
     printf("round %d %d %d %d\n", n, c, s, w);
     if (c != 0 || s != 0 || w != 0) {
       failed = 1;
-    } else if (failed) {
+    } else if (failed || restarted) {
       printf("recovered\n");
       return 0;
     }

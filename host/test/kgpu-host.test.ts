@@ -184,8 +184,11 @@ describe('kgpu host', () => {
     expect(r.status.resets).toBe(1);
     expect(r.pinnedAfter).toBe(0);
     expect(r.imagesAfter).toBe(0);
-    // The renderer is gone until the host starts a new worker.
-    expect(r.createAfterReset).toBe(-ENODEV);
+    // The renderer is gone until the host starts a new worker, and a
+    // create waits for it (slice 7 Task 3): ENODEV would say the machine
+    // has no renderer.
+    expect(r.createWaitedWhileRestarting).toBe(true);
+    expect(r.createAfterReset).toBe(0);
     expect(r.createAfterRestart).toBe(0);
     expect(r.pixelsAfterRestart).toEqual(Array.from({ length: 16 }, (_, i) => [i, 51, 102, 153, 255]));
     expect(r.status.workersStarted).toBe(2);
@@ -258,8 +261,10 @@ describe('kgpu host', () => {
     const r = await scenario('bo-crash', 'webgl2', { program: '/bin/kgpu-bo', stderr: 'any' });
     expect(r.firstRound, `${r.stdout}\n${r.stderr}\n${JSON.stringify(r.diagnostics)}`).toEqual([0, 0, 0, 0]);
     expect(r.code, r.stdout).toBe(0);
+    // A round in flight at the kill fails with EIO; a create waits for the
+    // restart rather than answering ENODEV (slice 7 Task 3).
     const rounds = lines(r.stdout, 'round');
-    expect(rounds.some(([, c, s, w]) => c !== 0 || s !== 0 || w !== 0), r.stdout).toBe(true);
+    expect(rounds.every(round => round.slice(1).every(v => v === 0 || v === -EIO)), r.stdout).toBe(true);
     expect(r.stdout).toContain('recovered\n');
     expect(r.status.resets).toBe(1);
     expect(r.status.workersStarted).toBe(2);
@@ -338,11 +343,12 @@ describe('kgpu host', () => {
     expect(lines(r.stdout, 'submit')[0]![0]).toBe(0);
     expect(r.waitedWhileHeld).toBe(false);
     // The renderer was lost during the clear: the parked wait fails, the
-    // context that was idle is lost too, and with the worker gone there is
-    // no renderer until the host starts a new one.
+    // context that was idle is lost too, and with the worker gone a new
+    // context waits until the host has started a new one.
     expect(lines(r.stdout, 'wait')).toEqual([[-EIO]]);
     expect(lines(r.stdout, 'idle-submit')).toEqual([[-EIO]]);
-    expect(lines(r.stdout, 'create-after')).toEqual([[-ENODEV]]);
+    expect(r.createWaitedWhileRestarting).toBe(true);
+    expect(lines(r.stdout, 'create-after')).toEqual([[0]]);
     expect(r.status.resets).toBe(1);
     expect(r.pinnedAfter).toBe(0);
     expect(r.imagesAfter).toBe(0);

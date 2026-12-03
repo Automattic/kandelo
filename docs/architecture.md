@@ -8313,7 +8313,17 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   `restart_replay()` before any new work: contexts need nothing, since
   every context of the dead executor is lost and detached, and every live
   kgpu BO gets a `BoCreate` (re-created zeroed); Task 8a adds the display
-  state. A device the kernel keeps down stays so until
+  state. While a restart is scheduled, a context create waits for it
+  (`EAGAIN`, which the host retries; a signal ends it with `EINTR`), as
+  context creation waits out a recoverable Linux GPU reset; once the new
+  executor serves it is created there. Only a device that stays down, or
+  never had a renderer, answers `ENODEV`. WHY: wlroots makes its new
+  renderer as soon as it reads the reset, usually inside the restart
+  window, and an `ENODEV` there ("no GPU renderer") made Sway's
+  re-creation fail for good ("Unable to create renderer"), so the desktop
+  stayed black after the device came back (slice 7 Task 3,
+  `create_during_a_restart_waits_for_the_new_executor`). A device the
+  kernel keeps down stays so until
   `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
   `setRenderer` the kernel's entry gate retries is made only while the
   worker it was for is still the live one, so a worker that fails first

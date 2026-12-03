@@ -38,8 +38,9 @@
  *   `kernel_kgpu_reset` answers a delay in ms, or -1 to stay down (at most
  *   three resets in 60 s restart, so a crash-looping renderer cannot
  *   churn). This host only obeys it: after the delay it starts a new worker
- *   and only once that is ready sets the renderer again. Until then context
- *   creation answers ENODEV. A device the kernel keeps down stays so until
+ *   and only once that is ready sets the renderer again. Until then a
+ *   context create waits (the kernel answers EAGAIN, which the host
+ *   retries); a device the kernel keeps down answers ENODEV, and stays so until
  *   the embedder calls `restart()`.
  */
 import { ByteRing } from "../device-worker/ring";
