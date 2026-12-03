@@ -5,11 +5,9 @@ import { gotoMachine, waitForMachineBootInput } from './support/kandelo-machine'
 import { configureNewComputer, currentComputerMetadata } from './support/computer-library';
 import { setInternalsOpen } from './support/dock';
 import { typePhysicalText } from './support/physical-typing';
-import { matchesSwayFootPrompt } from './support/sway-foot-prompt';
+import { waitForSwayFootPrompt } from './support/sway-foot-prompt';
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures, memoryBoundaryRealmId } from './support/browser-memory-boundary';
 import { writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-const { PNG } = createRequire(new URL('../package.json', import.meta.url))('playwright-core/lib/utilsBundle');
 
 const canvas = (page: Page) => page.locator('.kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas').first();
 async function graphics(page: Page) {
@@ -21,17 +19,12 @@ async function graphics(page: Page) {
   await page.mouse.move(box.x + box.width - 40, box.y + 100);
 }
 // Observe the intended new tile, not an older prompt whose focus is about
-// to move when the new Foot window maps. Otherwise typing can straddle shells.
-async function rightmostPrompt(page: Page, windows: number, timeout = 120_000) {
-  await expect.poll(async () => {
-    const pixels = PNG.sync.read(await page.screenshot({ timeout: 5000 }));
-    const box = await canvas(page).boundingBox(); if (!box) return false;
-    const left = box.x + box.width * (windows - 1) / windows;
-    for (let y = Math.round(box.y) + 30; y <= Math.round(box.y) + 36; y++)
-      for (let x = Math.floor(left); x <= Math.ceil(left) + 5; x++)
-        if (matchesSwayFootPrompt(pixels, x, y)) return true;
-    return false;
-  }, { timeout, message: 'The rightmost Foot tile must visibly own focus and render its prompt' }).toBe(true);
+// to move when the new Foot window maps, and the intended workspace, not
+// the one a pending Alt+N is about to leave. Otherwise typing can straddle
+// shells.
+async function rightmostPrompt(page: Page, windows: number, timeout = 120_000, workspaceButton?: number) {
+  await waitForSwayFootPrompt(page, canvas(page), windows, timeout,
+    { tile: windows - 1, ...(workspaceButton === undefined ? {} : { workspaceButton }) });
 }
 async function group(page: Page) {
   await setInternalsOpen(page, true);
@@ -65,7 +58,14 @@ async function proof(page: Page, value: string, prefix = '') {
     if (!await row('lifecycle-proof').isVisible()) return null;
     await row('lifecycle-proof').click(); await expect(page.locator('pre')).toBeVisible();
     return page.locator('pre').textContent();
-  }, { timeout: 30_000 }).toBe(value + '\n');
+  }, { timeout: 30_000 }).toBe(value + '\n').catch(async (error: unknown) => {
+    // A line that arrived altered leaves a file of another name (slice 7
+    // Task 3e: Foot's key repeat made /tmp/lifecyyycle-proof); keep the
+    // listing so a failure says which.
+    const names = await page.locator('.ktable tbody tr td:first-child').allInnerTexts().catch(() => []);
+    await test.info().attach('tmp-listing.txt', { body: names.join('\n'), contentType: 'text/plain' });
+    throw error;
+  });
   await graphics(page);
 }
 
@@ -151,10 +151,10 @@ test('Sway sustains 120 terminal fork/exec/resize/input/close cycles in one grou
       await rightmostPrompt(page, 2, 120_000);
       await proof(page, `cycle-${cycle}-tiled`, 'swaymsg -t get_tree > /tmp/lifecycle-tree && ');
       await page.keyboard.press('Alt+Shift+Digit2'); await page.keyboard.press('Alt+Digit2');
-      await rightmostPrompt(page, 1, 120_000);
+      await rightmostPrompt(page, 1, 120_000, 2);
       await proof(page, `cycle-${cycle}-workspace`);
       await page.keyboard.press('Alt+Shift+Digit1'); await page.keyboard.press('Alt+Digit1');
-      await rightmostPrompt(page, 2, 120_000);
+      await rightmostPrompt(page, 2, 120_000, 1);
       await proof(page, `cycle-${cycle}-retiled`, 'swaymsg -t get_tree > /tmp/lifecycle-tree && ');
       await page.keyboard.press('Control+d'); await footCount(page, 1);
       await rightmostPrompt(page, 1, 120_000);

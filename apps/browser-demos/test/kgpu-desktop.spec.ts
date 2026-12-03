@@ -122,7 +122,7 @@ test("sway is a kgpu display machine: two Foots tile, and a click aimed through 
   await page.keyboard.down("Alt");
   await page.keyboard.press("Enter");
   await page.keyboard.up("Alt");
-  await waitForSwayFootPrompt(page, canvas, 2, 180_000);
+  await waitForSwayFootPrompt(page, canvas, 2, 180_000, { tile: 1 });
   const g = await kmsGeometry(page);
   // Sway's focused title bar is blue (#285577); an unfocused one is grey.
   const leftTitleFocused = async () => {
@@ -342,7 +342,7 @@ test("freeciv_in_sway: Freeciv floats in its 640x480 window inside Sway, renders
   await expect.poll(async () => !wallpaperBlue(await middle()), { timeout: 600_000, intervals: [2_000] }).toBe(true);
   // Query Sway from Foot on workspace 1, then return.
   await page.keyboard.press("Alt+1");
-  await waitForSwayFootPrompt(page, canvas, 1, 60_000);
+  await waitForSwayFootPrompt(page, canvas, 1, 60_000, { workspaceButton: 1 });
   const found = swayView(await swayTree(page, "fc-tree"), /freeciv/i);
   expect(found, "Freeciv's view is in Sway's tree").toBeDefined();
   test.info().annotations.push({ type: "freeciv-view", description: JSON.stringify({ floating: found!.floating,
@@ -426,7 +426,7 @@ test("tiled_sdl_client_resizes: ScummVM inside Sway commits its new size when a 
   await expect.poll(() => rightColumn(tile), { timeout: 300_000, intervals: [2_000] }).toBeGreaterThan(300);
   await test.info().attach("scummvm-alone.png", { body: await page.screenshot(), contentType: "image/png" });
   await page.keyboard.press("Alt+1");
-  await waitForSwayFootPrompt(page, canvas, 1, 60_000);
+  await waitForSwayFootPrompt(page, canvas, 1, 60_000, { workspaceButton: 1 });
   const alone = swayView(await swayTree(page, "svm-tree-alone"), /scummvm/i);
   expect(alone, "ScummVM's view is in Sway's tree").toBeDefined();
   test.info().annotations.push({ type: "scummvm-alone", description: JSON.stringify({ floating: alone!.floating,
@@ -436,18 +436,18 @@ test("tiled_sdl_client_resizes: ScummVM inside Sway commits its new size when a 
   expect(aloneBox.width).toBeGreaterThan(g.mode.width * 0.9);
   // A second window on workspace 2 halves ScummVM's tile; ScummVM idles
   // in its event loop now, so it takes the configure at its next pump.
-  // Each key is observed to take effect before the next: with Alt+Enter
-  // pressed at once after Alt+2 (fresh from the Internals panel), neither
-  // took effect in four Firefox runs (workspace 1 still shown, no new Foot;
-  // .context/s7t3d/tiled/race/), the lost-keys symptom of the open swaymsg
-  // intermittent (ruling T3). The Foot prompt check alone cannot see it:
-  // workspace 1's Foot satisfies it.
+  // The keys were never lost (slice 7 Task 3e, U3): in the four Firefox
+  // runs where Alt+Enter followed Alt+2 at once, both took effect about a
+  // second later (.context/s7t3d/tiled/race/svm-tree-halved-typed.png,
+  // test-failed-2.png), after a prompt check that accepted any focused
+  // Foot had passed on workspace 1's. The check now names the new Foot's
+  // tile and workspace.
   await canvas.focus();
   await page.keyboard.press("Alt+2");
   await expect.poll(async () => isLauncher(await painted(page)), { timeout: 60_000, message: "Alt+2 shows workspace 2" })
     .toBe(true);
   await page.keyboard.press("Alt+Enter");
-  await waitForSwayFootPrompt(page, canvas, 2, 180_000);
+  await waitForSwayFootPrompt(page, canvas, 2, 180_000, { tile: 1, workspaceButton: 2 });
   const halved = swayView(await swayTree(page, "svm-tree-halved"), /scummvm/i);
   expect(halved).toBeDefined();
   test.info().annotations.push({ type: "scummvm-halved", description: JSON.stringify({ floating: halved!.floating,
