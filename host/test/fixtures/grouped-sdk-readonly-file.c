@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "readonly-file:%d errno=%d\n", __LINE__, errno); return 1; } } while (0)
@@ -19,7 +20,7 @@ int main(void) {
     CHECK(alias != MAP_FAILED && !memcmp(alias, "hello", 5));
     CHECK(pwrite(fd, "x", 1, 0) == -1 && errno == EOPNOTSUPP);
     CHECK(ftruncate(fd, 0) == -1 && errno == EOPNOTSUPP);
-    CHECK(mprotect(first, 65536, PROT_READ | PROT_WRITE) == -1 && errno == EACCES);
+    CHECK(syscall(SYS_mprotect, first, 65536, PROT_READ | PROT_WRITE) == -1 && errno == EACCES);
     CHECK(close(alias_fd) == 0 && close(fd) == 0);
     pid_t child = fork();
     CHECK(child >= 0);

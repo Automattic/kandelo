@@ -41,10 +41,7 @@ const fatalProgramPath = buildProgramsFixture("programs/wasm32/vfork-fatal-lifec
 const externalSignalProgramPath = buildProgramsFixture("programs/wasm32/vfork-external-signal.wasm");
 const stateProgramPath = buildProgramsFixture("programs/wasm32/vfork-posix-state.wasm");
 const execChildPath = buildProgramsFixture("programs/wasm32/exec-child.wasm");
-const ordinaryForkProgramPath = resolve(
-  __dirname,
-  "../../../host/test/fixtures/fork-memory-clone.wasm",
-);
+const ordinaryForkProgramPath = buildProgramsFixture("test-fixtures/wasm32/fork-memory-clone.wasm");
 
 function initialAddressSpaceBytes(programPath: string): number {
   const file = readFileSync(programPath);
@@ -323,6 +320,7 @@ test("observes real browser mode 1 quiescence and mode 0 copy dispatch", async (
   );
   const borrowedTraceEnd = traces.length;
   const ordinaryTraceStart = traces.length;
+  requireBuiltFixtures([ordinaryForkProgramPath]);
   const ordinary = await runBrowserVforkFixture(
     page,
     baseURL!,

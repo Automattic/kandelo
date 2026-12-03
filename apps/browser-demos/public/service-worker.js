@@ -1077,7 +1077,7 @@ if (typeof window !== "undefined") {
   // --- Blob-URL iframe interceptor (injected at build time) ---
   // Source of the reusable DOM patch in public/blob-iframe-interceptor.js.
   // We inline it into every bridged HTML document (see
-  // injectBlobIframeInterceptor) so that apps which mount iframes from
+  // injectBridgedAppScripts) so that apps which mount iframes from
   // `blob:` URLs — e.g. the WordPress block/site editor canvas — render
   // those iframes as service-worker-controlled `about:srcdoc` documents
   // instead. Without this, a blob: document is not SW-controlled, so its
@@ -1101,9 +1101,41 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // Insert the interceptor as the first <head> child so it runs before any
-  // app script creates a blob iframe. Idempotent and HTML-only.
-  function injectBlobIframeInterceptor(html) {
+  // Serialized into the bridged document. Keep this function self-contained.
+  function installBridgedFetch(appPrefix) {
+    var nativeFetch = window.fetch;
+    var appRoot = appPrefix.slice(0, -1);
+    window.fetch = function (input, init) {
+      if (init != null && typeof init !== "object" && typeof init !== "function") {
+        return nativeFetch.apply(this, arguments);
+      }
+      var request = input instanceof Request;
+      var keepalive = init?.keepalive;
+      if (!(keepalive === undefined ? request && input.keepalive : keepalive)) {
+        return nativeFetch.apply(this, arguments);
+      }
+
+      var target;
+      try {
+        if (!request && typeof input !== "string" && !(input instanceof URL)) {
+          return nativeFetch.apply(this, arguments);
+        }
+        target = new URL(request ? input.url : input, document.baseURI);
+      } catch (error) {
+        return nativeFetch.apply(this, arguments);
+      }
+      if (target.origin === location.origin &&
+          (target.pathname === appRoot || target.pathname.startsWith(appPrefix))) {
+        var options = Object.create(init ?? null, { keepalive: { value: false } });
+        return nativeFetch.call(this, input, options);
+      }
+      return nativeFetch.apply(this, arguments);
+    };
+  }
+
+  // Insert the bridge helpers as the first <head> child so they can run
+  // before any app code. Idempotent and HTML-only.
+  function injectBridgedAppScripts(html, appPrefix) {
     if (
       !BLOB_IFRAME_INTERCEPTOR_SRC ||
       BLOB_IFRAME_INTERCEPTOR_SRC.indexOf("__BLOB_IFRAME") === 0 ||
@@ -1111,7 +1143,15 @@ if (typeof window !== "undefined") {
     ) {
       return html;
     }
-    var tag = "<script>" + BLOB_IFRAME_INTERCEPTOR_SRC + "</script>";
+    var scripts = BLOB_IFRAME_INTERCEPTOR_SRC;
+    // [RUNTIME-WORKAROUND: FIREFOX-KEEPALIVE-SERVICE-WORKER] Firefox 155
+    // sends a keepalive fetch to the static host instead of the controlling
+    // worker. Preserve ordinary fetch for this machine's own app routes.
+    if (/\bFirefox\/\d/.test(self.navigator.userAgent)) {
+      var prefix = JSON.stringify(appPrefix).replace(/</g, "\\u003c");
+      scripts += "\n(" + installBridgedFetch + ")(" + prefix + ");";
+    }
+    var tag = "<script>" + scripts + "</script>";
     var headMatch = html.match(/<head[^>]*>/i);
     if (headMatch) {
       var at = headMatch.index + headMatch[0].length;
@@ -1356,6 +1396,26 @@ if (typeof window !== "undefined") {
     return isFinite(modified) && isFinite(date) && date - modified >= 1000;
   }
 
+  function relayResponseWithAbort(response, abortUpstream) {
+    if (response.body === null) return response;
+    var reader = response.body.getReader();
+    var body = new ReadableStream({
+      async pull(stream) {
+        var chunk = await reader.read();
+        if (chunk.done) stream.close();
+        else stream.enqueue(chunk.value);
+      },
+      cancel(reason) {
+        abortUpstream.abort(reason);
+      },
+    });
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  }
+
   // Mirror of BrowserCorsProxy.fetch(): send the projected request and honor
   // an If-Range the proxy cannot carry. A 206 or 416 without the matching
   // validator is discarded for the whole representation, as a server whose
@@ -1382,7 +1442,20 @@ if (typeof window !== "undefined") {
           }, function (url, init) { return fetch(new Request(url, init)); });
         });
       }
-      return send(projected).then(function (response) {
+      // [RUNTIME-WORKAROUND: FIREFOX-SERVICE-WORKER-RANGE-ABORT]
+      // Use a worker-owned stream so Firefox reports a page abort after the
+      // range response starts and the relay can close its upstream transfer.
+      var bridgeRangeAbort = request.method === "GET" && request.headers.has("range") &&
+        /Firefox\//.test(self.navigator.userAgent);
+      function sendRange(projected) {
+        if (!bridgeRangeAbort) return send(projected);
+        var abortUpstream = new AbortController();
+        var signal = AbortSignal.any([projected.signal, abortUpstream.signal]);
+        return send(new Request(projected, { signal: signal })).then(function (response) {
+          return relayResponseWithAbort(response, abortUpstream);
+        });
+      }
+      return sendRange(projected).then(function (response) {
         if (
           ifRange === null || projected.method !== "GET" ||
           (response.status !== 206 && response.status !== 416) ||
@@ -1396,7 +1469,7 @@ if (typeof window !== "undefined") {
         if (config.rangeRequestHeaderAlias) {
           headers.delete(config.rangeRequestHeaderAlias);
         }
-        return send(new Request(projected, { headers: headers, cache: "default" }));
+        return sendRange(new Request(projected, { headers: headers, cache: "default" }));
       });
     });
   }
@@ -2312,13 +2385,13 @@ if (typeof window !== "undefined") {
           // app-created `blob:` iframes (e.g. the WordPress editor canvas)
           // render as SW-controlled about:srcdoc documents and their
           // subresource requests stay on the bridge instead of escaping to
-          // the static origin. See injectBlobIframeInterceptor.
+          // the static origin. See injectBridgedAppScripts.
           var contentType = (respHeaders.get("Content-Type") || "").toLowerCase();
           // An application's CSP owns its script policy. Do not insert an
           // undeclared inline helper or loosen that policy to accommodate it.
           if (contentType.indexOf("text/html") === 0 &&
               !cspGovernsScripts(respHeaders.get("Content-Security-Policy"))) {
-            rewritten = injectBlobIframeInterceptor(rewritten);
+            rewritten = injectBridgedAppScripts(rewritten, record.appPrefix);
           }
           if (rewritten !== text) {
             body = new TextEncoder().encode(rewritten);

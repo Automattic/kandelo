@@ -13,6 +13,9 @@ struct Cli {
     abi_digest: String,
     #[arg(short, long)]
     output: PathBuf,
+    /// Keep the dylink section and export a start entry for an approved side module.
+    #[arg(long)]
+    side_module: bool,
 }
 fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -29,11 +32,13 @@ fn main() -> Result<()> {
             "output must not alias the ordinary input"
         );
     }
-    let (output, report) = shared_memory_instrument::translate(
-        &fs::read(&cli.input).context("reading input")?,
-        &fs::read(&cli.helpers).context("reading helpers")?,
-        &cli.abi_digest,
-    )?;
+    let input = fs::read(&cli.input).context("reading input")?;
+    let helpers = fs::read(&cli.helpers).context("reading helpers")?;
+    let (output, report) = if cli.side_module {
+        shared_memory_instrument::translate_side_module(&input, &helpers, &cli.abi_digest)?
+    } else {
+        shared_memory_instrument::translate(&input, &helpers, &cli.abi_digest)?
+    };
     let parent = cli
         .output
         .parent()

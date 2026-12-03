@@ -32,6 +32,8 @@ RUNNER_FIXTURE_ROOT="$BUILD_DIR/runner-fixtures"
 # Tests that fail due to Wasm limitations or unimplemented features.
 
 EXPECTED_FAIL=(
+    sem_init/7-1                # SEM_NSEMS_MAX caps named handles. Private sem_init uses no handle.
+    sem_unlink/5-1              # The test tries sem_open on an overlong name before testing sem_unlink.
     munmap/1-1                  # wasm can't revoke page access — see docs/wasm-limitations.md §6
     munmap/1-2                  # wasm can't revoke page access — see docs/wasm-limitations.md §6
     # mlock() succeeds for an unprivileged caller whose RLIMIT_MEMLOCK is 0;
@@ -52,6 +54,8 @@ EXPECTED_FAIL=(
 # other way is an XFAIL-MISMATCH.
 xfail_expected_reason() {
     case "$1" in
+        sem_init/7-1) echo "fail:able to sem_init more than SEM_NSEMS_MAX" ;;
+        sem_unlink/5-1) echo "fail:Creation of the semaphore failed with error 36" ;;
         munmap/1-1|munmap/1-2) echo "fail:Did not trigger SIGSEGV" ;;
         mlock/12-1) echo "fail:You have the right to call mlock" ;;
         *) echo "" ;;
@@ -120,6 +124,7 @@ CFLAGS=(
     -O2
     -D_GNU_SOURCE
     -D_POSIX_C_SOURCE=200112L
+    -Dtest_main=main
     -I"$POSIX_TEST/include"
     -Wno-format
 )
@@ -169,6 +174,7 @@ discover_tests() {
 discover_interfaces() {
     ls "$IFACE_DIR" | while read -r d; do
         [ -d "$IFACE_DIR/$d" ] || continue
+        [ "$d" != testfrmw ] || continue
         # Only include dirs with .c files
         local count
         count=$(find "$IFACE_DIR/$d" -maxdepth 1 -name "*.c" -type f 2>/dev/null | wc -l | tr -d ' ')

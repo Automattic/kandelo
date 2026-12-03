@@ -12,11 +12,15 @@ const binaryenVersion = readFileSync(
   new URL("../../../packages/registry/binaryen/package.toml", import.meta.url), "utf8",
 ).match(/^version = "([^"]+)"/m)![1];
 
+async function waitForShell(page: Page): Promise<void> {
+  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  await expect(page.locator(".kshell-host:visible .xterm-rows").first())
+    .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 120_000 });
+}
+
 async function shell(page: Page): Promise<void> {
   await page.goto(await machineUrl(page, "shell"));
-  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
-  await expect(page.locator(".xterm-rows").first()).toBeVisible();
-  await expect(page.locator(".xterm-rows").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 120_000 });
+  await waitForShell(page);
 }
 
 async function server(page: Page): Promise<void> {
@@ -80,7 +84,7 @@ test("the normal shell lazily installs the guest preparer and SDK optimizer and 
   const first = await runTerminalCommand(page, command, "Instrument a wasm module", 180_000);
   expect(first.output).toContain(`wasm-opt version ${binaryenVersion}`);
   await page.reload();
-  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  await waitForShell(page);
   const reopened = await runTerminalCommand(page, command, "Instrument a wasm module", 180_000);
   expect(reopened.output).toContain(`wasm-opt version ${binaryenVersion}`);
 });
@@ -111,8 +115,7 @@ test("boot has its own syslog and running WordPress services own their shortcuts
   await actions.getByRole("button", { name: "Close shortcuts", exact: true }).click();
   await page.getByRole("button", { name: "More", exact: true }).click();
   const more = page.getByRole("dialog", { name: "More tools and help", exact: true });
-  await expect(more.getByRole("button").first()).toHaveText("Share setup…");
-  await expect(more.getByRole("button").nth(1)).toHaveText("Services");
+  await expect(more.getByRole("button", { name: "Share setup…", exact: true })).toBeVisible();
   await more.getByRole("button", { name: "Services", exact: true }).click();
   const services = page.getByRole("dialog", { name: "Services", exact: true });
   const wordpress = services.locator('[data-service-id="wordpress-mariadb"]');

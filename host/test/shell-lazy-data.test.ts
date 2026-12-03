@@ -10,7 +10,8 @@ import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const imagePath = join(repoRoot, "local-binaries/source-only-v1/programs/wasm32/shell.vfs.zst");
-const optionalData = ["espeak-ng-data.zip", "file-magic.lite", "kandelo-desktop-data.zip"];
+const optionalData = ["espeak-ng-data.zip", "file-magic.lite", "desktop-data.zip"];
+const swayConfig = "/usr/share/kandelo/sway/config";
 const command = [
   "set -eu",
   "espeak-ng --stdout hello > /tmp/lazy-speech.wav",
@@ -18,7 +19,7 @@ const command = [
   'test "$signature" = RIFF',
   "printf 'speech-data-ok\\n'",
   "file -b /etc/passwd",
-  "while IFS= read -r line; do printf '%s\\n' \"$line\"; done < /usr/share/kandelo/themes/tokyo-night/theme.conf",
+  `while IFS= read -r line; do printf '%s\\n' "$line"; done < ${swayConfig}`,
 ].join("; ");
 
 describe("shell optional data on Node", () => {
@@ -29,14 +30,14 @@ describe("shell optional data on Node", () => {
   });
   afterAll(() => vi.unstubAllEnvs());
 
-  it("defers data until real speech, file detection and theme reads, then reuses it", async () => {
+  it("defers data until real speech, file detection and Sway config reads, then reuses it", async () => {
     const image = new Uint8Array(readFileSync(imagePath));
     const fs = KandeloImageFs.create();
     fs.loadImage(image);
     for (const path of [
       "/usr/share/espeak-ng-data/phondata",
       "/usr/share/misc/magic",
-      "/usr/share/kandelo/themes/tokyo-night/theme.conf",
+      swayConfig,
     ]) expect(fs.isPathDeferred(path), path).toBe(true);
     const bash = fs.readFile("/bin/bash");
     let stdout = "";
@@ -74,7 +75,7 @@ describe("shell optional data on Node", () => {
         expect(exit, stderr).toBe(0);
         expect(stdout).toContain("speech-data-ok");
         expect(stdout).toContain("ASCII text");
-        expect(stdout).toContain("Tokyo Night");
+        expect(stdout).toContain("set $mod Mod1");
         expect(stdout).toContain(caDigest);
         expect(stdout).toContain("session root");
         expect(downloads.filter(event => event.status === "complete" && event.url.endsWith("ca-certificates.zip"))).toHaveLength(1);

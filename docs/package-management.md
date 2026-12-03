@@ -899,6 +899,48 @@ hits. It mirrors them at
 `{local-,}binaries/programs/<arch>/<package>/<artifact>` independently of the
 number of `[[outputs]]` entries.
 
+### Fork optimization profiles
+
+Program packages can set a top-level `[fork_optimization]` default and
+override individual fields under `[outputs.fork_optimization]`.
+
+```toml
+[fork_optimization]
+post = "Oz"
+
+[[outputs]]
+name = "tool"
+wasm = "tool.wasm"
+
+[outputs.fork_optimization]
+require_facts = true
+
+[[outputs]]
+name = "helper"
+wasm = "helper.wasm"
+
+[outputs.fork_optimization]
+pre = "O2"
+post = "Os"
+```
+
+`pre` accepts `none` (the default), `O2` and `Oz`. `post` accepts `Os`
+(the default), `O2` and `Oz`. `require_facts` defaults to false. Set it
+to true when the output must use compiler facts with at least one linked
+function binding. It is incompatible with pre-optimization.
+
+The installer applies nondefault profiles to raw wasm32 main executables
+that import `kernel.kernel_fork` and use `fork_instrumentation = "auto"`.
+Pass the original link to `install_local_binary` for a profiled output.
+Package defaults apply to auto-instrumented Wasm declarations. Set the
+output fields to their defaults for outputs that need their established
+preparation path, such as side modules and copies of prepared executables.
+The resolver keys each nondefault effective profile with its output and
+supplies the settings through sealed output metadata.
+
+See [optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)
+for the pre-pass and its analysis.
+
 ### Shared-memory outputs
 
 An SDK program can declare a separate compatible executable as a normal ZIP
@@ -1635,7 +1677,10 @@ companion generations below the reserved
 `programs/<arch>/.originals/<package>/<cache-key>/` namespace. Originals are
 associated data, not executable/runtime members that change scalar layout.
 Companions become durable before executable activation and are never replaced
-with different content at the same generation path. The `less` recipe is the
+with different content at the same generation path. The default Node resolver
+uses the executable's selected tier to identify the companion. When it selects
+the local SourceOnly projection, the companion path and receipt use that
+projection's cache key. The `less` recipe is the
 first SourceOnly producer to enable retention. Shell image builders resolve
 the exact associated original from the selected package, validate its binding
 in Rust and register a read-only digest-bound lazy file rather than embedding
@@ -1705,8 +1750,10 @@ Archive recipes read primary version, URL, and SHA-256 identity with
 `package.toml` using Python 3.11+'s TOML parser, rejects a conflicting resolver
 tuple, and supplies the same metadata for standalone builds. It does not
 export standalone identity into child recipes. Scripts must not maintain
-fallback copies of these fields. NetSurf library wrappers use the shared
-NetSurf driver for this check; output-only wrappers delegate compilation.
+fallback copies of these fields. Man-page recipes that stage upstream source
+call `kandelo_man_pages_stage_source`, which loads the same manifest before
+staging. NetSurf library wrappers use the shared NetSurf driver for this
+check. Output-only wrappers delegate compilation.
 
 The formerly legacy primary download paths now consume resolver-verified
 source and caller-owned work roots. `kandelo_package_stage_primary_source`

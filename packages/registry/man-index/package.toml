@@ -67,6 +67,7 @@ depends_on = [
   "perl-docs@5.40.3",
   "php-docs@8.5.12",
   "pkgconf-docs@3.0.10",
+  "proc-docs@0.1.0",
   "redis-docs@7.2.5",
   "retro-emulators-docs@0.1.0",
   "ruby-docs@4.0.5",

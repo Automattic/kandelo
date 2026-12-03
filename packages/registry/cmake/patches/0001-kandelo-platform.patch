@@ -1,14 +1,11 @@
 # Teach CMake the Kandelo platform, for builds inside Kandelo.
 #
-# Kandelo's uname(2) reports sysname "wasm-posix" and version "kandelo".
-# CMake took the sysname as CMAKE_SYSTEM_NAME, found no
-# Platform/wasm-posix.cmake ("System is unknown to cmake") and fell back
-# to its generic defaults, which assume shared libraries work. Cross
-# builds for Kandelo already name the system "Kandelo" (the SDK's
-# sdk/cmake/kandelo-toolchain.cmake), so:
+# Kandelo's uname(2) reports the sysname "Kandelo", which CMake takes as
+# CMAKE_SYSTEM_NAME, the name cross builds for Kandelo already use (the
+# SDK's sdk/cmake/kandelo-toolchain.cmake). Without a platform module
+# CMake says "System is unknown to cmake" and falls back to its generic
+# defaults, which assume shared libraries work. So:
 #
-# - cmSystemTools::GetSystemName() names a wasm-posix/kandelo machine
-#   "Kandelo", as it names BSD/OS "BSDOS";
 # - CMakeDetermineSystem.cmake takes the processor from `uname -m`
 #   (wasm32), as on Linux, rather than `uname -p`;
 # - Modules/Platform/Kandelo.cmake describes the platform: a Unix whose
@@ -22,24 +19,6 @@
 #   TARGET_SUPPORTS_SHARED_LIBS is false.
 #
 # Kandelo is not Linux, and nothing here says it is.
---- a/Source/cmSystemTools.cxx
-+++ b/Source/cmSystemTools.cxx
-@@ -4368,6 +4368,15 @@
-       systemName = "BSDOS";
-     }
- 
-+    // Kandelo, a POSIX environment for WebAssembly, reports sysname
-+    // "wasm-posix" and version "kandelo".  Name it as cross builds
-+    // for it do (CMAKE_SYSTEM_NAME Kandelo), so Platform/Kandelo
-+    // describes both.
-+    if (strcmp(uts_name.sysname, "wasm-posix") == 0 &&
-+        strcmp(uts_name.version, "kandelo") == 0) {
-+      systemName = "Kandelo";
-+    }
-+
-     return systemName;
-   }
-   return "";
 --- a/Modules/CMakeDetermineSystem.cmake
 +++ b/Modules/CMakeDetermineSystem.cmake
 @@ -57,7 +57,7 @@
@@ -78,9 +57,9 @@
 +# file LICENSE.rst or https://cmake.org/licensing for details.
 +
 +# Kandelo, a POSIX-compatible operating system for WebAssembly whose libc
-+# is musl.  Its uname(2) reports sysname "wasm-posix" and version
-+# "kandelo", which CMake names "Kandelo"; cross builds for it name the
-+# same system in their toolchain file.
++# is musl.  Its uname(2) reports the sysname "Kandelo", which CMake
++# takes as the system name; cross builds for it name the same system in
++# their toolchain file.
 +
 +include(Platform/UnixPaths)
 +

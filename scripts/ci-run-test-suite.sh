@@ -297,8 +297,11 @@ import {
   sep,
 } from "node:path";
 
+import { createRequire } from "node:module";
+
 const [rootInput, classesPath] = process.argv.slice(2);
 const root = realpathSync(rootInput);
+const ts = createRequire(join(root, "host/package.json"))("typescript");
 const rows = readFileSync(classesPath, "utf8")
   .split("\n")
   .filter((line) => line.length > 0 && !line.startsWith("#"))
@@ -312,75 +315,33 @@ const sources = rows
   .filter(([, evidenceClass]) => evidenceClass === "source-only")
   .map(([path]) => resolve(root, path));
 const extensions = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"];
+const specifiersByFile = new Map();
 
-function withoutComments(source) {
-  let output = "";
-  let state = "code";
-  for (let index = 0; index < source.length; index += 1) {
-    const current = source[index];
-    const next = source[index + 1];
-    if (state === "line") {
-      if (current === "\n") {
-        state = "code";
-        output += current;
-      } else {
-        output += " ";
-      }
-      continue;
-    }
-    if (state === "block") {
-      if (current === "*" && next === "/") {
-        output += "  ";
-        index += 1;
-        state = "code";
-      } else {
-        output += current === "\n" ? "\n" : " ";
-      }
-      continue;
-    }
-    if (state === "single" || state === "double" || state === "template") {
-      output += current;
-      if (current === "\\") {
-        output += next ?? "";
-        index += 1;
-      } else if (
-        (state === "single" && current === "'") ||
-        (state === "double" && current === '"') ||
-        (state === "template" && current === "`")
-      ) {
-        state = "code";
-      }
-      continue;
-    }
-    if (current === "/" && next === "/") {
-      output += "  ";
-      index += 1;
-      state = "line";
-    } else if (current === "/" && next === "*") {
-      output += "  ";
-      index += 1;
-      state = "block";
-    } else {
-      output += current;
-      if (current === "'") state = "single";
-      else if (current === '"') state = "double";
-      else if (current === "`") state = "template";
-    }
-  }
-  return output;
-}
-
-function importSpecifiers(source) {
-  const clean = withoutComments(source);
+function importSpecifiers(file) {
+  if (extname(file) === ".json") return [];
+  const cached = specifiersByFile.get(file);
+  if (cached !== undefined) return cached;
+  const ast = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
   const result = new Set();
-  const patterns = [
-    /\b(?:import|export)\s+(?:type\s+)?(?:[^;]{0,1000}?\s+from\s+)?["']([^"']+)["']/g,
-    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
-    /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g,
-  ];
-  for (const pattern of patterns) {
-    for (const match of clean.matchAll(pattern)) result.add(match[1]);
+  function visit(node) {
+    let specifier;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      specifier = node.moduleSpecifier;
+    } else if (ts.isExternalModuleReference(node)) {
+      specifier = node.expression;
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      specifier = node.argument.literal;
+    } else if (ts.isCallExpression(node) && (
+      node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === "require")
+    )) {
+      specifier = node.arguments[0];
+    }
+    if (specifier && ts.isStringLiteralLike(specifier)) result.add(specifier.text);
+    ts.forEachChild(node, visit);
   }
+  visit(ast);
+  specifiersByFile.set(file, result);
   return result;
 }
 
@@ -440,7 +401,7 @@ for (const source of sources) {
     if (current !== source && prepared.has(current)) {
       throw new Error(`source-only import closure reaches prepared-product test: ${relative(root, source)} -> ${rel}`);
     }
-    for (const specifier of importSpecifiers(readFileSync(current, "utf8"))) {
+    for (const specifier of importSpecifiers(current)) {
       const imported = localImport(current, specifier);
       if (imported !== null) pending.push(imported);
     }
@@ -541,6 +502,8 @@ run_pages_shaped_browser_build() {
         env \
             -u KANDELO_BROWSER_DEMO_INPUTS \
             -u KANDELO_PLAYWRIGHT_SERVE_DIST \
+            WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
+            WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1" \
             VITE_BASE=/kandelo/ \
             VITE_CORS_PROXY_URL='https://wordpress-playground-cors-proxy.net/?' \
             npm run build
@@ -854,9 +817,15 @@ case "$suite" in
                 run_pages_shaped_browser_build
             fi
         fi
-        bash scripts/ci-check-browser-assets.sh
+        # The product asset check follows the projection prepared by run.sh.
+        WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
+            WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1" \
+            bash scripts/ci-check-browser-assets.sh
         (
             cd apps/browser-demos
+            # Playwright exercises both product artifacts and SDK-built
+            # standalone programs that live outside the package projection.
+            unset WASM_POSIX_RESOLUTION_POLICY WASM_POSIX_SOURCE_ONLY_BINARY_ROOT
             if [ "$(uname -s)" = "Linux" ]; then
                 run_timed 30m "Install Playwright browsers" \
                     env PATH="/usr/bin:/bin:$PATH" \
@@ -879,6 +848,13 @@ case "$suite" in
                     test/wasm-gc-reference-transport.spec.ts \
                     test/wasm-trap-signal.spec.ts \
                     test/worker-exit-trap.spec.ts \
+                    --project=chromium --project=firefox --project=webkit
+            if ! bash "$REPO_ROOT/crates/program-policy/build-wasm.sh" --verify-fresh; then
+                bash "$REPO_ROOT/crates/program-policy/build-wasm.sh"
+            fi
+            run_timed 10m "Run offline program policy against the bundled worker" \
+                bash "$REPO_ROOT/scripts/record-test-report.sh" playwright \
+                    npx playwright test --config playwright-program-policy.config.ts \
                     --project=chromium --project=firefox --project=webkit
         )
         ;;

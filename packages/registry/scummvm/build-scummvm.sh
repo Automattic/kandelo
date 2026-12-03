@@ -23,6 +23,9 @@
 #       is compiled out of Kandelo's SDL2, so SurfaceSDL cannot
 #       present). Timer and audio run on real SDL threads on this
 #       platform — no Emscripten-style polling patch.
+#   0003-kandelo-defer-video-until-backend-start.patch
+#       Initialize video only for interactive backend startup, so game
+#       detection can run while the graphics device belongs to another process.
 #
 # Honors the dep-resolver build-script contract; see
 # docs/package-management.md.

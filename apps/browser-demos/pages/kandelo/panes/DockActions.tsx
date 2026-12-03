@@ -16,6 +16,7 @@ import {
   dockActionProgress,
   followShellOutput,
   runDemoDockAction,
+  shellCommandEchoed,
   shellPromptReturned,
   type DockActionPhase,
   type DockActionProgress,
@@ -106,6 +107,7 @@ export function useDockActions(
     setRunning({ id: buttonId, phase: "stopping" });
     const programName = dockActionProgramName(action.restart);
     let output = "";
+    let commandStarted = false;
     try {
       await runDemoDockAction(host, action, {
         stop,
@@ -127,7 +129,10 @@ export function useDockActions(
             if (followingGenerationRef.current !== generation) return;
             output = (output + text).slice(-OUTPUT_TAIL_CHARS);
             const progress = dockActionProgress(output, programName);
-            if (shellPromptReturned(output)) {
+            // The prompt from the stopped foreground process can still reach
+            // this subscriber before the shell echoes the replacement.
+            commandStarted ||= shellCommandEchoed(output, action.restart) || progress.status !== null;
+            if (commandStarted && shellPromptReturned(output)) {
               // It exited instead of taking over the display: its last word
               // is the explanation.
               stopFollowing();

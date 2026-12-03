@@ -1,0 +1,202 @@
+.TH PROC 5 "November 30, 2026" "Kandelo" "File Formats Manual"
+.SH NAME
+proc \- process information files
+.SH DESCRIPTION
+.I /proc
+is the kernel's process filesystem.
+.I /proc/self
+names the calling process, and
+.I /proc/<pid>
+names the process whose id is
+.IR pid .
+Opening a process that is not visible fails.
+The text of a file is fixed at open.
+Open it again for a newer snapshot.
+.PP
+This page describes the files a person reads to learn what a process is
+and how much of its address space is resident.
+It is not a copy of the Linux
+.I proc
+manual.
+Fields this kernel does not measure are the constant
+.B 0
+rather than an invented number.
+.SH FILES
+.TP
+.I /proc/<pid>/stat
+One line of space-separated fields.
+See
+.B /proc/<pid>/stat
+below.
+.TP
+.I /proc/<pid>/status
+Labeled lines, including the resident-memory measurement.
+See
+.B /proc/<pid>/status
+below.
+.SH /proc/<pid>/stat
+The line has 49 fields.
+Field 2, the command name, is wrapped in parentheses.
+The command name is the process name set with
+.BR prctl ,
+or, when that is empty, the first argument with any directory prefix
+removed.
+A login shell's first argument is
+.BR \-bash ,
+so the field reads
+.BR (\-bash) .
+.PP
+These fields come from the process:
+.TP
+.B 1 pid
+Process id.
+.TP
+.B 3 state
+.B R
+running,
+.B T
+stopped, or
+.B Z
+exited.
+.TP
+.B 4 ppid
+Parent process id.
+A process the host launched directly has parent
+.BR 0 .
+.TP
+.B 5 pgrp
+Process group id.
+.TP
+.B 6 session
+Session id.
+.TP
+.B 18 priority
+Twenty plus the stored nice value.
+There is no host CPU scheduler behind this number.
+.TP
+.B 19 nice
+The stored nice value, from
+.B \-20
+to
+.BR 19 .
+The default is
+.BR 0 ,
+which makes field 18
+.BR 20 .
+.PP
+Fields 7 through 17 and fields 20 through 49 are the constant
+.BR 0 .
+That includes
+.B num_threads
+(field 20),
+.B starttime
+(field 22),
+.B vsize
+(field 23), and
+.B rss
+(field 24).
+Those zeros are not measurements of time, threads, or memory.
+The fixed record cannot say that a quantity is unavailable.
+Resident memory is
+.B VmRSS
+in
+.IR /proc/<pid>/status .
+.SH /proc/<pid>/status
+Each line is a label, a tab, and a value.
+.TP
+.B Name
+The same command name as field 2 of
+.IR stat ,
+without parentheses.
+.TP
+.B Umask
+The file-mode mask, four octal digits.
+.TP
+.B State
+.B "R (running)" ,
+.B "T (stopped)" ,
+or
+.BR "Z (zombie)" .
+.TP
+.B Tgid , Pid
+Both are this process id.
+.TP
+.B PPid
+The parent process id, as in
+.I stat
+field 4.
+.TP
+.B Uid , Gid
+Four columns: real, effective, saved, and effective again.
+Kandelo has no separate filesystem id, so the fourth column repeats
+the effective id.
+.TP
+.B Groups
+Supplementary group ids, separated by spaces.
+The value is empty when the process has none.
+.TP
+.B FDSize
+The number of open file descriptors.
+.TP
+.B Threads
+One plus the number of additional threads.
+.TP
+.B SigPnd , SigBlk
+Pending and blocked signals, as 16 hexadecimal digits.
+.TP
+.B Ngid , TracerPid
+The constant
+.BR 0 .
+.PP
+.B VmSize
+and
+.B VmRSS
+are one measurement of that process's address space, in KiB.
+Kandelo pages are 65536 bytes, so a measured value is a multiple of 64.
+.B VmSize
+is the published linear extent, including holes left inside that extent.
+.B VmRSS
+is the number of well-formed page-table entries below that extent whose
+frame is still in this image's private payload or an attached shared
+object.
+Each virtual page counts, including two aliases of one frame.
+Threads of one process share that total, including a thread stack while
+that mapping exists.
+A private fork has its own table.
+.B PROT_NONE
+still names a frame, so it stays resident.
+Discarding advice does not remove an entry.
+Unmap removes the entry and does not shrink the extent.
+.PP
+A live process whose memory is ordinary Wasm linear memory has no such
+page table.
+Its
+.B VmRSS
+line is the word
+.BR unavailable .
+Its
+.B VmSize
+line is
+.BR "0 kB" ,
+and that zero is not an extent.
+An exited process whose grouped image is already gone reports both as
+.BR "0 kB" .
+While the image still exists, the report is that table.
+.B EAGAIN
+on open means a mapping was being published or the address space was
+being grown, so this open has no snapshot.
+.B EIO
+means the page table was not one this image could own.
+Neither becomes a zero.
+.PP
+The
+.B vsize
+and
+.B rss
+fields of
+.I stat
+stay zero and are not this measurement.
+Peak resident memory is not reported.
+The embedding host's process size is a different quantity.
+.SH SEE ALSO
+.BR lsof (8)

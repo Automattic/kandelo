@@ -218,7 +218,12 @@ impl ProcessTable {
         if parent_stopping {
             operation.deliver = false;
         }
-        if !launch.committed && (parent_stopping || child_dead || native_permission == crate::group_completion::NativeStart::Dead) {
+        if !launch.committed
+            && (operation.failure.is_some()
+                || parent_stopping
+                || child_dead
+                || native_permission == crate::group_completion::NativeStart::Dead)
+        {
             operation.failure.get_or_insert(Errno::ESRCH);
             launch.cancel();
         }
@@ -2435,6 +2440,54 @@ mod tests {
                 .report_group_fork_setup_failure(f.parent, f.token, false, &mut f.host),
             Err(Errno::EBUSY)
         ));
+    }
+
+    #[test]
+    fn grouped_fork_teardown_between_launch_and_first_native_entry() {
+        for native_callback_runs in [true, false] {
+            let mut f = fixture();
+            let cancelled = f
+                .process
+                .table
+                .poll_group_operation(
+                    f.parent,
+                    f.token,
+                    Some(Errno::ESRCH as u32 | W::TRANSPORT_GONE),
+                    &mut f.host,
+                )
+                .unwrap();
+            assert_eq!(cancelled.effect, E::FORK_LAUNCH);
+
+            if native_callback_runs {
+                let cancel_native = f.poll();
+                assert_eq!(cancel_native.effect, E::FORK_CANCEL_NATIVE);
+                let dispose = f.step(cancel_native);
+                assert_eq!(dispose.effect, E::FORK_DISPOSE);
+                let failed = f.step(dispose);
+                assert_eq!(
+                    (failed.effect, failed.errno),
+                    (E::FORK_FAILED, Errno::ESRCH as u32)
+                );
+            }
+
+            let cleanup = f
+                .process
+                .table
+                .report_group_fork_setup_failure(f.parent, f.token, false, &mut f.host)
+                .unwrap();
+            assert_eq!(
+                (cleanup.effect, cleanup.errno),
+                (E::FORK_REMOVE_TRANSPORT, Errno::ESRCH as u32)
+            );
+            assert_eq!(cleanup.flags & flags::DELIVER, 0);
+            assert!(
+                f.process
+                    .table
+                    .memory_groups()
+                    .storage_owner(f.child)
+                    .is_err()
+            );
+        }
     }
 
     #[test]

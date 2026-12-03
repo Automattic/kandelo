@@ -18,6 +18,7 @@ source "$REPO_ROOT/scripts/package-build-roots.sh"
 
 : "${WASM_POSIX_DEP_WORK_DIR:?retro-emulators is built through the package resolver (no work root)}"
 : "${WASM_POSIX_DEP_OUT_DIR:?retro-emulators is built through the package resolver (no output root)}"
+kandelo_package_load_source_metadata "$HERE"
 kandelo_package_prepare_build_roots "$HERE" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 
@@ -34,13 +35,12 @@ SNES9X_SOURCE="$(kandelo_package_source_dependency_dir snes9x-source)"
 MD_ROM_SOURCE="$(kandelo_package_source_dependency_dir retro-rom-240p-md)"
 SNES_ROM_SOURCE="$(kandelo_package_source_dependency_dir retro-rom-240p-snes)"
 
-FCEUMM_COMMIT="0d610d9a6401697157f693a5407adf450a0e52fb"
-FCEUMM_SOURCE_URL="${WASM_POSIX_DEP_SOURCE_URL:-https://github.com/libretro/libretro-fceumm/archive/${FCEUMM_COMMIT}.tar.gz}"
-FCEUMM_SOURCE_SHA256="${WASM_POSIX_DEP_SOURCE_SHA256:-fa4bd76278221ea5416da3085559ea4473c37f305bc96f804c79a3937207f0a1}"
 # The upstream Makefiles report `git describe` output as the core version.
 # There is no checkout here, so pass the pinned commits. The quotes keep the
 # leading space each Makefile expects inside its GIT_VERSION definition.
-FCEUMM_CORE_VERSION='" 0d610d9"'
+fceumm_archive="${WASM_POSIX_DEP_SOURCE_URL##*/}"
+fceumm_revision="${fceumm_archive%.tar.gz}"
+FCEUMM_CORE_VERSION="\" ${fceumm_revision:0:7}\""
 GENESIS_CORE_VERSION='" fa4dca56"'
 SNES9X_CORE_VERSION='" 185488cd"'
 
@@ -92,13 +92,11 @@ FCEUMM_SRC="$WORK_DIR/fceumm"
 GENESIS_SRC="$WORK_DIR/genesis-plus-gx"
 SNES9X_SRC="$WORK_DIR/snes9x"
 STAGE="$WORK_DIR/stage"
-rm -rf "$FCEUMM_SRC" "$GENESIS_SRC" "$SNES9X_SRC" "$STAGE"
+rm -rf "$GENESIS_SRC" "$SNES9X_SRC" "$STAGE"
 mkdir -p "$STAGE/roms" "$STAGE/licenses"
 
 echo "==> Staging pinned FCEUmm source..."
-kandelo_package_stage_verified_source fceumm "$FCEUMM_SRC" \
-    "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$FCEUMM_SOURCE_URL" \
-    "$FCEUMM_SOURCE_SHA256" "$WORK_DIR"
+kandelo_package_stage_primary_source fceumm "$FCEUMM_SRC" "$WORK_DIR"
 mkdir -p "$GENESIS_SRC" "$SNES9X_SRC"
 cp -R "$GENESIS_SOURCE/." "$GENESIS_SRC/"
 cp -R "$SNES9X_SOURCE/." "$SNES9X_SRC/"

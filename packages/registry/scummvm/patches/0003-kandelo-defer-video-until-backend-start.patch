@@ -1,0 +1,14 @@
+--- a/backends/platform/sdl/sdl.cpp
++++ b/backends/platform/sdl/sdl.cpp
+@@ -173,0 +174 @@
++#ifndef KANDELO
+@@ -189,0 +191,2 @@
++
++#endif // !KANDELO
+@@ -268,0 +272,6 @@
++#ifdef KANDELO
++	// Commands such as --add and --detect return before backend startup.
++	// Reserve the display for the interactive process when it starts.
++	initSDL();
++	SDL_ShowCursor(SDL_DISABLE);
++#endif

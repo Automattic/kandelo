@@ -20,9 +20,8 @@ test("exec ENOMEM preserves PID and CLOEXEC descriptors and permits a later spaw
     });
     try {
       await kernel.initFromImage({ vfsImage: new Uint8Array(image) });
-      const process = await kernel.spawnFromVfs("/bin/parent", ["/bin/parent"], {
-        ownedJob: { id: "exec-memory-refusal", timeoutMs: 20_000 },
-      });
+      // Ordinary process output reaches these callbacks, as in the Node test.
+      const process = await kernel.spawnFromVfs("/bin/parent", ["/bin/parent"]);
       return { status: await process.exit, stdout, stderr };
     } finally {
       await kernel.destroy();

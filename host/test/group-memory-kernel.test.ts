@@ -302,7 +302,8 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     expect(storage(receipt, P.storage.actions.settleNative, cancelled.pin).status).toBe(P.storage.reply_bytes);
     expect(storage(receipt, P.storage.actions.settleNative, cancelled.pin).status).toBe(-ERRNO.ESRCH);
     // A fork cannot consume its allocation or report a host launch before
-    // the barrier. Cancellation retains the child until exact transport detach.
+    // the barrier. Once handed off, the callback must settle before exact
+    // transport detach can release the child.
     // Seed the real linked-continuation anchor geometry in this nonexecuting
     // storage fixture; the SDK probes validate actual frame replay.
     const parentPte = Atomics.load(new Uint32Array(memory.buffer), (root + 64) / 4);
@@ -318,7 +319,12 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     const childPid = new DataView(fork.payload.buffer, fork.payload.byteOffset, fork.payload.byteLength).getUint32(P.receipt_fields.pid, true);
     expect(childPid).toBeGreaterThan(pid);
     expect(scalar('kernel_get_process_state', childPid)).toBeGreaterThanOrEqual(0);
-    const rollback = driver(P.driver.commands.cancel, fork.token, ABI_SYSCALLS.Mmap, [], ERRNO.ENOMEM);
+    const cancellation = driver(P.driver.commands.cancel, fork.token, ABI_SYSCALLS.Mmap, [], ERRNO.ENOMEM);
+    expect(cancellation.effect).toBe(P.driver.effects.forkLaunch);
+    expect(driver(P.driver.commands.ack, fork.token).status).toBe(-ERRNO.EBUSY);
+    // This fixture has no Worker to enter the native driver. Settle the
+    // callback with its setup refusal and retain the original cancellation.
+    const rollback = driver(P.driver.commands.forkSetupFailed, fork.token);
     expect(rollback.effect).toBe(P.driver.effects.forkRemoveTransport);
     expect(scalar('kernel_get_process_state', childPid)).toBeGreaterThanOrEqual(0);
     expect(driver(P.driver.commands.ack, fork.token).status).toBe(-ERRNO.EBUSY);

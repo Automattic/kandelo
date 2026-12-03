@@ -1,4 +1,5 @@
-import { expect, test } from "../playwright-test";
+import { expect } from "../playwright-test";
+import { test } from "./support/persistent-page";
 
 test("Vim repaints a paused open-line command before the next key", async ({ page }) => {
   test.setTimeout(180_000);

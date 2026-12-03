@@ -37,7 +37,7 @@
  * violation on a few kilobytes of header rather than as an allocation failure
  * somewhere with less context.
  */
-import { decompress as zstdDecompress } from "fzstd";
+import { Decompress, decompress as zstdDecompress } from "fzstd";
 
 
 // zstd frame magic (little-endian on the wire: 28 B5 2F FD).
@@ -67,8 +67,24 @@ export const VFS_IMAGE_MAX_DECOMPRESSED_BYTES =
   + VFS_IMAGE_HEADER_SIZE
   + 16;
 
-function decompressZstd(image: Uint8Array): Uint8Array {
-  return zstdDecompress(image);
+/** ZIP supplies the exact size even when the encoder did not pledge a frame size. */
+export function decompressZipZstd(data: Uint8Array, size: number): Uint8Array {
+  assertBoundedZstdFrames(data, size, 8 * 1024 * 1024);
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  new Decompress((chunk) => {
+    length += chunk.byteLength;
+    if (length > size) throw new Error("Zstandard ZIP entry exceeds its declared size");
+    if (chunk.byteLength > 0) chunks.push(chunk);
+  }).push(data, true);
+  if (length !== size) throw new Error("Zstandard ZIP entry has the wrong size");
+  const decoded = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    decoded.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return decoded;
 }
 
 export function maybeDecompressImage(
@@ -90,11 +106,11 @@ export function maybeDecompressImage(
     image[3] === ZSTD_MAGIC_BYTES[3]
   ) {
     assertBoundedZstdFrames(image, maximum);
-    const decompressed = decompressZstd(image);
-    if (decompressed.byteLength > maximum) {
+    const decoded = zstdDecompress(image);
+    if (decoded.byteLength > maximum) {
       throw new Error("zstd VFS image exceeds its decompressed byte bound");
     }
-    return decompressed;
+    return decoded;
   }
   if (image.byteLength > maximum) {
     throw new Error("VFS image exceeds its decompressed byte bound");
@@ -102,7 +118,7 @@ export function maybeDecompressImage(
   return image;
 }
 
-function assertBoundedZstdFrames(image: Uint8Array, maximum: number): void {
+function assertBoundedZstdFrames(image: Uint8Array, maximum: number, zipWindow?: number): void {
   const view = new DataView(image.buffer, image.byteOffset, image.byteLength);
   let offset = 0;
   let totalBound = 0;
@@ -133,6 +149,7 @@ function assertBoundedZstdFrames(image: Uint8Array, maximum: number): void {
     const magic = view.getUint32(offset, true);
     offset += 4;
     if (magic >= ZSTD_SKIPPABLE_MAGIC_MIN && magic <= ZSTD_SKIPPABLE_MAGIC_MAX) {
+      if (zipWindow !== undefined) throw new Error("Zstandard ZIP entry contains a skippable frame");
       requireBytes(4, "skippable frame size");
       const bytes = view.getUint32(offset, true);
       offset += 4;
@@ -144,6 +161,9 @@ function assertBoundedZstdFrames(image: Uint8Array, maximum: number): void {
       throw new Error("zstd VFS image contains an invalid frame magic");
     }
     frames++;
+    if (zipWindow !== undefined && frames !== 1) {
+      throw new Error("Zstandard ZIP entry contains multiple frames");
+    }
     requireBytes(1, "frame descriptor");
     const descriptor = image[offset++]!;
     if ((descriptor & 0x08) !== 0) {
@@ -176,7 +196,7 @@ function assertBoundedZstdFrames(image: Uint8Array, maximum: number): void {
       if (contentSizeFlag === 1) contentBytes += 256n;
       if (singleSegment) windowBytes = contentBytes;
     }
-    if (windowBytes !== undefined && windowBytes > BigInt(maximum)) {
+    if (windowBytes !== undefined && windowBytes > BigInt(zipWindow ?? maximum)) {
       throw new Error("zstd VFS image exceeds its decompressed window bound");
     }
     if (contentBytes !== undefined && contentBytes > BigInt(maximum)) {
@@ -199,7 +219,7 @@ function assertBoundedZstdFrames(image: Uint8Array, maximum: number): void {
       frameBound += type === 2 ? ZSTD_MAX_BLOCK_BYTES : blockBytes;
       if (
         !Number.isSafeInteger(frameBound) ||
-        (contentBytes === undefined && frameBound > maximum)
+        (zipWindow === undefined && contentBytes === undefined && frameBound > maximum)
       ) {
         throw new Error("zstd VFS image exceeds its decompressed byte bound");
       }
@@ -220,9 +240,11 @@ function assertBoundedZstdFrames(image: Uint8Array, maximum: number): void {
     // size. When zstd carries the exact size, use that stronger declaration:
     // summing the per-block maximum can otherwise reject a valid frame whose
     // declared output remains below the caller-owned lifecycle ceiling.
-    addBound(
-      contentBytes === undefined ? frameBound : Number(contentBytes),
-    );
+    if (zipWindow === undefined) {
+      addBound(contentBytes === undefined ? frameBound : Number(contentBytes));
+    } else if (contentBytes !== undefined && contentBytes !== BigInt(maximum)) {
+      throw new Error("Zstandard ZIP entry has the wrong frame size");
+    }
   }
   if (frames === 0) {
     throw new Error("zstd VFS image contains no data frame");

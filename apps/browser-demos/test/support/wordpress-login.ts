@@ -3,9 +3,10 @@ import { gotoInPreview } from "./kandelo-machine";
 
 export async function loginToWordPress(frame: FrameLocator, appPrefix: string): Promise<void> {
   await gotoInPreview(frame, appPrefix, "wp-login.php");
-  await expect(frame.locator("#loginform, #adminmenu").first()).toBeVisible({ timeout: 120_000 });
-  if (await frame.locator("#adminmenu").isVisible()) return;
-  await expect(frame.locator("#loginform")).toBeVisible({ timeout: 120_000 });
+  const form = frame.locator("#loginform");
+  const dashboard = frame.getByRole("heading", { name: "Dashboard", exact: true });
+  await expect(form.or(dashboard)).toBeVisible({ timeout: 120_000 });
+  if (await dashboard.isVisible()) return;
   await expect(async () => {
     await frame.locator("#user_login").fill("admin");
     await frame.locator("#user_pass").fill("password");
@@ -13,5 +14,5 @@ export async function loginToWordPress(frame: FrameLocator, appPrefix: string): 
     expect(await frame.locator("#user_pass").inputValue()).toBe("password");
   }).toPass({ timeout: 10_000 });
   await frame.locator("#user_pass").press("Enter");
-  await expect(frame.locator("#adminmenu")).toBeVisible({ timeout: 180_000 });
+  await expect(dashboard).toBeVisible({ timeout: 180_000 });
 }

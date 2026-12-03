@@ -65,6 +65,9 @@ export type DevLazyAssetSource =
   | { kind: "file"; file: string };
 
 export interface DevLazyAssetOptions {
+  /** Prepare local resolver metadata before the server accepts downloads. */
+  prepare?(): void;
+  prepareOnStart?: boolean;
   /**
    * The source of the package-mirror path `relPath`, or `null` when nothing
    * published it. Under SourceOnly this is the pinned snapshot store's path;
@@ -128,6 +131,7 @@ export function devLazyAssets(options: DevLazyAssetOptions): Plugin {
     // the pinned path it is rewritten to.
     enforce: "pre",
     configureServer(server) {
+      if (options.prepareOnStart) options.prepare?.();
       const base = server.config.base.endsWith("/")
         ? server.config.base
         : `${server.config.base}/`;
@@ -203,17 +207,17 @@ export interface BatchedResolverFilesOptions {
  * Each resolver call checks the program index first, which takes seconds and
  * runs synchronously; resolving per request would block the dev server and
  * serialize a desktop's dozens of lazy fetches behind it. So every member the
- * published projection lists is resolved in one batch, the first time any is
- * requested and again whenever the projection changes. A path the projection
+ * published projection lists is resolved in one batch, with an optional warmup
+ * before listening, and again whenever the projection changes. A path the projection
  * does not list falls back to a single resolution, remembered like the rest
  * (a miss included) until the projection changes.
  */
 export function batchedResolverFiles(
   options: BatchedResolverFilesOptions,
-): DevLazyAssetOptions["serve"] {
+): DevLazyAssetOptions {
   let batchIdentity: string | null = null;
   let resolved = new Map<string, string | null | Error>();
-  return (relPath) => {
+  const prepare = () => {
     const identity = options.identity(options.projectionPath);
     if (identity !== batchIdentity) {
       resolved = new Map();
@@ -224,10 +228,16 @@ export function batchedResolverFiles(
       }
       batchIdentity = identity;
     }
-    if (!resolved.has(relPath)) resolved.set(relPath, options.resolveOne(relPath));
-    const file = resolved.get(relPath)!;
-    if (file instanceof Error) throw file;
-    if (file === null) return null;
-    return { kind: "file", file: options.approve(file) };
+  };
+  return {
+    prepare,
+    serve(relPath) {
+      prepare();
+      if (!resolved.has(relPath)) resolved.set(relPath, options.resolveOne(relPath));
+      const file = resolved.get(relPath)!;
+      if (file instanceof Error) throw file;
+      if (file === null) return null;
+      return { kind: "file", file: options.approve(file) };
+    },
   };
 }
