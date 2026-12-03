@@ -131,6 +131,11 @@ if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]
     export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
     export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 fi
+source "$REPO_ROOT/scripts/install-local-binary.sh"
+for program in sway swaymsg swaybar swaynag; do
+    cp "$BUILD_DIR/$program/$program" "$BUILD_DIR/$program.wasm"
+    install_local_binary sway "$BUILD_DIR/$program.wasm" "$program.wasm"
+done
 # sway reaches the GPU only through the Rust driver: one kandelo.kgpu.v2
 # import, no GL or EGL import, and no other module but registered program
 # extensions (ruling H1). The check is positive: a sway relinked against
@@ -138,15 +143,12 @@ fi
 # could not see (slice 7 Task 0 correction 4). swaymsg, swaybar and
 # swaynag draw no GL, so they must have no GPU import at all. A refusal
 # fails the build, so the resolver discards the staged output.
-python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$BUILD_DIR/sway/sway"
+# WHY after the install: install_local_binary fork-instruments each
+# program in place, so these are the artifacts the package publishes, as
+# cage checks its instrumented cage.wasm (slice 7 Task 2 review M5).
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$BUILD_DIR/sway.wasm"
 for program in swaymsg swaybar swaynag; do
-    python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" --no-gpu "$BUILD_DIR/$program/$program"
-done
-
-source "$REPO_ROOT/scripts/install-local-binary.sh"
-for program in sway swaymsg swaybar swaynag; do
-    cp "$BUILD_DIR/$program/$program" "$BUILD_DIR/$program.wasm"
-    install_local_binary sway "$BUILD_DIR/$program.wasm" "$program.wasm"
+    python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" --no-gpu "$BUILD_DIR/$program.wasm"
 done
 # The artifact keeps an extension: the browser dev server (Vite) serves an
 # extensionless file as a JavaScript module, not as its bytes.
