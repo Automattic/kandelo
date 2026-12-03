@@ -327,6 +327,8 @@ descriptor. Clean shutdown synchronizes pending changes and confirms
 both handles closed. These are host acknowledgements. Survival of an
 actual physical power loss remains pending qualification.
 
+### Classic v3 writes and synchronization
+
 A mounted KIFS v3 transaction combines adjacent appends in an optional
 16 KiB buffer charged to the kernel I/O budget. The first buffered
 append attempts admission and falls back to direct writes when memory
@@ -369,6 +371,41 @@ timer indefinitely. Explicit synchronization, clean shutdown and
 compaction publish pending changes. If flushing appended data fails, the
 live root remains available for retry. A failure writing or flushing a
 root replica leaves publication uncertain and stops the writer until reopen.
+
+### Physical power-loss qualification
+
+Use a disposable computer and a disposable storage device. Record the
+computer model, storage model and firmware, connection, OS build, host
+runtime version, and hashes of the candidate kernel, host bundle and image.
+The witness needs a separate power source. Record the witness computer and
+the independently controlled switched outlet or DC relay used to cut power
+to both the test machine and any separately powered storage. Remove battery
+backup from the test path, or use a test machine with no battery. Use a
+supported electrical switching device sized for the equipment.
+
+Start from a fresh saved computer. Run a guest workload that records
+monotonic transaction IDs and hashes, maintains a hard link, and reports the
+guest fsync result to the witness. The witness appends the ID, expected
+contents and namespace, and received result to its own log and flushes
+that log before requesting a post-acknowledgement cut. Also run separate
+cuts before the acknowledgement. Record the requested and observed cut
+times and the last acknowledgement on the witness. Never send a clean
+shutdown during a cut trial.
+
+Repeat across first creation, ordinary journal commits, and forced
+checkpoint rotation under disposable storage pressure. After each cut,
+boot the same Kandelo build and compare its recovered state with the
+witness log. Require every acknowledged transaction to be present, allow
+a later unacknowledged transaction only when its complete state is
+consistent, and check inode identities, hard-link counts, contents and
+space accounting. Reopen again to check that recovery converges. Keep
+the full attempt log, including failures and ambiguous results. Repeat
+per host and device under qualification.
+
+Process termination and simulated cuts exercise persistence ordering
+under the model that successful flushes survive. The physical procedure
+tests that assumption on an identified host and device. Qualification
+remains pending until an actual cut and verified recovery are recorded.
 
 ### Upgrade activation and retirement
 
