@@ -3,7 +3,8 @@
 The candidate is `3aed67482a7b5575be182d62b811f2eb919d9f53`.
 The comparison and rollback readers use `develop` at
 `90962ea67f49af763babb7e402f3943d9ba28db9`, including PR #1838.
-The runs used macOS 27.2.1 (26B131) on Mac17,6. A Bash and Coreutils
+The runs used macOS 27.2.1 (26B131) on Mac17,6 with Node 24.22.1 and
+Playwright's Chromium 153.0.8010.12, Firefox 155.0 and WebKit 26.6. A Bash and Coreutils
 partial shell drives the saved Library workload. Both images came through
 the normal package and image builder in the same checkout. The reference
 build applied the candidate's isolated SourceOnly cache recipe change
@@ -20,6 +21,10 @@ measurement harness without changing the kernel or host runtime.
 | Saved Library rotation and reopen | Node and each browser passed the targeted suite |
 | Chromium Library UI | New save contained the synced marker in redo revision 2. An existing v2 volume reopened as v2 and passed the separately requested staged classic upgrade. |
 | Fresh older-reader rollback | Node and all three browsers refused the published journaled generation with intact controls and with one control damaged. Each saved file retained its original hash. A valid legacy precursor was present for every refusal test. |
+| Existing `develop` media in the candidate | Fresh v2 and classic v3 saves reopened on all four hosts with the original contents, inode identities, hard links and filesystem geometry. Both kept their recorded format. |
+| Checkpoint quota refusal after sync | On all four hosts, a successor checkpoint accepted a short prefix and returned `ENOSPC`. After abrupt owner loss, the old generation recovered the synced value. A fresh checkpoint attempt published the successor and the next reopen recovered the same value. |
+| Packaged Node cut simulation | 255 cuts across classic root publication, staged upgrade and live compaction with unflushed writes discarded, kept or torn. All model checks passed. |
+| Activation, storage and build checks | 12 native activation tests passed using exact rebuilt ABI-55 and ABI-56 fixtures. 234 host storage, authority and compaction checks, three real Chromium quota checks, and 54 rootfs package-manifest checks passed. |
 
 The native model exercised discarded, complete and torn unflushed writes,
 short writes, interrupted reads, and backing-store quota failures. After
@@ -55,6 +60,11 @@ directory-change comparisons also improved against shipped v3 in both rounds.
 | Chromium | 8/8 | 2/8 | 4/8 | 4/8 | 0/8 |
 | Firefox | 8/8 | 5/8 | 4/8 | 2/8 | 0/8 |
 | WebKit | 8/8 | 8/8 | 5/8 | 2/8 | 0/8 |
+
+Watched appends exceeded 1.10× of the original v2 baseline on all four
+hosts in at least one round. The most expensive relative case was
+Chromium's watched overwrite at 1.70×. Other processes were active on
+the test machine. The reversed launch order helps expose variability.
 
 ### Node
 
