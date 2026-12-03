@@ -2113,6 +2113,13 @@ validates the format and identity before mounting it. An adapter requesting
 this explicit boot mode refuses an older kernel that lacks the entry. Existing
 adapters and program binaries keep their existing interfaces.
 
+The optional `kernel_rootfs_mount_kifs_v3_journaled(initialize, id0 … id7)`
+is the disposable transaction-journal boot entry. Slot 0 holds the frozen
+KIFS v3 checkpoint. Slot 2 holds its redo file for the lifetime of the
+mount. Mode 1 initializes an empty redo file. Mode 0 requires an
+existing redo file bound to that exact checkpoint. The entry uses the
+existing positioned imports and adds no guest ABI surface.
+
 The optional scalar `kernel_rootfs_format_version()` reports the mounted
 KIFS format version. It returns zero when the root has no mounted KIFS
 image or volume. Hosts can omit the display when the export is absent.

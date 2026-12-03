@@ -1,5 +1,5 @@
 //! Positioned storage for KIFS v3. Each complete transaction changes the live
-//! tree of namespace records and authenticated file blocks. Publication flushes
+//! tree of namespace records and checksummed file blocks. Publication flushes
 //! its appended pages before updating both durable root replicas.
 use crate::IoBuffer;
 use crate::filesystem_tree::{
@@ -7,10 +7,13 @@ use crate::filesystem_tree::{
 };
 use crate::positioned_storage::PositionedStorage;
 mod block_hash;
+pub(crate) mod checksum;
 mod coalescing;
-use block_hash::for_each_digest;
+use checksum::Checksum;
 use coalescing::{ChangeMap, Epoch};
 mod page_cache;
+#[doc(hidden)]
+pub mod redo_journal;
 pub(crate) mod stat_invalidation;
 mod record_cache;
 mod stream_cursor;
@@ -37,6 +40,11 @@ const SUPERBLOCK_BYTES: usize = 168;
 const CHECKSUM_START: usize = 136;
 const MAGIC: &[u8; 4] = b"KIFS";
 pub(crate) const VERSION: u32 = 3;
+// 2026-12-01: New standalone and staged volumes use CRC32C for
+// accidental-corruption checks. The stored revision controls recovery
+// and subsequent checkpoints, including those of existing SHA-256 volumes.
+pub(crate) const NEW_VOLUME_CHECKSUM: Checksum = Checksum::Crc32c;
+const LIVE_BLOCK_DIGEST: [u8; 32] = [0; 32];
 
 fn metadata_cache_budget() -> usize {
     (crate::io_buffer::IO_MEMORY.usage().1 / 64).min(crate::positioned_storage::READ_CACHE_MAX_BYTES)
@@ -54,6 +62,12 @@ pub struct Usage {
 }
 
 impl Usage {
+    fn with_buffered_blocks(mut self, count: usize) -> Self {
+        self.data_blocks += count as u64;
+        self.metadata_bytes += count as u64 * record_bytes(&[0; 17], crate::filesystem_tree::CHILD_BYTES);
+        self
+    }
+
     fn remove_record(&mut self, key: &[u8], length: usize, block: bool) -> Result<(), Errno> {
         self.metadata_bytes = self
             .metadata_bytes
@@ -75,6 +89,7 @@ impl Usage {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Superblock {
+    checksum: Checksum,
     sequence: u64,
     end: u64,
     usage: Usage,
@@ -88,7 +103,7 @@ impl Superblock {
     fn encode(self) -> [u8; SUPERBLOCK_BYTES] {
         let mut bytes = [0; SUPERBLOCK_BYTES];
         bytes[..4].copy_from_slice(MAGIC);
-        bytes[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.checksum.revision().to_le_bytes());
         bytes[8..16].copy_from_slice(&self.sequence.to_le_bytes());
         bytes[16..24].copy_from_slice(&self.end.to_le_bytes());
         bytes[24..32].copy_from_slice(&self.usage.capacity_blocks.to_le_bytes());
@@ -99,21 +114,18 @@ impl Superblock {
         bytes[64..96].copy_from_slice(&self.root.digest);
         bytes[96..128].copy_from_slice(&self.identity);
         bytes[128] = self.level;
-        let checksum = Sha256::digest(&bytes[..CHECKSUM_START]);
+        let checksum = self.checksum.digest(&bytes[..CHECKSUM_START]);
         bytes[CHECKSUM_START..].copy_from_slice(&checksum);
         bytes
     }
 
-    fn decode(bytes: &[u8; SUPERBLOCK_BYTES]) -> Result<Self, Errno> {
-        if &bytes[..4] != MAGIC
-            || bytes[4..8] != VERSION.to_le_bytes()
-            || bytes[129..CHECKSUM_START] != [0; 7]
-            || Sha256::digest(&bytes[..CHECKSUM_START])[..] != bytes[CHECKSUM_START..]
-        {
+    fn decode_verified(bytes: &[u8; SUPERBLOCK_BYTES], checksum: Checksum) -> Result<Self, Errno> {
+        if &bytes[..4] != MAGIC || bytes[129..CHECKSUM_START] != [0; 7] {
             return Err(Errno::EIO);
         }
         let field = |offset| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
         let block = Self {
+            checksum,
             sequence: field(8),
             end: field(16),
             usage: Usage {
@@ -157,19 +169,24 @@ fn read_superblock(
 ) -> Result<Option<Superblock>, Errno> {
     let mut bytes = [0; SUPERBLOCK_BYTES];
     storage.read_exact_at(slot * BLOCK_BYTES as u64, &mut bytes)?;
-    if &bytes[..4] == MAGIC && bytes[4..8] != VERSION.to_le_bytes() {
+    let revision = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let checksum = Checksum::from_revision(revision);
+    if &bytes[..4] == MAGIC && checksum.is_none() {
         return Err(Errno::EIO);
     }
-    if Sha256::digest(&bytes[..CHECKSUM_START])[..] != bytes[CHECKSUM_START..] {
+    let checksum = checksum.unwrap_or(Checksum::Sha256);
+    if checksum.digest(&bytes[..CHECKSUM_START])[..] != bytes[CHECKSUM_START..] {
         return Ok(None);
     }
-    Superblock::decode(&bytes).map(Some)
+    Superblock::decode_verified(&bytes, checksum).map(Some)
 }
 
 pub struct KifsVolume<S> {
     storage: S,
     cache: PageCache,
     records: RecordCache,
+    recent_block: RecentBlock,
+    replaced_block: Option<ReplacedBlock>,
     stream_cursor: StreamCursor,
     // Reads use the latest complete transaction, including unsynced changes.
     live: Superblock,
@@ -179,6 +196,7 @@ pub struct KifsVolume<S> {
     group_commit: bool,
     revision: u64,
     stat_generations: stat_invalidation::Generations,
+    journal_tail_start: Option<u64>,
     first_write_slot: u64,
     publication_error: Option<Errno>,
     handoff_pending: bool,
@@ -194,7 +212,8 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let second = read_superblock(&mut storage, 1)?;
         let (committed, first_write_slot) = match (first, second) {
             (Some(first), Some(second)) => {
-                if first.identity != second.identity
+                if first.checksum != second.checksum
+                    || first.identity != second.identity
                     || first.usage.capacity_blocks != second.usage.capacity_blocks
                     || first.sequence.abs_diff(second.sequence) > 1
                     || (first.sequence == second.sequence && first != second)
@@ -215,10 +234,18 @@ impl<S: PositionedStorage> KifsVolume<S> {
         if committed.identity != identity || offset(committed.end)? > storage.len()? {
             return Err(Errno::EIO);
         }
-        let mut volume = Self {
+        let mut volume = Self::from_committed(storage, committed, first_write_slot);
+        volume.verify_root()?;
+        Ok(volume)
+    }
+
+    fn from_committed(storage: S, committed: Superblock, first_write_slot: u64) -> Self {
+        Self {
             storage,
             cache: PageCache::new(),
             records: RecordCache::new(),
+            recent_block: RecentBlock::default(),
+            replaced_block: None,
             stream_cursor: StreamCursor::default(),
             live: committed,
             epoch: Epoch::default(),
@@ -227,20 +254,28 @@ impl<S: PositionedStorage> KifsVolume<S> {
             group_commit: false,
             revision: 0,
             stat_generations: stat_invalidation::Generations::new(),
+            journal_tail_start: None,
             first_write_slot,
             publication_error: None,
             handoff_pending: false,
-        };
+        }
+    }
+
+    fn verify_root(&mut self) -> Result<(), Errno> {
+        let committed = self.live;
         let mut bytes = [0; PAGE_BYTES];
-        let root = volume
+        let root = self
             .tree()
             .read(committed.root, committed.level, &mut bytes, true)?;
-        root.verify_records(committed.root, committed.level)?;
-        Ok(volume)
+        root.verify_records(committed.root, committed.level)
     }
 
     pub fn usage(&self) -> Usage {
         self.live.usage
+    }
+
+    pub(crate) fn checksum(&self) -> Checksum {
+        self.live.checksum
     }
 
     pub fn next_inode(&self) -> u64 {
@@ -256,10 +291,23 @@ impl<S: PositionedStorage> KifsVolume<S> {
     }
 
     fn tree(&mut self) -> Tree<'_, S> {
+        self.make_tree(false)
+    }
+
+    fn make_tree(&mut self, cache_file_block: bool) -> Tree<'_, S> {
         Tree {
             storage: &mut self.storage,
+            checksum: self.live.checksum,
             cache: &mut self.cache,
             records: self.group_commit.then_some(&mut self.records),
+            // 2026-11-30: Live payload references identify a location, not
+            // its bytes. Read them from the tail so reuse cannot hit a stale copy.
+            recent_block: (cache_file_block && self.journal_tail_start.is_none())
+                .then_some(&mut self.recent_block),
+            replaced_block: cache_file_block.then_some(&mut self.replaced_block),
+            published_end: self.published_end,
+            journal_tail_start: self.journal_tail_start,
+            block_patch: None,
             end: self.live.end,
             base_usage: self.epoch.base_usage.unwrap_or(self.live.usage),
             base_edits: self.epoch.enabled.then_some(&self.epoch.points),
@@ -319,12 +367,22 @@ impl<S: PositionedStorage> KifsVolume<S> {
             }
             let run = &mut output[i * BLOCK_BYTES..end * BLOCK_BYTES];
             self.storage.read_exact_at(offset(start.number)?, run)?;
-            for_each_digest(run, |slot, digest| {
+            let verified = self.journal_tail_start.map_or(end - i, |tail| {
+                locations[i..end].partition_point(|location| {
+                    location.is_some_and(|location| location.number < tail)
+                })
+            });
+            root.checksum.for_each_block(&run[..verified * BLOCK_BYTES], |slot, digest| {
                 if digest != locations[i + slot].ok_or(Errno::EIO)?.digest {
                     return Err(Errno::EIO);
                 }
                 Ok(())
             })?;
+            if locations[i + verified..end].iter().any(|location| {
+                location.is_none_or(|location| location.digest != LIVE_BLOCK_DIGEST)
+            }) {
+                return Err(Errno::EIO);
+            }
             i = end;
         }
         Ok(())
@@ -376,14 +434,15 @@ impl<S: PositionedStorage> KifsVolume<S> {
             .map(|_| ())
     }
 
-    /// Verify all referenced metadata and content from storage and recompute
-    /// the allocation counters. The mount layer also checks inode semantics.
+    /// Verify referenced metadata and persistent content, and recompute the
+    /// allocation counters. The mount layer also checks inode semantics.
     pub fn verify(&mut self) -> Result<(), Errno> {
         self.verified_record_count().map(|_| ())
     }
 
     pub(crate) fn verified_record_count(&mut self) -> Result<u64, Errno> {
         let root = self.live;
+        let journal_tail_start = self.journal_tail_start;
         let mut records = 0u64;
         let mut found = Usage {
             capacity_blocks: root.usage.capacity_blocks,
@@ -409,7 +468,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                     Key::Inode(inode) if inode >= root.next_inode => return Err(Errno::EIO),
                     Key::Block { .. } => {
                         let location = PageRef::decode(value, leaf)?;
-                        read_block_at(storage, None, location, leaf, &mut data)?;
+                        read_block_at(storage, None, None, location, leaf, journal_tail_start, root.checksum, &mut data)?;
                         found.data_blocks += 1;
                     }
                     _ => {}
@@ -425,8 +484,8 @@ impl<S: PositionedStorage> KifsVolume<S> {
         Ok(records)
     }
 
-    /// Stream reachable records into an empty target and authenticate the
-    /// result from storage. Publication belongs to the generation owner.
+    /// Stream reachable records into an empty target and verify the result
+    /// from storage. Publication belongs to the generation owner.
     pub fn compact_into<T: PositionedStorage>(
         &mut self,
         target: T,
@@ -439,13 +498,34 @@ impl<S: PositionedStorage> KifsVolume<S> {
         target: T,
         identity: [u8; 32],
     ) -> Result<KifsVolume<T>, Errno> {
+        self.publish_pending()?;
+        self.build_checkpoint(target, identity, None)
+    }
+
+    fn build_checkpoint<T: PositionedStorage>(
+        &mut self,
+        target: T,
+        identity: [u8; 32],
+        buffered: Option<&namespace::WriteBuffer>,
+    ) -> Result<KifsVolume<T>, Errno> {
         if let Some(error) = self.publication_error {
             return Err(error);
         }
-        self.publish_pending()?;
         let root = self.live;
-        let mut builder = KifsVolumeBuilder::new(target, root.usage.capacity_blocks, identity)?;
+        let journal_tail_start = self.journal_tail_start;
+        let expected_usage = buffered.map_or(root.usage, |buffer| buffer.usage(root.usage));
+        let mut ranges = buffered.into_iter().flat_map(|buffer| buffer.ranges()).peekable();
+        let mut builder = KifsVolumeBuilder::with_checksum(
+            target, root.usage.capacity_blocks, identity, root.checksum,
+        )?;
+        if buffered.is_some() {
+            // 2026-12-02: Checkpoint writes form one contiguous stream.
+            // Group more blocks per positioned call while the target is
+            // inactive. Finish drains the window before publishing roots.
+            builder.append_window = AppendWindow::try_new(CHECKPOINT_APPEND_WINDOW_BYTES)?;
+        }
         let mut data = IoBuffer::try_filled(BLOCK_BYTES, 0)?;
+        let data: &mut [u8; BLOCK_BYTES] = (&mut *data).try_into().unwrap();
         self.scan()?.visit(
             root.root,
             root.level,
@@ -454,16 +534,43 @@ impl<S: PositionedStorage> KifsVolume<S> {
             &mut |storage, leaf, key, value| {
                 match decode_key(key)? {
                     Key::Block { inode, block } => {
+                        // 2026-11-30: Insert reserved blocks in tree order
+                        // without materializing them in the bounded live tail.
+                        while let Some(range) = ranges.next_if(|entry| entry.location() < (inode, block)) {
+                            range.checkpoint_new(&mut builder, data)?;
+                        }
                         let location = PageRef::decode(value, leaf)?;
-                        read_block_at(storage, None, location, leaf, &mut data)?;
-                        builder.push_block(inode, block, (&*data).try_into().unwrap())?;
+                        read_block_at(storage, None, None, location, leaf, journal_tail_start, root.checksum, data)?;
+                        if let Some(range) = ranges.next_if(|entry| entry.location() == (inode, block)) {
+                            range.overlay_existing(data)?;
+                        }
+                        if let Some(buffer) = buffered {
+                            buffer.overlay_block(inode, block, data);
+                        }
+                        builder.push_block(inode, block, data)?;
                     }
-                    key => builder.push_metadata(key, value)?,
+                    key @ Key::Inode(inode) => {
+                        if let Some(record) = buffered.and_then(|buffer| buffer.inode(inode)) {
+                            builder.push_metadata(key, &record.encode()?)?;
+                        } else {
+                            builder.push_metadata(key, value)?;
+                        }
+                    }
+                    key @ Key::Dirent { .. } => builder.push_metadata(key, value)?,
+                    key => {
+                        for range in ranges.by_ref() {
+                            range.checkpoint_new(&mut builder, data)?;
+                        }
+                        builder.push_metadata(key, value)?;
+                    }
                 }
                 Ok(true)
             },
         )?;
-        if builder.usage != root.usage {
+        for range in ranges {
+            range.checkpoint_new(&mut builder, data)?;
+        }
+        if builder.usage != expected_usage {
             return Err(Errno::EIO);
         }
         let mut candidate = builder.finish(root.next_inode)?;
@@ -487,15 +594,26 @@ impl<S: PositionedStorage> KifsVolume<S> {
         &mut self,
         apply: impl FnOnce(&mut Transaction<'_, S>) -> Result<R, Errno>,
     ) -> Result<R, Errno> {
-        let result = self.apply_transaction(apply);
+        self.transaction_with_buffered_blocks(0, apply)
+    }
+
+    fn transaction_with_buffered_blocks<R>(
+        &mut self,
+        buffered_blocks: usize,
+        apply: impl FnOnce(&mut Transaction<'_, S>) -> Result<R, Errno>,
+    ) -> Result<R, Errno> {
+        let result = self.apply_transaction(buffered_blocks, apply);
         if result.is_err() {
             self.records.clear();
+            self.recent_block.reference = None;
+            self.replaced_block = None;
         }
         result
     }
 
     fn apply_transaction<R>(
         &mut self,
+        buffered_blocks: usize,
         apply: impl FnOnce(&mut Transaction<'_, S>) -> Result<R, Errno>,
     ) -> Result<R, Errno> {
         if let Some(error) = self.publication_error {
@@ -514,7 +632,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
         let previous = self.live;
         let grouped = self.group_commit;
         let first = self.epoch.enabled && self.pending_operations == 0;
-        let mut tree = self.tree();
+        let mut tree = self.make_tree(grouped);
         if first { tree.base_edits = None; }
         tree.try_append_window = grouped;
         let mut pending = Transaction {
@@ -535,8 +653,13 @@ impl<S: PositionedStorage> KifsVolume<S> {
         if next == previous && edits.is_empty() {
             return Ok(value);
         }
-        if next.usage.allocated_blocks() > next.usage.capacity_blocks {
+        // 2026-11-30: Namespace edits can leave unrelated ranges live
+        // outside the tree. Reserve their exact charge during admission.
+        if next.usage.with_buffered_blocks(buffered_blocks).allocated_blocks() > next.usage.capacity_blocks {
             return Err(Errno::ENOSPC);
+        }
+        if let Some((offset, bytes)) = &pending.tree.block_patch {
+            pending.tree.storage.write_all_at(*offset, bytes)?;
         }
         if let Some(window) = &mut pending.tree.appends {
             window.drain(pending.tree.storage)?;
@@ -606,8 +729,11 @@ fn record_bytes(key: &[u8], value_length: usize) -> u64 {
 fn read_block_at(
     storage: &mut impl PositionedStorage,
     appends: Option<&AppendWindow>,
+    recent: Option<&RecentBlock>,
     location: PageRef,
     end: u64,
+    journal_tail_start: Option<u64>,
+    checksum: Checksum,
     output: &mut [u8],
 ) -> Result<(), Errno> {
     if location
@@ -617,10 +743,18 @@ fn read_block_at(
     {
         return Err(Errno::EIO);
     }
+    if recent.is_some_and(|block| block.copy(location, output)) {
+        return Ok(());
+    }
     if !appends.is_some_and(|window| window.read(location.number, output)) {
         storage.read_exact_at(offset(location.number)?, output)?;
     }
-    if Sha256::digest(&*output)[..] != location.digest {
+    let digest = if journal_tail_start.is_some_and(|start| location.number >= start) {
+        LIVE_BLOCK_DIGEST
+    } else {
+        checksum.digest(output)
+    };
+    if digest != location.digest {
         return Err(Errno::EIO);
     }
     Ok(())
@@ -641,8 +775,14 @@ impl Bounds<'_> {
 
 struct Tree<'a, S> {
     storage: &'a mut S,
+    checksum: Checksum,
     cache: &'a mut PageCache,
     records: Option<&'a mut RecordCache>,
+    recent_block: Option<&'a mut RecentBlock>,
+    replaced_block: Option<&'a mut Option<ReplacedBlock>>,
+    published_end: u64,
+    journal_tail_start: Option<u64>,
+    block_patch: Option<(u64, IoBuffer<u8>)>,
     end: u64,
     base_usage: Usage,
     base_edits: Option<&'a ChangeMap>,
@@ -655,6 +795,7 @@ struct Tree<'a, S> {
 // Each transaction appends whole tree pages or data blocks. A spill never
 // splits either one, so readers can satisfy each reference from a single source.
 const APPEND_WINDOW_BYTES: usize = 16 * 1024;
+const CHECKPOINT_APPEND_WINDOW_BYTES: usize = 64 * 1024;
 
 struct AppendWindow {
     first_unit: u64,
@@ -662,8 +803,8 @@ struct AppendWindow {
 }
 
 impl AppendWindow {
-    fn try_new() -> Result<Option<Self>, Errno> {
-        match IoBuffer::try_with_capacity(APPEND_WINDOW_BYTES) {
+    fn try_new(capacity: usize) -> Result<Option<Self>, Errno> {
+        match IoBuffer::try_with_capacity(capacity) {
             Ok(bytes) => Ok(Some(Self {
                 first_unit: 0,
                 bytes,
@@ -702,7 +843,7 @@ impl AppendWindow {
         unit: u64,
         src: &[u8],
     ) -> Result<(), Errno> {
-        if self.bytes.len() + src.len() > APPEND_WINDOW_BYTES {
+        if self.bytes.len() + src.len() > self.bytes.capacity() {
             self.drain(storage)?;
         }
         if self.bytes.is_empty() {
@@ -713,22 +854,137 @@ impl AppendWindow {
     }
 }
 
+// 2026-11-27: One verified block avoids backing reads during partial
+// overwrites and appends and reuses the digest when the bytes are identical.
+// Each transaction submits its replacement to positioned storage before success.
+#[derive(Default)]
+struct RecentBlock {
+    reference: Option<PageRef>,
+    bytes: IoBuffer<u8>,
+}
+
+struct ReplacedBlock {
+    current: PageRef,
+    spare: u64,
+    changed: core::ops::Range<usize>,
+}
+
+impl RecentBlock {
+    fn digest(&self, bytes: &[u8; BLOCK_BYTES]) -> Option<[u8; 32]> {
+        self.reference
+            .filter(|_| &*self.bytes == bytes)
+            .map(|reference| reference.digest)
+    }
+
+    fn copy(&self, reference: PageRef, output: &mut [u8]) -> bool {
+        if self.reference != Some(reference) {
+            return false;
+        }
+        output.copy_from_slice(&self.bytes);
+        true
+    }
+
+    fn remember(&mut self, reference: PageRef, bytes: &[u8; BLOCK_BYTES], same_bytes: bool) {
+        if self.bytes.is_empty() {
+            let Ok(owned) = IoBuffer::copy_from(bytes) else {
+                return;
+            };
+            self.bytes = owned;
+        } else if !same_bytes {
+            self.bytes.copy_from_slice(bytes);
+        }
+        self.reference = Some(reference);
+    }
+}
+
 struct ScanWindow {
     bytes: IoBuffer<u8>,
     start: Option<u64>,
 }
 
 impl<S: PositionedStorage> Tree<'_, S> {
-    fn append(&mut self, bytes: &[u8]) -> Result<PageRef, Errno> {
+    fn admit_append_window(&mut self) -> Result<(), Errno> {
         // Metadata-only edits and direct bulk payload writes can finish
         // without a window. Try admission once when a buffered append
         // would actually use it.
         if core::mem::take(&mut self.try_append_window) {
-            self.appends = AppendWindow::try_new()?;
+            self.appends = AppendWindow::try_new(APPEND_WINDOW_BYTES)?;
         }
-        let reference = append(self.storage, &mut self.end, bytes, self.appends.as_mut())?;
+        Ok(())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<PageRef, Errno> {
+        self.admit_append_window()?;
+        let reference = append(self.storage, &mut self.end, bytes, self.appends.as_mut(), self.checksum, None)?;
         if self.appends.is_some() && bytes.len() == PAGE_BYTES {
             self.cache.remember(reference, bytes)?;
+        }
+        Ok(reference)
+    }
+
+    fn append_block(&mut self, bytes: &[u8; BLOCK_BYTES]) -> Result<PageRef, Errno> {
+        self.admit_append_window()?;
+        let digest = self.reusable_block_digest(bytes);
+        let reference = append(self.storage, &mut self.end, bytes, self.appends.as_mut(), self.checksum, digest)?;
+        if let Some(recent) = &mut self.recent_block {
+            recent.remember(reference, bytes, digest.is_some());
+        }
+        Ok(reference)
+    }
+
+    fn reusable_block_digest(&self, bytes: &[u8; BLOCK_BYTES]) -> Option<[u8; 32]> {
+        if self.journal_tail_start.is_some() {
+            // 2026-11-30: The tail is Rust-owned RAM. The redo frames
+            // check persisted edits and the checkpoint builder checksums
+            // whole blocks before installing a new durable root.
+            return Some(LIVE_BLOCK_DIGEST);
+        }
+        self.recent_block.as_ref().and_then(|recent| recent.digest(bytes))
+    }
+
+    fn replace_block(
+        &mut self,
+        previous: PageRef,
+        bytes: &[u8; BLOCK_BYTES],
+        changed: core::ops::Range<usize>,
+    ) -> Result<PageRef, Errno> {
+        if self.base_edits.is_none() || previous.number < self.published_end {
+            return self.append_block(bytes);
+        }
+        // 2026-11-27: Two unpublished copies let a partial write submit the
+        // changed bytes without growing the backing file by a whole block.
+        // Keep the current copy intact through quota checks and torn writes.
+        let spare = self.replaced_block.as_deref_mut().and_then(Option::take);
+        let mut reuse = None;
+        if let Some(spare) = spare.filter(|spare| {
+            spare.current == previous && spare.spare >= self.published_end
+        }) {
+            let start = changed.start.min(spare.changed.start);
+            let end = changed.end.max(spare.changed.end);
+            match IoBuffer::copy_from(&bytes[start..end]) {
+                Ok(patch) => {
+                    let at = offset(spare.spare)? + start as u64;
+                    self.block_patch = Some((at, patch));
+                    let digest = self.reusable_block_digest(bytes);
+                    let reference = PageRef {
+                        number: spare.spare,
+                        digest: digest.unwrap_or_else(|| self.checksum.digest(bytes)),
+                    };
+                    if let Some(recent) = &mut self.recent_block {
+                        recent.remember(reference, bytes, digest.is_some());
+                    }
+                    reuse = Some(reference);
+                }
+                Err(Errno::ENOMEM) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let reference = match reuse {
+            Some(reference) => reference,
+            None => self.append_block(bytes)?,
+        };
+        if let Some(entry) = &mut self.replaced_block {
+            **entry = Some(ReplacedBlock { current: reference, spare: previous.number, changed });
         }
         Ok(reference)
     }
@@ -761,7 +1017,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
             .as_ref()
             .is_some_and(|window| window.read(reference.number, bytes))
         {
-            if Sha256::digest(&*bytes)[..] != reference.digest {
+            if self.checksum.digest(bytes) != reference.digest {
                 return Err(Errno::EIO);
             }
         } else if let Some(scan) = &mut self.scan {
@@ -774,13 +1030,13 @@ impl<S: PositionedStorage> Tree<'_, S> {
             }
             let in_window = (reference.number - start) as usize * PAGE_BYTES;
             bytes.copy_from_slice(&scan.bytes[in_window..in_window + PAGE_BYTES]);
-            if Sha256::digest(&*bytes)[..] != reference.digest {
+            if self.checksum.digest(bytes) != reference.digest {
                 return Err(Errno::EIO);
             }
         } else {
             self.storage
                 .read_exact_at(offset(reference.number)?, bytes)?;
-            if Sha256::digest(&*bytes)[..] != reference.digest {
+            if self.checksum.digest(bytes) != reference.digest {
                 return Err(Errno::EIO);
             }
             if admit {
@@ -897,6 +1153,17 @@ impl<S: PositionedStorage> Tree<'_, S> {
         block: u64,
         output: &mut [u8; BLOCK_BYTES],
     ) -> Result<bool, Errno> {
+        self.read_block_location(root, inode, block, output)
+            .map(|location| location.is_some())
+    }
+
+    fn read_block_location(
+        &mut self,
+        root: Superblock,
+        inode: u64,
+        block: u64,
+        output: &mut [u8; BLOCK_BYTES],
+    ) -> Result<Option<PageRef>, Errno> {
         let key = EncodedKey::new(Key::Block { inode, block })?;
         let mut value = [0; crate::filesystem_tree::CHILD_BYTES];
         let Some((length, leaf)) = self
@@ -910,11 +1177,20 @@ impl<S: PositionedStorage> Tree<'_, S> {
             })?
         else {
             output.fill(0);
-            return Ok(false);
+            return Ok(None);
         };
         let location = PageRef::decode(&value[..length], leaf)?;
-        read_block_at(self.storage, self.appends.as_ref(), location, leaf, output)?;
-        Ok(true)
+        read_block_at(
+            self.storage,
+            self.appends.as_ref(),
+            self.recent_block.as_deref(),
+            location,
+            leaf,
+            self.journal_tail_start,
+            self.checksum,
+            output,
+        )?;
+        Ok(Some(location))
     }
 
     fn visit_directory(
@@ -1014,6 +1290,8 @@ fn append(
     end: &mut u64,
     bytes: &[u8],
     window: Option<&mut AppendWindow>,
+    checksum: Checksum,
+    digest: Option<[u8; 32]>,
 ) -> Result<PageRef, Errno> {
     debug_assert_eq!(bytes.len() % PAGE_BYTES, 0);
     let number = *end;
@@ -1028,7 +1306,7 @@ fn append(
     *end = next;
     Ok(PageRef {
         number,
-        digest: Sha256::digest(bytes).into(),
+        digest: digest.unwrap_or_else(|| checksum.digest(bytes)),
     })
 }
 
@@ -1039,16 +1317,27 @@ pub struct KifsVolumeBuilder<S> {
     levels: IoBuffer<PageBuilder>,
     pending_pages: IoBuffer<u8>,
     pending_units: u64,
+    append_window: Option<AppendWindow>,
     last: Option<EncodedKey>,
     max_inode: u64,
     end: u64,
     usage: Usage,
     identity: [u8; 32],
+    checksum: Checksum,
     error: Option<Errno>,
 }
 
 impl<S: PositionedStorage> KifsVolumeBuilder<S> {
-    pub fn new(mut storage: S, capacity_blocks: u64, identity: [u8; 32]) -> Result<Self, Errno> {
+    pub fn new(storage: S, capacity_blocks: u64, identity: [u8; 32]) -> Result<Self, Errno> {
+        Self::with_checksum(storage, capacity_blocks, identity, NEW_VOLUME_CHECKSUM)
+    }
+
+    fn with_checksum(
+        mut storage: S,
+        capacity_blocks: u64,
+        identity: [u8; 32],
+        checksum: Checksum,
+    ) -> Result<Self, Errno> {
         if storage.len()? != 0 {
             return Err(Errno::EEXIST);
         }
@@ -1069,11 +1358,13 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
             levels,
             pending_pages: IoBuffer::try_filled(BLOCK_BYTES, 0)?,
             pending_units: 0,
+            append_window: None,
             last: None,
             max_inode: 0,
             end: 0,
             usage,
             identity,
+            checksum,
             error: None,
         })
     }
@@ -1100,7 +1391,14 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
         let result = (|| {
             self.check_key(&key)?;
             self.flush_pages()?;
-            let reference = append(&mut self.storage, &mut self.end, data, None)?;
+            let reference = append(
+                &mut self.storage,
+                &mut self.end,
+                data,
+                self.append_window.as_mut(),
+                self.checksum,
+                None,
+            )?;
             self.push_record(&key, &reference.encode(), 1)
         })();
         if let Err(error) = result {
@@ -1164,7 +1462,7 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
         page.finish();
         let reference = PageRef {
             number: self.end,
-            digest: Sha256::digest(page.bytes).into(),
+            digest: self.checksum.digest(&page.bytes),
         };
         offset(self.end + 1)?;
         let start = self.pending_units as usize * PAGE_BYTES;
@@ -1181,10 +1479,13 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
 
     fn flush_pages(&mut self) -> Result<(), Errno> {
         if self.pending_units != 0 {
-            let start = offset(self.end - self.pending_units)?;
+            let first = self.end - self.pending_units;
             let length = self.pending_units as usize * PAGE_BYTES;
-            self.storage
-                .write_all_at(start, &self.pending_pages[..length])?;
+            let bytes = &self.pending_pages[..length];
+            match self.append_window.as_mut() {
+                Some(window) => window.append(&mut self.storage, first, bytes)?,
+                None => self.storage.write_all_at(offset(first)?, bytes)?,
+            }
             self.pending_units = 0;
         }
         Ok(())
@@ -1205,7 +1506,11 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
         }
         let (_, root) = self.spill(level)?;
         self.flush_pages()?;
+        if let Some(window) = &mut self.append_window {
+            window.drain(&mut self.storage)?;
+        }
         let committed = Superblock {
+            checksum: self.checksum,
             sequence: 1,
             root,
             level,
@@ -1225,22 +1530,7 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
                 return Err(Errno::EIO);
             }
         }
-        Ok(KifsVolume {
-            storage: self.storage,
-            cache: PageCache::new(),
-            records: RecordCache::new(),
-            stream_cursor: StreamCursor::default(),
-            live: committed,
-            epoch: Epoch::default(),
-            published_end: committed.end,
-            pending_operations: 0,
-            group_commit: false,
-            revision: 0,
-            stat_generations: stat_invalidation::Generations::new(),
-            first_write_slot: 0,
-            publication_error: None,
-            handoff_pending: false,
-        })
+        Ok(KifsVolume::from_committed(self.storage, committed, 0))
     }
 }
 
@@ -1311,7 +1601,7 @@ impl<S: PositionedStorage> Transaction<'_, S> {
             if let Some(error) = self.error {
                 return Err(error);
             }
-            let reference = self.tree.append(bytes)?;
+            let reference = self.tree.append_block(bytes)?;
             self.change(key, Some(&reference.encode()))
         })();
         if let Err(error) = result {
@@ -1419,7 +1709,7 @@ impl<S: PositionedStorage> Transaction<'_, S> {
     }
 
     // All these complete blocks lie beyond the old logical EOF. Partial
-    // overwrites take the ordinary authenticated read-modify-write path.
+    // overwrites take the ordinary read-modify-write path with verification.
     fn append_file_blocks(
         &mut self,
         inode: u64,
@@ -1447,19 +1737,26 @@ impl<S: PositionedStorage> Transaction<'_, S> {
             self.tree.end = next;
         }
         if direct {
-            for_each_digest(bytes, |index, digest| {
+            let mut remember = |index, digest| {
                 references[index] = PageRef {
                     number: start + index as u64 * BLOCK_UNITS,
                     digest,
                 }.encode();
                 Ok(())
-            })?;
+            };
+            if self.tree.journal_tail_start.is_some() {
+                for index in 0..count {
+                    remember(index, LIVE_BLOCK_DIGEST)?;
+                }
+            } else {
+                self.tree.checksum.for_each_block(bytes, remember)?;
+            }
         }
         for (i, block) in bytes.chunks_exact(BLOCK_BYTES).enumerate() {
             let key = EncodedKey::new(Key::Block { inode, block: first + i as u64 })?;
             keys[i].copy_from_slice(key.bytes());
             if !direct {
-                references[i] = self.tree.append(block)?.encode();
+                references[i] = self.tree.append_block(block.try_into().unwrap())?.encode();
             }
         }
         let inode_key = EncodedKey::new(Key::Inode(inode))?;

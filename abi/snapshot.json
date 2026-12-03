@@ -2635,12 +2635,17 @@
       "kernel_reserve_host_region",
       "kernel_reserve_host_region_at",
       "kernel_rootfs_activate_kifs_handoff",
+      "kernel_rootfs_activate_kifs_journal_handoff",
       "kernel_rootfs_cancel_kifs_handoff",
+      "kernel_rootfs_cancel_kifs_journal_handoff",
       "kernel_rootfs_compact_kifs_v3",
       "kernel_rootfs_format_version",
       "kernel_rootfs_kifs_compaction_needed",
       "kernel_rootfs_mount_kifs_v3",
+      "kernel_rootfs_mount_kifs_v3_journaled",
       "kernel_rootfs_prepare_kifs_handoff",
+      "kernel_rootfs_prepare_kifs_journal_checkpoint",
+      "kernel_rootfs_prepare_kifs_journal_log",
       "kernel_rootfs_stage_saved_kifs_v3",
       "kernel_rootfs_supports_stat_lease",
       "kernel_rootfs_rename_file",
@@ -5159,12 +5164,22 @@
     },
     {
       "kind": "func",
+      "name": "kernel_rootfs_activate_kifs_journal_handoff",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_rootfs_activate_persistence_compaction",
       "signature": "() -> (i32)"
     },
     {
       "kind": "func",
       "name": "kernel_rootfs_cancel_kifs_handoff",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_cancel_kifs_journal_handoff",
       "signature": "() -> (i32)"
     },
     {
@@ -5309,6 +5324,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_rootfs_mount_kifs_v3_journaled",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_rootfs_persistence_recovery_is_pristine",
       "signature": "() -> (i32)"
     },
@@ -5316,6 +5336,16 @@
       "kind": "func",
       "name": "kernel_rootfs_prepare_kifs_handoff",
       "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_prepare_kifs_journal_checkpoint",
+      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_rootfs_prepare_kifs_journal_log",
+      "signature": "() -> (i32)"
     },
     {
       "kind": "func",

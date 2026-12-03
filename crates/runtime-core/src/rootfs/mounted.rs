@@ -393,7 +393,7 @@ pub(super) fn update_metadata(
 }
 
 pub(super) fn sync() -> Result<(), Errno> {
-    dispatch((), |mount, _, ()| mount.namespace.sync(), |()| legacy_mount::sync())
+    dispatch((), |mount, _, ()| mount.sync(), |()| legacy_mount::sync())
 }
 
 pub(super) fn statfs() -> Result<WasmStatfs, Errno> {

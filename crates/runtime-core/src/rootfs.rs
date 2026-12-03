@@ -832,6 +832,7 @@ impl RootfsGlobal {
 unsafe impl Sync for RootfsGlobal {}
 
 static ROOTFS: RootfsGlobal = RootfsGlobal::new();
+static KIFS_JOURNAL_COMPACTION_REQUEST: AtomicBool = AtomicBool::new(false);
 
 type PersistentJournal = OverlayJournal<Box<dyn OverlayStorage + Send>>;
 const PERSISTENT_REGULAR_RECORD_BYTES: usize = 52;
@@ -1895,7 +1896,9 @@ pub fn fixed_persistence_enabled() -> bool {
 }
 
 pub fn take_compaction_request() -> bool {
-    PERSISTENT_ROOTFS.lock().as_ref().is_some_and(|mount| mount.journal.take_compaction_request())
+    (KIFS_JOURNAL_COMPACTION_REQUEST.load(Ordering::Relaxed)
+        && KIFS_JOURNAL_COMPACTION_REQUEST.swap(false, Ordering::Relaxed))
+        || PERSISTENT_ROOTFS.lock().as_ref().is_some_and(|mount| mount.journal.take_compaction_request())
 }
 
 fn resizable_persistence_enabled() -> bool {
@@ -2561,6 +2564,7 @@ fn iter_to_dir_handle(idx: u32) -> i64 {
 /// repopulating from a fresh image or manifest and by tests for isolation.
 pub fn reset() {
     STAT_CERTIFICATION_SUPPORTED.store(false, Ordering::Release);
+    KIFS_JOURNAL_COMPACTION_REQUEST.store(false, Ordering::Relaxed);
     crate::syscalls::reset_stat_results();
     revoke_stat_routes();
     PERSISTENCE_RECOVERY_PRISTINE.store(false, Ordering::SeqCst);
@@ -3818,27 +3822,46 @@ pub fn stage_saved_kifs_v3(
 
 /// Copy and verify the reachable records while holding the mounted root stable.
 pub fn compact_kifs_v3(target: impl crate::positioned_storage::PositionedStorage) -> Result<(), Errno> {
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.compact_into(target))
+    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.compact_into(target))
 }
 
 pub fn kifs_compaction_needed() -> Result<bool, Errno> {
-    ROOTFS.with(|state| state.kifs.as_ref().ok_or(Errno::ENODEV)?.namespace.needs_compaction())
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_ref().ok_or(Errno::ENODEV)?;
+        mount.needs_compaction()
+    })
 }
 
 pub fn prepare_kifs_handoff(
     target: Box<dyn crate::positioned_storage::PositionedStorage + Send>, identity: [u8; 32],
 ) -> Result<(), Errno> {
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.prepare_handoff(target, identity))
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        if mount.is_journaled() {
+            return Err(Errno::ENOTSUP);
+        }
+        mount.namespace.prepare_handoff(target, identity)
+    })
 }
 
 pub fn activate_kifs_handoff(active: Box<dyn crate::positioned_storage::PositionedStorage + Send>) -> Result<(), Errno> {
     revoke_stat_routes();
-    ROOTFS.with(|state| state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.activate_handoff(active))
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        if mount.is_journaled() {
+            return Err(Errno::ENOTSUP);
+        }
+        mount.namespace.activate_handoff(active)
+    })
 }
 
 pub fn cancel_kifs_handoff() -> Result<(), Errno> {
     ROOTFS.with(|state| {
-        state.kifs.as_mut().ok_or(Errno::ENODEV)?.namespace.cancel_handoff();
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        if mount.is_journaled() {
+            return Err(Errno::ENOTSUP);
+        }
+        mount.namespace.cancel_handoff();
         Ok(())
     })
 }
@@ -3847,8 +3870,95 @@ pub fn cancel_kifs_handoff() -> Result<(), Errno> {
 pub fn mount_kifs_v3(
     storage: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
     identity: [u8; 32],
+) -> Result<bool, Errno> {
+    let mount = kifs_mount::MountedKifs::open(storage, identity)?;
+    let crc32c = mount.namespace.uses_crc32c();
+    install_mounted_kifs(mount);
+    Ok(crc32c)
+}
+
+/// Mount a disposable KIFS checkpoint and its separately owned journal.
+/// The caller holds the exclusive lease to both handles. Initialization is
+/// explicit so a missing journal is an error on reopen.
+pub fn mount_kifs_v3_journaled(
+    storage: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    journal: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    identity: [u8; 32],
+    initialize: bool,
+) -> Result<bool, Errno> {
+    let mount = kifs_mount::MountedKifs::open_journaled(
+        storage, journal, identity, initialize,
+    )?;
+    let crc32c = mount.namespace.uses_crc32c();
+    install_mounted_kifs(mount);
+    Ok(crc32c)
+}
+
+/// Build a verified successor pair on distinct empty storage handles.
+/// `publish` must synchronously publish the checkpoint binding as the new
+/// durable authority. Its error fences mutations until reopen. The caller
+/// owns retirement of the prior pair after successful publication.
+pub fn rotate_kifs_v3_journal(
+    checkpoint: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    journal: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    identity: [u8; 32],
+    publish: impl FnOnce([u8; 32]) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
-    let mounted = kifs_mount::MountedKifs::open(storage, identity)?;
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.rotate_journal(checkpoint, journal, identity, &state.inodes, publish)
+    })?;
+    revoke_stat_routes();
+    Ok(())
+}
+
+/// Stage the checkpoint before reusing the spare transport for the log.
+/// The owner serializes checkpoint staging, log staging, publication and
+/// activation in one turn so guest operations cannot interleave.
+pub fn prepare_kifs_journal_checkpoint(
+    checkpoint: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    identity: [u8; 32],
+    active: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.prepare_journal_checkpoint(checkpoint, identity, Some(active), &state.inodes).map(|_| ())
+    })
+}
+
+/// Initialize the successor log while the old pair remains authoritative.
+pub fn prepare_kifs_journal_log(
+    log: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+    active: Box<dyn crate::positioned_storage::PositionedStorage + Send>,
+) -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        state.kifs.as_mut().ok_or(Errno::ENODEV)?.prepare_journal_log(log, Some(active))
+    })
+}
+
+/// Abandon staging before the owner attempts to publish the successor.
+pub fn cancel_kifs_journal_handoff() -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_mut().ok_or(Errno::ENODEV)?;
+        mount.cancel_journal_handoff();
+        Ok(())
+    })
+}
+
+/// Switch to a staged pair only after durable authority publication. On
+/// success, both positioned handles must already route to the staged files.
+/// On publication error, the owner must retain both pairs and reopen.
+pub fn finish_kifs_journal_handoff(
+    publication: Result<(), Errno>,
+) -> Result<(), Errno> {
+    ROOTFS.with(|state| {
+        state.kifs.as_mut().ok_or(Errno::ENODEV)?.finish_journal_handoff(publication)
+    })?;
+    revoke_stat_routes();
+    Ok(())
+}
+
+fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) {
     reset();
     ROOTFS.with(|state| {
         state.kifs = Some(mounted);
@@ -3857,7 +3967,6 @@ pub fn mount_kifs_v3(
             Ordering::Release,
         );
     });
-    Ok(())
 }
 
 /// Replace the base layer by parsing the `/` VFS image itself, pulling its bytes
@@ -12916,7 +13025,7 @@ mod tests {
         let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         stage_saved_kifs_v3(target.clone(), true, [8; 32], &mut source).unwrap();
         assert!(target.0.lock().len() < 1024 * 1024);
-        mount_kifs_v3(Box::new(target), [8; 32]).unwrap();
+        assert!(mount_kifs_v3(Box::new(target), [8; 32]).unwrap());
         assert_eq!(lstat(b"/sparse").unwrap().st_ino, sparse_inode);
         bytes.fill(1);
         assert_eq!(read_file_at(b"/sparse", high as i64, &mut bytes, no_bytes()), Ok(8));
