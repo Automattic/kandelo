@@ -568,16 +568,6 @@ mod tests {
         assert_eq!(read_central_directory(&corrupted), Err(Errno::EINVAL));
     }
 
-    // -- Real-archive integration -------------------------------------
-    //
-    // Cross-checks the reader against the real `man.zip` package archive
-    // (an Info-ZIP archive whose `bin/mandoc` is a multi-block DEFLATE member), when it is
-    // present in the local build-output tree. `std` is available here
-    // because this test module only ever compiles for the host test
-    // target, never for the `no_std` wasm32/wasm64 targets. Skips cleanly
-    // (rather than failing) when the archive hasn't been produced by a
-    // local package build.
-
     /// Count the blocks of a raw DEFLATE stream (RFC 1951) by walking it.
     ///
     /// Test-only, and deliberately independent of `miniz_oxide`: the point is
@@ -726,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn deflate_block_count_walks_single_and_multi_block_streams() {
+    fn extract_decodes_a_multi_block_deflate_member() {
         // One fixed-Huffman block.
         let one = miniz_oxide::deflate::compress_to_vec(b"hello hello hello", 6);
         assert_eq!(deflate_block_count(&one), Some(1));
@@ -743,8 +733,21 @@ mod tests {
         let many = miniz_oxide::deflate::compress_to_vec(&big, 6);
         assert!(deflate_block_count(&many).unwrap() > 1);
         assert_eq!(deflate_block_count(&many[..many.len() / 2]), None);
+
+        let archive =
+            crate::zip_stream::fixtures::Archive::new(b"multi-block", big.len() as u32, Some(many));
+        let mut data = archive.prefix;
+        data.extend(archive.body.unwrap());
+        data.extend(archive.tail);
+        let entries = read_central_directory(&data).expect("fixture ZIP central directory");
+        assert_eq!(
+            extract(&data, find_entry(&entries, "multi-block")).unwrap(),
+            big,
+        );
     }
 
+    // Cross-check the canonical producer's Zstandard files and stored
+    // symlink in the locally built package.
     #[test]
     fn real_man_zip_cross_checks_members() {
         let path = "../../local-binaries/source-only-v1/programs/wasm32/man.zip";
@@ -758,6 +761,7 @@ mod tests {
             read_central_directory(&data).expect("man.zip central directory should parse");
 
         let man = find_entry(&entries, "bin/man");
+        assert_eq!(man.method, METHOD_STORE);
         let (path_out, node) = derive_entry(&data, man).expect("bin/man should classify");
         assert_eq!(path_out, b"bin/man".to_vec());
         match node {
@@ -766,50 +770,33 @@ mod tests {
         }
 
         let mandoc = find_entry(&entries, "bin/mandoc");
-        assert_eq!(mandoc.method, METHOD_DEFLATE, "bin/mandoc should be a deflate member");
+        assert_eq!(
+            mandoc.method, METHOD_ZSTD,
+            "bin/mandoc should be a Zstandard member",
+        );
         let (path_out, node) = derive_entry(&data, mandoc).expect("bin/mandoc should classify");
         assert_eq!(path_out, b"bin/mandoc".to_vec());
         match node {
-            // Check the inflated length against the archive's OWN recorded
-            // uncompressed size, not against a pasted constant. `mandoc` is a
-            // locally built artifact, so its exact byte count moves whenever
-            // the toolchain rebuilds it -- a constant here fails on a correct
-            // reader and says nothing about the reader at all. The central
-            // directory carries the truth this test is actually for.
-            ZipNode::Regular { bytes, .. } => {
-                assert_eq!(
-                    bytes.len(),
-                    mandoc.uncompressed_size as usize,
-                    "inflated length must match the central directory's uncompressed_size",
-                );
-                // Keep the property the test exists to exercise: a member
-                // whose stream spans multiple DEFLATE blocks. Counted from
-                // the stream itself, not inferred from a byte size: mandoc's
-                // size moves with every toolchain rebuild (it fell under the
-                // old 1 MiB proxy when main's build changes merged), while the
-                // block count is the thing the inflater must get right.
-                let (start, end) = member_data_range(&data, mandoc)
-                    .expect("bin/mandoc data range");
-                let blocks = deflate_block_count(&data[start..end])
-                    .expect("bin/mandoc should be a well-formed DEFLATE stream");
-                assert!(
-                    blocks > 1,
-                    "bin/mandoc's DEFLATE stream has {blocks} block(s); this test's purpose \
-                     is to exercise multi-block DEFLATE",
-                );
-            }
+            ZipNode::Regular { bytes, .. } => assert_eq!(
+                bytes.len(),
+                mandoc.uncompressed_size as usize,
+                "decoded length must match the central directory's uncompressed_size",
+            ),
             other => panic!("expected Regular for bin/mandoc, got {other:?}"),
         }
 
         let man_conf = find_entry(&entries, "etc/man.conf");
-        assert_eq!(man_conf.method, METHOD_STORE, "etc/man.conf should be a stored member");
+        assert_eq!(
+            man_conf.method, METHOD_ZSTD,
+            "etc/man.conf should be a Zstandard member",
+        );
         let (path_out, node) = derive_entry(&data, man_conf).expect("etc/man.conf should classify");
         assert_eq!(path_out, b"etc/man.conf".to_vec());
         match node {
             ZipNode::Regular { bytes, .. } => assert_eq!(
                 bytes.len(),
                 man_conf.uncompressed_size as usize,
-                "stored length must match the central directory's uncompressed_size",
+                "decoded length must match the central directory's uncompressed_size",
             ),
             other => panic!("expected Regular for etc/man.conf, got {other:?}"),
         }
