@@ -24,6 +24,7 @@ export function matchesSwayFootPrompt(pixels: Pixels, left: number, top: number,
   });
 }
 
+export interface SwayPromptTarget { tile?: number | 'any'; workspaceButton?: number }
 export interface DesktopBox { x: number; y: number; width: number; height: number }
 
 /** The tiles of Sway's initial horizontal layout of `windows` windows
@@ -66,12 +67,13 @@ export function focusedWorkspaceButton(pixels: Pixels, box: DesktopBox, maximumB
 }
 
 /** Whether `pixels` show the target the caller is about to type into: a
- * focused Foot prompt in `tile` of `windows` tiles, on the focused
+ * focused Foot prompt in `tile` of `windows` tiles (or in any of them, for
+ * a caller whose keys may reach whichever Foot is focused), on the focused
  * workspace named by `workspaceButton` when given. */
 export function swayFootPromptReady(pixels: Pixels, box: DesktopBox, windows: number,
-  target: { tile?: number; workspaceButton?: number } = {}): boolean {
-  const tile = target.tile ?? 0;
-  if (!focusedPromptTiles(pixels, box, windows).includes(tile)) return false;
+  target: SwayPromptTarget = {}): boolean {
+  const tiles = focusedPromptTiles(pixels, box, windows);
+  if (target.tile === 'any' ? tiles.length === 0 : !tiles.includes(target.tile ?? 0)) return false;
   return target.workspaceButton === undefined || focusedWorkspaceButton(pixels, box) === target.workspaceButton;
 }
 

@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { expect, type Locator, type Page } from '../../playwright-test';
-import { swayFootPromptReady, type Pixels } from './sway-foot-prompt-pixels';
+import { swayFootPromptReady, type Pixels, type SwayPromptTarget } from './sway-foot-prompt-pixels';
 import { kmsGeometry, modePixelToClient } from './kms-geometry';
 
 export { matchesSwayFootPrompt } from './sway-foot-prompt-pixels';
@@ -23,10 +23,12 @@ const { PNG } = createRequire(import.meta.url)('playwright-core/lib/utilsBundle'
  * while it was typed (`.context/s7t3e/`).
  */
 export async function waitForSwayFootPrompt(page: Page, canvas: Locator, windows: number, timeout = 30_000,
-  target: { tile?: number; workspaceButton?: number } = {}) {
+  target: SwayPromptTarget = {}) {
   if (!Number.isInteger(windows) || windows < 1 || windows > 12) throw Error('Unsupported Sway prompt geometry');
-  if (windows > 1 && target.tile === undefined) throw Error('Name the tile of the window to be typed into');
-  if (target.tile !== undefined && (!Number.isInteger(target.tile) || target.tile < 0 || target.tile >= windows)) {
+  // A caller whose keys may reach whichever Foot is focused says so ('any'):
+  // the pointer can move Sway's focus (focus follows the mouse).
+  if (windows > 1 && target.tile === undefined) throw Error("Name the tile of the window to be typed into, or 'any'");
+  if (typeof target.tile === 'number' && (!Number.isInteger(target.tile) || target.tile < 0 || target.tile >= windows)) {
     throw Error('The tile is outside the layout');
   }
   await expect.poll(async () => {

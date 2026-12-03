@@ -68,6 +68,14 @@ test("before Alt+2 switches, workspace 1's Foot is not workspace 2's", () => {
   assert.equal(swayFootPromptReady(image, box, 1, { workspaceButton: 2 }), true);
 });
 
+test("'any' accepts whichever tile Sway focused, and still checks the workspace", () => {
+  const image = frame();
+  foot(image, 0, W / 2, true); foot(image, W / 2, W, false); bar(image, 2, 1);
+  assert.equal(swayFootPromptReady(image, box, 2, { tile: 1 }), false);
+  assert.equal(swayFootPromptReady(image, box, 2, { tile: "any" }), true);
+  assert.equal(swayFootPromptReady(image, box, 2, { tile: "any", workspaceButton: 2 }), false);
+});
+
 test("a focused title bar is not read as the focused workspace button", () => {
   const image = frame();
   foot(image, 0, W, true);
