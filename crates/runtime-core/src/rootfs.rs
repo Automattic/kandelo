@@ -3498,7 +3498,10 @@ fn seed_runtime_directory_layout() -> Result<(), Errno> {
     let mut pending = alloc::vec![b"/run".to_vec()];
     let mut directories = Vec::new();
     while let Some(directory) = pending.pop() {
-        let handle = opendir(&directory)?;
+        let handle = match opendir(&directory) {
+            Err(Errno::ENOENT) if directory == b"/run" => return Ok(()),
+            result => result?,
+        };
         let result = (|| {
             let mut name = [0u8; 256];
             while let Some((_, _, length)) = readdir(handle, &mut name)? {
@@ -3885,7 +3888,7 @@ pub fn mount_kifs_v3(
 ) -> Result<bool, Errno> {
     let mount = kifs_mount::MountedKifs::open(storage, identity)?;
     let crc32c = mount.namespace.uses_crc32c();
-    install_mounted_kifs(mount);
+    install_mounted_kifs(mount)?;
     Ok(crc32c)
 }
 
@@ -3902,7 +3905,7 @@ pub fn mount_kifs_v3_journaled(
         storage, journal, identity, initialize,
     )?;
     let crc32c = mount.namespace.uses_crc32c();
-    install_mounted_kifs(mount);
+    install_mounted_kifs(mount)?;
     Ok(crc32c)
 }
 
@@ -3970,7 +3973,7 @@ pub fn finish_kifs_journal_handoff(
     Ok(())
 }
 
-fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) {
+fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) -> Result<(), Errno> {
     reset();
     ROOTFS.with(|state| {
         state.kifs = Some(mounted);
@@ -3979,6 +3982,12 @@ fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) {
             Ordering::Release,
         );
     });
+    // 2026-12-03: A saved generation can bypass the checked image loader on
+    // reopen. Restore the authored /run directory permissions into the fresh
+    // tmpfs before starting guest processes.
+    let result = seed_runtime_directory_layout();
+    if result.is_err() { reset(); }
+    result
 }
 
 /// Replace the base layer by parsing the `/` VFS image itself, pulling its bytes
@@ -11478,6 +11487,46 @@ mod tests {
             load_image(image.len() as u64, image_host(&image)),
             Err(Errno::ENOTDIR)
         );
+    }
+
+    #[test]
+    fn reopened_kifs_seeds_runtime_directory_permissions() {
+        let _guard = TestGuard::acquire();
+        struct RestoreTmpfs(bool);
+        impl Drop for RestoreTmpfs {
+            fn drop(&mut self) { crate::tmpfs::set_enabled(self.0); }
+        }
+
+        let image = image_with_root_entries(&[]);
+        load_image_for_composition(image.len() as u64, image_host(&image)).unwrap();
+        mkdir(b"/run", 0o755, 0, 0).unwrap();
+        let directory = b"/run/kifs-runtime-layout";
+        let file = b"/run/kifs-runtime-layout/stale.pid";
+        mkdir(directory, 0o710, 1234, 5678).unwrap();
+        write_file_at(file, 0, b"123", 0o600, true, &mut no_bytes()).unwrap();
+        let volume = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let redo = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let identity = [21; 32];
+        stage_kifs_v3(
+            volume.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, identity, no_bytes(),
+        ).unwrap();
+        initialize_saved_kifs_journal(volume.clone(), redo.clone(), identity).unwrap();
+
+        let _restore = RestoreTmpfs(crate::tmpfs::set_enabled(true));
+        for journaled in [false, true] {
+            if journaled {
+                mount_kifs_v3_journaled(
+                    Box::new(volume.clone()), Box::new(redo.clone()), identity, false,
+                ).unwrap();
+            } else {
+                mount_kifs_v3(Box::new(volume.clone()), identity).unwrap();
+            }
+            let stat = crate::tmpfs::lstat(directory).unwrap();
+            assert_eq!((stat.st_uid, stat.st_gid, stat.st_mode & 0o7777), (1234, 5678, 0o710));
+            assert_eq!(crate::tmpfs::lstat(file).unwrap_err(), Errno::ENOENT);
+            assert_eq!(lstat(file).unwrap().st_size, 3);
+            crate::tmpfs::remove_tree(directory).unwrap();
+        }
     }
 
     #[test]

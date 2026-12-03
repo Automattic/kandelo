@@ -5,6 +5,7 @@ import { expect } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { test } from "./support/persistent-page";
 import { machineUrl, vfsImageUrlForProduct } from "./support/kandelo-machine";
+import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 
 for (const product of ["browser-lamp", "browser-wordpress-family"]) {
@@ -51,6 +52,14 @@ test("the main shell uses FHS command paths and preserves the correct state acro
 
   await page.goto(await machineUrl(page, "shell"), { waitUntil: "domcontentloaded" });
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  // 2026-12-03: Test reboot durability on an explicitly saved Library disk.
+  await configureNewComputer(page, "shell", "Filesystem layout test");
+  await page.getByRole("radio", { name: "Saved on this device", exact: true }).check();
+  await page.getByRole("button", { name: "Create and boot", exact: true }).click();
+  await expect(page.getByRole("button", { name: /^Current computer: Filesystem layout test.*Running$/ }))
+    .toBeVisible({ timeout: 180_000 });
+  const saved = await currentComputerMetadata(page);
+  expect(saved.retention).toBe("saved");
   await expect(page.locator(".xterm-rows").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 120_000 });
   await runTerminalCommand(page,
     "ok=1; for path in /bin/*; do name=${path##*/}; [[ ! -e /usr/bin/$name ]] || ok=0; done; " +
@@ -66,6 +75,7 @@ test("the main shell uses FHS command paths and preserves the correct state acro
     `printf 'FHS_STATE_SAVED\\n'`, "FHS_STATE_SAVED");
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  expect((await currentComputerMetadata(page)).id).toBe(saved.id);
   await expect(page.locator(".xterm-rows").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 120_000 });
   await runTerminalCommand(page,
     `[[ $(cat /var/tmp/${marker}) == retained && ! -e /run/user/1000/${marker} && ` +
