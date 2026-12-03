@@ -305,7 +305,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
       retainedMappingReferences: 6, sharedObjects: 1, sharedPages: 4, sharedImageReferences: 5,
       maximumPages: 8192, highWaterPages: 120, physicalExtentPages: 128,
       pausedImages: 1, unacknowledgedReplicas: 1, waitQueueLock: 0, waitQueueNodes: 2,
-      pendingCompletions: 1 },
+      pendingCompletions: 1, devicePinnedFrames: 0 },
   })!;
 
   it("reads unique group counters only on request and leaves SDK snapshots unchanged", async () => {
