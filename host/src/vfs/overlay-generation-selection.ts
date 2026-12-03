@@ -56,6 +56,8 @@ export interface OverlayGenerationFiles {
     create: boolean,
   ): Promise<PersistentOverlayStorage | null>;
   remove(slot: OverlayGenerationSlot, file: OverlayGenerationFile): Promise<void>;
+  /** Acknowledge the names of the files in the generation store when available. */
+  flushDirectory?(): void;
 }
 
 interface Candidate {
@@ -1119,14 +1121,22 @@ async function mountSavedGeneration(
 ): Promise<SavedKifsGeneration | null> {
   if (authority.slot === "legacy") return null;
   const seal = await files.open(authority.slot, "volume-seal", false);
-  if (seal === null) return null;
+  if (seal === null) {
+    if (authority.checksum === "crc32c") throw new NoValidOverlayGenerationError();
+    return null;
+  }
   const bytes = new Uint8Array(KIFS_GENERATION_SEAL_BYTES);
   try {
     // A legacy journal can use the same numbered slot as an abandoned KIFS
     // staging attempt. Only the exact seal named by KOGA can select a volume.
-    if (seal.len() !== KIFS_GENERATION_SEAL_BYTES) return null;
-    const digest = digestOverlayStoragePrefix(files.sealCodec, seal, KIFS_GENERATION_SEAL_BYTES);
-    if (!digest.every((b, i) => b === authority.sealDigest[i])) return null;
+    if (seal.len() !== KIFS_GENERATION_SEAL_BYTES) {
+      if (authority.checksum === "crc32c") throw new NoValidOverlayGenerationError();
+      return null;
+    }
+    if (authority.checksum === undefined) {
+      const digest = digestOverlayStoragePrefix(files.sealCodec, seal, KIFS_GENERATION_SEAL_BYTES);
+      if (!digest.every((b, i) => b === authority.sealDigest[i])) return null;
+    }
     seal.readExactAt(0, bytes);
     nativeGenerationPolicy(() => files.activationCodec.kifsGenerationSource(authority, bytes));
     if (expectedBase !== undefined && bytesToHex(authority.baseDigest) !== expectedBase) {
@@ -1137,7 +1147,7 @@ async function mountSavedGeneration(
   if (storage === null) throw new NoValidOverlayGenerationError();
   try {
     await controls.prepare();
-    kernel.mountSavedKifsV3(storage, bytesToHex(authority.sealDigest));
+    kernel.mountSavedKifsV3(storage, bytesToHex(authority.sealDigest), authority.checksum);
     const active = { volume: storage, authority, retryRetirement: () => finishKifsRetirement(files, authority, bytes, report) };
     await retireVerifiedSource(active, report);
     return active;
@@ -1222,14 +1232,20 @@ interface KifsGenerationHandoff {
 async function publishKifsGeneration(
   files: OverlayGenerationFiles, controls: OverlayActivationControlPair, source: OverlayActivationRecord,
   handoff: KifsGenerationHandoff, reportCleanup: (error: unknown) => void,
-  retirement?: { receipt: Uint8Array; nonce: Uint8Array; report: PersistenceBootReport },
+  retirement?: { receipt: Uint8Array; nonce: Uint8Array; crcSuccessor: boolean; report: PersistenceBootReport },
 ): Promise<SavedKifsGeneration> {
   await controls.prepare();
-  const seal = files.activationCodec.kifsGenerationSeal(source, retirement?.nonce ?? crypto.getRandomValues(new Uint8Array(32)));
+  const seal = files.activationCodec.kifsGenerationSeal(
+    source, retirement?.nonce ?? crypto.getRandomValues(new Uint8Array(32)), retirement?.crcSuccessor,
+  );
   const authority = files.activationCodec.kifsGenerationNext(source, seal);
   let target: PersistentOverlayStorage | null;
-  try { target = await files.open(authority.slot, "volume", true); }
-  catch (error) {
+  try {
+    // 2026-11-27: Confirm the predecessor's names before creating KIFS
+    // staging files. A restart needs the old authority before publication.
+    files.flushDirectory?.();
+    target = await files.open(authority.slot, "volume", true);
+  } catch (error) {
     const limit = retirement && upgradeResourceLimit(error);
     if (limit) throw new DeferredKifsUpgrade(limit, error);
     throw error;
@@ -1263,6 +1279,9 @@ async function publishKifsGeneration(
         const saved = new Uint8Array(seal.length);
         marker.readExactAt(0, saved);
         nativeGenerationPolicy(() => files.activationCodec.kifsGenerationSource(authority, saved));
+        // 2026-11-27: File flushes cover contents. Confirm the volume, seal
+        // and receipt names before either control can name this generation.
+        files.flushDirectory?.();
       } catch (error) {
         try { handoff.cancel?.(); }
         catch (cancelError) {
@@ -1316,7 +1335,7 @@ async function upgradeSavedGeneration(
         kernel.stageSavedKifsV3(target, volumeId, profile === "development");
         report("Verified the upgraded filesystem. Activating KIFS v3.", "Filesystem upgrade");
       },
-      activate: (next, volumeId) => kernel.mountSavedKifsV3(next.volume, volumeId),
+      activate: (next, volumeId) => kernel.mountSavedKifsV3(next.volume, volumeId, next.authority.checksum),
       fail: error => kernel.failPersistenceWriter(error),
     }, reportCleanup, { ...retirement, report });
   } finally { closeActivationControls(controls, files, reportCleanup); }
@@ -1436,6 +1455,7 @@ export function liveKifsCompactor(
         previous.volume.close();
         await files.remove(source.slot, "volume");
         await files.remove(source.slot, "volume-seal");
+        files.flushDirectory?.();
       } finally { closeActivationControls(controls, files, onError); }
     });
   }, onError);

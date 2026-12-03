@@ -211,6 +211,8 @@ export interface NodeKernelHostOptions {
   rootfsImageFile?: string;
   /** Identity of an explicitly selected disposable KIFS v3 volume at rootfsImageFile. */
   experimentalKifsV3Identity?: string;
+  /** Explicitly initialize or reopen the disposable volume's .redo sibling. */
+  experimentalKifsV3Journal?: "create" | "open";
   /** Optional chunk hashes from a verified staged image. */
   rootfsImageIntegrity?: OpfsImageIntegrity;
   rootfsPersistentImageBinding?: PersistentImageReadBinding;
@@ -569,6 +571,7 @@ export class NodeKernelHost {
           rootfsImage: rootfsImage ?? undefined,
           rootfsImageFile: this.options.rootfsImageFile,
           experimentalKifsV3Identity: this.options.experimentalKifsV3Identity,
+          experimentalKifsV3Journal: this.options.experimentalKifsV3Journal,
           rootfsImageIntegrity: this.options.rootfsImageIntegrity,
           rootfsPersistentImageBinding: persistentImageBinding,
           rootfsMountSpec: this.options.rootfsMountSpec === undefined

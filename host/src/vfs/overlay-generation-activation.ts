@@ -54,6 +54,7 @@ export function sameOverlayActivationIdentity(
   right: Omit<OverlayActivationRecord, "sequence">,
 ): boolean {
   return left.generation === right.generation && left.slot === right.slot
+    && left.checksum === right.checksum
     && equalBytes(left.baseDigest, right.baseDigest) && equalBytes(left.sealDigest, right.sealDigest);
 }
 

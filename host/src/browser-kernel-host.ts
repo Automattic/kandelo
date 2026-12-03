@@ -13,7 +13,7 @@ import { assertVfsFileRange } from "./vfs/file-range";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
 import { isStagedRootfsImageIntegrity } from "./vfs/staged-rootfs-image";
-import { referenceOpfsFile, type OpfsFileReference } from "./vfs/opfs-file-reference";
+import { referenceOpfsFile, snapshotOpfsFileReference, type OpfsFileReference } from "./vfs/opfs-file-reference";
 import type { OwnedJobRead } from "./owned-jobs";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
 /**
@@ -313,6 +313,8 @@ export interface BrowserKernelOpfsImageInitOptions extends Omit<
   vfsImageFile: FileSystemFileHandle;
   /** Identity of an explicitly selected disposable KIFS v3 volume at vfsImageFile. */
   experimentalKifsV3Identity?: string;
+  /** Explicitly initialize or reopen the disposable volume's .redo sibling. */
+  experimentalKifsV3Journal?: "create" | "open";
   integrity?: OpfsImageIntegrity;
   persistentImageBinding?: PersistentImageReadBinding;
   lazyUrlMap?: Readonly<Record<string, string>>;
@@ -689,6 +691,7 @@ export class BrowserKernel {
       vfsImage: new Uint8Array(),
       opfsImage: await referenceOpfsFile(options.vfsImageFile),
       experimentalKifsV3Identity: options.experimentalKifsV3Identity,
+      experimentalKifsV3Journal: options.experimentalKifsV3Journal,
       opfsImageIntegrity: options.integrity,
       rootfsPersistentImageBinding: persistentImageBinding,
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
@@ -721,6 +724,7 @@ export class BrowserKernel {
     vfsImage: Uint8Array;
     opfsImage?: OpfsFileReference;
     experimentalKifsV3Identity?: string;
+    experimentalKifsV3Journal?: "create" | "open";
     opfsImageIntegrity?: OpfsImageIntegrity;
     rootfsPersistentImageBinding?: PersistentImageReadBinding;
     lazyUrlBase?: string;
@@ -765,6 +769,11 @@ export class BrowserKernel {
       throw new Error("browser rootfs persistence modes are mutually exclusive");
     }
     const journalName = opts.experimentalFixedPersistenceName ?? opts.experimentalResizablePersistenceName;
+    const opfsImage = opts.opfsImage === undefined ? undefined : snapshotOpfsFileReference(opts.opfsImage);
+    // 2026-11-30: A stable lease covers the entire standalone generation
+    // set even after the original checkpoint's access handle is closed.
+    const leaseName = journalName ?? (opts.experimentalKifsV3Identity !== undefined && opfsImage !== undefined
+      ? `standalone/${JSON.stringify(opfsImage.path)}` : undefined);
     let releaseJournalLease: BrowserPersistenceJournalLease | null = null;
     let releaseComputerLease: (() => Promise<void>) | null = null;
     this.workerStarting = true;
@@ -784,9 +793,9 @@ export class BrowserKernel {
       } else if (opts.persistentComputerName !== undefined) {
         releaseComputerLease = await acquireBrowserPersistenceComputerLease(opts.persistentComputerName);
       }
-      releaseJournalLease = journalName === undefined
+      releaseJournalLease = leaseName === undefined
         ? null
-        : await acquireBrowserPersistenceJournalLease(journalName);
+        : await acquireBrowserPersistenceJournalLease(leaseName);
       this.kernelWorkerHandle = new Worker(kernelWorkerEntryUrl, { type: "module" });
     } catch (error) {
       this.workerStarting = false;
@@ -804,7 +813,7 @@ export class BrowserKernel {
     this.workerStarted = true;
     this.ownedJobLifetime = createOwnedJobLifetime();
     const jobLifetime = this.ownedJobLifetime;
-    this.persistentJournalQuiescenceUnproven = journalName !== undefined;
+    this.persistentJournalQuiescenceUnproven = leaseName !== undefined;
     this.rejectedPersistentInitializationWorker = null;
     const worker = this.kernelWorkerHandle;
 
@@ -894,8 +903,9 @@ export class BrowserKernel {
           remoteNetwork: this.options.remoteNetwork,
           kernelWasmBytes: transferBuf,
           vfsImage: opts.vfsImage,
-          opfsImage: opts.opfsImage,
+          opfsImage,
           experimentalKifsV3Identity: opts.experimentalKifsV3Identity,
+          experimentalKifsV3Journal: opts.experimentalKifsV3Journal,
           opfsImageIntegrity: opts.opfsImageIntegrity,
           rootfsPersistentImageBinding: opts.rootfsPersistentImageBinding,
           lazyUrlBase: opts.lazyUrlBase,
