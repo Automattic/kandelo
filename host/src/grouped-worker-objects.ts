@@ -3,7 +3,7 @@ import type { ForkExternrefGeneration } from './fork-reference-broker';
 import type { ForkHostImportOwnerWorker } from './fork-host-import-runtime';
 import type { MemoryGroupTaskReceipt } from './memory-group-protocol';
 import { DeferredWorkerHandle } from './deferred-worker-handle';
-import { createGroupedWorkerLaunch, createGroupedWorkerPrepare, observeGroupedWorkerReady, type GroupedWorkerInit } from './grouped-worker-initialization';
+import { createGroupedWorkerCancellation, createGroupedWorkerLaunch, createGroupedWorkerPrepare, observeGroupedWorkerReady, type GroupedWorkerInit } from './grouped-worker-initialization';
 import type { ProcessMemoryEnvelope } from './process-memory-descriptor';
 import type { WorkerAdapter } from './worker-adapter';
 
@@ -27,6 +27,7 @@ export class GroupedWorkerObjects {
     envelope: ProcessMemoryEnvelope;
   };
   private constructorFailed = false;
+  private launchAttempted = false;
   readonly worker: DeferredWorkerHandle;
 
   constructor(readonly handle: PreparedGroupReplica, readonly receipt: MemoryGroupTaskReceipt,
@@ -57,10 +58,17 @@ export class GroupedWorkerObjects {
   }
   deliverLaunch(init: GroupedWorkerInit): void {
     const prepared = this.initialization;
-    if (!prepared || !this.worker.postMessageToStartedWorker(createGroupedWorkerLaunch(init, prepared.envelope))) {
-      throw Error('Grouped launch lost its exact Worker');
-    }
+    if (!prepared) throw Error('Grouped launch lost its exact Worker');
+    const message = createGroupedWorkerLaunch(init, prepared.envelope);
+    // Once posting begins, the Worker may hold the envelope's stop flag.
+    this.launchAttempted = true;
+    if (!this.worker.postMessageToStartedWorker(message)) throw Error('Grouped launch lost its exact Worker');
     this.initialization = undefined;
+  }
+  /** A prepared Worker without an execution envelope has no shared stop flag
+   * to observe. Ask it to retire over its initialization channel. */
+  cancelPreparedWorker(): void {
+    if (!this.launchAttempted) this.worker.postMessageToStartedWorker(createGroupedWorkerCancellation(this.receipt));
   }
   get pid(): number { return this.receipt.pid; }
   get tid(): number { return this.receipt.tid; }

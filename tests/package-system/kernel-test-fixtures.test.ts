@@ -2,7 +2,6 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { registryPackagesWithoutBuildToml } from "../../scripts/browser-binary-package-roots.mjs";
 import { gitIgnoredPaths } from "../../scripts/git-ignored-paths.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -130,8 +129,6 @@ function discoveredConsumers(fixture: FixtureEntry): string[] {
 describe("kernel test fixture ownership", () => {
   it("keeps kernel-test-programs out of package discovery", () => {
     expect(existsSync(join(registryPackagePath, "package.toml"))).toBe(false);
-
-    expect(registryPackagesWithoutBuildToml).not.toContain("kernel-test-programs");
   });
 
   it("records every migrated fixture with source, output, and consumer ownership", () => {
@@ -165,7 +162,7 @@ describe("kernel test fixture ownership", () => {
       }
       expect(fixture.consumers.length, `${fixture.name} consumers`).toBeGreaterThan(0);
       expect(new Set(fixture.consumers).size).toBe(fixture.consumers.length);
-      expect([...fixture.consumers].sort()).toEqual(discoveredConsumers(fixture));
+      expect([...fixture.consumers].sort(), fixture.id).toEqual(discoveredConsumers(fixture));
       for (const consumer of fixture.consumers) {
         expect(isSafeRelativePath(consumer), `${fixture.name} consumer ${consumer}`).toBe(true);
         expect(fileExists(consumer), `${fixture.name} consumer ${consumer} exists`).toBe(true);

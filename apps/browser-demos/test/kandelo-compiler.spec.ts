@@ -38,26 +38,6 @@ test("base shell lazily fetches one SDK, compiles C/C++, and reports engine limi
     expect(requests).toEqual([]);
 
     for (const sample of guestCompilerCases) {
-      if (browserName === "webkit" && sample.name === "cpp-entropy") {
-        // The bundled engine exhausts its native Wasm call stack in Clang's
-        // recursive template instantiation. Check that exact boundary, rather
-        // than accepting another failure or claiming this program compiled.
-        // `c++ x.cpp -o x` is a compile and a link, so the clang driver runs
-        // the compile as a `clang -cc1` child; like clang on any Unix, it
-        // reports the child's SIGSEGV and exits 1.
-        const script = `${guestCompileCommand(sample)}\ncompiler_status=$?\n` +
-          `printf '%s %s %s %s %s\\n' compiler boundary ${sample.name} status "$compiler_status"`;
-        await runScript(page, script, `compiler boundary ${sample.name} status 1`);
-        expect(await terminalText(page)).toContain("clang++: error: unable to execute command: Segmentation fault");
-        expect(diagnostics.some((line) =>
-          line.includes("[process-worker] Kernel worker failed: Maximum call stack size exceeded") &&
-          // Instrumented programs omit function names. The worker's argv
-          // identifies the compile job and source that exhausted the stack.
-          line.includes('argv=["/usr/lib/llvm/bin/clang","-cc1"') &&
-          line.includes('"/tmp/cpp-entropy.cpp"')), "WebKit must report the diagnosed native stack exhaustion").toBe(true);
-        expect(requests).toHaveLength(1);
-        continue;
-      }
       const marker = `compiler verified ${sample.name} status ${sample.exitCode}`;
       const script = `set -e\n${guestCompileCommand(sample)}\n` +
         `set +e\nactual=$(/tmp/${sample.name}${sample.args})\nstatus=$?\n` +
@@ -70,6 +50,22 @@ test("base shell lazily fetches one SDK, compiles C/C++, and reports engine limi
       try {
         await runScript(page, script, marker);
       } catch (error) {
+        // Retain evidence of the known WebKit compiler stack boundary when it
+        // occurs. A successful compile still has to run and prove its output.
+        if (browserName === "webkit" && sample.name === "cpp-entropy" &&
+            error instanceof Error && error.message.startsWith("terminal command exited with status 1:") &&
+            diagnostics.some(line =>
+              line.includes("[process-worker] Kernel worker failed: Maximum call stack size exceeded") &&
+              line.includes('argv=["/usr/lib/llvm/bin/clang","-cc1"') &&
+              line.includes('"/tmp/cpp-entropy.cpp"')) &&
+            (await terminalText(page)).includes("clang++: error: unable to execute command: Segmentation fault")) {
+          testInfo.annotations.push({
+            type: "engine-boundary",
+            description: "WebKit exhausted its native Wasm call stack while compiling cpp-entropy",
+          });
+          expect(requests).toHaveLength(1);
+          continue;
+        }
         // SpiderMonkey's fixed code arena can fill after repeated large LLVM
         // compilations. Accept only the engine's exact allocation diagnostic
         // together with the shell's real failed compiler launch. A different

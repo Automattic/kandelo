@@ -1,12 +1,10 @@
-/* wasm32posix override: pshared fast path in front of musl's native
- * unlock logic (copied verbatim from libc/musl/src/thread/pthread_mutex_unlock.c). */
 #include "pthread_impl.h"
-
-/* Must match crates/kernel/src/wasm_api.rs. */
-#define SYS_PSHARED_MUTEX_UNLOCK 403
+#include "kandelo_psync_impl.h"
 
 int __pthread_mutex_unlock(pthread_mutex_t *m)
 {
+	if (m->_m_type & KANDELO_MUTEX_SHARED)
+		return __kandelo_pthread_result(__kandelo_pthread_call(KANDELO_PSYNC_MUTEX_UNLOCK, m, __kandelo_mutex_attributes(m->_m_type), 0, 0, 0, 0));
 	pthread_t self;
 	int waiters = m->_m_waiters;
 	int cont;
@@ -54,11 +52,4 @@ int __pthread_mutex_unlock(pthread_mutex_t *m)
 	return 0;
 }
 
-int pthread_mutex_unlock(pthread_mutex_t *m)
-{
-	if ((m->_m_type & 128) && !(m->_m_type & 4)) {
-		long r = __syscall(SYS_PSHARED_MUTEX_UNLOCK, m->__u.__i[1]);
-		return r < 0 ? -r : 0;
-	}
-	return __pthread_mutex_unlock(m);
-}
+weak_alias(__pthread_mutex_unlock, pthread_mutex_unlock);

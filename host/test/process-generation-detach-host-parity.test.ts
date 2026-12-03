@@ -31,16 +31,6 @@ function asyncFunction(source: string, name: string, nextName: string): string {
   return source.slice(start, end);
 }
 
-function destroyFunction(source: string): string {
-  const start = source.indexOf("async function performDestroy(");
-  const end = source.indexOf("\nfunction handlePtyWrite(", start);
-  expect(start, "performDestroy must exist").toBeGreaterThanOrEqual(0);
-  expect(end, "handlePtyWrite must follow performDestroy").toBeGreaterThan(
-    start,
-  );
-  return source.slice(start, end);
-}
-
 describe("process generation detach host parity", () => {
   for (const { host, source, terminate } of entries) {
     it(`${host} routes every process-generation terminal path through the shared ledger`, () => {
@@ -62,9 +52,13 @@ describe("process generation detach host parity", () => {
       for (const surface of lifecycleSurfaces) {
         expect(surface).toContain("detachExactProcessGeneration({");
       }
-      const destroy = destroyFunction(source);
-      expect(destroy).toMatch(
-        /processMemoryCreators\.closeAndRunAfterDrain\(\s*performDestroy\s*,?\s*\)/,
+      const destroy = asyncFunction(source, "performDestroy", "handleDestroy");
+      const destroyRequest = source.slice(
+        source.indexOf("async function handleDestroy("),
+        source.indexOf("\nfunction handlePtyWrite("),
+      );
+      expect(destroyRequest).toMatch(
+        /processMemoryCreators\.closeAndRunAfterDrain\(async \(\) => \{\s*await groupedShutdown;\s*return performDestroy\(\);\s*\}\)/,
       );
       expect(destroy).toContain("processGenerationDetaches.retryPending()");
       expect(destroy).toMatch(/processMemoryAllocator(?:\?)?\.clear\(\)/);
@@ -91,19 +85,20 @@ describe("process generation detach host parity", () => {
 
       // Every callback that can expose a process Memory to a new process or
       // pthread Worker must enter the same destroy admission gate.
-      for (const operation of [
-        "a host-spawned process Worker",
+      const admittedOperations = Array.from(source.matchAll(
+        /processMemoryCreators\s*\.(?:run|runUntilCommitted|acquire)\(\s*["']([^"']+)["']/g,
+      ), match => match[1]).sort();
+      expect(admittedOperations).toEqual([
         "a fork process Worker",
-        "an exec process Worker",
+        "a grouped fork Worker",
+        "a grouped pthread Worker",
+        "a host-spawned process Worker",
         "a posix_spawn process Worker",
         "a pthread Worker",
+        "a vfork process Worker",
+        "an exec process Worker",
         "kernel initialization",
-      ]) {
-        expect(source).toContain(`"${operation}"`);
-      }
-      expect(
-        source.match(/processMemoryCreators\s*\.run(?:UntilCommitted)?\(/g),
-      ).toHaveLength(6);
+      ]);
     });
 
     it(`${host} keeps exact kernel detach calls inside the shared wrapper`, () => {

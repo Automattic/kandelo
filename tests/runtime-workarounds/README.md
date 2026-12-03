@@ -109,7 +109,9 @@ a comment. In short:
 - `[[repro]]`, one table per reproduction: `kind` (`browser-page` or
   `script`), `entry` (file under `repro/`), `targets`, `self_judging`, and
   optionally `attempts`, `min_reproduced`, `timeout_seconds`,
-  `crash_is_reproduced`. An entry can have several, because a script
+  `crash_is_reproduced`. Chromium-only browser pages can also opt into
+  `chromium_gpu_restart`, which enables the GPU process restart hook in
+  their isolated browser. An entry can have several, because a script
   cannot run in a browser and a page cannot run in Bun or Node; no two may
   declare the same target. A repro with `self_judging = false` is an
   evidence page; the suite never runs it.
@@ -230,6 +232,9 @@ line: `{"verdict": ..., "version": ..., "os": ..., "details": ...}`.
   `window.__reproVerdict = { verdict, details }`. A page crash counts as
   `reproduced` only with `crash_is_reproduced = true`. No verdict before
   `timeout_seconds` is `inconclusive`.
+  A reproduction that needs streaming HTTP can supply a standalone
+  `repro/server.mjs` exporting `createReproServer()`. Return an unbound Node
+  HTTP server. The driver binds it to loopback and loads the same page entry.
 - **`script`**: the driver runs `entry` with `node`, `bun`, or (for
   toolchain targets `clang`, `wasm-ld`, `wasm-opt`, `rustc`) `bash`, in the
   `repro/` directory, and reads the last stdout line of the form

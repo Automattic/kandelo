@@ -1594,6 +1594,7 @@ describe("CentralizedKernelWorker Process Management", () => {
   it("does not lower compact process max_addr when adding dynamic pthread channels", async () => {
     const setMaxAddr = vi.fn(() => 0);
     const highThreadChannelOffset = 0x04000000 + 2 * WASM_PAGE_SIZE;
+    const tid = 322;
     let kw!: CentralizedKernelWorker;
     kw = createCentralizedKernelWorkerTestDouble({
       callbacks: {
@@ -1613,10 +1614,11 @@ describe("CentralizedKernelWorker Process Management", () => {
         kernelExports: {
           kernel_drain_wakeup_events: vi.fn(() => 0),
           kernel_get_process_exit_signal: vi.fn(() => -1),
-          kernel_get_process_state: vi.fn(() => 0),
+          kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
+          kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
           kernel_handle_channel: vi.fn((offset: number) => {
             const kernelView = new DataView(kernelMemory.buffer, offset);
-            kernelView.setBigInt64(CH_RETURN, 7n, true);
+            kernelView.setBigInt64(CH_RETURN, BigInt(tid), true);
             kernelView.setUint32(CH_ERRNO, 0, true);
             return 0;
           }),
@@ -1645,7 +1647,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       },
     );
     const memory = new WebAssembly.Memory({
-      initial: highThreadChannelOffset / WASM_PAGE_SIZE + 1,
+      initial: Math.ceil((highThreadChannelOffset + CH_TOTAL_SIZE) / WASM_PAGE_SIZE),
       maximum: DEFAULT_MAX_PAGES,
       shared: true,
     });
@@ -1661,10 +1663,11 @@ describe("CentralizedKernelWorker Process Management", () => {
       memory,
       mainChannelOffset,
       ABI_SYSCALLS.Clone,
-      [0, 0, 0, 0, 0, 0],
+      [0, 0x00800000, 0, 0x00900000, 0, 0],
     );
     await waitForMailboxCompletion(memory, mainChannelOffset);
 
+    expect(readMailboxResult(memory, mainChannelOffset)).toEqual({ value: tid, errno: 0 });
     expect(setMaxAddr).toHaveBeenCalledTimes(1);
     expect(setMaxAddr).toHaveBeenCalledWith(321, maxAddr);
   });

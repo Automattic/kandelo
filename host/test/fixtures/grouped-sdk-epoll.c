@@ -4,11 +4,14 @@
 #include <stdio.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "epoll line %d errno %d\n", __LINE__, errno); return 1; } } while (0)
 
+/* Exercise the grouped kernel syscall directly. The SDK has no public
+ * mprotect() that accepts restrictive protection requests. */
 int main(void) {
     const size_t page = 65536;
     char *mapping = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE,
@@ -22,10 +25,10 @@ int main(void) {
     struct epoll_event interest = {.events = EPOLLIN, .data.u64 = UINT64_C(0x12345678abcdef01)};
     CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, timer, &interest) == 0);
     CHECK(epoll_wait(ep, events, 1, 2) == 0);
-    CHECK(mprotect(mapping + page, page, PROT_READ) == 0);
+    CHECK(syscall(SYS_mprotect, mapping + page, page, PROT_READ) == 0);
     errno = 0;
     CHECK(epoll_wait(ep, events, 1, 0) == -1 && errno == EFAULT);
-    CHECK(mprotect(mapping + page, page, PROT_READ | PROT_WRITE) == 0);
+    CHECK(syscall(SYS_mprotect, mapping + page, page, PROT_READ | PROT_WRITE) == 0);
     struct itimerspec spec = {.it_value = {.tv_nsec = 20000000}};
     CHECK(timerfd_settime(timer, 0, &spec, NULL) == 0);
     CHECK(epoll_wait(ep, events, 1, 2000) == 1);

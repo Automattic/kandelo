@@ -189,7 +189,7 @@ export class GroupedSessionRuntime {
       publishTransport: result => { launch = result; },
       bindWorker,
       registerProcess: () => this.kernel.registerMemoryGroupProcess(handle, [layout.channelOffset], {
-        ...layout, ptrWidth: 4, argv, env }),
+        ...layout, ptrWidth: 4, argv, env, directProgramModule: committedExecutable ? undefined : module }),
       connectImports: () => {
         const endpoint = this.imports.createWorker({ pid, generationId: generation.id,
           authorizeSender: () => { if (!this.current(process)) throw Error('Stale grouped root sender'); },

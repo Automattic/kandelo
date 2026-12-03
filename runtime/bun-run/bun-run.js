@@ -1,7 +1,9 @@
 "use strict";
 // Kandelo bun-run bootstrap: extract (cached) + run a Bun executable on spidermonkey-node.
-const cp = require("child_process");
-const fs = require("fs");
+const cp = require("node:child_process");
+const fs = require("node:fs");
+const { registerHooks } = require("node:module");
+const { fileURLToPath } = require("node:url");
 
 const CACHE_ROOT = "/var/cache/kandelo/bun-run"; // volatile; never persisted (see spec)
 
@@ -12,14 +14,6 @@ if (!binary) fail("usage: bun-run <bun-executable> [args...]", 2);
 const appArgs = process.argv.slice(3);
 
 // 1. Extract (cache-aware). One-shot; works with synchronous child_process today.
-// NOTE: Kandelo's spidermonkey-node child_process shim ignores the `encoding`
-// option and always hands back Buffers, so decode defensively with String()
-// rather than assuming spawnSync gave us strings. It also never actually
-// captures child stderr into result.stderr (always ''); `stdio: 'inherit'`
-// for stderr makes the shim let bun-extract's own diagnostics (e.g. "not a
-// Bun standalone executable...") flow straight through to our real stderr
-// instead of being redirected to /dev/null, so a malformed-binary failure is
-// not reduced to a bare "exit 1".
 const r = cp.spawnSync("/usr/bin/bun-extract", ["--prepare", binary, CACHE_ROOT], {
   encoding: "utf8",
   stdio: ["ignore", "pipe", "inherit"],
@@ -29,27 +23,53 @@ if (r.status !== 0) fail("extract failed (exit " + r.status + "); see stderr abo
 const entry = (rStdout.match(/^ENTRY=(.+)$/m) || [])[1];
 if (!entry) fail("could not determine entry point (not a Bun executable?)", 1);
 
-// Install the per-file loader map so node-compat require() returns Bun-correct
-// values for embedded assets (text -> string, file -> path, json -> object,
-// napi -> honest throw). Keyed by absolute cache path to match require()'s
-// realpath'd lookup (the cache has no symlinks). Missing/old manifests are
-// tolerated: require() then behaves exactly as before.
+// Bun's manifest class takes precedence over the extracted file's extension.
 const cache = (rStdout.match(/^CACHE=(.+)$/m) || [])[1];
 if (cache) {
+  let loaders;
   try {
-    const loaders = (JSON.parse(fs.readFileSync(cache + "/manifest.json", "utf8")) || {}).loaders;
-    if (loaders && typeof loaders === "object") {
-      const map = Object.create(null);
-      for (const rel of Object.keys(loaders)) map[cache + "/" + rel] = loaders[rel];
-      globalThis.__kandeloAssetLoaders = map;
-    }
-  } catch (_) { /* no loaders map: leave require() behavior unchanged */ }
+    loaders = JSON.parse(fs.readFileSync(cache + "/manifest.json", "utf8"))?.loaders;
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const byPath = new Map(Object.entries(loaders ?? {}).map(([path, loader]) => [cache + "/" + path, loader]));
+  if (byPath.size) {
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        const result = nextResolve(specifier, context);
+        if (result.url.startsWith("file:") && byPath.get(fileURLToPath(result.url)) === "napi") {
+          throw new Error(specifier + ": Bun native Node addons (.node) are unsupported");
+        }
+        return result;
+      },
+      load(url, context, nextLoad) {
+        if (!url.startsWith("file:")) return nextLoad(url, context);
+        const path = fileURLToPath(url);
+        const loader = byPath.get(path);
+        let expression;
+        switch (loader) {
+          case "file":
+            expression = JSON.stringify(path);
+            break;
+          case "text":
+            expression = JSON.stringify(fs.readFileSync(path, "utf8"));
+            break;
+          case "json":
+            expression = "JSON.parse(" + JSON.stringify(fs.readFileSync(path, "utf8")) + ")";
+            break;
+          default:
+            return nextLoad(url, context);
+        }
+        return { format: "commonjs", shortCircuit: true, source: "module.exports = " + expression };
+      },
+    });
+  }
 }
 
 // 2. Thin Bun-global shim. Unimplemented members throw named errors (never silent).
 const ni = (name) => () => { throw new Error("Bun." + name + " not implemented (Kandelo bun-run shim)"); };
 globalThis.__breq = (id) =>
-  require(typeof id === "string" && id.indexOf("file://") === 0 ? require("url").fileURLToPath(id) : id);
+  require(typeof id === "string" && id.indexOf("file://") === 0 ? fileURLToPath(id) : id);
 globalThis.Bun = {
   version: (process.versions && process.versions.node) || "0",
   isStandaloneExecutable: false,
@@ -59,10 +79,9 @@ globalThis.Bun = {
   spawn: ni("spawn"), serve: ni("serve"),
   stringWidth: (s) => String(s).length,
   stripANSI: (s) => String(s).replace(/\x1b\[[0-9;]*m/g, ""),
-  // zstd decompression via node-compat's zlib (native __kandeloZstdDecompress
-  // seam). Compression is not implemented (libzstd is decompress-only).
-  zstdDecompressSync: (bytes) => require("zlib").zstdDecompressSync(bytes),
-  zstdDecompress: (bytes) => Promise.resolve(require("zlib").zstdDecompressSync(bytes)),
+  // Use Node's native Zstandard decompressor for Bun's API.
+  zstdDecompressSync: (bytes) => require("node:zlib").zstdDecompressSync(bytes),
+  zstdDecompress: (bytes) => Promise.resolve(require("node:zlib").zstdDecompressSync(bytes)),
   gc() {}, deepEquals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
 };
 

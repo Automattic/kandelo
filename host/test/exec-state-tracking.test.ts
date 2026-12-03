@@ -42,6 +42,7 @@ import {
 } from "../src/generated/abi";
 import { EXEC_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
+import { GROUPED_WORKER_EXTENSIONS } from "../src/program-extensions";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
 import { createKernelSharedMappingStub } from "./support/kernel-shared-mapping-stub";
@@ -2755,7 +2756,7 @@ describe("prepared exec backend ownership", () => {
       layout: Object.freeze(computeProcessMemoryLayout({ ptrWidth: 4, maxPages: 512, heapBase: 0 })) });
     const rollback = vi.fn<PreparedExecBackend['rollback']>(() => {});
     const committed = vi.fn(() => { events.push("committed"); });
-    const prepareBackend = vi.fn(() => ({ reservation, supportedProgramExtensions: new Set<string>(), rollback, committed }));
+    const prepareBackend = vi.fn(() => ({ reservation, supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS, rollback, committed }));
     const cancel = vi.fn(() => { events.push("target-cancel"); return 0; });
     const options: PreparedExecLaunchOptions = {
       kernel: { execTargetSize: () => BigInt(preparedExecFixture.byteLength),

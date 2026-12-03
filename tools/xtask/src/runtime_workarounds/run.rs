@@ -188,6 +188,10 @@ fn drive(repo: &Path, job: &Job) -> Result<LastRunRecord, String> {
             "--crash-is-reproduced",
             if repro.crash_is_reproduced { "1" } else { "0" },
         ])
+        .args([
+            "--chromium-gpu-restart",
+            if repro.chromium_gpu_restart { "1" } else { "0" },
+        ])
         .current_dir(repo)
         .output()
         .map_err(|e| format!("could not start node: {e}"))?;

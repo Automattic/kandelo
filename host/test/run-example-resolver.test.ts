@@ -221,7 +221,7 @@ describe("run-example exec resolver", () => {
       },
     );
 
-    expect(result.status, result.stderr).toBe(0);
+    expect(result.status, `${result.error ?? ""}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("spawned-ok");
     expect(result.stdout).toContain("OK");
     expect(result.stderr).not.toContain("LazyHttpResponseError");

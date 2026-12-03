@@ -224,7 +224,9 @@ than treating global nation IDs as row positions. Random defaults and
 replacement selections also come from the actual available nations; taken
 nations stay disabled, and availability updates tolerate nations omitted from
 the dialog. This prevents a blank initial Core list and invalid random choices
-in filtered sets.
+in filtered sets. The SDL2 client reuses one in-memory copy of its theme
+font across point sizes. FreeType can read glyphs while rebuilding the
+Extended list without a separate guest filesystem seek for each lookup.
 
 ## Saves and runtime files
 
@@ -364,7 +366,16 @@ SDL maps inclusive absolute-axis bounds to inclusive display pixels,
 including overflow recovery. A maximum device sample reaches `width - 1`
 or `height - 1`, never the first pixel outside the window. Leaving the
 graphics pane can produce such an edge sample; mapping it outside would
-clear SDL's mouse focus and hide the cursor even after returning.
+clear SDL's mouse focus and hide the cursor even after returning. During a
+KMS modeset, absolute evdev coordinates follow the active window size as
+soon as the window resizes. This keeps the pointer within the new bounds
+while the next swap updates the display mode. In-bounds motion can also
+restore mouse focus to the active KMS window after a transition.
+
+The native vertical scrollbar preserves the point where the user grabbed
+the thumb. It follows the absolute pointer position and clamps the thumb
+to the ends of its track, including when the pointer moves into the
+area occupied by the thumb at the bottom.
 
 ## Future work: report SDL's absolute-pointer endpoint bug
 

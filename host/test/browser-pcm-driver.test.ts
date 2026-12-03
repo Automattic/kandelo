@@ -398,7 +398,7 @@ describe("BrowserPcmDriver", () => {
       expect(driver[operation]()).toBe(transition);
       const refused = expect(transition).rejects.toThrow("PCM output is closed");
       const closed = expect(driver.close()).rejects.toThrow("context transition did not settle");
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(3_000);
       await closed;
       expect(driver.getState()).toBe("closed");
       complete();
@@ -431,6 +431,65 @@ describe("BrowserPcmDriver", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("accepts a delayed worklet detach acknowledged during output suspension", async () => {
+    vi.useFakeTimers();
+    try {
+      const mocks = browserAudioMocks();
+      mocks.node.port.postMessage.mockImplementation(() => {});
+      const driver = new BrowserPcmDriver({ workletUrl: "/worklet.js",
+        createContext: () => mocks.context as unknown as AudioContext, createNode: mocks.createNode });
+      await driver.prepare(createPcmTransport());
+      await driver.resume();
+      mocks.context.suspend.mockImplementationOnce(async () => {
+        expect(mocks.node.port.postMessage).toHaveBeenCalledExactlyOnceWith({ type: "detach" });
+        expect(mocks.node.disconnect).not.toHaveBeenCalled();
+        mocks.node.port.onmessage?.({ data: { type: "detached" } } as MessageEvent);
+        mocks.context.state = "suspended";
+      });
+
+      const closed = driver.close();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(mocks.context.suspend).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(34);
+      await closed;
+      expect(mocks.context.suspend).toHaveBeenCalledOnce();
+      expect(mocks.node.disconnect).toHaveBeenCalledOnce();
+      expect(mocks.node.port.close).toHaveBeenCalledOnce();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("lets a slow native resume settle during shutdown of a primed context", async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    try {
+      const { BrowserPcmDriver: SharedDriver } = await import("../src/audio/browser-pcm-driver");
+      const mocks = browserAudioMocks();
+      const createContext = vi.fn(function () { return mocks.context; });
+      vi.stubGlobal("AudioContext", createContext);
+      mocks.context.resume.mockImplementationOnce(async () => {
+        await new Promise(resolve => setTimeout(resolve, 2_000));
+        mocks.context.state = "running";
+      });
+      const driver = new SharedDriver({ workletUrl: "/worklet.js" });
+      driver.prepareContext();
+      const resumed = expect(driver.resume()).rejects.toThrow("PCM output is closed");
+      const closed = driver.close();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await Promise.all([resumed, closed]);
+
+      expect(mocks.context.suspend).toHaveBeenCalledOnce();
+      const successor = new SharedDriver({ workletUrl: "/worklet.js" });
+      successor.prepareContext();
+      expect(successor.getState()).toBe("suspended");
+      expect(createContext).toHaveBeenCalledOnce();
+      await successor.close();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps shared context replacement quarantined after a late resume", async () => {
     vi.useFakeTimers();
     vi.resetModules();
@@ -448,7 +507,7 @@ describe("BrowserPcmDriver", () => {
       await driver.prepare(createPcmTransport());
       const resumed = expect(driver.resume()).rejects.toThrow("PCM output is closed");
       const closed = driver.close().catch(error => error);
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(3_000);
       const failure = await closed;
       expect(failure.message).toContain("transport memory is detached");
       expect(isPcmContextFailureWithRetiredTransport(failure)).toBe(true);
@@ -518,7 +577,7 @@ describe("BrowserPcmDriver", () => {
       await driver.prepare(createPcmTransport());
       const resume = driver.resume().catch(error => error);
       const closed = driver.close().catch(error => error);
-      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(4_000);
       const failure = await closed;
       expect(failure).toBeInstanceOf(AggregateError);
       expect(failure.errors).toHaveLength(2);
@@ -556,22 +615,26 @@ describe("BrowserPcmDriver", () => {
     expect(mocks.context.close).toHaveBeenCalledOnce();
   });
 
-  it("reports a missing detach acknowledgement without hanging shutdown", async () => {
-    vi.useFakeTimers();
-    try {
-      const mocks = browserAudioMocks();
-      mocks.node.port.postMessage.mockImplementation(() => {});
-      const driver = new BrowserPcmDriver({ workletUrl: "/worklet.js",
-        createContext: () => mocks.context as unknown as AudioContext, createNode: mocks.createNode });
-      await driver.prepare(createPcmTransport());
-      const closed = expect(driver.close()).rejects.toThrow("did not acknowledge transport detach");
-      await vi.advanceTimersByTimeAsync(1000);
-      await closed;
-      expect(mocks.node.disconnect).toHaveBeenCalledOnce();
-      expect(mocks.node.port.close).toHaveBeenCalledOnce();
-      expect(driver.getState()).toBe("closed");
-    } finally { vi.useRealTimers(); }
-  });
+  it.each(["suspended", "running"] as const)(
+    "reports a missing detach acknowledgement for a %s context without hanging shutdown",
+    async (state) => {
+      vi.useFakeTimers();
+      try {
+        const mocks = browserAudioMocks();
+        mocks.node.port.postMessage.mockImplementation(() => {});
+        const driver = new BrowserPcmDriver({ workletUrl: "/worklet.js",
+          createContext: () => mocks.context as unknown as AudioContext, createNode: mocks.createNode });
+        await driver.prepare(createPcmTransport());
+        if (state === "running") await driver.resume();
+        const closed = expect(driver.close()).rejects.toThrow("did not acknowledge transport detach");
+        await vi.advanceTimersByTimeAsync(state === "running" ? 2_000 : 1_000);
+        await closed;
+        expect(mocks.node.disconnect).toHaveBeenCalledOnce();
+        expect(mocks.node.port.close).toHaveBeenCalledOnce();
+        expect(driver.getState()).toBe("closed");
+      } finally { vi.useRealTimers(); }
+    },
+  );
 
   it("loads the packaged worklet with the generated PCM-only transport contract", async () => {
     const mocks = browserAudioMocks();

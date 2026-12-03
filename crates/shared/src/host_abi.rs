@@ -263,8 +263,7 @@ macro_rules! entry {
 /// Pointer argument descriptors for kernel requests that serve a program
 /// extension (`crate::extension_requests`). They stage exactly like
 /// [`SYSCALL_ARG_DESCRIPTORS`], but they are a kernel-host contract rather
-/// than base program surface: no program's libc marshals these numbers, the
-/// process worker issues them on the program's behalf.
+/// than base program surface. The import either issues or negotiates them.
 pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
     entry!(
         // klogctl(action, buf, len). The size and clear actions take no buffer
@@ -282,6 +281,23 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
                 crate::extension_requests::KMSG_CAPACITY_BYTES as u32,
             )]
     ),
+    entry!(
+        crate::extension_requests::PSYNC_V1,
+        [
+            desc!(1, In, kernel_dereferenced!(), nullable),
+            desc!(4, In, kernel_dereferenced!(), nullable),
+        ]
+    ),
+];
+
+/// These requests park explicitly in the kernel. Retry-shaped errors are
+/// results to publish, including a failed try operation or timed signal poll.
+pub const KERNEL_FINAL_RETRY_RESULTS: &[u32] = &[
+    extra_syscalls::SYS_FUTEX,
+    extra_syscalls::SYS_RT_SIGTIMEDWAIT,
+    extra_syscalls::SYS_FLOCK,
+    Syscall::Fcntl as u32,
+    crate::extension_requests::PSYNC_V1,
 ];
 
 /// The descriptor entry for a channel request: a base syscall first, then an

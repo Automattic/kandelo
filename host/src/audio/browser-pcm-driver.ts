@@ -64,6 +64,9 @@ const DEFAULT_RENDER_QUANTUM_FRAMES = 128;
 const UNREPORTED_OUTPUT_LATENCY_FALLBACK_MS = 100;
 const MAX_OUTPUT_PIPELINE_SETTLE_MS = 1000;
 const MAX_WORKLET_DETACH_MS = 1000;
+// Starting a previously idle native audio output can take nearly two seconds
+// after trusted input. Its lifecycle is separate from worklet memory retirement.
+const MAX_PENDING_CONTEXT_TRANSITION_MS = 3_000;
 
 /** AudioWorklet-backed physical/default PCM sink for browser machines. */
 export class BrowserPcmDriver implements PcmOutputDriver {
@@ -321,7 +324,7 @@ export class BrowserPcmDriver implements PcmOutputDriver {
       (transition): transition is Promise<void> => transition !== null,
     );
     if (transitions.length > 0 && !await waitForPromiseWithin(
-      Promise.allSettled(transitions), MAX_WORKLET_DETACH_MS,
+      Promise.allSettled(transitions), MAX_PENDING_CONTEXT_TRANSITION_MS,
     )) {
       const error = new Error("PCM context transition did not settle before shutdown");
       contextFailures.push(error);
@@ -329,19 +332,26 @@ export class BrowserPcmDriver implements PcmOutputDriver {
     }
     const node = this.node;
     const context = this.context;
+    let outputSettlement: Promise<void> | undefined;
+    const settleOutput = () => outputSettlement ??= this.settleOutputPipeline().catch(error => {
+      contextFailures.push(error);
+      this.recordContextTransitionFailure(error);
+    });
     if (node) {
       try {
-        await this.detachNode(node);
+        await this.detachNode(node, () => {
+          if (this.preparing !== null || context?.state !== "running") return false;
+          // The kernel has already drained the PCM ring. Let the normal
+          // physical-output suspension progress if the detach is delayed.
+          // Keep listening for the explicit acknowledgement during suspension.
+          void settleOutput();
+          return true;
+        });
       } catch (error) {
         failures.push(error);
       }
     }
-    if (this.preparing === null) {
-      await this.settleOutputPipeline().catch(error => {
-        contextFailures.push(error);
-        this.recordContextTransitionFailure(error);
-      });
-    }
+    if (this.preparing === null) await settleOutput();
     this.node = null;
     this.context = null;
     this.transport = null;
@@ -399,9 +409,9 @@ export class BrowserPcmDriver implements PcmOutputDriver {
     }
   }
 
-  private async detachNode(node: AudioWorkletNode): Promise<void> {
+  private async detachNode(node: AudioWorkletNode, settleOutputIfRunning?: () => boolean): Promise<void> {
     try {
-      await detachWorklet(node);
+      await detachWorklet(node, settleOutputIfRunning);
     } catch (error) {
       let message = "PCM AudioWorklet detach failed";
       try { if (error instanceof Error) message = error.message.slice(0, 512); } catch {}
@@ -613,23 +623,23 @@ function sameTransport(
   );
 }
 
-function detachWorklet(node: AudioWorkletNode): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      reject(new Error("PCM AudioWorklet did not acknowledge transport detach"));
-    }, MAX_WORKLET_DETACH_MS);
+async function detachWorklet(
+  node: AudioWorkletNode,
+  settleOutputIfRunning?: () => boolean,
+): Promise<void> {
+  const acknowledgement = new Promise<void>(resolve => {
     node.port.onmessage = (event: MessageEvent<unknown>) => {
-      if ((event.data as { type?: unknown })?.type !== "detached") return;
-      clearTimeout(timeout);
-      resolve();
+      if ((event.data as { type?: unknown })?.type === "detached") resolve();
     };
-    try {
-      node.port.postMessage({ type: "detach" });
-    } catch (error) {
-      clearTimeout(timeout);
-      reject(error);
-    }
+    node.port.postMessage({ type: "detach" });
   });
+  if (
+    await waitForPromiseWithin(acknowledgement, MAX_WORKLET_DETACH_MS)
+    || (settleOutputIfRunning?.() && await waitForPromiseWithin(acknowledgement, MAX_OUTPUT_PIPELINE_SETTLE_MS))
+  ) {
+    return acknowledgement;
+  }
+  throw new Error("PCM AudioWorklet did not acknowledge transport detach");
 }
 
 function outputPipelineSettleMs(context: AudioContext): number {

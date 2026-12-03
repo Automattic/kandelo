@@ -44,22 +44,27 @@ export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 source "$repo_root/scripts/install-local-binary.sh"
 install_local_binary graphics-cts "$build/modules/egl/deqp-egl.wasm" deqp-egl.wasm
-install_local_binary graphics-cts "$build/modules/gles2/deqp-gles2.wasm" deqp-gles2.wasm
+# GLES2 exhausts the optional sink analysis work budget. Use the full
+# fork-reachable closure so continuation coverage is preserved.
+"$repo_root/scripts/run-wasm-fork-instrument.sh" \
+    "$build/modules/gles2/deqp-gles2.wasm" --no-sinks -o "$work/deqp-gles2.wasm"
+install_local_binary graphics-cts "$work/deqp-gles2.wasm" deqp-gles2.wasm
 
 # Preserve every upstream GLES2 asset with paths expected by --deqp-archive-dir.
-python3 - "$src/data/gles2" "$work/deqp-data.zip" <<'PY'
+python3.14 - "$src/data/gles2" "$work/deqp-data.zip" <<'PY'
 from pathlib import Path
 import sys
 import zipfile
 root = Path(sys.argv[1])
-with zipfile.ZipFile(sys.argv[2], "x", compression=zipfile.ZIP_DEFLATED) as archive:
+with zipfile.ZipFile(sys.argv[2], "x", compression=zipfile.ZIP_ZSTANDARD) as archive:
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
             raise SystemExit(f"unexpected upstream data symlink: {path}")
         if path.is_file():
             info = zipfile.ZipInfo("gles2/" + path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
             info.external_attr = 0o100644 << 16
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compress_type = zipfile.ZIP_ZSTANDARD
+            info.compress_level = 9
             archive.writestr(info, path.read_bytes())
 PY
 # WHY: the executables need fork preparation, but this declared data output

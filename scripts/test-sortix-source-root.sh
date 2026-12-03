@@ -9,6 +9,8 @@ fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 source_root="$fixture/selected source"
 mkdir -p "$source_root/include/contract" "$source_root/malloc"
+# The wrapper preflight uses this file to recognize an os-test checkout.
+touch "$source_root/Makefile"
 
 for runner in run-sortix-tests.sh run-browser-sortix-tests.sh; do
     cat > "$source_root/include/contract/selected.c" <<'C'
@@ -45,7 +47,7 @@ C
             echo "ERROR: $runner accepted an empty $suite suite" >&2
             exit 1
         fi
-        grep -F 'discovered 0 tests' "$log" >/dev/null || { cat "$log" >&2; exit 1; }
+        grep -F "no Sortix tests discovered for $suite" "$log" >/dev/null || { cat "$log" >&2; exit 1; }
     done
     echo "PASS: $runner selected-source compile/refusal and empty include/runtime controls"
 done

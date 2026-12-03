@@ -272,8 +272,11 @@ impl ProcessTable {
             if ofd.file_type == crate::ofd::FileType::MemFd {
                 name.insert(0, b'/'); name.extend_from_slice(b" (deleted)");
             }
+            let psync_backing = source.kernel_handle()
+                .and_then(crate::kernel_file_mapping::inode_generation)
+                .map(|generation| crate::memory::PsyncFileBacking::Kernel { generation });
             Some((alloc::rc::Rc::try_new(crate::memory::MappingFile { dev: stat.st_dev, ino: stat.st_ino, name,
-                private_source: Some(source), group_shared: None }).map_err(|_| Errno::ENOMEM)?, offset))
+                private_source: Some(source), group_shared: None, psync_backing }).map_err(|_| Errno::ENOMEM)?, offset))
         } else { None };
         // The owning host freezes all execution replicas first. This is the
         // image's logical root extent, never the common physical Memory size.
@@ -1014,6 +1017,7 @@ mod tests {
         assert!(map.shared_object > cancelled.shared_object);
         table.commit_group_memory_change(pid, pid, map.token).unwrap();
         let parent = &table.get(pid).unwrap().memory;
+        let before_split = parent.psync_mapping_key(map.result() as usize + 2 * P + 8);
         assert!(!parent.has_unsupported_group_shared_mapping(admission.record().group));
         assert!(parent.has_unsupported_group_shared_mapping(admission.record().group + 1));
         let child = table.fork_group_memory_process(admission.record(), 7).unwrap();
@@ -1021,6 +1025,7 @@ mod tests {
         let child_file = table.get(child).unwrap().memory.mappings()[0].file.clone().unwrap();
         assert!(alloc::rc::Rc::ptr_eq(&parent_file, &child_file));
         assert!(parent_file.group_shared.is_some());
+        assert_eq!(table.get(child).unwrap().memory.psync_mapping_key(map.result() as usize + 2 * P + 8), before_split);
         let change = table.prepare_group_memory_change(pid, pid, Syscall::Mprotect as u32,
             [map.result() + P as u64, P as u64, 1, 0, 0, 0], 7).unwrap();
         table.commit_group_memory_change(pid, pid, change.token).unwrap();
@@ -1028,6 +1033,7 @@ mod tests {
         assert_eq!(mappings.len(), 3);
         assert_eq!(mappings.iter().map(|m| m.file_offset).collect::<alloc::vec::Vec<_>>(), alloc::vec![0, P as u64, (2 * P) as u64]);
         assert!(mappings.iter().all(|m| alloc::rc::Rc::ptr_eq(m.file.as_ref().unwrap(), &parent_file)));
+        assert_eq!(table.get(pid).unwrap().memory.psync_mapping_key(map.result() as usize + 2 * P + 8), before_split);
         let unmap = table.prepare_group_memory_change(pid, pid, Syscall::Munmap as u32,
             [map.result(), (3 * P) as u64, 0, 0, 0, 0], 7).unwrap();
         table.commit_group_memory_change(pid, pid, unmap.token).unwrap();

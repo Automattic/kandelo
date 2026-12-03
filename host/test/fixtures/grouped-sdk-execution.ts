@@ -38,7 +38,7 @@ export interface SdkExecutionOptions {
   rejectThreadLaunchCount?: number;
   threadPoolRollback?: boolean;
   rejectForkLaunchCount?: number;
-  rejectForkStage?: 'registration' | 'replay' | 'pool';
+  rejectForkStage?: 'registration' | 'ready' | 'replay' | 'pool';
   uncertainThreadConstructor?: boolean;
   forcedLifecycle?: boolean;
   nativeWaitLifecycle?: boolean;
@@ -646,16 +646,20 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             'shouldLaunchPendingChild',
             'requestMemoryGroupReplicaWorkerStop', 'waitForMemoryGroupReplicaQuiescence', 'deactivateMemoryGroupProcess', 'releaseMemoryGroupWorkerReferences',
           ].map(name => [name, (...args: any[]) => {
-            if (name === 'runMemoryGroupForkLaunch' && options.rejectForkStage === 'replay') {
+            const stage = options.rejectForkStage;
+            if (name === 'runMemoryGroupForkLaunch' && (stage === 'ready' || stage === 'replay')) {
               const [request, platform] = args as Parameters<CentralizedKernelWorker['runMemoryGroupForkLaunch']>;
-              return kernel.runMemoryGroupForkLaunch(request, { ...platform, waitReplay: async () => {
-                await platform.waitReplay();
+              const wait = stage === 'ready' ? 'waitReady' : 'waitReplay';
+              return kernel.runMemoryGroupForkLaunch(request, { ...platform, [wait]: async () => {
+                await platform[wait]();
                 if (injectedForkRefusals < options.rejectForkLaunchCount!) {
-                  injectedForkRefusals++; refused = Error('fixture grouped fork replay refusal'); throw refused;
+                  injectedForkRefusals++;
+                  refused = Error(`fixture grouped fork ${stage} refusal`);
+                  throw refused;
                 }
               } });
             }
-            if (options.rejectForkStage !== 'replay' && name === 'registerMemoryGroupProcess' && args[0] === request.childReplica
+            if (stage !== 'ready' && stage !== 'replay' && name === 'registerMemoryGroupProcess' && args[0] === request.childReplica
                 && injectedForkRefusals < options.rejectForkLaunchCount!) {
               injectedForkRefusals++; refused = Error('fixture grouped fork registration refusal'); throw refused;
             }

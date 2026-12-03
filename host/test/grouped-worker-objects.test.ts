@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { GroupedWorkerObjects } from '../src/grouped-worker-objects';
-import { receiveGroupedWorkerInitialization } from '../src/grouped-worker-initialization';
+import { createGroupedWorkerCancellation, receiveGroupedWorkerInitialization } from '../src/grouped-worker-initialization';
 import { DeferredWorkerHandle } from '../src/deferred-worker-handle';
 import { ForkExternrefProcessOwner } from '../src/fork-externref-process-owner';
 import { ForkHostImportOwnerRuntime } from '../src/fork-host-import-runtime';
@@ -116,4 +116,24 @@ it('keeps terminal observation and reference disposal separate from native termi
   await h.execution.contain();
   expect(DeferredWorkerHandle.hasCompletedBackingTermination(h.worker)).toBe(true);
   h.fixture.close();
+});
+
+it('retires a prepared Worker over its initialization channel only before launch', async () => {
+  const init = { type: 'centralized_init' as const, pid: 100, programBytes: new ArrayBuffer(0), channelOffset: 4096, secureExec: false };
+  const prepared = objects();
+  prepared.execution.cancelPreparedWorker();
+  expect(prepared.worker.start()).toBe(true);
+  const native = prepared.adapter.lastWorker!;
+  prepared.execution.cancelPreparedWorker();
+  expect(native.sentMessages).toEqual([createGroupedWorkerCancellation(prepared.receipt)]);
+  await prepared.execution.contain(); prepared.execution.disposeReferences(); prepared.fixture.close();
+
+  const launched = objects();
+  launched.worker.start();
+  const launchedNative = launched.adapter.lastWorker!;
+  launched.execution.deliverLaunch(init);
+  launched.execution.cancelPreparedWorker();
+  expect(launchedNative.sentMessages).toHaveLength(1);
+  expect(launchedNative.sentMessages[0]).not.toEqual(createGroupedWorkerCancellation(launched.receipt));
+  await launched.execution.contain(); launched.execution.disposeReferences(); launched.fixture.close();
 });

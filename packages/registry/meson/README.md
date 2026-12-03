@@ -21,9 +21,10 @@ meson install -C build
 ## How Meson describes Kandelo
 
 Meson reads the machine from Python's `platform` module, which reports
-`uname`: `host_machine.system()` is `wasm-posix`, `cpu_family()` and
+`uname`: `host_machine.system()` is `kandelo`, `cpu_family()` and
 `cpu()` are `wasm32`, and `kernel()` is unset, because Meson maps no kernel
-name to `wasm-posix`. That is the truth about the machine, and Meson needs
+name to `kandelo`. Executables have no suffix: Meson's `.js` convention
+for Emscripten applies only to system names starting with `wasm`. That is the truth about the machine, and Meson needs
 no native file to build: the compiler is the guest SDK's `cc` (Clang 21),
 the linker `wasm-ld`, and probes such as `cc.has_function()` link against
 the SDK's sysroot, so a missing function is reported missing. A build
@@ -33,15 +34,10 @@ here, as Kandelo is not Linux.
 This differs from the SDK's cross files (`sdk/meson/wasm32posix.ini`),
 which declare `system = 'linux'` for cross builds on the build machine.
 
-Two patches:
+One patch:
 
-- `patches/0001-wasm-posix-executable-suffix.patch`: Meson names
-  executables `<name>.js` on any system whose name starts with `wasm`, a
-  convention for Emscripten's JavaScript loaders. Kandelo runs WebAssembly
-  executables directly by path, so the patch leaves `wasm-posix`
-  executables unsuffixed, like any POSIX system's.
 - `patches/0002-kandelo-refuse-linking-programs-to-shared-libraries.patch`:
-  on a `wasm-posix` machine Meson refuses an executable's `link_with` of a
+  on a `kandelo` machine Meson refuses an executable's `link_with` of a
   shared library, naming `static_library()`, `-Ddefault_library=static`
   and `shared_module()`, instead of leaving the link to fail.
 

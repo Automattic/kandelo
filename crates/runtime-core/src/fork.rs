@@ -1599,7 +1599,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
         let flags = r.read_u32()?;
         // The backing object of a file mapping is not serialized; the
         // process table copies it from the live parent
-        // (`MemoryManager::inherit_mapping_files`).
+        // (`MemoryManager::inherit_mapping_backings`).
         mappings.push(MappedRegion::anonymous(addr, len, prot, flags));
     }
     memory.set_mappings(mappings);

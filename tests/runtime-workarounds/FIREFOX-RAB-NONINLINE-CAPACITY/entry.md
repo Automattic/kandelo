@@ -1,4 +1,4 @@
-# Suspected resizable ArrayBuffer capacity loss
+# Historical suspected resizable ArrayBuffer capacity loss
 
 ## Defect
 
@@ -17,24 +17,20 @@ engine's inline-to-heap path.
 
 ## Workaround and its cost
 
-On the 140 baseline, patch 0040 allocated the full maximum capacity with the engine's zero-filling
-allocator, copies the current bytes and keeps the existing engine ownership,
-view notification and accounting. This preserves growth and shrinking semantics
-and applies to all callers of the engine API. The original Node JavaScript and
-native codec algorithms were unchanged. Memory use matched the original inline
-buffer's maximum capacity; this introduced no new reservation policy. On the
-153 baseline, the original upstream helper now supplies this behavior, as
-described below; patch 0040 only marks the tracked case.
+On the 140 baseline, patch 0040 allocated the full maximum capacity with the
+engine's zero-filling allocator, copied the current bytes and preserved
+engine ownership, view notification and accounting. This preserved growth
+and shrinking for all callers of the engine API. On the 153 baseline, the
+upstream helper already requests the full capacity. The integrated port
+removed the marker-only version of patch 0040.
 
 ## Evidence
 
 The authenticated 153.7.0esr source now calls its original
 `NewCopiedBufferContents(cx, buffer, nbytes)` with `nbytes = maxByteLength()`.
 That helper allocates the requested capacity, copies current bytes, and zeroes
-the remaining bytes. Patch 0040 now retains that upstream implementation and
-only marks the tracked case; it no longer supplies a replacement allocation and
-copy. This is source evidence only. The classification stays `suspected`, and
-the tag remains until the standalone and guest controls run on the new baseline.
+the remaining bytes. This source evidence explains the patch removal.
+Independent reproduction of the original capacity issue remains open.
 
 The named revision-33 Kandelo engine traps in `__libc_free` through
 `ArrayBufferObject::releaseData` after the decoder's resizable-buffer control.
@@ -70,8 +66,8 @@ Not ready to file. Reduce the capacity mismatch using the shell's
 `ensureNonInline` testing API with no Kandelo code and retain source and binary
 identities, verdict and runtime version. No report is authorized.
 
-## Removal criteria
+## Regression coverage
 
-Remove the patch after the supported source version preserves maximum capacity
-through non-inline stabilization and the standalone and guest controls pass
-without the patch. Preserve the original Node decoder tests.
+The original Node decoder tests cover resizable storage. If the capacity
+issue returns, compare the standalone and guest controls against the
+affected engine revision before reintroducing a workaround.

@@ -24,9 +24,9 @@ describe("caller-native syscall layouts", () => {
         useDefaultRootfs: false,
       });
 
+      expect(result.exitCode, result.stderr || JSON.stringify(result.hostDiagnostics)).toBe(0);
       expect(result.stdout).toContain("PROCESS NATIVE LAYOUTS PASSED");
       expect(result.stderr).toBe("");
-      expect(result.exitCode).toBe(0);
       expect(result.hostDiagnostics).toEqual([]);
     },
     30_000,

@@ -123,6 +123,7 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
     cancelNativeObservers: () => {
       ownership?.cancelReadiness(Error('Kernel cancelled native fork readiness'));
       replayError?.(Error('Kernel cancelled native fork replay'));
+      ownership?.cancelPreparedWorker();
     },
     sealAbsence: () => {
       if (!observed) {

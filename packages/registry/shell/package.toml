@@ -76,6 +76,7 @@ depends_on = [
   "meson-docs@1.12.1",
   "ninja-docs@1.13.2",
   "lsof-docs@0.1.0",
+  "proc-docs@0.1.0",
   "curl-docs@8.11.1",
   "pkgconf-docs@3.0.10",
   "texinfo-docs@7.3",
