@@ -194,11 +194,10 @@ Where to run them:
 - **Spacefast:** `sf db console --space "$KANDELO_SPACE_URL"` opens a
   phpMyAdmin console on the Space's database in a browser, where the SQL
   tab runs these queries. The console URL is single-use and grants full SQL
-  access, so it is not printed unless you pass `--show-secret`. `sf db`
-  lists the tables and columns. `sf db dump` and `sf db export` are
-  documented to read the tables a Space declares; the collector creates its
-  tables at runtime, and whether those commands include them has not been
-  checked, so use the console.
+  access, so it is not printed unless you pass `--show-secret`. `sf db`,
+  `sf db dump` and `sf db export` read only tables a Space declares to
+  Spacefast. The collector creates its tables at runtime, so with CLI 0.8.0
+  `sf db` refuses with `runtime_kind_mismatch`; use the console.
 
 ## Event catalog
 
