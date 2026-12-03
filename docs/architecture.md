@@ -7466,23 +7466,23 @@ the desktops (`wldesktop`, `omarchydesktop`, `hyprdesktop`) and their shell
 clients (Waybar, mako, quickshell, kclipd, qtgallery) stay on `wlcompositor`.
 
 The browser shell image carries cage as a lazy file, and its `cage` machine
-runs `cage -- foot`. The machine is a kgpu display machine
-(`kgpu-display`, with `memory-group` and `evdev-input`; slice 7 ruling J2):
-the GPU worker's presenter shows every display record on the pane's sink
-canvas, GLES2 frames and pixman's dumb buffers alike. Cage 0.3.1 has no
-renderer-lost listener, so after a kgpu device reset a Cage session stays
-black until it is restarted; that is Cage's boundary, not a platform one. The connector's preferred mode
-follows the containing layout viewport's device pixels (or its explicit
-bitmap render scale). The fitted guest canvas is not display authority:
-changing a guest framebuffer's backing size or aspect must not withdraw
-the monitor mode that the guest selected before its first page flip.
-`LiveKernelHost.attachKmsDisplay` accepts a host-local `displayViewport`
-element for this purpose, observes genuine viewport resizing, and never
-sends that DOM element to a worker. Standalone canvas embedders may retain
-the canvas itself as their physical surface. Closing or remounting a pane
-retires or replaces the observation target. Terminal and demo dock
-controls reserve the same row height, so switching views does not invent
-a monitor resize while a hidden KMS pane is being measured.
+runs `cage -- foot`. The machine is a kgpu display machine (`kgpu-display`,
+with `memory-group` and `evdev-input`; slice 7 ruling J2): the GPU worker's
+presenter shows every display record on the pane's sink canvas, GLES2 frames
+and pixman's dumb buffers alike. Cage 0.3.1 has no renderer-lost listener,
+so after a kgpu device reset a Cage session stays black until it is
+restarted; that is Cage's boundary, not a platform one. The connector's
+preferred mode follows the containing layout viewport's device pixels (or
+its explicit bitmap render scale). The fitted guest canvas is not display
+authority: changing a guest framebuffer's backing size or aspect must not
+withdraw the monitor mode that the guest selected before its first page
+flip. `LiveKernelHost.attachKmsDisplay` accepts a host-local
+`displayViewport` element for this purpose, observes genuine viewport
+resizing, and never sends that DOM element to a worker. Standalone canvas
+embedders may retain the canvas itself as their physical surface. Closing or
+remounting a pane retires or replaces the observation target. Terminal and
+demo dock controls reserve the same row height, so switching views does not
+invent a monitor resize while a hidden KMS pane is being measured.
 
 Gates: `host/test/cage-smoke.test.ts` (a raw libwayland client gets a
 configure, a presentation feedback after a real page flip, the keymap, a key
@@ -7539,34 +7539,34 @@ the bottom of the workspace and runs its `status_command`. A config error
 starts swaynag, which reserves the top of the workspace, and a click on its
 "Exit sway" button ends the session with status 0.
 
-The browser shell image carries sway, swaybar, swaynag, swaymsg and swaybg as
-lazy files, and its `sway` and `sway-sfwbar` machines run sway on the GLES2
-renderer. Like the `cage` machine they are kgpu display machines, so a sway
-started again from the machine's shell on the pixman renderer still reaches
-the sink canvas, as CPU scanout. wlroots learns of a lost context through
-`glGetGraphicsResetStatusKHR` and emits its renderer-lost event, on which
-sway makes a new renderer (ruling J5); a context create made while the
+The browser shell image carries sway, swaybar, swaynag, swaymsg and swaybg
+as lazy files, and its `sway` and `sway-sfwbar` machines run sway on the
+GLES2 renderer. Like the `cage` machine they are kgpu display machines, so a
+sway started again from the machine's shell on the pixman renderer still
+reaches the sink canvas, as CPU scanout. wlroots learns of a lost context
+through `glGetGraphicsResetStatusKHR` and emits its renderer-lost event, on
+which sway makes a new renderer (ruling J5); a context create made while the
 device restarts waits for the new executor, within the kernel's bound
-("Loss, status and restart"). SFWBar draws through GTK's `wl_shm` path.
-Its installed binary, plain and grouped, imports no kgpu interface, so it
-does not link kandelo-gl; old-stack GL leaves no import, and while SFWBar
-runs in the browser no old-stack refusal line appears, so it created no
-old-stack GL context in that run. SDL2 clients started from sway are sway's children
-in its memory group and draw through kandelo-gl: Freeciv asks for a fixed
-640x480 window, so sway floats it, and ScummVM's resizable window is
-tiled and redrawn at each new tile size. A client takes sway's configure
-only when its event loop runs, and a hidden one gets no frame callbacks,
-so it resizes once it is shown. Sway's IPC `geometry` is the view's
-natural size, fixed when it maps (sway 1.12 `desktop/xdg_shell.c`), not
-its committed size, so the gate reads the picture.
-`apps/browser-demos/test/kandelo-sway.spec.ts` gates the GLES2 renderer,
-swaybar, workspaces, tiling, swaynag's exit button and that restart;
-`apps/browser-demos/test/kgpu-desktop.spec.ts` gates the display machine
-(the presenter, aims through the published KMS geometry, recovery after a
-GPU reset, Freeciv floating in sway and taking an aimed click, ScummVM
-redrawn at a halved tile, no old-stack refusal while SFWBar runs, and the
-GPU worker's retirement at a switch), and `host/test/kgpu-desktop.test.ts`
-the GLES2 path on Node and SFWBar's import list.
+("Loss, status and restart"). SFWBar draws through GTK's `wl_shm` path. Its
+installed binary, plain and grouped, imports no kgpu interface, so it does
+not link kandelo-gl; old-stack GL leaves no import, and while SFWBar runs in
+the browser no old-stack refusal line appears, so it created no old-stack GL
+context in that run. SDL2 clients started from sway are sway's children in
+its memory group and draw through kandelo-gl: Freeciv asks for a fixed
+640x480 window, so sway floats it, and ScummVM's resizable window is tiled
+and redrawn at each new tile size. A client takes sway's configure only when
+its event loop runs, and a hidden one gets no frame callbacks, so it resizes
+once it is shown. Sway's IPC `geometry` is the view's natural size, fixed
+when it maps (sway 1.12 `desktop/xdg_shell.c`), not its committed size, so
+the gate reads the picture. `apps/browser-demos/test/kandelo-sway.spec.ts`
+gates the GLES2 renderer, swaybar, workspaces, tiling, swaynag's exit button
+and that restart; `apps/browser-demos/test/kgpu-desktop.spec.ts` gates the
+display machine (the presenter, aims through the published KMS geometry,
+recovery after a GPU reset, Freeciv floating in sway and taking an aimed
+click, ScummVM redrawn at a halved tile, no old-stack refusal while SFWBar
+runs, and the GPU worker's retirement at a switch), and
+`host/test/kgpu-desktop.test.ts` the GLES2 path on Node and SFWBar's import
+list.
 
 ## Wayland compositor (`wlcompositor`, `wlterm`)
 
@@ -8324,66 +8324,63 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   with an injected clock (`restart_policy_backs_off_after_three_resets`);
   `KgpuHost` only obeys it. After the delay it starts a new GPU worker and,
   once that is ready, sets the renderer; the kernel then queues
-  `restart_replay()` before any new work: contexts need nothing, since
-  every context of the dead executor is lost and detached, and every live
-  kgpu BO gets a `BoCreate` (re-created zeroed); Task 8a adds the display
-  state. While a restart is scheduled, a context create waits for it
-  (`EAGAIN`, which the host retries; a signal ends it with `EINTR`), as
-  context creation waits out a recoverable Linux GPU reset; once the new
-  executor serves it is created there. Only a device that stays down, or
-  never had a renderer, answers `ENODEV`. WHY: wlroots makes its new
-  renderer as soon as it reads the reset, usually inside the restart
-  window, and an `ENODEV` there ("no GPU renderer") made Sway's
-  re-creation fail for good ("Unable to create renderer"), so the desktop
-  stayed black after the device came back (slice 7 Task 3,
-  `create_during_a_restart_waits_for_the_new_executor`). The wait is
-  bounded and interruptible (slice 7 ruling T1). From the reset until the
-  restart serves, `KgpuHost` asks `kernel_kgpu_watchdog`, which then
-  watches the restart: it answers the ms until the restart must have
-  served, and once `RESTART_SERVE_TIMEOUT_NS` (10 s, the hang watchdog's
-  bound) has passed since the reset with no replacement executor ready it
-  declares the device down, writes one kernel log line, wakes the waiting
-  creates, which answer `ENODEV`, and answers -2
-  (`RESTART_TIMED_OUT`, once). The host stops the worker it was starting
-  and reports `down` with `restartTimedOut`. As for a hang, a call more
-  than 2 s past the time the kernel asked for is a host stall (a frozen
-  or throttled tab starts no worker either) and starts the bound again.
-  WHY: a restart the host never completes (a GPU worker whose init never
-  finishes) would otherwise park every creator forever. A caught signal
-  ends the waiting create with `EINTR`, nothing allocated, as the
-  import's other parks (`interrupt_host_park`); the driver runs the
-  handler and re-issues it, as `drmIoctl` does, since the import has no
-  libc `SA_RESTART` path. Only `kandelo.kgpu.v2` waits: a v1 create
-  answers `ENODEV` during a restart, as it shipped, because v1's parks
-  are never interrupted (ruling G7) and an uninterruptible wait would
-  break T1. Node tests: `restart_that_never_serves_takes_the_device_down`
-  and `signal_ends_a_create_waiting_for_a_restart_with_eintr`
-  (`host/test/kgpu-host.test.ts`). A device the
-  kernel keeps down stays so until
-  `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
+  `restart_replay()` before any new work: contexts need nothing, since every
+  context of the dead executor is lost and detached, and every live kgpu BO
+  gets a `BoCreate` (re-created zeroed); Task 8a adds the display state.
+  While a restart is scheduled, a context create waits for it (`EAGAIN`,
+  which the host retries; a signal ends it with `EINTR`), as context
+  creation waits out a recoverable Linux GPU reset; once the new executor
+  serves it is created there. Only a device that stays down, or never had a
+  renderer, answers `ENODEV`. WHY: wlroots makes its new renderer as soon as
+  it reads the reset, usually inside the restart window, and an `ENODEV`
+  there ("no GPU renderer") made Sway's re-creation fail for good ("Unable
+  to create renderer"), so the desktop stayed black after the device came
+  back (slice 7 Task 3,
+  `create_during_a_restart_waits_for_the_new_executor`). The wait is bounded
+  and interruptible (slice 7 ruling T1). From the reset until the restart
+  serves, `KgpuHost` asks `kernel_kgpu_watchdog`, which then watches the
+  restart: it answers the ms until the restart must have served, and once
+  `RESTART_SERVE_TIMEOUT_NS` (10 s, the hang watchdog's bound) has passed
+  since the reset with no replacement executor ready it declares the device
+  down, writes one kernel log line, wakes the waiting creates, which answer
+  `ENODEV`, and answers -2 (`RESTART_TIMED_OUT`, once). The host stops the
+  worker it was starting and reports `down` with `restartTimedOut`. As for a
+  hang, a call more than 2 s past the time the kernel asked for is a host
+  stall (a frozen or throttled tab starts no worker either) and starts the
+  bound again. WHY: a restart the host never completes (a GPU worker whose
+  init never finishes) would otherwise park every creator forever. A caught
+  signal ends the waiting create with `EINTR`, nothing allocated, as the
+  import's other parks (`interrupt_host_park`); the driver runs the handler
+  and re-issues it, as `drmIoctl` does, since the import has no libc
+  `SA_RESTART` path. Only `kandelo.kgpu.v2` waits: a v1 create answers
+  `ENODEV` during a restart, as it shipped, because v1's parks are never
+  interrupted (ruling G7) and an uninterruptible wait would break T1. Node
+  tests: `restart_that_never_serves_takes_the_device_down` and
+  `signal_ends_a_create_waiting_for_a_restart_with_eintr`
+  (`host/test/kgpu-host.test.ts`). A device the kernel keeps down stays so
+  until `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
   `setRenderer` the kernel's entry gate retries is made only while the
   worker it was for is still the live one, so a worker that fails first
   never leaves the flag claiming it. `getGpuStatus()` on both embedders
-  reports the GPU host's state, workers started and resets, for
-  inspection.
+  reports the GPU host's state, workers started and resets, for inspection.
 - **The device's state reaches the user (slice 6 ruling H9).** `KgpuHost`
-  relays each decision to the embedder as a `GpuDeviceState`:
-  `restarting` with the delay `kernel_kgpu_reset()` answered, `down` when
-  it answered -1 or when the restart did not serve within the kernel's
-  bound (`restartTimedOut`), and `up` once a restarted worker serves, each with the
-  resets so far. The kernel worker posts it (`gpu_device_state`) to
+  relays each decision to the embedder as a `GpuDeviceState`: `restarting`
+  with the delay `kernel_kgpu_reset()` answered, `down` when it answered -1
+  or when the restart did not serve within the kernel's bound
+  (`restartTimedOut`), and `up` once a restarted worker serves, each with
+  the resets so far. The kernel worker posts it (`gpu_device_state`) to
   `BrowserKernelOptions.onGpuDeviceState` and
-  `NodeKernelHostOptions.onGpuDeviceState` alike; nothing is reported
-  before the first reset. The session keeps it on `KernelHost`
-  (`setGpuDeviceState`, `getGpuDeviceState`, `restartGpu`), and the KMS
-  pane shows "GPU stopped after repeated resets" with a Restart control
-  that calls `restartGpu()` while the device is down
-  (`gpuDeviceNotice`, rendered by the pane's `GpuDeviceToast`; a failed
-  restart's error is cleared by the next state). If the kernel's reset
-  entry throws instead of answering, the kernel decided nothing: the
-  device is `down` with `resetFailed` (the error), the reset is not
-  counted, and the pane says the reset failed rather than naming the
-  restart limit. The policy stays in Rust; TypeScript reports it.
+  `NodeKernelHostOptions.onGpuDeviceState` alike; nothing is reported before
+  the first reset. The session keeps it on `KernelHost`
+  (`setGpuDeviceState`, `getGpuDeviceState`, `restartGpu`), and the KMS pane
+  shows "GPU stopped after repeated resets" with a Restart control that
+  calls `restartGpu()` while the device is down (`gpuDeviceNotice`, rendered
+  by the pane's `GpuDeviceToast`; a failed restart's error is cleared by the
+  next state). If the kernel's reset entry throws instead of answering, the
+  kernel decided nothing: the device is `down` with `resetFailed` (the
+  error), the reset is not counted, and the pane says the reset failed
+  rather than naming the restart limit. The policy stays in Rust; TypeScript
+  reports it.
 - **The GPU hang watchdog (ruling F17).** A GPU worker that hangs without
   failing would otherwise hold every waiter on its submissions forever.
   (A submission parked on another source's fence is not its waiter: that
@@ -10109,24 +10106,30 @@ from the initialization probe, which are the expected boundary. `-EIO` from
 a submit or wait means the renderer lost the context: the driver writes
 `kandelo-gl: <call>: GPU context lost` once and marks the context lost.
 Later GL calls on it do nothing, and `eglSwapBuffers` fails with
-`EGL_CONTEXT_LOST`. `eglMakeCurrent` still binds it, with no kgpu call:
-a program learns of the reset from `glGetGraphicsResetStatus*` on the
-current context, and wlroots binds its context afresh at every render pass,
-so a refused bind would leave Sway black after a reset instead of making a
-new renderer (EGL 1.5 §3.7.3 keeps `EGL_CONTEXT_LOST` for power management
-events, which kgpu has none of). dEQP-EGL does not reach this path on kgpu:
-its `functional.robustness` cases need an ES3 config and report
-NotSupported. After the change, the make-current families it does run
+`EGL_CONTEXT_LOST`. `eglMakeCurrent` still binds it, with no kgpu call: a
+program learns of the reset from `glGetGraphicsResetStatus*` on the current
+context, and wlroots binds its context afresh at every render pass, so a
+refused bind would leave Sway black after a reset instead of making a new
+renderer. The two answers differ because the calls promise different things.
+A bind only names the current context and makes no kgpu call, so it can
+succeed truthfully. A swap promises a posted frame, which a lost context
+cannot produce, so it must fail, and `EGL_CONTEXT_LOST` is the error that
+tells a client to rebuild its contexts. A client that never asks for
+robustness learns of the reset only there (slice 5's choice). kandelo-gl
+treats a device reset as EGL 1.5 treats a power management event for both
+swap and context creation (§3.7.3, §3.10.1). dEQP-EGL does not reach this
+path on kgpu: its `functional.robustness` cases need an ES3 config and
+report NotSupported. After the change, the make-current families it does run
 (`create_context`, `query_context`, `surfaceless_context`, `multithread`,
 `negative_api`, `thread_cleanup`) and dEQP-GLES2 `functional.fbo` and
-`capability.extensions` gave the same results on Firefox as before it
-(slice 7 Task 3c); the reset path is pinned by kandelo-gl's native
-`lost_context_*` tests and the Sway reset spec. Context creation maps `-ENOSPC` and `-ENOMEM`
+`capability.extensions` gave the same results on Firefox as before it (slice
+7 Task 3c); the reset path is pinned by kandelo-gl's native `lost_context_*`
+tests and the Sway reset spec. Context creation maps `-ENOSPC` and `-ENOMEM`
 to `EGL_BAD_ALLOC`, and `-EIO` or `-ENODEV` after initialization to
 `EGL_CONTEXT_LOST`. Any other errno is reported as a driver defect: context
 creation then fails with `EGL_BAD_ALLOC`, and any other call loses the
-context. If a wait fails with anything but `-EIO`, the GPU may
-still write a staging buffer, so the driver leaks it rather than free it.
+context. If a wait fails with anything but `-EIO`, the GPU may still write a
+staging buffer, so the driver leaks it rather than free it.
 
 **Fork.** The first `eglInitialize` registers a `pthread_atfork` child
 handler. A fork child does not own its parent's kgpu contexts, so the

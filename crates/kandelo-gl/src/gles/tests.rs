@@ -2519,8 +2519,9 @@ fn lost_context_binds_again_and_reports_its_reset() {
     // next pass (render/gles2/pass.c:312-318), on which Sway makes a new
     // renderer. A lost context must therefore bind again, or the reset is
     // never reported and the desktop stays black (seen on Firefox: one
-    // `eglMakeCurrent failed` per frame after the loss). EGL 1.5 §3.7.3
-    // keeps EGL_CONTEXT_LOST for a power management event; kgpu has none.
+    // `eglMakeCurrent failed` per frame after the loss). A bind makes no
+    // kgpu call, so it succeeds; a swap, which cannot post a frame, still
+    // answers EGL_CONTEXT_LOST (egl/context.rs `lost`).
     let mut g = current_with(&LOSE_ON_RESET);
     let c = g.drv.get_current_context();
     let s = g.drv.get_current_surface(egl::EGL_DRAW);

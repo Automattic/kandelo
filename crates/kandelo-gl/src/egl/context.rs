@@ -40,9 +40,13 @@ pub struct Context {
     pub(crate) config_id: Option<EGLint>,
     /// Lost: every later submission is refused. It still binds: a program
     /// learns of the reset from `glGetGraphicsResetStatus*` on the current
-    /// context, so binding must not fail (EGL 1.5 §3.7.3 keeps
-    /// `EGL_CONTEXT_LOST` for power management events; slice 7 J5, where
-    /// wlroots binds its context at every render pass).
+    /// context, and a bind makes no kgpu call, so binding can and must
+    /// succeed (slice 7 J5, where wlroots binds its context at every render
+    /// pass). `eglSwapBuffers` still fails with `EGL_CONTEXT_LOST`: a swap
+    /// promises a posted frame, which a lost context cannot produce, and
+    /// that error tells a client without robustness to rebuild (slice 5).
+    /// A device reset is treated as EGL 1.5's power management event for
+    /// swap and create (§3.7.3, §3.10.1).
     pub(crate) lost: bool,
     /// Marked by `eglDestroyContext` or `eglTerminate`.
     pub(crate) deleted: bool,

@@ -732,8 +732,9 @@ fn lost_context_fails_swap_and_binds_again() {
     assert_eq!(error(), EGL_CONTEXT_LOST);
     let calls = e.dev.calls();
     // Releasing a lost context succeeds, and so does binding it again, so
-    // its reset can be queried there (slice 7 J5; EGL 1.5 §3.7.3 keeps
-    // EGL_CONTEXT_LOST for power management events). A swap still fails.
+    // its reset can be queried there (slice 7 J5: a bind makes no kgpu
+    // call). A swap still fails: it cannot post a frame, and
+    // EGL_CONTEXT_LOST tells the client to rebuild (slice 5).
     assert_eq!(e.release(), T);
     assert_eq!(e.make_current(s, c), T);
     assert_eq!(e.drv.swap_buffers(&mut e.dev, DISPLAY, s), F);
