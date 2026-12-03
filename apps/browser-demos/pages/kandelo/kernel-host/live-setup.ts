@@ -1976,6 +1976,7 @@ async function bootProfile(
       kernelOwnedFs: true,
       experimentalMemoryGroup,
       ...(kgpu === null ? {} : kgpu),
+      ...(kgpu === null ? {} : specGpuTestHooks()),
       // Keep the host on the same memory profile as the app-side sizing
       // above (BrowserKernel auto-detects when this is undefined).
       memoryProfile: memoryProfileOverride(),
@@ -2545,6 +2546,30 @@ async function bootProfile(
     }
     throw err;
   }
+}
+
+/**
+ * Browser specs only: the kgpu GPU worker hooks a spec installs before the
+ * page loads (`globalThis.__kandeloSpecGpuTestHooks`), for a kgpu display
+ * machine's kernel (`BrowserKernelOptions.gpuTestHooks`). WHY: a desktop's
+ * recovery from a GPU reset (Rust GPU slice 7 J5,
+ * `desktop_recovers_after_gpu_reset`) can only be shown on a real loss;
+ * `loseContextAfter` makes the first GPU worker lose its own WebGL context
+ * through `WEBGL_lose_context`, so the worker fails and KgpuHost and the
+ * kernel take the ordinary reset and restart path. Nothing is simulated.
+ * Off in normal use: only a development build reads it (a production build
+ * drops this code), and nothing but a spec's init script sets it.
+ */
+function specGpuTestHooks(): { gpuTestHooks: { loseContextAfter: number } } | Record<string, never> {
+  if (!import.meta.env.DEV) return {};
+  const hooks = (globalThis as { __kandeloSpecGpuTestHooks?: { loseContextAfter?: unknown } })
+    .__kandeloSpecGpuTestHooks;
+  if (hooks === undefined) return {};
+  const after = hooks.loseContextAfter;
+  if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 1) {
+    throw new Error("__kandeloSpecGpuTestHooks.loseContextAfter must be a positive integer");
+  }
+  return { gpuTestHooks: { loseContextAfter: after } };
 }
 
 /**

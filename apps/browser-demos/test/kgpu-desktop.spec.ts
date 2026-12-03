@@ -147,6 +147,77 @@ test("sway is a kgpu display machine: two Foots tile, and a click aimed through 
   expect(seen.errors).toEqual([]);
 });
 
+test("desktop_recovers_after_gpu_reset: Sway draws again after its GPU worker loses its WebGL context", async ({ page }) => {
+  // J5 (slice 7 Task 3, Open decision 2): wlroots learns of a lost context
+  // only from glGetGraphicsResetStatusKHR at its next render pass, then
+  // Sway makes a new renderer. The loss is real: the page's spec-only hook
+  // (`__kandeloSpecGpuTestHooks`, read only by a development build) makes
+  // the first GPU worker call WEBGL_lose_context.loseContext() once it has
+  // handled LOSE_AFTER records, so the worker fails and KgpuHost and the
+  // kernel reset and restart the device. Cage has no renderer-lost
+  // listener (correction 3), so this is Sway's case only.
+  test.setTimeout(900_000);
+  // Past Sway's start and Foot's first frames; typing supplies the rest.
+  const LOSE_AFTER = 600;
+  await page.addInitScript((loseContextAfter) => {
+    (globalThis as { __kandeloSpecGpuTestHooks?: unknown }).__kandeloSpecGpuTestHooks = { loseContextAfter };
+    // The device state as the KMS pane shows it: each notice text, and
+    // "up" when the notice goes away (the kernel reports the device up).
+    const states: string[] = [];
+    (globalThis as { __gpuStates?: string[] }).__gpuStates = states;
+    new MutationObserver(() => {
+      const text = document.querySelector('[data-testid="kms-gpu-state"]')?.textContent ?? "up";
+      if (states.at(-1) !== text && (states.length > 0 || text !== "up")) states.push(text);
+    }).observe(document, { subtree: true, childList: true, characterData: true });
+  }, LOSE_AFTER);
+  const states = () => page.evaluate(() => [...((globalThis as { __gpuStates?: string[] }).__gpuStates ?? [])]);
+  const seen = watch(page);
+  await gotoMachine(page, "sway");
+  await presentsOnKgpu(page);
+  const canvas = sinkCanvas(page);
+  await waitForSwayFootPrompt(page, canvas, 1, 180_000);
+  await canvas.focus();
+  // Each echoed line is a Foot frame Sway composites: records, until the
+  // worker loses its context.
+  await expect.poll(async () => {
+    await typePhysicalText(page, "echo kgpu-reset\n", { delay: 20 });
+    return (await states()).some(state => /restarting/.test(state));
+  }, { timeout: 300_000, intervals: [500] }).toBe(true);
+  // The kernel decides the restart: the pane's notice goes, the device is
+  // up again on a new worker. A down device would keep its notice.
+  await expect.poll(states, { timeout: 30_000 }).toEqual(["GPU reset 1; restarting", "up"]);
+  const upAt = Date.now();
+  // Within 10 s Sway draws again, with no reboot: Ctrl+L clears Foot,
+  // whose prompt returns to the top of its tile only in a frame drawn after
+  // the loss, by the renderer Sway made when wlroots reported it.
+  await canvas.focus();
+  try {
+    await expect.poll(async () => {
+      await page.keyboard.press("Control+KeyL");
+      try { await waitForSwayFootPrompt(page, canvas, 1, 1_500); return true; } catch { return false; }
+    }, { timeout: 10_000, intervals: [0] }).toBe(true);
+  } finally {
+    // What Sway and the page reported, for a desktop that stays dark.
+    await test.info().attach("console.txt", { body: seen.console.join("\n"), contentType: "text/plain" });
+    await page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }).click();
+    await test.info().attach("terminal.txt", {
+      body: await page.locator(".kshell-host:visible .xterm-rows").first().innerText().catch(String), contentType: "text/plain" });
+    await page.getByLabel("Computer views").getByRole("button", { name: "Graphics", exact: true }).click();
+  }
+  console.log(`KGPU_DESKTOP_REDRAWN_AFTER_RESET_MS ${Date.now() - upAt}`);
+  // wlroots' own report of the loss (WLR_ERROR, on the machine terminal).
+  await setInternalsOpen(page, false);
+  await page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }).click();
+  await expect.poll(async () => (await page.locator(".kshell-host:visible .xterm-rows").first().innerText()),
+    { timeout: 10_000 }).toMatch(/GPU reset \(/);
+  expect(await states()).toEqual(["GPU reset 1; restarting", "up"]);
+  // The errors are the reports of the loss this case caused: the worker's
+  // failure names the lost context, and a WebGL call the executor made
+  // after the loss (before the browser's event) answered EIO.
+  expect(seen.errors.filter(error => !/^kgpu: .*: EIO$/.test(error)))
+    .toEqual(["GPU worker failed: WebGL context lost"]);
+});
+
 test("sfwbar_makes_no_gl_call: Sway with SFWBar paints with no old-stack GL refusal", async ({ page }) => {
   // Slice 7 J6 and Task 0 correction 9 (the Task 2 review I4 deferral):
   // SFWBar uses GTK's wl_shm path, no GtkGLArea or GDK_GL, so on a kgpu
