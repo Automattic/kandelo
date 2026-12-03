@@ -217,6 +217,30 @@ journaled run had a redo file. This comparison used a test-only host
 option override to select classic and a diagnostic message to preserve
 the read error.
 
+On 2026-12-03, the unchanged graphical smoke test also failed on a fresh
+stock `develop` build at `90e595f2589ccf990b369e1003710571a7d14c89`.
+Chromium 153.0.8010.12 timed out after 180 seconds waiting for the Sway
+canvas. Its terminal screenshot showed the same
+`Cannot release SDK image target (errno 22)` error. The intermediate
+prepared-image read error above was observed in the separate candidate
+diagnostics. The graphical startup test remains failing.
+
+The stock build used the six products and the Chromium command below,
+from the same checkout switched to the pinned stock revision. The stock
+rootfs recipe requires resolver work and output directories outside the
+source tree, so the successful retry used a private temporary resolver
+cache. It reused packages built from the pinned source during the first
+attempt and published the products into a fresh checkout-local projection.
+All 311 build nodes succeeded and both ABI checks passed.
+
+| Stock develop artifact | SHA-256 |
+| --- | --- |
+| `kernel.wasm` | `a3125fa28e503f0a3cc289661756e48b41586bb5698c3bc7782b1d7c52eec30e` |
+| `programs/wasm32/rootfs.vfs.zst` | `de47fde1c3dff1a019ae4d48ff9f2eee42f89552120c447df935141d28ba7096` |
+| `programs/wasm32/shell.vfs.zst` | `cbe6b68e98f363329423a89b1c77d692b432053b7edeb4978f78a0371baed5b8` |
+| `.kandelo/source-only-program-projection-v1.json` | `db7121673d0aee79ab24f21e520d47343dc27a96938b97d5b9c206cf05287981` |
+| `host/dist/node-kernel-worker-entry.js` | `6b493c4752077956e7d93888c53b116e9e72db4071697ced754d127610008ae2` |
+
 | Canonical build output | SHA-256 |
 | --- | --- |
 | `kernel.wasm` | `71441ede287b612dff7651db5aeae5ce7517600aa5a2123db4f40f9e428666ac` |
@@ -229,8 +253,24 @@ the read error.
 | `love.wasm` from the standalone SourceOnly build | `e1f78d61ea81be2a14e32c5732cc8571e3138d271b87b949345771cb016de487` |
 | `host/dist/node-kernel-worker-entry.js` from the fresh host build | `f4ff36e89e1089eef4debd2ef25dd634d1968629681a08b195e7a3fd9d73ae54` |
 
+The integration merge `312ee59137b896ec1d94318ab13acc227468cecd`
+preserves executable cache identity across unchanged KIFS opens and
+retires it before ordinary or journal-buffered content mutations.
+The serial runtime suite passed 4,214 unit tests with two ignored,
+six positioned tests, and 33 journal tests. The rebuilt Wasm kernel
+passed the ABI snapshot and supported-program baseline checks. The
+host build, type check and 13 Wasm module cache tests passed.
+The canonical image results above refer to their earlier pinned builds.
+
+| Integration artifact | SHA-256 |
+| --- | --- |
+| `kernel.wasm` | `44561c0e8bb2f7d1fdeb838d210f295d95bf8adf8adcf1c4804bca1d597369b1` |
+| `host/dist/node-kernel-worker-entry.js` | `9285221f7ca305b351f0c048aa38994c4c04a0f4439cad7ebca6f082d1192ad1` |
+
 Build the canonical products from the repository root through
-`scripts/dev-shell.sh bash`.
+`scripts/dev-shell.sh bash`. For the stock `develop` revision, set
+`cache_root` to a new private directory from `mktemp -d` before exporting
+the cache variables. Keep `product_root` in the checkout.
 
 ```bash
 host_target=$(rustc -vV | sed -n 's/^host: //p')
