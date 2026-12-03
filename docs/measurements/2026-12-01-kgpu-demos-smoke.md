@@ -171,7 +171,7 @@ Freeciv client process was running after the step (`/proc` scan).
 | Freeciv (spec) | all three | `quit the main menu returns to the shell` (1x, 2x); Chromium also `quit an active game …` (1x, 2x) and `quitting returns focus …` (2x) | The spec's Quit click lands below Quit on the letterboxed frame (above); the Terminal is never shown. Aimed through `data-kms-geometry`, Quit exits the client on every engine. | Running after the spec's click; exited after an aimed click |
 | Freeciv (spec) | Chromium | 10 cases at each density (9 in this table before the Task 9 count) that wait for a native panel or for a game to start, e.g. `New Game shows filtered nations …`, `pointer capture beyond display edges …`, `pointer lock pans the map …`, `map navigation and orders …`, `game cursor and unit panel …`, `cursor rendering reuses the scene texture`, `font settings accept typed digits`, `screen resolution choices …`; plus `fresh profile uses CSS resolution …` at 1x | The expected panel's pixels never appear, or `rules the` is never printed, after clicks aimed the same way. Consistent with the aim above, but each case was not checked separately. | Running (not a quit) |
 | Freeciv (spec) | Chromium | `cursor pixels and menu targets stay aligned as the viewport fits down and up` (1x, 2x) | It requires the canvas's box to fit the mode's aspect (line 681). On a kgpu display machine the canvas is the display and the mode is letterboxed inside it. | Running (not a quit) |
-| Freeciv | all three | rendering, seen in screenshots | The main menu's background shows vertical bands of different shade (Firefox and Chromium screenshots in both runs); not yet compared with the old stack. | Running |
+| Freeciv | all three | rendering, seen in screenshots | The main menu's background shows vertical bands of different shade (Firefox and Chromium screenshots in both runs); not yet compared with the old stack. Slice 7 Task 5: Freeciv's own art, below. | Running |
 
 The first three rows are one spec retarget: aim and sample through the
 published geometry, as `kandelo-kgpu-demos.spec.ts` does
@@ -343,3 +343,62 @@ find one (one process); on Firefox the 120-cycle case first lost a typed
 command at cycle 4. The shell config's failure is the app's documented
 boundary: the Sway activity's Start is disabled on an ordinary shell
 computer, which is not a kgpu display machine, until slice 8.
+
+## Slice 7 Tasks 4 and 5: the Freeciv spec on the published geometry (2026-12-03)
+
+Tree `0a620f2a41` plus the commits named here; the partial `shell`
+image of the Task 3 section, rebuilt with the same package list. One
+run at a time, one worker. Logs: `.scratch/s7t45/`; retained evidence:
+`.context/s7t45/`.
+
+**The darker band is Freeciv's art (Task 5).** The gui-sdl2 "human"
+theme's `intro.png` (640 x 480) is darker by a factor of 0.80 in its
+middle third (x 212 to 429) from row 220 down, and in a strip at rows
+60 to 100. `draw_intro_gfx` (`client/gui-sdl2/gui_tilespec.c`) scales
+it to the mode, which puts the band at the mode's middle third. The
+slice 6 screenshots on all three engines match the asset's red channel
+within 4 at every sampled point, so neither SDL's renderer, kandelo-gl,
+the executor nor the presenter's scaling adds it. The main-menu case
+now samples the sink canvas at the band's edges and in an undarkened
+row and requires the asset's values within 6 (`b3ea8994ae`): 1/1 on
+each engine, every sample exact.
+
+**Aims (Task 4).** Every aim, clip and offset is measured from the
+mode's client rectangle (`modeBox` over `data-kms-geometry`), clicks go
+through `canvasPosition`, and `nativePosition` aims at a mode pixel's
+centre (`f83a6e0921`). The canvas-fit case no longer requires the canvas
+to have the mode's 16:9 aspect (J12). Two spec defects that the old aim
+hid were fixed: the relaunch passed `freeciv-play MODE` to
+`kandelo-page-terminal` as two arguments, which prints its usage
+(`961f52e1db`), and the relaunched launcher runs in its own tab, not
+TTY1 (`b6ebe3c56a`).
+
+| Run | Before (`0a620f2a41`) | After |
+|---|---|---|
+| Firefox, whole spec | 1 pass / 2 fail / 33 skip | 3 pass / 33 skip |
+| WebKit, whole spec | (slice 6 Task 9: 1 / 2 / 33) | 3 pass / 33 skip |
+| Chromium, whole spec | (slice 6 Task 9: 7 pass / 29 fail) | 12 / 24 after the aim; 14 / 22 after the relaunch fix; the tab fix then passed 3 of 6 relaunching cases rerun (below) |
+
+The Chromium failures left, by cause:
+
+- **Freeciv ignores a click in its first second (open).** "fresh
+  profile uses CSS resolution" and "quitting returns focus" (the second
+  client) click right after the first frame. With
+  `SDL_EVENT_LOGGING=2`, SDL delivers `SDL_MOUSEBUTTONDOWN`/`UP` on
+  Options with the right window and coordinates about 0.5 s after
+  `SDL_WINDOWEVENT_SHOWN`; Freeciv neither opens Options nor redraws.
+  The same click 6 s later opens it, and the kernel input records of a
+  lost and a working click are identical. Which Freeciv state drops it
+  is not yet known, nor whether the old stack did the same.
+- **Cursor-plane probes (open, J12 retargets).** "cursor pixels and
+  menu targets stay aligned" isolates the cursor by hiding the sink
+  canvas, which on kgpu also hides the composited cursor; "pointer
+  capture beyond display edges", "cursor rendering reuses the scene
+  texture" and "game cursor and unit panel" read the kernel worker's
+  cursor canvas and WebGL, which a kgpu display machine does not use.
+- **"quit an active game" at 1x** failed once after the tab fix ("rules
+  the" never printed after the Start click); it passed at 2x. Not
+  separated from the first-second click family.
+- **The network session's ICE pair** (first Chromium run): the browser
+  chose a non-loopback pair, as in slice 6 Task 9; it passed in the
+  second run. No kgpu code is on that path.
