@@ -317,3 +317,29 @@ after the program, and the case passes. One Firefox smoke run's Freeciv
 case timed out switching to a shell computer from the Library (the
 computer never changed in 240 s); the next two runs passed, and the
 cause was not found.
+
+## Slice 7 Task 3: the desktops on kgpu display machines (2026-12-03)
+
+Tree `820f014196` plus docs, partial `shell` image `4780e160…` (packages:
+modeset sdl2-demo freeciv-browser-bundle scummvm-static scummvm
+game-import fbdoom curl unzip python-browser-bundle sysklogd cage sway
+swaybg foot sfwbar desktop-data bibata-cursor-theme), not the canonical
+products. One run at a time, one worker. Logs: `.context/s7t3d/`.
+
+| Check | Firefox | WebKit | Chromium |
+|---|---|---|---|
+| `kgpu-desktop.spec.ts` reset case | 3/3 | 1/1 | 1/1 |
+| `freeciv_in_sway`, `tiled_sdl_client_resizes` | 3/3 each | 1/1 each | 1/1 each |
+| `kgpu-desktop`, `kandelo-cage`, `kandelo-sway`, `kandelo-sfwbar` specs | (earlier rounds) | 16 pass, 1 skip | 16 pass, 1 skip |
+| `playwright.canonical-shared-desktop.config.ts` | 5 pass / 3 fail | 5 / 3 | 5 / 3 |
+| `playwright.shell-shared-desktop.config.ts` | 1 pass / 1 fail | – | – |
+
+The skip is labwc, retired from the gallery. The canonical config's
+three failures are the same on every engine:
+`shared-desktop-startup.spec.ts` needs the canonical `shell.vfs.zst`
+(not built here); both `shared-desktop-lifecycle.check.ts` cases expect
+two images in the desktop's memory group after the compositor exits and
+find one (one process); on Firefox the 120-cycle case first lost a typed
+command at cycle 4. The shell config's failure is the app's documented
+boundary: the Sway activity's Start is disabled on an ordinary shell
+computer, which is not a kgpu display machine, until slice 8.

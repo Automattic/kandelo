@@ -7545,14 +7545,25 @@ renderer. Like the `cage` machine they are kgpu display machines, so a sway
 started again from the machine's shell on the pixman renderer still reaches
 the sink canvas, as CPU scanout. wlroots learns of a lost context through
 `glGetGraphicsResetStatusKHR` and emits its renderer-lost event, on which
-sway makes a new renderer (ruling J5); the browser recovery case is not yet
-written (slice 7 Task 3 report). SFWBar draws through GTK's `wl_shm` path
-and makes no GL call. `apps/browser-demos/test/kandelo-sway.spec.ts` gates
-the GLES2 renderer, swaybar, workspaces, tiling, swaynag's exit button and
-that restart; `apps/browser-demos/test/kgpu-desktop.spec.ts` gates the
-display machine (the presenter, aims through the published KMS geometry,
-SFWBar's absence of GL, and the GPU worker's retirement at a switch), and
-`host/test/kgpu-desktop.test.ts` the GLES2 path on Node.
+sway makes a new renderer (ruling J5); a context create made while the
+device restarts waits for the new executor, within the kernel's bound
+("Loss, status and restart"). SFWBar draws through GTK's `wl_shm` path
+and makes no GL call. SDL2 clients started from sway are sway's children
+in its memory group and draw through kandelo-gl: Freeciv asks for a fixed
+640x480 window, so sway floats it, and ScummVM's resizable window is
+tiled and redrawn at each new tile size. A client takes sway's configure
+only when its event loop runs, and a hidden one gets no frame callbacks,
+so it resizes once it is shown. Sway's IPC `geometry` is the view's
+natural size, fixed when it maps (sway 1.12 `desktop/xdg_shell.c`), not
+its committed size, so the gate reads the picture.
+`apps/browser-demos/test/kandelo-sway.spec.ts` gates the GLES2 renderer,
+swaybar, workspaces, tiling, swaynag's exit button and that restart;
+`apps/browser-demos/test/kgpu-desktop.spec.ts` gates the display machine
+(the presenter, aims through the published KMS geometry, recovery after a
+GPU reset, Freeciv floating in sway and taking an aimed click, ScummVM
+redrawn at a halved tile, SFWBar's absence of GL, and the GPU worker's
+retirement at a switch), and `host/test/kgpu-desktop.test.ts` the GLES2
+path on Node.
 
 ## Wayland compositor (`wlcompositor`, `wlterm`)
 
