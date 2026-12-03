@@ -112,7 +112,12 @@ test('desktops survive twelve same-page replacements and exact guest retirement'
         await graphics(page); await typePhysicalText(page, profile === 'cage' ? 'exit\n' : 'swaymsg exit\n', { delay: 40 });
         await expect.poll(async () => Number(await page.locator('.kmachine-primary .kmodeset-surface').getAttribute('data-kms-owner-pid')), { timeout: 60_000 }).toBe(0);
         await footCount(page, 0);
-        await expect.poll(async () => { after = await group(page); latest.after = after; save(); return { objects: Number(after['backing.sharedObjects']), observers: Number(after['backing.nativeObservers']), quarantined: Number(after['backing.quarantinedReplicas']), images: Number(after['backing.images']) }; }, { timeout: 60_000 }).toEqual({ objects: 0, observers: 0, quarantined: 0, images: 2 });
+        // One image stays: syslogd, which init starts in the machine's group
+        // at boot. Before the desktops became kgpu display machines the
+        // login shell that ran the compositor stayed too (two images); now
+        // the compositor replaces that shell (exec) and the shell after it
+        // is ordinary (slice 7 Task 3e, U2: .context/s7t3e/u2/).
+        await expect.poll(async () => { after = await group(page); latest.after = after; save(); return { objects: Number(after['backing.sharedObjects']), observers: Number(after['backing.nativeObservers']), quarantined: Number(after['backing.quarantinedReplicas']), images: Number(after['backing.images']), processes: Number(after['admission.processes']) }; }, { timeout: 60_000 }).toEqual({ objects: 0, observers: 0, quarantined: 0, images: 1, processes: 1 });
       }
       expect(await memoryBoundaryRealmId(page)).toBe(realm);
       expect(await memoryBoundaryFailures(page)).toEqual([]); expect(failures).toEqual([]);
@@ -173,7 +178,8 @@ test('Sway sustains 120 terminal fork/exec/resize/input/close cycles in one grou
     await typePhysicalText(page, 'swaymsg exit\n', { delay: 40 });
     await expect.poll(async () => Number(await page.locator('.kmachine-primary .kmodeset-surface').getAttribute('data-kms-owner-pid')), { timeout: 60_000 }).toBe(0);
     await footCount(page, 0);
-    await expect.poll(async () => { const ended = await group(page); return { objects: ended['backing.sharedObjects'], images: ended['backing.images'], observers: ended['backing.nativeObservers'] }; }, { timeout: 60_000 }).toEqual({ objects: '0', images: '2', observers: '0' });
+    // syslogd alone stays in the group (see the replacement test above).
+    await expect.poll(async () => { const ended = await group(page); return { objects: ended['backing.sharedObjects'], images: ended['backing.images'], observers: ended['backing.nativeObservers'], processes: ended['admission.processes'] }; }, { timeout: 60_000 }).toEqual({ objects: '0', images: '1', observers: '0', processes: '1' });
     expect(samples).toHaveLength(120); expect(failures).toEqual([]);
   } finally { save(); await page.screenshot({ path: info.outputPath('last.png'), timeout: 5000 }).catch(() => {}); }
 });
