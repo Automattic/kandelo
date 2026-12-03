@@ -221,6 +221,7 @@
         "location": [
           "same_origin",
           "github",
+          "spacefast",
           "other_https",
           "other"
         ]

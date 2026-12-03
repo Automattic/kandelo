@@ -148,14 +148,19 @@ export function templateValue(productId: string | null | undefined): string | un
   return valueAllowed("pattern:id", productId) ? productId : "custom";
 }
 
-/** Where a custom root image came from, never its address. */
-export function customImageLocation(vfsUrl: string, pageOrigin: string): "same_origin" | "github" | "other_https" | "other" {
+/**
+ * Where a custom root image came from, never its address. GitHub covers
+ * repositories, raw files, gists and Pages; Spacefast covers Spaces served
+ * under spacefast.com.
+ */
+export function customImageLocation(vfsUrl: string, pageOrigin: string): "same_origin" | "github" | "spacefast" | "other_https" | "other" {
   let url: URL;
   try { url = new URL(vfsUrl, pageOrigin); } catch { return "other"; }
   if (url.origin === pageOrigin) return "same_origin";
   const host = url.hostname.toLowerCase();
   if (host === "github.com" || host.endsWith(".github.com") || host === "raw.githubusercontent.com" ||
       host.endsWith(".githubusercontent.com") || host.endsWith(".github.io")) return "github";
+  if (host === "spacefast.com" || host.endsWith(".spacefast.com")) return "spacefast";
   return url.protocol === "https:" ? "other_https" : "other";
 }
 

@@ -72,6 +72,10 @@ test("templates and custom image locations never carry an address", () => {
   assert.equal(customImageLocation("/images/mine.vfs.zst", origin), "same_origin");
   assert.equal(customImageLocation("https://raw.githubusercontent.com/me/repo/main/a.vfs", origin), "github");
   assert.equal(customImageLocation("https://me.github.io/a.vfs", origin), "github");
+  assert.equal(customImageLocation("https://gist.github.com/me/0123abcd/raw/a.vfs", origin), "github");
+  assert.equal(customImageLocation("https://gist.githubusercontent.com/me/0123abcd/raw/a.vfs", origin), "github");
+  assert.equal(customImageLocation("https://my-images.spacefast.com/a.vfs", origin), "spacefast");
+  assert.equal(customImageLocation("https://spacefast.com.evil.example/a.vfs", origin), "other_https");
   assert.equal(customImageLocation("https://cdn.example.net/a.vfs", origin), "other_https");
   assert.equal(customImageLocation("http://cdn.example.net/a.vfs", origin), "other");
 });

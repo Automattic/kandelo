@@ -167,7 +167,7 @@ Where to run them:
 | `page.end` | The page was hidden or closed. Counted once per load. | `visible`: `<1m`, `1-5m`, `5-30m`, `30m-2h`, `2h+`<br>`computers_started`: `0`, `1`, `2-5`, `6-20`, `21+` |
 | `computer.created` | A new computer was added to the library. Its template is the built-in product it was made from, or custom. | `source`: `page_load`, `library`, `webmcp`<br>`template`: a built-in ID, or `custom`<br>`retention`: `temporary`, `saved` |
 | `computer.mount` | One mount kind in a newly created computer's boot descriptor, counted once per kind. | `kind`: `image`, `package-layer`, `inline-overlay`, `remote-overlay`, `scratch`, `opfs`, `lazy-http`, `archive`, `git`, `cas`, `encrypted`, `device`<br>`root`: `built_in`, `custom`<br>pair `kind+root` |
-| `computer.custom_image` | A computer was created from a root image that is not a built-in template. | `location`: `same_origin`, `github`, `other_https`, `other` |
+| `computer.custom_image` | A computer was created from a root image that is not a built-in template. | `location`: `same_origin`, `github`, `spacefast`, `other_https`, `other` |
 | `computer.kept` | A temporary computer was kept as a saved computer. | `template`: a built-in ID, or `custom` |
 | `computer.opened` | A computer already in the library was booted again. | `template`: a built-in ID, or `custom`<br>`retention`: `temporary`, `saved`<br>`idle`: `same-day`, `1-7d`, `8-30d`, `31-90d`, `90d+` |
 | `computer.deleted` | A computer was deleted from the library. | `retention`: `temporary`, `saved`<br>`age`: `same-day`, `1-7d`, `8-30d`, `31-90d`, `90d+` |
