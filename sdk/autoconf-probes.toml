@@ -1,0 +1,95 @@
+# Packages whose configure run-tests `xtask autoconf-probes` measures on
+# Kandelo to produce the generated block in sdk/config.site.
+#
+# A package belongs here when its configure script has run-tests (programs
+# configure compiles and runs to learn target behavior) that sdk/config.site
+# should answer for every package. `args` are the configure options the
+# package's build script passes, less any that need a dependency the
+# measurement does not stage; they decide which tests run, not their answers.
+# See docs/sdk-guide.md ("Run-test answers are measured").
+#
+# Not listed: nano (its configure stops without ncurses, which this tool does
+# not stage) and packages whose configure scripts have no run-tests (bc,
+# gperf, gettext's top-level script).
+
+[[package]]
+name = "coreutils"
+args = ["--disable-nls", "--without-selinux", "--without-gmp", "--disable-acl", "--disable-xattr", "--enable-single-binary=symlinks"]
+
+[[package]]
+name = "bash"
+args = ["--without-bash-malloc", "--enable-readline", "--enable-history", "--disable-nls", "--disable-mem-scramble", "--disable-net-redirections"]
+
+[[package]]
+name = "bison"
+args = ["--disable-nls", "--disable-yacc"]
+
+[[package]]
+name = "diffutils"
+args = ["--disable-nls"]
+
+[[package]]
+name = "file"
+args = ["--disable-nls", "--enable-static", "--disable-shared", "--disable-libseccomp"]
+
+[[package]]
+name = "findutils"
+args = ["--disable-nls", "--without-selinux"]
+
+[[package]]
+name = "gawk"
+args = ["--disable-nls", "--disable-extensions", "--without-readline", "--without-mpfr"]
+
+[[package]]
+name = "grep"
+args = ["--disable-nls"]
+
+[[package]]
+name = "gzip"
+args = ["--disable-nls"]
+
+[[package]]
+name = "libiconv"
+args = ["--disable-shared", "--enable-static", "--disable-nls"]
+
+[[package]]
+name = "m4"
+args = ["--disable-nls"]
+
+[[package]]
+name = "make"
+args = ["--disable-nls", "--disable-load"]
+
+[[package]]
+name = "patch"
+args = ["--disable-nls"]
+
+[[package]]
+name = "sed"
+args = ["--disable-nls"]
+
+[[package]]
+name = "tar"
+args = ["--disable-nls", "--without-selinux", "--without-posix-acls", "--with-xattrs=no"]
+
+[[package]]
+name = "texinfo"
+args = ["--disable-perl-xs", "--disable-nls"]
+
+[[package]]
+name = "wget"
+args = ["--disable-nls", "--disable-iri", "--without-metalink", "--disable-pcre", "--disable-pcre2", "--without-libuuid", "--without-libpsl", "--without-ssl", "--without-zlib"]
+
+# Variables whose test changed between the gnulib versions these packages
+# carry, so packages measure them differently on the same Kandelo and no one
+# answer in config.site is right for all of them. They stay out of the
+# generated block; `xtask autoconf-probes` fails on any other disagreement,
+# and on an entry here that no longer disagrees.
+
+[[version_dependent]]
+name = "gl_cv_func_getcwd_path_max"
+reason = "Newer gnulib (coreutils, findutils, wget) gives the deep-directory test 5 seconds; Kandelo's deep-path operations take longer, though getcwd's answers are correct, which older gnulib (bison, m4, tar) without the limit confirms."
+
+[[version_dependent]]
+name = "gl_cv_func_printf_directive_lc"
+reason = "Older gnulib (gzip) expects %lc with a NUL wide character to print nothing; newer gnulib (coreutils) expects the NUL to be written, as C23 clarified and as Kandelo does."

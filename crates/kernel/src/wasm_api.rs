@@ -12474,6 +12474,11 @@ pub fn kernel_utimensat(
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     // WHY: a null path with length zero is the futimens form of utimensat.
     // Rust still requires raw slice pointers to be non-null when empty.
+    if path_ptr.is_null() && path_len == 0 {
+        if let Err(e) = syscalls::check_utimensat_null_path(dirfd) {
+            return -(e as i32);
+        }
+    }
     let path = if path_len == 0 {
         &[]
     } else if path_ptr.is_null() {
@@ -12663,6 +12668,13 @@ pub fn kernel_getresgid(
 /// getgroups — get supplementary group IDs.
 /// Returns count on success, negative errno on error.
 fn validate_getgroups_destination(size: u32, list_ptr: *mut u32) -> Result<(), Errno> {
+    // A negative int size is EINVAL (POSIX: smaller than the number of
+    // groups) whatever the destination; runtime-core's sys_getgroups owns
+    // the same rule. Checking it first keeps a NULL list from turning the
+    // answer into EFAULT.
+    if (size as i32) < 0 {
+        return Err(Errno::EINVAL);
+    }
     if size > 0 && list_ptr.is_null() {
         return Err(Errno::EFAULT);
     }

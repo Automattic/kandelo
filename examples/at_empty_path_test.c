@@ -1,13 +1,11 @@
 /*
  * Empty-path behavior of the *at() calls, through musl and the kernel.
  *
- * An empty name is ENOENT before dirfd is examined, so a descriptor for a
- * regular file reports ENOENT rather than ENOTDIR. readlinkat() is the
- * exception: since Linux 2.6.39 an empty path names the object dirfd refers
- * to, and one that is not a symlink is ENOENT. gnulib's
- * fchmodat(AT_SYMLINK_NOFOLLOW) emulation, which GNU `chmod -R` reaches for
- * every file, opens the file O_PATH|O_NOFOLLOW and probes it with
- * readlinkat(fd, ""); ENOTDIR there made it fail every regular file.
+ * POSIX makes an empty path ENOENT. When dirfd is a regular file or is not
+ * open, ENOTDIR or EBADF would also describe the call; Kandelo reports the
+ * empty name. gnulib's fchmodat(AT_SYMLINK_NOFOLLOW) emulation, which GNU
+ * `chmod -R` used for every file, opens the file O_PATH|O_NOFOLLOW and probes
+ * it with readlinkat(fd, ""); ENOTDIR there made it fail every regular file.
  */
 #define _GNU_SOURCE
 
@@ -62,7 +60,7 @@ int main(void)
     errno = 0;
     expect_errno(readlinkat(AT_FDCWD, "", buf, sizeof buf), ENOENT, "readlinkat(AT_FDCWD, \"\")");
     errno = 0;
-    expect_errno(readlinkat(9999, "", buf, sizeof buf), EBADF, "readlinkat(bad fd, \"\")");
+    expect_errno(readlinkat(9999, "", buf, sizeof buf), ENOENT, "readlinkat(closed fd, \"\")");
 
     /* A non-empty relative name still needs a directory descriptor. */
     errno = 0;

@@ -6,7 +6,7 @@ import { runCentralizedProgram } from "./centralized-test-helper";
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
 describe("*at() empty path guest ABI", () => {
-  it("reports ENOENT for an empty name and lets readlinkat name dirfd", async () => {
+  it("reports ENOENT for an empty name whatever dirfd is", async () => {
     const result = await runCentralizedProgram({
       programPath: join(repoRoot, "examples/at_empty_path_test.wasm"),
       argv: ["at-empty-path-test"],

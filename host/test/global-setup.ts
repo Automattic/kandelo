@@ -165,6 +165,7 @@ const TEST_PROGRAMS = [
   "fstatat_empty_path_test.c",
   "at_empty_path_test.c",
   "fchmodat_gnulib_probe_test.c",
+  "posix_edge_errnos_test.c",
   "pthread_channel_reuse_test.c",
   "wait_lifecycle_test.c",
   "orphan_reparent_test.c",

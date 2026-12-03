@@ -9719,6 +9719,14 @@ pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32,
         F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK => {
             let entry = proc.fd_table.get(fd)?;
             let ofd_ref = entry.ofd_ref;
+            // POSIX: EINVAL when the minimum is negative or not below
+            // {OPEN_MAX}, which for a process is its RLIMIT_NOFILE soft
+            // limit (sysconf(_SC_OPEN_MAX) reports the same value). EMFILE
+            // is only for "no free descriptor at or above a valid minimum".
+            let min_fd = arg as i32;
+            if min_fd < 0 || min_fd as usize >= proc.fd_table.max_fds() {
+                return Err(Errno::EINVAL);
+            }
 
             proc.ofd_table.inc_ref(ofd_ref.0);
 
@@ -10479,8 +10487,29 @@ fn tmpfs_rmdir(resolved: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
+/// POSIX: `rmdir` fails when the path's final component (trailing slashes
+/// ignored) is dot or dot-dot. Dot is EINVAL. Dot-dot names the parent, which
+/// is not empty (it holds the directory the path came through), so it is
+/// ENOTEMPTY. The root is in use by the system: EBUSY. Path resolution
+/// normalizes these components away, so the raw path is checked once the rest
+/// has resolved; a missing prefix still reports its own error first.
+fn check_rmdir_final_component(path: &[u8]) -> Result<(), Errno> {
+    let end = path.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1);
+    let trimmed = &path[..end];
+    if trimmed.is_empty() {
+        return Err(Errno::EBUSY);
+    }
+    let last = trimmed.rsplit(|&b| b == b'/').next().unwrap_or(trimmed);
+    match last {
+        b"." => Err(Errno::EINVAL),
+        b".." => Err(Errno::ENOTEMPTY),
+        _ => Ok(()),
+    }
+}
+
 pub fn sys_rmdir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     let resolution = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
+    check_rmdir_final_component(path)?;
     let resolved = resolution.path.as_slice();
     if crate::tmpfs::claims_path(resolved) {
         check_may_delete(proc, host, resolved)?;
@@ -12754,6 +12783,18 @@ fn resolve_file_time(seconds: i64, nanos: i64, current: (u64, u32), now: (u64, u
 }
 
 /// Set file timestamps. Delegates to host.
+/// `utimensat(dirfd, NULL, ...)` is the futimens form: it names `dirfd`
+/// itself. musl implements `futimens(fd, ...)` this way, so
+/// `futimens(AT_FDCWD, ...)` arrives as `(AT_FDCWD, NULL)`. POSIX gives
+/// futimens on a value that is not an open descriptor EBADF. An empty,
+/// non-NULL path is a different call, and POSIX makes it ENOENT.
+pub fn check_utimensat_null_path(dirfd: i32) -> Result<(), Errno> {
+    if dirfd == wasm_posix_shared::flags::AT_FDCWD {
+        return Err(Errno::EBADF);
+    }
+    Ok(())
+}
+
 pub fn sys_utimensat(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -19219,12 +19260,13 @@ fn directory_description_path(ofd: &crate::ofd::OpenFileDesc) -> Result<crate::o
 /// Absolute paths ignore `dirfd`; relative paths use either cwd or the
 /// canonical path captured by the directory OFD.
 ///
-/// An empty path names nothing and is ENOENT before `dirfd` is examined, as
-/// Linux rejects an empty name before it looks up the descriptor. Checking
-/// `dirfd` first turned `(fd of a regular file, "")` into ENOTDIR, which
-/// callers probing for empty-path support (gnulib's `fchmodat`) took as a
-/// hard failure. Calls whose contract gives an empty path a meaning
-/// (`readlinkat`, `AT_EMPTY_PATH`) handle it before calling this.
+/// POSIX makes an empty path ENOENT. When `dirfd` is also not a directory,
+/// both ENOENT and ENOTDIR describe the call and POSIX lets either be
+/// reported; the empty name is checked first, so the answer describes the
+/// path itself whatever `dirfd` is. Checking `dirfd` first had turned
+/// `readlinkat(fd of a regular file, "")` into ENOTDIR, which gnulib's
+/// `fchmodat` emulation took as a hard failure on every file. `AT_EMPTY_PATH`
+/// callers, which give an empty path a meaning, handle it before this.
 fn resolve_at_path(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -19608,6 +19650,7 @@ pub fn sys_unlinkat(
     // fallback but a lookup in a filesystem that does not contain the file.
     if flags & AT_REMOVEDIR != 0 {
         // Mirrors `sys_rmdir`.
+        check_rmdir_final_component(path)?;
         if crate::tmpfs::claims_path(resolved) {
             check_may_delete(proc, host, resolved)?;
             return tmpfs_rmdir(resolved);
@@ -23913,16 +23956,6 @@ pub fn sys_readlinkat(
     path: &[u8],
     buf: &mut [u8],
 ) -> Result<usize, Errno> {
-    // Since Linux 2.6.39 an empty path names the object `dirfd` refers to
-    // (the cwd for AT_FDCWD), and an object that is not a symlink is ENOENT.
-    // Every object a Kandelo descriptor can hold is a non-symlink, so the
-    // answer for a valid descriptor is ENOENT.
-    if path.is_empty() {
-        if dirfd != wasm_posix_shared::flags::AT_FDCWD {
-            proc.fd_table.get(dirfd)?;
-        }
-        return Err(Errno::ENOENT);
-    }
     let resolved = resolve_at_path(proc, host, dirfd, path, PathResolveOptions::NOFOLLOW)?.path;
 
     // Procfs symlinks — /proc/self, /proc/self/fd/N, /proc/self/cwd, etc.
@@ -24453,8 +24486,9 @@ pub fn sys_getresgid(proc: &Process) -> (u32, u32, u32) {
 pub fn sys_getgroups(proc: &Process, size: u32) -> Result<&[u32], Errno> {
     // POSIX: EINVAL only when a nonzero size is smaller than the number of
     // groups. A larger buffer is always enough; NGROUPS_MAX bounds the count,
-    // not the caller's buffer.
-    if size != 0 && (size as usize) < proc.supplementary_groups().len() {
+    // not the caller's buffer. `gidsetsize` is an `int`, so a negative size
+    // (which arrives here as a large unsigned value) is smaller than any count.
+    if (size as i32) < 0 || (size != 0 && (size as usize) < proc.supplementary_groups().len()) {
         return Err(Errno::EINVAL);
     }
     Ok(proc.supplementary_groups())
@@ -28453,11 +28487,15 @@ mod tests {
             sys_getgroups(&proc, ordered.len() as u32 - 1),
             Err(Errno::EINVAL),
         );
-        // A buffer larger than NGROUPS_MAX is valid, as on Linux.
+        // A buffer larger than NGROUPS_MAX is valid: POSIX only rejects a
+        // nonzero size smaller than the number of groups.
         assert_eq!(
             sys_getgroups(&proc, crate::credentials::NGROUPS_MAX as u32 + 32),
             Ok(ordered.as_slice()),
         );
+        // A negative int size is smaller than any count, so POSIX makes it
+        // EINVAL (gnulib's getgroups probe passes -1).
+        assert_eq!(sys_getgroups(&proc, -1i32 as u32), Err(Errno::EINVAL));
 
         assert_eq!(proc.seteuid(1000), Ok(()));
         let before = proc.credentials().clone();
@@ -29171,6 +29209,46 @@ mod tests {
         // F_DUPFD with arg=10 should return fd >= 10.
         let new_fd = sys_fcntl(&mut proc, fd, F_DUPFD, 10).unwrap();
         assert!(new_fd >= 10);
+    }
+
+    #[test]
+    fn test_fcntl_dupfd_rejects_minimum_outside_descriptor_range() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/tmp/dupfd-range", O_RDWR, 0o644).unwrap();
+        let limit = proc.fd_table.max_fds() as u32;
+        for cmd in [F_DUPFD, F_DUPFD_CLOEXEC, F_DUPFD_CLOFORK] {
+            // A negative minimum arrives as a large unsigned argument.
+            assert_eq!(sys_fcntl(&mut proc, fd, cmd, -1i32 as u32), Err(Errno::EINVAL));
+            assert_eq!(sys_fcntl(&mut proc, fd, cmd, limit), Err(Errno::EINVAL));
+            assert_eq!(sys_fcntl(&mut proc, fd, cmd, i32::MAX as u32), Err(Errno::EINVAL));
+        }
+        // The highest valid minimum still succeeds, and a bad fd stays EBADF.
+        assert_eq!(sys_fcntl(&mut proc, fd, F_DUPFD, limit - 1), Ok(limit as i32 - 1));
+        assert_eq!(sys_fcntl(&mut proc, 9999, F_DUPFD, u32::MAX), Err(Errno::EBADF));
+    }
+
+    #[test]
+    fn test_rmdir_rejects_dot_dotdot_and_root_final_components() {
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        sys_mkdir(&mut proc, &mut host, b"/tmp/rmdir-dot", 0o755).unwrap();
+        sys_mkdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child", 0o755).unwrap();
+        for path in [&b"/tmp/rmdir-dot/."[..], b"/tmp/rmdir-dot/./", b"/tmp/rmdir-dot/child/.//"] {
+            assert_eq!(sys_rmdir(&mut proc, &mut host, path), Err(Errno::EINVAL));
+        }
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child/.."), Err(Errno::ENOTEMPTY));
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/"), Err(Errno::EBUSY));
+        assert_eq!(
+            sys_unlinkat(&mut proc, &mut host, wasm_posix_shared::flags::AT_FDCWD, b"/tmp/rmdir-dot/./", wasm_posix_shared::flags::AT_REMOVEDIR),
+            Err(Errno::EINVAL)
+        );
+        // A missing prefix still reports the lookup failure first.
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-missing/."), Err(Errno::ENOENT));
+        // Nothing was removed, and a plain path still works.
+        assert!(sys_stat(&mut proc, &mut host, b"/tmp/rmdir-dot/child").is_ok());
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child/"), Ok(()));
     }
 
     #[test]
@@ -44307,29 +44385,10 @@ mod tests {
 
     #[test]
     fn test_at_calls_reject_empty_path_before_dirfd_type() {
-        // Linux rejects an empty name with ENOENT before looking at dirfd, so
-        // a non-directory or even a closed dirfd still reports ENOENT. Only
-        // calls that accept an empty path (readlinkat, AT_EMPTY_PATH) differ.
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        host.set_file_with_owner(b"/tmp/file", 0, 0, 0o644, b"data");
-        let file_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_RDONLY, 0).unwrap();
-        let dir_fd = open_dir_fd(&mut proc, &mut host, b"/tmp");
-        for dirfd in [file_fd, dir_fd, 9999] {
-            assert_eq!(sys_fchmodat(&mut proc, &mut host, dirfd, b"", 0o600, 0), Err(Errno::ENOENT), "fchmodat dirfd={dirfd}");
-            assert_eq!(sys_faccessat(&mut proc, &mut host, dirfd, b"", 0, 0), Err(Errno::ENOENT), "faccessat dirfd={dirfd}");
-            assert!(matches!(sys_openat(&mut proc, &mut host, dirfd, b"", O_RDONLY, 0), Err(Errno::ENOENT)), "openat dirfd={dirfd}");
-        }
-        // A non-empty relative name still needs a directory dirfd.
-        assert_eq!(sys_fchmodat(&mut proc, &mut host, file_fd, b"name", 0o600, 0), Err(Errno::ENOTDIR));
-    }
-
-    #[test]
-    fn test_readlinkat_empty_path_names_dirfd_object() {
-        // Since Linux 2.6.39, readlinkat with an empty path acts on the object
-        // dirfd refers to; one that is not a symlink is ENOENT. gnulib's
-        // fchmodat(AT_SYMLINK_NOFOLLOW) relies on this for every file GNU
-        // `chmod -R` changes.
+        // POSIX makes an empty path ENOENT. With a non-directory or closed
+        // dirfd, ENOTDIR or EBADF would also describe the call; Kandelo
+        // reports the empty name. gnulib's fchmodat emulation probes files
+        // with readlinkat(fd, "") and treated ENOTDIR as a failure.
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         host.set_file_with_owner(b"/tmp/file", 0, 0, 0o644, b"data");
@@ -44337,10 +44396,15 @@ mod tests {
         let file_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_RDONLY, 0).unwrap();
         let path_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_PATH | O_NOFOLLOW, 0).unwrap();
         let dir_fd = open_dir_fd(&mut proc, &mut host, b"/tmp");
-        for dirfd in [file_fd, path_fd, dir_fd, AT_FDCWD] {
-            assert_eq!(sys_readlinkat(&mut proc, &mut host, dirfd, b"", &mut buf), Err(Errno::ENOENT), "dirfd={dirfd}");
+        for dirfd in [file_fd, path_fd, dir_fd, AT_FDCWD, 9999] {
+            assert_eq!(sys_fchmodat(&mut proc, &mut host, dirfd, b"", 0o600, 0), Err(Errno::ENOENT), "fchmodat dirfd={dirfd}");
+            assert_eq!(sys_faccessat(&mut proc, &mut host, dirfd, b"", 0, 0), Err(Errno::ENOENT), "faccessat dirfd={dirfd}");
+            assert!(matches!(sys_openat(&mut proc, &mut host, dirfd, b"", O_RDONLY, 0), Err(Errno::ENOENT)), "openat dirfd={dirfd}");
+            assert_eq!(sys_readlinkat(&mut proc, &mut host, dirfd, b"", &mut buf), Err(Errno::ENOENT), "readlinkat dirfd={dirfd}");
         }
-        assert_eq!(sys_readlinkat(&mut proc, &mut host, 9999, b"", &mut buf), Err(Errno::EBADF));
+        // A non-empty relative name still needs a directory dirfd.
+        assert_eq!(sys_fchmodat(&mut proc, &mut host, file_fd, b"name", 0o600, 0), Err(Errno::ENOTDIR));
+        assert_eq!(sys_readlinkat(&mut proc, &mut host, file_fd, b"name", &mut buf), Err(Errno::ENOTDIR));
     }
 
     #[test]

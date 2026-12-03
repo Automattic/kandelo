@@ -107,7 +107,6 @@ export ac_cv_func_fnmatch=yes
 export ac_cv_func_basename=yes
 export ac_cv_func_connect=yes
 export ac_cv_func_gethostname=yes
-export ac_cv_func_gettimeofday=yes
 export ac_cv_func_poll=yes
 export ac_cv_func_select=yes
 export ac_cv_func_socket=yes
