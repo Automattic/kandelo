@@ -254,3 +254,64 @@ test("an unbuilt collector refuses to count", { timeout: 120000 }, async t => {
   assert.equal(await post({ body: batch([{ name: "preview.navigated" }]), expectUnavailable: true }), 503);
   assert.deepEqual(await counters(), {});
 });
+
+/** The SQL blocks under "Useful queries" in the README, each with its leading comment. */
+async function readmeQueries(): Promise<{ title: string; sql: string }[]> {
+  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+  const section = readme.split("\nUseful queries")[1];
+  assert.ok(section, "the README has a Useful queries section");
+  const block = section.split("```sql\n")[1]!.split("\n```")[0]!;
+  return block.split(";").map(chunk => {
+    const lines = chunk.trim().split("\n");
+    const comments = lines.filter(line => line.trim().startsWith("--"));
+    return {
+      title: comments.map(line => line.replace(/^\s*--\s?/, "")).join(" "),
+      sql: lines.filter(line => !line.trim().startsWith("--")).join("\n").trim(),
+    };
+  }).filter(query => query.sql);
+}
+
+test("the README's queries answer from counters the collector stored", { timeout: 120000 }, async t => {
+  const { sql, post } = await fixture(t, "mysqli");
+  assert.equal(await post({ body: batch([
+    { name: "visit", props: { entry: "direct", referrer: "hacker_news" } },
+    { name: "visit", props: { entry: "direct", referrer: "github" } },
+    { name: "visit", props: { entry: "computer", referrer: "github" } },
+    { name: "computer.created", props: { source: "library", template: "shell" } },
+    { name: "computer.created", props: { source: "page_load", template: "custom" } },
+    { name: "boot.completed", props: { template: "shell", duration: "1-5s" } },
+    { name: "boot.failed", props: { template: "shell", stage: "download" } },
+    { name: "activity.launched", props: { activity: "custom", kind: "package" } },
+    { name: "webmcp.tool_called", props: { tool: "run_command", outcome: "ok" } },
+    { name: "webmcp.tool_called", props: { tool: "run_command", outcome: "ENOENT" } },
+    { name: "network.session_created" },
+    { name: "network.join_result", props: { result: "connected", engine: "blink" } },
+  ]) }), 204);
+
+  const queries = await readmeQueries();
+  assert.ok(queries.length >= 9, `found ${queries.length} README queries`);
+  const answers = new Map<string, Record<string, unknown>[]>();
+  for (const query of queries) {
+    assert.ok(query.title, `every README query has a comment: ${query.sql}`);
+    const { results } = await sql.query(query.sql);
+    // Each query is covered by the events above, so an empty answer means
+    // the README names a counter the collector does not store.
+    assert.ok(results.length > 0, `README query returned nothing: ${query.title}`);
+    answers.set(query.title, results.map(row => Object.fromEntries(
+      Object.entries(row).filter(([key]) => key !== "day").map(([key, value]) => [key, String(value)]))));
+  }
+  const answer = (prefix: string) => {
+    const match = [...answers].find(([title]) => title.startsWith(prefix));
+    assert.ok(match, `README query "${prefix}" exists`);
+    return match[1];
+  };
+  assert.deepEqual(answer("Daily totals for one event"), [{ count: "2" }]);
+  assert.deepEqual(answer("Where visitors came from"), [{ referrer: "github", visits: "2" }, { referrer: "hacker_news", visits: "1" }]);
+  assert.deepEqual(answer("Boots that completed and failed"), [{ completed: "1", failed: "1" }]);
+  assert.deepEqual(answer("Failed boots by template"), [{ template: "shell", stage: "download", failures: "1" }]);
+  assert.deepEqual(answer("WebMCP calls per tool"), [{ tool: "run_command", calls: "2", failed: "1" }]);
+  assert.deepEqual(answer("Network sessions created"), [
+    { name: "network.join_result:result", value: "connected", total: "1" },
+    { name: "network.session_created", value: "", total: "1" },
+  ]);
+});
