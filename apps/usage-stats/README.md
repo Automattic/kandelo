@@ -130,17 +130,61 @@ For example, a `computer.created` event with `source=library` and
 `template=shell` increments `computer.created`,
 `computer.created:source = library` and `computer.created:template = shell`.
 
-Useful queries:
+Useful queries. A counter with an empty value is the event's total; the
+others break it down by one property or a declared pair.
 
 ```sql
 -- Daily totals for one event.
 SELECT day, count FROM kandelo_usage_daily
   WHERE name = 'computer.created' AND value = '' ORDER BY day;
 
+-- Every counter for one day, to see what is being recorded.
+SELECT name, value, count FROM kandelo_usage_daily
+  WHERE day = UTC_DATE() ORDER BY name, value;
+
 -- Most-used built-in templates in the last 30 days.
 SELECT value, SUM(count) AS total FROM kandelo_usage_daily
   WHERE name = 'computer.created:template' AND day >= UTC_DATE() - INTERVAL 30 DAY
   GROUP BY value ORDER BY total DESC;
+
+-- Where visitors came from in the last 30 days.
+SELECT value AS referrer, SUM(count) AS visits FROM kandelo_usage_daily
+  WHERE name = 'visit:referrer' AND day >= UTC_DATE() - INTERVAL 30 DAY
+  GROUP BY value ORDER BY visits DESC;
+
+-- Boots that completed and failed each day.
+SELECT day,
+       SUM(IF(name = 'boot.completed', count, 0)) AS completed,
+       SUM(IF(name = 'boot.failed', count, 0)) AS failed
+  FROM kandelo_usage_daily
+  WHERE name IN ('boot.completed', 'boot.failed') AND value = ''
+  GROUP BY day ORDER BY day;
+
+-- Failed boots by template and the stage they reached. Pair values are
+-- "first|second".
+SELECT SUBSTRING_INDEX(value, '|', 1) AS template,
+       SUBSTRING_INDEX(value, '|', -1) AS stage, SUM(count) AS failures
+  FROM kandelo_usage_daily
+  WHERE name = 'boot.failed:template+stage' AND day >= UTC_DATE() - INTERVAL 30 DAY
+  GROUP BY template, stage ORDER BY failures DESC;
+
+-- Activities people try, built-in IDs or custom.
+SELECT value AS activity, SUM(count) AS launches FROM kandelo_usage_daily
+  WHERE name = 'activity.launched:activity' AND day >= UTC_DATE() - INTERVAL 30 DAY
+  GROUP BY value ORDER BY launches DESC;
+
+-- WebMCP calls per tool and how many failed.
+SELECT SUBSTRING_INDEX(value, '|', 1) AS tool, SUM(count) AS calls,
+       SUM(IF(SUBSTRING_INDEX(value, '|', -1) = 'ok', 0, count)) AS failed
+  FROM kandelo_usage_daily
+  WHERE name = 'webmcp.tool_called:tool+outcome' AND day >= UTC_DATE() - INTERVAL 30 DAY
+  GROUP BY tool ORDER BY calls DESC;
+
+-- Network sessions created and join results.
+SELECT name, value, SUM(count) AS total FROM kandelo_usage_daily
+  WHERE name IN ('network.session_created', 'network.join_result:result')
+    AND day >= UTC_DATE() - INTERVAL 30 DAY
+  GROUP BY name, value ORDER BY name, total DESC;
 ```
 
 Where to run them:
