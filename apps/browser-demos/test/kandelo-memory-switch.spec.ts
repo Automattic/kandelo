@@ -120,7 +120,7 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     // ruling H3): the GPU worker's presenter draws it, so the surface
     // controls name kgpu where they named the kernel worker's webgl2-gl.
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
-      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
+      .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
     // Its kernel realm made one GPU worker and has not terminated it, as
     // the probe sees on every engine; the checks after the switch below
     // could therefore fail.
