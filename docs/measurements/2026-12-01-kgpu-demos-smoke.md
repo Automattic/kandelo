@@ -405,8 +405,13 @@ The Chromium failures left, by cause:
 
 ## Slice 7 Task 4b: the open Freeciv families on Chromium (2026-12-03)
 
-Tree `71b9957098` plus `3784264888`; the same partial `shell` image.
-Retained evidence: `.context/s7t4b/`.
+The same partial `shell` image throughout. The first three runs in the
+table below were made on uncommitted intermediate trees between
+`71b9957098` and `3784264888`: the changed cases' bodies match the
+commit, but helpers were still being inserted above them. Only the
+eight in-game cases' run matches `3784264888`'s line numbers. The review
+round at the end of this section reran every changed case on its final
+tree. Retained evidence: `.context/s7t4b/` and `.context/s7t6b/`.
 
 **The early click is Freeciv's startup.** Freeciv builds each page in an
 idle callback (`set_client_page` → `update_queue_add` →
@@ -419,9 +424,10 @@ screen still showed SDL's black modeset frame; Options stayed closed. A
 click sent after the menu was drawn was read at 1673, after the flush at
 1223, and opened Options. The game page has a second stage: its controls
 are drawn but stay hidden to hit testing until `real_menus_update` runs
-in the running state (`client/gui-sdl2/menu.c`), so the 2x
+in the running state (`client/gui-sdl2/menu.c`), so the
 screen-resolution case's click on the in-game Options button was a map
-click in 3 runs of 3. The server's "has connected" and "rules the" lines
+click at 1x and at 2x (`cr-whole-1`, and the 2x case again in two later
+runs). The server's "has connected" and "rules the" lines
 also come before the client's lobby and game page. The cases now wait
 for each page's own pixels: the main menu, the lobby's light panels, and
 the game page's unit panel and the order buttons that the same menu
@@ -430,19 +436,23 @@ update draws. No platform change.
 **Cursor checks (J12).** The cursor is composited into the sink canvas by
 the GPU worker, so the alignment, edge-capture and game-cursor cases read
 the arrow's tip (and the goto cursor's centred ring) from the sink's
-pixels through the published geometry, and the render probe counts the
-GPU worker's `transferToImageBitmap` frames, WebGL2 `texSubImage2D` and
-`createTexture`. Freeciv's cursor is a CPU plane, which the presenter
-redraws at every vblank, so the probe also requires the arrow at the
-sweep's last point. 1x: 248 frames in the sweep, no scene upload, no
-texture created.
+pixels through the published geometry. Freeciv's cursor is a CPU plane,
+which the presenter redraws at every vblank, so a presented frame is not
+a cursor update. The render probe therefore reads the cursor plane's
+rectangle that the presenter draws in each frame (its last `ivec4`
+uniform, `uCursorRect`, before the frame is taken), and requires the
+cursor at 80% of the sweep's 120 motion points, with a median
+motion-to-cursor time of at most 67 ms (four 60 Hz vblanks). It also
+counts `texSubImage2D` scene uploads and `createTexture`. Its frame-gap
+metrics are vblank cadence, not cursor latency, and are named so.
 
-**The mode does not span the pane at 800 x 700.** The display is the
-pane's CSS size at the image's 150% scale, clamped to the connector's
-640 x 480 minimum, so at 800 x 700 the frame is 4:3 and the 960 x 540
-mode is 756 CSS pixels wide. On the old stack the canvas was the mode.
-The alignment case now waits for the display the pane asks for and
-checks that the frame fits the pane (J12).
+**The mode did not span the pane at 800 x 700; fixed in the review
+round.** The display is the pane's CSS size at the image's 150% scale.
+`connectorModeSize` clamped each axis to the connector's 640 x 480
+minimum separately, so an 800 x 567 pane (533 x 378 at 150%) became a
+4:3 640 x 480 display, and the 960 x 540 mode was 756 CSS pixels wide
+with bars on both sides. On the old stack the canvas was the mode. See
+the review round below.
 
 | Run | Result |
 |---|---|
@@ -453,3 +463,44 @@ checks that the frame fits the pane (J12).
 The network session case fails because Chromium selected a candidate
 pair on a non-loopback interface (the host has Wi-Fi, Tailscale and two
 IPv6 interfaces); the game itself connects. No kgpu code is on that path.
+
+### Review round: the Task 4b and Task 6 checks made discriminating
+
+- **The connector mode keeps the pane's aspect.** `connectorModeSize`
+  (`host/src/dri/kms-registry.ts`) now scales a display under the
+  640 x 480 minimum, or over the 3840 x 2160 maximum, uniformly, so the
+  mode keeps the pane's aspect and fills it: the 800 x 567 pane is a
+  676 x 480 display. Only an aspect the range cannot hold at all is still
+  clamped per axis. The same function sizes the old stack's drawing
+  buffer and the Node kernel's preferred mode, which get the same rule.
+  The alignment case again expects the frame at the pane's aspect and the
+  mode spanning the pane along its limiting axis.
+- **The render probe** measures cursor updates (above). A perturbation
+  that holds the drawn cursor still for 500 ms after each move
+  (`KANDELO_FREECIV_PROBE_THROTTLE_MS=500`) fails it: 9 of 120 motions
+  reached (`cr-probe-throttle-1.log`).
+- **The goto ring** is counted only on its circle, 8 to 17 mode pixels
+  from the target, and the four diagonal counts must agree within a
+  factor of 2.5, so Freeciv's goto path and turn label cannot satisfy it.
+  1x: 32, 28, 31, 35; 2x: 32, 28, 33, 35.
+- **The game page** waits for at least three separate gold runs of
+  button size along the order-button row, which plains and desert do not
+  draw.
+- **The SDL2 presets case** paces each Ctrl+L by the editor pane showing
+  the loaded preset, requires each image preset's frame to differ from the
+  previous one's, keeps one audio check (the PCM never stops, so a peak
+  cannot tell presets apart), and, after Escape, reads the terminal
+  history for every load in order after its recompile line. The sound
+  cycle continues from the image cycle's index, so it runs sine,
+  tunnelwisp, chord, fm_bell, noise_sweep.
+- **The modeset resize case** waits for the published frame to equal the
+  pane's device pixels, leaves the pointer lock that the previous drag's
+  click requested, drags at mode pixel (320, 184) through the geometry,
+  and requires dye there and more than at the mirrored point.
+
+| Run (final review tree) | Engine | Result |
+|---|---|---|
+| Changed Freeciv cases (quitting, alignment, fresh profile, edge capture, pointer lock, map navigation, render probe, game cursor, screen resolution, quit an active game), 1x and 2x | Chromium | 18 pass, 2 fail (alignment: a fit check too tight for even alignment), then alignment 1x and 2x pass after the fix |
+| Render probe with the cursor throttled 500 ms | Chromium | fails as required: 9 of 120 motions reached |
+| SDL2 presets | Firefox | pass (3.8 min) |
+| modeset resize | Firefox | pass; dye at the aim 9,463 and 9,580 pixels, at the mirror 0 |

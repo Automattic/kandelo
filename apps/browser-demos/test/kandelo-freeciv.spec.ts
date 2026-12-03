@@ -254,20 +254,37 @@ async function waitForLobby(page: Page) {
 // real_menus_update runs in the running state (menu.c), so a click on the
 // top-left Options button before then is a map click. The same update
 // draws the focused unit's gold order buttons centred at the bottom, so
-// those painted are the signal that the page's controls are live.
+// those painted are the signal that the page's controls are live. Plains
+// and desert have the same warm colour, so the signal is the buttons'
+// shape: at least three separate gold runs of button size along the row,
+// where terrain gives one long run or scattered pixels.
 async function waitForGamePage(page: Page) {
   await waitForPanel(page, 60, 80, false);
   const unitPanel = await nativePosition(page, -30, -95);
   await waitForPanel(page, unitPanel.x, unitPanel.y);
   const { mode } = await kmsGeometry(page);
-  await expect.poll(async () => {
-    const strip = await modePixels(page, canvas(page), Math.round(mode.width / 2) - 120, mode.height - 22, 240, 1);
-    let gold = 0;
-    for (let i = 0; i < strip.length; i += 4) {
-      if (strip[i]! > 150 && strip[i + 1]! > 100 && strip[i + 2]! < 100 && strip[i]! > strip[i + 2]! + 80) gold++;
-    }
-    return gold;
-  }, { timeout: 30_000 }).toBeGreaterThan(30);
+  let runs: number[] = [];
+  try {
+    await expect.poll(async () => {
+      const strip = await modePixels(page, canvas(page), Math.round(mode.width / 2) - 120, mode.height - 22, 240, 1);
+      const gold = [];
+      for (let i = 0; i < strip.length; i += 4) {
+        gold.push(strip[i]! > 150 && strip[i + 1]! > 100 && strip[i + 2]! < 100 && strip[i]! > strip[i + 2]! + 80);
+      }
+      // A run broken by one off pixel is one button's antialiasing.
+      for (let x = 1; x + 1 < gold.length; x++) if (gold[x - 1] && gold[x + 1]) gold[x] = true;
+      runs = [];
+      let run = 0;
+      for (const on of [...gold, false]) {
+        if (on) run++;
+        else if (run > 0) { runs.push(run); run = 0; }
+      }
+      return runs.filter(length => length >= 6 && length <= 80).length >= 3 && runs.every(length => length <= 80);
+    }, { timeout: 30_000 }).toBe(true);
+  } catch (error) {
+    console.error(`game page order buttons not found; gold runs ${JSON.stringify(runs)}`);
+    throw error;
+  }
 }
 
 // The empty center of the Options titlebar is a long light horizontal run.
@@ -812,35 +829,65 @@ for (const density of [1, 2]) {
         // display machine it shows the display-sized frame, with the
         // 960 x 540 mode letterboxed inside at the published geometry, so
         // the former checks that its box is the viewport's width and 9/16 of
-        // it are dropped. So is the check that the mode spans the pane's
-        // width, which held because the canvas was the mode: the display is
-        // the pane's size at the image's 150% scale, clamped to the
-        // connector's 640 x 480 minimum (kernel-host's display
-        // ResizeObserver, host/src/dri/kms-registry.ts connectorModeSize),
-        // so at 800 x 700 it is 640 x 480 and its 4:3 frame does not span
-        // the pane's width. What stays: the display follows the pane, its
-        // frame fits the pane, and the cursor and Options target align, in
-        // mode pixels. Waiting for the display that this pane asks for
-        // also keeps the aims below off a frame from the previous size.
+        // it are dropped. What stays: the display follows the pane at the
+        // pane's aspect, its frame fills the pane, the mode spans the pane
+        // along its limiting axis, and the cursor and Options target align,
+        // in mode pixels. The display is the pane's size at the image's
+        // 150% scale; a pane under the connector's 640 x 480 minimum is
+        // scaled up as a whole, keeping its aspect (connectorModeSize in
+        // host/src/dri/kms-registry.ts). Waiting for the display that this
+        // pane asks for also keeps the aims below off a frame from the
+        // previous size.
         const pane = page.getByRole("region", { name: "Graphics viewport" });
+        // The host measures the pane with ResizeObserver's fractional
+        // contentRect, so read the fractional box here too.
         const content = () => pane.evaluate(element => {
           const style = getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
           return {
-            width: element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
-            height: element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+            width: rect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+              - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth),
+            height: rect.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+              - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth),
           };
         });
-        const even = (value: number, low: number, high: number) => Math.min(high, Math.max(low, Math.round(value) & ~1));
-        await expect.poll(async () => {
+        const followed = async () => {
           const size = await content();
           const { frame } = await kmsGeometry(page);
-          return frame.width === even(size.width / 1.5, 640, 3840) && frame.height === even(size.height / 1.5, 480, 2160);
-        }, { timeout: 30_000 }).toBe(true);
+          const want = { width: size.width / 1.5, height: size.height / 1.5 };
+          // Even alignment moves an axis by up to 2 pixels, so the aspect
+          // is compared within 1%.
+          const sameAspect = Math.abs(frame.width / frame.height - size.width / size.height)
+            < 0.01 * (size.width / size.height);
+          const sized = want.width < 640 || want.height < 480
+            ? frame.width === 640 || frame.height === 480
+            : Math.abs(frame.width - want.width) <= 2 && Math.abs(frame.height - want.height) <= 2;
+          return { ok: sameAspect && sized, size, frame };
+        };
+        let last: Awaited<ReturnType<typeof followed>> | undefined;
+        try {
+          await expect.poll(async () => (last = await followed()).ok, { timeout: 30_000 }).toBe(true);
+        } catch (error) {
+          console.error(`display did not follow the pane: ${JSON.stringify({ viewport, last })}`);
+          throw error;
+        }
         await expect.poll(async () => {
           const size = await content();
           const frame = (await canvas(page).boundingBox())!;
-          return Math.abs(frame.width - size.width) <= 1 || Math.abs(frame.height - size.height) <= 1;
+          // The frame is the pane's aspect up to its even alignment (2 mode
+          // pixels, 3 CSS pixels at 150%), so it fills one axis and comes
+          // within 4 pixels of the other.
+          const [dw, dh] = [Math.abs(frame.width - size.width), Math.abs(frame.height - size.height)];
+          return Math.min(dw, dh) <= 1 && Math.max(dw, dh) <= 4;
         }).toBe(true);
+        {
+          // The mode spans the pane along the axis its 16:9 aspect limits,
+          // as it did when the canvas was the mode.
+          const size = await content();
+          const mode = await modeBox(page);
+          const spans = Math.abs(mode.width - size.width) <= 2 || Math.abs(mode.height - size.height) <= 2;
+          expect(spans, JSON.stringify({ viewport, size, mode })).toBe(true);
+        }
         const box = await modeBox(page);
         const fit = Math.min(box.width / 960, box.height / 540);
         // J12, the cursor plane: the cursor is composited into the sink
@@ -850,7 +897,8 @@ for (const density of [1, 2]) {
         // (700, 380), and find the arrow's tip there. The tolerance stays
         // 4 CSS pixels from the pointer, the former origin check's; reading
         // the composited frame still catches a cursor drawn at the wrong
-        // place or scale, as the hidden-canvas screenshot did.
+        // place. Only the tip is checked, so neither this nor the former
+        // origin check catches a cursor drawn at the wrong scale.
         const point = { x: 700, y: 380 };
         const away = { x: 300, y: 300 };
         const awayBefore = await cursorSquare(page, away);
@@ -1632,29 +1680,61 @@ for (const density of [1, 2]) {
       // presenter composites the cursor into each frame it takes with
       // transferToImageBitmap, and the guest's GL uploads reach WebGL there
       // too, so this probe instruments that worker, not the kernel worker's
-      // old presenter (its cursor putImageData and blitFramebuffer). Every
-      // frame composites the cursor, so a frame is a cursor presentation.
+      // old presenter (its cursor putImageData and blitFramebuffer).
       // Freeciv's SDL cursor is a CPU (dumb buffer) plane, which the
       // presenter redraws at every vblank (crates/gpu-executor
-      // presenter.rs), so a frame count alone would not show that motion
-      // reached the screen: the sweep's last point is also read back.
+      // presenter.rs), so a frame is not a cursor update: the old probe's
+      // count of cursor presentations becomes the cursor's position in each
+      // frame. The presenter sets three ivec4 uniforms per frame, uSrc,
+      // uViewport and uCursorRect, in that order (host/src/kgpu
+      // webgl2-backend.ts); the last one before the frame is taken is the
+      // cursor plane's rectangle in mode pixels, its top left the pointer
+      // less the cursor's hotspot. The program that is current when a frame
+      // is taken is the presenter's.
+      // KANDELO_FREECIV_PROBE_THROTTLE_MS is the perturbation that proves the
+      // checks below can fail: the presenter keeps drawing the cursor where
+      // it was until that many milliseconds have passed since it last moved.
+      const throttleMs = Number(process.env.KANDELO_FREECIV_PROBE_THROTTLE_MS ?? 0);
       const workers = page.workers();
       const worker = workers.filter(worker => /gpu-worker/.test(worker.url())).at(-1);
       expect(worker, workers.map(worker => worker.url()).join("\n")).toBeTruthy();
-      await worker!.evaluate(() => {
+      await worker!.evaluate((throttleMs) => {
         const state = {
           uploadBytes: 0, sceneUploadBytes: 0, texturesCreated: 0,
-          presents: [] as number[], cursorPresents: [] as number[],
+          presents: [] as number[], cursorFrames: [] as [number, number, number][],
         };
         (globalThis as any).__freecivRenderProbe = state;
+        const proto = WebGL2RenderingContext.prototype;
+        let current: unknown = null;
+        let presenter: unknown = null;
+        let vec4Calls = 0;
+        let lastVec4: number[] = [];
+        let shown: [number, number] | null = null;
+        let shownAt = 0;
+        const use = proto.useProgram;
+        proto.useProgram = function (this: WebGL2RenderingContext, program: WebGLProgram | null) {
+          current = program; vec4Calls = 0;
+          return use.call(this, program);
+        };
+        const vec4 = proto.uniform4iv;
+        proto.uniform4iv = function (this: WebGL2RenderingContext, ...args: unknown[]) {
+          if (presenter !== null && current === presenter && ++vec4Calls === 3 && throttleMs > 0) {
+            const rect = Array.from(args[1] as Int32Array);
+            const now = performance.now();
+            if (shown === null || now - shownAt >= throttleMs) { shown = [rect[0]!, rect[1]!]; shownAt = now; }
+            args[1] = Int32Array.of(shown[0], shown[1], rect[2]!, rect[3]!);
+          }
+          lastVec4 = Array.from(args[1] as Int32Array);
+          return Reflect.apply(vec4, this, args);
+        };
         const take = OffscreenCanvas.prototype.transferToImageBitmap;
         OffscreenCanvas.prototype.transferToImageBitmap = function (this: OffscreenCanvas) {
           const time = performance.timeOrigin + performance.now();
           state.presents.push(time);
-          state.cursorPresents.push(time);
+          if (presenter === null) presenter = current;
+          else if (current === presenter) state.cursorFrames.push([time, lastVec4[0]!, lastVec4[1]!]);
           return take.call(this);
         };
-        const proto = WebGL2RenderingContext.prototype;
         const upload = proto.texSubImage2D;
         proto.texSubImage2D = function (this: WebGL2RenderingContext, ...args: unknown[]) {
           if (typeof args[4] === "number" && typeof args[5] === "number") {
@@ -1669,34 +1749,65 @@ for (const density of [1, 2]) {
           state.texturesCreated++;
           return create.call(this);
         };
-      });
-      const sweepEnd = { x: 160 + 59 * 4, y: 100 + 40 };
+      }, throttleMs);
       const { mode: sweepMode } = await kmsGeometry(page);
-      const sweepEndMode = { x: sweepEnd.x * sweepMode.width / box.width, y: sweepEnd.y * sweepMode.height / box.height };
+      const toMode = (client: { x: number; y: number }) => ({
+        x: (client.x - box.x) * sweepMode.width / box.width,
+        y: (client.y - box.y) * sweepMode.height / box.height,
+      });
+      const sweepPoint = (i: number) => ({ x: box.x + 160 + (i % 60) * 4, y: box.y + 100 + Math.floor(i / 60) * 40 });
+      const sweepEndMode = toMode(sweepPoint(119));
       const sweepEndBefore = await cursorSquare(page, sweepEndMode);
       // Feed the same two-second sweep at browser animation-frame cadence
       // on each build. Keep these instrumented counts separate from claims
       // about uninstrumented input latency or general Kandelo performance.
       const start = await page.evaluate(() => performance.timeOrigin + performance.now());
+      const sent: number[] = [];
       for (let i = 0; i < 120; i++) {
-        await page.mouse.move(box.x + 160 + (i % 60) * 4, box.y + 100 + Math.floor(i / 60) * 40);
+        sent.push(await page.evaluate(() => performance.timeOrigin + performance.now()));
+        const point = sweepPoint(i);
+        await page.mouse.move(point.x, point.y);
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
       }
       const end = await page.evaluate(() => performance.timeOrigin + performance.now());
       // The sweep's last motion reached the screen: its arrow is there.
       const sweepTip = await arrowTipAt(page, sweepEndMode, sweepEndBefore);
+      const frames = await worker!.evaluate(() =>
+        (globalThis as any).__freecivRenderProbe.cursorFrames as [number, number, number][]);
+      // The hotspot: where the cursor plane rests once the last motion has
+      // been drawn, against the last point's mode pixel.
+      const rest = frames.at(-1)!;
+      const hotspot = { x: sweepEndMode.x - rest[1], y: sweepEndMode.y - rest[2] };
+      // For each motion, the first frame at or after its send that draws the
+      // cursor at that motion's point. Neighbouring points are 4 CSS pixels
+      // (3 or more mode pixels) apart, so a 1.5 mode pixel match names one.
+      const latencies: number[] = [];
+      for (let i = 0; i < sent.length; i++) {
+        const target = toMode(sweepPoint(i));
+        const hit = frames.find(([time, x, y]) => time >= sent[i]!
+          && Math.abs(x + hotspot.x - target.x) <= 1.5 && Math.abs(y + hotspot.y - target.y) <= 1.5);
+        if (hit) latencies.push(hit[0] - sent[i]!);
+      }
+      latencies.sort((a, b) => a - b);
       const metrics = await worker!.evaluate(({ start, end }) => {
         const state = (globalThis as any).__freecivRenderProbe;
-        const times = (state.cursorPresents as number[]).filter(time => time >= start && time <= end);
+        const times = (state.presents as number[]).filter(time => time >= start && time <= end);
         const gaps = times.slice(1).map((time, i) => time - times[i]).sort((a, b) => a - b);
+        const positions = new Set((state.cursorFrames as [number, number, number][])
+          .filter(([time]) => time >= start && time <= end).map(([, x, y]) => `${x},${y}`));
         return {
           uploadBytes: state.uploadBytes, sceneUploadBytes: state.sceneUploadBytes,
-          texturesCreated: state.texturesCreated, presentations: times.length,
-          elapsedMs: end - start, gapP50Ms: gaps[Math.floor(gaps.length * 0.5)] ?? null,
-          gapP95Ms: gaps[Math.floor(gaps.length * 0.95)] ?? null,
-          maxGapMs: gaps.at(-1) ?? null,
+          texturesCreated: state.texturesCreated, frames: times.length, cursorPositions: positions.size,
+          elapsedMs: end - start, frameGapP50Ms: gaps[Math.floor(gaps.length * 0.5)] ?? null,
+          frameGapP95Ms: gaps[Math.floor(gaps.length * 0.95)] ?? null,
+          frameGapMaxMs: gaps.at(-1) ?? null,
         };
       }, { start, end });
+      const cursor = {
+        motions: sent.length, reached: latencies.length, hotspot,
+        motionToCursorP50Ms: latencies[Math.floor(latencies.length * 0.5)] ?? null,
+        motionToCursorP95Ms: latencies[Math.floor(latencies.length * 0.95)] ?? null,
+      };
       const label = process.env.KANDELO_FREECIV_PROBE ?? "regression";
       // Serial Playwright mouse.move calls wait for browser input acks and
       // can themselves cap the first phase near 30 Hz. Feed a second sweep
@@ -1705,7 +1816,7 @@ for (const density of [1, 2]) {
       await worker!.evaluate(() => {
         const state = (globalThis as any).__freecivRenderProbe;
         state.uploadBytes = state.sceneUploadBytes = state.texturesCreated = 0;
-        state.presents = []; state.cursorPresents = [];
+        state.presents = []; state.cursorFrames = [];
       });
       const input = await page.context().newCDPSession(page);
       const deliveries: Promise<unknown>[] = [];
@@ -1724,13 +1835,15 @@ for (const density of [1, 2]) {
       const pacedEnd = await page.evaluate(() => performance.timeOrigin + performance.now());
       const paced = await worker!.evaluate(({ start, end }) => {
         const state = (globalThis as any).__freecivRenderProbe;
-        const times = (state.cursorPresents as number[]).filter(time => time >= start && time <= end);
+        const times = (state.presents as number[]).filter(time => time >= start && time <= end);
         const gaps = times.slice(1).map((time, i) => time - times[i]).sort((a, b) => a - b);
+        const positions = new Set((state.cursorFrames as [number, number, number][])
+          .filter(([time]) => time >= start && time <= end).map(([, x, y]) => `${x},${y}`));
         return { uploadBytes: state.uploadBytes, texturesCreated: state.texturesCreated,
-          presentations: times.length, elapsedMs: end - start,
-          gapP50Ms: gaps[Math.floor(gaps.length * 0.5)] ?? null,
-          gapP95Ms: gaps[Math.floor(gaps.length * 0.95)] ?? null,
-          maxGapMs: gaps.at(-1) ?? null };
+          frames: times.length, cursorPositions: positions.size, elapsedMs: end - start,
+          frameGapP50Ms: gaps[Math.floor(gaps.length * 0.5)] ?? null,
+          frameGapP95Ms: gaps[Math.floor(gaps.length * 0.95)] ?? null,
+          frameGapMaxMs: gaps.at(-1) ?? null };
       }, { start: pacedStart, end: pacedEnd });
       await input.detach();
       // A third phase sends a burst, then opens Options through normal
@@ -1739,7 +1852,7 @@ for (const density of [1, 2]) {
       await worker!.evaluate(() => {
         const state = (globalThis as any).__freecivRenderProbe;
         state.uploadBytes = state.sceneUploadBytes = state.texturesCreated = 0;
-        state.presents = []; state.cursorPresents = [];
+        state.presents = []; state.cursorFrames = [];
       });
       const center = { x: box.x + box.width / 2 - 40, y: box.y + box.height / 2 - 20,
         width: 80, height: 40 };
@@ -1755,18 +1868,25 @@ for (const density of [1, 2]) {
       const burst = await worker!.evaluate(() => {
         const state = (globalThis as any).__freecivRenderProbe;
         return { uploadBytes: state.uploadBytes, sceneUploadBytes: state.sceneUploadBytes,
-          texturesCreated: state.texturesCreated, presentations: state.presents.length };
+          texturesCreated: state.texturesCreated, frames: state.presents.length };
       });
       const archiveModule = await (await page.request.get(
         "/@id/__x00__kandelo-source-only-asset:programs%2Fwasm32%2Ffreeciv-browser-bundle%2Ffreeciv.zip?import",
       )).text();
-      const result = { ...metrics, paced, burst: { ...burst, observedMs: burstMs },
+      const result = { ...metrics, cursor, throttleMs, paced, burst: { ...burst, observedMs: burstMs },
         density, browser: page.context().browser()!.version(), viewport: page.viewportSize(),
         archive: archiveModule.match(/export default "([^"]+)"/)?.[1] };
       writeFileSync(test.info().outputPath(`freeciv-render-${label}-${density}.json`), JSON.stringify(result, null, 2));
       console.log(`Cursor rendering ${label} ${density}x: ${JSON.stringify(result)}`);
       if (label !== "before") {
-        expect(metrics.presentations).toBeGreaterThan(20);
+        // The cursor followed the sweep: it was drawn at most of the
+        // motions' own points, each soon after its motion was sent. Motions
+        // arrive about every 30 ms (each waits for an input ack and a
+        // browser frame), slower than vblank, so the presenter has a frame
+        // for each; 80% leaves room for the host coalescing a pair. The
+        // median motion-to-cursor time is bounded at four 60 Hz vblanks.
+        expect(cursor.reached / cursor.motions, JSON.stringify(cursor)).toBeGreaterThanOrEqual(0.8);
+        expect(cursor.motionToCursorP50Ms!, JSON.stringify(cursor)).toBeLessThanOrEqual(67);
         expect(metrics.sceneUploadBytes).toBe(0);
         expect(metrics.texturesCreated).toBe(0);
         expect(Math.hypot(sweepTip.x, sweepTip.y), JSON.stringify(sweepTip)).toBeLessThan(4);
@@ -1845,8 +1965,14 @@ for (const density of [1, 2]) {
       // placed by its hotspot, the ring changes pixels in all four diagonal
       // corners around the target (the former origin check at (584, 144));
       // placed by its image origin, it would leave the three corners above
-      // or left of the target untouched. A goto path Freeciv may draw is a
-      // single line and cannot fill all four corners.
+      // or left of the target untouched. Freeciv's own goto overlay is the
+      // path from the unit to the hovered tile (one line, from below) and a
+      // turn label: neither is a ring, and either adds pixels to only one or
+      // two corners. So each corner counts only pixels on the ring's circle
+      // (8 to 17 mode pixels from the target), and the four counts must
+      // agree within a factor of 2.5, as a centred ring's do (1x: 42, 42,
+      // 44, 48), where an overlay line through one corner would leave the
+      // others short.
       const target = { x: 600, y: 160 };
       const targetClient = await modeClient(page, target);
       const withoutCursor = await cursorSquare(page, target);
@@ -1856,7 +1982,8 @@ for (const density of [1, 2]) {
       const corners = async () => {
         const changes = cursorChanges(withoutCursor, await cursorSquare(page, target));
         const inBox = (sx: number, sy: number) => changes.filter(([x, y]) =>
-          sx * x >= 6 && sx * x <= 15 && sy * y >= 6 && sy * y <= 15).length;
+          sx * x >= 6 && sx * x <= 15 && sy * y >= 6 && sy * y <= 15
+          && Math.hypot(x, y) >= 8 && Math.hypot(x, y) <= 17).length;
         return [inBox(-1, -1), inBox(1, -1), inBox(-1, 1), inBox(1, 1)];
       };
       await page.mouse.move(targetClient.x, targetClient.y);
@@ -1865,7 +1992,10 @@ for (const density of [1, 2]) {
       await canvas(page).focus();
       await page.keyboard.press("g");
       let ring: number[] = [];
-      await expect.poll(async () => (ring = await corners()).every(count => count > 0), { timeout: 15_000 }).toBe(true);
+      await expect.poll(async () => {
+        ring = await corners();
+        return Math.min(...ring) > 0 && Math.max(...ring) <= 2.5 * Math.min(...ring);
+      }, { timeout: 15_000 }).toBe(true);
       console.log(`Goto cursor corners ${density}x: ${JSON.stringify(ring)}`);
       await page.screenshot({ path: test.info().outputPath(`freeciv-color-cursor-${density}.png`), scale: "css" });
       await page.keyboard.press("Escape");

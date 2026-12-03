@@ -782,7 +782,7 @@ These override the tasks above where they conflict.
 4. **The `--no-gpu` import check cannot tell old-stack GL from kgpu.** Task 15's `shipped_gl_programs_link_kandelo_gl` needs a discriminating check. The no-GL evidence for the retro emulators, dosbox-pure, tyrquake and fbdoom is their recipes, which have no SDL2 or EGL/GLES dependency.
 5. **Review focus 1:**
    - SDL2 needs neither BGRA8888 nor unpack_subimage.
-   - ScummVM switches to BGRA textures once BGRA8888 is advertised; test that path.
+   - ScummVM switches to BGRA textures once BGRA8888 is advertised; test that path. (Corrected by Task 6: ScummVM detects the extension and offers BGRA8888 among its pixel formats, but it creates a `GL_BGRA` texture only for a BGRA32 surface, and no shipped engine or GUI surface is BGRA32, so the path is available and not taken.)
    - Nothing uses unpack_subimage.
 6. **Task 5 (Freeciv):** the "bands" are one rectangle darkened by a factor of 0.80. It covers the middle third of the 852-px mode, from y≈220 to the bottom. Test first whether it appears on the old-stack baseline (Freeciv's own overlay) or only on kgpu (a blend or alpha defect). Screenshots are in `.context/s7t0/freeciv-shots/`.
 7. **Task 8 (ffplay):** `SDL_CreateRenderer` recreates the window as a GL window, a path no slice 6 demo used. Test it.
