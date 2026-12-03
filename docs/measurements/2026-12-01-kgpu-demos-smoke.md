@@ -402,3 +402,54 @@ The Chromium failures left, by cause:
 - **The network session's ICE pair** (first Chromium run): the browser
   chose a non-loopback pair, as in slice 6 Task 9; it passed in the
   second run. No kgpu code is on that path.
+
+## Slice 7 Task 4b: the open Freeciv families on Chromium (2026-12-03)
+
+Tree `71b9957098` plus `3784264888`; the same partial `shell` image.
+Retained evidence: `.context/s7t4b/`.
+
+**The early click is Freeciv's startup.** Freeciv builds each page in an
+idle callback (`set_client_page` → `update_queue_add` →
+`add_idle_callback`), which `gui_event_loop` runs only after it has
+drained SDL's queue. A press read in that drain finds no widget and is
+taken as a map click. With `SDL_EVENT_LOGGING=2` and user events kept, a
+click sent as soon as the relaunched client owned the display was read
+at SDL tick 1025, before the page's first flush at 1185, while the
+screen still showed SDL's black modeset frame; Options stayed closed. A
+click sent after the menu was drawn was read at 1673, after the flush at
+1223, and opened Options. The game page has a second stage: its controls
+are drawn but stay hidden to hit testing until `real_menus_update` runs
+in the running state (`client/gui-sdl2/menu.c`), so the 2x
+screen-resolution case's click on the in-game Options button was a map
+click in 3 runs of 3. The server's "has connected" and "rules the" lines
+also come before the client's lobby and game page. The cases now wait
+for each page's own pixels: the main menu, the lobby's light panels, and
+the game page's unit panel and the order buttons that the same menu
+update draws. No platform change.
+
+**Cursor checks (J12).** The cursor is composited into the sink canvas by
+the GPU worker, so the alignment, edge-capture and game-cursor cases read
+the arrow's tip (and the goto cursor's centred ring) from the sink's
+pixels through the published geometry, and the render probe counts the
+GPU worker's `transferToImageBitmap` frames, WebGL2 `texSubImage2D` and
+`createTexture`. Freeciv's cursor is a CPU plane, which the presenter
+redraws at every vblank, so the probe also requires the arrow at the
+sweep's last point. 1x: 248 frames in the sweep, no scene upload, no
+texture created.
+
+**The mode does not span the pane at 800 x 700.** The display is the
+pane's CSS size at the image's 150% scale, clamped to the connector's
+640 x 480 minimum, so at 800 x 700 the frame is 4:3 and the 960 x 540
+mode is 756 CSS pixels wide. On the old stack the canvas was the mode.
+The alignment case now waits for the display the pane asks for and
+checks that the frame fits the pane (J12).
+
+| Run | Result |
+|---|---|
+| Chromium, whole spec, before the alignment and game-page waits | 31 pass / 5 fail: alignment 1x and 2x, screen resolution 1x and 2x, network session |
+| Chromium, alignment and screen resolution, 1x and 2x | 3 pass; 2x screen resolution failed (in-game Options) |
+| Chromium, the eight in-game cases (map navigation, quit an active game, game cursor, screen resolution; 1x and 2x) | 8 pass |
+
+The network session case fails because Chromium selected a candidate
+pair on a non-loopback interface (the host has Wi-Fi, Tailscale and two
+IPv6 interfaces); the game itself connects. No kgpu code is on that path.
