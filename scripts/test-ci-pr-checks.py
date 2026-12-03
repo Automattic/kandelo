@@ -28,7 +28,12 @@ class SelectionTests(unittest.TestCase):
 
     def test_workflow_checks_itself(self):
         path = ".github/workflows/targeted-pr-checks.yml"
-        self.assertEqual(checks(path), ({"selector": [], "workflow": [path]}, []))
+        matrix, unmatched = selector["select"]([path])
+        self.assertEqual(matrix, [
+            {"check": "selector", "name": "Test PR check selection", "arguments": []},
+            {"check": "workflow", "name": "Lint GitHub Actions workflows", "arguments": [path]},
+        ])
+        self.assertEqual(unmatched, [])
 
 
 if __name__ == "__main__":

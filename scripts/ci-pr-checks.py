@@ -19,6 +19,21 @@ SELF_PATHS = {
     "scripts/test-ci-pr-checks.py",
 }
 
+CHECK_NAMES = {
+    "abi": "Validate the ABI snapshot",
+    "browser-unit": "Run browser app unit tests",
+    "docs": "Build the documentation site",
+    "host": "Type-check the JavaScript host",
+    "package-inputs": "Validate package TOML",
+    "proxy-unit": "Run CORS proxy unit tests",
+    "rust": "Check or test affected Rust crates",
+    "scope": "Test shared CI change-scope rules",
+    "sdk": "Run SDK tests",
+    "selector": "Test PR check selection",
+    "shell-syntax": "Check package script syntax",
+    "workflow": "Lint GitHub Actions workflows",
+}
+
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
@@ -90,6 +105,7 @@ def select(paths):
     for lane in sorted({lane for lane, _ in tasks}):
         matrix.append({
             "check": lane,
+            "name": CHECK_NAMES[lane],
             "arguments": [arg for key, arg in sorted(tasks) if key == lane and arg],
         })
     return matrix, unmatched
@@ -111,7 +127,7 @@ def main():
         with open(summary, "a") as out:
             print("### PR checks selected", file=out)
             for item in matrix:
-                print(f"- {item['check']}", file=out)
+                print(f"- {item['name']}", file=out)
             if not matrix:
                 print("Whitespace check only.", file=out)
             if unmatched:
