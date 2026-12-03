@@ -60,7 +60,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_BO_CREATE,
+  KGPU_BUFFER_HEADER_SIZE, KGPU_COMPLETION_SIZE, KGPU_EXTENT_SIZE, KGPU_RECORD_FIELDS, KGPU_SUBMISSION_BO_CREATE, KGPU_SUBMISSION_DISPLAY,
   KGPU_SUBMISSION_HEADER_SIZE,
 } from '../../src/generated/abi.ts';
 
@@ -423,8 +423,14 @@ export function observeKgpuRecord(record: Uint8Array): void {
   // BoCreatePayload: bo, width, height, fourcc.
   const bo = kind === KGPU_SUBMISSION_BO_CREATE
     ? [view.getUint32(at, true), view.getUint32(at + 4, true), view.getUint32(at + 8, true)] : undefined;
+  // A display record's op (crates/shared DisplayOp): its first four words,
+  // which are op, crtc, then for a scanout its source kind (1 kgpu, 2 CPU)
+  // and buffer index, and for a cursor its buffer index (u32::MAX hidden).
+  const display = kind === KGPU_SUBMISSION_DISPLAY && record.byteLength >= at + 16
+    ? [0, 1, 2, 3].map(i => view.getUint32(at + 4 * i, true)) : undefined;
   tracePost({ call: 'record', kind, context: view.getUint32(F.submission.context, true),
-    seqno: Number(view.getBigUint64(F.submission.seqno, true)), buffers, ...(bo ? { bo } : {}) });
+    seqno: Number(view.getBigUint64(F.submission.seqno, true)), buffers, ...(bo ? { bo } : {}),
+    ...(display ? { display } : {}) });
 }
 export function observeKgpuCompletion(completion: Uint8Array): void {
   if (!uploadTrace || completion.byteLength !== KGPU_COMPLETION_SIZE) return;

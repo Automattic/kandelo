@@ -58,6 +58,23 @@ const COMMITS = 5, SCANNING = 9;
 const IOCTL = 72;
 // linux/input-event-codes.h
 const EV_SYN = 0, EV_KEY = 1, SYN_REPORT = 0, KEY_E = 18, KEY_C = 46, KEY_H = 35, KEY_O = 24, KEY_ENTER = 28;
+const EV_REL = 2, REL_X = 0;
+// crates/shared/src/kgpu.rs DisplayOp words and the display record kind.
+const KGPU_SUBMISSION_DISPLAY = 6, DISPLAY_SCANOUT = 1, DISPLAY_CURSOR = 4, SCANOUT_KGPU = 1;
+interface DisplayRecord { display: number[]; buffers: [number, number][] }
+/** The display records the GPU worker took, as the double traced them. */
+function displayRecords(m: Machine): DisplayRecord[] {
+  return (m.events as { call: string; kind?: number; display?: number[]; buffers?: [number, number][] }[])
+    .filter(e => e.call === 'record' && e.kind === KGPU_SUBMISSION_DISPLAY && e.display !== undefined)
+    .map(e => ({ display: e.display!, buffers: e.buffers ?? [] }));
+}
+/** Whether the record's image (a scanout's or cursor's buffer index) is a
+ * kgpu BO entry, read. A hidden cursor names no buffer. */
+function isBoRead(r: DisplayRecord): boolean {
+  const index = r.display[0] === DISPLAY_SCANOUT ? r.display[3]! : r.display[2]!;
+  const entry = r.buffers[index];
+  return entry !== undefined && (entry[0] & (KGPU_ACCESS_BO | KGPU_ACCESS_READ)) === (KGPU_ACCESS_BO | KGPU_ACCESS_READ);
+}
 /** Types `echo` and Enter into the focused window, through the evdev
  * keyboard: Foot echoes each key and bash runs the line, so each key is
  * a damaged frame. */
@@ -321,6 +338,22 @@ describe('Cage on kandelo-gl (slice 7 Task 2)', () => {
       expect(Atomics.load(m.stats, SCANNING), m.detail()).toBe(1);
       await typeUntilFrames(m, 3);
       expect(await m.host.getGpuStatus(), m.detail()).toMatchObject({ state: 'running', workersStarted: 1, resets: 0 });
+      // The display records the GPU worker received (slice 7 Task 2 plan
+      // Step 1, restored by Task 3 ruling C4): at least 10 scanouts of the
+      // primary plane latch a kgpu BO (source kind 1, its buffer entry a
+      // BO entry read), never a CPU BO, and once the pointer moves the
+      // cursor plane carries a kgpu BO too (wlroots' cursor buffer from
+      // the same GBM allocator).
+      await typeUntilFrames(m, 10);
+      const scanouts = displayRecords(m).filter(r => r.display[0] === DISPLAY_SCANOUT);
+      expect(scanouts.filter(r => r.display[2] === SCANOUT_KGPU && isBoRead(r)).length, m.detail()).toBeGreaterThanOrEqual(10);
+      expect(scanouts.filter(r => r.display[2] !== SCANOUT_KGPU), m.detail()).toEqual([]);
+      const cursorBo = () => displayRecords(m).some(r => r.display[0] === DISPLAY_CURSOR && isBoRead(r));
+      await until(() => {
+        m.host.injectInputEventBatch([{ device: 1, ev_type: EV_REL, code: REL_X, value: 7 },
+          { device: 1, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+        return cursorBo();
+      }, 60_000, m.detail);
       // The renderer is GLES2 on kandelo-gl: Foot's wl_shm buffer reached
       // the GPU as a texture upload, its BGRA bytes swizzled to RGBA in the
       // driver's staging (Task 1, GL_EXT_texture_format_BGRA8888), and no
