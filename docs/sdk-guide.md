@@ -914,8 +914,8 @@ remains authoritative.
 The tuple is not the operating system's name. gnulib's host-os module would
 derive "GNU/Linux" from it and bake that into programs at configure time, so
 `sdk/config.site` (below) sets `gl_cv_host_operating_system` to `Kandelo`;
-GNU coreutils prints that value for `uname -o`. The kernel's own name,
-`wasm-posix`, comes from `uname(2)` at run time.
+GNU coreutils prints that value for `uname -o`. The kernel reports the same
+name, `Kandelo`, as the `uname(2)` sysname at run time.
 
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
@@ -1414,8 +1414,9 @@ Autoconf Archive installs macros, not commands, and has none.
 `/usr/bin/gettext.sh` is a function library, not a command, so it has no
 page either (`packages/registry/gettext/README.md`).
 
-**Build identity.** Inside Kandelo, `uname` reports `wasm32`,
-`wasm-posix` and `kandelo`, which upstream `config.guess` does not know.
+**Build identity.** Inside Kandelo, `uname` reports the machine `wasm32`
+(or `wasm64`) and the system `Kandelo`, which upstream `config.guess` does
+not know.
 The `config.guess` that Automake and Libtool install, and `autoreconf -fi`
 copies into a project, is patched to answer `wasm32-unknown-linux-musl`:
 the identity the SDK's `configure` wrapper already gives GNU build systems
@@ -1432,11 +1433,10 @@ run `autoreconf -fi`, or pass `--build=wasm32-unknown-linux-musl`.
 package is in `/usr/lib/meson`, outside Python's own tree, and
 `/usr/bin/meson` runs it with `/usr/bin/python3`.
 It describes the machine as `uname` does: `host_machine.system()` is
-`wasm-posix` and `cpu_family()` is `wasm32`, with no native file; this
+`kandelo` and `cpu_family()` is `wasm32`, with no native file; this
 differs from the SDK's cross files, which say `linux` for cross builds.
-Meson would name executables `<name>.js` on a system whose name starts
-with `wasm`, an Emscripten convention, so a package patch keeps Kandelo's
-unsuffixed. As with Libtool, build static libraries: `library()` defaults
+Executables are unsuffixed: Meson's `.js` convention for Emscripten
+applies only to system names starting with `wasm`. As with Libtool, build static libraries: `library()` defaults
 to shared, and a Kandelo program cannot be linked against a shared
 library, so use `static_library()` or `-Ddefault_library=static`. Meson
 refuses an executable's `link_with` of a shared library with a message
@@ -1516,9 +1516,9 @@ tools; `/usr/share/cmake-4.5` (Modules, Templates and the Help files that
 manual pages, `cmake(1)`, `ctest(1)`, `cpack(1)` and the `cmake-*(7)`
 references, are `cmake-docs`.
 
-**System name.** Kandelo's `uname` reports sysname `wasm-posix`; CMake
-names the machine `Kandelo` (`CMAKE_SYSTEM_NAME` and
-`CMAKE_HOST_SYSTEM_NAME`), the name cross builds with
+**System name.** Kandelo's `uname` reports sysname `Kandelo`, which CMake
+takes as `CMAKE_SYSTEM_NAME` and `CMAKE_HOST_SYSTEM_NAME`: the name cross
+builds with
 `sdk/cmake/kandelo-toolchain.cmake` already use, and
 `CMAKE_SYSTEM_PROCESSOR` is `wasm32`. The build is native
 (`CMAKE_CROSSCOMPILING` is false), so `try_run()` and

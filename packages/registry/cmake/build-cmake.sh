@@ -5,9 +5,9 @@
 # aclocal macro and its license files, mounted at /usr).
 #
 # The patches teach CMake the platform (packages/registry/cmake/README.md):
-# CMake names a machine whose uname reports wasm-posix/kandelo "Kandelo",
-# Modules/Platform/Kandelo.cmake describes it for native builds, and the
-# bundled libuv uses its portable POSIX backend on Kandelo.
+# Modules/Platform/Kandelo.cmake describes the system uname names
+# "Kandelo" for native builds, and the bundled libuv uses its portable
+# POSIX backend on Kandelo.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"

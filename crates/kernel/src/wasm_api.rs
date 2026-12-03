@@ -14963,7 +14963,7 @@ pub extern "C" fn kernel_umask(mask: u32) -> u32 {
 pub extern "C" fn kernel_uname(buf_ptr: *mut u8, buf_len: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let result = match syscalls::sys_uname(buf) {
+    let result = match syscalls::sys_uname(buf, proc.pointer_width) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };
