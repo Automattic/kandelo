@@ -9,6 +9,7 @@ import { screenshotPixelDelta } from "./support/screenshot-pixels";
 import { setInternalsOpen } from "./support/dock";
 import { configureNewComputer } from "./support/computer-library";
 import { typePhysicalText } from "./support/physical-typing";
+import { expectMachineProgramExit } from "./support/machine-program-exit";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures, memoryBoundaryRealmId } from "./support/browser-memory-boundary";
 
 /** Show the Internals syslog, Graphics, or the machine's terminal.
@@ -96,13 +97,10 @@ async function expectCleanCageExit(page: Page, children: number[]) {
   // Ruling C1 (slice 7 Task 3): a kgpu display machine's login shell execs
   // Cage, so the shell the user lands in afterwards never waited for Cage
   // and its `$?` (which this check typed before) is not Cage's status. The
-  // boot log reports the status the kernel gave at Cage's exit
-  // (`startMachineProgram`'s untilExit result). The boot clears the log, so
-  // exactly one such line belongs to this machine.
-  await openSurface(page, "Internals");
-  await page.getByRole("tab", { name: "Syslog", exact: true }).click();
-  await expect.poll(async () => (await syslogText(page)).match(/\/usr\/bin\/cage\b.* exited with status \d+/g) ?? [],
-    { timeout: 30_000 }).toEqual([expect.stringMatching(/ exited with status 0$/)]);
+  // boot log reports the status the kernel gave at Cage's exit. Cage
+  // returns Foot's status, which is its shell's (`exit $?` above).
+  await waitForMachineBootInput(page);
+  await expectMachineProgramExit(page, "/usr/bin/cage", 0);
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   // Loading/empty tables cannot establish that the graphical processes retired.
   await expect.poll(async () => page.locator(".ktable tbody tr td:first-child").evaluateAll(

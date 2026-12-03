@@ -8,6 +8,7 @@ import { typePhysicalText } from "./support/physical-typing";
 import { configureNewComputer, bootStoredComputer } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 import { waitForSwayFootPrompt } from "./support/sway-foot-prompt";
+import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
@@ -227,6 +228,9 @@ async function releasePointer(page: Page) {
 
 /** Read Sway's own IPC result through the shipped kernel-owned VFS view. */
 async function workspaceEvidence(page: Page, file: string, focused: string) {
+  // The desktop as the command was typed into it, before Internals covers
+  // it: a missing file is then attributable to what the terminal showed.
+  await test.info().attach(`${file}-desktop.png`, { body: await canvasLocator(page).screenshot(), contentType: "image/png" });
   await releasePointer(page);
   await openSurface(page, "Internals");
   await page.getByRole("tab", { name: "VFS", exact: true }).click();
@@ -313,7 +317,12 @@ async function clickOutput({ canvas, ...size }: Output, x: number, y: number) {
 }
 
 /** Exit through Sway's actual confirmation action, then observe its shell. */
-async function exitSway(page: Page, out: Output, marker: string) {
+/** Sway exits through swaynag. `exit` says how its status is known: the
+ *  machine's own Sway is the program the machine terminal's login shell
+ *  exec'd, whose status only the boot log reports (ruling C1); a Sway typed
+ *  in the after-exit shell is that shell's child, so `$?` is its status. */
+async function exitSway(page: Page, out: Output,
+  exit: { machineProgram: true } | { shellMarker: string }) {
   const canvas = canvasLocator(page);
   await canvas.focus();
   await expect(canvas).toBeFocused();
@@ -341,7 +350,17 @@ async function exitSway(page: Page, out: Output, marker: string) {
     .getByRole("button", { name: "Terminal", exact: true }))
     .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
   await releasePointer(page);
+  if ("machineProgram" in exit) {
+    await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+    await openSurface(page, "Terminal");
+    // Keys typed before the after-exit shell starts reach no process.
+    await expect.poll(async () => showsAfterExitPrompt(await terminalText(page)),
+      { timeout: 60_000, message: "the after-exit shell is at its prompt" }).toBe(true);
+    await page.locator(".kshell-host:visible .xterm").first().click();
+    return;
+  }
   await page.locator(".kshell-host:visible .xterm").first().click();
+  const marker = exit.shellMarker;
   await typePhysicalText(page, `echo ${marker}=$?\n`, { delay: 40 });
   await expect.poll(() => terminalText(page), { timeout: 30_000 }).toMatch(new RegExp(`${marker}=0(?:\\s|$)`));
 }
@@ -471,8 +490,9 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   await page.keyboard.press("Alt+Enter");
   await expect.poll(tiled, { timeout: 180_000, intervals: [2_000] }).toBe(true);
 
-  // Gate 6: real swaynag action, owner release, terminal return and exit0.
-  await exitSway(page, out, "sway-exit");
+  // Gate 6: real swaynag action, owner release, terminal return and exit
+  // status 0 (from the boot log: the machine's Sway, ruling C1).
+  await exitSway(page, out, { machineProgram: true });
 
   // Gate 7.
   await typePhysicalText(page,
@@ -499,7 +519,7 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   await nativeBarProcess(page);
   // This second foreground compositor must retire too; context closure is
   // not a substitute for its real exit or the display's authority release.
-  await exitSway(page, out, "sway-pixman-exit");
+  await exitSway(page, out, { shellMarker: "sway-pixman-exit" });
   await openSurface(page, "Internals");
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   await expect.poll(async () => {
@@ -593,8 +613,9 @@ test("Sway gallery launch preserves the shell, tiles another Foot and exits clea
   await testInfo.attach("activity-two-foot-tiles.png", { body: await canvasLocator(page).screenshot(), contentType: "image/png" });
 
   // The shared helper presses Alt+M/Q, clicks real swaynag confirmation,
-  // then requires owner0, automatic terminal handback and parent exit status0.
-  await exitSway(page, out, "sway-activity-exit");
+  // then requires owner0, automatic terminal handback and exit status 0
+  // from the boot log (ruling C1).
+  await exitSway(page, out, { machineProgram: true });
   await openSurface(page, "Internals");
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   await expect(page.locator(".ktable tbody tr > td:last-child").filter({
@@ -745,10 +766,18 @@ for (const deviceScaleFactor of [1, 2]) {
       await expect.poll(() => displayOwner(page), { timeout: 60_000 }).toBe(0);
       await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
         .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
-      await page.locator(".xterm").first().click();
-      await typePhysicalText(page, "echo HIDPI_EXIT=$?; cat /tmp/sway-hidpi-click; "
+      // Ruling C1 (slice 7): the after-exit shell is a new process, not
+      // Sway's parent. Its `$?` (HIDPI_EXIT=$? before) is not Sway's
+      // status, and keys typed before it starts are lost, which dropped the
+      // start of this command in one Firefox run. Read Sway's status from
+      // the boot log and type only at the new shell's prompt.
+      await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+      await openSurface(page, "Terminal");
+      await expect.poll(async () => showsAfterExitPrompt(await terminalText(page)),
+        { timeout: 60_000, message: "the after-exit shell is at its prompt" }).toBe(true);
+      await page.locator(".kshell-host:visible .xterm").first().click();
+      await typePhysicalText(page, "cat /tmp/sway-hidpi-click; "
         + `while IFS= read -r line; do case "$line" in *'"scale"'*) echo HIDPI_SCALE:$line;; esac; done < /tmp/sway-hidpi-outputs\n`, { delay: 20 });
-      await expect.poll(() => terminalText(page), { timeout: 30_000 }).toContain("HIDPI_EXIT=0");
       await expect.poll(() => terminalText(page), { timeout: 30_000 }).toContain(`HIDPI_CLICK_${deviceScaleFactor}`);
       await expect.poll(() => terminalText(page), { timeout: 30_000 })
         .toMatch(new RegExp(`HIDPI_SCALE:.*"scale":\\s*${deviceScaleFactor}(?:\\.0)?(?:,|\\s|$)`));
