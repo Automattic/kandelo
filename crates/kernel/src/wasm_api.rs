@@ -13,6 +13,9 @@
 //! 2. A `WasmHostIO` struct implementing the `HostIO` trait via those imports.
 //! 3. Process-table backed kernel state.
 //! 4. Export functions for syscall dispatch and process lifecycle.
+//!
+//! Decisions about blocked calls, parks, and stops live in `runtime-core`.
+//! An export encodes the answer it was given. It does not choose one.
 
 extern crate alloc;
 
@@ -6179,31 +6182,8 @@ fn activate_blocking_retry_for_current_task(
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let tid = table.current_tid();
     let proc = table.current_process().ok_or(Errno::ESRCH)?;
-    proc.blocked_retries.begin_dispatch(tid)?;
-    let activation = if retry_token == 0 {
-        // A task holding a binding is blocked in a retried call, so it issues
-        // no other syscall. The one request a host sends on its behalf is the
-        // cancellation that ends a kernel-parked call (whose binding the
-        // park owns and releases when the cancellation completes it).
-        if proc.blocked_retries.has_binding_for_tid(tid)
-            && syscall_nr != syscall_numbers::SYS_THREAD_CANCEL
-        {
-            Err(Errno::EBUSY)
-        } else {
-            Ok(())
-        }
-    } else if retry_token < 0 {
-        Err(Errno::EINVAL)
-    } else {
-        match crate::blocked_retry::BlockingRetryOperation::from_syscall(syscall_nr) {
-            Ok(operation) => proc.blocked_retries.activate(tid, retry_token, operation),
-            Err(error) => Err(error),
-        }
-    };
-    if activation.is_err() {
-        proc.blocked_retries.clear_dispatch();
-    }
-    activation
+    proc.blocked_retries
+        .begin_host_dispatch(proc.pid, tid, syscall_nr, retry_token)
 }
 
 fn retain_blocking_retry_target(syscall_nr: u32, args: &[i64; 6]) -> Result<(), Errno> {
@@ -10930,30 +10910,10 @@ fn execute_transfer_io_for_task(
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.bind_current_tid(pid, tid)?;
     let activation = (|| {
-        let operation =
-            crate::blocked_retry::BlockingRetryOperation::from_syscall(original_syscall)?;
+        crate::blocked_retry::BlockingRetryOperation::from_syscall(original_syscall)?;
         let proc = table.current_process().ok_or(Errno::ESRCH)?;
-        proc.blocked_retries.begin_dispatch(tid)?;
-        if retry_token == 0 {
-            let result = if proc.blocked_retries.has_binding_for_tid(tid) {
-                Err(Errno::EBUSY)
-            } else {
-                Ok(())
-            };
-            if result.is_err() {
-                proc.blocked_retries.clear_dispatch();
-            }
-            return result;
-        }
-        if retry_token < 0 {
-            proc.blocked_retries.clear_dispatch();
-            return Err(Errno::EINVAL);
-        }
-        let result = proc.blocked_retries.activate(tid, retry_token, operation);
-        if result.is_err() {
-            proc.blocked_retries.clear_dispatch();
-        }
-        result
+        proc.blocked_retries
+            .begin_host_dispatch(pid, tid, original_syscall, retry_token)
     })();
     if let Err(error) = activation {
         table.clear_current_tid_binding();
@@ -17043,6 +17003,14 @@ fn announce_exits() {
     crate::wait_park::requeue_exit_notices(deferred);
 }
 
+/// Revisit child waits if the signal sweep recorded a new stop.
+fn settle_parks() -> bool {
+    if crate::wait_park::settle_signals(unsafe { &mut *PROCESS_TABLE.0.get() }) {
+        settle_child_waits();
+    }
+    crate::wait_park::with(|parks| parks.pending_completions() != 0)
+}
+
 /// Re-decide every parked `wait4`/`waitid` once a child's waitable state has
 /// changed (`wait_park::note_children_changed`). Runs at the start of every
 /// wake-event and completion drain; with no change since the last pass it is
@@ -18499,19 +18467,12 @@ pub extern "C" fn kernel_pty_master_write(pty_idx: u32, buf_ptr: *const u8, buf_
         }
     }
 
-    // Deliver any signals to the foreground process group (same pattern as SIGWINCH).
+    // Hand input signals to the process table after the PTY borrow ends.
     if signal_count > 0 {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        for i in 0..signal_count {
-            let (signum, fg_pgid) = pending_signals[i];
+        for &(signum, fg_pgid) in &pending_signals[..signal_count] {
             if fg_pgid > 0 {
-                let mut after = 0;
-                while let Some(pid) = table.next_pid_in_group(fg_pgid as u32, after) {
-                    after = pid;
-                    if let Some(proc) = table.get_mut(pid) {
-                        proc.raise_signal(signum);
-                    }
-                }
+                table.signal_pty_foreground_group(fg_pgid as u32, signum);
             }
         }
     }
@@ -18674,8 +18635,7 @@ pub extern "C" fn kernel_drain_wakeup_events(
             settle_epoll_waits(now);
         }
     }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if crate::wait_park::settle(table) {
+    if settle_parks() {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
@@ -18760,16 +18720,15 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_retry_waits();
     if let Some(now) = now {
         settle_epoll_waits(now);
-    }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    let drained = crate::wait_park::with(|parks| {
-        if let Some(now) = now {
+        crate::wait_park::with(|parks| {
             for (pid, tid, ns) in parks.expire(now) {
                 crate::image_build_determinism::credit_task_wait(pid, tid, ns);
             }
-        }
-        parks.sweep_signals(table);
+        });
+    }
+    settle_parks();
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    let drained = crate::wait_park::with(|parks| {
         // Nothing decided: no record to write and no pin to release.
         if parks.pending_completions() == 0 {
             return 0;
@@ -18846,8 +18805,7 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
 /// as before.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_wait_park_followup() -> i64 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if crate::wait_park::settle(table) {
+    if settle_parks() {
         return -2;
     }
     match kernel_wait_next_timeout_ns() {

@@ -427,6 +427,7 @@ host/test/php-browser-kernel-owned-vfs.test.ts	source-only
 host/test/php-phpt-harness.test.ts	prepared-product
 host/test/php-test-fixtures.test.ts	prepared-product
 host/test/php-test-lazy-assets.test.ts	prepared-product
+host/test/pipe-stop-continue.test.ts	prepared-product
 host/test/pixman-smoke.test.ts	prepared-product
 host/test/plain-catch-payload-lifetime.test.ts	source-only
 host/test/platform-node.test.ts	source-only
