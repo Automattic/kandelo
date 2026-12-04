@@ -394,6 +394,12 @@ is made resumable, and that program loads instrumented and uninstrumented
 plugins alike. It refuses a plugin that imports `fork`: link the
 executable with `-ldl` if its plugins may fork.
 
+Build systems often add `-ldl` as soon as they find `dlopen`, so `-ldl`
+alone keeps `fork` for plugins. If the program's plugins never fork,
+declare it with `-Wl,--no-kandelo-fork-for-plugins` among the link flags:
+the program then links without `fork`, like one without `-ldl`. The clang
+package does this, because LLVM's CMake links every tool with `-ldl`.
+
 Libtool, CMake and Meson build plugin modules natively inside Kandelo:
 see [GNU build tools](#gnu-build-tools) and
 [CMake inside Kandelo](#cmake-inside-kandelo).

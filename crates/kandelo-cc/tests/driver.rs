@@ -116,6 +116,13 @@ fn ldl_requests_fork_support_for_named_loading() {
 
     let side = build(&["-shared", "plugin.c", "-ldl", "-o", "plugin.so"]);
     assert!(!has(&side, "-Wl,--kandelo-fork-for-plugins"));
+
+    // wasm-ld takes the last of the pair, so a build's negation after the
+    // driver's request declares that the program's plugins never fork.
+    let declared = build(&["foo.c", "-ldl", "-Wl,--no-kandelo-fork-for-plugins", "-o", "foo.wasm"]);
+    let request = index_of(&declared, "-Wl,--kandelo-fork-for-plugins").unwrap();
+    let negation = index_of(&declared, "-Wl,--no-kandelo-fork-for-plugins").unwrap();
+    assert!(request < negation);
 }
 
 #[test]

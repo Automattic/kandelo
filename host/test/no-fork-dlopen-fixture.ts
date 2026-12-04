@@ -14,10 +14,20 @@ export interface NoForkDlopenFixture {
   readonly programPath: string;
   /** Threaded main program: no-fork-dlopen-threads.c. */
   readonly threadsPath: string;
+  /**
+   * no-fork-dlopen-main.c linked with -ldl and then
+   * -Wl,--no-kandelo-fork-for-plugins, which declares that its plugins
+   * never fork.
+   */
+  readonly declaredPath: string;
   /** Guest path -> host path of each side module. */
   readonly libraries: ReadonlyMap<string, string>;
   /** `wasm-fork-instrument --sink-report` of each linked main program. */
-  readonly sinkReports: { readonly program: string; readonly threads: string };
+  readonly sinkReports: {
+    readonly program: string;
+    readonly threads: string;
+    readonly declared: string;
+  };
   cleanup(): void;
 }
 
@@ -64,8 +74,12 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
       [NO_FORK_DLOPEN_FORKS_RAW, side("libforks-raw.so", ["-DPLUGIN_FORKS"], null)],
     ]);
 
-    const main = (source: string, flags: string[]): { path: string; report: string } => {
-      const path = join(buildDir, `${source}.wasm`);
+    const main = (
+      source: string,
+      flags: string[],
+      name = source,
+    ): { path: string; report: string } => {
+      const path = join(buildDir, `${name}.wasm`);
       execFileSync(cc, ["-O2", ...flags, join(testDir, "fixtures", `${source}.c`), "-o", path], {
         stdio: "pipe",
       });
@@ -80,11 +94,21 @@ export function buildNoForkDlopenFixture(): NoForkDlopenFixture {
     };
     const program = main("no-fork-dlopen-main", []);
     const threads = main("no-fork-dlopen-threads", ["-pthread"]);
+    const declared = main(
+      "no-fork-dlopen-main",
+      ["-ldl", "-Wl,--no-kandelo-fork-for-plugins"],
+      "no-fork-dlopen-declared",
+    );
     return {
       programPath: program.path,
       threadsPath: threads.path,
+      declaredPath: declared.path,
       libraries,
-      sinkReports: { program: program.report, threads: threads.report },
+      sinkReports: {
+        program: program.report,
+        threads: threads.report,
+        declared: declared.report,
+      },
       cleanup,
     };
   } catch (error) {

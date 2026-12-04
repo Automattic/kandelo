@@ -2481,9 +2481,10 @@ also rewrites historical loader imports and records the fork metadata.
 
 The linker keeps the fork entry in a program that can map modules only when
 the SDK driver passes `--kandelo-fork-for-plugins` (an executable linked
-with `-ldl`); threads alone do not keep it. Compilers that launch their
-tools with `posix_spawn` and can load plugins, such as clang and rustc,
-land here. The hosts infer this role from the main program itself: it is
+with `-ldl`) and no later `--no-kandelo-fork-for-plugins` cancels it;
+threads alone do not keep it. Compilers that launch their tools with
+`posix_spawn` and can load plugins, such as clang and rustc, land here:
+LLVM's CMake links with `-ldl`, so the clang recipe passes the negation. The hosts infer this role from the main program itself: it is
 fork-instrumented and imports no `kernel.kernel_fork`
 (`dylinkActivationOwnerRole` in `host/src/dylink.ts`). They then own side
 activations without fork, so fork-instrumented side modules load with

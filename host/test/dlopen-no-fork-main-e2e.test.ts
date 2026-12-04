@@ -40,6 +40,7 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
     for (const [path, report, threaded] of [
       [fixture.programPath, fixture.sinkReports.program, false],
       [fixture.threadsPath, fixture.sinkReports.threads, true],
+      [fixture.declaredPath, fixture.sinkReports.declared, false],
     ] as const) {
       const module = new WebAssembly.Module(new Uint8Array(readFileSync(path)) as unknown as BufferSource);
       const imports = WebAssembly.Module.imports(module).map((imp) => `${imp.module}.${imp.name}`);
@@ -52,9 +53,15 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
     }
   });
 
-  it("loads plain and instrumented side modules and refuses ones that fork", async () => {
+  // -ldl alone keeps fork for plugins; -Wl,--no-kandelo-fork-for-plugins
+  // after it declares that they never fork, so the program links like one
+  // without -ldl and the host admits the same plugins.
+  it.each([
+    ["without -ldl", () => fixture.programPath],
+    ["declaring its plugins never fork", () => fixture.declaredPath],
+  ])("loads plain and instrumented side modules and refuses ones that fork (%s)", async (_, path) => {
     const result = await runCentralizedProgram({
-      programPath: fixture.programPath,
+      programPath: path(),
       argv: [
         "no-fork-dlopen-main",
         NO_FORK_DLOPEN_PLAIN,
