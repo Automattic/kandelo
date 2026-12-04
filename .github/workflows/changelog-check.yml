@@ -35,34 +35,16 @@ jobs:
           # Check the proposed head, not GitHub's synthetic merge commit.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/setup-nix
       - name: Validate entries and generated index
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [[ -n "$PR_BASE" ]]; then
-            python3 scripts/changelog check --base "$PR_BASE" --event "$GITHUB_EVENT_PATH"
+            scripts/dev-shell.sh --shell changelog scripts/changelog check --base "$PR_BASE" --event "$GITHUB_EVENT_PATH"
           else
-            python3 scripts/changelog check
+            scripts/dev-shell.sh --shell changelog scripts/changelog check
           fi
-      - name: Select renderer and publication tests
-        id: tooling
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          # A fragment check only needs the runner's Python and Git.
-          if [[ -n "$PR_BASE" ]]; then
-            changed=$(git diff --no-renames --name-only "$PR_BASE"...HEAD -- \
-              scripts/changelog scripts/changelog-tool scripts/dev-shell.sh \
-              towncrier.toml cliff.toml tests/changelog \
-              flake.nix flake.lock rust-toolchain.toml \
-              .github/actions/setup-nix '.github/workflows/changelog*.yml')
-            if [[ -z "$changed" ]]; then
-              exit 0
-            fi
-          fi
-          echo 'run=true' >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/setup-nix
-        if: steps.tooling.outputs.run == 'true'
       - name: Verify rendering and publication behavior
-        if: steps.tooling.outputs.run == 'true'
-        run: scripts/dev-shell.sh --changelog python3 -m unittest discover -s tests/changelog -v
+        if: github.event_name == 'workflow_dispatch'
+        run: bash scripts/ci-pr-check.sh changelog

@@ -17,6 +17,10 @@ scripts/dev-shell.sh ./run.sh setup
 scripts/dev-shell.sh bash
 ```
 
+For a focused check, use `scripts/dev-shell.sh --shell NAME <command>` with
+a named shell from `flake.nix`. The changelog checks use this option to
+select their native tooling independently of the Kandelo SDK.
+
 `./run.sh setup` checks both musl sysroots against their source and
 toolchain inputs and recorded installed core outputs. It rebuilds missing,
 stale, or altered cores through `scripts/build-musl.sh --ensure`, using

@@ -161,7 +161,7 @@ The PR check also rejects empty fragments, unknown categories, invalid names,
 and a stale generated index. Existing fragments are not rewritten by CI.
 
 ```bash
-scripts/dev-shell.sh --changelog scripts/changelog check
+scripts/dev-shell.sh --shell changelog scripts/changelog check
 ```
 
 ## Tools and historical survey
@@ -172,24 +172,29 @@ dependency resolution into `.context/changelog-tools/` on first use:
 - `changelog-builder` 0.10.1 renders fragments using `towncrier.toml`.
 - `git-cliff` 2.14.0 builds an editorial history inventory using `cliff.toml`.
 
-Use `scripts/dev-shell.sh --changelog` for local commands. It provides
-Python, Git, the GitHub CLI, and a native Rust toolchain for the two Cargo
-installs. First use of either Rust CLI needs access to the Cargo registry.
-`changelog-builder` renders the fragments. Create them with an ordinary
-file edit and validate them with `scripts/changelog check`.
+Use the same pinned shells locally and in GitHub Actions.
 
-GitHub validates fragments, source metadata, and the generated index with
-the runner's Python and Git on every PR. It uses the changelog shell for
-the renderer and publication integration tests when a PR changes
-changelog tooling, its configuration, tests, or workflow inputs. The
-release workflow only needs the runner's Python, Git, and GitHub CLI.
+- `scripts/dev-shell.sh --shell changelog` provides Python and Git to check
+  fragments, validate source metadata, and assemble the index.
+- `scripts/dev-shell.sh --shell changelog-render` adds native Rust and
+  linker tools for preparing updates, collecting history, and running the
+  integration tests. The first install of each Rust CLI needs access to
+  the Cargo registry.
+- `scripts/dev-shell.sh --shell changelog-github` adds the GitHub CLI for
+  opening draft update PRs and publishing releases.
+
+The changelog check validates entries and the generated index on every PR.
+The [targeted PR checks](development-workflow.md#targeted-pr-checks) select
+the integration suite when a change touches changelog tooling, its
+configuration, tests, or workflow inputs. Manual dispatch of the changelog
+check also runs the integration suite.
 
 The first update is a curated baseline survey through its pinned source
 commit. It does not invent older releases. Reproduce a history inventory from
 inside the development shell:
 
 ```bash
-scripts/dev-shell.sh --changelog bash
+scripts/dev-shell.sh --shell changelog-render bash
 scripts/changelog history <commit-or-range> > .context/changelog-history.md
 ```
 
@@ -203,9 +208,9 @@ against current authoritative docs and implementation before publishing.
 From a clean checkout with committed fragments:
 
 ```bash
-scripts/dev-shell.sh --changelog scripts/changelog prepare --date 2026-11-15 --preview
-scripts/dev-shell.sh --changelog scripts/changelog prepare --date 2026-11-15
-scripts/dev-shell.sh --changelog scripts/changelog check
+scripts/dev-shell.sh --shell changelog-render scripts/changelog prepare --date 2026-12-05 --preview
+scripts/dev-shell.sh --shell changelog-render scripts/changelog prepare --date 2026-12-05
+scripts/dev-shell.sh --shell changelog scripts/changelog check
 ```
 
 Preview renders in a temporary directory without changing the working tree.

@@ -36,11 +36,25 @@ class SelectionTests(unittest.TestCase):
         path = ".github/workflows/targeted-pr-checks.yml"
         matrix, matched_paths, unmatched = selector["select"]([path])
         self.assertEqual(matrix, [
+            {"check": "changelog", "name": "Verify changelog rendering and publication", "arguments": []},
             {"check": "selector", "name": "Test PR check selection", "arguments": []},
             {"check": "workflow", "name": "Lint GitHub Actions workflows", "arguments": [path]},
         ])
-        self.assertEqual(matched_paths, {"selector": [path], "workflow": [path]})
+        self.assertEqual(matched_paths, {"changelog": [path], "selector": [path], "workflow": [path]})
         self.assertEqual(unmatched, [])
+
+    def test_changelog_tools_are_selected_for_tooling_changes(self):
+        for path in (
+            "scripts/changelog",
+            "tests/changelog/test_changelog.py",
+            "flake.nix",
+            ".github/workflows/changelog-prepare.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("changelog", checks(path)[0])
+        for path in ("changelog/updates/2026.12.04.md", "changelog.d/+example.features", "CHANGELOG.md"):
+            with self.subTest(path=path):
+                self.assertNotIn("changelog", checks(path)[0])
 
     def test_selection_report_shows_matches_and_skips(self):
         paths = [f"docs-site/page-{number}.md" for number in range(6)]
