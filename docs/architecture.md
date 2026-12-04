@@ -2594,6 +2594,12 @@ is engine code memory, not the `WebAssembly.Memory` and `SharedArrayBuffer`
 ceilings that `host/src/runtime-memory-profile.ts` budgets. The timer never
 keeps a Node kernel worker alive.
 
+A larger large-pool budget is a possible follow-up. 128 MiB cannot hold
+`clang` (110 MB) and `ldc2` (26 MB) together, so a build that alternates
+between them evicts one at each switch. A larger budget would keep both at
+the cost of more retained engine code. Changing the default needs its own
+measurement, including engine memory on WebKit.
+
 **Cost.** A verified archive launch hashes only the small identity record
 for cache and fork-template lookup. The kernel still verifies the archive
 and its reads. The host can use a file version or assign a buffer ID
