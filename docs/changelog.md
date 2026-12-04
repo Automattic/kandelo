@@ -223,11 +223,10 @@ and opens a draft PR against `develop`. Review and merge the text there;
 publication waits for promotion to stable `main`. It never merges a PR.
 
 GitHub schedules workflows from the repository's default branch, `main`.
-The scheduled definition must therefore reach `main` before it can run;
-manual dispatch can select `develop` once the workflow is discoverable.
-Execution also depends on the repository Actions settings and the
-[CI transition](development-workflow.md#transition-order-and-current-limits).
-These workflow definitions do not enable Actions or perform a promotion.
+The scheduled definition must therefore reach `main` before it can run.
+Once GitHub registers the workflow, manual dispatch can select `develop`.
+The [development workflow](development-workflow.md) describes the separate
+validation and promotion process.
 
 GitHub must allow Actions to create pull requests. An optional
 `CHANGELOG_BOT_TOKEN` secret may hold an appropriately scoped bot token so
