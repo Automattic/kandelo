@@ -1,0 +1,149 @@
+# OSS virtual channels: several programs play through `/dev/dsp` at once
+
+Status: implemented on this branch
+Date: 2026-12-04
+
+## Why
+
+`/dev/dsp` was exclusive. `open_stream()` in
+`crates/runtime-core/src/audio.rs` returned `EBUSY` while another stream was
+open, or while an exited program's queued tail was still draining. SDL's OSS
+backend enumerates devices by opening `/dev/dsp` with
+`O_WRONLY|O_NONBLOCK`; a busy device is skipped. A user who started Freeciv and
+then `love bytepath/` in the same computer saw LÖVE fail with
+`dsp: No such audio device`.
+
+Every OSS program in the image (Freeciv, LÖVE, ffplay, ScummVM, SDL2 demos,
+Doom, Quake) should be able to play at the same time without changes to those
+programs. FreeBSD solves this in its kernel with virtual channels ("vchans"):
+each open gets a channel that looks like an exclusive device, and a feeder
+mixes the channels into the hardware stream. Kandelo now does the same.
+
+## Measurements first: where does stutter come from?
+
+PLACEHOLDER: filled from `.context/vchan/measurements.md`.
+
+## Design
+
+### One device stream, many voices
+
+The kernel transport the hosts consume is unchanged in layout. It now carries
+one continuous **device stream** with a fixed format: 48 kHz, stereo, signed
+16-bit little-endian, in the existing 64 KiB ring. The device configuration is
+published when the device goes from closed to open; it never changes while a
+program plays, so a host never sees a configuration fence mid-playback.
+
+Each `open()` of `/dev/dsp` allocates a **voice** in
+`crates/runtime-core/src/audio/mixer.rs`. A voice owns:
+
+- the program's negotiated format, rate and channel count (U8, S16_LE,
+  S16_BE; 8–192 kHz; mono or stereo);
+- its fragment geometry and a bounded byte ring of exactly that capacity, in
+  the program's own format;
+- its `SETPLAYVOL` level (0–100 per channel, default 100);
+- its played position, delay and free space;
+- its running/stopped/draining state, nonblocking flag (on the OFD) and
+  underrun count.
+
+`dup()`, `fork()` and surviving `exec()` share the voice, because they share
+the open file description. A distinct `open()` gets a distinct voice.
+
+### Conversion and mixing in Rust
+
+`Converter` resamples with linear interpolation in 32.32 fixed point and
+expands mono to stereo; a 48 kHz stereo S16 voice passes through bit for bit.
+`Mixer::mix` sums the converted voices in 32-bit, applies each voice's volume
+and saturates to 16 bits. The hosts remain transports: the AudioWorklet and
+Node's paced sink consume one device stream and know nothing about programs.
+The same Rust runs on Node, in the browser and under Wasmtime.
+
+### When the mix advances
+
+The mix target is
+
+```
+max(clock + floor, shortest horizon among running voices)
+```
+
+capped at the longest horizon any voice has, and at the ring capacity.
+A voice's horizon is the device position its queued data would reach.
+
+- **Eager to the shortest horizon.** Every committed device frame then holds
+  real data from every running voice. A lone voice is mixed as soon as it is
+  written, so its buffering, latency and stall tolerance are what they were
+  with an exclusive device.
+- **Floored by the audio clock.** The clock never waits for a slow writer. On
+  every reconcile (audio-clock progress) the mixer commits at least
+  `LEAD_FLOOR_FRAMES` (256 frames, 5.33 ms) ahead of the clock. A host clock
+  that asks for more frames than are queued (Node's paced sink, the legacy
+  pull) first mixes what it is about to take, as a sound card interrupt
+  would.
+- **No fabricated silence.** Nothing is committed past the last frame any
+  voice has. An idle device underruns truthfully.
+
+### Per-stream answers
+
+`GETODELAY` is the stream's written-but-unplayed bytes: its unmixed ring plus
+its mixed frames the clock has not played, mapped back to the stream's own
+bytes through recorded segments. `GETOSPACE` is the configured capacity minus
+that delay, so a program's buffer depth is the same as before: mixing ahead
+does not let it queue more. `GETOPTR` follows the same played position.
+`SYNC`, explicit final close and poll readiness use the stream's own delay
+and wake only that stream's waiters. Edge-triggered epoll readiness tracks
+the stream's played position, not the device's.
+
+### Settled behaviors
+
+- **Late or underrunning stream.** When the clock floor reaches past a running
+  stream's data, that stream plays silence for its gap and records one
+  underrun episode; the others keep playing. While underrunning, it no longer
+  bounds the eager mix. Its next data starts at the current mix position.
+- **Stream opened mid-playback.** Its first sample is placed at the current
+  mix position: after the audio already mixed for other streams. That is at
+  most the longest other stream's queue (21.3 ms for SDL's default request).
+- **Drain and close of one stream.** `SYNC` and explicit final close wait for
+  that stream's own data only. Other streams keep playing; the device stays
+  running.
+- **Reset.** `SNDCTL_DSP_RESET` drops the stream's queue. When no other stream
+  (or orphaned tail) has audio in the device queue, the device queue is
+  discarded too, exactly as before. With others playing, the stream's
+  already-mixed frames (bounded by the shortest running queue) still play.
+- **Orphan drain.** A tail left by exit, `CLOEXEC` or forced teardown keeps
+  playing, but it is its own voice and never holds the device. Once the whole
+  tail is in the device ring, the voice is released. If every voice is taken,
+  the oldest orphan gives up its unmixed bytes before an open would fail.
+- **Cap.** 16 simultaneous streams (FreeBSD's default `hw.snd.maxautovchans`).
+  The 17th open fails with `EBUSY`.
+- **Device rate.** 48 kHz. Browsers whose context runs at another rate are
+  resampled once more by the worklet, as before.
+- **Fatal sink.** Device-wide, as before: writes and drains fail with `EIO`,
+  poll reports `POLLERR`, orphaned tails are discarded.
+
+### The suspected defect
+
+Checked before the change, with a unit test against the old code: a program
+that exits with a queued tail kept `/dev/dsp` busy until the audio clock
+consumed the tail. With the clock stopped (a page whose audio never started),
+1000 reconciles later the device was still `EBUSY`. Confirmed. Under the new
+design orphans are mixed into the device ring and release their voice
+immediately (`orphaned_tails_never_hold_the_device_while_the_clock_is_stopped`).
+
+### ABI
+
+New ioctls `SNDCTL_DSP_GETPLAYVOL` (`0x80045018`) and `SNDCTL_DSP_SETPLAYVOL`
+(`0xc0045018`), canonical OSS encodings, are an additive program-surface
+change: the snapshot is regenerated and existing binaries stay valid. A second
+`open()` now succeeding is a behavior change that existing binaries only
+benefit from. The transport layout and every kernel export are unchanged.
+
+## Rejected
+
+- **A dedicated audio worker** — PLACEHOLDER (decided by the measurements).
+- **Mix only on clock progress (no eager commit).** It would cut every
+  stream's stall tolerance to the floor, even a lone stream's.
+- **Each stream in its own device-format ring, summed in the AudioWorklet.**
+  The audio thread would learn about programs, and Node would need its own
+  summing. Kept as the fallback if the latency numbers had been materially
+  worse.
+- **Switching the device format to follow a lone stream.** Every second
+  open would fence the device generation and click.

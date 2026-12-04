@@ -67,8 +67,9 @@ Pong, Snake, Breakout, and Asteroids have generated PCM effects for collisions,
 scores, pickups, shots, and explosions. Press **M** to mute these core games.
 The browser still requires a user gesture to enable its audio sink. Node uses
 Kandelo's existing paced headless sink, which does not output to Mac speakers.
-The physical OSS output is exclusive, so simultaneous audio clients can fail
-with a busy device; the backend reports device/decode failures as Lua errors.
+Each OSS `open()` is its own kernel-mixed stream, so LÖVE plays alongside
+other audio programs in the same computer (for example Freeciv). The backend
+reports device/decode failures as Lua errors.
 
 The wasm32 package and shell demo image have been rebuilt with this backend.
 Browser tests observe actual Web Audio samples from all six games. Older

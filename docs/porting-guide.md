@@ -192,6 +192,11 @@ port. Direct users include `<sys/soundcard.h>`, open `/dev/dsp` with
 `O_WRONLY`, negotiate an advertised format/rate/channel count, and use
 blocking `write()` or `poll(POLLOUT)` plus nonblocking writes. See the exact
 [ioctl matrix](posix-status.md#oss-playback-compatibility).
+Every `open()` is its own stream, as with FreeBSD's virtual channels: other
+programs may play at the same time, and each stream keeps its own format,
+buffer, delay, volume (`SNDCTL_DSP_SETPLAYVOL`) and drain. The kernel mixes
+them. Up to 16 streams may be open at once; past that `open()` fails with
+`EBUSY`, which SDL's enumeration treats as a busy device.
 Writes are a continuous byte stream, so an application may split a PCM frame
 across calls. `SNDCTL_DSP_SYNC` and final close pad a terminal partial frame
 with format silence and wait for it to reach the audio clock.
