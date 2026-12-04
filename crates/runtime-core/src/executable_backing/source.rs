@@ -1,7 +1,63 @@
 use super::{EXECUTABLES, RawRegular, index};
 use crate::process::HostIO;
 use sha2::{Digest, Sha256};
+use core::num::NonZeroU64;
 use wasm_posix_shared::{Errno, WasmStat, WasmStatfs};
+
+/// SHA-256 digests of recently bound source file versions. A kernel file
+/// version names one content state: every write or truncate clears it, and
+/// an ID is never reused. A digest therefore stays correct for as long as
+/// it is kept, and launching the same unchanged program again skips the
+/// hash. Slots are reused in order; a miss just hashes the bytes.
+const DIGEST_CACHE_SLOTS: usize = 32;
+
+struct DigestCache {
+    slots: [(u64, [u8; 32]); DIGEST_CACHE_SLOTS],
+    next: usize,
+}
+
+impl DigestCache {
+    const fn new() -> Self {
+        Self { slots: [(0, [0; 32]); DIGEST_CACHE_SLOTS], next: 0 }
+    }
+}
+
+#[cfg(not(test))]
+struct Global(core::cell::UnsafeCell<DigestCache>);
+// Production access runs inside a serialized kernel entry, and no borrow
+// outlives the call that takes it.
+#[cfg(not(test))]
+unsafe impl Sync for Global {}
+#[cfg(not(test))]
+static DIGESTS: Global = Global(core::cell::UnsafeCell::new(DigestCache::new()));
+#[cfg(test)]
+std::thread_local! {
+    static DIGESTS: core::cell::RefCell<DigestCache> = const { core::cell::RefCell::new(DigestCache::new()) };
+}
+
+fn with_digests<R>(operation: impl FnOnce(&mut DigestCache) -> R) -> R {
+    #[cfg(test)]
+    { DIGESTS.with(|cache| operation(&mut cache.borrow_mut())) }
+    #[cfg(not(test))]
+    { operation(unsafe { &mut *DIGESTS.0.get() }) }
+}
+
+fn cached_digest(version: NonZeroU64) -> Option<[u8; 32]> {
+    with_digests(|cache| cache.slots.iter().find(|(id, _)| *id == version.get()).map(|(_, digest)| *digest))
+}
+
+fn remember_digest(version: NonZeroU64, digest: [u8; 32]) {
+    with_digests(|cache| {
+        let next = cache.next;
+        cache.slots[next] = (version.get(), digest);
+        cache.next = (next + 1) % DIGEST_CACHE_SLOTS;
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn has_cached_digest(version: NonZeroU64) -> bool {
+    cached_digest(version).is_some()
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct SourceBinding {
@@ -13,19 +69,36 @@ pub(crate) struct SourceBinding {
 }
 
 impl SourceBinding {
-    pub(crate) fn from_observed(stat: &WasmStat, bytes: &[u8]) -> Result<Self, Errno> {
+    /// `version` is the kernel file version `bytes` were read from, when the
+    /// caller has checked that it is still current. Its digest is reused
+    /// from an earlier binding of the same version instead of hashed again.
+    pub(crate) fn from_observed(
+        stat: &WasmStat,
+        bytes: &[u8],
+        version: Option<NonZeroU64>,
+    ) -> Result<Self, Errno> {
         if stat.st_size != bytes.len() as u64 {
             return Err(Errno::ETXTBSY);
         }
-        let mut digest = Sha256::new();
-        for chunk in bytes.chunks(64 * 1024) {
-            digest.update(chunk);
-        }
+        let digest = match version.and_then(cached_digest) {
+            Some(digest) => digest,
+            None => {
+                let mut hash = Sha256::new();
+                for chunk in bytes.chunks(64 * 1024) {
+                    hash.update(chunk);
+                }
+                let digest = hash.finalize().into();
+                if let Some(version) = version {
+                    remember_digest(version, digest);
+                }
+                digest
+            }
+        };
         Ok(Self {
             device: stat.st_dev,
             inode: stat.st_ino,
             length: stat.st_size,
-            digest: digest.finalize().into(),
+            digest,
             expose_source: false,
         })
     }

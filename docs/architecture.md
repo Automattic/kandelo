@@ -2052,7 +2052,11 @@ separate, unfinished work.
    yielding. Rust consumes the token,
    revalidates the final retained target's exact handle, byte length, bytes,
    metadata, and execute capability, then atomically commits the in-place
-   process transition. The process's pointer width is replaced there, from the
+   process transition. On the kernel's own filesystems an unchanged file
+   version proves the bytes, because every write retires the version, so
+   they are not read again. A bound shared-memory pair uses its source and
+   image content generations the same way. Files on host filesystems have
+   neither and are re-read and, for a pair's source, re-hashed. The process's pointer width is replaced there, from the
    committed bytes, so an exec may switch between wasm32 and wasm64 and the
    host never re-registers it. Rust also derives psync admission from those
    bytes and reserves any required state before retiring the old image.

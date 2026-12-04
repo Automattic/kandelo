@@ -8,6 +8,8 @@ use wasm_posix_shared::{Errno, WasmStat};
 mod source;
 pub(crate) use source::SourceBinding;
 pub(crate) use source::{source_generation, source_stat, source_statfs, verify_source};
+#[cfg(test)]
+pub(crate) use source::has_cached_digest;
 
 pub const EXECUTABLE_HANDLE_BASE: i64 = 8_000_000_000;
 const BAND_WIDTH: i64 = 1_000_000_000;
@@ -282,6 +284,17 @@ fn constituents(handle: i64) -> Result<(RawRegular, RawRegular, u64), Errno> {
         table
             .get(index(handle)?)
             .map(|value| (value.source, value.image, value.image_length))
+            .ok_or(Errno::EBADF)
+    })
+}
+
+/// The kernel content generation recorded for the pair's image, or `None`
+/// when the image lives on a host filesystem the kernel cannot track.
+pub(crate) fn image_generation(handle: i64) -> Result<Option<u64>, Errno> {
+    EXECUTABLES.with(|table| {
+        table
+            .get(index(handle)?)
+            .map(|value| value.image_identity.generation)
             .ok_or(Errno::EBADF)
     })
 }

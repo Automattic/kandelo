@@ -744,6 +744,15 @@ pub(crate) fn allocate_exec_content_id() -> Option<NonZeroU64> {
     }).ok().and_then(NonZeroU64::new)
 }
 
+/// The kernel file version a complete snapshot was read from, when the file
+/// still has that version. Every content change clears a version and IDs are
+/// never reused, so a match proves the snapshot equals the file's bytes.
+fn current_snapshot_version(target: &PreparedExecTarget, handle: i64) -> Option<NonZeroU64> {
+    let observed = target.observed_content_id?;
+    (target.is_fully_observed() && !target.content_drifted && current_content_id(handle) == Some(observed))
+        .then_some(observed)
+}
+
 fn current_content_id(handle: i64) -> Option<NonZeroU64> {
     if crate::rootfs::is_rootfs_file_handle(handle) {
         crate::rootfs::exec_content_id(handle)
@@ -1118,6 +1127,15 @@ fn revalidate(
     if !metadata_matches(target.stat(), &before) {
         return Err(Errno::ETXTBSY);
     }
+    // On the kernel's own filesystems an unchanged file version, or for a
+    // bound pair unchanged source and image generations, already proves the
+    // bytes are the ones observed. Re-reading and re-hashing them would only
+    // repeat that proof. Host-backed files have neither and keep the full
+    // check below.
+    let unchanged_snapshot = current_snapshot_version(target, handle).is_some();
+    let tracked_pair = is_pair
+        && source_generation.is_some()
+        && crate::executable_backing::image_generation(handle)?.is_some();
 
     let credential_bearing = has_credential_transition(target)?;
     if credential_bearing {
@@ -1129,7 +1147,11 @@ fn revalidate(
     // a remount race.
     let live = if is_pair {
         if crate::executable_backing::source_generation(handle)? != source_generation { return Err(Errno::ETXTBSY); }
-        crate::executable_backing::verify_source(handle, host)?;
+        if tracked_pair {
+            crate::executable_backing::source_stat(handle, host)?;
+        } else {
+            crate::executable_backing::verify_source(handle, host)?;
+        }
         crate::executable_backing::source_statfs(handle, host)?
     } else if is_kernel_fs {
         *target.statfs()
@@ -1142,7 +1164,7 @@ fn revalidate(
 
     let mut offset = 0usize;
     let mut scratch = [0u8; 64 * 1024];
-    while offset < expected.len() {
+    while !(unchanged_snapshot || tracked_pair) && offset < expected.len() {
         let wanted = scratch.len().min(expected.len() - offset);
         let read = target_pread(host, handle, &mut scratch[..wanted], offset as i64, None)?;
         if read == 0 || read > wanted || scratch[..read] != expected[offset..offset + read] {
@@ -1151,7 +1173,11 @@ fn revalidate(
         offset += read;
     }
     if is_pair {
-        crate::executable_backing::verify_source(handle, host)?;
+        if tracked_pair {
+            crate::executable_backing::source_stat(handle, host)?;
+        } else {
+            crate::executable_backing::verify_source(handle, host)?;
+        }
         if crate::executable_backing::source_generation(handle)? != source_generation
             || !mount_matches(target.statfs(), &crate::executable_backing::source_statfs(handle, host)?) {
             return Err(Errno::ETXTBSY);
