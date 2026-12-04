@@ -5460,6 +5460,11 @@ export async function centralizedThreadWorkerMain(
   let kernelThreadExitStatus: number | null = null;
   // The thread's loader, once it exists: its side-module TLS blocks are
   // unmapped through this thread's channel before the thread exits.
+  // Maintainer-approved host-runtime exception (docs/agent-guidance/
+  // host-runtime.md): block ownership lives here, not in the kernel, until
+  // the kernel can retire an exited task's mappings in a shared-memory
+  // group; then the kernel frees a thread's blocks on any exit and this
+  // bookkeeping goes.
   let threadDlopenForExit: DlopenSupport | null = null;
   const releaseThreadTls = (): void => {
     if (
