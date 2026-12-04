@@ -445,14 +445,7 @@ function pageTerminalRequest(root: string, script: string, args: string[]): unkn
   return JSON.parse(readFileSync(out, "utf8"));
 }
 
-// WHY a per-case deadline: whichever case builds the first image in a run
-// resolves real package artifacts through the binary resolver. After a
-// change to a global build input (any xtask source, measured with a touch)
-// that resolution spends 50-60 s on the resolver's freshness work, once per
-// resolution until it persists; reruns take 0.6 s. The 5 s default failed
-// "ships every /etc/profile.d script" in slice 7 Tasks 9 and 9b for this
-// reason alone.
-describe("canonical source-rootfs shell", { timeout: 300_000 }, () => {
+describe("canonical source-rootfs shell", () => {
   it("classifies only the exact package-rootfs composition marker", () => {
     const sourceMetadata = {
       version: 1 as const,
@@ -650,7 +643,19 @@ describe("canonical source-rootfs shell", { timeout: 300_000 }, () => {
   //
   // The expectation is derived from `registerShellProfileScripts`, not from a
   // hand-written list, so a script added there is required here automatically.
-  it("ships every /etc/profile.d script in the built image", async () => {
+  // WHY this case alone has a long deadline: it is the first case, in file
+  // order, that builds an image, so it resolves real package artifacts
+  // through the binary resolver first. After the xtask binary is rebuilt,
+  // that first resolution spent 50-60 s (measured after a touch of an xtask
+  // source; the next resolution took 0.6 s). A touch changes no content
+  // digest, so nothing is re-keyed or rebuilt: the time is resolver
+  // freshness work whose cause is not yet attributed (Task 9 added per-package
+  // side-module input digests, which walk cargo source closures: the first
+  // suspect). The 5 s default failed here in slice 7 Tasks 9 and 9b. Every
+  // later case keeps the default, so a 60-fold slowdown there still fails.
+  // A filtered run whose first image case is another one can pay the cost
+  // there.
+  it("ships every /etc/profile.d script in the built image", { timeout: 300_000 }, async () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
     await writeRootfs(paths.rootfsPath);
