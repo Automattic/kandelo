@@ -14622,7 +14622,7 @@ export class CentralizedKernelWorker {
    * Listen for a syscall on a channel using Atomics.waitAsync.
    * When the process sets status to PENDING, we handle the syscall.
    */
-  private listenOnChannel(channel: ChannelInfo): void {
+  private listenOnChannel(channel: ChannelInfo, inRelistenTask = false): void {
     if (this.#kernelFatalError !== null) return;
     // A waitAsync continuation from the discarded exec image may run after a
     // replacement registration with the same pid has been installed.
@@ -14637,20 +14637,16 @@ export class CentralizedKernelWorker {
     const currentStatus = this.loadChannelStatus(channel);
 
     if (currentStatus === CH_PENDING) {
-      // Handle the syscall. In browser mode (relistenBatchSize=1), defer via
-      // setImmediate so that Atomics.waitAsync microtask resolutions don't
-      // create tight chains that starve the event loop. In Node.js (default
-      // batchSize=64), handle immediately for throughput.
-      if (this.relistenBatchSize <= 1) {
+      // Browser waitAsync reactions can chain with other microtasks. Give
+      // worker messages and timers a turn before dispatch. A scheduled
+      // relisten already took that turn and checked the registration above.
+      if (this.relistenBatchSize <= 1 && !inRelistenTask) {
         this.#scheduleImmediateListenerRoot(
           `scheduled syscall dispatch pid=${channel.pid}`,
           () => {
-          if (
-            this.#kernelFatalError === null
-            && this.isRegisteredChannel(channel)
-          ) {
-            this.handleSyscall(channel);
-          }
+            if (this.isRegisteredChannel(channel)) {
+              this.handleSyscall(channel);
+            }
           },
         );
       } else {
@@ -20027,7 +20023,7 @@ export class CentralizedKernelWorker {
       this.relistenCount = 0;
       this.#scheduleImmediateListenerRoot(
         `channel relisten pid=${channel.pid}`,
-        () => this.listenOnChannel(channel),
+        () => this.listenOnChannel(channel, true),
       );
     } else {
       this.#scheduleMicrotaskListenerRoot(
