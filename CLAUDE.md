@@ -329,9 +329,9 @@ only exception. Never restore mutable tag or branch refs.
 
 Use short `Area: Purpose` commit and PR titles that name the outcome.
 Use `## Purpose`, `## Approach`, and `## Validation` in PR descriptions.
-Explain what is changing in Kandelo and why the change matters. State the
-system need, the outcome this PR delivers, and how the patch achieves it.
-Report what checks ran or were skipped.
+Explain what is changing in Kandelo and why it matters to users or
+maintainers. State the outcome this PR delivers, how the patch achieves
+it, and what checks ran or were skipped.
 Keep prose plain and descriptions short. Do not hard-wrap PR prose. Wrap
 commit bodies at 72 columns except tables, code, generated text and URLs.
 Preserve human contributor authorship when rewriting history and verify it

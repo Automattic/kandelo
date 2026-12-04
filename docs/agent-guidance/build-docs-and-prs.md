@@ -185,8 +185,8 @@ commits as well.
 ### PR Titles And Descriptions
 
 A PR description explains what is changing in Kandelo and why the change
-matters to the system. Write for a developer who has not followed the work.
-Keep the title and description short, plain, and specific.
+matters to users or maintainers. Write for a developer who has not followed
+the work. Keep the title and description short, plain, and specific.
 
 **Title.** Use `Area: Purpose`. Name the behavior, capability, or guarantee
 the PR delivers. A reader scanning the history should understand what became
@@ -195,8 +195,8 @@ possible, correct, or more reliable.
 **Description.** Use these headings in order.
 
 - `## Purpose`. Name the system capability, guarantee, or goal the change
-  serves and why it matters to the people or programs that depend on it.
-  Describe where current behavior falls short or what new need has arisen.
+  serves. Explain what users or maintainers need to do or rely on, and
+  describe where current behavior falls short or what new need has arisen.
   Close with the specific outcome this PR will deliver. If it advances a
   larger goal, name the part it achieves.
 - `## Approach`. Explain what the patch does and how it delivers the
@@ -208,7 +208,7 @@ possible, correct, or more reliable.
 
 A sentence or two per section can be enough. Add headings for details that
 readers need to find quickly. Before posting, read the description on its
-own and check that it explains the change and the system need it serves.
+own and check that it explains what the change means for the people affected.
 
 For example, a PR that declares missing image build inputs could read as
 follows.
