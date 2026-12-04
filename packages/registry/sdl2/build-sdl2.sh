@@ -51,6 +51,11 @@ LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?WASM_POSIX_DEP_LIBDRM_DIR must name 
 # devices SDL_EVDEV_DEVICES lists, and a program whose launcher sets none
 # (ffplay) gets no keys.
 LIBUDEV_PREFIX="${WASM_POSIX_DEP_LIBUDEV_ZERO_DIR:?WASM_POSIX_DEP_LIBUDEV_ZERO_DIR must name the staged libudev-zero prefix (resolve sdl2 through cargo xtask build-deps)}"
+# libudev.so takes its libc from the program that loads it, so every SDL
+# program must export the functions it imports. The resolver hands the
+# derived list of the libraries in runtime_libraries; sdl2.pc turns it into
+# link flags below.
+RUNTIME_LIBRARY_IMPORTS="${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS must list what libudev.so imports (resolve sdl2 through cargo xtask build-deps)}"
 
 CC=wasm32posix-cc
 CXX=wasm32posix-c++
@@ -292,8 +297,20 @@ rm -f "$INSTALL_DIR/lib/pkgconfig/sdl2.pc.bak"
 # holds for libffi: configure's Libs names the static Wayland archives, but
 # libwayland-client marshals every request through ffi_call, and nothing
 # else would tell a consumer to link it.
+#
+# Exported for libudev: SDL opens libudev.so.1 at run time, and a side
+# module's libc imports resolve only against the loading program's exports.
+# A static program links only the libc members it calls, so each function
+# libudev.so imports gets -Wl,-u (link it) and -Wl,--export (export it).
+# Without them dlopen fails ("function import requires a callable"), and
+# SDL starts no evdev input at all: no keys, no mouse.
 sdl2_pc="$INSTALL_DIR/lib/pkgconfig/sdl2.pc"
-awk '
+RUNTIME_EXPORT_FLAGS="$(sed 's/.*/-Wl,-u,& -Wl,--export=&/' "$RUNTIME_LIBRARY_IMPORTS" | paste -sd ' ' -)"
+if [ -z "$RUNTIME_EXPORT_FLAGS" ]; then
+    echo "ERROR: $RUNTIME_LIBRARY_IMPORTS lists no symbol; libudev.so imports libc" >&2
+    exit 1
+fi
+awk -v exports="$RUNTIME_EXPORT_FLAGS" '
     /^Libs:/ {
         line = "Libs:"
         has_egl = 0
@@ -309,6 +326,7 @@ awk '
         if (!has_ffi)  line = line " -lffi"
         if (!has_egl)  line = line " -lEGL"
         if (!has_gles) line = line " -lGLESv2"
+        line = line " " exports
         print line
         next
     }
@@ -326,6 +344,12 @@ for flag in -lSDL2 -ldrm -lgbm -lwayland-client -lxkbcommon -lffi -lEGL -lGLESv2
         exit 1
     }
 done
+while IFS= read -r symbol; do
+    grep -q -- " -Wl,--export=$symbol\( \|\$\)" "$sdl2_pc" || {
+        echo "ERROR: sdl2.pc does not export $symbol, which libudev.so imports" >&2
+        exit 1
+    }
+done < "$RUNTIME_LIBRARY_IMPORTS"
 rm -rf "$INSTALL_DIR/bin" "$INSTALL_DIR/share" "$INSTALL_DIR/lib/cmake"
 rm -f "$INSTALL_DIR/lib/"*.la
 

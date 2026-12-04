@@ -28,6 +28,12 @@ LUA_PREFIX="${WASM_POSIX_DEP_LUA_DIR:?missing lua dependency}"
 FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?missing freetype dependency}"
 ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?missing zlib dependency}"
 SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?missing sdl2 dependency}"
+# SDL opens libudev.so.1 at run time, and a side module takes its libc
+# from the program that loads it, so this program exports every function
+# the resolver's list names (docs/package-management.md, "Run-time side
+# modules"). It links SDL without sdl2.pc, which carries the same flags.
+mapfile -t RUNTIME_EXPORT_FLAGS < <(awk '{ print "-Wl,-u," $0; print "-Wl,--export=" $0 }' \
+    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what sdl2's run-time libraries import}")
 WAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}"
 XKB_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}"
 FFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?missing libffi dependency}"
@@ -331,6 +337,7 @@ echo "==> Linking love.wasm..."
     "$FREETYPE_PREFIX/lib/libfreetype.a" \
     "$ZLIB_PREFIX/lib/libz.a" \
     "$SDL2_PREFIX/lib/libSDL2.a" \
+    "${RUNTIME_EXPORT_FLAGS[@]}" \
     "$WAYLAND_PREFIX/lib/libwayland-client.a" \
     "$WAYLAND_PREFIX/lib/libwayland-cursor.a" \
     "$WAYLAND_PREFIX/lib/libwayland-egl.a" \

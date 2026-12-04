@@ -31,6 +31,12 @@ fi
 # scripts/build-musl.sh installs. libEGL and libGLESv2 are the kandelo-gl
 # dependency's.
 SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?WASM_POSIX_DEP_SDL2_DIR must name the staged sdl2 prefix (resolve sdl2-demo through cargo xtask build-deps)}"
+# SDL opens libudev.so.1 at run time, and a side module takes its libc
+# from the program that loads it, so this program exports every function
+# the resolver's list names (docs/package-management.md, "Run-time side
+# modules"). It links SDL without sdl2.pc, which carries the same flags.
+mapfile -t RUNTIME_EXPORT_FLAGS < <(awk '{ print "-Wl,-u," $0; print "-Wl,--export=" $0 }' \
+    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what sdl2's run-time libraries import}")
 
 source "$REPO_ROOT/sdk/activate.sh"
 # The private sysroot is this build's own copy of the SDK sysroot, with
@@ -104,6 +110,7 @@ wasm32posix-cc \
     "$SDL2_DEMO_DIR/sound_shader.c" \
     -L"$SDL2_PREFIX/lib" \
     -lSDL2 \
+    "${RUNTIME_EXPORT_FLAGS[@]}" \
     $SDL2_WAYLAND_LIBS \
     $PKG_LIBS \
     -lm \

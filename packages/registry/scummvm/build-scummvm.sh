@@ -290,8 +290,15 @@ scummvm_make() {
         "$@"
 }
 
+# SDL opens libudev.so.1 at run time, and a side module takes its libc
+# from the program that loads it, so the program exports every function
+# the resolver's list names (docs/package-management.md, "Run-time side
+# modules"). The sdl2-config shim above does not carry sdl2.pc's flags.
+RUNTIME_LIBRARY_EXPORTS="$(awk '{ printf "-Wl,-u,%s -Wl,--export=%s ", $0, $0 }' \
+    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what sdl2's run-time libraries import}")"
+
 echo "==> Compiling ScummVM..."
-EXTRA_EXPORTS=
+EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS"
 scummvm_make
 
 # Exporting plugin imports.
@@ -316,7 +323,7 @@ program_exports() {
 MISSING="$(comm -23 <(plugin_env_imports) <(program_exports))"
 if [ -n "$MISSING" ]; then
     echo "==> Exporting plugin imports the program does not define: $(echo $MISSING)"
-    EXTRA_EXPORTS="$(printf -- '-Wl,-u,%s ' $MISSING)"
+    EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS$(printf -- '-Wl,-u,%s ' $MISSING)"
     rm -f "$SRC_DIR/scummvm"
     scummvm_make scummvm
     STILL_MISSING="$(comm -23 <(plugin_env_imports) <(program_exports))"

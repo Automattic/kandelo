@@ -412,6 +412,16 @@ if ls "$REPO_ROOT"/programs/sdl2_*.c >/dev/null 2>&1 \
         --target "$HOST_TRIPLE" --quiet -- build-deps path sdl2)"
     stage_sysroot_file "$SDL2_PREFIX/lib/libSDL2.a" "$SYSROOT/lib/libSDL2.a"
     stage_sysroot_tree "$SDL2_PREFIX/include/SDL2" "$SYSROOT/include/SDL2"
+    # SDL opens libudev.so.1 at run time, and the side module takes its libc
+    # from the program, so an SDL program exports what libudev.so imports.
+    # sdl2.pc carries those flags (-Wl,-u and -Wl,--export); these fixtures
+    # name SDL's archives by hand, so they take only those.
+    read -r -a SDL2_RUNTIME_EXPORT_FLAGS <<< "$(PKG_CONFIG_PATH="$SDL2_PREFIX/lib/pkgconfig" \
+        wasm32posix-pkg-config --libs-only-other sdl2)"
+    if [ "${#SDL2_RUNTIME_EXPORT_FLAGS[@]}" -eq 0 ]; then
+        echo "Error: sdl2.pc carries no export flags for libudev.so" >&2
+        exit 1
+    fi
 fi
 
 # Resolve libwayland (+ its deps libffi + wayland-protocols) and copy
@@ -979,6 +989,7 @@ for src in "$REPO_ROOT/programs/"*.c; do
             # and libxkbcommon (the sdl2-demo package links the same set).
             build_program "$src" "$OUT_DIR_32" \
                 "$SYSROOT/lib/libSDL2.a" \
+                "${SDL2_RUNTIME_EXPORT_FLAGS[@]}" \
                 "$SYSROOT/lib/libwayland-client.a" \
                 "$SYSROOT/lib/libwayland-egl.a" \
                 "$SYSROOT/lib/libwayland-cursor.a" \
@@ -1454,6 +1465,7 @@ PY
         echo "  Compiling sdl2 (multi-source: ${#sdl2_sources[@]} file(s))..."
         "${WASM32_CC[@]}" "${CFLAGS[@]}" -I"$REPO_ROOT/third_party" "${sdl2_sources[@]}" \
             "$SYSROOT/lib/libSDL2.a" \
+            "${SDL2_RUNTIME_EXPORT_FLAGS[@]}" \
             "$SYSROOT/lib/libwayland-client.a" \
             "$SYSROOT/lib/libwayland-egl.a" \
             "$SYSROOT/lib/libwayland-cursor.a" \

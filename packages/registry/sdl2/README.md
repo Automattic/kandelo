@@ -25,7 +25,17 @@ no static udev binding; it opens `libudev.so.1` with `SDL_LoadObject`
 in docs/package-management.md), and `dlopen` finds it on the default
 library search path. A program started on a KMS display without a
 launcher (ffplay, for example) reads the kernel's keyboard and pointer.
-With udev, SDL does not read `SDL_EVDEV_DEVICES`; launchers that still set
-it (ScummVM, Freeciv, LOVE, the SDL2 playground) get their devices through
-udev. If `libudev.so.1` cannot be loaded, SDL's evdev input does not start
-and the program gets no keys: that is the real boundary, not a fallback.
+With udev, SDL does not read `SDL_EVDEV_DEVICES`, and the launchers no
+longer set it. If `libudev.so.1` cannot be loaded, SDL's evdev input does
+not start and the program gets no keys: that is the real boundary, not a
+fallback.
+
+`libudev.so` takes its libc from the program that loads it, so every SDL
+program exports the 32 libc functions it imports. `sdl2.pc`'s `Libs` carry
+`-Wl,-u,<f> -Wl,--export=<f>` for each, from the list libudev-zero
+installs (`lib/libudev-imports.txt`, derived from the built module), and
+the build fails if one is missing. Programs that link `libSDL2.a` without
+`sdl2.pc` (LÖVE, the SDL2 playground, ScummVM) take the same flags from
+the resolver's `WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS`. The package
+resolver fails a program build that can `dlopen` and misses one ("Run-time
+side modules" in docs/package-management.md).
