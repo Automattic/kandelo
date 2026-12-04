@@ -407,7 +407,7 @@ mod tests {
         fn host_getrandom(&mut self, _: &mut [u8]) -> Result<usize, Errno> {
             Err(Errno::ENOSYS)
         }
-        fn host_net_connect(&mut self, _: i32, _: &[u8], _: u16) -> Result<(), Errno> {
+        fn host_net_connect(&mut self, _: i32, _: &[u8], _: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
             Err(Errno::ENOSYS)
         }
         fn host_net_connect_status(&mut self, _: i32) -> Result<(), Errno> {

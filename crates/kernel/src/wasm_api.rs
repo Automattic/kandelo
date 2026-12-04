@@ -259,7 +259,15 @@ unsafe extern "C" {
         mtime_nsec: i64,
         flags: u32,
     ) -> i32;
-    fn host_net_connect(handle: i32, addr_ptr: *const u8, addr_len: u32, port: u32) -> i32;
+    fn host_net_connect(
+        handle: i32,
+        addr_ptr: *const u8,
+        addr_len: u32,
+        port: u32,
+        pid: u32,
+        uid: u32,
+        gid: u32,
+    ) -> i32;
     fn host_net_connect_from(
         handle: i32,
         addr_ptr: *const u8,
@@ -267,6 +275,9 @@ unsafe extern "C" {
         port: u32,
         source: u32,
         source_port: u32,
+        pid: u32,
+        uid: u32,
+        gid: u32,
     ) -> i32;
     fn host_net_connect_status(handle: i32) -> i32;
     fn host_net_send(handle: i32, buf_ptr: *const u8, buf_len: u32, flags: u32) -> i32;
@@ -998,10 +1009,15 @@ impl HostIO for WasmHostIO {
         }
     }
 
-    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno> {
-        let result =
-            unsafe { host_net_connect(handle, addr.as_ptr(), addr.len() as u32, port as u32) };
-        i32_to_result(result)
+    fn host_net_connect(
+        &mut self, handle: i32, addr: &[u8], port: u16, peer: crate::socket::PeerCred,
+    ) -> Result<(), Errno> {
+        i32_to_result(unsafe {
+            host_net_connect(
+                handle, addr.as_ptr(), addr.len() as u32, port as u32,
+                peer.pid, peer.uid, peer.gid,
+            )
+        })
     }
 
     fn host_net_connect_from(
@@ -1011,6 +1027,7 @@ impl HostIO for WasmHostIO {
         port: u16,
         source: [u8; 4],
         source_port: u16,
+        peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
         i32_to_result(unsafe {
             host_net_connect_from(
@@ -1020,6 +1037,9 @@ impl HostIO for WasmHostIO {
                 port as u32,
                 u32::from_be_bytes(source),
                 source_port as u32,
+                peer.pid,
+                peer.uid,
+                peer.gid,
             )
         })
     }

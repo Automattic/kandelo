@@ -2419,7 +2419,8 @@ pub mod abi {
     /// 44: register and transport the negotiated process-shared POSIX requests.
     /// 45: publish the admitted executable's content identity.
     /// 46: resolve deferred asset URLs while writing a portable disk image.
-    pub const HOST_ADAPTER_VERSION: u32 = 46;
+    /// 47: carry guest peer credentials on external TCP connection requests.
+    pub const HOST_ADAPTER_VERSION: u32 = 47;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

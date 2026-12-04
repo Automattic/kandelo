@@ -1,9 +1,20 @@
+import { startLinuxService, type LinuxService } from "./linux/broker";
+import type { LinuxOptions } from "./linux/engine";
+import { nodeLinuxEngine } from "./linux/node-engine";
+import { startLinuxWorkerService } from "./linux/worker-service";
 import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
 import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { ExchangeController, exchangeByteLimit } from "./exchange-controller";
+import {
+  HostTcpServiceEndpoint,
+  parseHostTcpServiceAddress,
+  validHostTcpServicePort,
+  type HostTcpConnection,
+  type HostTcpService,
+} from "./networking/host-tcp-service";
 import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "./networking/remote-segment-runtime";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from "./vfs/vfs";
@@ -208,6 +219,8 @@ export interface NodeKernelHostOptions {
    * shared URL, or image file.
    */
   exchange?: { activation?: "on-demand" | "off" };
+  /** Enable the guest-local linux-run service. No Linux instance starts until use. */
+  linux?: boolean | LinuxOptions;
   /** Absolute path to a decoded, quiescent VFSI image read in bounded pages. */
   rootfsImageFile?: string;
   /** Identity of an explicitly selected disposable KIFS v3 volume at rootfsImageFile. */
@@ -301,6 +314,7 @@ export class NodeKernelHost {
   private shuttingDown = false;
   private persistenceShutdownFailure: string | null = null;
   private initialized = false;
+  private linuxService?: Promise<LinuxService>;
   private pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
   private exitResolvers = new Map<number, {
     resolve: (status: number) => void;
@@ -422,7 +436,7 @@ export class NodeKernelHost {
       throw new RangeError("process observation realm space exhausted");
     }
     const observationRealm = ++this.processGenerationRealm;
-    this.worker = spawnKernelWorkerThread();
+    this.worker = spawnHostWorkerThread();
     this.ownedJobLifetime = createOwnedJobLifetime();
     const jobLifetime = this.ownedJobLifetime;
     const worker = this.worker;
@@ -599,14 +613,36 @@ export class NodeKernelHost {
         ];
         this.worker.postMessage(initMsg, transfer);
       });
+      this.initialized = true;
+      const linux = this.options.linux;
+      if (linux) {
+        const settings = linux === true ? {} : linux;
+        if (settings.engine) {
+          this.linuxService = startLinuxService(settings, nodeLinuxEngine,
+            (address, port, accept) => this.serveHostTcp(address, port, accept));
+        } else {
+          const worker = spawnHostWorkerThread("node-linux-worker-entry");
+          this.linuxService = startLinuxWorkerService({
+            initialize: (data, ports) => worker.postMessage(data, ports as unknown as Transferable[]),
+            onFailure: fail => {
+              worker.once("error", fail);
+              worker.once("exit", code => fail(new Error(`The Linux worker exited with status ${code}`)));
+            },
+            terminate: async () => { await worker.terminate(); },
+          }, settings, (address, port, socket) => this.registerHostTcpService(
+            address, port, socket,
+          ), this.options.offlineEgressLink ? undefined : {});
+        }
+        await this.linuxService;
+      }
     } catch (error) {
       // WHY: a worker that rejected initialization owns no usable kernel and
       // must not remain alive as a half-initialized hidden resource.
+      this.linuxService = undefined;
       this.kernelWorkerExitExpected = true;
       await this.terminateWorker().catch(() => {});
       throw error;
     }
-    this.initialized = true;
   }
 
   /**
@@ -1222,6 +1258,12 @@ export class NodeKernelHost {
     return (result as VfsDirEntrySnapshot[] | null) ?? null;
   }
 
+  /** Configured memory of active and starting Linux instances, in bytes. */
+  async getLinuxMemoryUsage(): Promise<{ instances: number; configuredBytes: number } | null> {
+    const service = await this.linuxService;
+    return service?.memoryUsage() ?? null;
+  }
+
   /**
    * Describe a path in the worker-owned VFS, following symlinks. The Node
    * peer of BrowserKernel.statVfsPath(); `null` means the path does not exist.
@@ -1426,6 +1468,46 @@ export class NodeKernelHost {
     }
   }
 
+  /**
+   * Answer this machine's guest TCP connects to `address`:`port` in this
+   * thread, like QEMU's `guestfwd` (networking/host-tcp-service.ts). Each
+   * connection reaches `onConnection` as Web streams. Only this machine's
+   * guests can reach the service, never a network session's members.
+   */
+  async serveHostTcp(
+    address: string,
+    port: number,
+    onConnection: (connection: HostTcpConnection) => void,
+  ): Promise<HostTcpService> {
+    const addr = parseHostTcpServiceAddress(address);
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const { port1, port2 } = new MessageChannel();
+    const service = new HostTcpServiceEndpoint(addr, port, port1, onConnection);
+    try {
+      await this.registerHostTcpService(address, port, port2);
+    } catch (error) {
+      service.close();
+      throw error;
+    }
+    return service;
+  }
+
+  private async registerHostTcpService(
+    address: string, port: number, servicePort: MessagePort,
+  ): Promise<void> {
+    const addr = parseHostTcpServiceAddress(address);
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const requestId = this._nextRequestId++;
+    try {
+      await this.request(requestId, {
+        type: "host_tcp_service_add", requestId, address: Array.from(addr), port, servicePort,
+      }, [servicePort as unknown as import("node:worker_threads").MessagePort]);
+    } catch (error) {
+      this.pendingRequests.delete(requestId);
+      throw error;
+    }
+  }
+
   /** Leave the session. Its address disappears and its streams reset. */
   async leaveRemoteNetwork(): Promise<void> {
     const requestId = this._nextRequestId++;
@@ -1442,6 +1524,10 @@ export class NodeKernelHost {
     this.attachedInputSource = null;
     if (!this.workerStarted) return;
     this.shuttingDown = true;
+    await this.linuxService?.then((service) => service.close()).catch((error: unknown) => {
+      console.warn("Linux service shutdown failed", error);
+    });
+    this.linuxService = undefined;
     let gracefulDetachFailure: string | undefined;
     this.kernelWorkerExitExpected = true;
     if (this.initialized && this.kernelFatalError === null) {
@@ -1534,6 +1620,7 @@ export class NodeKernelHost {
   private failKernelHost(error: Error): void {
     if (this.kernelFatalError !== null) return;
     this.kernelFatalError = error;
+    void this.linuxService?.then((service) => service.close()).catch(() => {});
     for (const { reject } of this.pendingRequests.values()) reject(error);
     this.pendingRequests.clear();
     for (const { reject } of this.exitResolvers.values()) reject(error);
@@ -1768,10 +1855,9 @@ export function resolveRootfsArtifact(
   );
 }
 
-/** Spawn a worker_thread running node-kernel-worker-entry.ts */
-function spawnKernelWorkerThread(): NodeThreadWorker {
-  const entryTs = join(MODULE_DIR, "node-kernel-worker-entry.ts");
-  const entryJs = join(MODULE_DIR, "node-kernel-worker-entry.js");
+function spawnHostWorkerThread(entry = "node-kernel-worker-entry"): NodeThreadWorker {
+  const entryTs = join(MODULE_DIR, entry + ".ts");
+  const entryJs = join(MODULE_DIR, entry + ".js");
   const distJs = entryTs.replace(/\/src\/([^/]+)\.ts$/, "/dist/$1.js");
 
   // Check for compiled .js version first (much faster startup)

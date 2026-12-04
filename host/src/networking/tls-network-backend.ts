@@ -41,6 +41,7 @@ const MSG_PEEK = 0x0002;
 // ------------------------------------------------------------------ types
 
 interface HttpConnectionState {
+  abort: AbortController;
   kind: "http";
   hostname: string;
   ip: Uint8Array;
@@ -57,6 +58,7 @@ interface HttpConnectionState {
 }
 
 interface TlsConnectionState {
+  abort: AbortController;
   kind: "tls";
   hostname: string;
   ip: Uint8Array;
@@ -406,6 +408,8 @@ export interface TlsMitmConnection {
 }
 
 export interface TlsNetworkBackendOptions {
+  /** Maximum unprocessed HTTP request bytes per connection. */
+  maxRequestBytes?: number;
   corsProxy?: BrowserCorsProxyConfig;
   onCorsProxyDiagnostic?: (message: string) => void;
   /** Map of in-VFS hostnames → upstream URL. */
@@ -422,6 +426,7 @@ export class TlsNetworkBackend implements NetworkIO {
   private readonly addresses = new SyntheticHostAddresses();
   private corsProxy: BrowserCorsProxy | undefined;
   private dnsAliases: Record<string, string>;
+  private readonly maxRequestBytes: number;
   private createTlsConnection: () => TlsMitmConnection;
 
   // MITM CA state
@@ -436,6 +441,7 @@ export class TlsNetworkBackend implements NetworkIO {
       ? undefined
       : new BrowserCorsProxy(corsProxyConfig, options?.onCorsProxyDiagnostic);
     this.dnsAliases = options?.dnsAliases ?? {};
+    this.maxRequestBytes = options?.maxRequestBytes ?? Infinity;
     this.createTlsConnection = options?.createTlsConnection ?? (() => new TLS_1_2_Connection());
   }
 
@@ -498,6 +504,7 @@ export class TlsNetworkBackend implements NetworkIO {
     } else {
       this.connections.set(handle, {
         kind: "http",
+        abort: new AbortController(),
         hostname,
         ip: new Uint8Array(addr),
         port,
@@ -540,6 +547,7 @@ export class TlsNetworkBackend implements NetworkIO {
     const conn = this.connections.get(handle);
     if (!conn) return;
 
+    conn.abort.abort();
     if (conn.kind === "tls") {
       conn.closed = true;
       notifyReadiness(conn);
@@ -559,6 +567,7 @@ export class TlsNetworkBackend implements NetworkIO {
 
     const conn: TlsConnectionState = {
       kind: "tls",
+      abort: new AbortController(),
       hostname,
       ip: new Uint8Array(addr),
       port,
@@ -606,6 +615,11 @@ export class TlsNetworkBackend implements NetworkIO {
           const { value, done } = await upstreamReader.read();
           if (done) break;
           if (value && value.length > 0) {
+            if (value.length > this.maxRequestBytes - conn.plaintextBuf.length) {
+              conn.error = Object.assign(new Error("HTTP request exceeds the byte limit"), { errno: 90 });
+              this.close(handle);
+              return;
+            }
             conn.plaintextBuf = concatBuffers(conn.plaintextBuf, value);
             this.tryProcessHttpRequest(conn);
           }
@@ -780,8 +794,9 @@ export class TlsNetworkBackend implements NetworkIO {
             // judges the request the guest actually made.
             bodyPresent: outgoingBody !== undefined,
             targetUrl: upstreamUrl,
-          })
+          }, (input, init) => fetch(input, { ...init, signal: conn.abort.signal }))
           : await fetch(url, {
+            signal: conn.abort.signal,
             method,
             headers: headersFromOccurrences(outgoingHeaders),
             body: requestBody,
@@ -846,6 +861,9 @@ export class TlsNetworkBackend implements NetworkIO {
   // ---- HTTP handling (non-443 ports) ----
 
   private httpSend(conn: HttpConnectionState, data: Uint8Array): number {
+    if (data.length > this.maxRequestBytes - conn.sendBuf.length) {
+      throw Object.assign(new Error("HTTP request exceeds the byte limit"), { errno: 90 });
+    }
     // Append to send buffer
     const newBuf = new Uint8Array(conn.sendBuf.length + data.length);
     newBuf.set(conn.sendBuf);
@@ -889,8 +907,9 @@ export class TlsNetworkBackend implements NetworkIO {
             headers: browserHeaders,
             body: fetchBody,
             targetUrl: upstreamUrl,
-          })
+          }, (input, init) => fetch(input, { ...init, signal: conn.abort.signal }))
           : await fetch(url, {
+            signal: conn.abort.signal,
             method,
             headers: headersFromOccurrences(browserHeaders),
             body: fetchBody,

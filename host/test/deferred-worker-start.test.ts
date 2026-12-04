@@ -868,6 +868,7 @@ function actualCloneRetirementControl(
       wasmModules: new WasmModuleCache(),
       isExecHandoffActive: () => false, isProcessExecutionActive: () => true,
       attachThreadChannel() {}, getKernelAbiVersion: () => 56, getKernelAbiContractDigest: () => "source-control",
+      wasmModules: { programTemplateId: (_bytes: ArrayBuffer) => undefined },
       startProcessWorkerWhenRunnable(_pid: number, _memory: WebAssembly.Memory, launch: () => void, stop: () => void) {
         start = launch; cancel = stop; observeLaunch();
         if (disposition === "started-stale" || disposition === "termination-failure" || disposition === "started") { launch(); return disposition === "started" ? "started" : "stale"; }

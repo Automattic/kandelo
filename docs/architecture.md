@@ -5758,10 +5758,11 @@ WebRTC or proxy-based external transports should attach as additional `NetworkIO
 star segment: one `10.89.0.0/24` link whose hosting computer is `10.89.0.1` and
 forwards every packet between the computers that join it. A session starts and
 ends while machines run. Each kernel worker installs a `SessionNetwork` for the
-machine's whole life; without a session it behaves exactly like the backend it
-wraps (or like an absent network), and `RemoteSegmentRuntime` attaches and
-detaches segments through worker messages. Hosting assigns `10.89.0.1`; joining
-waits for the host's directory to assign the next free address. Wildcard UDP
+machine's whole life. It handles host TCP services and routes traffic to the
+session or the configured fallback backend.
+`RemoteSegmentRuntime` attaches and detaches segments through worker messages.
+Hosting assigns `10.89.0.1`. Joining waits for the host's directory to assign
+the next free address. Wildcard UDP
 sockets and TCP listeners opened before a session are replayed into it, so a
 program that was already listening hears the session. Leaving removes the
 address, resets streams that used it, and keeps wildcard sockets for the next
@@ -5772,6 +5773,34 @@ Both `NodeKernelHost` and `BrowserKernel` expose `hostRemoteNetwork`,
 kernel workers. Address ownership, forwarding, bindings and error decisions stay
 in the worker. Paired Node MessagePorts exercise the same segment. Node has no
 built-in WebRTC implementation; the RTC adapter is a browser transport boundary.
+
+A **host TCP service** lets an embedder accept its machine's guest TCP
+connections on an IPv4 address and port, like QEMU user networking's
+`guestfwd`. The embedder registers it with
+`BrowserKernel.serveHostTcp(address, port, onConnection)` or the matching
+`NodeKernelHost` method. The callback receives each connection as a
+`ReadableStream` and a `WritableStream`. Closing the writable stream
+half-closes the connection. Calling `connection.abort()` resets it.
+Each connection's `peer` reports the guest process ID and effective user
+and group IDs at `connect()` time. The kernel supplies those values in the
+service's private opening message. Closing the service unregisters it and
+resets its open connections.
+
+`SessionNetwork` routes connects to registered endpoints before the session
+and the internet backend. Services are private to the registering machine
+and stay outside the session's routing and listener directory. TCP connects
+to `192.0.2.1` (TEST-NET-1) return `ECONNREFUSED` unless a service is
+registered for the destination port. The guest end of a service connection
+uses `192.0.2.2`. Registration rejects wildcard, loopback, multicast and
+broadcast addresses, addresses in the session subnet, and duplicate endpoints.
+
+Both ends use `RemoteTcpEngine` over a MessagePort bounded by
+`SegmentPortBridge`, sharing the session's rules for flow control, half-close
+and reset. The kernel decides readiness from the engine's reported state.
+`host/test/host-tcp-service.test.ts` covers stream behavior, session isolation
+and a Node guest's blocking connect, `poll` and half-close.
+`apps/browser-demos/test/host-tcp-service.spec.ts` runs the guest probe through
+the browser host.
 
 The browser adapter carries raw unreliable UDP frames and reliable directory
 messages through bounded port bridges. Each direction admits at most 128 frames

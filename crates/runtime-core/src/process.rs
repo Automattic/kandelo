@@ -328,7 +328,13 @@ pub trait HostIO {
     ) -> Result<(), Errno> {
         Err(Errno::ENOSYS)
     }
-    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno>;
+    fn host_net_connect(
+        &mut self,
+        handle: i32,
+        addr: &[u8],
+        port: u16,
+        peer: crate::socket::PeerCred,
+    ) -> Result<(), Errno>;
     fn host_net_connect_from(
         &mut self,
         handle: i32,
@@ -336,11 +342,12 @@ pub trait HostIO {
         port: u16,
         source: [u8; 4],
         source_port: u16,
+        peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
         if source != [0; 4] || source_port != 0 {
             return Err(Errno::EOPNOTSUPP);
         }
-        self.host_net_connect(handle, addr, port)
+        self.host_net_connect(handle, addr, port, peer)
     }
     /// Query the status of a host-delegated connect that was previously
     /// kicked off via `host_net_connect`. Returns `Ok(())` once the TCP
@@ -3252,7 +3259,7 @@ pub mod test_host {
             }
             Ok(b.len())
         }
-        fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+        fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
             Ok(())
         }
         fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -3450,8 +3457,10 @@ pub mod test_host {
             b.fill(if self.entropy_fill_calls { self.entropy_calls as u8 } else { 0 });
             Ok(b.len())
         }
-        fn host_net_connect(&mut self, h: i32, a: &[u8], p: u16) -> Result<(), Errno> {
-            NoopHost.host_net_connect(h, a, p)
+        fn host_net_connect(
+            &mut self, h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred,
+        ) -> Result<(), Errno> {
+            NoopHost.host_net_connect(h, a, p, peer)
         }
         fn host_net_connect_status(&mut self, h: i32) -> Result<(), Errno> {
             NoopHost.host_net_connect_status(h)

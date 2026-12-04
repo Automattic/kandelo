@@ -143,6 +143,7 @@
   "dependencies": {
     "@noble/hashes": "2.4.0",
     "fflate": "^0.8.3",
-    "fzstd": "^0.1.1"
+    "fzstd": "^0.1.1",
+    "unkernel": "0.3.0-261130-3ef745b"
   }
 }

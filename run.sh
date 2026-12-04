@@ -468,6 +468,7 @@ has_programs() {
     [ -f "$REPO_ROOT/examples/pthread_channel_reuse_test.wasm" ] &&
     [ -f "$REPO_ROOT/examples/wait_lifecycle_test.wasm" ] &&
     [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/kms-cursor.wasm" ] &&
+    [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm" ] &&
     [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm" ] &&
     has_browser_memory64_example_fixtures &&
     [ -f "$REPO_ROOT/benchmarks/wasm/pipe-throughput.wasm" ] &&
@@ -2790,6 +2791,11 @@ cmd_run() {
             exec npx tsx "$REPO_ROOT/packages/registry/lamp/demo/serve.ts" "$@"
             ;;
         shell)
+            if [ "${1:-}" = "--partial" ]; then
+                need_host
+                step "Starting the partial shell"
+                exec npx tsx "$REPO_ROOT/packages/registry/shell/demo/serve.ts" "$@"
+            fi
             build_programs
             build_dash
             build_coreutils

@@ -200,6 +200,12 @@ export const LLVM_BINARY_TOOL_SPECS = [
  * EAGER_SHELL_PROGRAMS in build-source-rootfs-shell-image.ts).
  */
 export const SHELL_LAZY_BINARY_SPECS = [
+  {
+    id: "linux-run",
+    resolverPath: "programs/wasm32/linux-run.wasm",
+    vfsPath: "/usr/bin/linux-run",
+    symlinks: [],
+  },
   { id: "llvm-cov", dependency: "rust-coverage-tools", resolverPath: "programs/wasm32/rust-coverage-tools/llvm-cov.wasm", vfsPath: "/usr/bin/llvm-cov", symlinks: [] },
   { id: "llvm-profdata", dependency: "rust-coverage-tools", resolverPath: "programs/wasm32/rust-coverage-tools/llvm-profdata.wasm", vfsPath: "/usr/bin/llvm-profdata", symlinks: [] },
   { id: "cargo", resolverPath: "programs/wasm32/cargo.wasm", vfsPath: "/usr/libexec/cargo", symlinks: [] },

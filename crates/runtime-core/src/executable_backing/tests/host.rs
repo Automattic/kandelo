@@ -121,7 +121,7 @@ impl HostIO for PairHost {
     fn host_getrandom(&mut self, _bytes: &mut [u8]) -> Result<usize, Errno> {
         panic!("random")
     }
-    fn host_net_connect(&mut self, _handle: i32, _address: &[u8], _port: u16) -> Result<(), Errno> {
+    fn host_net_connect(&mut self, _handle: i32, _address: &[u8], _port: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
         panic!("connect")
     }
     fn host_net_connect_status(&mut self, _handle: i32) -> Result<(), Errno> {
