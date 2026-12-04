@@ -244,13 +244,20 @@ descriptor names, it is a side module (a `dylink.0` section: a grouped
 program's image, which shares the content-address root, is refused, so
 `dlopen("/usr/bin/ffplay")` fails there), its recorded source digest is the
 SHA-256 of the bytes `dlopen` read, and its grouped layout and ABI are
-current. The kernel streams the variant through a fixed 64 KiB window,
-hashing every byte once and decoding only the sections the checks need, so
-an admission never allocates in proportion to the file (an entry the
-checks decode must fit in half the window). It answers the digest of the
-bytes it admitted, and the loader instantiates only bytes with that
-digest. The scan costs about 24 ms per `dlopen` of libscumm (6.7 MB),
-measured natively; see the report for the in-kernel figure. A fresh `dlopen` of bytes that already declare grouped
+current. The kernel streams the variant through a fixed 64 KiB window
+(`SCAN_WINDOW` in `crates/runtime-core/src/side_module_variant.rs`),
+decoding only the sections the checks need, so an admission never
+allocates in proportion to the file (an entry the checks decode must fit
+in half the window). Each pass reads and hashes every byte once; a variant
+whose marker export is wrapped needs another pass per wrapper, up to
+`MAX_MARKER_WRAPPER_DEPTH + 1` passes (`admit_variant`), so one request
+reads and hashes at most that many times the file, and the file is at most
+`MAX_VARIANT_BYTES` (64 MiB). Today's variants answer on the first pass.
+It answers the digest of the bytes it admitted, and the loader
+instantiates only bytes with that digest. The scan costs about 24 ms per
+`dlopen` of libscumm (6.7 MB), measured natively; in the kernel on Node,
+timing a 477 KB variant gave about 4-5 ms per MB, so about 25-30 ms for
+libscumm (extrapolated, not measured in the kernel). A fresh `dlopen` of bytes that already declare grouped
 memory is refused; such bytes pass only when the loader replays the
 process's own archived libraries (a fork child, and a thread's Worker
 materializing libraries another thread loaded), whose host-held archive
@@ -283,9 +290,12 @@ grouped against one side module and requires the same results: virtual
 calls and typeinfo across the boundary, calls through the shared table,
 C++ exceptions thrown on each side and caught on the other, fork with the
 module loaded, and dlclose followed by a fresh load. A `thread_local`
-defined in a side module is per thread on both backends: each thread that
-did not load the module gets its own block, freed at thread exit and
-`dlclose`, and a fork from a thread keeps that thread's values. One
+defined in a side module is per thread on both backends when the main
+thread loads the module: each other thread gets its own block, freed at
+thread exit and `dlclose`, and a child forked from a thread keeps that
+thread's values and block (its `dlclose` frees it, and `dlsym` of a
+thread-local symbol names it). A module loaded on a pthread is not covered:
+that load currently faults (`docs/posix-status.md`). One
 difference remains, recorded as an expected failure: in a grouped process,
 a child forked from a pthread runs but its stdout line does not arrive. A C++ side module
 with a catch handler links its own unwinder, because the Wasm unwinder's

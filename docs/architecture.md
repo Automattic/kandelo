@@ -1830,9 +1830,16 @@ maps the block through the kernel (`mmap`, so the kernel owns the address
 space and its accounting), runs the module's `__wasm_init_tls` on it, and
 keeps it Worker-local, never in the archive. The Worker unmaps it at
 `dlclose` (or when it reconciles a peer's `dlclose`) and before its thread
-exits, through the thread's own channel. A fork child replays the archived
-base, and the fork arena then restores the forking thread's own
-`__tls_base`, so the child keeps that thread's values. C++ exceptions and longjmp use one
+exits, through the thread's own channel; which blocks a thread owns is
+recorded in that Worker, not in the kernel (a known gap: Rust does not yet
+own their lifetime). A fork child replays the archived base, and the fork
+arena then restores the forking thread's own `__tls_base`, so the child
+keeps that thread's values; the child's loader then adopts that block as
+its own (`adoptForkingThreadTls`), so the child's `dlclose` unmaps it and a
+`dlsym` of a thread-local symbol names the forking thread's object. The
+export-info flag that marks a thread-local export is LLVM's
+`WASM_SYMBOL_TLS` (0x100). Covered for modules the main thread loads; a
+module loaded on a pthread is not covered (below). C++ exceptions and longjmp use one
 canonical pointer-width tag identity across the main image and all side
 modules; a main-exported tag wins over the host-created fallback.
 
@@ -1898,9 +1905,12 @@ no JavaScript reference is structured-cloned from the process worker. Each
 pthread owns a local dynamic-linker replica. Under the process archive lock it
 compares a shared generation, instantiates missing side modules at their exact
 bases, registers fresh function/exception catalogs, and applies the typed table
-journal. The same mechanism supports `dlopen`/`dlsym` from a pthread and fork
-from a pthread after dynamic loading; the fork child reconstructs only the
-calling thread but receives the process module/table recipe state. The
+journal. The same mechanism is meant to support `dlopen`/`dlsym` from a
+pthread, but that is unverified: a module a pthread loads ends the process
+with a fault after that thread's first call into it (slice 7 round 4,
+found on both loaders; open, on its own branch). Fork from a pthread after
+the main thread loaded a module is tested; the fork child reconstructs only
+the calling thread but receives the process module/table recipe state. The
 generation fast path avoids reparsing or reinstantiating unchanged state.
 
 Fork and non-forking spawn copy each process's descriptor-table shell while
@@ -7834,8 +7844,8 @@ device's state reaches the user" under
 [The presenter and the display sink](#the-presenter-and-the-display-sink)).
 Every other machine, and every other GL program, still uses the existing
 graphics devices described under
-[Linux-compatible graphics devices](#linux-compatible-graphics-devices),
-until slice 8 makes every machine a display machine.
+[Linux-compatible graphics devices](#linux-compatible-graphics-devices).
+Which kind a machine is, is chosen when it is built.
 
 ### Who owns what
 
@@ -8446,7 +8456,7 @@ storage the executor holds, not a texture of the kernel worker's
   gpuDisplay" there, at the embedder and again in the kernel worker. The
   display port carries the presenter's frames
   ([The presenter and the display sink](#the-presenter-and-the-display-sink)).
-  Every other machine keeps the old GPU tier until slice 8.
+  Every other machine keeps the old GPU tier.
 - **Old-stack GL is refused there.** `GLIO_CREATE_CONTEXT` answers
   `ENODEV` before asking the host, and writes `kandelo: old-stack GL is
   not served on a kgpu display machine (pid <p>)` to the kernel log once
@@ -10328,12 +10338,11 @@ are in [kgpu conformance](graphics/kgpu-conformance.md).
   `terminate()` and the parent realm's end. In the browser, pins are
   checked only after each exit, not while work is held; Node covers the
   held case. Native Safari and iOS are unverified.
-- **kgpu display is a per-machine choice until slice 8 (ruling G1).**
+- **kgpu display is a per-machine choice (ruling G1).**
   Only a machine built with `gpuDisplay` (browser) or `kgpuDisplay`
   (Node) makes kgpu BOs and presents through the GPU worker; every other
   machine keeps the old GPU tier and the kernel worker's presenters, and
-  EGL windows on kandelo-gl work only on the former. Slice 8 makes every
-  machine a display machine and deletes the choice.
+  EGL windows on kandelo-gl work only on the former.
 - **CPU-tier dma-buf EGLImages are `EGL_BAD_MATCH` (ruling G10).**
   `eglCreateImage` from a dma-buf without device storage (a dumb buffer,
   a CPU GBM BO) fails with one diagnostic naming the boundary. Slice 7

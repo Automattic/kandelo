@@ -232,9 +232,10 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
   // whichever module defines it (slice 7 round 4). Each thread that did not
   // load the module gets its own block, initialized from the module's image
   // (`threadLocalStorage: "fresh"` in host/src/dylink.ts): threads started
-  // before and after the dlopen, the main thread when another thread loaded
-  // it. A thread's exit and dlclose unmap the blocks, and a fork from a
-  // thread keeps that thread's values.
+  // before and after the main thread's dlopen. A thread's exit and dlclose
+  // unmap the blocks, and a fork from a thread keeps that thread's values
+  // and block. A module loaded on a pthread is not covered (the load faults;
+  // separate work), so the main thread's block for one is untested.
   it('side_module_thread_local_is_per_thread', async () => {
     for (const backend of ['ordinary', 'memory-group'] as const) {
       const result = await run(backend);
@@ -254,6 +255,9 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       expect(result.stdout, detail).toContain('tls-fork status=0 main=11\n');
       expect(result.stdout, detail).toContain('tls-late main=21 t=7->300\n');
       expect(result.stdout, detail).toContain('tls-dlclose own=1 dlclose=0 mapped=1->0\n');
+      // The cost of a thread's own block: one 64 KiB mapping (a Wasm page)
+      // per thread per TLS-bearing module (review M4).
+      expect(result.stdout, detail).toContain('tls-block bytes=65536\n');
     }
   }, 300_000);
 
@@ -292,7 +296,7 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
         // onStarted keeps stdin open for appendStdinData (no implicit EOF).
         { executionBackend: 'memory-group', onStarted: () => {} });
       const pages: number[] = [];
-      for (const text of ['sample before\n', 'sample refused refused\n', 'sample refused-again refused\n',
+      for (const text of ['sample start\n', 'sample before\n', 'sample refused refused\n', 'sample refused-again refused\n',
         'sample loaded 1\n']) {
         await marker(text);
         const usage = await host.getMemoryGroupUsage();
@@ -301,8 +305,11 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
         host.appendStdinData(pid, new Uint8Array([0x0a]));
       }
       expect(await exit, JSON.stringify({ stdout, stderr })).toBe(0);
-      const [before, refused, again, loaded] = pages as [number, number, number, number];
-      console.log('group allocated pages', JSON.stringify({ before, refused, again, loaded }));
+      const [start, before, refused, again, loaded] = pages as [number, number, number, number, number];
+      console.log('group allocated pages', JSON.stringify({ start, before, refused, again, loaded }));
+      // The process's first refusal (the warm-up) keeps at most the one page
+      // of the dlopen archive header its first loader operation creates.
+      expect(before - start, JSON.stringify(pages)).toBeLessThanOrEqual(1);
       // A refusal keeps nothing: the first and the second leave every page
       // as it was. The control shows that loading a module is visible here.
       // The one page a first refusal used to keep (157 -> 158) is the

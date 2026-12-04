@@ -115,6 +115,23 @@ int mapped(const void *address) {
   return found;
 }
 
+// The size of the mapping that holds `address`, from /proc/self/maps; -1
+// if unreadable or unmapped.
+long mapping_size(const void *address) {
+  FILE *maps = fopen("/proc/self/maps", "r");
+  if (!maps) return -1;
+  unsigned long start, end, at = reinterpret_cast<unsigned long>(address);
+  char line[512];
+  long size = -1;
+  while (fgets(line, sizeof line, maps)) {
+    if (sscanf(line, "%lx-%lx", &start, &end) == 2 && start <= at && at < end) {
+      size = static_cast<long>(end - start);
+    }
+  }
+  fclose(maps);
+  return size;
+}
+
 // A thread with its own block of a module this thread will close.
 struct HolderThread {
   pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -198,6 +215,8 @@ int main(int argc, char **argv) {
     // mapping kept for the process's life and reused after), and libc's
     // first failure writes its static dlerror buffer. Without this warm-up
     // the first refusal measured below kept that one page.
+    printf("sample start\n");
+    if (read(0, &byte, 1) != 1) return 5;
     if (argc > 4 && dlopen(argv[4], RTLD_NOW)) return 5;
     printf("sample before\n");
     if (read(0, &byte, 1) != 1) return 5;
@@ -319,6 +338,7 @@ int main(int argc, char **argv) {
   while (!holder.ready) pthread_cond_wait(&holder.changed, &holder.lock);
   pthread_mutex_unlock(&holder.lock);
   int before = mapped(holder.block);
+  long block_bytes = mapping_size(holder.block);
   int own = holder.block != api->tls_address();
   int closed = dlclose(handle);
   pthread_mutex_lock(&holder.lock);
@@ -327,6 +347,9 @@ int main(int argc, char **argv) {
   pthread_mutex_unlock(&holder.lock);
   pthread_join(holder_id, nullptr);
   printf("tls-dlclose own=%d dlclose=%d mapped=%d->%d\n", own, closed, before, holder.after);
+  // What a thread's own block costs: the mapping that holds it (one Wasm
+  // page for this module's few bytes of TLS).
+  printf("tls-block bytes=%ld\n", block_bytes);
 
   if (argc > 2) {
     void *missing = dlopen(argv[2], RTLD_NOW);
