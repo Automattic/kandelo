@@ -262,19 +262,31 @@ describe("sink_attached_once_per_canvas", () => {
     try {
       let running = false;
       let started = 0;
+      let property = "width";
       const listeners = new Map<string, Set<() => void>>();
+      // The pane, the sidebar beside its column (whose width transition
+      // re-sizes it), and a dock section elsewhere (9c review M5).
+      const viewport: Record<string, unknown> = {};
+      const column = { contains: (node: unknown) => node === viewport };
+      const sidebar = { parentElement: column };
+      const dockSection = { parentElement: { contains: () => false } };
+      const unrelated = [{
+        // A colour transition re-sizes nothing and holds nothing.
+        transitionProperty: "background-color", playState: "running",
+        currentTime: 0, effect: { target: sidebar, getComputedTiming: () => ({ endTime: 60_000 }) },
+      }, {
+        // A layout transition that cannot move the pane holds nothing.
+        transitionProperty: "max-height", playState: "running",
+        currentTime: 0, effect: { target: dockSection, getComputedTiming: () => ({ endTime: 60_000 }) },
+      }, {
+        transitionProperty: "gap", playState: "running",
+        currentTime: 0, effect: { target: dockSection, getComputedTiming: () => ({ endTime: 60_000 }) },
+      }];
       const doc = {
         getAnimations: () => running ? [{
-          transitionProperty: "width", playState: "running",
-          currentTime: Date.now() - started, effect: { getComputedTiming: () => ({ endTime: 180 }) },
-        }, {
-          // A colour transition re-sizes nothing and holds nothing.
-          transitionProperty: "background-color", playState: "running",
-          currentTime: 0, effect: { getComputedTiming: () => ({ endTime: 60_000 }) },
-        }] : [{
-          transitionProperty: "background-color", playState: "running",
-          currentTime: 0, effect: { getComputedTiming: () => ({ endTime: 60_000 }) },
-        }],
+          transitionProperty: property, playState: "running",
+          currentTime: Date.now() - started, effect: { target: sidebar, getComputedTiming: () => ({ endTime: 180 }) },
+        }, ...unrelated] : unrelated,
         addEventListener: (type: string, fn: () => void) => {
           if (!listeners.has(type)) listeners.set(type, new Set());
           listeners.get(type)!.add(fn);
@@ -296,7 +308,7 @@ describe("sink_attached_once_per_canvas", () => {
       withResizeObserver(() => {
         host.attachKernel(kernel as any, { kgpuDisplay: { port: channel.port2 } });
         handle = host.attachKmsDisplay({} as HTMLCanvasElement, 1,
-          { displayViewport: { ownerDocument: doc } as unknown as HTMLElement })!;
+          { displayViewport: Object.assign(viewport, { ownerDocument: doc }) as unknown as HTMLElement })!;
         ro = FakeResizeObserver.instances.at(-1)!;
       });
       const reports = () => kernel.kmsSetDisplaySize.mock.calls.map(call => `${call[1]}x${call[2]}`);
@@ -326,7 +338,9 @@ describe("sink_attached_once_per_canvas", () => {
       expect(kernel.kmsSetDisplaySize.mock.calls.at(-1)!.slice(1, 3)).toEqual([1014 / 1.5, 480]);
 
       // The last step delivered while the transition still ran: the held
-      // size goes out one frame after it ends.
+      // size goes out one frame after it ends. A gap transition moves the
+      // pane as a width one does.
+      property = "column-gap";
       startTransition();
       for (const width of [1000, 990, 984]) {
         ro!.fire(width, 720);

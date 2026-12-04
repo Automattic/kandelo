@@ -765,11 +765,29 @@ export interface KmsDisplayAttachOptions {
 export const KMS_REPORT_HOLD_MAX_MS = 1000;
 
 /** CSS properties whose transition moves or sizes other boxes. */
-const LAYOUT_TRANSITION = /^(all|width|height|(min|max)-(width|height)|inline-size|block-size|flex(-basis|-grow|-shrink)?|inset.*|top|right|bottom|left|(margin|padding)(-.*)?|grid-template.*|border(-.*)?-width|font-size|zoom)$/;
+const LAYOUT_TRANSITION = /^(all|width|height|(min|max)-(width|height)|inline-size|block-size|flex(-basis|-grow|-shrink)?|inset.*|top|right|bottom|left|(margin|padding)(-.*)?|(row-|column-)?gap|grid-template.*|border(-.*)?-width|font-size|zoom)$/;
 
-/** The milliseconds until the last running layout transition in `doc`
- *  ends, or null when none runs (or the document cannot say). */
-function layoutTransitionRemainingMs(doc: Document | undefined | null): number | null {
+/** Whether `animation` runs on a box that can move or size `target`: the
+ *  target, one of its ancestors, or a box beside one of them in a shared
+ *  container (the sidebar's width transition re-sizes the pane beside it,
+ *  and the sidebar is no ancestor of the pane). A transition elsewhere in
+ *  the document (a dock section collapsing) cannot, and holds nothing
+ *  (9c review M5). */
+function animationMovesTarget(animation: Animation, target: HTMLElement): boolean {
+  const element = (animation.effect as { target?: Element | null } | null)?.target;
+  if (!element) return false;
+  try {
+    const container = element.parentElement ?? element;
+    return container === (target as unknown as Element) || container.contains(target);
+  } catch {
+    return false;
+  }
+}
+
+/** The milliseconds until the last running layout transition that can
+ *  move `target` ends, or null when none runs (or the document cannot
+ *  say). */
+function layoutTransitionRemainingMs(doc: Document | undefined | null, target: HTMLElement): number | null {
   let animations: Animation[];
   try {
     animations = doc?.getAnimations?.() ?? [];
@@ -780,7 +798,7 @@ function layoutTransitionRemainingMs(doc: Document | undefined | null): number |
   for (const animation of animations) {
     const property = (animation as { transitionProperty?: unknown }).transitionProperty;
     if (typeof property !== "string" || !LAYOUT_TRANSITION.test(property)) continue;
-    if (animation.playState !== "running") continue;
+    if (animation.playState !== "running" || !animationMovesTarget(animation, target)) continue;
     const end = Number(animation.effect?.getComputedTiming().endTime ?? 0);
     const current = Number(animation.currentTime ?? 0);
     const left = Number.isFinite(end - current) ? Math.max(0, end - current) : 0;
@@ -3656,7 +3674,8 @@ export class LiveKernelHost implements KernelHost {
    * modes per resize, each of which a compositor that follows the mode
    * (Sway) would modeset to. A layout transition is a running
    * `CSSTransition` of a property that moves or sizes boxes
-   * ({@link LAYOUT_TRANSITION}). While one runs, each delivery replaces
+   * ({@link LAYOUT_TRANSITION}) on the pane, an ancestor of it, or a box
+   * beside one of them ({@link animationMovesTarget}). While one runs, each delivery replaces
    * the held report; when the transitions end, the newest one is sent.
    * The pane's final size usually arrives in a delivery after the
    * transition has ended, which sends it at once and drops the held one,
@@ -3672,7 +3691,7 @@ export class LiveKernelHost implements KernelHost {
   private reportKmsDisplayWhenLaidOut(crtcId: number, target: HTMLElement, report: () => void): void {
     const held = this.kmsHeldReports.get(crtcId);
     const doc = (target as { ownerDocument?: Document | null }).ownerDocument ?? globalThis.document;
-    const remaining = layoutTransitionRemainingMs(doc);
+    const remaining = layoutTransitionRemainingMs(doc, target);
     const now = globalThis.performance?.now() ?? Date.now();
     if (remaining === null || (held && now - held.since >= KMS_REPORT_HOLD_MAX_MS)) {
       if (held) this.releaseKmsHeldReport(crtcId);
@@ -3690,7 +3709,7 @@ export class LiveKernelHost implements KernelHost {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
       if (this.kmsHeldReports.get(crtcId) !== entry) return;
-      const left = layoutTransitionRemainingMs(doc);
+      const left = layoutTransitionRemainingMs(doc, target);
       const elapsed = (globalThis.performance?.now() ?? Date.now()) - entry.since;
       if (left !== null && elapsed < KMS_REPORT_HOLD_MAX_MS) {
         arm(left);
