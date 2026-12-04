@@ -128,9 +128,12 @@ function groupedSideModuleBytes(
   // one the kernel admitted as the translation of the exact bytes dlopen
   // read (resolveVariant; runtime_core::side_module_variant); a library
   // without one fails here, before the loader allocates anything. Bytes
-  // that already declare grouped memory pass only in fork replay, whose
-  // archive holds the variant the parent admitted. A fresh dlopen of
-  // such bytes names no library the kernel could check them against.
+  // that already declare grouped memory pass only when the loader replays
+  // the process's own archived libraries: a fork child, and a thread's
+  // Worker materializing the libraries another thread loaded. The archive
+  // is host-held state that holds the variant the kernel admitted at the
+  // original dlopen. A fresh dlopen of such bytes names no library the
+  // kernel could check them against.
   if (moduleDeclaresGroupedMemory(wasmBytes)) {
     if (replay) return wasmBytes;
     throw new Error(

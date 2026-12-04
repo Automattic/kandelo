@@ -248,8 +248,10 @@ current. The kernel reads the variant into its own heap to check it, with a
 fallible allocation: a heap that cannot hold it answers `ENOMEM`. It answers the
 digest of the bytes it admitted, and the loader instantiates only bytes
 with that digest. A fresh `dlopen` of bytes that already declare grouped
-memory is refused; such bytes pass only in fork replay, whose archive
-holds the variant the parent was admitted. A library without an admitted
+memory is refused; such bytes pass only when the loader replays the
+process's own archived libraries (a fork child, and a thread's Worker
+materializing libraries another thread loaded), whose host-held archive
+holds the variant the kernel admitted at the original `dlopen`. A library without an admitted
 variant fails `dlopen` before the loader allocates for it, and `dlerror()`
 leads with the boundary and the tool that produces a variant
 (`wasm32posix-shared-memory --side-module`), then a reason, then the
