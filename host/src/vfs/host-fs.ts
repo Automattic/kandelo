@@ -163,6 +163,13 @@ export class HostFileSystem implements FileSystemBackend {
     }
   }
 
+  /** Flush the host directory that stores persistence files on Linux or macOS. */
+  flushRootDirectory(): void {
+    const handle = fs.openSync(this.rootPath, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    try { fs.fsyncSync(handle); }
+    finally { fs.closeSync(handle); }
+  }
+
   /**
    * Resolve a mount-relative guest path to an absolute host path, ensuring it
    * stays within `rootPath`.

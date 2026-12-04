@@ -99,9 +99,9 @@ directory or dispatching a writer. A refusal before dispatch removes that
 healthy file without retiring another source's uncertain ownership.
 
 The source saved-computer envelope is version 6. Its immutable base is a
-Rust checked image containing an ordinary VFS image. The manifest records
+Rust checked image containing a Kandelo disk. The manifest records
 the checking policy, expected header identity, physical and logical lengths,
-journal identity and generation. Ordinary product VFS imports remain valid
+journal identity and generation. Product Kandelo disks remain valid
 installation inputs. Earlier saved-computer envelopes are not migration
 inputs and must not be silently converted, reset or recomposed from a URL.
 Native journal/index formats have their own admission rules; an envelope
@@ -293,15 +293,22 @@ bytes against the digest. On Node the temporary file is unlinked after
 opening. OPFS uses the existing scratch-file owner lock and orphan cleanup.
 Both export APIs leave the original generation active.
 
+The bootable Kandelo disk export uses the live namespace, including
+visible journaled writes, to produce a portable `.kandelo-disk` file.
+The exported computer boots from its own disk. The original checkpoint
+and redo log continue to back the saved Library computer.
+
 ### Upgrading a saved computer
 
 The shared Node and browser boot protocol accepts an explicit upgrade
 profile for checked resizable computers. The development profile selects
 at least 1 GiB. The custom profile keeps a computer's declared capacity.
-The Kandelo app uses the development profile automatically when it first
-initializes a Library computer. It marks the filesystem initialized after
-the v3 mount succeeds. An interrupted initialization can retry with the
-same checked base. Existing computers reopen their saved format. The app
+The Kandelo app enables the CRC32C journal on the first initialization of
+a new Library computer. The host's positive `journalEnabled` option
+selects the journal for a development-profile first boot. The app marks
+the filesystem initialized after checking that the journal is mounted.
+An interrupted initialization can retry with the same checked base.
+Existing computers reopen their saved format. The app
 shows the mounted version in Internals → Config. An activated KIFS volume takes
 precedence over every profile. Raw images without a checked binding retain
 their existing default. Fixed computers keep their declared geometry. On v3,
@@ -310,6 +317,22 @@ grows as records are written, and `statvfs` reports zero for the separate
 inode-limit fields.
 
 ### Live writes, synchronization and power failure
+
+On a journaled volume, a successful `write` admits logical quota and
+makes the accepted bytes visible in the live mount. Accepted writes
+remain buffered until the log drains. Backing-store quota and I/O
+errors can surface at that point, including during `fsync`. Failed syncs
+leave accepted dirty bytes available for retry while the mount is alive.
+The journal bounds memory and log space and applies backpressure before
+admitting more changes.
+
+Successful `fsync` means Node's `fsyncSync` or Chromium, Firefox, and
+WebKit's OPFS access-handle `flush()` acknowledged the log and its commit
+descriptor. Clean shutdown synchronizes pending changes and confirms
+both handles closed. These are host acknowledgements. Survival of an
+actual physical power loss remains pending qualification.
+
+### Classic v3 writes and synchronization
 
 A mounted KIFS v3 transaction combines adjacent appends in an optional
 16 KiB buffer charged to the kernel I/O budget. The first buffered
@@ -354,7 +377,59 @@ compaction publish pending changes. If flushing appended data fails, the
 live root remains available for retry. A failure writing or flushing a
 root replica leaves publication uncertain and stops the writer until reopen.
 
+### Physical power-loss qualification
+
+Use a disposable computer and a disposable storage device. Record the
+computer model, storage model and firmware, connection, OS build, host
+runtime version, and hashes of the candidate kernel, host bundle and image.
+The witness needs a separate power source. Record the witness computer and
+the independently controlled switched outlet or DC relay used to cut power
+to both the test machine and any separately powered storage. Remove battery
+backup from the test path, or use a test machine with no battery. Use a
+supported electrical switching device sized for the equipment.
+
+Start from a fresh saved computer. Run a guest workload that records
+monotonic transaction IDs and hashes, maintains a hard link, and reports the
+guest fsync result to the witness. The witness appends the ID, expected
+contents and namespace, and received result to its own log and flushes
+that log before requesting a post-acknowledgement cut. Also run separate
+cuts before the acknowledgement. Record the requested and observed cut
+times and the last acknowledgement on the witness. Never send a clean
+shutdown during a cut trial.
+
+Repeat across first creation, ordinary journal commits, and forced
+checkpoint rotation under disposable storage pressure. After each cut,
+boot the same Kandelo build and compare its recovered state with the
+witness log. Require every acknowledged transaction to be present, allow
+a later unacknowledged transaction only when its complete state is
+consistent, and check inode identities, hard-link counts, contents and
+space accounting. Reopen again to check that recovery converges. Keep
+the full attempt log, including failures and ambiguous results. Repeat
+per host and device under qualification.
+
+Process termination and simulated cuts exercise persistence ordering
+under the model that successful flushes survive. The physical procedure
+tests that assumption on an identified host and device. Qualification
+remains pending until an actual cut and verified recovery are recorded.
+
 ### Upgrade activation and retirement
+
+A journaled saved generation uses a distinct KIFG seal revision to
+require CRC32C redo revision 2. Revision 4 selects a journaled
+successor from a SHA-256 predecessor. Revision 5 selects one from a
+CRC32C predecessor. The current activation record binds the seal
+and the checkpoint identity. The redo descriptors bind the log to
+the checkpoint's identity and committed root. The reader requires
+both files. A missing or unreadable redo file prevents the mount.
+
+Boot prepares the first checkpoint and initializes the redo file in
+the inactive slot. Later rotations flush the active journal before
+building the inactive checkpoint. Both activation controls must
+acknowledge the replacement before the next generation can accept
+guest writes. Reclamation follows successful activation. Older
+readers must refuse the new generation after publication. A rollback
+that needs the saved data requires an export compatible with its
+target reader.
 
 Boot replays the source under its exclusive lease. Rust copies the effective
 namespace into a separate positioned file and opens the result for a

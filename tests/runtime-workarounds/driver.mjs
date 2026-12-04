@@ -6,7 +6,7 @@
 //
 //   node driver.mjs --dir <repro-dir> --kind browser-page|script --entry <file>
 //        --target <t> --attempts N --min-reproduced N --timeout-seconds N
-//        --crash-is-reproduced 0|1 [--chromium-gpu-restart 0|1]
+//        --crash-is-reproduced 0|1 [--origin-quota-bytes N] [--chromium-gpu-restart 0|1]
 //
 // Exit status and output:
 //   0  a verdict was produced. The last stdout line is one JSON object:
@@ -83,6 +83,11 @@ function parseArgs(argv) {
     throw new Error(`--kind must be browser-page or script, got ${JSON.stringify(kind)}`);
   }
   const target = need('target');
+  const originQuota = flags['origin-quota-bytes'] === undefined ? undefined : Number(flags['origin-quota-bytes']);
+  if (originQuota !== undefined &&
+      (!Number.isSafeInteger(originQuota) || originQuota <= 0 || kind !== 'browser-page' || target !== 'chromium')) {
+    throw new Error('--origin-quota-bytes requires a positive quota and a Chromium browser page');
+  }
   const gpuRestart = flags['chromium-gpu-restart'] ?? '0';
   if (!['0', '1'].includes(gpuRestart)
       || (gpuRestart === '1' && (kind !== 'browser-page' || target !== 'chromium'))) {
@@ -93,6 +98,7 @@ function parseArgs(argv) {
     kind,
     entry: need('entry'),
     target,
+    originQuota,
     chromiumGpuRestart: gpuRestart === '1',
     attempts: number('attempts'),
     minReproduced: number('min-reproduced'),
@@ -216,7 +222,7 @@ function launch(engine, home, timeoutMs, chromiumGpuRestart) {
   return engine.launch(options);
 }
 
-async function browserAttempt(engine, name, home, url, timeoutMs, chromiumGpuRestart) {
+async function browserAttempt(engine, name, home, url, timeoutMs, { originQuota, chromiumGpuRestart }) {
   let browser;
   try {
     browser = await launch(engine, home, timeoutMs, chromiumGpuRestart);
@@ -227,6 +233,20 @@ async function browserAttempt(engine, name, home, url, timeoutMs, chromiumGpuRes
   let crashed = false;
   try {
     const page = await browser.newPage();
+    if (originQuota !== undefined) {
+      try {
+        const session = await page.context().newCDPSession(page);
+        const origin = new URL(url).origin;
+        await page.exposeFunction('__reproApplyOriginQuota', async () => {
+          await session.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: originQuota });
+          const observed = await session.send('Storage.getUsageAndQuota', { origin });
+          if (!observed.overrideActive || observed.quota !== originQuota) throw new Error('Chromium did not apply the origin quota');
+          return observed.quota;
+        });
+      } catch (error) {
+        throw new HarnessError(`could not prepare the Chromium origin quota override: ${error.message}`);
+      }
+    }
     page.on('crash', () => {
       crashed = true;
     });
@@ -283,9 +303,7 @@ async function runBrowserPage(opts) {
   let version = null;
   try {
     for (let i = 0; i < opts.attempts; i++) {
-      const attempt = await browserAttempt(
-        engine, opts.target, home, url, opts.timeoutSeconds * 1000, opts.chromiumGpuRestart,
-      );
+      const attempt = await browserAttempt(engine, opts.target, home, url, opts.timeoutSeconds * 1000, opts);
       results.push(attempt.result);
       details.push(attempt.details);
       version ??= attempt.version;

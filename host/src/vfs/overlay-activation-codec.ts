@@ -10,6 +10,7 @@ export interface OverlayActivationRecord {
   slot: "legacy" | `g${number}`;
   baseDigest: Uint8Array;
   sealDigest: Uint8Array;
+  checksum?: "crc32c";
 }
 
 export type OverlayGenerationRef = Pick<OverlayActivationRecord, "slot" | "generation">;
@@ -28,10 +29,13 @@ export class InvalidOverlayActivationError extends Error {
 export interface OverlayActivationCodec {
   encode(record: OverlayActivationRecord): Uint8Array;
   decode(bytes: Uint8Array): OverlayActivationRecord;
-  kifsGenerationSeal(source: OverlayActivationRecord, entropy: Uint8Array): Uint8Array;
-  kifsGenerationSource(active: OverlayActivationRecord, seal: Uint8Array): OverlayActivationRecord;
+  kifsGenerationSeal(source: OverlayActivationRecord, entropy: Uint8Array, crcSuccessor?: boolean,
+    journaled?: boolean): Uint8Array;
+  kifsGenerationSource(active: OverlayActivationRecord, seal: Uint8Array):
+    OverlayActivationRecord & { journalRevision?: 2 };
   kifsGenerationNext(source: OverlayActivationRecord, seal: Uint8Array): OverlayActivationRecord;
   retirementReceipt(nonce: Uint8Array, journal: Uint8Array, index?: Uint8Array): Uint8Array;
+  retirementBinding(receipt: Uint8Array): Uint8Array;
   retirementDigests(active: OverlayActivationRecord, seal: Uint8Array, receipt: Uint8Array): { journal: Uint8Array; index?: Uint8Array };
   next(current: OverlayActivationRecord | null, identity: Omit<OverlayActivationRecord, "sequence">): OverlayActivationRecord;
   select(records: readonly [OverlayActivationRecord | null, OverlayActivationRecord | null], invalid: boolean): OverlayActivationRecord | null;
@@ -58,6 +62,7 @@ function recordWire(record: Omit<OverlayActivationRecord, "sequence"> & { sequen
   view.setUint32(16, slot.length, true);
   view.setUint32(20, Math.min(record.baseDigest.length, 0xffff_ffff), true);
   view.setUint32(24, Math.min(record.sealDigest.length, 0xffff_ffff), true);
+  if (record.checksum === "crc32c") view.setUint32(28, 1, true);
   bytes.set(record.baseDigest.subarray(0, 32), 32);
   bytes.set(record.sealDigest.subarray(0, 32), 64);
   bytes.set(slot.subarray(0, 24), 96);
@@ -69,9 +74,12 @@ function wireRecord(bytes: Uint8Array): OverlayActivationRecord {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const slotLength = view.getUint32(16, true);
   if (slotLength > 24) throw new Error("Native activation codec returned an invalid slot transport");
+  const checksum = view.getUint32(28, true);
+  if (checksum > 1) throw new Error("Native activation codec returned an invalid checksum mode");
   return { sequence: view.getFloat64(0, true), generation: view.getFloat64(8, true),
     slot: new TextDecoder().decode(bytes.subarray(96, 96 + slotLength)) as OverlayActivationRecord["slot"],
-    baseDigest: bytes.slice(32, 64), sealDigest: bytes.slice(64, 96) };
+    baseDigest: bytes.slice(32, 64), sealDigest: bytes.slice(64, 96),
+    ...(checksum === 1 ? { checksum: "crc32c" as const } : {}) };
 }
 
 function referenceWire(reference: OverlayGenerationRef): Uint8Array {
@@ -133,8 +141,24 @@ export function createOverlayActivationCodec(call: OverlayActivationCodecCall): 
     return invoke(op, input);
   };
   return Object.freeze({
-    kifsGenerationSeal: (source: OverlayActivationRecord, entropy: Uint8Array) => generationCall(26, source, entropy),
-    kifsGenerationSource: (active: OverlayActivationRecord, seal: Uint8Array) => wireRecord(generationCall(27, active, seal)),
+    kifsGenerationSeal(source: OverlayActivationRecord, entropy: Uint8Array, crcSuccessor = false,
+      journaled = false) {
+      if (entropy.length !== 32) throw new InvalidOverlayActivationError();
+      if (!crcSuccessor && !journaled) return generationCall(26, source, entropy);
+      const payload = new Uint8Array(33);
+      payload.set(entropy);
+      payload[32] = journaled ? 2 : 1;
+      return generationCall(26, source, payload);
+    },
+    kifsGenerationSource(active: OverlayActivationRecord, seal: Uint8Array) {
+      const bytes = generationCall(27, active, seal);
+      if (bytes.length !== WIRE_BYTES) throw new InvalidOverlayActivationError();
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const policy = view.getUint32(28, true);
+      if (policy > 3) throw new InvalidOverlayActivationError();
+      view.setUint32(28, policy & 1, true);
+      return { ...wireRecord(bytes), ...(policy & 2 ? { journalRevision: 2 as const } : {}) };
+    },
     kifsGenerationNext: (source: OverlayActivationRecord, seal: Uint8Array) => wireRecord(generationCall(28, source, seal)),
     retirementReceipt(nonce: Uint8Array, journal: Uint8Array, index?: Uint8Array) {
       if (nonce.length !== 32 || journal.length !== 32 || index && index.length !== 32) throw new InvalidOverlayActivationError();
@@ -142,6 +166,11 @@ export function createOverlayActivationCodec(call: OverlayActivationCodecCall): 
       input.set(nonce); input.set(journal, 32);
       if (index) input.set(index, 64);
       return invoke(29, input);
+    },
+    retirementBinding(receipt: Uint8Array) {
+      const binding = invoke(31, receipt);
+      if (binding.length !== 32) throw new InvalidOverlayActivationError();
+      return binding;
     },
     retirementDigests(active: OverlayActivationRecord, seal: Uint8Array, receipt: Uint8Array) {
       const input = new Uint8Array(seal.length + receipt.length);

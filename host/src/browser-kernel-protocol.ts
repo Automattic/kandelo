@@ -191,6 +191,7 @@ export interface InitMessage {
   experimentalFixedPersistenceName?: string;
   experimentalResizablePersistenceName?: string;
   kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
   rootfsMountSpec?: MountSpec[];
@@ -528,6 +529,7 @@ export type MainToKernelMessage =
 export interface ReadyMessage {
   type: "ready";
   rootfsFormatVersion?: number;
+  rootfsJournalEnabled?: boolean;
   /** Forward directly to the AudioWorklet; never decode kernel memory here. */
   pcmPort?: MessagePort;
 }

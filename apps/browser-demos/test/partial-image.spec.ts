@@ -101,7 +101,7 @@ test("the partial image boots as its own machine with only its activities", asyn
   expect(errors).toEqual([]);
 });
 
-test("new computers boot KIFS v3 without a prompt and saved computers keep their format", async ({ page }) => {
+test("new computers boot journaled KIFS v3 and saved computers keep their format", async ({ page }) => {
   test.skip(manifest?.image !== "shell", "checks the built shell's filesystem capacity");
   test.setTimeout(240_000);
   const selectedKernel = process.env.KANDELO_KIFS_BENCH_KERNEL;
@@ -178,6 +178,17 @@ printf 'LOGIN %s %s %s\n' "$(id -u)" "$(id -g)" "$HOME"`);
     const manifest = JSON.parse(await (await (await parent.getFileHandle(name + ".base.json")).getFile()).text());
     const installed = await api.loadFixedPersistenceImageHandle(name, manifest.identity);
     if (!installed?.journalInitialized) throw new Error("app did not commit the new computer");
+    const redoFiles = [];
+    for await (const [filename, handle] of parent.entries()) {
+      if (filename.startsWith(installed.journalName + ".") && filename.endsWith(".volume-redo") && handle.kind === "file") {
+        redoFiles.push(await handle.getFile());
+      }
+    }
+    if (redoFiles.length !== 1 || redoFiles[0]!.size <= 8192) {
+      throw new Error("the app's synced marker did not reach the saved redo log");
+    }
+    const magic = new Uint8Array(await redoFiles[0]!.slice(0, 8).arrayBuffer());
+    if (new TextDecoder().decode(magic) !== "KIFSWAL\x02") throw new Error("unexpected saved redo revision");
     const kernelWasm = Uint8Array.from(atob(kernelBytes), char => char.charCodeAt(0)).buffer;
     const lazyAssetDirectory = imageOwnedLazyAssetDirectory(installed.lazyAssets);
     const reader = new BrowserKernel({ kernelOwnedFs: true });

@@ -325,14 +325,18 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         value: Option<&[u8]>,
         old: &mut [u8],
     ) -> Result<(), Errno> {
-        let existing = self
-            .tree
-            .lookup(self.next, key, old)?
-            .map(|(n, _)| &old[..n]);
+        let is_block = key[0] == 3;
+        // 2026-11-27: Coalescing needs the old record for space accounting.
+        // Reuse cached metadata and keep block references on the data path.
+        let length = if is_block {
+            self.tree.lookup(self.next, key, old)?.map(|(length, _)| length)
+        } else {
+            self.tree.lookup_record(self.next, key, old)?
+        };
+        let existing = length.map(|n| &old[..n]);
         if existing == value {
             return Ok(());
         }
-        let is_block = key[0] == 3;
         if let Some(previous) = existing {
             self.next
                 .usage

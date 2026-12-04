@@ -30,7 +30,6 @@ import {
   fsyncSync,
   linkSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
   openSync,
   opendirSync,
@@ -64,9 +63,9 @@ import type {
   ThreadChannelAttachment,
 } from "./kernel-worker";
 import { NodePlatformIO } from "./platform/node";
-import { OverlayStorageFile } from "./vfs/overlay-storage";
+import { openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import { parseSealedGenerationSlot } from "./vfs/overlay-generation-seal";
-import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
+import { OverlayStorageFile, type PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
@@ -1451,6 +1450,8 @@ async function handleInit(msg: InitMessage) {
         metadata: overlayGenerationMetadata,
         activationCodec: kernelWorker.overlayActivationCodec(),
         sealCodec: kernelWorker.overlaySealCodec(),
+        flushDirectory: process.platform === "linux" || process.platform === "darwin"
+          ? () => backend.flushRootDirectory() : undefined,
         *listSlots() {
           const prefix = `${basename(path)}.`;
           const directory = opendirSync(dirname(path));
@@ -1472,7 +1473,7 @@ async function handleInit(msg: InitMessage) {
           const name = slot === "legacy" ? file === "journal" ? basename(path) : `${basename(path)}.${file}`
             : `${basename(path)}.${slot}.${file}`;
           if (!create && !existsSync(join(dirname(path), name))) return null;
-          return OverlayStorageFile.open(backend, `/${name}`, create, true, storageCloseLedger);
+          return openNodeOverlayStorage(dirname(path), name, create, storageCloseLedger);
         },
         remove: async (slot, file) => {
           try {
@@ -1487,13 +1488,15 @@ async function handleInit(msg: InitMessage) {
         (message, source) => post({
           type: "host_diagnostic", pid: 0, source: source ?? "Persistent rootfs", message,
         }),
-        msg.kifsUpgradeProfile, () => finishTransport(),
+        msg.kifsUpgradeProfile, () => finishTransport(), msg.journalEnabled,
       );
       if ("volume" in boot) {
         persistentOverlay = boot.volume;
+        persistentOverlayIndex = boot.redo ?? null;
         finishTransport(true);
-        liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, volume => {
+        liveOverlayCompactor = kernelWorker.createLiveKifsCompactor(boot, files, (volume, redo) => {
           persistentOverlay = volume;
+          persistentOverlayIndex = redo ?? null;
         }, error => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs",
           message: `KIFS compaction failed: ${error}` }));
       } else {
