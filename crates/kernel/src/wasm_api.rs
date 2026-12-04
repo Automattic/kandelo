@@ -4511,7 +4511,8 @@ pub extern "C" fn kernel_memory_group_storage_fork(parent_ptr: *const u8, parent
         let child = ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(child_ptr, RECEIPT_BYTES) })?;
         let _gkl = GklGuard::acquire();
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        let descriptor = table.memory_groups().prepare_storage_fork(parent, child, epoch, &mut WasmHostIO)?;
+        let channels = table.group_fork_channels(parent)?;
+        let descriptor = table.memory_groups().prepare_storage_fork(parent, child, epoch, &channels, &mut WasmHostIO)?;
         runtime_core::memory_group::StorageReply { descriptor: Some(descriptor), value: 0, wait: None }
             .encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, REPLY_BYTES) })?;
         Ok(REPLY_BYTES as i32)
