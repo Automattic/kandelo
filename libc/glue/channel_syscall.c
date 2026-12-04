@@ -1795,15 +1795,24 @@ restart_wait_syscall:
      * CRITICAL: Re-read __channel_base from the wasm global on every
      * iteration. The compiler at -O0 would spill the address to the
      * shadow stack, where cross-thread memory writes can corrupt it.
-     * Reading from the global (a per-instance register) is immune. */
+     * Reading from the global (a per-instance register) is immune.
+     *
+     * From the PENDING store above to the IDLE reset below, the kernel owns
+     * this channel and no store may touch any page other than the
+     * channel's. A grouped fork can leave any other private page
+     * copy-on-write, and breaking that alias sends request 603 on this
+     * same channel, which is busy until the IDLE reset. */
+    /* [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The wait is
+     * bounded so a JavaScriptCore VM can finish a collection it is
+     * suspected to have handed to this blocked thread; see the comment at
+     * kernel_heap_safepoint. The host's answer stays in `bound` while the
+     * request is pending and reaches heap_safepoint_bound_ns only after the
+     * IDLE reset, for the reason above. */
+    int64_t bound = __atomic_load_n(&heap_safepoint_bound_ns,
+                                    __ATOMIC_RELAXED);
+    int safepoint_answered = 0;
     {
-        /* [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] The wait is
-         * bounded so a JavaScriptCore VM can finish a collection it is
-         * suspected to have handed to this blocked thread; see the comment
-         * at kernel_heap_safepoint. */
         int wait_ret;
-        int64_t bound = __atomic_load_n(&heap_safepoint_bound_ns,
-                                        __ATOMIC_RELAXED);
         do {
             uintptr_t addr;
             __asm__ volatile(
@@ -1818,8 +1827,7 @@ restart_wait_syscall:
              * VM finish a collection, then keep waiting. */
             if (wait_ret == 2) {
                 bound = kernel_heap_safepoint();
-                __atomic_store_n(&heap_safepoint_bound_ns, bound,
-                                 __ATOMIC_RELAXED);
+                safepoint_answered = 1;
             }
         } while (wait_ret != 1);
     }
@@ -1845,6 +1853,10 @@ restart_wait_syscall:
     /* Reset status to IDLE for next syscall */
     __c11_atomic_store((_Atomic int32_t *)(uintptr_t)(base + CH_STATUS),
                        CH_IDLE, __ATOMIC_SEQ_CST);
+
+    /* Now a copy-on-write store may break its alias on this channel. */
+    if (safepoint_answered)
+        __atomic_store_n(&heap_safepoint_bound_ns, bound, __ATOMIC_RELAXED);
 
     /* Record path: copy each OUT/InOut span's result bytes back to the caller's
      * pointer arg. On error the kernel produced no fresh output, so leave the

@@ -61,18 +61,24 @@ export class WorkerChannelIPC {
    * frame; `EFAULT`: the page lost its read rights). The guest helper traps
    * on -1. Any other errno is a transport failure and throws.
    *
-   * Channel invariants. This request reuses the caller's own channel, so it
-   * is safe only where the channel holds nothing still unread:
-   * - libc resets IDLE (libc/glue/channel_syscall.c line 1845) before it
-   *   copies a completion's data words into caller buffers and reads the
-   *   CH_SIG_* record. A copy-on-write store
-   *   there sends this request first. It writes flags 0, the kernel marks it
+   * Channel invariants. This request reuses the caller's own channel, so a
+   * guest store may send it only where the channel holds nothing in flight.
+   * libc's __do_syscall_impl (libc/glue/channel_syscall.c) has three windows:
+   * - Before PENDING, while it writes the request header and arguments with
+   *   the channel still IDLE: no store may reach a copy-on-write page; this
+   *   request would overwrite that header. Only channel words, which fork
+   *   never aliases, are stored there.
+   * - From the CH_PENDING atomic store through the CH_IDLE reset (the
+   *   completion wait, its heap-safepoint call and the CH_RETURN/CH_ERRNO
+   *   reads): no store at all to any page other than the channel's, since
+   *   the kernel owns the channel and this request would be refused. The
+   *   heap-safepoint bound is stored only after the reset for this reason;
+   *   host/test/channel-syscall-pending-window.test.ts checks the built glue.
+   * - After the CH_IDLE reset, while libc copies a completion's data words
+   *   into caller buffers and reads the CH_SIG_* record: a copy-on-write
+   *   store sends this request first. It writes flags 0, the kernel marks it
    *   REQUEST_FLAG_DEFER_SIGNAL_DELIVERY, and its publication leaves the
    *   signal area and CH_DATA untouched, so the prior record survives.
-   * - While libc writes a request's header with the channel still IDLE
-   *   (channel_syscall.c lines 1747-1789, before PENDING), no store may
-   *   reach a copy-on-write page; this request would overwrite that header.
-   *   Only channel words, which fork never aliases, are stored there.
    * A host caller with this channel PENDING or COMPLETE is refused below. */
   breakCopyOnWrite(address: number): number {
     const { result, errno } = this.requestCopyOnWriteBreak(address);

@@ -285,11 +285,14 @@ impl ProcessTable {
         // its publication writes neither the signal area nor the data
         // words; the prior record survives for libc to read. An
         // extension request that wrote either would corrupt that record.
-        // libc must also never store to a copy-on-write page while it
-        // writes a request's header with the channel still IDLE. Both
-        // windows are in libc/glue/channel_syscall.c: the header stores at
-        // lines 1747-1789 (before CH_PENDING) and the IDLE reset at line
-        // 1845, before the unmarshalling and the CH_SIG_* read.
+        // libc's __do_syscall_impl (libc/glue/channel_syscall.c) keeps the
+        // other two windows free of copy-on-write stores: while it writes
+        // a request's header with the channel still IDLE, before the
+        // CH_PENDING atomic store, it stores only channel words; and from
+        // that store through the CH_IDLE reset (the completion wait and
+        // its heap-safepoint call) it stores nothing at all, because this
+        // channel is busy and could not carry request 603. The
+        // heap-safepoint bound is stored after the reset for that reason.
         binding.signal = None;
         binding.signal_written = false;
         let automatic = invalid || binding.process_exit || binding.exec_retired;
