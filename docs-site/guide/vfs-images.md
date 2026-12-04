@@ -6,14 +6,21 @@ The disk image format, its metadata, and helper APIs are experimental. If you bu
 
 A Kandelo disk image is a file containing the programs, files, and settings a computer needs to start. Internally, it stores a virtual filesystem (VFS). It stores directories, files, symlinks, mode bits, ownership, lazy-file metadata, lazy-archive metadata, and optional image metadata. The kernel parses the image itself and serves it as `/`, so a machine boots without recreating thousands of filesystem entries at runtime. The format is read and written only by Rust: the kernel reads it, and image builders write it through `KandeloImageFs` (`images/vfs/lib/kandelo-image-fs.ts`), a wrapper over the import-free `crates/kandelo-image-module` Wasm module.
 
-Kandelo builds and exports bootable images as `.kandelo-disk`. A
-`.kandelo-disk` file can contain raw or zstd-compressed image bytes.
-The importer also accepts
-legacy `.vfs` and `.vfs.zst` files.
+## Why `.kandelo-disk`?
 
-The host detects zstd-compressed images and decodes them before handing the
-bytes to the kernel; the kernel refuses an image whose ABI, seals or
-deferred-file sections it cannot verify. To inspect an image offline, use
+Kandelo builds and exports bootable images as `.kandelo-disk`. The extension
+identifies a Kandelo disk in a file manager or download list, and the hyphen
+keeps the two words easy to read.
+
+Raw and Zstandard-compressed disks share the same suffix so a future native
+Kandelo app can register one file association for both. Kandelo detects
+compression from the file bytes, and the disk header carries the format
+version. This lets the extension stay stable as the format evolves. The
+importer also accepts legacy `.vfs` and `.vfs.zst` files.
+
+The host decompresses Zstandard data before passing it to the kernel. The
+kernel refuses an image whose ABI, seals or deferred-file sections it cannot
+verify. To inspect an image offline, use
 `node tools/mkrootfs/bin/mkrootfs.mjs inspect` or
 `cargo run -p xtask -- vfs-image describe <image>`.
 
