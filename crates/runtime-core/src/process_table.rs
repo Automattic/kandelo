@@ -4477,7 +4477,7 @@ mod tests {
             &mut ResizeFixture::size(40, 60, 0, 0),
         )
         .unwrap();
-        assert!(crate::wait_park::settle(&mut f.table).decisions_waiting);
+        crate::wait_park::settle_signals(&mut f.table);
         crate::wait_park::with(|parks| {
             let mut completed = parks.take_completions();
             completed.sort_by_key(|event| event.pid);

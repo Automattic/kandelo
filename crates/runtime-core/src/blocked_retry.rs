@@ -282,21 +282,6 @@ pub struct BlockingRetryBinding {
     pub target: BlockingRetryTarget,
 }
 
-/// How one entry relates to a call this task is already blocked in.
-///
-/// The export binding encodes this answer. It does not decide it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BlockingRetryAdmission {
-    /// No binding yet. The caller may run the syscall and park if it blocks.
-    Fresh,
-    /// The binding for this same operation was activated. Run the syscall.
-    /// Do not park again: the call already has its park or its host retry.
-    Continued,
-    /// The task is already parked in this call. Do not run the syscall.
-    /// The generation is the park the caller was told about.
-    Parked(u64),
-}
-
 /// Per-process binding registry.
 ///
 /// An admitted slot array keeps one blocked call per task compact and avoids
@@ -433,24 +418,18 @@ impl BlockingRetryState {
         token: i64,
         operation: BlockingRetryOperation,
     ) -> Result<(), Errno> {
-        self.validate_activation(tid, token, operation)?;
-        self.active = Some((tid, token, operation));
-        Ok(())
-    }
-
-    fn validate_activation(
-        &self,
-        tid: u32,
-        token: i64,
-        operation: BlockingRetryOperation,
-    ) -> Result<(), Errno> {
         if self.active.is_some() {
             return Err(Errno::EBUSY);
         }
-        let binding = self.binding_for_token(token).ok_or(Errno::ENOENT)?;
+        let binding = self
+            .bindings
+            .iter()
+            .find(|binding| binding.token == token)
+            .ok_or(Errno::ENOENT)?;
         if binding.tid != tid || binding.operation != operation {
             return Err(Errno::EINVAL);
         }
+        self.active = Some((tid, token, operation));
         Ok(())
     }
 
@@ -498,73 +477,41 @@ impl BlockingRetryState {
         self.active.map(|(tid, _, _)| tid)
     }
 
-    /// Admit one entry of `syscall`.
-    ///
-    /// A zero token is a first attempt, a cancellation, or a stop and
-    /// continue that re-enters the same call with no token. That re-entry
-    /// continues the binding this task already holds. A different operation
-    /// is `EBUSY`. `SYS_THREAD_CANCEL` is the host ending a parked call, so
-    /// it stays a fresh entry. Consult the park queue only for an admitted
-    /// retry, using its validated binding token. A parked call is not
-    /// activated and is not run again.
-    ///
-    /// On success the dispatch slot is held. On error it is cleared.
-    pub fn admit_entry(
+    /// Admit a fresh syscall or activate the exact host retry for this task.
+    /// Cancellation is allowed to enter while the park still owns its binding.
+    pub fn begin_host_dispatch(
         &mut self,
+        pid: u32,
         tid: u32,
         syscall: u32,
-        retry_token: i64,
-        parked_generation: impl FnOnce(i64) -> Option<u64>,
-    ) -> Result<BlockingRetryAdmission, Errno> {
+        token: i64,
+    ) -> Result<(), Errno> {
         self.begin_dispatch(tid)?;
-        let admitted = self.admit_held_dispatch(tid, syscall, retry_token, parked_generation);
-        if admitted.is_err() {
+        let result = match token {
+            0 => {
+                if syscall != wasm_posix_shared::abi::extended_syscalls::SYS_THREAD_CANCEL
+                    && self.has_binding_for_tid(tid)
+                {
+                    Err(Errno::EBUSY)
+                } else {
+                    Ok(())
+                }
+            }
+            1.. => (|| {
+                self.activate(tid, token, BlockingRetryOperation::from_syscall(syscall)?)?;
+                // A host retry cannot run work owned by a live kernel park.
+                if crate::wait_park::has_parked_retry(pid, tid, token) {
+                    self.clear_active();
+                    return Err(Errno::EBUSY);
+                }
+                Ok(())
+            })(),
+            _ => Err(Errno::EINVAL),
+        };
+        if result.is_err() {
             self.clear_dispatch();
         }
-        admitted
-    }
-
-    fn admit_held_dispatch(
-        &mut self,
-        tid: u32,
-        syscall: u32,
-        retry_token: i64,
-        parked_generation: impl FnOnce(i64) -> Option<u64>,
-    ) -> Result<BlockingRetryAdmission, Errno> {
-        use wasm_posix_shared::abi::extended_syscalls::SYS_THREAD_CANCEL;
-        if retry_token < 0 {
-            return Err(Errno::EINVAL);
-        }
-        let (token, operation) = if retry_token == 0 {
-            if syscall == SYS_THREAD_CANCEL {
-                return Ok(BlockingRetryAdmission::Fresh);
-            }
-            let Some(binding) = self.bindings.iter().find(|binding| binding.tid == tid) else {
-                return Ok(BlockingRetryAdmission::Fresh);
-            };
-            if self.active.is_some()
-                || BlockingRetryOperation::from_syscall(syscall) != Ok(binding.operation)
-            {
-                return Err(Errno::EBUSY);
-            }
-            (binding.token, binding.operation)
-        } else {
-            let operation = BlockingRetryOperation::from_syscall(syscall)?;
-            self.validate_activation(tid, retry_token, operation)?;
-            (retry_token, operation)
-        };
-        if let Some(generation) = parked_generation(token) {
-            // A fresh channel entry can learn it has already parked. An
-            // explicit host retry already claimed ownership of this call and
-            // conflicts with the kernel park that still owns it.
-            return if retry_token == 0 {
-                Ok(BlockingRetryAdmission::Parked(generation))
-            } else {
-                Err(Errno::EBUSY)
-            };
-        }
-        self.active = Some((tid, token, operation));
-        Ok(BlockingRetryAdmission::Continued)
+        result
     }
 
     pub fn begin_dispatch(&mut self, tid: u32) -> Result<(), Errno> {
@@ -868,77 +815,43 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_token_reentry_continues_the_same_blocked_call() {
+    fn host_dispatch_preserves_the_binding_owner() {
+        use crate::wait_park::Resume;
+        use crate::wait_queue::{WaitKind, WakeSource};
+        use crate::wait_retry::RetryOp;
         use wasm_posix_shared::abi::extended_syscalls::SYS_THREAD_CANCEL;
 
         let mut state = BlockingRetryState::new();
-        assert_eq!(
-            state
-                .admit_entry(17, 3, 0, |_| panic!("fresh entry consulted the park queue"))
-                .unwrap(),
-            BlockingRetryAdmission::Fresh
-        );
+        let (pid, tid, syscall) = (100, 101, wasm_posix_shared::Syscall::Read as u32);
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall, 0), Ok(()));
+        state.clear_dispatch();
+        let token = insert(&mut state, tid, BlockingRetryOperation::Read, ofd_target(3, 4, 5));
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall, 0), Err(Errno::EBUSY));
+        assert_eq!(state.begin_host_dispatch(pid, tid + 1, syscall, token), Err(Errno::EINVAL));
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall + 1, token), Err(Errno::EINVAL));
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall, token), Ok(()));
+        state.clear_active();
         state.clear_dispatch();
 
-        let token = insert(
-            &mut state,
-            17,
-            BlockingRetryOperation::Read,
-            ofd_target(3, 4, 5),
-        );
-        let unexpected_lookup = |_| panic!("refused entry consulted the park queue");
-        assert_eq!(
-            state.admit_entry(17, 4, 0, unexpected_lookup),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(
-            state.admit_entry(17, 4, token, unexpected_lookup),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(
-            state.admit_entry(18, 3, token, unexpected_lookup),
-            Err(Errno::EINVAL)
-        );
-        assert!(state.dispatch_tid().is_none());
-
-        let live_park = |admitted_token| {
-            assert_eq!(admitted_token, token);
-            Some(9)
+        let op = RetryOp::Transfer {
+            syscall, fd: 3, buf: 4096, count: 1, flags: 0, pipe: 1, token, restartable: true,
         };
-        assert_eq!(
-            state.admit_entry(17, 3, 0, live_park),
-            Ok(BlockingRetryAdmission::Parked(9))
-        );
-        assert!(state.active_tid().is_none(), "a parked call is not run again");
-        state.clear_dispatch();
-        assert_eq!(
-            state.admit_entry(17, 3, token, live_park),
-            Err(Errno::EBUSY)
-        );
+        crate::wait_park::with(|parks| {
+            parks.park(
+                pid,
+                tid,
+                WaitKind::Transfer { operation: BlockingRetryOperation::Read },
+                alloc::vec![WakeSource::Pipe(1)],
+                None,
+                Resume::Retry(op),
+            ).unwrap();
+        });
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall, token), Err(Errno::EBUSY));
         assert!(state.active_tid().is_none());
         assert!(state.dispatch_tid().is_none());
-
-        assert_eq!(
-            state.admit_entry(17, 3, 0, |_| None).unwrap(),
-            BlockingRetryAdmission::Continued
-        );
-        assert_eq!(state.active_tid(), Some(17));
-        state.clear_active();
+        assert_eq!(state.begin_host_dispatch(pid, tid, SYS_THREAD_CANCEL, 0), Ok(()));
         state.clear_dispatch();
-
-        assert_eq!(
-            state.admit_entry(17, 3, token, |_| None).unwrap(),
-            BlockingRetryAdmission::Continued
-        );
-        state.clear_active();
-        state.clear_dispatch();
-
-        assert_eq!(
-            state
-                .admit_entry(17, SYS_THREAD_CANCEL, 0, unexpected_lookup)
-                .unwrap(),
-            BlockingRetryAdmission::Fresh
-        );
+        crate::wait_park::retire_task(pid, tid);
     }
 
     #[test]

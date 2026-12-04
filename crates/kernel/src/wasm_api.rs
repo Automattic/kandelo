@@ -6178,14 +6178,12 @@ fn mq_timed_blocking_errno(timeout_ptr: usize, nonblock: bool) -> i32 {
 fn activate_blocking_retry_for_current_task(
     syscall_nr: u32,
     retry_token: i64,
-) -> Result<crate::blocked_retry::BlockingRetryAdmission, Errno> {
+) -> Result<(), Errno> {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let tid = table.current_tid();
     let proc = table.current_process().ok_or(Errno::ESRCH)?;
-    let pid = proc.pid;
-    proc.blocked_retries.admit_entry(tid, syscall_nr, retry_token, |token| {
-        crate::wait_park::parked_retry_generation(pid, tid, token)
-    })
+    proc.blocked_retries
+        .begin_host_dispatch(proc.pid, tid, syscall_nr, retry_token)
 }
 
 fn retain_blocking_retry_target(syscall_nr: u32, args: &[i64; 6]) -> Result<(), Errno> {
@@ -6457,41 +6455,20 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // through a mapping. Runs before any `&mut Process` borrow, because the
     // mapping table reads other processes' memory. See
     // `runtime_core::memory::DescriptorFence`.
-    let fresh_attempt = matches!(
-        activation,
-        Ok(crate::blocked_retry::BlockingRetryAdmission::Fresh)
-    );
-    let mut outcome = match activation {
-        Ok(crate::blocked_retry::BlockingRetryAdmission::Parked(generation)) => {
-            // Publish the generation the admission already chose. The narrow
-            // channel result cannot carry it beside the parked errno.
-            crate::wait_park::note_parked_result(generation);
-            ChannelDispatchOutcome::narrow(
-                -(wasm_posix_shared::wait_completion_wire::PARKED_ERRNO as i32),
-            )
-        }
-        Err(error) => ChannelDispatchOutcome::narrow(-(error as i32)),
-        Ok(
-            crate::blocked_retry::BlockingRetryAdmission::Fresh
-            | crate::blocked_retry::BlockingRetryAdmission::Continued,
-        ) => match fence_channel_storage(syscall_nr, &args) {
-            Err(error) => ChannelDispatchOutcome::narrow(-(error as i32)),
-            Ok(()) => {
-                if GUEST_IO {
-                    channel_guest_io(syscall_nr, &args)
-                } else {
-                    dispatch_channel_result(syscall_nr, &args, scratch_region)
-                }
-            }
-        },
+    let activation = activation.and_then(|()| fence_channel_storage(syscall_nr, &args));
+    let mut outcome = if let Err(error) = activation {
+        ChannelDispatchOutcome::narrow(-(error as i32))
+    } else if GUEST_IO {
+        channel_guest_io(syscall_nr, &args)
+    } else {
+        dispatch_channel_result(syscall_nr, &args, scratch_region)
     };
     // A blocking transfer on a kernel pipe that would block parks here, after
     // the first attempt ran on the host-staged buffer (the hot path is
-    // unchanged); see `park_blocked_transfer`. A continued admission already
-    // has its park or its host retry, so only a fresh admission parks.
+    // unchanged); see `park_blocked_transfer`.
     if has_task_binding
         && !GUEST_IO
-        && fresh_attempt
+        && retry_token == 0
         && outcome.channel_errno == Errno::EAGAIN as u32
         && matches!(
             syscall_nr,
@@ -10933,19 +10910,10 @@ fn execute_transfer_io_for_task(
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.bind_current_tid(pid, tid)?;
     let activation = (|| {
+        crate::blocked_retry::BlockingRetryOperation::from_syscall(original_syscall)?;
         let proc = table.current_process().ok_or(Errno::ESRCH)?;
-        match proc.blocked_retries.admit_entry(tid, original_syscall, retry_token, |token| {
-            crate::wait_park::parked_retry_generation(pid, tid, token)
-        })? {
-            crate::blocked_retry::BlockingRetryAdmission::Fresh
-            | crate::blocked_retry::BlockingRetryAdmission::Continued => Ok(()),
-            // This result is a byte count or an errno. It cannot carry the
-            // park generation a channel reports, so the parked call stays put.
-            crate::blocked_retry::BlockingRetryAdmission::Parked(_) => {
-                proc.blocked_retries.clear_dispatch();
-                Err(Errno::EBUSY)
-            }
-        }
+        proc.blocked_retries
+            .begin_host_dispatch(pid, tid, original_syscall, retry_token)
     })();
     if let Err(error) = activation {
         table.clear_current_tid_binding();
@@ -17035,19 +17003,12 @@ fn announce_exits() {
     crate::wait_park::requeue_exit_notices(deferred);
 }
 
-/// Publish [`crate::wait_park::settle`] and obey its child-wait flag.
-///
-/// The flag is the subsystem saying a default stop landed after this drain
-/// already polled child waits. Returns whether any park completion is waiting.
+/// Revisit child waits if the signal sweep recorded a new stop.
 fn settle_parks() -> bool {
-    let settled = {
-        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        crate::wait_park::settle(table)
-    };
-    if settled.repoll_child_waits {
+    if crate::wait_park::settle_signals(unsafe { &mut *PROCESS_TABLE.0.get() }) {
         settle_child_waits();
     }
-    settled.decisions_waiting || crate::wait_park::with(|parks| parks.pending_completions() != 0)
+    crate::wait_park::with(|parks| parks.pending_completions() != 0)
 }
 
 /// Re-decide every parked `wait4`/`waitid` once a child's waitable state has

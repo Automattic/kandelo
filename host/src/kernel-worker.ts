@@ -19068,7 +19068,8 @@ export class CentralizedKernelWorker {
     for (const channel of deferred) {
       deferredChannels.delete(channel);
       if (!this.isRegisteredChannel(channel)) continue;
-      channel.handling = false;
+      // The kernel still owns a parked request and will publish its result.
+      if (channel.kernelWaitGeneration !== undefined) continue;
       deferredToRelisten.push(channel);
     }
 
@@ -19157,10 +19158,14 @@ export class CentralizedKernelWorker {
           publication.prepared,
         );
       }
-      // Re-enter through the normal listener so polling mode and the browser's
-      // event-loop yielding policy retain their existing behavior.
+      // A blocked retry already has an immutable request and token. Only
+      // mailboxes whose calls have yet to dispatch need the listener again.
       for (const channel of deferredToRelisten) {
-        this.relistenChannel(channel);
+        if (this.blockingRetrySnapshots.has(channel)) {
+          this.retrySyscall(channel);
+        } else {
+          this.relistenChannel(channel);
+        }
       }
     });
     return true;
