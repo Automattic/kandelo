@@ -288,6 +288,14 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
   checkWritableRange(address: number, length: number): void {
     this.checkAccessRange(address, length, 'write');
   }
+  /** Break every copy-on-write page of a range the caller is about to
+   * write, and write nothing. A caller with several outputs breaks them all
+   * first, so a refused break leaves no earlier output in place. The caller
+   * must not wait between this and its writes: a fork meanwhile could alias
+   * a page again, and the write would then break it itself. */
+  breakForWrite(address: number, length: number): void {
+    this.plan(address, length, WRITE);
+  }
   writeBytes(address: number, source: Uint8Array): void {
     const { binding, spans } = this.plan(address, source.byteLength, WRITE);
     const copy = snapshot(source);
