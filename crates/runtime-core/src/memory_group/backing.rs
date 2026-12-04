@@ -261,9 +261,10 @@ impl MemoryGroups {
     /// Break copy-on-write over a range a kernel entry is about to copy out
     /// to `pid`, answering as a copy-out does. A task that no longer
     /// resolves leaves the write to fault. A staged mapping owns the table
-    /// until it commits, and a copy-out racing a mapping change has always
-    /// failed with `EFAULT` (the host finds the page unmapped), so its
-    /// `EAGAIN` answers `EFAULT`. A refused break answers `ENOMEM`.
+    /// until it commits, so a break answers `EAGAIN` for every copy-on-write
+    /// page of the image, even one the mapping does not touch; so does a
+    /// held root lock. A copy-out has no retry, so that `EAGAIN` answers
+    /// `EFAULT`. A refused break answers `ENOMEM`.
     pub(crate) fn break_kernel_copy_out(&mut self, pid: u32, exec_generation: u64,
         address: u64, length: u64, host: &mut dyn HostIO,
     ) -> Result<(), Errno> {
