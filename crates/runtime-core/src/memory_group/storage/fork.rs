@@ -93,6 +93,13 @@ impl Storage {
     /// aliases inside one process never diverge. Another image keeps its bit
     /// and takes the frame on its own next write.
     ///
+    /// A sibling thread may have staged a mapping change for this image and
+    /// not yet published it; the image is then paused, and the kernel may
+    /// still copy out to a task blocked in a syscall. The break proceeds and
+    /// rewrites that mapping's snapshot and plan with the table, so
+    /// publication, cancel and rollback all keep the break. A published
+    /// mapping holds the root lock, and the break answers `EAGAIN`.
+    ///
     /// A refusal changes no entry or count and returns every charge. Only a
     /// table that cannot be put back after a failed store poisons this owner.
     /// A poisoned owner refuses every break with `EIO`. Corruption found
@@ -108,9 +115,9 @@ impl Storage {
         if entry & COPY_ON_WRITE == 0 {
             return Ok((entry & 0xffff0000) + address % PAGE);
         }
-        // A staged mapping compares the table against its own snapshot at
-        // publication; it would refuse a table rewritten underneath it.
-        if image.mapping.is_some() {
+        // A published mapping holds the root lock until it finishes or rolls
+        // back in its own kernel entry; the lock below refuses it too.
+        if image.mapping.as_ref().is_some_and(|mapping| mapping.published()) {
             return Err(Errno::EAGAIN);
         }
         if memory.atomic_compare_exchange(root + layout::ROOT_GROW_LOCK, 0, 1)? != 0 {
@@ -152,7 +159,20 @@ impl Storage {
                 }
                 Ok(())
             })?;
-            self.images.get_mut(&key).unwrap().payload.try_reserve_exact(1)?;
+            // An unpublished mapping staged by a sibling thread keeps a
+            // snapshot of this table. Its image is paused, and the break
+            // rewrites that snapshot with the table below, so publication
+            // still matches and keeps the break. Keep the payload capacity
+            // the mapping reserved for finishing.
+            let image = self.images.get(&key).unwrap();
+            let reservation = match image.mapping.as_ref() {
+                Some(mapping) => {
+                    mapping.check_copy_on_write_break(frame, &slots)?;
+                    mapping.payload_reservation()
+                }
+                None => 0,
+            };
+            self.images.get_mut(&key).unwrap().payload.try_reserve_exact(1 + reservation)?;
             // Charge before copying, and copy before any entry changes.
             let target = if sharers > 1 {
                 let mut charged = [0];
@@ -186,7 +206,11 @@ impl Storage {
                 }
             }
             // Infallible from here.
-            self.images.get_mut(&key).unwrap().payload.push(target);
+            let image = self.images.get_mut(&key).unwrap();
+            image.payload.push(target);
+            if let Some(mapping) = image.mapping.as_mut() {
+                mapping.copy_on_write_broken(frame, target);
+            }
             self.cow_shares.set(frame as usize, sharers - 1);
             Ok(target * PAGE + address % PAGE)
         })();
@@ -215,7 +239,10 @@ impl Storage {
     /// pause gate. A break while the image is paused for fork is consistent:
     /// the parent takes a new frame or the frame from custody, the count
     /// drops, and a cancelled child then frees a count of one instead of
-    /// restoring it. A staged mapping or a held root lock answers `EAGAIN`.
+    /// restoring it. A break under a sibling's unpublished mapping rewrites
+    /// that mapping's snapshot and plan too (see `break_copy_on_write`).
+    /// Only a held root lock answers `EAGAIN`: a mapping being published in
+    /// its own kernel entry, or another kernel table change in progress.
     pub(crate) fn break_copy_on_write_range(&mut self, memory: &mut impl PhysicalMemory,
         admission: GroupAdmission, address: u64, length: u64,
     ) -> Result<(), Errno> {
