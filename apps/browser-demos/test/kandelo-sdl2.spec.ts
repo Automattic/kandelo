@@ -4,7 +4,7 @@ import { expect, type Page } from "../playwright-test";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { typePhysicalText } from "./support/physical-typing";
 import { terminalHistoryMatching } from "./support/terminal-history";
-import { kmsGeometry, modePixels } from "./support/kms-geometry";
+import { kmsDisplaySettled, kmsGeometry, modePixels } from "./support/kms-geometry";
 
 async function openInternals(page: Page) {
   await setInternalsOpen(page, true);
@@ -370,66 +370,116 @@ test("shader presets switch while the playground's audio plays", async ({ page }
   await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.5);
   await expect.poll(async () => (await audio()).state, { timeout: 30_000 }).toBe("running");
   await expect.poll(async () => (await audio()).peak, { timeout: 30_000 }).toBeGreaterThan(0.01);
-  // Each Ctrl+L is paced by the program's own acknowledgement on screen:
-  // loading a preset replaces the editor's text (programs/sdl2/main.c
-  // preset_load), which the left half of the mode shows. The panes are read
-  // through the published geometry. The terminal log, read once the
-  // program has quit, names each load in order after its recompile line.
+  // Each load is paced by the program's own log (6b-8 review I5): it prints
+  // "sdl2: preset load=NAME" after the recompile line. The log goes to the
+  // machine's terminal, which is hidden while the display runs, so the case
+  // opens the Terminal view, reads the terminal history (scrollback
+  // included) until the loads so far appear in order, and returns to the
+  // display. The program keeps running meanwhile.
+  const views = page.getByLabel("Computer views");
+  const terminalSlot = page.locator(".kshell-terminal-slot:not([hidden])").first();
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const logged: string[] = [];
+  const awaitLog = async (lines: string[]) => {
+    logged.push(...lines);
+    const sequence = new RegExp(logged.map(escape).join("[\\s\\S]*"));
+    // The display holds the pointer (the activation click put it in the
+    // canvas), so a pointer click on the dock lands on the canvas; the view
+    // buttons are pressed through their click event instead.
+    await views.getByRole("button", { name: "Terminal", exact: true }).dispatchEvent("click");
+    await expect.poll(async () => sequence.test(await terminalHistoryMatching(terminalSlot, sequence)),
+      { timeout: 120_000 }).toBe(true);
+    await views.getByRole("button", { name: "Graphics", exact: true }).dispatchEvent("click");
+    await kmsDisplaySettled(page);
+    await canvas.focus();
+  };
+  // The shader is drawn in the mode's right half; the editor fills the left.
+  // Samples are taken inside the right half, away from the divider and the
+  // hint line, through the published geometry.
   const { mode } = await kmsGeometry(page);
   const half = Math.floor(mode.width / 2);
-  const editorPane = () => modePixels(page, canvas, 0, 0, half, mode.height);
-  const shaderPane = () => modePixels(page, canvas, half, 0, half, mode.height);
-  const changed = (a: number[], b: number[]) => {
-    let count = 0;
-    for (let i = 0; i < a.length; i += 4) {
-      if (Math.max(Math.abs(a[i]! - b[i]!), Math.abs(a[i + 1]! - b[i + 1]!), Math.abs(a[i + 2]! - b[i + 2]!)) > 24) count++;
+  const region = { x: half + Math.round(half * 0.1), y: Math.round(mode.height * 0.1),
+    width: Math.round(half * 0.8), height: Math.round(mode.height * 0.8) };
+  const shaderPane = () => modePixels(page, canvas, region.x, region.y, region.width, region.height);
+  // Frames of one preset differ pixel for pixel (the shaders animate, and
+  // audio_bars follows the synth: a first run measured a per-pixel mean
+  // difference of 38 within audio_bars against 27 across the switch), but a
+  // preset keeps its palette. The distance is between colour histograms
+  // (3 bits per channel), from 0 (same colours) to 1 (disjoint).
+  const histogram = (pixels: number[]) => {
+    const bins = new Float64Array(512);
+    for (let i = 0; i < pixels.length; i += 4) {
+      bins[((pixels[i]! >> 5) << 6) | ((pixels[i + 1]! >> 5) << 3) | (pixels[i + 2]! >> 5)]! += 1;
     }
-    return count;
+    const total = pixels.length / 4;
+    return Array.from(bins, count => count / total);
   };
-  const meanDifference = (a: number[], b: number[]) => {
-    let sum = 0;
-    for (let i = 0; i < a.length; i += 4) {
-      sum += Math.abs(a[i]! - b[i]!) + Math.abs(a[i + 1]! - b[i + 1]!) + Math.abs(a[i + 2]! - b[i + 2]!);
+  const mean = (set: number[][]) => set[0]!.map((_, bin) => set.reduce((sum, h) => sum + h[bin]!, 0) / set.length);
+  const distance = (x: number[], y: number[]) => x.reduce((sum, value, index) => sum + Math.abs(value - y[index]!), 0) / 2;
+  // Six frames 200 ms apart, as histograms. A preset's colours over 1.2 s
+  // are the mean of its six; its own baseline is the distance between the
+  // means of its odd and even frames (motion within the preset), and a
+  // switch's difference the distance between the two presets' means.
+  const frames = async () => {
+    const out: number[][] = [];
+    for (let i = 0; i < 6; i++) {
+      if (i) await page.waitForTimeout(200);
+      out.push(histogram(await shaderPane()));
     }
-    return sum / (a.length / 4) / 3;
+    return out;
   };
-  const loadPreset = async () => {
-    const before = await editorPane();
-    await page.keyboard.press("Control+KeyL");
-    await expect.poll(async () => changed(before, await editorPane()), { timeout: 120_000 })
-      .toBeGreaterThan(500);
-  };
+  const within = (set: number[][]) => distance(mean(set.filter((_, i) => i % 2 === 0)), mean(set.filter((_, i) => i % 2 === 1)));
+  const across = (a: number[][], b: number[][]) => distance(mean(a), mean(b));
+  // Perturbation (KANDELO_SDL2_PERTURB_SAME_PRESET=1): the second switch
+  // reloads the current preset through the chooser (Ctrl+Shift+L, Enter),
+  // which logs a load and recompiles but draws the same shader. The case
+  // must then fail at that switch.
+  const samePreset = process.env.KANDELO_SDL2_PERTURB_SAME_PRESET === "1";
   await canvas.focus();
-  let previous = await shaderPane();
-  // The image presets, in name order after the startup preset. Each one's
-  // frame must differ from the previous preset's.
+  let previous = await frames();
+  let current = "";
+  const switches: { preset: string; baselines: number[]; difference: number }[] = [];
+  // The image presets, in name order after the startup preset.
   const imageNames = ["audio_bars", "plasma", "tunnelwisp"];
-  for (const _ of imageNames) {
-    await loadPreset();
-    let current: number[] = [];
-    await expect.poll(async () => meanDifference(previous, current = await shaderPane()),
-      { timeout: 30_000 }).toBeGreaterThan(8);
-    previous = current;
+  for (const [index, name] of imageNames.entries()) {
+    const reload = samePreset && index === 1;
+    if (reload) {
+      await page.keyboard.press("Control+Shift+KeyL");
+      await page.keyboard.press("Enter");
+    } else {
+      await page.keyboard.press("Control+KeyL");
+    }
+    const loaded = reload ? current : name;
+    await awaitLog(["sdl2: editor recompile (real_failure=0)", `sdl2: preset load=${loaded}.frag`]);
+    const next = await frames();
+    const baselines = [within(previous), within(next)];
+    const difference = across(previous, next);
+    switches.push({ preset: loaded, baselines, difference });
+    console.log(`sdl2 preset switch: ${JSON.stringify(switches.at(-1))}`);
+    // Plasma cycles its palette (a baseline of 0.31 measured), so the margin
+    // is added to the baseline rather than multiplying it.
+    expect(difference, JSON.stringify(switches)).toBeGreaterThan(Math.max(...baselines) + 0.15);
+    previous = next;
+    current = loaded;
   }
   // F2 shows the sound program in the editor; each sound preset then
-  // renders its PCM on the GPU before the editor shows it, which takes
+  // renders its PCM on the GPU before the program logs it, which takes
   // seconds.
-  {
-    const before = await editorPane();
-    await page.keyboard.press("F2");
-    await expect.poll(async () => changed(before, await editorPane()), { timeout: 120_000 })
-      .toBeGreaterThan(500);
-  }
+  await page.keyboard.press("F2");
+  await awaitLog(["sdl2: edit-mode=sound"]);
   // preset_cycle steps from the current preset's index, which switching
   // modes keeps (programs/sdl2/main.c), so after the third image preset the
   // sound cycle starts at the fourth sound preset and wraps through all five.
   const soundNames = ["sine", "tunnelwisp", "chord", "fm_bell", "noise_sweep"];
-  for (const _ of soundNames) await loadPreset();
+  for (const name of soundNames) {
+    await page.keyboard.press("Control+KeyL");
+    await awaitLog(["sdl2: sound recompile via preset (real_failure=0)", `sdl2: preset load=${name}.frag`]);
+  }
   // One audio check, not one per sound preset: the PCM never stops (a
   // looping synth with no sound program, a looping preset after a load, and
   // the last good program after a failed recompile; programs/sdl2/audio.c
   // and main.c), so a peak cannot tell one preset's sound from another's.
-  // The terminal log below is what shows each preset compiled.
+  // The terminal log is what shows each preset compiled.
   await resetPeak();
   await expect.poll(async () => (await audio()).peak, { timeout: 30_000 }).toBeGreaterThan(0.01);
   await page.screenshot({ path: test.info().outputPath("sdl2-presets.png"), scale: "css" });
@@ -438,17 +488,8 @@ test("shader presets switch while the playground's audio plays", async ({ page }
     .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
   await expect.poll(() => terminalText(page), { timeout: 30_000 })
     .toMatch(/sdl2: OK frames=\d+ elapsed=\d+ ms exit=esc/);
-  // The machine's terminal history, scrollback included. Every load is a
-  // distinct name in one ordered sequence, so the sound presets'
-  // tunnelwisp.frag (after sine.frag) is told apart from the image one.
-  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const sequence = new RegExp([
-    ...imageNames.flatMap(name => ["sdl2: editor recompile (real_failure=0)", `sdl2: preset load=${name}.frag`]),
-    "sdl2: edit-mode=sound",
-    ...soundNames.flatMap(name => ["sdl2: sound recompile via preset (real_failure=0)", `sdl2: preset load=${name}.frag`]),
-  ].map(escape).join("[\\s\\S]*"));
-  const terminalSlot = page.locator(".kshell-terminal-slot:not([hidden])").first();
+  // The whole ordered log once more, after the program has quit.
   const transcript = await terminalHistoryMatching(terminalSlot, /sdl2: SDL_Init OK/);
-  expect(transcript, transcript).toMatch(sequence);
+  expect(transcript, transcript).toMatch(new RegExp(logged.map(escape).join("[\\s\\S]*")));
   expect(transcript, transcript).not.toMatch(/real_failure=1/);
 });
