@@ -29,9 +29,9 @@ BUILD_DIR="$WORK_DIR/build-wasm32"
 
 if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-  # LLVM links fork-using process support even when the guest wrapper uses
-  # integrated cc1 and launches the linker separately. Runtime admission
-  # requires the normal continuation contract for every fork import.
+  # patches/0005-kandelo-spawn.patch removes LLVM's fork fallback, so the
+  # tools normally import no fork entry and install unchanged. Keep `auto`:
+  # a tool that still imports one must carry the continuation contract.
   export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
