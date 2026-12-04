@@ -621,6 +621,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",
   },
   {
+    key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.#breakGroupedCopyOnWrite::kernel-export-direct-use::breakPage(pid, address >>> 0)',
+    disposition: 'kernel-control', count: 1,
+    why: 'kernel_memory_group_break_cow takes two scalars: a pid and the virtual address the kernel Worker is about to write. Rust resolves the pid to its grouped image, decides whether the page breaks, picks the frame and rewrites the table. The i64 result is a physical address or a negative errno; no kernel pointer crosses.',
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#prepareMemoryGroupProgram::kernel-export-direct-use::(bind as CallableFunction)(ownerPid, target, image)",
     disposition: "kernel-control", count: 1,
     why: "kernel_launch_exec_target_bind_image takes three i32 control identities: owner PID, retained source target and retained implementation target. Rust reads the group from its own launch decision for that owner, and validates the same live owner, source digest and implementation admission before binding descriptors. No kernel pointer, byte range or scratch reservation crosses this exact synchronous lexical kernel entry; the return is an i32 status.",

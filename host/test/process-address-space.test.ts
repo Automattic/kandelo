@@ -330,6 +330,18 @@ describe('grouped copy-on-write breaks', () => {
     expect([refused.bytes[5 * PAGE - 1], refused.bytes[6 * PAGE]]).toEqual([0, 0]);
     expect(refused.words[refused.pte + 1]).toBe(6 * PAGE | 4 | 3);
   });
+  it('uses a scoped transport for one operation and restores the bound one', () => {
+    const { access, breaks } = aliased();
+    const scoped: number[] = [];
+    access.withCopyOnWriteBreak(address => {
+      scoped.push(address);
+      return G.MEMORY_GROUP_HOST_ACCESS_NO_MEMORY;
+    }, () => expect(() => access.writeBytes(PAGE + 8, new Uint8Array([9]))).toThrow(
+      expect.objectContaining({ reason: 'nomem' })));
+    expect([scoped, breaks]).toEqual([[PAGE], []]);
+    access.writeBytes(PAGE + 8, new Uint8Array([9]));
+    expect(breaks).toEqual([PAGE]);
+  });
   it('rethrows a failed transport and binds a process Worker transport once', () => {
     const failing = aliased({ breaker: false });
     failing.access.bindCopyOnWriteBreak(() => { throw new Error('channel is busy'); });

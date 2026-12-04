@@ -19,6 +19,10 @@ export interface GroupMemoryTransportHost {
   readonly memory: (resource: bigint) => WebAssembly.Memory;
   /** Queue a fresh kernel entry after the actual native observation settles. */
   readonly settleNative: (receipt: MemoryGroupTaskReceipt, token: bigint) => void;
+  /** Rust's copy-on-write break for one page of `pid`, for a host write the
+   * kernel Worker makes between kernel entries. Answers the physical address
+   * or a negative host-memory access code. */
+  readonly breakCopyOnWrite: (pid: number, address: number) => number;
 }
 interface Descriptor {
   readonly receipt: MemoryGroupTaskReceipt; readonly resource: bigint;
@@ -351,8 +355,10 @@ export class GroupMemoryTransport {
     if (this.#closed || !image.live.value) throw new ProcessAddressFault('retired');
     if (!image.source) {
       const live = image.live;
+      const pid = descriptor.receipt.pid;
       image.source = new GroupProcessAddressSpace({ memory: this.host.memory(descriptor.resource), root: descriptor.root,
-        maximumPages: descriptor.maximumVirtualPages, assertLive: () => { if (!live.value) throw new ProcessAddressFault('retired'); } });
+        maximumPages: descriptor.maximumVirtualPages, assertLive: () => { if (!live.value) throw new ProcessAddressFault('retired'); },
+        breakCopyOnWrite: address => this.host.breakCopyOnWrite(pid, address) });
     }
     return image.source;
   }
