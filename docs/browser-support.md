@@ -107,7 +107,7 @@ Native Safari has not been checked for this reproduction.
 
 ### Key Design Decisions
 
-- **Kernel in dedicated worker**: Browser syscall notification remains event-driven through `Atomics.waitAsync`; it does not poll channels. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue, allowing syscall handling and worker messages to keep progressing together under multi-process bridge load. Node.js keeps its native/default batching unchanged. The immediate queue yields after
+- **Kernel in dedicated worker**. Browser syscall notification uses `Atomics.waitAsync`. The browser schedules each channel relisten through its MessageChannel-backed `setImmediate` queue. A syscall that is already pending runs in that task. A pending syscall observed at registration or after a native wait schedules a dispatch task so Worker messages and timers can run. Node.js keeps its default batching. The immediate queue yields after
   four milliseconds of continuous work through `scheduler.yield()` where
   available, otherwise through the timer queue. A rejected scheduler yield
   also falls back to a timer. This keeps device clocks, blocked
@@ -138,7 +138,6 @@ Native Safari has not been checked for this reproduction.
   reservations. The [construction controls](measurements/2026-10-23-webkit-memory-construction.md)
   record the WebKit application-pressure boundary and private control; they do
   not establish release acceptance of the new source candidate.
-- **Kernel in dedicated worker**: Browser syscall notification remains event-driven through `Atomics.waitAsync`; it does not poll channels. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue, allowing syscall handling and worker messages to keep progressing together under multi-process bridge load. Node.js keeps its native/default batching unchanged.
 - **The kernel owns the filesystem** (`kernel.boot()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. The worker then exec()s `argv[0]` as the first user process. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
   `BrowserKernel`'s worker RPC methods (`readFileSnapshotFromVfs`,
