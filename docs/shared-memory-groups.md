@@ -244,10 +244,13 @@ descriptor names, it is a side module (a `dylink.0` section: a grouped
 program's image, which shares the content-address root, is refused, so
 `dlopen("/usr/bin/ffplay")` fails there), its recorded source digest is the
 SHA-256 of the bytes `dlopen` read, and its grouped layout and ABI are
-current. The kernel reads the variant into its own heap to check it, with a
-fallible allocation: a heap that cannot hold it answers `ENOMEM`. It answers the
-digest of the bytes it admitted, and the loader instantiates only bytes
-with that digest. A fresh `dlopen` of bytes that already declare grouped
+current. The kernel streams the variant through a fixed 64 KiB window,
+hashing every byte once and decoding only the sections the checks need, so
+an admission never allocates in proportion to the file (an entry the
+checks decode must fit in half the window). It answers the digest of the
+bytes it admitted, and the loader instantiates only bytes with that
+digest. The scan costs about 24 ms per `dlopen` of libscumm (6.7 MB),
+measured natively; see the report for the in-kernel figure. A fresh `dlopen` of bytes that already declare grouped
 memory is refused; such bytes pass only when the loader replays the
 process's own archived libraries (a fork child, and a thread's Worker
 materializing libraries another thread loaded), whose host-held archive

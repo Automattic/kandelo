@@ -25,23 +25,33 @@ use sha2::{Digest, Sha256};
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
 use wasm_posix_shared::Errno;
 
+use wasm_artifact::facts::MarkerAnswer;
+use wasm_artifact::grouped_memory::{scan_side_module_variant, ScanError};
+
 use crate::process::{HostIO, Process};
 use crate::syscalls;
 
 /// Where an SDK-translated grouped image lives, by its source's SHA-256.
 pub const VARIANT_ROOT: &str = "/usr/libexec/kandelo/memory-group/";
 
-/// The largest variant the kernel reads. ScummVM's largest plugin variant
-/// (libscumm) is about 7 MB; the bound keeps a bogus file from claiming a
-/// kernel allocation the size of the address space. Below it the read is
-/// still an allocation in the kernel's heap, which the smaller demos cap at
-/// 64 MiB: it is made fallibly ([`read_whole`]), and a heap that cannot hold
-/// the variant answers `ENOMEM`. A channel request never traps.
+/// The largest variant the kernel scans. ScummVM's largest plugin variant
+/// (libscumm) is about 7 MB. The scan holds no more than [`SCAN_WINDOW`]
+/// whatever the size, so this bounds the work one request can ask for (a
+/// read and a SHA-256 of the file), not memory.
 pub const MAX_VARIANT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// The custom section a side module carries and a program does not: the
-/// loader (`host/src/dylink.ts`) reads only `dylink.0`.
-const DYLINK_SECTION: &str = "dylink.0";
+/// The kernel's only allocation for an admission: the window the variant is
+/// streamed through. A single entry the scan decodes (an import group, an
+/// export, the marker body, a section name) must fit in half of it.
+///
+/// Why a fixed window: request 604 is reachable by guest code (the channel
+/// it travels on is guest memory, so the kernel cannot tell the worker's
+/// request from a raw `syscall(604, ...)`), and the kernel heap never
+/// shrinks. A guest can therefore make the kernel scan any variant it can
+/// open, as often as it likes; it must not be able to grow the heap by the
+/// size of the file. What the guest learns is the SHA-256 of a root-owned
+/// file it already holds open, which it could compute itself.
+pub const SCAN_WINDOW: usize = 64 * 1024;
 
 /// The content address of the variant of a library whose bytes hash to
 /// `source_sha256`.
@@ -65,7 +75,7 @@ pub fn variant_path(source_sha256: &[u8; 32]) -> String {
 /// a current grouped side-module translation of that library (a grouped
 /// program at the address, such as `dlopen("/usr/bin/ffplay")` reaches, is
 /// refused); `EFBIG` past [`MAX_VARIANT_BYTES`]; `ENOMEM` when the kernel
-/// heap cannot hold the variant.
+/// heap cannot hold the [`SCAN_WINDOW`].
 pub fn admit_variant(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -99,52 +109,82 @@ pub fn admit_variant(
     if opened.st_size > MAX_VARIANT_BYTES {
         return Err(Errno::EFBIG);
     }
-    let variant = read_whole(opened.st_size as usize, |buffer, offset| {
+    admit_stream(opened.st_size, source_sha256, |buffer, offset| {
         syscalls::sys_pread(proc, host, fd, buffer, offset as i64)
-    })?;
-    admit_variant_bytes(&variant, source_sha256)?;
-    Ok(Sha256::digest(&variant).into())
+    })
 }
 
-/// Read `size` bytes through `pread(buffer, offset)` into a buffer the
-/// kernel heap may refuse: `ENOMEM` then, never the allocator's abort (the
-/// kernel's panic handler is unreachable, so an infallible allocation that
-/// fails inside a channel request is undefined behaviour). A file that ends
-/// early is `ENOEXEC`.
-fn read_whole(
-    size: usize,
+/// The byte-level half of [`admit_variant`]: stream `size` bytes through
+/// `pread(buffer, offset)` and admit them as a current grouped side-module
+/// translation (a `dylink.0` section, the grouped layout, the ABI marker)
+/// whose recorded source is `source_sha256`. Answers the SHA-256 of the bytes
+/// read. Program variants live under the same root, so a program's grouped
+/// image at a library's address is refused here (no `dylink.0`) rather than
+/// admitted and failed later by the loader.
+///
+/// The ABI marker may be a wrapper that returns another function's constant
+/// (`wasm_artifact::facts::read_marker_body`). The callee's body can come
+/// before the wrapper's, so each wrapper costs another pass, which must read
+/// the same bytes as the first (same SHA-256) or the file changed under the
+/// admission: `ENOEXEC`. Today's variants answer on the first pass.
+fn admit_stream(
+    size: u64,
+    source_sha256: &[u8; 32],
     mut pread: impl FnMut(&mut [u8], usize) -> Result<usize, Errno>,
-) -> Result<Vec<u8>, Errno> {
-    let mut variant = Vec::new();
-    variant.try_reserve_exact(size).map_err(|_| Errno::ENOMEM)?;
-    variant.resize(size, 0);
-    let mut filled = 0;
-    while filled < size {
-        match pread(&mut variant[filled..], filled)? {
-            0 => return Err(Errno::ENOEXEC),
-            read => filled += read,
+) -> Result<[u8; 32], Errno> {
+    let mut window = Vec::new();
+    window.try_reserve_exact(SCAN_WINDOW).map_err(|_| Errno::ENOMEM)?;
+    window.resize(SCAN_WINDOW, 0);
+    let mut admitted: Option<[u8; 32]> = None;
+    let mut marker = None;
+    for _ in 0..=wasm_artifact::facts::MAX_MARKER_WRAPPER_DEPTH {
+        let mut hasher = Sha256::new();
+        let scan = scan_side_module_variant(
+            size,
+            &mut window,
+            marker,
+            |buffer, offset| pread(buffer, offset as usize),
+            |bytes| hasher.update(bytes),
+        )
+        .map_err(|error| match error {
+            ScanError::Read(errno) => errno,
+            ScanError::Refused(_) => Errno::ENOEXEC,
+        })?;
+        let digest: [u8; 32] = hasher.finalize().into();
+        match admitted {
+            Some(first) if first != digest => return Err(Errno::ENOEXEC),
+            Some(_) => {}
+            None => {
+                if !scan.dylink || scan.layout.source_sha256 != *source_sha256 {
+                    return Err(Errno::ENOEXEC);
+                }
+                admitted = Some(digest);
+            }
+        }
+        match scan.marker {
+            Some(MarkerAnswer::Constant(version)) => {
+                return if version == wasm_posix_shared::ABI_VERSION as i32 {
+                    Ok(digest)
+                } else {
+                    Err(Errno::ENOEXEC)
+                };
+            }
+            Some(MarkerAnswer::Call(callee)) => marker = Some(callee),
+            None => return Err(Errno::ENOEXEC),
         }
     }
-    Ok(variant)
+    Err(Errno::ENOEXEC)
 }
 
-/// The byte-level half of [`admit_variant`]: a current grouped side-module
-/// translation (a `dylink.0` section, layout and ABI) whose recorded source
-/// is `source_sha256`. Program variants live under the same root, so a
-/// program's grouped image at a library's address is refused here rather
-/// than admitted and failed later by the loader.
-pub fn admit_variant_bytes(variant: &[u8], source_sha256: &[u8; 32]) -> Result<(), Errno> {
-    if wasm_artifact::read_custom_section(variant, DYLINK_SECTION).is_none() {
-        return Err(Errno::ENOEXEC);
-    }
-    let layout = wasm_artifact::grouped_memory::read_layout(variant).map_err(|_| Errno::ENOEXEC)?;
-    if layout.source_sha256 != *source_sha256 {
-        return Err(Errno::ENOEXEC);
-    }
-    if wasm_artifact::read_abi_version(variant) != Some(wasm_posix_shared::ABI_VERSION as i32) {
-        return Err(Errno::ENOEXEC);
-    }
-    Ok(())
+/// [`admit_stream`] over bytes in memory (tests).
+#[cfg(test)]
+fn admit_variant_bytes(variant: &[u8], source_sha256: &[u8; 32]) -> Result<[u8; 32], Errno> {
+    admit_stream(variant.len() as u64, source_sha256, |buffer, offset| {
+        let available = variant.get(offset..).unwrap_or_default();
+        let read = available.len().min(buffer.len());
+        buffer[..read].copy_from_slice(&available[..read]);
+        Ok(read)
+    })
 }
 
 #[cfg(test)]
@@ -162,31 +202,159 @@ mod tests {
         assert_eq!(path.len(), VARIANT_ROOT.len() + 64 + "/program.wasm".len());
     }
 
+    use wasm_posix_shared::program_extensions::{
+        memory_group_growth_v1 as growth, memory_group_v3 as group,
+    };
+
+    const SOURCE: [u8; 32] = [0x5a; 32];
+
+    /// A grouped side-module variant as the translator shapes one: the
+    /// group's memory and growth imports, a `dylink.0` section, the grouped
+    /// declaration naming `SOURCE`, passive data, and an `__abi_version`
+    /// marker. `body` is the marker's body; `extra` adds module fields.
+    fn variant(dylink: bool, abi_body: &str, extra: &str) -> Vec<u8> {
+        let source: String = SOURCE.iter().map(|byte| alloc::format!("{byte:02x}")).collect();
+        let declaration = alloc::format!(
+            r#"{{"version":{},"layout":{},"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":{},"initialPages":4,"maximumPages":65536,"accessProfile":"outlined","sourceSha256":"{source}","helpersSha256":"{}"}}"#,
+            group::VERSION,
+            group::LAYOUT,
+            growth::VERSION,
+            "b".repeat(64),
+        )
+        .replace('"', "\\\"");
+        let dylink = if dylink { r#"(@custom "dylink.0" "")"# } else { "" };
+        wat::parse_str(alloc::format!(
+            r#"(module {dylink}
+                (@custom "{section}" "{declaration}")
+                (import "{gmodule}" "{gimport}" (memory 1 65536 shared))
+                (import "{growth_module}" "{growth_import}" (func (param i32) (result i32)))
+                {extra}
+                (func (export "__abi_version") (result i32) {abi_body}))"#,
+            section = group::SECTION,
+            gmodule = group::MODULE,
+            gimport = group::IMPORT,
+            growth_module = growth::MODULE,
+            growth_import = growth::IMPORT,
+        ))
+        .unwrap()
+    }
+
+    fn abi() -> String {
+        alloc::format!("i32.const {}", wasm_posix_shared::ABI_VERSION)
+    }
+
+    fn digest(bytes: &[u8]) -> [u8; 32] {
+        Sha256::digest(bytes).into()
+    }
+
     #[test]
-    fn a_variant_the_heap_cannot_hold_is_enomem_not_a_trap() {
-        // No allocator can reserve this; the read must answer, not abort.
-        let result = read_whole(usize::MAX, |_, _| unreachable!("nothing is read"));
-        assert_eq!(result, Err(Errno::ENOMEM));
-        // A file that ends before its size is not a variant.
-        let short = read_whole(8, |buffer, offset| Ok(if offset == 0 { buffer.len().min(4) } else { 0 }));
-        assert_eq!(short, Err(Errno::ENOEXEC));
-        let whole = read_whole(3, |buffer, _| { buffer.fill(7); Ok(buffer.len()) });
-        assert_eq!(whole, Ok(alloc::vec![7, 7, 7]));
+    fn a_variant_is_admitted_through_the_window_and_answers_its_digest() {
+        // Passive data four windows long, and an export section with enough
+        // entries to cross windows: the scan never holds the module.
+        let data = "x".repeat(4 * SCAN_WINDOW);
+        let mut exports = String::new();
+        for index in 0..3000 {
+            exports.push_str(&alloc::format!("(func (export \"exported_function_{index:05}\"))"));
+        }
+        let bytes = variant(true, &abi(), &alloc::format!("(data \"{data}\") {exports}"));
+        assert!(bytes.len() > 5 * SCAN_WINDOW);
+        assert_eq!(admit_variant_bytes(&bytes, &SOURCE), Ok(digest(&bytes)));
+        // Reads arrive in short pieces: the same answer.
+        let mut reads = 0;
+        let answer = admit_stream(bytes.len() as u64, &SOURCE, |buffer, offset| {
+            reads += 1;
+            let read = buffer.len().min(1000).min(bytes.len() - offset);
+            buffer[..read].copy_from_slice(&bytes[offset..offset + read]);
+            Ok(read)
+        });
+        assert_eq!(answer, Ok(digest(&bytes)));
+        assert!(reads > bytes.len() / 1000);
+    }
+
+    #[test]
+    fn a_wrapper_marker_is_followed_on_a_second_pass_over_the_same_bytes() {
+        // The marker calls a function defined before it: its body has gone
+        // by when the wrapper is read.
+        let callee = alloc::format!("(func $real (result i32) {})", abi());
+        let bytes = variant(true, "call $real", &callee);
+        assert_eq!(admit_variant_bytes(&bytes, &SOURCE), Ok(digest(&bytes)));
+        // A file whose last byte changes between the passes is refused.
+        let mut pass = 0;
+        let answer = admit_stream(bytes.len() as u64, &SOURCE, |buffer, offset| {
+            if offset == 0 {
+                pass += 1;
+            }
+            let read = buffer.len().min(bytes.len() - offset);
+            buffer[..read].copy_from_slice(&bytes[offset..offset + read]);
+            if pass > 1 && offset + read == bytes.len() {
+                buffer[read - 1] ^= 0xff;
+            }
+            Ok(read)
+        });
+        assert_eq!(answer, Err(Errno::ENOEXEC));
+    }
+
+    #[test]
+    fn the_source_digest_the_abi_and_the_marker_are_required() {
+        let bytes = variant(true, &abi(), "");
+        assert_eq!(admit_variant_bytes(&bytes, &[0; 32]), Err(Errno::ENOEXEC));
+        let old = variant(true, "i32.const 1", "");
+        assert_eq!(admit_variant_bytes(&old, &SOURCE), Err(Errno::ENOEXEC));
+        let none = variant(true, "i32.const 1 drop i32.const 2 i32.const 3 i32.add", "");
+        assert_eq!(admit_variant_bytes(&none, &SOURCE), Err(Errno::ENOEXEC));
+        // Active data is not a grouped translation.
+        let active = variant(true, &abi(), r#"(data (i32.const 0) "x")"#);
+        assert_eq!(admit_variant_bytes(&active, &SOURCE), Err(Errno::ENOEXEC));
     }
 
     #[test]
     fn a_module_without_dylink_is_not_a_side_module_variant() {
-        // A grouped program image has a layout and an ABI but no dylink.0;
-        // the check comes first, so these minimal bytes are refused by it.
-        let program = [0u8, b'a', b's', b'm', 1, 0, 0, 0];
-        assert_eq!(admit_variant_bytes(&program, &[0; 32]), Err(Errno::ENOEXEC));
-        let mut with_dylink = program.to_vec();
-        // A custom section: id 0, size, name length, name, no payload.
-        with_dylink.extend_from_slice(&[0, 9, 8]);
-        with_dylink.extend_from_slice(b"dylink.0");
-        assert!(wasm_artifact::read_custom_section(&with_dylink, DYLINK_SECTION).is_some());
-        // Past the dylink check, it still lacks a grouped layout.
-        assert_eq!(admit_variant_bytes(&with_dylink, &[0; 32]), Err(Errno::ENOEXEC));
+        // A grouped program image has a layout and an ABI but no dylink.0.
+        let program = variant(false, &abi(), "");
+        assert_eq!(admit_variant_bytes(&program, &SOURCE), Err(Errno::ENOEXEC));
+        assert!(admit_variant_bytes(&variant(true, &abi(), ""), &SOURCE).is_ok());
+    }
+
+    #[test]
+    fn an_entry_larger_than_half_the_window_is_refused() {
+        let long = "n".repeat(SCAN_WINDOW);
+        let bytes = variant(true, &abi(), &alloc::format!("(func (export \"{long}\"))"));
+        assert_eq!(admit_variant_bytes(&bytes, &SOURCE), Err(Errno::ENOEXEC));
+    }
+
+    #[test]
+    fn short_files_and_read_errors_answer_without_a_trap() {
+        let bytes = variant(true, &abi(), "");
+        // The file ends before its size.
+        let short = admit_stream(bytes.len() as u64 + 10, &SOURCE, |buffer, offset| {
+            let read = buffer.len().min(bytes.len().saturating_sub(offset));
+            buffer[..read].copy_from_slice(&bytes[offset..offset + read]);
+            Ok(read)
+        });
+        assert_eq!(short, Err(Errno::ENOEXEC));
+        let failing = admit_stream(bytes.len() as u64, &SOURCE, |_, _| Err(Errno::EIO));
+        assert_eq!(failing, Err(Errno::EIO));
+    }
+
+    /// Rough cost of one admission of a real variant, natively:
+    /// `KANDELO_VARIANT=<path> cargo test ... -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn time_a_real_variant() {
+        extern crate std;
+        let path = std::env::var("KANDELO_VARIANT").unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let layout = wasm_artifact::grouped_memory::read_layout(&bytes).unwrap();
+        let started = std::time::Instant::now();
+        let rounds = 10;
+        for _ in 0..rounds {
+            admit_variant_bytes(&bytes, &layout.source_sha256).unwrap();
+        }
+        std::println!(
+            "{path}: {} bytes, {:?} per admission",
+            bytes.len(),
+            started.elapsed() / rounds
+        );
     }
 
     #[test]

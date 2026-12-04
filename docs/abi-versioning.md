@@ -457,6 +457,15 @@ Slice 7 Task 9's review (I1) adds extension request 604,
 32-byte Out digest): a grouped `dlopen` has the kernel admit a side
 module's translated variant (`runtime_core::side_module_variant`). It is a
 kernel-host request like 600-603, so it extends the same 44 history line.
+Request 604 is reachable from guest code: the process worker issues it on
+the thread's syscall channel, which is guest memory, so the kernel cannot
+tell the worker's request from a raw `syscall(604, ...)`. That is
+harmless by construction. The request only reads a file the caller
+already holds open, at a root-owned content address it could hash
+itself, and answers that file's SHA-256 or an errno. The kernel streams
+the file through a fixed 64 KiB window, so a repeated request costs time
+bounded by the 64 MiB size limit, never kernel heap that a Wasm memory
+cannot give back.
 
 ### Frozen baseline records
 
