@@ -16,7 +16,7 @@ impl Storage {
         let extent = memory.atomic_load(table)?;
         if extent > image.layout.maximum_pages || address / PAGE >= extent { return Err(Errno::EFAULT); }
         let pte = memory.atomic_load(table + layout::ROOT_HEADER_BYTES + address / PAGE * 4)?;
-        if pte & 0xfffc != 0 || pte & rights != rights || pte >> 16 == 0 || pte >> 16 >= memory.current_pages()? {
+        if pte & 0xfff8 != 0 || pte & rights != rights || pte >> 16 == 0 || pte >> 16 >= memory.current_pages()? {
             return Err(Errno::EFAULT);
         }
         Ok((pte & 0xffff0000) + address % PAGE)
@@ -151,7 +151,7 @@ impl Storage {
             super::super::physical::visit_nonzero(memory, root + layout::ROOT_HEADER_BYTES,
                 original.layout.maximum_pages, |at, entry| {
                 let physical = entry >> 16;
-                if entry & 0xfffc != 0
+                if entry & 0xfff8 != 0
                     || physical == 0
                     || physical >= physical_pages
                     || physical >= self.maximum_pages
@@ -315,6 +315,19 @@ mod tests {
         memory
             .atomic_load(root + layout::ROOT_HEADER_BYTES + page * 4)
             .unwrap()
+    }
+    #[test]
+    fn execution_word_accepts_the_copy_on_write_bit_and_rejects_the_next_bit() {
+        let (_groups, storage, mut memory, admission) = running();
+        let root = storage.descriptor(admission).unwrap().root;
+        let slot = root + layout::ROOT_HEADER_BYTES;
+        let word = |memory: &_| storage.execution_word(memory, admission, 0);
+        let before = word(&memory).unwrap();
+        let entry = pte(&memory, root, 0);
+        memory.atomic_store(slot, entry | COPY_ON_WRITE).unwrap();
+        assert_eq!(word(&memory), Ok(before));
+        memory.atomic_store(slot, entry | 8).unwrap();
+        assert_eq!(word(&memory), Err(Errno::EFAULT));
     }
     #[test]
     fn an_unpublished_root_keeps_its_extent_closed_if_a_table_write_fails() {

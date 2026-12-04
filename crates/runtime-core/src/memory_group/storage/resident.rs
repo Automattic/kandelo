@@ -81,7 +81,7 @@ impl Storage {
             if physical >= physical_pages {
                 physical_pages = memory.current_pages()?;
             }
-            if entry & 0xfffc != 0
+            if entry & 0xfff8 != 0
                 || physical == 0
                 || physical >= physical_pages
                 || physical >= self.maximum_pages
@@ -308,7 +308,7 @@ mod tests {
         memory.atomic_store(root + 4, 32).unwrap();
         let pte = root + layout::ROOT_HEADER_BYTES;
         let entry = memory.atomic_load(pte).unwrap();
-        memory.atomic_store(pte, entry | 4).unwrap();
+        memory.atomic_store(pte, entry | 8).unwrap();
         assert_eq!(storage.resident_address_bytes(&memory, 100, 1), Err(Errno::EIO));
         memory.atomic_store(pte, 30 * PAGE | 3).unwrap();
         assert_eq!(storage.resident_address_bytes(&memory, 100, 1), Err(Errno::EIO));

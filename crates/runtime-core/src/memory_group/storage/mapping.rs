@@ -135,7 +135,7 @@ impl Storage {
                 if entry == 0 {
                     continue;
                 }
-                if entry & 0xfffc != 0
+                if entry & 0xfff8 != 0
                     || entry >> 16 == 0
                     || at >= mapping.old_extent as usize
                     || entry >> 16 >= physical_pages
@@ -529,7 +529,7 @@ impl Mapping {
                     if self.before[at] >> 16 == 0 {
                         return Err(Errno::EIO);
                     }
-                    self.after[at] = self.before[at] & 0xffff0000 | (prot & 3);
+                    self.after[at] = self.before[at] & (0xffff0000 | COPY_ON_WRITE) | (prot & 3);
                 }
             }
             Effect::Remap {
@@ -1209,6 +1209,29 @@ mod tests {
                 .allocated_pages,
             before
         );
+    }
+    #[test]
+    fn protection_change_preserves_the_copy_on_write_bit() {
+        let (_groups, mut storage, mut memory, admission) = running();
+        let root = storage.descriptor(admission).unwrap().root;
+        let slot = root + layout::ROOT_HEADER_BYTES + 4;
+        let original = pte(&memory, root, 1);
+        memory.atomic_store(slot, original | COPY_ON_WRITE).unwrap();
+        let epoch = pause(&mut storage, &mut memory, admission);
+        for (id, prot) in [(21, 1), (22, 3)] {
+            let change = description(
+                admission,
+                id,
+                Effect::Protect { addr: PAGE as usize, len: PAGE as usize, prot },
+            );
+            storage.stage_mapping(&mut memory, admission, epoch, change, None).unwrap();
+            storage.publish_mapping(&mut memory, admission, id).unwrap();
+            storage.finish_mapping(&mut memory, admission, id).unwrap();
+            let entry = pte(&memory, root, 1);
+            assert_eq!(entry & COPY_ON_WRITE, COPY_ON_WRITE);
+            assert_eq!(entry & 3, prot);
+            assert_eq!(entry & 0xffff0000, original & 0xffff0000);
+        }
     }
     #[test]
     fn protection_and_remap_preserve_physical_identity_and_private_contents() {
