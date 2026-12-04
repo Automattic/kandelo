@@ -212,6 +212,19 @@ test("the run directory is trusted only by its real path under the worktree", ()
     // The id must name the run directory, never climb out of it.
     assert.equal(runTemporaryDirectory(env(join(scratch, "run-1", "tmp"), ".."), worktree), undefined);
     assert.equal(runTemporaryDirectory(env(join(scratch, "run-1", "tmp"), "run-2"), worktree), undefined);
+    // Review 9b M7: each refusal is reported with its reason; a trusted
+    // directory and a run without a run directory report nothing.
+    const reasons: string[] = [];
+    const report = (reason: string) => reasons.push(reason);
+    runTemporaryDirectory(env(join(scratch, "run-2", "tmp"), "run-2"), worktree, report);
+    runTemporaryDirectory(env(join(scratch, "run-3", "tmp"), "run-3"), worktree, report);
+    runTemporaryDirectory(env(join(scratch, "run-1", "tmp"), ".."), worktree, report);
+    runTemporaryDirectory(env(join(scratch, "run-1", "tmp")), worktree, report);
+    runTemporaryDirectory({ TMPDIR: "/tmp" }, worktree, report);
+    assert.equal(reasons.length, 3, reasons.join("\n"));
+    assert.match(reasons[0]!, /symbolic link/);
+    assert.match(reasons[1]!, /real path/);
+    assert.match(reasons[2]!, /not a plain name/);
   } finally {
     rmSync(worktree, { recursive: true, force: true });
     rmSync(elsewhere, { recursive: true, force: true });

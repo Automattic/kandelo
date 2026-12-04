@@ -32,7 +32,8 @@ export default function setup() {
       // Best effort per entry: what the OS refuses stays, everything else
       // goes, and the refusals are reported once.
       const refused = root === undefined ? [] : await removeBrowserStorageRoot(root);
-      const run = runTemporaryDirectory(process.env, fileURLToPath(new URL("../..", import.meta.url)));
+      const run = runTemporaryDirectory(process.env, fileURLToPath(new URL("../..", import.meta.url)),
+        reason => console.warn(`[browser-storage] the run's temporary directory was not cleaned: ${reason}`));
       if (run !== undefined) {
         for (const name of readdirSync(run)) refused.push(...removeTreeBestEffort(join(run, name)));
       }

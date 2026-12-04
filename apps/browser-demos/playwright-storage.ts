@@ -147,22 +147,31 @@ export function removeTreeBestEffort(
 export function runTemporaryDirectory(
   env: NodeJS.ProcessEnv,
   worktree: string,
+  onRefused?: (reason: string) => void,
 ): string | undefined {
   const temporary = env.TMPDIR?.replace(/\/+$/, "");
   const id = env.KANDELO_PLAYWRIGHT_RUN_ID;
-  if (temporary === undefined || id === undefined || !/^[A-Za-z0-9._-]+$/.test(id) || id.startsWith(".")) {
+  // Not a tests/playwright-run.ts run: there is no run directory to refuse.
+  if (temporary === undefined || id === undefined) return undefined;
+  // A run directory that is refused is reported, so the per-run leak the
+  // cleanup exists for (~600 MB) cannot come back unnoticed.
+  const refuse = (reason: string) => {
+    onRefused?.(`${temporary}: ${reason}`);
     return undefined;
-  }
+  };
+  if (!/^[A-Za-z0-9._-]+$/.test(id) || id.startsWith(".")) return refuse(`run id ${JSON.stringify(id)} is not a plain name`);
   let real: string, expected: string;
   try {
     const stat = lstatSync(temporary);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.()) return undefined;
+    if (stat.isSymbolicLink()) return refuse("it is a symbolic link");
+    if (!stat.isDirectory()) return refuse("it is not a directory");
+    if (stat.uid !== process.getuid?.()) return refuse(`it belongs to uid ${stat.uid}`);
     real = realpathSync(temporary);
     expected = join(realpathSync(worktree), ".scratch", "validation-scratch", id, "tmp");
-  } catch {
-    return undefined;
+  } catch (error) {
+    return refuse(String(error));
   }
-  return real === expected ? real : undefined;
+  return real === expected ? real : refuse(`its real path ${real} is not ${expected}`);
 }
 
 export function webkitTemporaryDirectory(): string | undefined {
