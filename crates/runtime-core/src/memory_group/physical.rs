@@ -478,6 +478,7 @@ pub(super) mod tests {
         pub(in crate::memory_group) fail_write_after_at: Option<u32>,
         fail_atomic_store_at: Option<u32>,
         pub(in crate::memory_group) next_reported_pages: core::cell::Cell<Option<u32>>,
+        pub(in crate::memory_group) current_pages_calls: core::cell::Cell<usize>,
         watched_load: Option<u32>,
         watched_loads: core::cell::Cell<usize>,
         fail_read_at: Option<u32>,
@@ -510,6 +511,7 @@ pub(super) mod tests {
                 fail_write_after_at: None,
                 fail_atomic_store_at: None,
                 next_reported_pages: core::cell::Cell::new(None),
+                current_pages_calls: core::cell::Cell::new(0),
                 watched_load: None,
                 watched_loads: core::cell::Cell::new(0),
                 fail_read_at: None,
@@ -521,6 +523,7 @@ pub(super) mod tests {
     }
     impl PhysicalMemory for Memory {
         fn current_pages(&self) -> Result<u32, Errno> {
+            self.current_pages_calls.set(self.current_pages_calls.get() + 1);
             Ok(self.next_reported_pages.take().unwrap_or(self.bytes.len() as u32 / PAGE))
         }
         fn grow(&mut self, extra: u32) -> Result<u32, Errno> {
@@ -570,6 +573,19 @@ pub(super) mod tests {
                 destination as usize,
             );
             Ok(())
+        }
+        // Like the host adapter, bound the scan in one call without asking
+        // for the size again, so `current_pages_calls` counts caller queries.
+        fn next_nonzero(&self, address: u32, words: u32) -> Result<u64, Errno> {
+            if address < PAGE || address % 4 != 0 || words > 65536
+                || address as usize + words as usize * 4 > self.bytes.len() {
+                return Err(Errno::EINVAL);
+            }
+            for index in 0..words {
+                let value = self.atomic_load(address + index * 4)?;
+                if value != 0 { return Ok((u64::from(index + 1) << 32) | u64::from(value)); }
+            }
+            Ok(0)
         }
         fn atomic_load(&self, address: u32) -> Result<u32, Errno> {
             if self.watched_load == Some(address) {
