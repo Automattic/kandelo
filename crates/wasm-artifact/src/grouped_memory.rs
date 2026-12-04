@@ -7,12 +7,13 @@ use crate::{
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
 use serde::Deserialize;
 use wasm_posix_program_abi::program_extensions::{
-    memory_group_growth_v1 as growth, memory_group_v3 as G,
+    GROUPED_KERNEL_IMPORTS, memory_group_cow_v1 as cow, memory_group_growth_v1 as growth,
+    memory_group_v3 as G,
 };
 use wasmparser::{Parser, Payload, TypeRef};
 
 const LIMIT: usize = 4096;
-/// Every implemented extension plus the two grouped-memory modules, as the
+/// Every implemented extension plus the grouped-memory modules, as the
 /// host's `GROUPED_WORKER_EXTENSIONS` composes them. A grouped executable is
 /// fork-instrumented like any program, so it may require
 /// `kandelo.fork-tables.v1`.
@@ -20,7 +21,7 @@ fn supported_extensions() -> Vec<&'static str> {
     crate::program_extensions::IMPLEMENTED
         .iter()
         .copied()
-        .chain([G::MODULE, growth::MODULE])
+        .chain([G::MODULE, growth::MODULE, cow::MODULE])
         .collect()
 }
 
@@ -40,6 +41,7 @@ struct Declaration<'a> {
     execution_barrier: u32,
     ordered_wait_queue: u32,
     kernel_growth: u32,
+    kernel_copy_on_write: u32,
     initial_pages: u32,
     maximum_pages: u32,
     #[serde(borrow)]
@@ -91,7 +93,8 @@ pub fn read_layout(bytes: &[u8]) -> Result<GroupedMemoryLayout, String> {
 pub struct LayoutCheck {
     declaration: Option<Declared>,
     imported: u32,
-    growth_imported: u32,
+    // Each grouped kernel request, counted by its exact function import.
+    kernel_imported: [u32; GROUPED_KERNEL_IMPORTS.len()],
 }
 
 /// A declaration's values, owned, so a streaming walker can drop the bytes.
@@ -103,6 +106,7 @@ struct Declared {
     execution_barrier: u32,
     ordered_wait_queue: u32,
     kernel_growth: u32,
+    kernel_copy_on_write: u32,
     initial_pages: u32,
     maximum_pages: u32,
     outlined: bool,
@@ -135,6 +139,7 @@ impl LayoutCheck {
             execution_barrier: d.execution_barrier,
             ordered_wait_queue: d.ordered_wait_queue,
             kernel_growth: d.kernel_growth,
+            kernel_copy_on_write: d.kernel_copy_on_write,
             initial_pages: d.initial_pages,
             maximum_pages: d.maximum_pages,
             outlined: d.access_profile == "outlined",
@@ -146,11 +151,10 @@ impl LayoutCheck {
 
     /// One import, of any kind.
     pub fn import(&mut self, entry: &wasmparser::Import<'_>) -> Result<(), String> {
-        if entry.module == growth::MODULE
-            && entry.name == growth::IMPORT
-            && matches!(entry.ty, TypeRef::Func(_))
-        {
-            self.growth_imported += 1;
+        for (count, (module, name)) in self.kernel_imported.iter_mut().zip(GROUPED_KERNEL_IMPORTS) {
+            if entry.module == *module && entry.name == *name && matches!(entry.ty, TypeRef::Func(_)) {
+                *count += 1;
+            }
         }
         if let TypeRef::Memory(memory) = entry.ty {
             self.imported += 1;
@@ -189,10 +193,14 @@ impl LayoutCheck {
         let d = self
             .declaration
             .ok_or_else(|| String::from("missing grouped artifact declaration"))?;
+        // An artifact translated before copy-on-write fork cannot break an
+        // alias, so it is refused here rather than run with stores that would
+        // land in a frame another process still reads.
         let source_sha256 = match d.source_sha256 {
             Some(source) if self.imported == 1
-                && self.growth_imported == 1
+                && self.kernel_imported.iter().all(|count| *count == 1)
                 && d.kernel_growth == growth::VERSION
+                && d.kernel_copy_on_write == cow::VERSION
                 && d.version == G::VERSION
                 && d.layout == G::LAYOUT
                 && d.thread_attach == 2
@@ -562,7 +570,7 @@ mod tests {
     }
     fn metadata(patch: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
         let mut value = serde_json::json!({"version":3,"layout":3,"threadAttach":2,"cooperativeStop":3,
-            "executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":1,"initialPages":149,"maximumPages":65536,"accessProfile":"outlined",
+            "executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":1,"kernelCopyOnWrite":1,"initialPages":149,"maximumPages":65536,"accessProfile":"outlined",
             "sourceSha256":"0".repeat(64),"helpersSha256":"a".repeat(64)});
         patch(&mut value);
         serde_json::to_vec(&value).unwrap()
@@ -585,14 +593,47 @@ mod tests {
         (func(export "__vm_initialize")(param i32))
         (func(export "__vm_host_span")(param i32 i32 i32 i32)(result i32)i32.const 0)
     "#;
+    const GROWTH: &str = r#"(import "kandelo.memory-group-growth.v1" "__kandelo_memory_group_grow_v1" (func(param i32)(result i32)))"#;
+    const COW: &str = r#"(import "kandelo.memory-group-cow.v1" "__kandelo_memory_group_break_cow_v1" (func(param i32)(result i32)))"#;
     fn module(shape: &str, data: &[u8]) -> Vec<u8> {
-        let mut bytes = wat::parse_str(format!(r#"(module
-            (import "kandelo.memory-group-growth.v1" "__kandelo_memory_group_grow_v1" (func(param i32)(result i32)))
-            {shape} {BINDINGS})"#)).unwrap();
+        let mut bytes = wat::parse_str(format!("(module {GROWTH} {COW} {shape} {BINDINGS})")).unwrap();
         append(&mut bytes, data);
         bytes
     }
     const IMPORT: &str = r#"(import "kandelo.memory-group.v3" "memory" (memory 1 65536 shared))"#;
+    #[test]
+    fn kernel_copy_on_write_requires_its_exact_namespace_kind_count_and_signature() {
+        for cow in [
+            "",
+            r#"(import "env" "__kandelo_memory_group_break_cow_v1" (func(param i32)(result i32)))"#,
+            r#"(import "kandelo.memory-group-cow.v2" "__kandelo_memory_group_break_cow_v1" (func(param i32)(result i32)))"#,
+            r#"(import "kandelo.memory-group-cow.v1" "wrong" (func(param i32)(result i32)))"#,
+            r#"(import "kandelo.memory-group-cow.v1" "__kandelo_memory_group_break_cow_v1" (global i32))"#,
+            r#"(import "kandelo.memory-group-cow.v1" "__kandelo_memory_group_break_cow_v1" (func(param i64)(result i32)))"#,
+            r#"(import "kandelo.memory-group-cow.v1" "__kandelo_memory_group_break_cow_v1" (func(param i32)))"#,
+            r#"(import "kandelo.memory-group-cow.v1" "__kandelo_memory_group_break_cow_v1" (func(param i32)(result i32)))
+               (import "kandelo.memory-group-cow.v1" "__kandelo_memory_group_break_cow_v1" (func(param i32)(result i32)))"#,
+            r#"(import "kandelo.memory-group-cow.v1" "__kandelo_memory_group_break_cow_v1" (func(param i32)(result i32)))
+               (import "kandelo.memory-group-cow.v1" "unknown" (func(param i32)(result i32)))"#,
+        ] {
+            let mut bytes = wat::parse_str(format!("(module {IMPORT} {GROWTH} {cow} {BINDINGS})")).unwrap();
+            append(&mut bytes, &metadata(|_| {}));
+            let facts = crate::read_artifact_facts(&bytes).unwrap();
+            assert!(!describe_failures(&bytes, &facts, &ArtifactPolicy::default()).is_acceptable(), "{cow}");
+        }
+        // The exact import is admitted only beside its metadata. An artifact
+        // built before copy-on-write fork declares neither and is refused.
+        let mut stale = metadata(|_| {});
+        let mut value: serde_json::Value = serde_json::from_slice(&stale).unwrap();
+        value.as_object_mut().unwrap().remove("kernelCopyOnWrite");
+        stale = serde_json::to_vec(&value).unwrap();
+        for data in [stale, metadata(|v| v["kernelCopyOnWrite"] = serde_json::json!(2))] {
+            let bytes = module(IMPORT, &data);
+            let facts = crate::read_artifact_facts(&bytes).unwrap();
+            assert!(read_layout(&bytes).is_err());
+            assert!(!describe_failures(&bytes, &facts, &ArtifactPolicy::default()).is_acceptable());
+        }
+    }
     #[test]
     fn kernel_growth_requires_its_exact_namespace_kind_count_and_signature() {
         for growth in [
@@ -606,7 +647,7 @@ mod tests {
             r#"(import "kandelo.memory-group-growth.v1" "__kandelo_memory_group_grow_v1" (func(param i32)(result i32)))
                (import "kandelo.memory-group-growth.v1" "__kandelo_memory_group_grow_v1" (func(param i32)(result i32)))"#,
         ] {
-            let mut bytes = wat::parse_str(format!("(module {IMPORT} {growth} {BINDINGS})")).unwrap();
+            let mut bytes = wat::parse_str(format!("(module {IMPORT} {growth} {COW} {BINDINGS})")).unwrap();
             append(&mut bytes, &metadata(|_| {}));
             let facts = crate::read_artifact_facts(&bytes).unwrap();
             assert!(!describe_failures(&bytes, &facts, &ArtifactPolicy::default()).is_acceptable(), "{growth}");
@@ -665,6 +706,7 @@ mod tests {
             "executionBarrier",
             "orderedWaitQueue",
             "kernelGrowth",
+            "kernelCopyOnWrite",
             "maximumPages",
         ] {
             let data = metadata(|v| v[field] = serde_json::json!(0));

@@ -26772,7 +26772,9 @@ fork_instrumentation = "disabled"
 
     #[test]
     fn shared_memory_growth_import_requires_exact_grouped_policy() {
-        use wasm_posix_shared::program_extensions::memory_group_growth_v1 as growth;
+        use wasm_posix_shared::program_extensions::{
+            memory_group_cow_v1 as cow, memory_group_growth_v1 as growth,
+        };
         let supported = super::shared_memory_outputs::grouped_program_extensions();
         for (module, name, declaration, allowed) in [
             (growth::MODULE, growth::IMPORT, "func (param i32) (result i32)", true),
@@ -26781,6 +26783,11 @@ fork_instrumentation = "disabled"
             (growth::MODULE, growth::IMPORT, "global i32", false),
             (growth::MODULE, "wrong", "func (param i32) (result i32)", false),
             ("kandelo.memory-group-growth.v2", growth::IMPORT, "func (param i32) (result i32)", false),
+            (cow::MODULE, cow::IMPORT, "func (param i32) (result i32)", true),
+            (cow::MODULE, cow::IMPORT, "func (param i64) (result i32)", false),
+            (cow::MODULE, cow::IMPORT, "global i32", false),
+            (cow::MODULE, "wrong", "func (param i32) (result i32)", false),
+            ("kandelo.memory-group-cow.v2", cow::IMPORT, "func (param i32) (result i32)", false),
         ] {
             let bytes = wat::parse_str(format!(r#"(module
                 (import "kandelo.memory-group.v3" "memory" (memory 1 2 shared))

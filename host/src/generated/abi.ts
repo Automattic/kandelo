@@ -810,7 +810,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 53 as const;
+export const HOST_ADAPTER_VERSION = 54 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -2424,6 +2424,8 @@ export const KGPU_RECORD_FIELDS = {
   extent: { offset: 0, len: 8, pad: 12 },
   completion: { kind: 0, context: 4, seqno: 8, status: 16, aux: 20, timeUs: 24 },
 } as const;
+
+export const EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1 = 607 as const;
 
 export const EXTENSION_REQUEST_PSYNC_V1 = 602 as const;
 
