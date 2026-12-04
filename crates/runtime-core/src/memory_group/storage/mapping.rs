@@ -199,7 +199,9 @@ impl Storage {
                     custody[object.pages.page(at)? as usize] = true;
                 }
             }
-            if mapping.before.iter().any(|entry| *entry >> 16 != 0 && !custody[(*entry >> 16) as usize]) {
+            // Kernel copy-on-write custody also holds frames this image names.
+            let held = |frame: u32| custody[frame as usize] || self.cow_shares[frame as usize] != 0;
+            if mapping.before.iter().any(|entry| *entry >> 16 != 0 && !held(*entry >> 16)) {
                 return Err(Errno::EIO);
             }
             self.images.get_mut(&key).unwrap().payload.try_reserve_exact(fresh)?;
