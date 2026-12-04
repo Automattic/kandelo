@@ -101,7 +101,7 @@ impl ProcessTable {
 
     /// Every live task of the caller's image with its completion channel.
     /// Fork copies the pages these span instead of aliasing them.
-    pub(super) fn group_fork_channels(
+    pub fn group_fork_channels(
         &mut self,
         caller: ReceiptRecord,
     ) -> Result<crate::IoBuffer<(ReceiptRecord, u32)>, Errno> {
