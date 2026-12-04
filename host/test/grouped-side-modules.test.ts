@@ -281,7 +281,7 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     try {
       await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
       const { pid, exit } = await host.spawnFromVfs(GUEST_MAIN,
-        ['grouped-side-module', GUEST_LIB, GUEST_NO_VARIANT, 'sample'],
+        ['grouped-side-module', GUEST_LIB, GUEST_NO_VARIANT, 'sample', GUEST_UNSTAMPED],
         // onStarted keeps stdin open for appendStdinData (no implicit EOF).
         { executionBackend: 'memory-group', onStarted: () => {} });
       const pages: number[] = [];
@@ -296,12 +296,15 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
       expect(await exit, JSON.stringify({ stdout, stderr })).toBe(0);
       const [before, refused, again, loaded] = pages as [number, number, number, number];
       console.log('group allocated pages', JSON.stringify({ before, refused, again, loaded }));
-      // A refusal keeps nothing: the second leaves every page as it was.
-      // The control shows that loading a module is visible here. The first
-      // refusal in a process has kept one page in every run so far (157 ->
-      // 158; a load adds 9), not yet attributed; it is not repeated.
+      // A refusal keeps nothing: the first and the second leave every page
+      // as it was. The control shows that loading a module is visible here.
+      // The one page a first refusal used to keep (157 -> 158) is the
+      // process's dlopen archive header, which the first loader operation
+      // creates and every later one reuses (a new 64 KiB mapping in
+      // /proc/self/maps after the first refusal, none after the second); the
+      // program now refuses another library before the first sample.
+      expect(refused, JSON.stringify(pages)).toBe(before);
       expect(again, JSON.stringify(pages)).toBe(refused);
-      expect(refused - before, JSON.stringify(pages)).toBeLessThan(loaded - again);
       expect(loaded, JSON.stringify(pages)).toBeGreaterThan(again);
     } finally {
       await host.destroy();

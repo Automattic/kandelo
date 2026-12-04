@@ -312,7 +312,8 @@ A program running in a memory group (a grouped program, such as ScummVM on
 its kgpu display machine) loads a side module only through its translated
 variant, installed at the SHA-256 of the library's bytes, which the kernel
 admits before it loads (the variant must record that digest); `dlopen` of a
-library without one fails before loading anything, and `dlerror()` names the
+library without one fails before loading anything (and keeps no memory
+past the process's first loader operation), and `dlerror()` names the
 boundary first. Package builds derive the variants
 ([shared-memory groups](shared-memory-groups.md#side-modules)). For a
 library built by hand:

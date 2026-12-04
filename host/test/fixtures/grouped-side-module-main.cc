@@ -183,6 +183,13 @@ int main(int argc, char **argv) {
       close(fd);
       free(bytes);
     }
+    // A grouped refusal of another library (argv[4]) first. The process's
+    // first loader operation, whichever it is, creates the dlopen archive
+    // header (host/src/dylink-fork-archive.ts ensureHeader: 104 bytes, one
+    // mapping kept for the process's life and reused after), and libc's
+    // first failure writes its static dlerror buffer. Without this warm-up
+    // the first refusal measured below kept that one page.
+    if (argc > 4 && dlopen(argv[4], RTLD_NOW)) return 5;
     printf("sample before\n");
     if (read(0, &byte, 1) != 1) return 5;
     void *missing = dlopen(argv[2], RTLD_NOW);

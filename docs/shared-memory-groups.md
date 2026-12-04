@@ -255,7 +255,10 @@ memory is refused; such bytes pass only when the loader replays the
 process's own archived libraries (a fork child, and a thread's Worker
 materializing libraries another thread loaded), whose host-held archive
 holds the variant the kernel admitted at the original `dlopen`. A library without an admitted
-variant fails `dlopen` before the loader allocates for it, and `dlerror()`
+variant fails `dlopen` before the loader allocates for it (a refusal keeps
+no memory; the one page a process's first refusal can leave is its dlopen
+archive header, which the first loader operation of any kind creates and
+later ones reuse), and `dlerror()`
 leads with the boundary and the tool that produces a variant
 (`wasm32posix-shared-memory --side-module`), then a reason, then the
 library. Install a library stamped (`cargo xtask stamp-abi-contract`)
