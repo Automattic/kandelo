@@ -8043,8 +8043,10 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 // failed copy-back loses it. `max_output_mtype` above is what
                 // prevents that for the one case a wasm32 caller could hit:
                 // an `mtype` that will not fit its `long` is refused BEFORE
-                // the receive consumes anything. What remains here is a plain
-                // unreadable-buffer EFAULT, which Linux reports the same way.
+                // the receive consumes anything. What remains here is an
+                // unreadable-buffer EFAULT, which Linux reports the same way,
+                // or ENOMEM when a grouped copy-on-write break finds no free
+                // frame (see runtime_core::copy_out).
                 Ok(result) => {
                     match with_copy_out(pid, |host| crate::ipc_wire::write_sysv_msgbuf_to_guest(
                         host,

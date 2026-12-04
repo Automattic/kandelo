@@ -290,8 +290,9 @@ impl ProcessTable {
         // a request's header with the channel still IDLE, before the
         // CH_PENDING atomic store, it stores only channel words; and from
         // that store through the CH_IDLE reset (the completion wait and
-        // its heap-safepoint call) it stores nothing at all, because this
-        // channel is busy and could not carry request 603. The
+        // its heap-safepoint call) it makes no store except the CH_IDLE
+        // reset itself, not even to the channel, because the kernel owns
+        // this channel and it could not carry request 607. The
         // heap-safepoint bound is stored after the reset for that reason.
         binding.signal = None;
         binding.signal_written = false;
