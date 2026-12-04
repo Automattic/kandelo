@@ -54,12 +54,15 @@ fn round_div(numerator: u64, denominator: u64) -> u64 {
 ///    aspect. The image's maximum bounds real guest framebuffers, so no
 ///    step may exceed it.
 /// 3. A pane whose aspect the range [minimum, maximum] cannot hold at any
-///    scale gets each axis on its own: its size clamped into the range.
-///    The maximum wins on every axis.
-/// 4. The bound on such a degenerate aspect: it is not scaled at all, so
-///    no axis grows beyond the larger of its own size and the minimum.
+///    scale is still fitted down as a whole when an axis is over its
+///    maximum (step 2), and then each axis is clamped into the range on
+///    its own. The maximum wins on every axis. 1000x1500 under 1280x720
+///    fits to 480x720 and clamps to 640x720, filling 75% of the pane
+///    where clamping alone (1000x720) filled 48%.
+/// 4. The bound on such a degenerate aspect: it is never scaled up, so no
+///    axis grows beyond the larger of its own size and the minimum.
 ///    WHY: such a mode is letterboxed in the pane whatever its size, so
-///    scaling first only enlarges the axis that already met its minimum.
+///    scaling up only enlarges the axis that already met its minimum.
 ///    A 20x600 strip reported during a layout transition became 640x2160,
 ///    nearly the largest mode, and clients keep the mode they read at
 ///    startup. Clamped per axis it is 640x600.
@@ -78,22 +81,25 @@ pub fn preferred_mode_size(report: Option<&DisplayReport>) -> (u32, u32) {
     // Some uniform scale puts both axes in range exactly when the minimum's
     // scale for one axis is no larger than the maximum's for the other.
     let holdable = min_w64 * h <= max_h64 * w && min_h64 * w <= max_w64 * h;
-    let (width, height) = if !holdable {
-        (round_div(w, s), round_div(h, s))
-    } else if w < min_w64 * s || h < min_h64 * s {
+    let over_maximum = w > max_w64 * s || h > max_h64 * s;
+    // Step 2: the axis that needs the smaller factor binds.
+    let fit_down = || {
+        if max_w64 * h <= max_h64 * w {
+            (max_w64, round_div(h * max_w64, w))
+        } else {
+            (round_div(w * max_h64, h), max_h64)
+        }
+    };
+    let (width, height) = if holdable && (w < min_w64 * s || h < min_h64 * s) {
         // Step 1: the axis that needs the larger factor binds.
         if min_w64 * h >= min_h64 * w {
             (min_w64, round_div(h * min_w64, w))
         } else {
             (round_div(w * min_h64, h), min_h64)
         }
-    } else if w > max_w64 * s || h > max_h64 * s {
-        // Step 2: the axis that needs the smaller factor binds.
-        if max_w64 * h <= max_h64 * w {
-            (max_w64, round_div(h * max_w64, w))
-        } else {
-            (round_div(w * max_h64, h), max_h64)
-        }
+    } else if over_maximum {
+        // Steps 2 and 3: holdable or not, a pane over the maximum fits down.
+        fit_down()
     } else {
         (round_div(w, s), round_div(h, s))
     };
@@ -272,6 +278,15 @@ mod tests {
     }
 
     #[test]
+    fn a_degenerate_aspect_over_the_maximum_fits_down_before_clamping() {
+        // Review 9b M2: the ruled order, fitting within the maximum first.
+        assert_eq!(size(1000, 1500, Some((1280, 720))), (640, 720));
+        assert_eq!(size(1000, 4000, None), (640, 2160));
+        // Wide: 4000x500 under 1280x720 fits to 1280x160, then 1280x480.
+        assert_eq!(size(4000, 500, Some((1280, 720))), (1280, 480));
+    }
+
+    #[test]
     fn every_mode_is_even_and_in_range_and_holdable_aspects_are_kept() {
         let maxima = [None, Some((1280, 720)), Some((640, 480)), Some((3840, 2160)), Some((1000, 2000))];
         for maximum in maxima {
@@ -292,6 +307,13 @@ mod tests {
                         // The degenerate bound: no axis beyond its own size
                         // or the minimum.
                         assert!(mw <= w.max(640) + 1 && mh <= h.max(480) + 1, "{w}x{h} {maximum:?} -> {mw}x{mh}");
+                        // Over the maximum, it was fitted down first: no
+                        // axis exceeds its fitted size or the minimum.
+                        if w > max_w || h > max_h {
+                            let factor = (f64::from(max_w) / f64::from(w)).min(f64::from(max_h) / f64::from(h));
+                            let fitted = |v: u32| (f64::from(v) * factor).round() as u32 + 1;
+                            assert!(mw <= fitted(w).max(640) && mh <= fitted(h).max(480), "{w}x{h} {maximum:?} -> {mw}x{mh}");
+                        }
                     }
                 }
             }

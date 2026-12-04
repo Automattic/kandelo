@@ -3865,11 +3865,13 @@ derives the preferred mode (`preferred_mode_size` in
    down as a whole until it fits, keeping its aspect. Otherwise the grid
    is the mode.
 3. A pane whose aspect the range cannot hold at any scale (400×1000
-   under a 1280×720 maximum, or a 20×600 strip) is clamped per axis
-   without scaling: 640×720 and 640×600. The maximum always wins, and no
-   axis grows beyond the larger of its own size and the minimum, so a
-   transient narrow pane cannot become a near-maximal mode that clients
-   keep from startup.
+   under a 1280×720 maximum, or a 20×600 strip) is never scaled up. If an
+   axis is over its maximum it is first fitted down as in step 2; then
+   each axis is clamped into the range: 640×720, 640×600, and 640×720
+   for 1000×1500 under 1280×720 (fitted to 480×720 first). The maximum
+   always wins, and no axis grows beyond the larger of its own size and
+   the minimum, so a transient narrow pane cannot become a near-maximal
+   mode that clients keep from startup.
 
 The bounded monitor reports 96 reference DPI, and the chosen scanout,
 cursor and input coordinates all use the actual guest grid.
