@@ -76,7 +76,7 @@ function buildFixture(): Uint8Array {
 
 describe("bun-run bootstrap (extract -> run) on spidermonkey-node", () => {
   const extractWasm = tryResolveBinary("programs/bun-extract.wasm");
-  const nodeWasm = tryResolveBinary("programs/spidermonkey-node.wasm");
+  const nodeWasm = tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm");
   const ready = extractWasm != null && existsSync(extractWasm!)
     && nodeWasm != null && existsSync(nodeWasm!);
 

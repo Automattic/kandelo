@@ -94,18 +94,15 @@ describe('honest executable links', () => {
     expect(importsPsync(initializer.artifact)).toBe(true);
   });
 
-  it('links the psync import only when pthread code opts in', () => {
-    const programs = [
-      [false, 'pthread_mutex_t m; return pthread_mutex_init(&m, 0) || pthread_mutex_lock(&m);'],
-      [true, 'pthread_mutexattr_t a; return pthread_mutexattr_init(&a) || pthread_mutexattr_setpshared(&a, PTHREAD_PROCESS_PRIVATE);'],
-      [true, 'pthread_spinlock_t s; return pthread_spin_init(&s, PTHREAD_PROCESS_PRIVATE);'],
-    ] as const;
-    for (const [importsPsync, program] of programs) {
-      const result = link(`#include <pthread.h>\nint main(void) { ${program} }\n`);
-      expect(result.status, result.stderr).toBe(0);
-      const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(result.artifact)));
-      expect(imports.some(imp => imp.module === 'kandelo.psync.v1')).toBe(importsPsync);
-    }
+  it.each([
+    ['private mutex', false, 'pthread_mutex_t m; return pthread_mutex_init(&m, 0) || pthread_mutex_lock(&m);'],
+    ['mutex attribute initializer', true, 'pthread_mutexattr_t a; return pthread_mutexattr_init(&a) || pthread_mutexattr_setpshared(&a, PTHREAD_PROCESS_PRIVATE);'],
+    ['spinlock initializer', true, 'pthread_spinlock_t s; return pthread_spin_init(&s, PTHREAD_PROCESS_PRIVATE);'],
+  ] as const)('links the expected psync import for a %s', (_name, importsPsync, program) => {
+    const result = link(`#include <pthread.h>\nint main(void) { ${program} }\n`);
+    expect(result.status, result.stderr).toBe(0);
+    const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(result.artifact)));
+    expect(imports.some(imp => imp.module === 'kandelo.psync.v1')).toBe(importsPsync);
   });
 
   it('rejects a plain env import of the psync negotiation function', () => {

@@ -7,6 +7,7 @@ host/test/accept-signal-guest.test.ts	prepared-product
 host/test/advisory-lock-kernel.test.ts	prepared-product
 host/test/advisory-lock-retry.test.ts	source-only
 host/test/append-contract.test.ts	source-only
+host/test/at-empty-path.test.ts	prepared-product
 host/test/audio-activity-latch.test.ts	source-only
 host/test/audio-integration.test.ts	prepared-product
 host/test/audio-signal-interruption.test.ts	prepared-product
@@ -134,6 +135,7 @@ host/test/exec-retirement-marker.test.ts	source-only
 host/test/exec-state-tracking.test.ts	prepared-product
 host/test/exec.test.ts	prepared-product
 host/test/execution-backend.test.ts	source-only
+host/test/fchmodat-gnulib-probe.test.ts	prepared-product
 host/test/fetch-backend.test.ts	source-only
 host/test/fifo-lifecycle-guest.test.ts	prepared-product
 host/test/file-read-buffer.test.ts	source-only
@@ -437,6 +439,7 @@ host/test/playwright-audio-policy.test.ts	source-only
 host/test/poll-timeout-preserves-pollfds.test.ts	prepared-product
 host/test/popen-daemon-regression.test.ts	prepared-product
 host/test/positioned-image-targets.test.ts	source-only
+host/test/posix-edge-errnos.test.ts	prepared-product
 host/test/posix-timer-thread.test.ts	prepared-product
 host/test/prepared-exec-target.test.ts	source-only
 host/test/prepared-memory-group-execution.test.ts	prepared-product
@@ -566,6 +569,7 @@ host/test/sqlite-testrunner-patch.test.ts	source-only
 host/test/staged-rootfs-image.test.ts	source-only
 host/test/startup-crt-contract.test.ts	source-only
 host/test/startup-metadata-capacity.test.ts	source-only
+host/test/stat-lease.test.ts	source-only
 host/test/storage-close-ledger.test.ts	source-only
 host/test/storage-memory-budget.test.ts	source-only
 host/test/subprocess-seam-guest.test.ts	prepared-product
@@ -761,6 +765,7 @@ host/test/zip.test.ts	source-only
 packages/registry/bash/test/bash.test.ts	prepared-product
 packages/registry/bzip2/test/bzip2.test.ts	prepared-product
 packages/registry/composer/test/composer-shell.test.ts	prepared-product
+packages/registry/coreutils/test/coreutils-tree.test.ts	prepared-product
 packages/registry/coreutils/test/coreutils.test.ts	prepared-product
 packages/registry/cpython/test/posix-modules.test.ts	prepared-product
 packages/registry/curl/test/curl.test.ts	prepared-product

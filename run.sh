@@ -886,7 +886,7 @@ build_node() {
     fi
     if [ ! -f "$node_wasm" ]; then
         build_spidermonkey_node
-        node_wasm="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/spidermonkey-node.wasm 2>/dev/null || true)"
+        node_wasm="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/spidermonkey-node/spidermonkey-node.wasm 2>/dev/null || true)"
     fi
     if [ -f "$node_wasm" ]; then
         step "Installing existing node.wasm into local-binaries"
@@ -2218,7 +2218,7 @@ clean_target() {
         spidermonkey-node)
             xtask_clean_target spidermonkey-node
             rm -rf "$REPO_ROOT/packages/registry/spidermonkey-node/bin" \
-                   "$REPO_ROOT/local-binaries/programs/wasm32/spidermonkey-node.wasm"
+                   "$REPO_ROOT/local-binaries/programs/wasm32/spidermonkey-node/spidermonkey-node.wasm"
             warn "Cleaned spidermonkey-node" ;;
         wordpress)
             xtask_clean_target wordpress

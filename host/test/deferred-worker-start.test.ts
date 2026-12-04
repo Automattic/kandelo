@@ -1,3 +1,4 @@
+import { WasmModuleCache } from "../src/wasm-module-cache";
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { describe, expect, it, vi } from "vitest";
 import { createWorkerAbsence, DeferredWorkerHandle } from "../src/deferred-worker-handle";
