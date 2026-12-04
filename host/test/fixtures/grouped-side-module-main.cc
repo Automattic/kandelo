@@ -65,6 +65,105 @@ void *tls_thread(void *argument) {
   result->after = result->api->tls_get();
   return nullptr;
 }
+
+// Bytes the process has mapped, from /proc/self/maps; -1 if unreadable.
+long mapped_bytes() {
+  FILE *maps = fopen("/proc/self/maps", "r");
+  if (!maps) return -1;
+  long total = 0;
+  unsigned long start, end;
+  char line[512];
+  while (fgets(line, sizeof line, maps)) {
+    if (sscanf(line, "%lx-%lx", &start, &end) == 2) total += static_cast<long>(end - start);
+  }
+  fclose(maps);
+  return total;
+}
+
+// A thread that starts before the module is loaded, then uses it.
+struct LateThread {
+  pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+  const SideApi *api = nullptr;
+  int initial = 0;
+  int after = 0;
+};
+
+void *late_thread(void *argument) {
+  auto *late = static_cast<LateThread *>(argument);
+  pthread_mutex_lock(&late->lock);
+  while (!late->api) pthread_cond_wait(&late->ready, &late->lock);
+  const SideApi *api = late->api;
+  pthread_mutex_unlock(&late->lock);
+  late->initial = api->tls_get();
+  api->tls_set(300);
+  late->after = api->tls_get();
+  return nullptr;
+}
+
+// Whether `address` lies in a mapping of /proc/self/maps; -1 if unreadable.
+int mapped(const void *address) {
+  FILE *maps = fopen("/proc/self/maps", "r");
+  if (!maps) return -1;
+  unsigned long start, end, at = reinterpret_cast<unsigned long>(address);
+  char line[512];
+  int found = 0;
+  while (fgets(line, sizeof line, maps)) {
+    if (sscanf(line, "%lx-%lx", &start, &end) == 2 && start <= at && at < end) found = 1;
+  }
+  fclose(maps);
+  return found;
+}
+
+// A thread with its own block of a module this thread will close.
+struct HolderThread {
+  pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+  const SideApi *api = nullptr;
+  int *block = nullptr;
+  bool ready = false;
+  bool closed = false;
+  int after = -2;
+};
+
+void *holder_thread(void *argument) {
+  auto *holder = static_cast<HolderThread *>(argument);
+  int *block = holder->api->tls_address();
+  pthread_mutex_lock(&holder->lock);
+  holder->block = block;
+  holder->ready = true;
+  pthread_cond_broadcast(&holder->changed);
+  while (!holder->closed) pthread_cond_wait(&holder->changed, &holder->lock);
+  pthread_mutex_unlock(&holder->lock);
+  // A loader call brings this thread's view up to the dlclose, which
+  // unmaps its block; then the block's page is checked before the thread
+  // exits (exit would unmap it too).
+  dlsym(RTLD_DEFAULT, "side_api");
+  holder->after = mapped(block);
+  return nullptr;
+}
+
+// A thread that sets its own value and forks: the child keeps it.
+struct ForkThread {
+  const SideApi *api;
+  int status = -1;
+};
+
+void *fork_thread(void *argument) {
+  auto *forking = static_cast<ForkThread *>(argument);
+  forking->api->tls_set(500);
+  fflush(stdout);
+  pid_t child = fork();
+  if (child == 0) {
+    int value = forking->api->tls_get();
+    printf("tls-fork child=%d\n", value);
+    _exit(value == 500 ? 0 : 1);
+  }
+  int status = 0;
+  waitpid(child, &status, 0);
+  forking->status = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  return nullptr;
+}
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -139,6 +238,25 @@ int main(int argc, char **argv) {
   printf("tls main=%d t0=%d->%d t1=%d->%d\n", api->tls_get(), results[0].initial, results[0].after,
          results[1].initial, results[1].after);
 
+  // Thread exit unmaps the thread's block: threads that come and go leave
+  // the process's mappings as they were.
+  long before_threads = mapped_bytes();
+  for (int i = 0; i < 4; i++) {
+    ThreadResult result = {api, 50 + i, 0, 0};
+    pthread_t thread;
+    pthread_create(&thread, nullptr, tls_thread, &result);
+    pthread_join(thread, nullptr);
+  }
+  printf("tls-exit leaked=%ld\n", mapped_bytes() - before_threads);
+
+  // A thread forks after setting its own value; the child sees that value,
+  // and this thread's stays its own.
+  ForkThread forking = {api};
+  pthread_t forker;
+  pthread_create(&forker, nullptr, fork_thread, &forking);
+  pthread_join(forker, nullptr);
+  printf("tls-fork status=%d main=%d\n", forking.status, api->tls_get());
+
   // fork: the child calls into the side module the parent loaded.
   printf("count parent=%d\n", api->count());
   fflush(stdout);
@@ -157,12 +275,42 @@ int main(int argc, char **argv) {
   printf("child status=%d\n", WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status));
   printf("count after-fork=%d\n", api->count());
 
-  // dlclose, then a fresh load starts from the initial image again.
+  // dlclose, then a fresh load starts from the initial image again. A
+  // thread that started before the load uses the module with a block of
+  // its own, initialized from the image.
   printf("dlclose %d\n", dlclose(handle));
+  LateThread late;
+  pthread_t late_id;
+  pthread_create(&late_id, nullptr, late_thread, &late);
   api = open_side(argv[1], &handle);
   if (!api) return 4;
   printf("reopen count=%d tls=%d\n", api->count(), api->tls_get());
-  dlclose(handle);
+  api->tls_set(21);
+  pthread_mutex_lock(&late.lock);
+  late.api = api;
+  pthread_cond_signal(&late.ready);
+  pthread_mutex_unlock(&late.lock);
+  pthread_join(late_id, nullptr);
+  printf("tls-late main=%d t=%d->%d\n", api->tls_get(), late.initial, late.after);
+
+  // dlclose unmaps a block another thread holds: that thread's view
+  // drops the module, and its block with it.
+  HolderThread holder;
+  holder.api = api;
+  pthread_t holder_id;
+  pthread_create(&holder_id, nullptr, holder_thread, &holder);
+  pthread_mutex_lock(&holder.lock);
+  while (!holder.ready) pthread_cond_wait(&holder.changed, &holder.lock);
+  pthread_mutex_unlock(&holder.lock);
+  int before = mapped(holder.block);
+  int own = holder.block != api->tls_address();
+  int closed = dlclose(handle);
+  pthread_mutex_lock(&holder.lock);
+  holder.closed = true;
+  pthread_cond_broadcast(&holder.changed);
+  pthread_mutex_unlock(&holder.lock);
+  pthread_join(holder_id, nullptr);
+  printf("tls-dlclose own=%d dlclose=%d mapped=%d->%d\n", own, closed, before, holder.after);
 
   if (argc > 2) {
     void *missing = dlopen(argv[2], RTLD_NOW);

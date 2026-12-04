@@ -699,8 +699,18 @@ export interface LoadedSharedLibrary {
   }>[];
   /** Release the registered activation exactly once on final unload. */
   unregisterForkActivation?: () => void;
-  /** Thread-local-storage base captured from the parent instance. */
+  /** Thread-local-storage base captured from the parent instance: the
+   *  loading thread's block, which the archive records. */
   tlsBase?: number;
+  /**
+   * This Worker's own TLS block, when this instance did not load the module
+   * but materialized it for its thread (`threadLocalStorage: "fresh"`).
+   * POSIX and C++ give every thread its own instance of a thread-local
+   * object, whichever module defines it. The block is Worker-local: it is
+   * never archived, and this Worker unmaps it at dlclose and when its
+   * thread exits.
+   */
+  threadTls?: Readonly<{ base: number; size: number }>;
   /** Provisional objects are visible to nested loader transactions. */
   loadState?: "initializing" | "loaded";
   /** Whether this object contributes exports to the RTLD_DEFAULT scope. */
@@ -896,6 +906,14 @@ export interface DylinkReplayOptions {
    *  this instance-local global and deliberately does not call
    *  `__wasm_init_tls`, which would reset those bytes to the initial image. */
   tlsBase?: number;
+  /**
+   * Whose TLS block the instance uses. `"inherit"` (the default): the
+   * archived `tlsBase`, for a fork child, whose copied memory holds the
+   * live bytes. `"fresh"`: a new block for this Worker's thread, allocated
+   * and initialized with `__wasm_init_tls`, for a pthread Worker or the
+   * process Worker materializing a module another thread loaded.
+   */
+  threadLocalStorage?: "inherit" | "fresh";
   /** Rebuild a generator stopped before this direct libc table call. */
   initializationStage?: DylinkInitializationStage;
   /** Exact RTLD visibility of the parent object. */
@@ -915,6 +933,8 @@ export interface DylinkReplayOptions {
 
 export interface DylinkForkReconcileOptions {
   readonly memoryOwnership?: "copied" | "borrowed";
+  /** See `DylinkReplayOptions.threadLocalStorage`. */
+  readonly threadLocalStorage?: "inherit" | "fresh";
 }
 
 /**
@@ -2191,7 +2211,12 @@ function* instantiateSharedLibrarySteps(
     const tlsSize = tlsSizeExport instanceof WebAssembly.Global
       ? Number(tlsSizeExport.value)
       : 0;
+    // `tlsBase` is the loading thread's block, which the archive records;
+    // `liveTlsBase` is the block this instance uses, the same one unless the
+    // instance was materialized for another thread (`threadLocalStorage:
+    // "fresh"`).
     let tlsBase: number | undefined;
+    let liveTlsBase: number | undefined;
     if (metadata.tlsExports.size > 0 && !(tlsSizeExport instanceof WebAssembly.Global)) {
       throw new Error(`${name}: TLS exports require an exported __tls_size global`);
     }
@@ -2232,7 +2257,44 @@ function* instantiateSharedLibrarySteps(
       } catch {
         throw new Error(`${name}: exported __tls_base must be mutable for fork replay`);
       }
-      if (replay) {
+      if (replay?.threadLocalStorage === "fresh") {
+        // Slice 7 round 4: every pthread Worker's instance used to take the
+        // archived base, so all threads shared the loading thread's block.
+        // This thread gets its own, initialized from the module's .tdata
+        // image as a new thread's block is (wasm-ld's __wasm_init_tls). The
+        // kernel maps it (process mmap), so Rust owns the address space and
+        // its accounting; the host only writes the Worker-local global.
+        if (replay.memoryOwnership === "borrowed") {
+          throw new Error(`${name}: a borrowed replay cannot allocate thread-local storage`);
+        }
+        const initTls = instance.exports.__wasm_init_tls;
+        if (typeof initTls !== "function") {
+          throw new Error(
+            `${name}: TLS-bearing side modules must export __wasm_init_tls for per-thread storage`,
+          );
+        }
+        if (!options.allocateMemory) {
+          throw new Error(`${name}: no side-module memory allocator configured`);
+        }
+        const block = options.allocateMemory(tlsSize, tlsAlign);
+        provisionalLibrary.threadTls = { base: block, size: tlsSize };
+        (initTls as (base: number | bigint) => void)(
+          typeof initialRawTlsBase === "bigint" ? BigInt(block) : block,
+        );
+        liveTlsBase = Number(tlsBaseExport.value);
+        tlsBase = stateAfterBootstrap?.tlsBase ?? replay.tlsBase;
+        if (
+          liveTlsBase !== block
+          || block % tlsAlign !== 0
+          || !Number.isSafeInteger(block + tlsSize)
+          || block + tlsSize > processMemoryByteLength(memory)
+        ) {
+          throw new Error(
+            `${name}: per-thread TLS block 0x${block.toString(16)} (${tlsSize} bytes) ` +
+              `was not installed as its __tls_base`,
+          );
+        }
+      } else if (replay) {
         const replayTlsBase = stateAfterBootstrap?.tlsBase ?? replay.tlsBase;
         if (replayTlsBase !== undefined) {
           if (!Number.isSafeInteger(replayTlsBase) || replayTlsBase <= 0) {
@@ -2258,34 +2320,37 @@ function* instantiateSharedLibrarySteps(
           throw new Error(`${name}: exported __tls_base must be mutable for fork replay`);
         }
       }
-      tlsBase = Number(tlsBaseExport.value);
-      // Address zero is reserved as the archive's explicit "no TLS" sentinel.
-      // A real TLS allocation cannot live there: the process memory allocator
-      // always returns a positive address and the null page must stay invalid.
-      if (!Number.isSafeInteger(tlsBase) || tlsBase <= 0) {
-        throw new Error(`${name}: invalid side-module TLS base ${String(tlsBase)}`);
-      }
-      if (tlsBase % tlsAlign !== 0) {
-        throw new Error(
-          `${name}: side-module TLS base 0x${tlsBase.toString(16)} is not aligned to ${tlsAlign}`,
-        );
-      }
-      const tlsEnd = tlsBase + tlsSize;
-      const moduleMemoryEnd = memoryBase + metadata.memorySize;
-      if (
-        !Number.isSafeInteger(tlsEnd)
-        || tlsBase < memoryBase
-        || tlsEnd > moduleMemoryEnd
-      ) {
-        throw new Error(
-          `${name}: TLS range 0x${tlsBase.toString(16)}..0x${tlsEnd.toString(16)} ` +
-            `escapes module reservation 0x${memoryBase.toString(16)}..0x${moduleMemoryEnd.toString(16)}`,
-        );
-      }
-      if (tlsEnd > processMemoryByteLength(memory)) {
-        throw new Error(
-          `${name}: TLS range 0x${tlsBase.toString(16)}..0x${tlsEnd.toString(16)} exceeds memory`,
-        );
+      if (liveTlsBase === undefined) {
+        tlsBase = Number(tlsBaseExport.value);
+        liveTlsBase = tlsBase;
+        // Address zero is reserved as the archive's explicit "no TLS" sentinel.
+        // A real TLS allocation cannot live there: the process memory allocator
+        // always returns a positive address and the null page must stay invalid.
+        if (!Number.isSafeInteger(tlsBase) || tlsBase <= 0) {
+          throw new Error(`${name}: invalid side-module TLS base ${String(tlsBase)}`);
+        }
+        if (tlsBase % tlsAlign !== 0) {
+          throw new Error(
+            `${name}: side-module TLS base 0x${tlsBase.toString(16)} is not aligned to ${tlsAlign}`,
+          );
+        }
+        const tlsEnd = tlsBase + tlsSize;
+        const moduleMemoryEnd = memoryBase + metadata.memorySize;
+        if (
+          !Number.isSafeInteger(tlsEnd)
+          || tlsBase < memoryBase
+          || tlsEnd > moduleMemoryEnd
+        ) {
+          throw new Error(
+            `${name}: TLS range 0x${tlsBase.toString(16)}..0x${tlsEnd.toString(16)} ` +
+              `escapes module reservation 0x${memoryBase.toString(16)}..0x${moduleMemoryEnd.toString(16)}`,
+          );
+        }
+        if (tlsEnd > processMemoryByteLength(memory)) {
+          throw new Error(
+            `${name}: TLS range 0x${tlsBase.toString(16)}..0x${tlsEnd.toString(16)} exceeds memory`,
+          );
+        }
       }
     } else if (replay?.tlsBase !== undefined) {
       throw new Error(`${name}: fork replay supplied TLS state for a module without TLS`);
@@ -2305,8 +2370,9 @@ function* instantiateSharedLibrarySteps(
             continue;
           }
           const rawValue = exportValue.value;
+          // A thread-local export names this instance's thread's object.
           const relocationBase = metadata.tlsExports.has(exportName)
-            ? tlsBase
+            ? liveTlsBase
             : memoryBase;
           if (relocationBase === undefined) {
             throw new Error(`${name}: TLS export ${exportName} has no live TLS base`);
@@ -2532,6 +2598,13 @@ function* instantiateSharedLibrarySteps(
     }
     if (options.heapPointer && heapRollbackValue !== undefined) {
       options.heapPointer.value = heapRollbackValue;
+    }
+    if (provisionalLibrary?.threadTls) {
+      // This Worker allocated the block itself, whatever the replay.
+      try {
+        options.deallocateMemory?.(provisionalLibrary.threadTls.base, provisionalLibrary.threadTls.size);
+      } catch { /* preserve cause */ }
+      provisionalLibrary.threadTls = undefined;
     }
     for (const allocation of allocations.reverse()) {
       try {
@@ -3050,6 +3123,8 @@ export class DynamicLinker {
         this.options.forgetMemoryAllocation?.(allocation);
       }
       lib.allocations = [];
+      // This Worker's own TLS block is no one else's to unmap.
+      this.releaseThreadTls(lib);
     }
     if (stale.length > 0) {
       this.rebuildRuntimeIndexes();
@@ -3071,6 +3146,7 @@ export class DynamicLinker {
           providerDependencies: archived.providerDependencies,
           allocations: archived.allocations,
           memoryOwnership,
+          threadLocalStorage: options.threadLocalStorage ?? "inherit",
         },
         archived.globalVisibility,
         false,
@@ -3516,6 +3592,32 @@ export class DynamicLinker {
     this.handleRefCounts = restoredRefCounts;
     this.handleCounter = state.nextHandle;
     this.lastError = null;
+  }
+
+  /** Unmap `lib`'s Worker-local TLS block, if it has one. */
+  private releaseThreadTls(lib: LoadedSharedLibrary): void {
+    const block = lib.threadTls;
+    if (!block) return;
+    lib.threadTls = undefined;
+    this.options.deallocateMemory?.(block.base, block.size);
+  }
+
+  /**
+   * Unmap every Worker-local TLS block before this Worker's thread exits.
+   * The instances stay loaded (the Worker is retiring); a later call into
+   * one would read unmapped memory, so callers run this only on the way
+   * out of the thread. Answers the failures, which must not stop the exit.
+   */
+  releaseThreadLocalStorage(): unknown[] {
+    const failures: unknown[] = [];
+    for (const lib of this.options.loadedLibraries.values()) {
+      try {
+        this.releaseThreadTls(lib);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    return failures;
   }
 
   private requireForkLibraryIdentity(
@@ -4175,6 +4277,11 @@ export class DynamicLinker {
       }
     }
     lib.allocations = [];
+    try {
+      this.releaseThreadTls(lib);
+    } catch (error) {
+      releaseFailures.push(error);
+    }
     for (const dependency of runtimeDependencyNames(lib)) {
       const retains = this.dependencyRetainCounts.get(dependency)!;
       if (retains === 1) this.dependencyRetainCounts.delete(dependency);

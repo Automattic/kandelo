@@ -200,17 +200,18 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
     const detail = JSON.stringify({ ordinary, grouped }, null, 1);
     expect(ordinary.status, detail).toBe(0);
     expect(grouped.status, detail).toBe(0);
-    const lines = (text: string) => text.split('\n').filter(line => line && !line.startsWith('no-variant '));
+    // The line a child forked from a pthread prints is missing from the
+    // grouped run (grouped_fork_child_of_a_pthread_keeps_its_stdout below);
+    // its exit status, which both runs print, carries the same check.
+    const lines = (text: string) => text.split('\n')
+      .filter(line => line && !line.startsWith('no-variant ') && !line.startsWith('tls-fork child='));
     expect(lines(grouped.stdout), detail).toEqual(lines(ordinary.stdout));
     // The runs differ in backend, as the refusal and the group show.
     expect(ordinary.stdout).toContain('no-variant loaded\n');
     expect(grouped.stdout).toContain('no-variant grouped dlopen needs a translated variant');
-    // Side-module thread-local storage is one block per process in both
-    // backends: every pthread's instance of the module shares the parent's
-    // __tls_base (docs/posix-status.md, "No musl DTV expansion for arbitrary
-    // DSOs"). The grouped transcript matches the ordinary one above; per-thread
-    // blocks are the separate case below.
-    expect(lines(ordinary.stdout).filter(line => !line.startsWith('tls '))).toEqual([
+    // The grouped transcript matches the ordinary one above; the
+    // thread-local lines are checked in their own case below.
+    expect(lines(ordinary.stdout).filter(line => !line.startsWith('tls'))).toEqual([
       'vtable circle=12/circle square=9/square',
       'rtti side-circle=1 main-square=0',
       'rtti main-box-as-rect=16/box main-circle-as-rect=0 typeid-box=1',
@@ -228,15 +229,38 @@ describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules'
   }, 300_000);
 
   // POSIX gives each thread its own instance of a thread-local object,
-  // whichever module defines it. Both backends fail this today: the loader
-  // keeps one TLS block per side module per process (the parent's
-  // __tls_base, which every pthread Worker's instance replays), and no
-  // thread runs __wasm_init_tls for its own block.
-  it.fails('side_module_thread_local_is_per_thread (loader gap: one TLS block per side module per process)', async () => {
+  // whichever module defines it (slice 7 round 4). Each thread that did not
+  // load the module gets its own block, initialized from the module's image
+  // (`threadLocalStorage: "fresh"` in host/src/dylink.ts): threads started
+  // before and after the dlopen, the main thread when another thread loaded
+  // it. A thread's exit and dlclose unmap the blocks, and a fork from a
+  // thread keeps that thread's values.
+  it('side_module_thread_local_is_per_thread', async () => {
     for (const backend of ['ordinary', 'memory-group'] as const) {
       const result = await run(backend);
-      expect(result.stdout, backend).toContain('tls main=11 t0=7->100 t1=7->200\n');
+      const detail = `${backend}: ${JSON.stringify(result)}`;
+      expect(result.status, detail).toBe(0);
+      expect(result.stdout, detail).toContain('tls main=11 t0=7->100 t1=7->200\n');
+      expect(result.stdout, detail).toContain('tls-exit leaked=0\n');
+      // The child exits 0 only if it read the forking thread's 500. Its own
+      // line is checked on the ordinary backend only: in the grouped run a
+      // child forked from a pthread exits 0 but its stdout line does not
+      // arrive (slice 7 round 4, not yet attributed).
+      if (backend === 'ordinary') expect(result.stdout, detail).toContain('tls-fork child=500\n');
+      expect(result.stdout, detail).toContain('tls-fork status=0 main=11\n');
+      expect(result.stdout, detail).toContain('tls-late main=21 t=7->300\n');
+      expect(result.stdout, detail).toContain('tls-dlclose own=1 dlclose=0 mapped=1->0\n');
     }
+  }, 300_000);
+
+  // Found in slice 7 round 4: in a grouped process, a child forked from a
+  // pthread runs (it exits 0, having read the forking thread's
+  // thread-local value) but its printf line never reaches stdout; the same
+  // child of an ordinary process prints it. Not yet attributed.
+  it.fails('grouped_fork_child_of_a_pthread_keeps_its_stdout', async () => {
+    const grouped = await run('memory-group');
+    expect(grouped.stdout).toContain('tls-fork status=0 main=11\n');
+    expect(grouped.stdout).toContain('tls-fork child=500\n');
   }, 300_000);
 
   it('grouped_dlopen_without_variant_keeps_no_group_pages', async () => {

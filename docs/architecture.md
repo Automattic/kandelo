@@ -1823,7 +1823,16 @@ TLS-bearing side modules additionally record their live,
 positive `__tls_base`. A child restores the pointer-width-correct mutable
 global without calling `__wasm_init_tls`, because copied memory already holds
 the parent's live TLS bytes and reinitialization would reset C++ unwinder state
-and application `thread_local` values. C++ exceptions and longjmp use one
+and application `thread_local` values. The recorded base is the loading
+thread's block. Every other thread's Worker materializes the module with a
+block of its own (`threadLocalStorage: "fresh"` in `host/src/dylink.ts`): it
+maps the block through the kernel (`mmap`, so the kernel owns the address
+space and its accounting), runs the module's `__wasm_init_tls` on it, and
+keeps it Worker-local, never in the archive. The Worker unmaps it at
+`dlclose` (or when it reconciles a peer's `dlclose`) and before its thread
+exits, through the thread's own channel. A fork child replays the archived
+base, and the fork arena then restores the forking thread's own
+`__tls_base`, so the child keeps that thread's values. C++ exceptions and longjmp use one
 canonical pointer-width tag identity across the main image and all side
 modules; a main-exported tag wins over the host-created fallback.
 

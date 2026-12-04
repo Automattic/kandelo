@@ -279,11 +279,12 @@ from an ordinary process.
 grouped against one side module and requires the same results: virtual
 calls and typeinfo across the boundary, calls through the shared table,
 C++ exceptions thrown on each side and caught on the other, fork with the
-module loaded, and dlclose followed by a fresh load. One gap is shared by
-both backends: a side module's thread-local storage is one block per
-process, which every pthread's instance of the module replays, so a
-`thread_local` defined in a side module is not per thread (recorded there
-as an expected failure; [POSIX status](posix-status.md)). A C++ side module
+module loaded, and dlclose followed by a fresh load. A `thread_local`
+defined in a side module is per thread on both backends: each thread that
+did not load the module gets its own block, freed at thread exit and
+`dlclose`, and a fork from a thread keeps that thread's values. One
+difference remains, recorded as an expected failure: in a grouped process,
+a child forked from a pthread runs but its stdout line does not arrive. A C++ side module
 with a catch handler links its own unwinder, because the Wasm unwinder's
 landing-pad context is thread-local and wasm-ld cannot relocate TLS
 against another module. PostgreSQL and Apache are later

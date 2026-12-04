@@ -687,8 +687,16 @@ export interface DlopenSupport {
   /** Recreate the parent's live module and handle state from linear memory. */
   replayDlopens: (
     validatedState?: DylinkForkState,
-    options?: { readonly memoryOwnership?: "copied" | "borrowed" },
+    options?: {
+      readonly memoryOwnership?: "copied" | "borrowed";
+      /** `"fresh"` gives this Worker's thread its own TLS block per
+       *  side module (see `DylinkReplayOptions.threadLocalStorage`). */
+      readonly threadLocalStorage?: "inherit" | "fresh";
+    },
   ) => void;
+  /** Unmap this Worker's own side-module TLS blocks before its thread
+   *  exits, through its still-open channel. Answers the failures. */
+  releaseThreadLocalStorage: () => unknown[];
   /** Clear a fork parent's copied archive lock in ordinary child memory. */
   resetForkChildLock: () => void;
   readonly archive: DylinkForkArchive;
@@ -2038,7 +2046,10 @@ export function buildDlopenImports(
 
   const replayDlopens = (
     validatedState?: DylinkForkState,
-    options: { readonly memoryOwnership?: "copied" | "borrowed" } = {},
+    options: {
+      readonly memoryOwnership?: "copied" | "borrowed";
+      readonly threadLocalStorage?: "inherit" | "fresh";
+    } = {},
   ): void => {
     const state = validatedState ?? readForkState();
     if (
@@ -2063,6 +2074,9 @@ export function buildDlopenImports(
       tableMutationPending = false;
     }
   };
+
+  const releaseThreadLocalStorage = (): unknown[] =>
+    linker === null ? [] : linker.releaseThreadLocalStorage();
 
   const resetForkChildLock = (): void => {
     requireOwnedMemory("reset the parent's dynamic-loader lock");
@@ -2421,6 +2435,7 @@ export function buildDlopenImports(
     extensionImports,
     readForkState,
     replayDlopens,
+    releaseThreadLocalStorage,
     resetForkChildLock,
     archive: forkArchive,
     acquireArchiveWriter,
@@ -3469,6 +3484,7 @@ export async function centralizedWorkerMain(
       let decodedChildReferences: DecodedSegmentedForkReferenceTransaction | null =
         null;
       let childDylinkState: DylinkForkState | null = null;
+      let childDylinkReplayed = false;
       const referenceReplay = (): ProcessReferenceReplayImports =>
         earlyChildReferences ?? activationRegistry.currentReferences();
       const processContinuation = new ForkProcessContinuationCoordinator(
@@ -3892,8 +3908,13 @@ export async function centralizedWorkerMain(
         dlopen: dlopenSupport,
         newArena: newModuleStateArena,
         materializeModules: (snapshot) => {
+          // A module another thread loaded gets this thread's own TLS block.
+          // A fork child's inherited modules come first, through the
+          // explicit replay below, with the copied blocks.
           dlopenSupport.replayDlopens(snapshot, {
             memoryOwnership: forkMemoryOwnership,
+            threadLocalStorage:
+              initData.isForkChild && !childDylinkReplayed ? "inherit" : "fresh",
           });
         },
         // The inherited fork arena restores a child process's complete
@@ -4186,7 +4207,9 @@ export async function centralizedWorkerMain(
           }
           dlopenSupport.replayDlopens(childDylinkState, {
             memoryOwnership: forkMemoryOwnership,
+            threadLocalStorage: "inherit",
           });
+          childDylinkReplayed = true;
           // Ordinary children reconcile a copied archive under their private
           // lock. Borrowed children already replayed the validated snapshot;
           // taking either archive lock would mutate the suspended parent.
@@ -5426,6 +5449,20 @@ export async function centralizedThreadWorkerMain(
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
   let kernelThreadExitStatus: number | null = null;
+  // The thread's loader, once it exists: its side-module TLS blocks are
+  // unmapped through this thread's channel before the thread exits.
+  let threadDlopenForExit: DlopenSupport | null = null;
+  const releaseThreadTls = (): void => {
+    if (
+      isExecRetirementMarker(processDataView(memory), channelOffset)
+      || isExitedWorkerRetirement(memory, channelOffset)
+    ) {
+      return; // The kernel already retired the channel; the space goes with it.
+    }
+    for (const failure of threadDlopenForExit?.releaseThreadLocalStorage() ?? []) {
+      console.warn(`pid=${pid} tid=${tid}: side-module TLS release failed: ${String(failure)}`);
+    }
+  };
   const acquirePthreadForkLock = (): boolean => {
     if (!processDlopenLock || !processDlopenOwner) {
       throw new Error(
@@ -5760,6 +5797,14 @@ export async function centralizedThreadWorkerMain(
       },
       grouped?.wait32,
     );
+    // pthread_exit leaves through kernel_exit, whose SYS_EXIT retires this
+    // thread's channel: unmap its side-module TLS blocks first. A normal
+    // return does the same before sendThreadExit below.
+    const threadKernelExit = kernelImports.kernel_exit;
+    kernelImports.kernel_exit = (status: number): void => {
+      releaseThreadTls();
+      return threadKernelExit(status);
+    };
     if (hasForkInstrumentation) {
       kernelImports.kernel_fork = (rawMode: number): number => {
         if (!threadInstance || !threadProcessContinuation) return -38; // ENOSYS
@@ -5912,6 +5957,7 @@ export async function centralizedThreadWorkerMain(
       grouped?.wait32,
       installedGroupedSideModule(grouped),
     );
+    threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {
       threadTableReplication = createProcessTableReplicationOwner({
         generationAddress: processGenerationAddress,
@@ -5919,7 +5965,8 @@ export async function centralizedThreadWorkerMain(
         dlopen: threadDlopenSupport,
         newArena: newThreadModuleStateArena,
         materializeModules: (snapshot) => {
-          threadDlopenSupport.replayDlopens(snapshot);
+          // Every module is another thread's to this one: its own TLS blocks.
+          threadDlopenSupport.replayDlopens(snapshot, { threadLocalStorage: "fresh" });
         },
         restoreSnapshots: true,
         label: `pid=${pid} tid=${tid}`,
@@ -6209,6 +6256,7 @@ export async function centralizedThreadWorkerMain(
     // parks this Worker forever; after slot reuse its stale atomic waiter can
     // steal the next pthread's first notify.
     if (kernelThreadExitStatus === null) {
+      releaseThreadTls();
       sendThreadExit(memory, channelOffset, result ?? 0, grouped?.wait32);
     }
 

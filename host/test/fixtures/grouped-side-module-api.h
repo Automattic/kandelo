@@ -50,6 +50,8 @@ struct SideApi {
   int (*count)(void);
   Shape *(*make_box)(int side);
   const std::type_info *(*box_type)(void);
+  /** The calling thread's thread-local object's address. */
+  int *(*tls_address)(void);
 };
 
 const SideApi *side_api(void);
