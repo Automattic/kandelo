@@ -811,6 +811,65 @@ mod tests {
         assert_eq!(held & COPY_ON_WRITE, COPY_ON_WRITE);
     }
 
+    /// libc resets its channel to IDLE and only then copies a completion's
+    /// data words into caller buffers and reads the signal record. A store
+    /// there to a copy-on-write page asks for request 607 on the same
+    /// channel. That nested request must leave the prior record intact.
+    #[test]
+    fn copy_on_write_break_keeps_the_prior_signal_record_and_data() {
+        use crate::group_completion::Effect as F;
+        use wasm_posix_shared::{channel as CH, program_extensions::memory_group_v3 as G};
+        const COPY_ON_WRITE: u32 = 4;
+        let mut f = clone_fixture();
+        let channel = f.process.table.group_task_channel(f.parent).unwrap();
+        let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
+        let root = store.descriptor(admission).unwrap().root;
+        let extent = f.host.group_memory_atomic_load(f.resource, root).unwrap();
+        let page = (0..extent)
+            .find(|page| {
+                let entry = f.host.group_memory_atomic_load(f.resource,
+                    root + G::ROOT_HEADER_BYTES + page * 4).unwrap();
+                entry & (COPY_ON_WRITE | 3) == COPY_ON_WRITE | 3
+            })
+            .unwrap();
+        // An ordinary request completes with a caught signal pending.
+        let process = f.process.table.get_mut(f.parent.pid).unwrap();
+        process.signals.set_action(10, crate::signal::SignalAction {
+            handler: crate::signal::SignalHandler::Handler(37), flags: 0, mask: 0,
+        }).unwrap();
+        assert!(process.raise_for_thread(f.parent.tid, 10));
+        let ordinary = completion_capture(&mut f, wasm_posix_shared::Syscall::Read as u32, 0);
+        f.process.table.complete_group_channel_request(f.parent, ordinary.token, 0, 0).unwrap();
+        assert!(matches!(f.process.table.poll_group_channel_completion(f.parent, ordinary.token, &mut f.host).unwrap(), F::Published { .. }));
+        let record = |f: &mut Fixture<_>| -> alloc::vec::Vec<u32> {
+            (0..CH::SIG_AREA_SIZE as u32 / 4)
+                .map(|word| channel + CH::SIG_BASE as u32 + word * 4)
+                .chain([channel + CH::DATA_OFFSET as u32, channel + CH::DATA_OFFSET as u32 + 4])
+                .map(|address| clone_word(f, address, None))
+                .collect()
+        };
+        let published = record(&mut f);
+        assert_eq!(clone_word(&mut f, channel + CH::SIG_SIGNUM as u32, None), 10);
+        assert_eq!(published[published.len() - 2..], [37, 91]);
+        // libc set IDLE and the host acknowledged the completion (capture
+        // refuses a new request until it does). Before libc read the
+        // record, a store to a copy-on-write page sent request 607.
+        clone_word(&mut f, channel + CH::STATUS_OFFSET as u32, Some(wasm_posix_shared::ChannelStatus::Idle as u32));
+        f.process.table.acknowledge_group_channel_completion(f.parent, ordinary.token).unwrap();
+        assert_eq!(record(&mut f), published);
+        for (offset, value) in [(CH::STATUS_OFFSET, wasm_posix_shared::ChannelStatus::Pending as u32),
+            (CH::SYSCALL_OFFSET, wasm_posix_shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1),
+            (CH::REQUEST_FLAGS_OFFSET, 0), (CH::ARGS_OFFSET, page * 65536), (CH::ARGS_OFFSET + 4, 0)] {
+            clone_word(&mut f, channel + offset as u32, Some(value));
+        }
+        let call = f.process.table.capture_group_channel_request(f.parent, &mut f.host).unwrap();
+        assert!(matches!(f.process.table.dispatch_group_channel_request(f.parent, call.token, &mut f.host).unwrap(), F::Published { .. }));
+        assert_eq!(clone_word(&mut f, channel + CH::ERRNO_OFFSET as u32, None), 0);
+        assert_eq!(record(&mut f), published);
+        f.process.table.acknowledge_group_channel_completion(f.parent, call.token).unwrap();
+        assert_eq!(record(&mut f), published);
+    }
+
     fn completion_count<H: HostIO>(f: &mut Fixture<H>) -> u32 {
         let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
         store.completion_count(admission).unwrap()
