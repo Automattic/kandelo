@@ -173,10 +173,8 @@ For substantial additions, nominate a highlight in the fragment's optional
 `headline` and `highlight` front matter; update preparation collects those
 nominations automatically. Keep availability, limits, and evidence explicit.
 Use one primary category per outcome; breaking entries need migration
-instructions and limits. For internal maintenance, explain
-`Changelog: none <reason>` in the PR body. Follow the
-[changelog workflow](../changelog.md) for filenames, categories, validation,
-dated updates, and publishing. Edit
+instructions and limits. Follow the [changelog workflow](../changelog.md)
+for filenames, categories, validation, dated updates, and publishing. Edit
 canonical update files rather than the generated root `CHANGELOG.md`.
 
 PR titles and commit subjects must begin with a concise purpose prefix in the
@@ -208,9 +206,22 @@ A PR description explains what is changing in Kandelo and why the change
 matters to users or maintainers. Write for a developer who has not followed
 the work. Keep the title and description short, plain, and specific.
 
+Before drafting, describe the change from the user's perspective or in
+terms of the purpose Kandelo serves as a platform. Start with what people
+are trying to accomplish or what the platform needs to make possible.
+Explain how the change advances that purpose. For a batch, explain what
+the changes accomplish together.
+
+For example, someone opening a terminal should be able to keep typing in
+another window. Terminal startup and desktop input share the kernel Worker.
+Reusing an unchanged executable's validation result reduces launch work on
+that shared Worker. Measure input latency to establish whether the desktop
+responds sooner.
+
 **Title.** Use `Area: Purpose`. Name the behavior, capability, or guarantee
 the PR delivers. A reader scanning the history should understand what became
-possible, correct, or more reliable.
+possible, correct, or more reliable, or what part of that outcome this PR
+delivers.
 
 **Description.** Use these headings in order.
 
@@ -225,6 +236,10 @@ possible, correct, or more reliable.
   help the reader find the relevant code.
 - `## Validation`. State which checks ran, what they showed, and which
   relevant checks did not run.
+
+When omitting a changelog fragment, put the note at the end of the PR
+description. Use the format in the changelog workflow. Add a
+`## Changelog` heading if the note needs a section of its own.
 
 A sentence or two per section can be enough. Add headings for details that
 readers need to find quickly. Before posting, read the description on its

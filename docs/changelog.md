@@ -26,6 +26,7 @@ Pasting several lines into the terminal preserves their line breaks.
 | `agentic` | Agent and automation capabilities; say whether these serve users or contributors |
 | `ports` | Newly available software, upstream upgrades, package improvements |
 | `correctness` | Existing behavior now produces the correct result |
+| `performance` | Existing behavior takes less time, memory, or space |
 | `completeness` | Missing or partial POSIX interfaces implemented more fully |
 | `features` | New capabilities beyond the existing supported surface |
 | `breaking` | Breaking changes, removals, and migration instructions; first detailed category |
@@ -33,7 +34,9 @@ Pasting several lines into the terminal preserves their line breaks.
 Choose one primary category per outcome; distinct outcomes may have separate
 fragments. Fixing an existing `waitpid` result is correctness; implementing a
 previously unsupported POSIX interface is completeness. Do not turn an
-unmeasured optimization into a performance claim.
+unmeasured optimization into a performance claim. A `performance` entry
+names the measured or tested scope, such as the engines, programs, or
+operation counts behind it.
 
 ## Write about what people can do
 
@@ -149,14 +152,22 @@ Historical surveys can use themed highlights without a second categorized
 retelling. Keep breaking changes as the first detailed category after
 highlights, and keep source and compatibility metadata at the end.
 
-Every PR needs a new fragment or a line in its body explaining an omission:
+## Explain an omitted entry
 
-```text
-Changelog: none Internal refactor with no observable behavior change.
+When a PR omits a changelog fragment, explain why in a standalone paragraph
+at the end of the description. Put it first if readers need that context up
+front. Start the paragraph with the bold label shown below. A
+`## Changelog` heading can give the note its own section.
+
+```markdown
+**Changelog omitted.** This change maintains an internal test fixture.
 ```
 
 Update-assembly PRs consume already-reviewed fragments and need no new entry.
 An omission is appropriate for internal maintenance and test-only changes.
+The check also accepts the original `Changelog: none <reason>` format.
+A branch created before this check lacks `scripts/changelog`; the check
+fails within seconds and asks you to merge or rebase onto the base branch.
 The PR check also rejects empty fragments, unknown categories, invalid names,
 and a stale generated index. Existing fragments are not rewritten by CI.
 
