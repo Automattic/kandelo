@@ -6172,31 +6172,45 @@ fn mq_timed_blocking_errno(timeout_ptr: usize, nonblock: bool) -> i32 {
     eagain
 }
 
+/// How a channel entry relates to a call that is already blocked.
+enum BlockedCallAdmission {
+    /// Run the syscall. `fresh` is false when this entry continued a call
+    /// the task was already blocked in: that call already has its park or
+    /// its host retry, so this entry must not park a second one.
+    Run { fresh: bool },
+    /// The task is already parked. Report that generation again.
+    Parked(u64),
+}
+
 fn activate_blocking_retry_for_current_task(
     syscall_nr: u32,
     retry_token: i64,
-) -> Result<(), Errno> {
+) -> Result<BlockedCallAdmission, Errno> {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let tid = table.current_tid();
     let proc = table.current_process().ok_or(Errno::ESRCH)?;
     proc.blocked_retries.begin_dispatch(tid)?;
     let activation = if retry_token == 0 {
         // A task holding a binding is blocked in a retried call, so it issues
-        // no other syscall. The one request a host sends on its behalf is the
-        // cancellation that ends a kernel-parked call (whose binding the
-        // park owns and releases when the cancellation completes it).
+        // no other syscall. Cancellation is the one request the host sends to
+        // end a kernel-parked call. Stop and continue are the other: the host
+        // re-enters the same call with no token. That call stays in force. A
+        // different operation is still busy.
         if proc.blocked_retries.has_binding_for_tid(tid)
             && syscall_nr != syscall_numbers::SYS_THREAD_CANCEL
         {
-            Err(Errno::EBUSY)
+            resume_blocked_call(proc, tid, syscall_nr)
         } else {
-            Ok(())
+            Ok(BlockedCallAdmission::Run { fresh: true })
         }
     } else if retry_token < 0 {
         Err(Errno::EINVAL)
     } else {
         match crate::blocked_retry::BlockingRetryOperation::from_syscall(syscall_nr) {
-            Ok(operation) => proc.blocked_retries.activate(tid, retry_token, operation),
+            Ok(operation) => proc
+                .blocked_retries
+                .activate(tid, retry_token, operation)
+                .map(|()| BlockedCallAdmission::Run { fresh: false }),
             Err(error) => Err(error),
         }
     };
@@ -6204,6 +6218,27 @@ fn activate_blocking_retry_for_current_task(
         proc.blocked_retries.clear_dispatch();
     }
     activation
+}
+
+/// Continue the blocked call `tid` already holds, or refuse a different one.
+fn resume_blocked_call(
+    proc: &mut crate::process::Process,
+    tid: u32,
+    syscall_nr: u32,
+) -> Result<BlockedCallAdmission, Errno> {
+    if let Some(generation) = crate::wait_park::parked_generation_for(proc.pid, tid) {
+        return Ok(BlockedCallAdmission::Parked(generation));
+    }
+    match proc.blocked_retries.token_for_syscall(tid, syscall_nr) {
+        Ok(token) if token > 0 => {
+            let operation =
+                crate::blocked_retry::BlockingRetryOperation::from_syscall(syscall_nr)?;
+            proc.blocked_retries
+                .activate(tid, token, operation)
+                .map(|()| BlockedCallAdmission::Run { fresh: false })
+        }
+        _ => Err(Errno::EBUSY),
+    }
 }
 
 fn retain_blocking_retry_target(syscall_nr: u32, args: &[i64; 6]) -> Result<(), Errno> {
@@ -6475,20 +6510,36 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // through a mapping. Runs before any `&mut Process` borrow, because the
     // mapping table reads other processes' memory. See
     // `runtime_core::memory::DescriptorFence`.
-    let activation = activation.and_then(|()| fence_channel_storage(syscall_nr, &args));
-    let mut outcome = if let Err(error) = activation {
-        ChannelDispatchOutcome::narrow(-(error as i32))
-    } else if GUEST_IO {
-        channel_guest_io(syscall_nr, &args)
-    } else {
-        dispatch_channel_result(syscall_nr, &args, scratch_region)
+    let fresh_attempt = matches!(activation, Ok(BlockedCallAdmission::Run { fresh: true }));
+    let mut outcome = match activation {
+        Ok(BlockedCallAdmission::Parked(generation)) => {
+            // The sleeper is already the blocked call. Report its generation
+            // again and do not run the syscall: a second read or write would
+            // race it, and a second park would be a second sleeper.
+            crate::wait_park::note_parked_result(generation);
+            ChannelDispatchOutcome::narrow(
+                -(wasm_posix_shared::wait_completion_wire::PARKED_ERRNO as i32),
+            )
+        }
+        Err(error) => ChannelDispatchOutcome::narrow(-(error as i32)),
+        Ok(BlockedCallAdmission::Run { .. }) => match fence_channel_storage(syscall_nr, &args) {
+            Err(error) => ChannelDispatchOutcome::narrow(-(error as i32)),
+            Ok(()) => {
+                if GUEST_IO {
+                    channel_guest_io(syscall_nr, &args)
+                } else {
+                    dispatch_channel_result(syscall_nr, &args, scratch_region)
+                }
+            }
+        },
     };
     // A blocking transfer on a kernel pipe that would block parks here, after
     // the first attempt ran on the host-staged buffer (the hot path is
-    // unchanged); see `park_blocked_transfer`.
+    // unchanged); see `park_blocked_transfer`. A continued call already has
+    // its park or its host retry.
     if has_task_binding
         && !GUEST_IO
-        && retry_token == 0
+        && fresh_attempt
         && outcome.channel_errno == Errno::EAGAIN as u32
         && matches!(
             syscall_nr,
@@ -10935,8 +10986,16 @@ fn execute_transfer_io_for_task(
         let proc = table.current_process().ok_or(Errno::ESRCH)?;
         proc.blocked_retries.begin_dispatch(tid)?;
         if retry_token == 0 {
+            // Stop and continue re-enter this transfer with no token. The
+            // binding is the blocked call, so continue it. A different
+            // operation is still busy. This export cannot re-report a kernel
+            // park; running beside that sleeper would race it.
             let result = if proc.blocked_retries.has_binding_for_tid(tid) {
-                Err(Errno::EBUSY)
+                match resume_blocked_call(proc, tid, original_syscall) {
+                    Ok(BlockedCallAdmission::Run { .. }) => Ok(()),
+                    Ok(BlockedCallAdmission::Parked(_)) => Err(Errno::EBUSY),
+                    Err(error) => Err(error),
+                }
             } else {
                 Ok(())
             };
@@ -18674,8 +18733,19 @@ pub extern "C" fn kernel_drain_wakeup_events(
             settle_epoll_waits(now);
         }
     }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if crate::wait_park::settle(table) {
+    // A default-action stop applied here does not complete the parked call.
+    // It does change the child's waitable state, which the pass above could
+    // not yet see, so parked waitpid(WUNTRACED) is re-polled before the host
+    // reads this batch.
+    let mut decided = {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        crate::wait_park::settle(table)
+    };
+    settle_child_waits();
+    if !decided && crate::wait_park::with(|parks| parks.pending_completions() != 0) {
+        decided = true;
+    }
+    if decided {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
@@ -18761,15 +18831,25 @@ pub extern "C" fn kernel_drain_wait_completions(
     if let Some(now) = now {
         settle_epoll_waits(now);
     }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let stops = {
+        let table = unsafe { &*PROCESS_TABLE.0.get() };
+        crate::wait_park::with(|parks| {
+            if let Some(now) = now {
+                for (pid, tid, ns) in parks.expire(now) {
+                    crate::image_build_determinism::credit_task_wait(pid, tid, ns);
+                }
+            }
+            parks.sweep_signals(table)
+        })
+    };
+    {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        crate::wait_park::apply_parked_stops(table, &stops);
+    }
+    // The stop is a child-state change the earlier wait pass could not see.
+    settle_child_waits();
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     let drained = crate::wait_park::with(|parks| {
-        if let Some(now) = now {
-            for (pid, tid, ns) in parks.expire(now) {
-                crate::image_build_determinism::credit_task_wait(pid, tid, ns);
-            }
-        }
-        parks.sweep_signals(table);
         // Nothing decided: no record to write and no pin to release.
         if parks.pending_completions() == 0 {
             return 0;
@@ -18846,8 +18926,15 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
 /// as before.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_wait_park_followup() -> i64 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if crate::wait_park::settle(table) {
+    let decided = {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        crate::wait_park::settle(table)
+    };
+    // A default stop applied by settle leaves the parked call in place and
+    // records a child-state change. Re-poll so a parent blocked in
+    // waitpid(WUNTRACED) is decided before the host asks.
+    settle_child_waits();
+    if decided || crate::wait_park::with(|parks| parks.pending_completions() != 0) {
         return -2;
     }
     match kernel_wait_next_timeout_ns() {

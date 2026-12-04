@@ -246,3 +246,81 @@ test("PTY Ctrl-Z stops a foreground kernel sleep; fg resumes it and kill ends it
   expect(result.interruptMs).toBeLessThan(1_000);
   expect(result.diagnostics).toEqual([]);
 });
+
+test("PTY Ctrl-Z and fg leave a blocked pipe read inside cat", async ({ page, baseURL }) => {
+  test.setTimeout(180_000);
+  const image = KandeloImageFs.create();
+  image.mkdir("/bin", 0o755);
+  image.mkdir("/tmp", 0o1777);
+  const coreutils = readFileSync(resolveBinary("programs/coreutils.wasm"));
+  image.writeFile("/bin/bash", readFileSync(resolveBinary("programs/bash.wasm")), 0o755);
+  image.writeFile("/bin/sleep", coreutils, 0o755);
+  image.writeFile("/bin/cat", coreutils, 0o755);
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  const result = await page.evaluate(async ({ moduleUrl, imageBytes, sleepCalls }) => {
+    const { BrowserKernel } = await import(/* @vite-ignore */ moduleUrl);
+    let output = "";
+    let transcript = "";
+    let sleepingPid: number | undefined;
+    const diagnostics: string[] = [];
+    const kernel = new BrowserKernel({
+      onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
+    });
+    const waitUntil = async (condition: () => boolean, timeout = 20_000) => {
+      const deadline = performance.now() + timeout;
+      while (!condition()) {
+        if (performance.now() >= deadline) throw new Error(`PTY pipe wait timed out: ${transcript}`);
+        await new Promise((done) => setTimeout(done, 10));
+      }
+    };
+    const write = (text: string | number) => kernel.ptyWrite(
+      shellPid,
+      typeof text === "number" ? new Uint8Array([text]) : new TextEncoder().encode(text),
+    );
+    let shellPid = 0;
+    try {
+      await kernel.initFromImage({ vfsImage: new Uint8Array(imageBytes) });
+      const unsubscribe = kernel.subscribeSyscalls((event: { nr: number; pid: number }) => {
+        if (sleepCalls.includes(event.nr)) sleepingPid = event.pid;
+      });
+      const shell = await kernel.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
+        pty: true,
+        env: ["PATH=/bin", "HOME=/", "PS1=PIPE_PROMPT> ", "TERM=dumb"],
+      });
+      shellPid = shell.pid;
+      kernel.onPtyOutput(shell.pid, (data: Uint8Array) => {
+        const text = new TextDecoder().decode(data);
+        output += text;
+        transcript += text;
+      });
+      await waitUntil(() => output.includes("PIPE_PROMPT> "));
+      output = "";
+      sleepingPid = undefined;
+      write("/bin/sleep 4 | /bin/cat\n");
+      await waitUntil(() => sleepingPid !== undefined);
+      await new Promise((done) => setTimeout(done, 200));
+      write(0x1a);
+      await waitUntil(() => /Stopped[\s\S]*PIPE_PROMPT> /.test(output));
+      output = "";
+      write("fg\n");
+      await waitUntil(() => output.includes("PIPE_PROMPT> "), 15_000);
+      output = "";
+      write("printf 'PIPE_STATUS:%s\\n' \"$?\"\n");
+      await waitUntil(() => output.includes("PIPE_STATUS:"));
+      write("exit\n");
+      await shell.exit;
+      unsubscribe();
+      return { transcript, status: output, diagnostics };
+    } finally {
+      await kernel.destroy();
+    }
+  }, {
+    moduleUrl: new URL(`/@fs/${resolve(import.meta.dirname, "../../../host/src/browser-kernel-host.ts")}`, baseURL).href,
+    imageBytes: Array.from(await image.saveImage()),
+    sleepCalls: [ABI_SYSCALLS.Nanosleep, ABI_SYSCALLS.ClockNanosleep],
+  });
+  expect(result.transcript, result.transcript).toContain("Stopped");
+  expect(result.transcript, result.transcript).not.toContain("Resource busy");
+  expect(result.status, result.transcript).toContain("PIPE_STATUS:0");
+  expect(result.diagnostics).toEqual([]);
+});
