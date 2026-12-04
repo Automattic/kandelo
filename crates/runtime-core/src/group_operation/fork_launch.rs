@@ -3271,4 +3271,8 @@ mod tests {
         assert_eq!(transferred.flags & flags::DELIVER, 0);
         assert!(f.process.table.get(f.child.pid).is_some());
     }
+    mod copy_out {
+        use super::*;
+        include!("fork_launch_copy_out_tests.rs");
+    }
 }

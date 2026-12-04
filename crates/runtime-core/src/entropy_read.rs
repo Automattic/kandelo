@@ -129,8 +129,9 @@ impl EntropyRead {
                 let Some(address) = entry.base.checked_add(self.offset as u64) else {
                     return self.finish(Errno::EFAULT);
                 };
-                if host.proc_write_bytes(proc.pid as i32, address, &window[copied..copied + length]) < 0 {
-                    return self.finish(Errno::EFAULT);
+                let written = host.proc_write_bytes(proc.pid as i32, address, &window[copied..copied + length]);
+                if written < 0 {
+                    return self.finish(crate::copy_out::copy_out_error(written));
                 }
                 self.offset += length;
                 copied += length;

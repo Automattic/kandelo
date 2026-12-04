@@ -151,8 +151,9 @@ impl Request {
                     record[..4].copy_from_slice(&flags.to_le_bytes());
                     record[8..16].copy_from_slice(&data.to_le_bytes());
                 }
-                if host.proc_write_bytes(proc.pid as i32, address, output) < 0 {
-                    return Err(Errno::EFAULT);
+                let written = host.proc_write_bytes(proc.pid as i32, address, output);
+                if written < 0 {
+                    return Err(crate::copy_out::copy_out_error(written));
                 }
                 address += output.len() as u64;
             }

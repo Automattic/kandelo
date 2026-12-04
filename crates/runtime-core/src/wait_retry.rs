@@ -255,8 +255,11 @@ fn transfer_once(
             // recv, or recvfrom with no address: the same call.
             crate::syscalls::sys_recv(proc, host, fd, &mut bytes, flags)?
         };
-        if n > 0 && host.proc_write_bytes(proc.pid as i32, buf, &bytes[..n]) < 0 {
-            return Err(Errno::EFAULT);
+        if n > 0 {
+            let written = host.proc_write_bytes(proc.pid as i32, buf, &bytes[..n]);
+            if written < 0 {
+                return Err(crate::copy_out::copy_out_error(written));
+            }
         }
         Ok(n as i32)
     } else {

@@ -144,8 +144,10 @@ pub fn write_guest_bytes_at_any_address(
     if bytes.is_empty() {
         return Ok(());
     }
-    if host.proc_write_bytes(pid, addr, bytes) < 0 {
-        return Err(Errno::EFAULT);
+    let written = host.proc_write_bytes(pid, addr, bytes);
+    if written < 0 {
+        // ENOMEM when a copy-on-write break found no free frame.
+        return Err(crate::copy_out::copy_out_error(written));
     }
     Ok(())
 }
