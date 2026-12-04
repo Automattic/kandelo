@@ -458,6 +458,59 @@ fn oes_texture_npot_lifts_es2_power_of_two_rules() {
 }
 
 #[test]
+fn oes_texture_npot_copy_and_cube_levels() {
+    // The other image paths GL_OES_texture_npot opens (Tasks 6b-8 review
+    // M1): glCopyTexImage2D at an NPOT level above 0 (the shared size
+    // check), and cube maps, whose faces stay square but may be NPOT.
+    let (mut g, _) = Gl::current_pbuffer(8, 8);
+    let name = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_2D, name);
+    rgba(&mut g, GL_TEXTURE_2D, 0, 6, 3);
+    super::texture::copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 1, GL_RGBA, 0, 0, 3, 1, 0);
+    assert_eq!(error(&mut g), GL_NO_ERROR, "copy into NPOT level 1");
+    super::texture::copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 2, GL_RGBA, 0, 0, 1, 1, 0);
+    assert_eq!(error(&mut g), GL_NO_ERROR, "copy into level 2");
+    let t = |g: &mut Gl| state(g, |s| s.bound_texture(GL_TEXTURE_2D).clone()).unwrap();
+    assert_eq!(t(&mut g).levels(0), [(6, 3), (3, 1), (1, 1)]);
+    assert!(t(&mut g).sampling_complete(), "copied NPOT chain with REPEAT and mipmaps");
+    // A copied level of the wrong size breaks the chain, as an upload does.
+    super::texture::copy_tex_image_2d(&mut g, GL_TEXTURE_2D, 1, GL_RGBA, 0, 0, 2, 1, 0);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    assert!(!t(&mut g).sampling_complete(), "level 1 the wrong size");
+
+    // Cube faces: NPOT levels upload, GenerateMipmap makes floor(size / 2^i)
+    // on every face, and a mipmapped NPOT cube with REPEAT is complete.
+    let cube = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_CUBE_MAP, cube);
+    let faces = (0..6).map(|i| GL_TEXTURE_CUBE_MAP_POSITIVE_X + i);
+    for face in faces.clone() {
+        image(&mut g, face, 0, GL_RGBA, 6, 6, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        image(&mut g, face, 1, GL_RGBA, 3, 3, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        assert_eq!(error(&mut g), GL_NO_ERROR, "face {face:#x}");
+    }
+    let c = |g: &mut Gl| state(g, |s| s.bound_texture(GL_TEXTURE_CUBE_MAP).clone()).unwrap();
+    assert!(!c(&mut g).sampling_complete(), "level 2 missing");
+    for face in faces.clone() {
+        image(&mut g, face, 2, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    assert!(c(&mut g).mipmap_cube_complete() && c(&mut g).sampling_complete(), "NPOT cube, all levels");
+    // A face still has to be square (§3.7.1), NPOT or not.
+    image(&mut g, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, GL_RGBA, 6, 5, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    assert_eq!(error(&mut g), GL_INVALID_VALUE, "a non-square face");
+    let fresh = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_CUBE_MAP, fresh);
+    for face in faces.clone() {
+        image(&mut g, face, 0, GL_RGBA, 5, 5, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    }
+    generate_mipmap_target(&mut g, GL_TEXTURE_CUBE_MAP);
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    for face in 0..6 {
+        assert_eq!(c(&mut g).levels(face), [(5, 5), (2, 2), (1, 1)], "face {face}");
+    }
+    assert!(c(&mut g).sampling_complete(), "generated NPOT cube");
+}
+
+#[test]
 fn tex_parameter_queries() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let get = |g: &mut Gl, target: GLenum, pname: GLenum| -> (Vec<i32>, Vec<f32>) {

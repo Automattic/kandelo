@@ -1387,6 +1387,47 @@ fn feedback_loop_draw_skipped_with_one_diagnostic() {
 }
 
 #[test]
+fn npot_textures_on_the_draw_path() {
+    // GL_OES_texture_npot on the draw path (Tasks 6b-8 review M1): a
+    // mipmapped NPOT texture with the initial REPEAT wraps is complete,
+    // so a draw binds its executor texture, not the black one ES 2.0
+    // alone required; and as a complete texture it is now seen as the
+    // color image of a feedback loop, which skips the draw.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let fs = "precision mediump float; uniform sampler2D s; void main() { gl_FragColor = texture2D(s, vec2(0.5)); }";
+    triangle_from(&mut g, POS_VS, fs);
+    let mut tex = 0;
+    unsafe { gen_textures(&mut g, 1, &mut tex) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, tex)).unwrap();
+    let (mut w, mut h, mut level) = (6, 3, 0);
+    loop {
+        unsafe { tex_image_2d(&mut g, GL_TEXTURE_2D, level, GL_RGBA as GLint, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, core::ptr::null()) };
+        assert_eq!(get_error(&mut g), GL_NO_ERROR, "level {level}");
+        if (w, h) == (1, 1) { break; }
+        (w, h, level) = ((w / 2).max(1), (h / 2).max(1), level + 1);
+    }
+    let exec = with_context(&mut g, |c, _| c.gl.bound_texture(GL_TEXTURE_2D).exec().unwrap()).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    assert!(sent.contains(&Command::TextureBind { unit: 0, target: GL_TEXTURE_2D, texture: exec }), "{sent:?}");
+    assert!(sent.iter().any(|c| matches!(c, Command::Draw { .. })), "{sent:?}");
+
+    let mut fbo = 0;
+    unsafe { gen_framebuffers(&mut g, 1, &mut fbo) };
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    super::framebuffer::framebuffer_texture_2d(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let sent = sent_since(&mut g, from);
+    assert!(!sent.iter().any(|c| matches!(c, Command::Draw { .. })), "{sent:?}");
+    assert!(diags().iter().any(|d| d.contains("a feedback loop")), "{:?}", diags());
+}
+
+#[test]
 fn client_arrays_are_not_range_checked_against_buffers() {
     // Review focus 1 checks buffer arrays only: a client array is the
     // application's promise (§2.8). An indexed draw over a client array
