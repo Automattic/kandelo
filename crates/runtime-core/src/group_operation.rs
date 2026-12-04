@@ -972,12 +972,12 @@ impl ProcessTable {
                 }
                 Phase::ForkCopy => {
                     let child = operation.child.ok_or(Errno::EIO)?;
-                    match self.memory_groups().prepare_storage_fork(
-                        receipt,
-                        child,
-                        operation.epoch.ok_or(Errno::EIO)?,
-                        host,
-                    ) {
+                    let epoch = operation.epoch.ok_or(Errno::EIO)?;
+                    let prepared = self.group_fork_channels(receipt).and_then(|channels| {
+                        self.memory_groups()
+                            .prepare_storage_fork(receipt, child, epoch, &channels, host)
+                    });
+                    match prepared {
                         Ok(descriptor) => {
                             let (store, parent) = self.memory_groups().storage_owner(receipt)?;
                             let child_admission = store.resolve(child)?;
