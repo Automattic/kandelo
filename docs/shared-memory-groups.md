@@ -529,7 +529,8 @@ pool still charges. Control pages, scratch, pool high-water, `maximum_pages`,
 and group-wide `allocatedPages` are not this number.
 
 A live ordinary process has no page table of guest frames. Its `VmRSS` line
-is the literal `unavailable`. Its `VmSize` line stays the historical `0 kB`
+is `0 kB`. That zero is the count of resident guest frames, so it is not the
+linear reservation. Its `VmSize` line stays the historical `0 kB`
 placeholder; that placeholder is not an extent. A zombie whose grouped image
 is already gone reports `VmRSS` and `VmSize` as `0 kB`. While the image still
 exists, including after exit and before retirement, the report is that table.
@@ -538,13 +539,13 @@ publication was in progress. `EIO` means the pool or a page-table entry was
 not something the image could own. Neither becomes a zero.
 
 `/proc/<pid>/stat` `vsize`/`rss` and `ru_maxrss` stay the historical zeros.
-That fixed record cannot represent `unavailable`, so it is not this
-measurement. The guest manual page `proc(5)` states the same contract. Peak resident memory is not tracked. The embedding host's
+That fixed record is not this measurement. The guest manual page `proc(5)` states the same contract. Peak resident memory is not tracked. The embedding host's
 process RSS is a different quantity. Reading another process uses the same
 procfs visibility rules as the other `/proc/<pid>` files. No new syscall or
 host-adapter import carries this value. `uv_resident_set_memory` reads the
-calling process's `VmRSS` line. `unavailable` stays `UV_ENOSYS` and does not
-become the linear reservation. `N kB` is returned as `N * 1024` bytes. Peak
+calling process's `VmRSS` line. `0 kB` is 0 bytes. The literal `unavailable`
+stays `UV_ENOSYS` and does not become the linear reservation. `N kB` is
+returned as `N * 1024` bytes. Peak
 RSS remains `uv_getrusage`'s unsupported `ru_maxrss`, not this measurement.
 
 ## SDK contract checks

@@ -604,6 +604,8 @@ impl TmpfsState {
     /// Every intermediate component must be an existing directory.
     fn walk(&self, mut cur: u32, components: &[&[u8]]) -> Result<u32, Errno> {
         for comp in components {
+            #[cfg(test)]
+            WALK_LOOKUPS.with(|count| count.set(count.get() + 1));
             let inode = self.get(cur).ok_or(Errno::ENOENT)?;
             match &inode.kind {
                 InodeKind::Dir(entries) => {
@@ -636,6 +638,13 @@ impl TmpfsState {
         };
         Ok((parent, Some(last), target))
     }
+}
+
+// Directory lookups this thread's tmpfs walks made: tests use it to check
+// that a path walk costs O(depth), not O(depth^2).
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static WALK_LOOKUPS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 struct TmpfsGlobal {
@@ -822,6 +831,34 @@ fn dir_handle_to_iter(handle: i64) -> Result<u32, Errno> {
 
 fn iter_to_dir_handle(idx: u32) -> i64 {
     -(TMPFS_DIR_HANDLE_BASE + idx as i64)
+}
+
+/// Where a path walk stands in tmpfs: the directory it reached. Valid only
+/// for the path walk that produced it, which holds the kernel lock
+/// throughout, so no rename or removal can intervene.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TmpfsCursor {
+    mount: usize,
+    ino: u32,
+}
+
+/// lstat a canonical tmpfs path, and return where the walk stands. When
+/// `parent` is the cursor for the path's parent in the same mount, this is
+/// one directory lookup instead of a walk from the mount root.
+pub fn lstat_from(path: &[u8], parent: Option<TmpfsCursor>) -> Result<(WasmStat, TmpfsCursor), Errno> {
+    let (mount_idx, rel) = match_mount(path).ok_or(Errno::ENOENT)?;
+    let name = rel.rsplit(|&b| b == b'/').next().filter(|name| !name.is_empty());
+    TMPFS.with(|state| {
+        let idx = match (parent, name) {
+            (Some(parent), Some(name)) if parent.mount == mount_idx => state.walk(parent.ino, &[name])?,
+            _ => {
+                let root = state.mount_root(mount_idx);
+                state.walk(root, &split_components(rel))?
+            }
+        };
+        let stat = state.get(idx).ok_or(Errno::ENOENT)?.stat();
+        Ok((stat, TmpfsCursor { mount: mount_idx, ino: idx }))
+    })
 }
 
 /// lstat a canonical tmpfs path. The final component is not followed (the
