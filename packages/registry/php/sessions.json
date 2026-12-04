@@ -2,7 +2,7 @@
   "kind": "kandelo-package-sessions",
   "version": 1,
   "package": "php",
-  "packageVersion": "8.5.12",
+  "packageVersion": "8.5.13",
   "offers": [
     {
       "id": "server",

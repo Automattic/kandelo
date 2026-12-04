@@ -1,6 +1,6 @@
 kind = "program"
 name = "php-docs"
-version = "8.5.12"
+version = "8.5.13"
 kernel_abi = 55
 depends_on = []
 
@@ -9,8 +9,8 @@ depends_on = []
 # pages describe the release that built the installed binary;
 # tests/package-system/package-docs-source-parity.test.ts keeps them equal.
 [source]
-url = "https://www.php.net/distributions/php-8.5.12.tar.gz"
-sha256 = "81a0f450349e84b08eb43faa85f8a4c835684f3cc1c50471775d1317a046c525"
+url = "https://www.php.net/distributions/php-8.5.13.tar.gz"
+sha256 = "3aeb20a7e667e197929747f76047409196f91f0172357439319cba344df8b3e1"
 provider = "archive"
 
 [license]
