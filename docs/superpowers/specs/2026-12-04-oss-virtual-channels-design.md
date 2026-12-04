@@ -21,7 +21,43 @@ mixes the channels into the hardware stream. Kandelo now does the same.
 
 ## Measurements first: where does stutter come from?
 
-PLACEHOLDER: filled from `.context/vchan/measurements.md`.
+Users hear stutter under load. In the browser, PCM goes from a guest
+`write()` into the kernel's ring in kernel Memory, then a 2 ms relay timer in
+the kernel Worker (`BrowserPcmMirror`) copies it into a bounded buffer the
+AudioWorklet reads. Before designing, each worklet underrun was classified
+with measurement-only instrumentation: a **late relay** if the kernel ring
+held bytes the mirror had not copied yet at the underrun, a **late producer**
+if it held none. Every kernel entry was timed, so the kernel Worker's longest
+stall around each underrun is known too.
+
+The producer was ffplay playing a 20 s tone through SDL2's OSS backend
+(44.1 kHz mono S16, 93 ms buffer), in a partial `shell` image, on Chromium,
+Firefox and WebKit, idle and under four loads in the same computer:
+
+| load | Chromium | Firefox | WebKit | longest kernel entry before an underrun |
+|---|---|---|---|---|
+| idle | 1 (end of tone) | 2 | 1 | 2 ms |
+| fork loop | 1 | 1 | 1 | <1 ms |
+| CPU (`sha256sum` pipeline) | 1 | 1 | 1 | <1 ms |
+| file-heavy (`find /usr \| xargs cat`) | 8, 33 | 25, 23 | 33 | 190 ms – 1.6 s |
+| Freeciv started alongside | 4, 2 | 5, 4 | 3 | 195 – 290 ms |
+
+Under load, 106 of 117 underruns (91 %) were late producers; 11 were late
+relays. Each one sat behind a single kernel entry of 190 ms to 1.6 s: `read`
+over many `/usr` files, `getdents64` walking large directories, and process
+launch. During such an entry the kernel Worker can neither run the guest's
+`write()` nor relay, and the stall is longer than the producer's whole lead
+(46–93 ms), so the ring is simply empty. Fork-heavy and CPU-heavy loads kept
+relay gaps at about 5 ms and caused no underruns.
+
+**Placement decision.** Late producers dominate, so a dedicated audio Worker
+holding kernel Memory would relay a ring that the stalled kernel Worker
+cannot fill: it would not remove these underruns. The mixer therefore lives in
+runtime-core and runs in the kernel, like the rest of the PCM core. The
+follow-ups the data points to are recorded in
+[future improvements](../../future-improvements.md#bound-long-kernel-entries-that-starve-audio):
+bound or split those long kernel entries, and consider an OSS mmap fast path.
+A larger default lead cannot cover 0.2–1.6 s stalls at acceptable latency.
 
 ## Design
 
@@ -146,7 +182,8 @@ No SDL backend in the image uses them.
 
 ## Rejected
 
-- **A dedicated audio worker** — PLACEHOLDER (decided by the measurements).
+- **A dedicated audio worker.** The measurements above show it would not
+  remove the underruns users hear; it would add a Worker per machine.
 - **Mix only on clock progress (no eager commit).** It would cut every
   stream's stall tolerance to the floor, even a lone stream's.
 - **Each stream in its own device-format ring, summed in the AudioWorklet.**
