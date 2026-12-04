@@ -17,7 +17,9 @@
 #include "js/CharacterEncoding.h"
 #include "js/ColumnNumber.h"
 #include "js/Conversions.h"
+#include "js/ErrorReport.h"
 #include "js/Exception.h"
+#include "js/friend/ErrorMessages.h"
 #include "js/friend/WindowProxy.h"
 #include "js/Object.h"
 #include "js/PropertyAndElement.h"
@@ -33,6 +35,7 @@
 #include "vm/NativeObject.h"
 #include "vm/JSFunction.h"
 #include "js/GlobalObject.h"
+#include "vm/ErrorObject-inl.h"
 #include "vm/FrameIter.h"
 #include "vm/JSScript.h"
 #include "vm/SavedFrame.h"
@@ -605,9 +608,56 @@ JSObject* CaptureSourceFiles(JSContext* cx) {
   }
   return files;
 }
+bool ThrowNodeStackOverflow(JSContext* cx, JS::Handle<js::ErrorObject*> error,
+                            JS::HandleObject stack, const JSErrorReport& original) {
+  // The engine is still constructing the exception. Returning with a pending
+  // replacement lets it apply OverRecursed status before any JS catch observes
+  // the error. Preserve its diagnostic identity and the captured stack.
+  static constexpr char message[] = "Maximum call stack size exceeded";
+  JSErrorReport report;
+  report.initBorrowedMessage(message);
+  report.filename = original.filename;
+  report.sourceId = original.sourceId;
+  report.lineno = original.lineno;
+  report.column = original.column;
+  report.errorNumber = original.errorNumber;
+  report.errorMessageName = original.errorMessageName;
+  report.exnType = JSEXN_RANGEERR;
+  report.isMuted = original.isMuted;
+  if (original.linebuf()) {
+    report.initBorrowedLinebuf(original.linebuf(), original.linebufLength(),
+                               original.tokenOffset());
+  }
+
+  JS::RootedString text(cx, JS_NewStringCopyZ(cx, message));
+  if (!text) return false;
+  JS::RootedString file(cx, error->fileName(cx));
+  auto owned = js::CopyErrorReport(cx, &report);
+  if (!owned) return false;
+  if (original.notes) {
+    owned->notes = original.notes->copy(cx);
+    if (!owned->notes) return false;
+  }
+  JS::Rooted<js::ErrorObject*> replacement(cx, js::ErrorObject::create(
+      cx, JSEXN_RANGEERR, stack, file, error->sourceId(), error->lineNumber(),
+      error->columnNumber(), std::move(owned), text, JS::NothingHandleValue));
+  if (!replacement) return false;
+  JS::RootedValue value(cx, JS::ObjectValue(*replacement));
+  JS::SetPendingExceptionStack(cx, JS::ExceptionStack(cx, value, stack));
+  return false;
+}
+
 bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack, bool* handled) {
   JS::RootedObject state(cx, State(cx));
   if (!state) return !JS_IsExceptionPending(cx);
+  if (cx->generatingError && !JS_IsExceptionPending(cx) && target->is<js::ErrorObject>()) {
+    JS::Rooted<js::ErrorObject*> error(cx, &target->as<js::ErrorObject>());
+    const auto* report = error->getErrorReport();
+    if (error->type() == JSEXN_INTERNALERR && report &&
+        report->errorNumber == JSMSG_OVER_RECURSED) {
+      return ThrowNodeStackOverflow(cx, error, stack, *report);
+    }
+  }
   *handled = true;
   if (js::IsProxy(target)) {
     return Throw(cx, JSEXN_TYPEERR, nullptr, "Error stack capture does not accept Proxy targets");
