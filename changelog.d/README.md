@@ -38,6 +38,7 @@ Pasting several lines into the terminal preserves their line breaks.
 ```
 
 Categories are defined in [towncrier.toml](../towncrier.toml): `ui`, `agentic`,
-`ports`, `correctness`, `completeness`, `features`, and `breaking`.
+`ports`, `correctness`, `performance`, `completeness`, `features`, and
+`breaking`.
 See [the changelog workflow](../docs/changelog.md) for category boundaries,
 validation, dated updates, and publishing.

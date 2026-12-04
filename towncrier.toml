@@ -4,7 +4,9 @@ directory = "changelog.d"
 filename = "CHANGELOG.md"
 title_format = "## {version}"
 issue_format = "[#{issue}](https://github.com/Automattic/kandelo/pull/{issue})"
-wrap = true
+# Fragments arrive already wrapped. Rewrapping splits long link URLs,
+# and a Markdown link destination cannot span lines.
+wrap = false
 
 [[tool.towncrier.type]]
 directory = "breaking"
@@ -25,6 +27,10 @@ name = "Ports & Packages"
 [[tool.towncrier.type]]
 directory = "correctness"
 name = "Correctness"
+
+[[tool.towncrier.type]]
+directory = "performance"
+name = "Performance"
 
 [[tool.towncrier.type]]
 directory = "completeness"

@@ -65,18 +65,22 @@ class ChangelogTest(unittest.TestCase):
         return self.repo / "changelog/updates/2026.11.09.md"
 
     def test_real_renderer_categories_preview_and_versions(self):
-        for category in ("ui", "agentic", "ports", "correctness", "completeness", "features", "breaking"):
+        for category in ("ui", "agentic", "ports", "correctness", "performance", "completeness", "features", "breaking"):
             self.fragment(f"+sample-{category}.{category}", f"Outcome for {category}.")
         self.fragment("123.ui", "Preserve **Markdown** and PR links.")
+        long_link = "https://github.com/Automattic/kandelo/blob/main/docs/architecture.md#compiled-module-sharing"
+        self.fragment("+long-link.features", f"An entry whose reference link\nends a line.\n[Read more about it]({long_link}).")
         source = self.commit("Browser: Describe several independent outcomes")
         before = self.git("status", "--porcelain")
         preview = self.run_cli("prepare", "--date", "2026-11-09", "--preview").stdout
         self.assertEqual(self.git("status", "--porcelain"), before)
-        self.assertEqual(len(list((self.repo / "changelog.d").iterdir())), 8)
+        self.assertEqual(len(list((self.repo / "changelog.d").iterdir())), 10)
         self.assertIn("Program ABI **17** · Kernel/host **9**", preview)
         self.assertLess(preview.index("Breaking Changes & Migration"), preview.index("User Interface"))
         self.assertIn("https://github.com/Automattic/kandelo/pull/123", preview)
         self.assertIn("**Markdown**", preview)
+        # A Markdown link destination cannot span lines.
+        self.assertIn(f"]({long_link})", preview)
         self.assertNotIn("#sample", preview)
         (self.repo / "unrelated-untracked.txt").write_text("keep me")
         self.run_cli("prepare", "--date", "2026-11-09")

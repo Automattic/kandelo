@@ -26,6 +26,7 @@ Pasting several lines into the terminal preserves their line breaks.
 | `agentic` | Agent and automation capabilities; say whether these serve users or contributors |
 | `ports` | Newly available software, upstream upgrades, package improvements |
 | `correctness` | Existing behavior now produces the correct result |
+| `performance` | Existing behavior takes less time, memory, or space |
 | `completeness` | Missing or partial POSIX interfaces implemented more fully |
 | `features` | New capabilities beyond the existing supported surface |
 | `breaking` | Breaking changes, removals, and migration instructions; first detailed category |
@@ -33,7 +34,9 @@ Pasting several lines into the terminal preserves their line breaks.
 Choose one primary category per outcome; distinct outcomes may have separate
 fragments. Fixing an existing `waitpid` result is correctness; implementing a
 previously unsupported POSIX interface is completeness. Do not turn an
-unmeasured optimization into a performance claim.
+unmeasured optimization into a performance claim. A `performance` entry
+names the measured or tested scope, such as the engines, programs, or
+operation counts behind it.
 
 ## Write about what people can do
 
