@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { learnPixelTemplate, type WindowRaster, type PixelTemplate } from './pixel-template.js';
@@ -24,13 +24,8 @@ const workerSource = `let gl,program,location;onmessage=e=>{try{const m=e.data;i
 
 let assertions = 0;
 for (const engine of ['chromium', 'firefox', 'webkit'] as const) {
-  // Match the browser gate's macOS test-profile isolation. This is test
-  // launcher setup, as documented in apps/browser-demos/playwright.config.ts.
-  const profile = engine === 'firefox' && process.platform === 'darwin'
-    ? mkdtempSync(join(out, 'firefox-home-')) : undefined;
   const browser = await pw[engine].launch({ headless: true,
-    ...(engine === 'chromium' ? { channel: 'chromium' } : {}),
-    ...(profile ? { env: { ...process.env, CFFIXED_USER_HOME: profile } } : {}) });
+    ...(engine === 'chromium' ? { channel: 'chromium' } : {}) });
   try {
     for (const mode of ['dom', 'offscreen']) {
       const dir = join(out, engine, mode);
