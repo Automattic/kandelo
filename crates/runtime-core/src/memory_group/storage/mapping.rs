@@ -413,8 +413,17 @@ impl Storage {
             return Err(Errno::ESRCH);
         }
         let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
+        // Only this image drops its own share, so every count it is about to
+        // drop is still at least one. A zero count is corruption, refused
+        // before the change commits a frame, an object or a count.
+        let corrupt = pending.dropped.iter().any(|frame| self.cow_shares[*frame as usize] == 0);
         memory.atomic_store(root + layout::ROOT_GROW_LOCK, 0)?;
         memory.atomic_notify(root + layout::ROOT_GROW_LOCK, 1)?;
+        if corrupt {
+            self.poisoned = true;
+            image.mapping.as_mut().unwrap().holds_root_lock = false;
+            return Err(Errno::EIO);
+        }
         let pending = image.mapping.take().unwrap();
         image.payload.extend_from_slice(&pending.allocated);
         if let Some(hold) = pending.object {
@@ -425,12 +434,7 @@ impl Storage {
         // last one takes the frame on its own next write. A frame this image
         // was the last sharer of joins its removed pages: reclaim returns it
         // to the pool once no native or queued wait observes it, as it does
-        // any other unmapped private frame. Only this image drops its own
-        // share, so every count here is still at least one.
-        if pending.dropped.iter().any(|frame| self.cow_shares[*frame as usize] == 0) {
-            self.poisoned = true;
-            return Err(Errno::EIO);
-        }
+        // any other unmapped private frame.
         let image = self.images.get_mut(&key).unwrap();
         for frame in pending.dropped.iter().copied() {
             let sharers = &mut self.cow_shares[frame as usize];
@@ -1482,6 +1486,36 @@ mod tests {
         });
         assert_eq!(entry(&storage, &memory, child, 9), 0);
         assert_eq!([storage.cow_shares[two as usize], storage.cow_shares[three as usize]], [2, 1]);
+    }
+
+    #[test]
+    fn a_corrupt_dropped_share_fails_finish_before_any_commit() {
+        use super::super::lifecycle_tests::entry;
+        let (_groups, mut storage, mut memory, _parent, child) = forked();
+        let root = storage.descriptor(child).unwrap().root;
+        let frame = entry(&storage, &memory, child, 2) >> 16;
+        let epoch = pause(&mut storage, &mut memory, child);
+        let replace = description(child, 1, Effect::Map {
+            addr: 2 * PAGE as usize,
+            len: PAGE as usize,
+            prot: 3,
+            flags: wasm_posix_shared::mmap::MAP_PRIVATE
+                | wasm_posix_shared::mmap::MAP_ANONYMOUS
+                | wasm_posix_shared::mmap::MAP_FIXED,
+        });
+        storage.stage_mapping(&mut memory, child, epoch, replace, None).unwrap();
+        storage.publish_mapping(&mut memory, child, 1).unwrap();
+        let fresh = entry(&storage, &memory, child, 2) >> 16;
+        let key = storage.owned(child).unwrap().image;
+        // Only this image drops its own share, so a zero count here is
+        // corruption, found before the change commits anything.
+        storage.cow_shares[frame as usize] = 0;
+        assert_eq!(storage.finish_mapping(&mut memory, child, 1), Err(Errno::EIO));
+        assert!(storage.poisoned);
+        let image = storage.images.get(&key).unwrap();
+        assert!(image.mapping.as_ref().is_some_and(|pending| !pending.holds_root_lock));
+        assert!(!image.payload.contains(&fresh));
+        assert_eq!(memory.atomic_load(root + layout::ROOT_GROW_LOCK), Ok(0));
     }
 
     #[test]
