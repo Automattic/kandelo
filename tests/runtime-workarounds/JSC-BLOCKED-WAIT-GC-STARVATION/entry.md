@@ -62,6 +62,16 @@ glue's wait loop is more complex. The import's declaration in
 `crates/shared/src/lib.rs` (`HEAP_SAFEPOINT_PROCESS_IMPORT`) is a further
 site; it is described by the ABI version comment there but carries no tag.
 
+Constraint: the glue keeps the host's answer in a local while the request is
+pending, and writes the image-wide `heap_safepoint_bound_ns` only after it
+resets the channel to IDLE. Between the PENDING publication and the IDLE
+reset, the guest may store to no page but its channel. A grouped fork can
+leave any other private page copy-on-write, and breaking that alias needs
+request 607 on the same, still-busy channel. A store there failed grouped
+fork whenever a blocked thread's first timeout came after the fork (V8), or
+on any timeout (JSC). `host/test/channel-syscall-pending-window.test.ts`
+checks the linked glue for stores in that window.
+
 ## Evidence
 
 All on Playwright WebKit webkit-2359 (reported as `26.6`), macOS 27.0.1.
