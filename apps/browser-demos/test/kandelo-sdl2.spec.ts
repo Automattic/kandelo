@@ -430,19 +430,31 @@ test("shader presets switch while the playground's audio plays", async ({ page }
   };
   const within = (set: number[][]) => distance(mean(set.filter((_, i) => i % 2 === 0)), mean(set.filter((_, i) => i % 2 === 1)));
   const across = (a: number[][], b: number[][]) => distance(mean(a), mean(b));
-  // Perturbation (KANDELO_SDL2_PERTURB_SAME_PRESET=1): the second switch
-  // reloads the current preset through the chooser (Ctrl+Shift+L, Enter),
-  // which logs a load and recompiles but draws the same shader. The case
-  // must then fail at that switch.
-  const samePreset = process.env.KANDELO_SDL2_PERTURB_SAME_PRESET === "1";
+  // Perturbation (KANDELO_SDL2_PERTURB_SAME_PRESET=<index>, 1 or 2): that
+  // switch reloads the current preset through the chooser (Ctrl+Shift+L,
+  // Enter), which logs a load and recompiles but draws the same shader.
+  // The case must then fail at that switch. Index 2 reloads plasma, whose
+  // palette cycles (9c review M8): the case must not take the cycling for
+  // a switch.
+  const samePresetIndex = Number(process.env.KANDELO_SDL2_PERTURB_SAME_PRESET ?? "-1");
   await canvas.focus();
   let previous = await frames();
   let current = "";
-  const switches: { preset: string; baselines: number[]; difference: number }[] = [];
+  const switches: { preset: string; baselines: number[]; drift: number; gapMs: number; difference: number }[] = [];
+  // The time from a key press to the new preset's first sampled frame. A
+  // preset that changes on its own (plasma cycles its palette) drifts over
+  // that time, so each switch is compared against the current preset's
+  // own drift over at least as long: two sets of its frames that far apart.
+  const gapMs = 4_000;
   // The image presets, in name order after the startup preset.
   const imageNames = ["audio_bars", "plasma", "tunnelwisp"];
   for (const [index, name] of imageNames.entries()) {
-    const reload = samePreset && index === 1;
+    const reload = index === samePresetIndex;
+    const before = previous;
+    await page.waitForTimeout(gapMs);
+    previous = await frames();
+    const drift = across(before, previous);
+    const pressed = Date.now();
     if (reload) {
       await page.keyboard.press("Control+Shift+KeyL");
       await page.keyboard.press("Enter");
@@ -451,14 +463,18 @@ test("shader presets switch while the playground's audio plays", async ({ page }
     }
     const loaded = reload ? current : name;
     await awaitLog(["sdl2: editor recompile (real_failure=0)", `sdl2: preset load=${loaded}.frag`]);
+    const gap = Date.now() - pressed;
     const next = await frames();
     const baselines = [within(previous), within(next)];
     const difference = across(previous, next);
-    switches.push({ preset: loaded, baselines, difference });
+    switches.push({ preset: loaded, baselines, drift, gapMs: gap, difference });
     console.log(`sdl2 preset switch: ${JSON.stringify(switches.at(-1))}`);
     // Plasma cycles its palette (a baseline of 0.31 measured), so the margin
-    // is added to the baseline rather than multiplying it.
-    expect(difference, JSON.stringify(switches)).toBeGreaterThan(Math.max(...baselines) + 0.15);
+    // is added to the baseline rather than multiplying it; and the drift
+    // must have been measured over a gap at least as long as the switch's
+    // (both are measured between the centres of two 1.2 s sets).
+    expect(gap, `the switch took longer than its drift window: ${JSON.stringify(switches)}`).toBeLessThanOrEqual(gapMs);
+    expect(difference, JSON.stringify(switches)).toBeGreaterThan(Math.max(...baselines, drift) + 0.15);
     previous = next;
     current = loaded;
   }

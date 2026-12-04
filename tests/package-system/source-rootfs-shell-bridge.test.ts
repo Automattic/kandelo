@@ -447,6 +447,23 @@ function pageTerminalRequest(root: string, script: string, args: string[]): unkn
 }
 
 describe("canonical source-rootfs shell", () => {
+  // WHY a warm-up with its own deadline: the first image a run builds
+  // resolves real package artifacts through the binary resolver, and after
+  // the xtask binary is rebuilt that first resolution spent 50-60 s
+  // (measured after a touch of an xtask source; the next took 0.6 s). A
+  // touch changes no content digest, so nothing is re-keyed or rebuilt: the
+  // time is resolver freshness work whose cause is not yet attributed (Task
+  // 9's per-package side-module input digests, which walk cargo source
+  // closures, are the first suspect). Paying it here, once, lets every case
+  // keep the 5 s default whatever the file order or a -t filter selects, so
+  // a 60-fold slowdown in any case still fails (9c review M8).
+  beforeAll(async () => {
+    const root = tempRoot();
+    const paths = fixturePaths(root);
+    await writeRootfs(paths.rootfsPath);
+    await buildSourceRootfsShellImage({ ...paths, outFile: join(root, "warm-up.vfs.zst"), sourceDateEpoch: "0" });
+  }, 300_000);
+
   it("classifies only the exact package-rootfs composition marker", () => {
     const sourceMetadata = {
       version: 1 as const,
@@ -644,19 +661,7 @@ describe("canonical source-rootfs shell", () => {
   //
   // The expectation is derived from `registerShellProfileScripts`, not from a
   // hand-written list, so a script added there is required here automatically.
-  // WHY this case alone has a long deadline: it is the first case, in file
-  // order, that builds an image, so it resolves real package artifacts
-  // through the binary resolver first. After the xtask binary is rebuilt,
-  // that first resolution spent 50-60 s (measured after a touch of an xtask
-  // source; the next resolution took 0.6 s). A touch changes no content
-  // digest, so nothing is re-keyed or rebuilt: the time is resolver
-  // freshness work whose cause is not yet attributed (Task 9 added per-package
-  // side-module input digests, which walk cargo source closures: the first
-  // suspect). The 5 s default failed here in slice 7 Tasks 9 and 9b. Every
-  // later case keeps the default, so a 60-fold slowdown there still fails.
-  // A filtered run whose first image case is another one can pay the cost
-  // there.
-  it("ships every /etc/profile.d script in the built image", { timeout: 300_000 }, async () => {
+  it("ships every /etc/profile.d script in the built image", async () => {
     const root = tempRoot();
     const paths = fixturePaths(root);
     await writeRootfs(paths.rootfsPath);
