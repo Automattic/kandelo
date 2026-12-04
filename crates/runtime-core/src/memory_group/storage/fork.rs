@@ -187,7 +187,7 @@ impl Storage {
             }
             // Infallible from here.
             self.images.get_mut(&key).unwrap().payload.push(target);
-            self.cow_shares[frame as usize] = sharers - 1;
+            self.cow_shares.set(frame as usize, sharers - 1);
             Ok(target * PAGE + address % PAGE)
         })();
         // Like growth: corruption, or a root lock that cannot be released,
@@ -207,6 +207,10 @@ impl Storage {
     /// rights or past the extent are left alone: the write itself faults on
     /// them, as it always has.
     ///
+    /// A group with no frame in copy-on-write custody has no marked entry,
+    /// so the range needs no walk: every copy-out into a group that never
+    /// forked, or whose aliases are all broken, costs one counter test.
+    ///
     /// Like `write_execution_word`, this is a kernel-side write and takes no
     /// pause gate. A break while the image is paused for fork is consistent:
     /// the parent takes a new frame or the frame from custody, the count
@@ -215,7 +219,8 @@ impl Storage {
     pub(crate) fn break_copy_on_write_range(&mut self, memory: &mut impl PhysicalMemory,
         admission: GroupAdmission, address: u64, length: u64,
     ) -> Result<(), Errno> {
-        if length == 0 {
+        self.owned(admission)?;
+        if length == 0 || self.cow_shares.frames() == 0 {
             return Ok(());
         }
         let end = address.checked_add(length).ok_or(Errno::EFAULT)?;
@@ -660,8 +665,8 @@ impl Storage {
                 .retain(|page| frames[*page as usize] & ALIASED == 0);
             for (frame, flags) in frames.iter().enumerate() {
                 if flags & ALIASED != 0 {
-                    let sharers = &mut self.cow_shares[frame];
-                    *sharers = if *sharers == 0 { 2 } else { *sharers + 1 };
+                    let sharers = self.cow_shares[frame];
+                    self.cow_shares.set(frame, if sharers == 0 { 2 } else { sharers + 1 });
                 }
             }
             Ok(receipt.serial)
@@ -908,12 +913,12 @@ impl ShareRelease {
             .map(|(frame, _)| *frame)
     }
 
-    fn commit(&self, cow_shares: &mut [u32]) {
+    fn commit(&self, cow_shares: &mut super::CowShares) {
         for (frame, share) in self.shares.iter().copied() {
-            cow_shares[frame as usize] = match share {
+            cow_shares.set(frame as usize, match share {
                 Share::Keep(sharers) => sharers,
                 Share::Free | Share::Restore => 0,
-            };
+            });
         }
     }
 }
@@ -1764,6 +1769,72 @@ mod tests {
         assert_eq!(pte(&memory, mine, 2) & COPY_ON_WRITE, COPY_ON_WRITE);
     }
 
+    /// The custody counter against a recount of every nonzero count.
+    fn custody_frames(storage: &Storage) -> u32 {
+        let counted = storage.cow_shares.iter().filter(|sharers| **sharers != 0).count() as u32;
+        assert_eq!(storage.cow_shares.frames(), counted);
+        counted
+    }
+
+    #[test]
+    fn a_copy_out_into_a_group_with_no_custody_reads_no_page_table() {
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
+        let root = table(&storage, parent);
+        assert_eq!(custody_frames(&storage), 0);
+        memory.watch_loads(root);
+        storage.break_copy_on_write_range(&mut memory, parent, 0, u64::from(4 * PAGE)).unwrap();
+        assert_eq!(memory.watched_loads(), 0);
+        // After a fork the same copy-out walks the range and breaks.
+        let _child = fork(&mut groups, &mut storage, &mut memory, parent, 101);
+        assert_ne!(custody_frames(&storage), 0);
+        memory.watch_loads(root);
+        storage.break_copy_on_write_range(&mut memory, parent, u64::from(2 * PAGE), 4).unwrap();
+        assert_ne!(memory.watched_loads(), 0);
+        assert_eq!(pte(&memory, root, 2) & COPY_ON_WRITE, 0);
+    }
+
+    #[test]
+    fn the_custody_counter_stays_exact_across_fork_break_drop_and_cancel() {
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
+        assert_eq!(custody_frames(&storage), 0);
+        // Fork aliases pages 2 and 3.
+        let child = fork(&mut groups, &mut storage, &mut memory, parent, 101);
+        assert_eq!(custody_frames(&storage), 2);
+        // A second fork adds a share to each frame, not a frame.
+        let second = fork(&mut groups, &mut storage, &mut memory, parent, 102);
+        assert_eq!(custody_frames(&storage), 2);
+        // A break with other sharers leaves the frame in custody.
+        storage.write_execution_word(&mut memory, child, 2 * PAGE, 1).unwrap();
+        assert_eq!(custody_frames(&storage), 2);
+        storage.write_execution_word(&mut memory, second, 2 * PAGE, 2).unwrap();
+        assert_eq!(custody_frames(&storage), 2);
+        // The sole sharer takes the frame out of custody.
+        storage.write_execution_word(&mut memory, parent, 2 * PAGE, 3).unwrap();
+        assert_eq!(custody_frames(&storage), 1);
+        // An unpublished child of a paused parent, cancelled: the frame it
+        // first aliased (the parent's private page 2) goes back.
+        let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
+        let unpublished = groups.prepare_image(parent.group(), 103, 1).unwrap();
+        storage
+            .prepare_private_fork(&mut memory, parent, epoch, unpublished, &[(parent.record(), 16)])
+            .unwrap();
+        assert_eq!(custody_frames(&storage), 2);
+        storage.cancel_unpublished(&mut memory, unpublished).unwrap();
+        assert_eq!(custody_frames(&storage), 1);
+        storage.resume_image(&mut memory, parent, epoch).unwrap();
+        // Page 3 is shared three ways. Two unmaps leave the last sharer
+        // holding it; that sharer's unmap frees it.
+        let unmap = Effect::Unmap { addr: 3 * PAGE as usize, len: PAGE as usize };
+        for (admission, token) in [(child, 1), (second, 2)] {
+            super::super::lifecycle_tests::change_mapping(&mut storage, &mut memory, admission, token, unmap);
+            assert_eq!(custody_frames(&storage), 1);
+        }
+        super::super::lifecycle_tests::change_mapping(&mut storage, &mut memory, parent, 3, unmap);
+        assert_eq!(custody_frames(&storage), 0);
+    }
+
     #[test]
     fn a_corrupt_break_contains_the_image_and_a_poisoned_owner_refuses_every_break() {
         let (_groups, mut storage, mut memory, parent, child) = forked(false);
@@ -1881,7 +1952,7 @@ mod tests {
         memory
             .atomic_store(root + layout::ROOT_HEADER_BYTES + 4 * 4, entry | COPY_ON_WRITE)
             .unwrap();
-        storage.cow_shares[(entry >> 16) as usize] = 2;
+        storage.cow_shares.set((entry >> 16) as usize, 2);
         assert_eq!(
             storage.break_copy_on_write(&mut memory, parent, 4 * PAGE),
             Err(Errno::EIO)

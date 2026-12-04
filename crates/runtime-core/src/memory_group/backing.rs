@@ -1,8 +1,8 @@
 //! Physical storage belongs to the same ProcessTable owner as admission.
 
 use super::{
-    physical::HostMemory, storage::Storage, GroupAdmission, ImageLayout, MemoryGroupId,
-    MemoryGroups, Phase, ReplicaDescriptor,
+    physical::HostMemory, storage::Storage, GroupAdmission, ImageKey, ImageLayout,
+    MemoryGroupId, MemoryGroups, Phase, ReplicaDescriptor,
 };
 use crate::{process::HostIO, IoBox};
 use wasm_posix_shared::Errno;
@@ -230,8 +230,13 @@ impl MemoryGroups {
 
     /// One of the image's own admissions for `pid` at `exec_generation`,
     /// preferring its main task. `None` when the pid has no grouped image.
+    /// An image outlives its tasks, so a pid with no image entry has no task
+    /// and the task scan is skipped.
     fn kernel_image_owner(&mut self, pid: u32, exec_generation: u64,
     ) -> Result<Option<(&mut Storage, GroupAdmission)>, Errno> {
+        if !self.images.contains_key(&ImageKey { pid, generation: exec_generation }) {
+            return Ok(None);
+        }
         let mut found = None;
         for (_, task) in self.tasks.iter() {
             let execution = task.receipt.execution;
@@ -247,10 +252,18 @@ impl MemoryGroups {
     }
 
     /// Break copy-on-write over a range the kernel is about to copy into
-    /// the image of `pid`. A pid with no grouped image needs nothing.
+    /// the image of `pid`. A pid with no grouped image needs nothing, and
+    /// neither does an image whose group has no frame in copy-on-write
+    /// custody; both answer before scanning the group's tasks.
     pub(crate) fn break_copy_on_write_range(&mut self, pid: u32, exec_generation: u64,
         address: u64, length: u64, host: &mut dyn HostIO,
     ) -> Result<(), Errno> {
+        let Some(image) = self.images.get(&ImageKey { pid, generation: exec_generation }) else {
+            return Ok(());
+        };
+        if self.storage(image.group).is_ok_and(Storage::copy_outs_need_no_break) {
+            return Ok(());
+        }
         let Some((store, admission)) = self.kernel_image_owner(pid, exec_generation)? else {
             return Ok(());
         };

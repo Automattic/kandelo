@@ -47,6 +47,8 @@ pub(super) fn custody(
         .collect();
     let mut payload = image.payload.as_slice().to_vec();
     payload.sort_unstable();
+    let counted = storage.cow_shares.iter().filter(|sharers| **sharers != 0).count();
+    assert_eq!(storage.cow_shares.frames() as usize, counted, "custody counter drifted");
     (table, payload, storage.cow_shares.as_slice().to_vec())
 }
 

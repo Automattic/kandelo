@@ -159,7 +159,56 @@ pub(crate) struct Storage {
     /// whose table names the frame with `COPY_ON_WRITE` set, counted once per
     /// image however many of its virtual pages alias it. `0` means the frame
     /// is not copy-on-write. A frame in custody is in no image's `payload`.
-    cow_shares: IoBuffer<u32>,
+    cow_shares: CowShares,
+}
+
+/// The copy-on-write custody counts, and how many frames have a nonzero
+/// count. A group whose counter is zero has no marked entry anywhere, so a
+/// kernel copy-out into it needs no page-table walk. Every count change goes
+/// through [`CowShares::set`], which keeps the counter exact.
+pub(super) struct CowShares {
+    counts: IoBuffer<u32>,
+    frames: u32,
+}
+
+impl CowShares {
+    fn new(maximum_pages: u32) -> Result<Self, Errno> {
+        Ok(Self { counts: IoBuffer::try_filled(maximum_pages as usize, 0)?, frames: 0 })
+    }
+
+    /// Set the count of `frame`, entering or leaving custody as it moves
+    /// between zero and nonzero.
+    pub(super) fn set(&mut self, frame: usize, sharers: u32) {
+        let count = &mut self.counts[frame];
+        match (*count == 0, sharers == 0) {
+            (true, false) => self.frames += 1,
+            (false, true) => self.frames -= 1,
+            _ => {}
+        }
+        *count = sharers;
+    }
+
+    /// The number of frames in copy-on-write custody.
+    pub(super) fn frames(&self) -> u32 {
+        self.frames
+    }
+
+    #[cfg(test)]
+    pub(super) fn as_slice(&self) -> &[u32] {
+        self.counts.as_slice()
+    }
+
+    #[cfg(test)]
+    pub(super) fn iter(&self) -> core::slice::Iter<'_, u32> {
+        self.counts.iter()
+    }
+}
+
+impl core::ops::Index<usize> for CowShares {
+    type Output = u32;
+    fn index(&self, frame: usize) -> &u32 {
+        &self.counts[frame]
+    }
 }
 
 impl Storage {
@@ -168,6 +217,12 @@ impl Storage {
     }
     pub(crate) fn backing(&self) -> GroupBackingLease {
         self.backing
+    }
+    /// True when no frame of this healthy group is in copy-on-write custody,
+    /// so no entry carries `COPY_ON_WRITE` and a kernel copy-out breaks
+    /// nothing. A poisoned owner answers false: its break refuses with `EIO`.
+    pub(crate) fn copy_outs_need_no_break(&self) -> bool {
+        !self.poisoned && self.cow_shares.frames() == 0
     }
     pub(crate) fn resolve(
         &self,
@@ -222,7 +277,7 @@ impl Storage {
             objects: PreparedMap::new(),
             operations: PreparedMap::new(),
             next_operation: 1,
-            cow_shares: IoBuffer::try_filled(maximum_pages as usize, 0)?,
+            cow_shares: CowShares::new(maximum_pages)?,
         })
     }
 

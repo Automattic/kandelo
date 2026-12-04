@@ -437,9 +437,9 @@ impl Storage {
         // any other unmapped private frame.
         let image = self.images.get_mut(&key).unwrap();
         for frame in pending.dropped.iter().copied() {
-            let sharers = &mut self.cow_shares[frame as usize];
-            *sharers -= 1;
-            if *sharers == 0 {
+            let sharers = self.cow_shares[frame as usize] - 1;
+            self.cow_shares.set(frame as usize, sharers);
+            if sharers == 0 {
                 image.payload.push(frame);
             }
         }
@@ -1283,7 +1283,7 @@ mod tests {
         let frame = original >> 16;
         let key = storage.owned(admission).unwrap().image;
         storage.images.get_mut(&key).unwrap().payload.retain(|page| *page != frame);
-        storage.cow_shares[frame as usize] = 1;
+        storage.cow_shares.set(frame as usize, 1);
         let epoch = pause(&mut storage, &mut memory, admission);
         for (id, prot) in [(21, 1), (22, 3)] {
             let change = description(
@@ -1509,7 +1509,7 @@ mod tests {
         let key = storage.owned(child).unwrap().image;
         // Only this image drops its own share, so a zero count here is
         // corruption, found before the change commits anything.
-        storage.cow_shares[frame as usize] = 0;
+        storage.cow_shares.set(frame as usize, 0);
         assert_eq!(storage.finish_mapping(&mut memory, child, 1), Err(Errno::EIO));
         assert!(storage.poisoned);
         let image = storage.images.get(&key).unwrap();
