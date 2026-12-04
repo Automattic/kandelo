@@ -1044,8 +1044,11 @@ fn default_stop_targeting(proc: &Process, tid: u32) -> Option<u32> {
 /// Stop each process a sweep reported, consuming the default-action stop.
 ///
 /// A repeated report for a process that this call just stopped does nothing.
-/// The park is left in place; this only records the stop.
-pub fn apply_parked_stops(table: &mut ProcessTable, stops: &[(u32, u32)]) {
+/// The park is left in place; this only records the stop. Returns whether a
+/// stop was recorded. That stop is a child-state change the caller has to
+/// show to parked `waitpid` again.
+pub fn apply_parked_stops(table: &mut ProcessTable, stops: &[(u32, u32)]) -> bool {
+    let mut recorded = false;
     for &(pid, tid) in stops {
         let Some(proc) = table.get_mut(pid) else {
             continue;
@@ -1058,7 +1061,9 @@ pub fn apply_parked_stops(table: &mut ProcessTable, stops: &[(u32, u32)]) {
         };
         let _ = crate::signal::dequeue_signal_for(proc, tid, signum);
         proc.record_stop(signum);
+        recorded = true;
     }
+    recorded
 }
 
 /// The signals whose delivery would do nothing to a running process: those
@@ -1231,16 +1236,29 @@ pub fn cancel_task(pid: u32, tid: u32) -> bool {
     with(|p| p.cancel_task(pid, tid))
 }
 
+/// What a park settle decided, for the export that publishes it.
+pub struct ParkSettle {
+    /// A parked call completed and is waiting to be drained.
+    pub decisions_waiting: bool,
+    /// A default stop was recorded. Child waits may already have been polled
+    /// for this batch, so the caller runs that pass again.
+    pub repoll_child_waits: bool,
+}
+
 /// Run the signal sweep and report whether decisions are waiting.
 ///
 /// The wake-event drain calls this on every drain; with no park and no signal
-/// since the last sweep it is two field reads.
-pub fn settle(table: &mut ProcessTable) -> bool {
+/// since the last sweep it is two field reads. A default stop is applied
+/// here, outside the park borrow, and reported as [`ParkSettle::repoll_child_waits`].
+pub fn settle(table: &mut ProcessTable) -> ParkSettle {
     let stops = with(|p| p.sweep_signals(table));
     // Stopping re-enters this park set (a child-state change), so it cannot
     // run inside the sweep's borrow.
-    apply_parked_stops(table, &stops);
-    with(|p| p.pending_completions() != 0)
+    let repoll_child_waits = apply_parked_stops(table, &stops);
+    ParkSettle {
+        decisions_waiting: with(|p| p.pending_completions() != 0),
+        repoll_child_waits,
+    }
 }
 
 #[cfg(test)]

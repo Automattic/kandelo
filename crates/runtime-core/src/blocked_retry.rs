@@ -282,6 +282,21 @@ pub struct BlockingRetryBinding {
     pub target: BlockingRetryTarget,
 }
 
+/// How one entry relates to a call this task is already blocked in.
+///
+/// The export binding encodes this answer. It does not decide it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BlockingRetryAdmission {
+    /// No binding yet. The caller may run the syscall and park if it blocks.
+    Fresh,
+    /// The binding for this same operation was activated. Run the syscall.
+    /// Do not park again: the call already has its park or its host retry.
+    Continued,
+    /// The task is already parked in this call. Do not run the syscall.
+    /// The generation is the park the caller was told about.
+    Parked(u64),
+}
+
 /// Per-process binding registry.
 ///
 /// An admitted slot array keeps one blocked call per task compact and avoids
@@ -475,6 +490,65 @@ impl BlockingRetryState {
 
     pub fn active_tid(&self) -> Option<u32> {
         self.active.map(|(tid, _, _)| tid)
+    }
+
+    /// Admit one entry of `syscall`.
+    ///
+    /// A zero token is a first attempt, a cancellation, or a stop and
+    /// continue that re-enters the same call with no token. That re-entry
+    /// continues the binding this task already holds. A different operation
+    /// is `EBUSY`. `SYS_THREAD_CANCEL` is the host ending a parked call, so
+    /// it stays a fresh entry. `parked_generation` is the wait-park answer
+    /// for this task; this state does not own the park queue. A parked call
+    /// is not activated and is not run again.
+    ///
+    /// On success the dispatch slot is held. On error it is cleared.
+    pub fn admit_entry(
+        &mut self,
+        tid: u32,
+        syscall: u32,
+        retry_token: i64,
+        parked_generation: Option<u64>,
+    ) -> Result<BlockingRetryAdmission, Errno> {
+        self.begin_dispatch(tid)?;
+        let admitted = self.admit_held_dispatch(tid, syscall, retry_token, parked_generation);
+        if admitted.is_err() {
+            self.clear_dispatch();
+        }
+        admitted
+    }
+
+    fn admit_held_dispatch(
+        &mut self,
+        tid: u32,
+        syscall: u32,
+        retry_token: i64,
+        parked_generation: Option<u64>,
+    ) -> Result<BlockingRetryAdmission, Errno> {
+        if retry_token == 0 {
+            let cancel = syscall == wasm_posix_shared::abi::extended_syscalls::SYS_THREAD_CANCEL;
+            if self.has_binding_for_tid(tid) && !cancel {
+                if let Some(generation) = parked_generation {
+                    return Ok(BlockingRetryAdmission::Parked(generation));
+                }
+                match self.token_for_syscall(tid, syscall) {
+                    Ok(token) if token > 0 => {
+                        let operation = BlockingRetryOperation::from_syscall(syscall)?;
+                        self.activate(tid, token, operation)?;
+                        Ok(BlockingRetryAdmission::Continued)
+                    }
+                    _ => Err(Errno::EBUSY),
+                }
+            } else {
+                Ok(BlockingRetryAdmission::Fresh)
+            }
+        } else if retry_token < 0 {
+            Err(Errno::EINVAL)
+        } else {
+            let operation = BlockingRetryOperation::from_syscall(syscall)?;
+            self.activate(tid, retry_token, operation)?;
+            Ok(BlockingRetryAdmission::Continued)
+        }
     }
 
     pub fn begin_dispatch(&mut self, tid: u32) -> Result<(), Errno> {
@@ -775,6 +849,54 @@ mod tests {
         );
         assert_eq!(state.token_for_syscall(17, 3), Ok(token));
         assert_eq!(state.token_for_syscall(17, 82), Ok(token));
+    }
+
+    #[test]
+    fn a_zero_token_reentry_continues_the_same_blocked_call() {
+        use wasm_posix_shared::abi::extended_syscalls::SYS_THREAD_CANCEL;
+
+        let mut state = BlockingRetryState::new();
+        assert_eq!(
+            state.admit_entry(17, 3, 0, None).unwrap(),
+            BlockingRetryAdmission::Fresh
+        );
+        state.clear_dispatch();
+
+        let token = insert(
+            &mut state,
+            17,
+            BlockingRetryOperation::Read,
+            ofd_target(3, 4, 5),
+        );
+        assert_eq!(state.admit_entry(17, 4, 0, None).unwrap_err(), Errno::EBUSY);
+        assert!(state.dispatch_tid().is_none());
+
+        assert_eq!(
+            state.admit_entry(17, 3, 0, Some(9)).unwrap(),
+            BlockingRetryAdmission::Parked(9)
+        );
+        assert!(state.active_tid().is_none(), "a parked call is not run again");
+        state.clear_dispatch();
+
+        assert_eq!(
+            state.admit_entry(17, 3, 0, None).unwrap(),
+            BlockingRetryAdmission::Continued
+        );
+        assert_eq!(state.active_tid(), Some(17));
+        state.clear_active();
+        state.clear_dispatch();
+
+        assert_eq!(
+            state.admit_entry(17, 3, token, None).unwrap(),
+            BlockingRetryAdmission::Continued
+        );
+        state.clear_active();
+        state.clear_dispatch();
+
+        assert_eq!(
+            state.admit_entry(17, SYS_THREAD_CANCEL, 0, Some(9)).unwrap(),
+            BlockingRetryAdmission::Fresh
+        );
     }
 
     #[test]
