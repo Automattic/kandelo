@@ -99,7 +99,8 @@ pub struct PreparedExecTarget {
     file_id: Option<FileId>,
     stat: WasmStat,
     statfs: WasmStatfs,
-    #[allow(dead_code)] // Retained only for Task 11 diagnostics, never authority.
+    /// The path the target was opened by. Never authority: it names the
+    /// process (its comm, at commit) and diagnostics only.
     diagnostic_path: crate::ofd::OfdPath,
     observed_bytes: Vec<u8>,
     observed_ranges: Vec<(usize, usize)>,
@@ -1162,6 +1163,9 @@ fn finish_commit(
         Some(tid) => crate::syscalls::commit_exec_state_with_locks(proc, locks, host, tid)?,
         None => crate::syscalls::commit_spawn_exec_state_with_locks(proc, locks, host)?,
     }
+    // Linux names the task after the exec'd file (/proc/PID/comm,
+    // PR_GET_NAME); commit_exec_state cleared the previous image's name.
+    proc.thread_name = crate::procfs::comm_for_exec_path(&target.diagnostic_path);
     proc.secure_exec = credentials.euid != credentials.ruid || credentials.egid != credentials.rgid;
     proc.install_credentials(credentials);
     // The image is committed here and nowhere else, so the address space's
