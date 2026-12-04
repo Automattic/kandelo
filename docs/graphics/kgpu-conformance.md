@@ -53,6 +53,19 @@ the two by these fields' meanings, not their names.
 
 ## Current results
 
+### Slice 7 Task 7: `GL_OES_texture_npot`, Firefox
+
+Run 2026-12-03 on Playwright headless Firefox 155.0, `--stack kgpu`, after
+the driver added `GL_OES_texture_npot` for LÖVE (tree `d1fc3ded2b`, with
+`graphics-cts-kgpu` rebootstrapped on it). Same selection as Task 1 below:
+dEQP-GLES2 `functional.texture`, `functional.fbo`, `capability.extensions`
+and `functional.read_pixels` (1,773 cases). Pass 1,436, Fail 37,
+NotSupported 299, QualityWarning 1. Against Task 1's run, case by case,
+the only movement is `capability.extensions.uncompressed_texture_formats.
+GL_OES_texture_npot`, NotSupported to Pass; no case left Pass. Evidence:
+`.context/s7t6b/cts/gles2-firefox-sel/`. WebKit, Chromium and the other
+families were not rerun.
+
 ### Slice 7 Task 1: wlroots' extensions, Firefox
 
 Run 2026-12-02 on Playwright headless Firefox 155.0, `--stack kgpu`, after
