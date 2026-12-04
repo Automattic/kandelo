@@ -175,8 +175,28 @@ Additional package details for the same outcome.
         self.commit("Tests: Maintain an internal fixture")
         self.run_cli("check", "--base", base, ok=False)
         event = self.repo / "event.json"
-        event.write_text(json.dumps({"pull_request": {"body": "Changelog: none Internal maintenance."}}))
-        self.run_cli("check", "--base", base, "--event", str(event))
+        for body, accepted in (
+            (
+                "## Validation\n\nUnit tests passed.\n\n"
+                "**Changelog omitted.** Test fixture maintenance.",
+                True,
+            ),
+            (
+                "**Changelog omitted.** Internal maintenance.\r\n\r\n"
+                "## Purpose\r\n\r\nRefresh a fixture.",
+                True,
+            ),
+            ("## Changelog\n\n**Changelog omitted.** Internal maintenance.", True),
+            ("Changelog: none Internal maintenance.", True),
+            ("**Changelog omitted.** \n\n## Validation\n\nUnit tests passed.", False),
+            ("Changelog: none", False),
+            ("## Changelog\n\nInternal maintenance.", False),
+        ):
+            with self.subTest(body=body):
+                event.write_text(json.dumps({"pull_request": {"body": body}}))
+                result = self.run_cli("check", "--base", base, "--event", str(event), ok=accepted)
+                if not accepted:
+                    self.assertIn("add a fragment", result.stderr)
         self.fragment()
         self.commit("Browser: Add a change with an entry")
         self.run_cli("check", "--base", base)

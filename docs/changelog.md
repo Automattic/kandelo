@@ -149,14 +149,20 @@ Historical surveys can use themed highlights without a second categorized
 retelling. Keep breaking changes as the first detailed category after
 highlights, and keep source and compatibility metadata at the end.
 
-Every PR needs a new fragment or a line in its body explaining an omission:
+## Explain an omitted entry
 
-```text
-Changelog: none Internal refactor with no observable behavior change.
+When a PR omits a changelog fragment, explain why in a standalone paragraph
+at the end of the description. Put it first if readers need that context up
+front. Start the paragraph with the bold label shown below. A
+`## Changelog` heading can give the note its own section.
+
+```markdown
+**Changelog omitted.** This change maintains an internal test fixture.
 ```
 
 Update-assembly PRs consume already-reviewed fragments and need no new entry.
 An omission is appropriate for internal maintenance and test-only changes.
+The check also accepts the original `Changelog: none <reason>` format.
 The PR check also rejects empty fragments, unknown categories, invalid names,
 and a stale generated index. Existing fragments are not rewritten by CI.
 
