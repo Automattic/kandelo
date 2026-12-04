@@ -1,0 +1,138 @@
+# Purpose: src/core/linux/SDL_evdev.c, SDL_EVDEV_Init finds the input
+# devices itself when SDL is built without libudev and SDL_EVDEV_DEVICES
+# is unset. It opens each /dev/input/eventN, reads the capability bitmaps
+# with EVIOCGBIT, classifies them with SDL's own SDL_EVDEV_GuessDeviceClass
+# (the code its udev path uses), and keeps the classes the udev callback
+# keeps: keyboards, mice, touchscreens and touchpads, not joysticks.
+#
+# Reason: upstream leaves this branch as "TODO: Scan the devices manually,
+# like a caveman", so a non-udev build sees no keyboard or pointer unless
+# every launcher spells out SDL_EVDEV_DEVICES. Kandelo has no udev. ffplay
+# on the FFmpeg video and ffplay machines has no launcher, so p, m, q and
+# Escape on its KMS display reached the kernel's /dev/input/event0 and no
+# SDL device ever read them (slice 7 round 5, C3). Any SDL program started
+# on a KMS display from a terminal had the same gap.
+#
+# Justification: the device list is derived from the kernel's devices,
+# the authoritative state, rather than a list each launcher repeats. The
+# classification is upstream's. An explicit SDL_EVDEV_DEVICES still wins,
+# as before. Hotplug is not covered: without udev there is no device
+# notification to follow, and Kandelo's input devices exist from boot.
+# Covered by host/test/kgpu-demos.test.ts `ffplay_quits_on_q_from_evdev`,
+# which starts ffplay with no SDL_EVDEV_DEVICES.
+#
+# Exit: drop it if Kandelo ships a libudev (for example libudev-zero) and
+# SDL is built with it, or if upstream SDL implements the scan.
+
+--- a/src/core/linux/SDL_evdev.c
++++ b/src/core/linux/SDL_evdev.c
+@@ -36,6 +36,7 @@
+ #include <unistd.h>
+ #include <fcntl.h>
+ #include <sys/ioctl.h>
++#include <dirent.h>
+ #include <linux/input.h>
+ 
+ #include "SDL.h"
+@@ -167,6 +168,92 @@
+     }
+ }
+ 
++#ifndef SDL_USE_LIBUDEV
++/* Without udev, find the input devices the way udev's input_id builtin
++ * classifies them: open each /dev/input/eventN, read its capability
++ * bitmaps with EVIOCGBIT, and keep the keyboards, mice, touchscreens and
++ * touchpads the udev callback would keep. Devices are added in event
++ * number order. Hotplug is not covered; a system without udev has no
++ * device notifications to follow. */
++static int SDL_EVDEV_event_number(const char *name)
++{
++    int number = 0;
++    const char *digit;
++
++    if (SDL_strncmp(name, "event", 5) != 0 || name[5] == '\0') {
++        return -1;
++    }
++    for (digit = name + 5; *digit; ++digit) {
++        if (*digit < '0' || *digit > '9' || number > 9999) {
++            return -1;
++        }
++        number = number * 10 + (*digit - '0');
++    }
++    return number;
++}
++
++static int SDL_EVDEV_scan_class(const char *path)
++{
++    unsigned long bitmask_ev[NBITS(EV_MAX)] = { 0 };
++    unsigned long bitmask_abs[NBITS(ABS_MAX)] = { 0 };
++    unsigned long bitmask_key[NBITS(KEY_MAX)] = { 0 };
++    unsigned long bitmask_rel[NBITS(REL_MAX)] = { 0 };
++    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++    int ok;
++
++    if (fd < 0) {
++        return 0;
++    }
++    ok = ioctl(fd, EVIOCGBIT(0, sizeof(bitmask_ev)), bitmask_ev) >= 0;
++    if (ok && test_bit(EV_ABS, bitmask_ev)) {
++        ok = ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(bitmask_abs)), bitmask_abs) >= 0;
++    }
++    if (ok && test_bit(EV_KEY, bitmask_ev)) {
++        ok = ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bitmask_key)), bitmask_key) >= 0;
++    }
++    if (ok && test_bit(EV_REL, bitmask_ev)) {
++        ok = ioctl(fd, EVIOCGBIT(EV_REL, sizeof(bitmask_rel)), bitmask_rel) >= 0;
++    }
++    close(fd);
++    if (!ok) {
++        return 0;
++    }
++    return SDL_EVDEV_GuessDeviceClass(bitmask_ev, bitmask_abs, bitmask_key, bitmask_rel);
++}
++
++static void SDL_EVDEV_scan_devices(void)
++{
++    DIR *directory = opendir("/dev/input");
++    struct dirent *entry;
++    int highest = -1, number;
++    char path[32];
++
++    if (!directory) {
++        return;
++    }
++    while ((entry = readdir(directory)) != NULL) {
++        number = SDL_EVDEV_event_number(entry->d_name);
++        if (number > highest) {
++            highest = number;
++        }
++    }
++    closedir(directory);
++    for (number = 0; number <= highest; ++number) {
++        int udev_class;
++
++        SDL_snprintf(path, sizeof(path), "/dev/input/event%d", number);
++        udev_class = SDL_EVDEV_scan_class(path);
++        if (!(udev_class & (SDL_UDEV_DEVICE_MOUSE | SDL_UDEV_DEVICE_KEYBOARD | SDL_UDEV_DEVICE_TOUCHSCREEN | SDL_UDEV_DEVICE_TOUCHPAD))) {
++            continue;
++        }
++        if (udev_class & SDL_UDEV_DEVICE_JOYSTICK) {
++            continue;
++        }
++        SDL_EVDEV_device_added(path, udev_class);
++    }
++}
++#endif /* !SDL_USE_LIBUDEV */
++
+ int SDL_EVDEV_Init(void)
+ {
+     if (!_this) {
+@@ -214,7 +301,7 @@
+                     }
+                 }
+             } else {
+-                /* TODO: Scan the devices manually, like a caveman */
++                SDL_EVDEV_scan_devices();
+             }
+         }
+ #endif /* SDL_USE_LIBUDEV */

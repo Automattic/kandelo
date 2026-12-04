@@ -97,6 +97,9 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0013-interrupt-oss-playback-at-sh
 # Upstream's fix for Wayland_DestroyWindow on a window with no data, which a
 # failed GL renderer start reaches (patch header).
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0014-wayland-destroy-window-without-window-data.patch"
+# Without udev, SDL finds the kernel's input devices by their capabilities
+# instead of needing SDL_EVDEV_DEVICES from every launcher (patch header).
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0015-scan-evdev-devices-without-udev.patch"
 
 # --- Wayland pkg-config wiring (step 12b) ------------------------------
 # SDL2's configure gates the Wayland backend on a hard pkg-config probe

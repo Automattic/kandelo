@@ -368,6 +368,27 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
   }, 300_000);
 });
 
+describe('ffplay keys (slice 7 round 5)', () => {
+  it('ffplay_quits_on_q_from_evdev', async () => {
+    const m = await machine(true, {});
+    try {
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
+        ['ffplay', '-loglevel', 'verbose', '-f', 'lavfi', 'testsrc=duration=60:size=320x240:rate=10,format=yuv420p'],
+        { executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+      const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
+      await until(() => Atomics.load(m.stats, COMMITS) >= 10, 180_000, detail);
+      const KEY_Q = 16;
+      m.host.injectInputEventBatch([
+        { device: 0, ev_type: EV_KEY, code: KEY_Q, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+      m.host.injectInputEventBatch([
+        { device: 0, ev_type: EV_KEY, code: KEY_Q, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+      expect(await within(exit, 60_000, 'ffplay exit after q'), detail()).toBe(0);
+    } finally {
+      await m.host.destroy();
+    }
+  }, 300_000);
+});
+
 describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin ScummVM since slice 7 Task 9)', () => {
   async function firstSwap(command: string) {
     let stdout = '', stderr = '';

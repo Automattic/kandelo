@@ -1945,9 +1945,11 @@ plugin through the translated variant the package build derives for it
 [side modules](shared-memory-groups.md#side-modules)).
 The command (`/usr/bin/scummvm`) is a small wrapper in the image that:
 
-- names SDL's backends in the environment. The `sdl2` package is built
-  with `--disable-libudev`, so SDL's evdev layer only finds the kernel's
-  keyboard and pointer when `SDL_EVDEV_DEVICES` lists them.
+- names SDL's backends in the environment, including the kernel's
+  keyboard and pointer in `SDL_EVDEV_DEVICES`. The `sdl2` package is built
+  with `--disable-libudev`; it finds those devices by scanning
+  `/dev/input` when the variable is unset (the `sdl2` package README), so
+  the list only pins what the scan would find.
 - seeds `~/scummvm.ini` on first launch. ScummVM rewrites its config
   whenever the user adds a game, so it lives in the writable home rather
   than in image content. `gui_scale` stays at ScummVM's default of 100%;
