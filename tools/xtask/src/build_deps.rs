@@ -14654,7 +14654,11 @@ fn stamp_program_outputs(target: &DepsManifest, tmp: &Path, repo_root: &Path,
                     target.spec()
                 )
             })?;
-    for output in target.program_outputs.iter().filter(|output| output.shared_memory_from.is_none()) {
+    // Derived outputs bind the exact stamped source bytes, and are produced
+    // after this stamp.
+    for output in target.program_outputs.iter().filter(|output| {
+        output.shared_memory_from.is_none() && output.shared_memory_side_module_from.is_none()
+    }) {
         let member = tmp.join(&output.wasm);
         let bytes = std::fs::read(&member).map_err(|error| {
             format!(
