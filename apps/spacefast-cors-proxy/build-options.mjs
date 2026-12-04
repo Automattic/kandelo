@@ -1,15 +1,13 @@
 import { parseApprovedRefererOrigins } from "./src/request-policy.ts";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 
-export async function buildSessionRoute(output, approved) {
-  const source = await readFile(new URL("./session.php", import.meta.url), "utf8");
-  // JSON arrays of validated origins are also PHP array literals. Escape $
-  // since PHP double-quoted strings otherwise interpolate it.
-  const literal = approved.length ? JSON.stringify(approved).replaceAll("$", "\\$") : "null";
-  await mkdir(join(output, "functions"), { recursive: true });
-  await writeFile(join(output, "functions/cors-proxy-session.php"),
-    source.replace("__KANDELO_APPROVED_ORIGINS__", literal));
+/**
+ * The /cors-proxy-session Function for the combined site's file router.
+ * Spacefast no longer runs PHP, so the session route is JavaScript too.
+ */
+export function sessionEntry(approved) {
+  return `import { createSessionRoute } from "./src/session.ts";\n`
+    + `const route = createSessionRoute(${JSON.stringify(approved)});\n`
+    + `export default (request, { env }) => route(request, env);\n`;
 }
 
 export function buildOptions(args, { site = false } = {}) {
@@ -41,7 +39,11 @@ export function proxyEntry(approved, { route = false } = {}) {
   // Build-selected origins take precedence over runtime env, so a packaged
   // restricted proxy cannot silently revert to its legacy CORS-only mode.
   const fetch = `handler.fetch(request, { ...env, ...${settings} })`;
-  return `import handler from "./handler.ts";\n` + (route
-    ? `export default (request, { env }) => ${fetch};\n`
-    : `export default { fetch: (request, env) => ${fetch} };\n`);
+  if (route) return `import handler from "./handler.ts";\nexport default (request, { env }) => ${fetch};\n`;
+  // A standalone proxy is one worker, so it serves its own session route.
+  return `import handler from "./handler.ts";\n`
+    + `import { createSessionRoute } from "./src/session.ts";\n`
+    + `const session = createSessionRoute(${JSON.stringify(approved)});\n`
+    + `export default { fetch: (request, env) => new URL(request.url).pathname === "/cors-proxy-session"\n`
+    + `  ? session(request, env) : ${fetch} };\n`;
 }

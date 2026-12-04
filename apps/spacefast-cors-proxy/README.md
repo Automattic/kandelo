@@ -3,9 +3,9 @@
 A Spacefast Functions worker implementing the Playground CORS proxy
 protocol. It can run alone or beside a Kandelo production build.
 The production entry is `handler.ts`; `sf.jsonc` declares the Functions
-runtime. A native PHP Function at `/cors-proxy-session` bridges the verified
-Spacefast guest/account identity into the worker. There are no runtime npm
-dependencies or Node imports.
+runtime. A JavaScript Function at `/cors-proxy-session` issues the quota
+credential the worker checks. There are no runtime npm dependencies or Node
+imports.
 
 The compatibility reference is WordPress Playground's
 [`packages/playground/php-cors-proxy`](https://github.com/WordPress/wordpress-playground/tree/869d25157449d28e100154dec75073b9569bfd1a/packages/playground/php-cors-proxy),
@@ -111,14 +111,13 @@ the security boundary of the deployed workaround.
 
 ## Configuration
 
-The default limiter uses Spacefast's verified guest identity, or its account
-identity when the session endpoint is called while signed in. The native PHP
-Function calls [`sf_auth()`](https://spacefast.com/docs/functions/php/);
-request headers cannot select an identity. The worker uses `env.DB` for
-atomic MySQL token buckets and keeps Playground's production capacity/refill
-at upstream commit `d7b19bdb598ccb405f0dcb7afcaa9b036676c18a`:
+The default limiter keys each budget on the subject of a signed quota
+credential from `/cors-proxy-session` (below); request headers cannot select
+a subject. The worker uses `env.DB` for atomic MySQL token buckets and keeps
+Playground's production capacity/refill at upstream commit
+`d7b19bdb598ccb405f0dcb7afcaa9b036676c18a`:
 
-- Each verified identity has its own bucket, initially holding 1,000 tokens.
+- Each credential subject has its own bucket, initially holding 1,000 tokens.
   Each admitted proxy request consumes one token.
 - Refill is 100 tokens per minute, using whole elapsed database-clock seconds
   and whole tokens, capped at 1,000. A successful request resets the refill
@@ -132,10 +131,28 @@ at upstream commit `d7b19bdb598ccb405f0dcb7afcaa9b036676c18a`:
 - Missing storage or failed queries return 503 before an upstream fetch.
   There is no shared fallback budget or isolate-local accounting.
 
-This is **per identity, rather than Playground's per IP or IPv6 /64**. Guests
-can obtain a new identity by clearing their platform session and quota token,
-or using a new browser profile. It does not provide equivalent resistance to
-quota evasion. Spacefast hosting quotas can independently return 429s.
+The session endpoint used to be a native PHP Function that derived the
+subject from Spacefast's verified `sf_auth()` identity. Spacefast no longer
+runs PHP Functions, and JavaScript Functions receive no visitor identity. The
+endpoint now derives the subject this way:
+
+- **From the visitor's address, when Spacefast supplies it.** Spacefast's
+  Function host fills `cf-connecting-ip` from trusted origin context and
+  strips any value a visitor sends; a live check on 2026-12-03 confirmed
+  forged values do not arrive. The subject is then a keyed pseudonym of the
+  IPv4 address or IPv6 /64, so every credential for that network shares one
+  budget, matching Playground. The address is never stored or returned.
+- **Otherwise, per browser.** When the header is absent, as it was in the
+  live check, each browser gets a random subject. Clearing site storage or using a new profile yields a new
+  budget, much as a fresh Spacefast guest identity did before. New
+  credentials therefore come from one Space-wide issuance bucket of 60,
+  refilling 30 per minute; when it is empty, the endpoint returns 429 with
+  `Retry-After: 2`. Browsers keep their credential for 30 days, so issuance
+  tracks new visitors, not page loads.
+
+The per-browser mode is not equivalent to Playground's per-IP resistance to
+quota evasion. Spacefast hosting quotas can
+independently return 429s.
 
 ### Cookie-independent quota sessions
 
@@ -143,14 +160,14 @@ The worker challenges missing, expired or invalid credentials with HTTP 401
 and `X-Kandelo-Proxy-Session: required`, before contacting any destination.
 Kandelo's host transports and service worker then GET `/cors-proxy-session`
 on that exact configured proxy origin. The endpoint applies the compiled
-Referer/Origin restrictions before reading verified auth or issuing a token.
+Referer/Origin restrictions before touching storage or issuing a token.
 With no compiled list, the endpoint admits only the proxy's own origin.
 
 The endpoint signs a 30-day, proxy-origin-bound quota credential containing
-an opaque identity pseudonym. A random signing key lives in the Space's
-MySQL database; reissuing a credential for the same verified identity keeps
-the same bucket. Neither raw identities nor platform cookies enter the token.
-`guest:local`, missing auth and malformed guest identities fail closed.
+an opaque subject. A random signing key lives in the Space's MySQL database;
+reissuing a credential for the same address keeps the same bucket. Neither
+addresses nor platform cookies enter the token. A malformed trusted address,
+missing storage or a missing key fails closed with 503.
 
 The browser persists this token in IndexedDB on the **app's origin**,
 scoped to the configured proxy origin. Web Locks serialize first use across
@@ -183,13 +200,21 @@ exposes no usable client-IP header; leave this unset for Spacefast.**
 `CORS_PROXY_TRUSTED_PROXY_TYPE_HEADER` optionally enables trusted uppercase
 three-letter classifications: `SES` receives no tokens, others use the normal
 budget. Unset classification defaults to `UNK`; search-engine exclusion is
-therefore unavailable without a separately verified source.
+therefore unavailable without a separately verified source. The session
+endpoint's own use of `cf-connecting-ip` does not depend on this setting.
 
-Local tests cover the worker at 100% lines, branches and functions, and run
-the actual PHP bridge and SQL against disposable MariaDB. A private diagnostic
-Space verified guest and signed-in issuance and a proxied fetch on
-2026-10-18. Existing deployments retain their earlier limiter until explicitly
-republished with the new frontend and proxy together.
+Local tests cover the worker and session route at 100% lines, branches and
+functions, and run their SQL against disposable MariaDB. On 2026-12-03 a
+public test Space issued a per-browser credential, refused another origin,
+answered 401 without one, and proxied a fetch both directly and from `curl`
+inside a booted computer. Spaces published while Spacefast still ran PHP
+Functions keep their PHP session route only until they are republished.
+
+Spacefast adds its SDK script tag to HTML responses that leave a Function,
+so a proxied HTML document is not byte-for-byte the upstream response.
+Other content types were unchanged in the same check. Spacefast's injection
+plan can turn platform injection off for a Space, but this CLI cannot set it;
+until it is off, treat proxied HTML bodies as modified.
 
 ### Spacefast visitor-IP availability
 
@@ -310,14 +335,13 @@ scripts/dev-shell.sh npm --prefix apps/spacefast-cors-proxy run build -- \
 
 The command requires at least one `--allow-referer` and prints a unique
 `.scratch/spacefast-cors-proxy-build-*` directory containing only
-`handler.mjs`, `functions/cors-proxy-session.php` and `sf.jsonc`. It does
-not install, sign in or publish. The
+`handler.mjs` and `sf.jsonc`. The one worker serves both the proxy and
+`/cors-proxy-session`. It does not install, sign in or publish. The
 approved list is compiled into the worker and takes precedence over a runtime
-environment override. Spacefast supplies the worker's `env.DB` binding and
-the native PHP database automatically; no connection string or separate
-database-enable command is needed. Both use the same Space database.
-Missing verified identity or storage returns 503; do not
-disable limiting to work around either failure.
+environment override. Spacefast supplies the worker's `env.DB` binding
+automatically; no connection string or separate database-enable command is
+needed. Missing storage returns 503; do not disable limiting to work around
+it.
 
 Publish that generated directory as its own Functions Space using the chosen
 team and access settings. The separate proxy must be reachable by the client:
@@ -402,7 +426,7 @@ scripts/dev-shell.sh node apps/spacefast-cors-proxy/build-site.mjs \
 The packaging command prints a unique `.scratch/spacefast-kandelo-build-*`
 directory. It contains the static app, a bundled
 `functions/cors-proxy/[...rest].mjs`,
-`functions/cors-proxy-session.php`, `functions/signalling.mjs`, `sf.jsonc`
+`functions/cors-proxy-session.mjs`, `functions/signalling.mjs`, `sf.jsonc`
 and underscore-prefixed bundled helpers. A build made with usage counting
 also gets the JavaScript collector at `functions/usage-stats.mjs` in place of
 the portable `usage-stats/collect.php`; see [`apps/usage-stats`](../usage-stats/README.md). The public route modules retain
@@ -416,9 +440,8 @@ PHP header-serving lane. Shared memory isolation remains on pages and workers.
 that generated directory. It skips Kandelo compilation and dependency
 installation. `--wait` waits for the live version; add `--dry-run` to inspect
 the local publish plan without uploading. Do not publish the repository or
-the unwrapped Vite output. Spacefast supplies `env.DB` and the native PHP
-database automatically, and the services create their own tables on first
-use. No database connection string belongs in the build. Use a signed-in,
+the unwrapped Vite output. Spacefast supplies `env.DB` automatically, and
+the services create their own tables on first use. No database connection string belongs in the build. Use a signed-in,
 team-owned Space: unclaimed Spaces restrict outbound hosts, which prevents
 the CORS proxy from fetching arbitrary public assets. See Spacefast's
 [Functions](https://spacefast.com/docs/functions/) and
@@ -461,9 +484,10 @@ on kernel, package or VFS build artifacts and does not use Vitest.
 The Spacefast service-contract CI workflow runs the proxy suite and the
 real MariaDB proxy-SQL and MariaDB/PHP signalling suites without deployment
 credentials. The proxy SQL tests reuse the declared disposable-database tools
-from the signalling test harness. They also execute the actual PHP session
-route with `phpdbg`, enforce all its executable lines are covered, and verify
-PHP-issued signatures in the worker against the same real database. Browser
+from the signalling test harness. They also run the session route against
+the same real database: one signing key under concurrent first use, shared
+budgets across renewals for one address, and an issuance bucket that admits
+exactly its capacity. Browser
 tests in `apps/browser-demos/test/browser-cors-proxy.spec.ts` cover cookie-free
 sessions, persistence, reload, POST replay and service-worker reprojection.
 Deployment-command tests check endpoint defaults and precedence across the

@@ -109,7 +109,7 @@ precedence). `DB_HOST` follows WordPress: `host`, `host:port` or
 node scripts/deploy-spacefast.mjs --space "$KANDELO_SPACE_URL" --usage-stats --publish
 ```
 
-Spacefast retired PHP Functions in November 2026, so the packager replaces
+Spacefast no longer runs PHP Functions, so the packager replaces
 the portable PHP file with `spacefast.ts`, bundled as a JavaScript Function
 at `/usage-stats`. It validates against the same catalog, counts exactly as
 `collect.php` does and writes the same tables through the Space's `env.DB`

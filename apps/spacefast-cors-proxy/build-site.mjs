@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { cp, mkdir, mkdtemp, readdir, stat, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join, resolve } from "node:path";
-import { buildOptions, proxyEntry, buildSessionRoute } from "./build-options.mjs";
+import { buildOptions, proxyEntry, sessionEntry } from "./build-options.mjs";
 
 // Only consume the generated site. Never publish the repository or its tests.
 const options = buildOptions(process.argv.slice(2), { site: true });
@@ -59,8 +59,14 @@ if (usageStats) {
     'import handler from "./_usage-stats.mjs";\nexport default handler;\n');
 }
 if (!options.withoutProxy) {
-  await buildSessionRoute(output, options.approved);
   await mkdir(join(output, "functions", "cors-proxy"), { recursive: true });
+  await build({
+    stdin: { contents: sessionEntry(options.approved), resolveDir: app, sourcefile: "cors-proxy-session-entry.ts" },
+    outfile: join(output, "functions", "_cors-proxy-session.mjs"),
+    bundle: true, format: "esm", platform: "browser", target: "es2022",
+  });
+  await writeFile(join(output, "functions", "cors-proxy-session.mjs"),
+    'import handler from "./_cors-proxy-session.mjs";\nexport default handler;\n');
   await build({
     stdin: { contents: proxyEntry(options.approved, { route: true }),
       resolveDir: app, sourcefile: "cors-proxy-entry.ts" },
