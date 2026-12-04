@@ -143,7 +143,7 @@ CFLAGS_BASE=(
 # this must cross that boundary. Unexported it would not merely be missing: the
 # command substitution would expand to nothing and `udp` would silently lose a
 # suppression it genuinely needs, which looks like a getifaddrs regression.
-export -f suite_capability_cflags
+export -f suite_capability_cflags sortix_runtime_link_flags
 
 # The SDK driver contributes the whole executable link line: syscall
 # glue, compiler-rt shims, crt1.o, libc.a, and every `-Wl,` flag. `-ldl`
@@ -152,19 +152,6 @@ export -f suite_capability_cflags
 # dlfcn tests need it.
 LINK_FLAGS=(
     -ldl
-)
-
-# Flags for building shared libraries (.so) for dlopen tests. `-shared`
-# selects the SDK's shared-library link contract (shared_link_flags() in
-# crates/kandelo-cc/src/flags.rs): no CRT, no libc, no syscall glue, plus
-# --experimental-pic/--shared/--shared-memory/--export-all.
-SO_CFLAGS=(
-    -fPIC
-    -O2
-    -DSHARED
-)
-SO_LINK_FLAGS=(
-    -shared
 )
 
 FORK_INSTRUMENT="$REPO_ROOT/scripts/run-wasm-fork-instrument.sh"
@@ -387,17 +374,10 @@ build_runtime_test() {
     esac
 
     "$WASM32_CC" "${cflags[@]}" \
-        "$src" "${LINK_FLAGS[@]}" \
-        -o "$wasm" 2>/tmp/sortix-build-err-$$.txt
-    instrument_wasm "$wasm"
-
-    # If source has #ifdef SHARED, also build as a shared library (.so)
-    if grep -q '#ifdef SHARED' "$src" 2>/dev/null; then
-        local so="$BUILD_DIR/$suite/${test_name}.so"
-        "$WASM32_CC" "${SO_CFLAGS[@]}" \
-            "$src" "${SO_LINK_FLAGS[@]}" \
-            -o "$so" 2>/dev/null || true
-    fi
+        "$src" "${LINK_FLAGS[@]}" $(sortix_runtime_link_flags "$suite" "$test_name") \
+        -o "$wasm" 2>/tmp/sortix-build-err-$$.txt || return 1
+    instrument_wasm "$wasm" || { rm -f "$wasm"; return 1; }
+    conformance_build_shared_fixture "$src" "$wasm"
 }
 
 build_basic()   { build_runtime_test basic "$1"; }
@@ -1012,8 +992,7 @@ run_suite() {
         export WASM32_CC FORK_INSTRUMENT
         export CFLAGS_BASE_STR="${CFLAGS_BASE[*]}"
         export LINK_FLAGS_STR="${LINK_FLAGS[*]}"
-        export SO_CFLAGS_STR="${SO_CFLAGS[*]}"
-        export SO_LINK_FLAGS_STR="${SO_LINK_FLAGS[*]}"
+        export -f instrument_wasm conformance_build_shared_fixture
 
         _build_runtime_wrapper() {
             local suite="$1"
@@ -1038,18 +1017,10 @@ run_suite() {
             esac
             # shellcheck disable=SC2086
             "$WASM32_CC" "${cflags[@]}" \
-                "$src" $LINK_FLAGS_STR \
+                "$src" $LINK_FLAGS_STR $(sortix_runtime_link_flags "$suite" "$test_name") \
                 -o "$wasm" 2>/dev/null || return 1
-            "$FORK_INSTRUMENT" "$wasm" -o "$wasm" || return 1
-            abi_contract_stamp "$wasm" || return 1
-            # Build shared library (.so) if source has #ifdef SHARED
-            if grep -q '#ifdef SHARED' "$src" 2>/dev/null; then
-                local so="$BUILD_DIR/$suite/${test_name}.so"
-                # shellcheck disable=SC2086
-                "$WASM32_CC" $SO_CFLAGS_STR \
-                    "$src" $SO_LINK_FLAGS_STR \
-                    -o "$so" 2>/dev/null || true
-            fi
+            instrument_wasm "$wasm" || { rm -f "$wasm"; return 1; }
+            conformance_build_shared_fixture "$src" "$wasm"
         }
         export -f _build_runtime_wrapper
 

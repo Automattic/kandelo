@@ -54,6 +54,8 @@ test("WordPress MariaDB media-library uploads survive refresh and oversized requ
       await loginToWordPress(frame, prefix);
       await gotoInPreview(frame, prefix, "wp-admin/media-new.php");
       await expect(frame.getByRole("button", { name: "Select Files", exact: true })).toBeVisible({ timeout: 120_000 });
+      // The button renders before Plupload attaches its HTML5 picker.
+      await expect(frame.locator('.moxie-shim-html5 input[type="file"]')).toBeAttached({ timeout: 120_000 });
       const uploaded: { path: string; bytes: number[] }[] = [];
       for (const size of [2, 256, 640]) {
         const bytes = await page.evaluate(async size => {

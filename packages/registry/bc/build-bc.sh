@@ -108,8 +108,6 @@ if [ ! -f Makefile ]; then
     echo "==> Configuring bc for wasm32..."
 
     # Cross-compilation values
-    export ac_cv_func_malloc_0_nonnull=yes
-    export ac_cv_func_realloc_0_nonnull=yes
     export ac_cv_func_calloc_0_nonnull=yes
     export ac_cv_func_strerror_r=yes
     export ac_cv_func_strerror_r_char_p=no

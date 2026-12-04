@@ -75,6 +75,10 @@ export default defineConfig({
     // Fork-heavy files launch their own process workers. Keep local runs
     // parallel, but serialize CI files so guest timeouts measure the runtime
     // behavior under test instead of runner oversubscription.
+    // Guest helpers enforce their own 30-second execution deadline after
+    // artifact resolution and host startup. Leave room for that setup and
+    // for the test to receive the helper's result or explicit timeout.
+    testTimeout: 45_000,
     teardownTimeout: 60_000,
     // Vitest 4 removed poolOptions.forks.maxForks; maxWorkers is the current
     // top-level equivalent.

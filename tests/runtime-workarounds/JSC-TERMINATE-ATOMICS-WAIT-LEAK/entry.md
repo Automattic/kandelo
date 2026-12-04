@@ -1,8 +1,9 @@
 # JSC-TERMINATE-ATOMICS-WAIT-LEAK
 
-Status: confirmed on Bun 1.3.3 (macOS), through `node:worker_threads`.
-Playwright WebKit reproduced it on build webkit-2311 and does not on
-webkit-2359. Released Safari has not been checked. Not filed.
+The standalone probe reproduced the leak on Bun 1.3.3 on macOS and in
+Playwright WebKit build webkit-2311. Workers exited in the same probe on
+Bun 1.4.4 and webkit-2359. Keep the workaround for older runtimes and
+until released Safari passes the removal checks below.
 
 ## Defect
 
@@ -44,7 +45,7 @@ kernel to answer a syscall on its channel. Tearing a machine down by
 terminating those workers leaked all of them on Safari in July 2026:
 repeatedly booting or switching machines in one tab grew memory until
 Safari threw "Out of memory" (PR #863). The Node.js host entry is affected
-when it runs under Bun, which reproduces the leak today.
+when it runs on Bun versions that reproduce the leak, including Bun 1.3.3.
 
 ## Workaround and its cost
 
@@ -56,8 +57,8 @@ as "exit now" and calls the `kernel_exit` import directly; the worker posts
 its exit and is then terminated. Whole-machine destroy wakes every process
 (`killAllBlockedForTeardown`); on the browser host `terminate_process`
 wakes one (`killBlockedProcessForTeardown`). The Node host's
-`terminate_process` handler terminates directly, so under Bun a blocked
-process killed that way still leaks its worker: a known gap. The mechanism, the participating code
+`terminate_process` handler terminates directly. On affected Bun versions,
+a blocked process killed that way leaks its worker. The mechanism, the participating code
 and its interaction with exec retirement are described in
 [`docs/jsc-terminate-atomics-wait-workaround.md`](../../../docs/jsc-terminate-atomics-wait-workaround.md).
 Every site carries the tag (`git grep -n "RUNTIME-WORKAROUND: JSC-TERMINATE"`).
@@ -98,6 +99,10 @@ had the defect is not evidence of a fix).
 | Playwright WebKit webkit-2359 | 26.6 | not reproduced: js [0,0], wasm [0,0] (suite run, page default of 2 rounds) |
 | Playwright Chromium | 153.0.8010.12 | not reproduced with the 5 s wait |
 | Playwright Firefox | 155.0 | not reproduced |
+
+On 2026-11-26, the same Bun probe ran twice on macOS 27.2.1 with Bun
+1.4.4 (revision `38afee6c8`). Both attempts reported zero parked waiters
+for both wait types, and all termination promises settled before notify.
 
 The webkit-2311 run used a scratch launcher with Playwright 1.61.0, because
 the repository's Playwright 1.63.0 cannot drive that build; that record is

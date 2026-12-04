@@ -4,7 +4,7 @@ import type { ForkExternrefProcessOwner } from './fork-externref-process-owner';
 import type { ForkExternrefGeneration } from './fork-reference-broker';
 import type { ForkHostImportOwnerRuntime, ForkHostImportOwnerWorker } from './fork-host-import-runtime';
 import { DeferredWorkerHandle } from './deferred-worker-handle';
-import { createGroupedWorkerLaunch, createGroupedWorkerPrepare, observeGroupedWorkerReady } from './grouped-worker-initialization';
+import { createGroupedWorkerCancellation, createGroupedWorkerLaunch, createGroupedWorkerPrepare, observeGroupedWorkerReady } from './grouped-worker-initialization';
 import { MEMORY_GROUP_PROTOCOL, PROCESS_FORK_MODE_FORK } from './generated/abi';
 import type { CentralizedWorkerInitMessage } from './worker-protocol';
 import type { WorkerAdapter, WorkerHandle } from './worker-adapter';
@@ -41,6 +41,7 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
   let generation: ForkExternrefGeneration | undefined, endpoint: ForkHostImportOwnerWorker | undefined;
   let launch!: GroupReplicaLaunch, init!: Omit<CentralizedWorkerInitMessage, 'memory'>;
   let native: WorkerHandle | undefined, factoryAttempted = false, observed = false;
+  let launchAttempted = false;
   let readiness: ReturnType<typeof observeGroupedWorkerReady> | undefined;
   let replayResult!: Promise<void>, replayReady!: () => void, replayError!: (error: Error) => void;
   let forward: ((message: any) => void) | undefined;
@@ -122,7 +123,9 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
     waitReady: () => { if (!readiness) throw Error('Native fork readiness has no Worker'); return readiness.result; },
     deliverLaunch: () => {
       if (!native || !options.isCurrent(ownership)) throw Error('Native fork launch lost its Worker');
-      native.postMessage(createGroupedWorkerLaunch(init, launch.envelope));
+      const message = createGroupedWorkerLaunch(init, launch.envelope);
+      launchAttempted = true;
+      native.postMessage(message);
     },
     waitReplay: () => replayResult,
     installRuntimeListeners: () => {
@@ -134,6 +137,9 @@ export async function launchGroupedForkWorker(options: GroupedForkWorkerOptions)
     cancelNativeObservers: () => {
       readiness?.cancel(Error('Kernel cancelled native fork readiness'));
       replayError?.(Error('Kernel cancelled native fork replay'));
+      // A prepared worker without an execution envelope has no shared stop
+      // flag to observe. Ask it to retire over its initialization channel.
+      if (native && !launchAttempted) native.postMessage(createGroupedWorkerCancellation(ownership.receipt));
     },
     sealAbsence: () => {
       if (!observed) {

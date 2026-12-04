@@ -104,6 +104,15 @@ pub fn identity_key(handle: i64) -> Option<String> {
     is_kernel_mapping_handle(handle).then(|| alloc::format!("kernel:{handle}"))
 }
 
+pub(crate) fn inode_generation(handle: i64) -> Option<u64> {
+    match decode(handle).ok()? {
+        // Inode numbers in these namespaces are allocated monotonically.
+        Object::Rootfs(_) | Object::Tmpfs(_) => Some(0),
+        Object::MemFd(index) => with_memfds(|table| table.generation(index)),
+        Object::Executable(_) => None,
+    }
+}
+
 /// File types eligible for direct in-memory group storage. Persistent rootfs
 /// files retain their separate immutable-read lease policy.
 pub(crate) fn supports_group_storage(handle: i64) -> bool {
@@ -164,8 +173,8 @@ pub fn pread(
     match decode(handle)? {
         Object::Executable(handle) => crate::executable_backing::read(handle, offset, dst, host),
         Object::Rootfs(h) => crate::rootfs::read(h, offset, dst, |req, buf| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                host.fetch_deferred(&uri, buf, offset)
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                host.fetch_deferred(&uri, buf, offset, size)
             }
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
@@ -201,8 +210,8 @@ pub fn pwrite(handle: i64, offset: u64, src: &[u8], host: &mut dyn HostIO) -> Re
     match object {
         Object::Executable(_) => Err(Errno::EPERM),
         Object::Rootfs(h) => crate::rootfs::write(h, offset_i64, src, |req, buf| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                host.fetch_deferred(&uri, buf, offset)
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                host.fetch_deferred(&uri, buf, offset, size)
             }
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
@@ -268,7 +277,9 @@ pub fn unpin(handle: i64) {
         Ok(Object::Executable(_)) => panic!("paired executable mappings require an IO-aware unpin"),
         Ok(Object::Rootfs(h)) => crate::rootfs::unpin_mapping(h),
         Ok(Object::Tmpfs(h)) => crate::tmpfs::unpin_mapping(h),
-        Ok(Object::MemFd(index)) => with_memfds(|table| table.unpin(index)),
+        Ok(Object::MemFd(index)) => crate::descriptor_backing::release_memfd(
+            index, crate::descriptor_backing::SharedBackingTable::unpin,
+        ),
         Err(_) => false,
     };
     if !held {

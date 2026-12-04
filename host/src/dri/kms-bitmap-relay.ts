@@ -6,7 +6,6 @@ export class KmsBitmapRelay {
   private ready = false;
   private closed = false;
   private active = 0;
-  private next = 0;
   private published = 0;
   private versions = [0, 0];
   private sentVersions = [0, 0];
@@ -20,7 +19,7 @@ export class KmsBitmapRelay {
   private failure: Error | undefined;
 
   constructor(private readonly port: MessagePort, private readonly fail: (error: Error) => void,
-    private readonly captureImage: (source: OffscreenCanvas) => ImageBitmap | Promise<ImageBitmap>
+    private readonly captureImage: (source: OffscreenCanvas) => ImageBitmap | null | Promise<ImageBitmap | null>
       = source => createImageBitmap(source),
     private readonly retirementTimeoutMs = 3000) {
     port.onmessage = event => {
@@ -60,7 +59,7 @@ export class KmsBitmapRelay {
       this.stop(new Error('KMS bitmap presentation exceeds its device extent'));
       return;
     }
-    this.active = ++this.next;
+    this.active = this.published + 1;
     this.captureInFlight = this.capture(sources, planes, versions, this.active);
   }
   private async capture(sources: OffscreenCanvas[], planes: number[], versions: number[], sequence: number): Promise<void> {
@@ -74,9 +73,16 @@ export class KmsBitmapRelay {
     let failure: unknown;
     let failed = false;
     for (const result of results) {
-      if (result.status === 'fulfilled') frames.push(result.value); else { failed = true; failure = result.reason; }
+      if (result.status === 'rejected') {
+        failed = true;
+        failure = result.reason;
+      } else if (result.value !== null) {
+        frames.push(result.value);
+      }
     }
-    if (this.retiring || failed) {
+    // A null capture leaves the bundle dirty for a later present. Close any
+    // siblings and keep the sequence contiguous for the display worker.
+    if (this.retiring || frames.length !== sources.length) {
       for (const frame of frames) frame.close();
       this.active = 0;
       if (failed && !this.retiring) this.stop(new Error('KMS bitmap capture failed', { cause: failure }));

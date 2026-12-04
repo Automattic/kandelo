@@ -1,0 +1,179 @@
+# Give fbDOOM a cooperative SIGTERM shutdown path.
+# The activity launcher stops the actual framebuffer owner with SIGTERM.
+# Default termination left 5040 bytes queued on a suspended browser audio
+# clock, so SDL's OSS device probe could not open playback afterward.
+# Use the normal Doom cleanup path after the signal and explicitly reset
+# only Doom's own OSS device. A bounded poll lets its writer observe the
+# request without changing normal audio pacing or the kernel's drain contract.
+# Install the handler when gameplay begins. Earlier command-line modes keep
+# normal signal handling, and a fatal wait during gameplay observes the flag.
+# Drop this port patch once the packaged game handles termination and
+# cancels its own queued audio before exit.
+# @suggest-upstream
+
+--- a/fbdoom/i_main.c
++++ b/fbdoom/i_main.c
+@@ -18,6 +18,7 @@
+ 
+ #include "config.h"
+ 
++#include <signal.h>
+ #include <stdio.h>
+ 
+ #include "doomtype.h"
+@@ -31,6 +32,29 @@
+ //
+ 
+ void D_DoomMain (void);
++
++static volatile sig_atomic_t quit_requested;
++
++static void RequestQuit(int signal)
++{
++    (void)signal;
++    quit_requested = 1;
++}
++
++boolean I_QuitRequested(void)
++{
++    return quit_requested != 0;
++}
++
++void I_EnableGameTermination(void)
++{
++    struct sigaction terminate = {0};
++    terminate.sa_handler = RequestQuit;
++    sigemptyset(&terminate.sa_mask);
++    if (sigaction(SIGTERM, &terminate, NULL) < 0) {
++        perror("fbDOOM: sigaction(SIGTERM)");
++    }
++}
+ 
+ int main(int argc, char **argv)
+ {
+--- a/fbdoom/i_system.h
++++ b/fbdoom/i_system.h
+@@ -51,6 +51,8 @@
+ // Called by M_Responder when quit is selected.
+ // Clean exit, displays sell blurb.
+ void I_Quit (void);
++void I_EnableGameTermination(void);
++boolean I_QuitRequested(void);
+ 
+ void I_Error (char *error, ...);
+ 
+--- a/fbdoom/d_main.c
++++ b/fbdoom/d_main.c
+@@ -408,6 +408,8 @@
+ //
+ void D_DoomLoop (void)
+ {
++    I_EnableGameTermination();
++
+     if (bfgedition &&
+         (demorecording || (gameaction == ga_playdemo) || netgame))
+     {
+@@ -440,7 +442,7 @@
+         wipegamestate = gamestate;
+     }
+ 
+-    while (1)
++    while (!I_QuitRequested())
+     {
+ 		// frame syncronous IO operations
+ 		I_StartFrame ();
+@@ -455,6 +457,8 @@
+ 			D_Display ();
+ 		}
+     }
++    I_Quit();
++    exit(0);
+ }
+ 
+ 
+--- a/fbdoom/i_system.c
++++ b/fbdoom/i_system.c
+@@ -460,9 +460,10 @@
+ 
+     exit(-1);
+ #else
+-    while (true)
+-    {
+-    }
++    while (!I_QuitRequested())
++    {
++    }
++    exit(EXIT_FAILURE);
+ #endif
+ }
+ 
+--- a/fbdoom/i_oss_sound.c
++++ b/fbdoom/i_oss_sound.c
+@@ -17,6 +17,7 @@
+ 
+ #include <errno.h>
+ #include <fcntl.h>
++#include <poll.h>
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -28,6 +29,7 @@
+ #include "doomtype.h"
+ #include "deh_str.h"
+ #include "i_sound.h"
++#include "i_system.h"
+ #include "i_timer.h"
+ #include "m_misc.h"
+ #include "w_wad.h"
+@@ -166,7 +168,7 @@
+     device = getenv("AUDIODEV");
+     if (device == NULL || device[0] == '\0') device = "/dev/dsp";
+ 
+-    dsp_fd = open(device, O_WRONLY);
++    dsp_fd = open(device, O_WRONLY | O_NONBLOCK);
+     if (dsp_fd < 0) {
+         fprintf(stderr,
+                 "I_OSS_InitSound: cannot open %s: %s; sound disabled.\n",
+@@ -244,9 +246,19 @@
+ 
+     if (dsp_fd < 0) return;
+ 
++    if (I_QuitRequested()) {
++        I_OSS_ResetAndClose();
++        return;
++    }
++
+     do {
+         result = ioctl(dsp_fd, SNDCTL_DSP_SYNC, 0);
+-    } while (result < 0 && errno == EINTR);
++    } while (result < 0 && errno == EINTR && !I_QuitRequested());
++
++    if (I_QuitRequested()) {
++        I_OSS_ResetAndClose();
++        return;
++    }
+ 
+     if (result < 0) {
+         fprintf(stderr, "I_OSS_ShutdownSound: drain failed: %s\n",
+@@ -339,8 +351,10 @@
+ static boolean I_OSS_WriteAll(const void *data, size_t size)
+ {
+     const uint8_t *cursor = data;
+-
+-    while (size != 0) {
++    struct pollfd writable = { dsp_fd, POLLOUT, 0 };
++
++    /* Preserve playback pacing, but observe SIGTERM even if the sink stops. */
++    while (size != 0 && !I_QuitRequested()) {
+         ssize_t written = write(dsp_fd, cursor, size);
+ 
+         if (written > 0) {
+@@ -349,6 +363,8 @@
+             continue;
+         }
+         if (written < 0 && errno == EINTR) continue;
++        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) &&
++            (poll(&writable, 1, 10) >= 0 || errno == EINTR)) continue;
+         if (written == 0) errno = EIO;
+         return false;
+     }

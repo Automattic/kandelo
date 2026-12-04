@@ -234,12 +234,15 @@ impl ProcessTable {
                     if operation.phase == Phase::ThreadLaunch {
                         operation.thread_launch.as_mut().ok_or(Errno::EIO)?.cancel();
                     } else if operation.phase == Phase::ForkLaunch
-                        && operation
-                            .launch
-                            .as_ref()
-                            .is_some_and(|launch| !launch.failed() && !launch.untouched())
+                        && let Some(launch) = operation.launch.as_mut()
+                        && !launch.failed()
                     {
-                        operation.launch.as_mut().unwrap().cancel();
+                        // The host may have received FORK_LAUNCH and still be
+                        // waiting to enter its callback. Keep the phase
+                        // available for the first native poll or setup refusal.
+                        if !launch.untouched() {
+                            launch.cancel();
+                        }
                     } else {
                         operation.phase = Self::group_operation_cancellation_phase(operation);
                     }
@@ -727,11 +730,11 @@ impl ProcessTable {
         let receipt = operation.receipt;
         let mut population_chunks = 0;
         for _ in 0..16 {
-            if !(operation.phase == Phase::ForkLaunch
-                && operation
-                    .launch
-                    .as_ref()
-                    .is_some_and(|launch| !launch.failed() && !launch.untouched()))
+            let native_fork_pending = operation.phase == Phase::ForkLaunch
+                && operation.launch.as_ref().is_some_and(|launch| {
+                    !launch.failed() && (!launch.untouched() || operation.failure.is_some())
+                });
+            if !native_fork_pending
                 && !matches!(
                     operation.phase,
                     Phase::Cancel
@@ -756,11 +759,7 @@ impl ProcessTable {
                     operation.phase = Self::group_operation_cancellation_phase(operation);
                 }
             }
-            if !(operation.phase == Phase::ForkLaunch
-                && operation
-                    .launch
-                    .as_ref()
-                    .is_some_and(|launch| !launch.failed() && !launch.untouched()))
+            if !native_fork_pending
                 && !matches!(
                     operation.phase,
                     Phase::Cancel

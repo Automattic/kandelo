@@ -9,7 +9,9 @@ use wasmparser::{self as p, Operator as O, Parser, Payload};
 
 use sha2::{Digest, Sha256};
 
-use wasm_posix_program_abi::program_extensions::{memory_group_v3 as layout, memory_group_growth_v1 as growth};
+use wasm_posix_program_abi::program_extensions::{
+    memory_group_growth_v1 as growth, memory_group_v3 as layout,
+};
 pub const ARTIFACT_SECTION: &str = layout::SECTION;
 pub const EXTENSION_MODULE: &str = layout::MODULE;
 pub const EXTENSION_IMPORT: &str = layout::IMPORT;
@@ -62,7 +64,8 @@ fn scan(bytes: &[u8]) -> Result<Shape> {
                         p::TypeRef::Func(t) => {
                             s.functions.push(t);
                             s.imported_functions += 1;
-                            s.function_imports.push((import.module.into(), import.name.into()));
+                            s.function_imports
+                                .push((import.module.into(), import.name.into()));
                         }
                         p::TypeRef::Global(_) => s.globals += 1,
                         p::TypeRef::Memory(m) => {
@@ -102,7 +105,8 @@ fn scan(bytes: &[u8]) -> Result<Shape> {
                             "__vm_checkpoint",
                             "__vm_worker_wait32",
                             "__vm_initialize",
-                            "__vm_host_span"
+                            "__vm_host_span",
+                            "__vm_side_initialize",
                         ]
                         .contains(&e.name),
                         "reserved VM export {}",
@@ -150,6 +154,10 @@ fn scan(bytes: &[u8]) -> Result<Shape> {
 // Research entry points remain available separately; they cannot admit an old
 // executable by attaching a new ABI digest to it.
 pub fn check_sdk_input(bytes: &[u8], digest: &str) -> Result<()> {
+    check_sdk_input_kind(bytes, digest, false)
+}
+
+fn check_sdk_input_kind(bytes: &[u8], digest: &str, side_module: bool) -> Result<()> {
     ensure!(
         digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
         "expected a 32-byte ABI contract digest"
@@ -163,6 +171,7 @@ pub fn check_sdk_input(bytes: &[u8], digest: &str) -> Result<()> {
         "input must declare the current program ABI"
     );
     let mut contracts = 0;
+    let mut dylink_sections = 0u32;
     for payload in Parser::new(0).parse_all(bytes) {
         if let Payload::CustomSection(section) = payload? {
             match section.name() {
@@ -176,9 +185,18 @@ pub fn check_sdk_input(bytes: &[u8], digest: &str) -> Result<()> {
                 "kandelo.common-memory.prototype" | ARTIFACT_SECTION => {
                     bail!("already virtualized input")
                 }
-                "dylink" | "dylink.0" | "linking" => bail!(
-                    "grouped translation requires a linked executable, not a side module or object"
+                "linking" => bail!(
+                    "grouped translation requires a linked executable, not a relocatable object"
                 ),
+                "dylink" | "dylink.0" => {
+                    if side_module {
+                        dylink_sections += 1;
+                    } else {
+                        bail!(
+                            "grouped translation requires a linked executable, not a side module or object"
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -187,6 +205,12 @@ pub fn check_sdk_input(bytes: &[u8], digest: &str) -> Result<()> {
         contracts == 1,
         "expected exactly one current kandelo.abi.contract section; rebuild through the SDK"
     );
+    if side_module {
+        ensure!(
+            dylink_sections == 1,
+            "grouped side-module translation requires exactly one dylink.0 or dylink section"
+        );
+    }
     scan(bytes)?;
     Ok(())
 }
@@ -339,7 +363,11 @@ impl Reencode for Helper<'_> {
         Ok(self.type_base + t)
     }
     fn function_index(&mut self, f: u32) -> R<u32> {
-        Ok(if f == 0 { self.growth_index } else { self.function_base + f })
+        Ok(if f == 0 {
+            self.growth_index
+        } else {
+            self.function_base + f
+        })
     }
     fn global_index(&mut self, _: u32) -> R<u32> {
         Err(error(
@@ -359,6 +387,7 @@ struct Rewrite<'a> {
     wrappers: Vec<AccessWrapper>,
     wrapper_indices: BTreeMap<Vec<u8>, u32>,
     stop_polls: usize,
+    side_module: bool,
 }
 impl Rewrite<'_> {
     fn stop_poll(&mut self, function: &mut enc::Function) {
@@ -371,7 +400,11 @@ impl Rewrite<'_> {
         self.stop_polls += 1;
     }
     fn source_function_index(&self, index: u32) -> u32 {
-        if index < self.source.imported_functions { index } else { index + 1 }
+        if index < self.source.imported_functions {
+            index
+        } else {
+            index + 1
+        }
     }
     fn root(&self) -> u32 {
         self.source.globals
@@ -387,6 +420,17 @@ impl Rewrite<'_> {
     }
     fn init(&self) -> u32 {
         self.data_init(self.source.data)
+    }
+    fn side_init_type(&self) -> u32 {
+        self.helper.type_base
+            + self.helper.shape.types.len() as u32
+            + 2
+            + self.wrappers.len() as u32
+    }
+    fn side_init(&self) -> u32 {
+        // Wrappers occupy the indices immediately after __vm_initialize.
+        // The side entry stays after them so those indices do not move.
+        self.init() + 1 + self.wrappers.len() as u32
     }
     fn helper_function(&self, name: &str) -> u32 {
         self.helper.function_base + self.helper.shape.exports[name].1
@@ -409,10 +453,19 @@ impl Rewrite<'_> {
                 w.access.result,
             );
         }
+        if self.side_module {
+            ts.ty().function([], []);
+        }
         self.types_done = true;
     }
     fn add_functions(&mut self, fs: &mut enc::FunctionSection) {
-        for t in self.helper.shape.functions.iter().skip(self.helper.shape.imported_functions as usize) {
+        for t in self
+            .helper
+            .shape
+            .functions
+            .iter()
+            .skip(self.helper.shape.imported_functions as usize)
+        {
             fs.function(self.helper.type_base + t);
         }
         for _ in 0..self.source.data {
@@ -423,6 +476,9 @@ impl Rewrite<'_> {
             fs.function(
                 self.helper.type_base + self.helper.shape.types.len() as u32 + 2 + i as u32,
             );
+        }
+        if self.side_module {
+            fs.function(self.side_init_type());
         }
         self.functions_done = true;
     }
@@ -505,14 +561,29 @@ impl Rewrite<'_> {
         es.export("__vm_root", enc::ExportKind::Global, self.root());
         es.export("__vm_scratch", enc::ExportKind::Global, self.scratch());
         es.export("__vm_replica", enc::ExportKind::Global, self.replica());
-        es.export("__vm_checkpoint", enc::ExportKind::Func, self.helper_function("vm_checkpoint"));
-        es.export("__vm_worker_wait32", enc::ExportKind::Func, self.helper_function("vm_worker_wait32"));
+        es.export(
+            "__vm_checkpoint",
+            enc::ExportKind::Func,
+            self.helper_function("vm_checkpoint"),
+        );
+        es.export(
+            "__vm_worker_wait32",
+            enc::ExportKind::Func,
+            self.helper_function("vm_worker_wait32"),
+        );
         es.export("__vm_initialize", enc::ExportKind::Func, self.init());
         es.export(
             "__vm_host_span",
             enc::ExportKind::Func,
             self.helper_function("vm_span"),
         );
+        if self.side_module {
+            es.export(
+                "__vm_side_initialize",
+                enc::ExportKind::Func,
+                self.side_init(),
+            );
+        }
         self.exports_done = true;
     }
     fn initialize(&self) -> enc::Function {
@@ -596,6 +667,18 @@ impl Rewrite<'_> {
         f.instruction(&I::End);
         f
     }
+    fn side_initialize(&self) -> enc::Function {
+        // The process-init gate cannot start a library in an already
+        // initialized address space: fresh initialization traps, and attach
+        // skips the original start. This entry calls that start after the
+        // loader has published the parent root, scratch, and replica.
+        let mut f = enc::Function::new([]);
+        if let Some(start) = self.source.start {
+            f.instruction(&I::Call(self.source_function_index(start)));
+        }
+        f.instruction(&I::End);
+        f
+    }
     fn data_initializer(&self, segment: u32) -> enc::Function {
         // All destination permissions and the whole immutable source must be
         // valid before a chunk writes. A native zero-length probe at the end
@@ -613,7 +696,9 @@ impl Rewrite<'_> {
         f.instruction(&I::I64ExtendI32U);
         f.instruction(&I::I64Add);
         f.instruction(&I::LocalTee(5));
-        f.instruction(&I::I64Const(self.source.data_lengths[segment as usize] as i64));
+        f.instruction(&I::I64Const(
+            self.source.data_lengths[segment as usize] as i64,
+        ));
         f.instruction(&I::I64GtU);
         f.instruction(&I::If(enc::BlockType::Empty));
         f.instruction(&I::Unreachable);
@@ -687,10 +772,17 @@ impl Reencode for Rewrite<'_> {
     fn function_index(&mut self, index: u32) -> R<u32> {
         Ok(self.source_function_index(index))
     }
-    fn parse_import_section(&mut self, section: &mut enc::ImportSection, reader: p::ImportSectionReader<'_>) -> R<()> {
+    fn parse_import_section(
+        &mut self,
+        section: &mut enc::ImportSection,
+        reader: p::ImportSectionReader<'_>,
+    ) -> R<()> {
         reencode::utils::parse_import_section(self, section, reader)?;
-        section.import(growth::MODULE, growth::IMPORT,
-            enc::EntityType::Function(self.helper.type_base + self.helper.shape.functions[0]));
+        section.import(
+            growth::MODULE,
+            growth::IMPORT,
+            enc::EntityType::Function(self.helper.type_base + self.helper.shape.functions[0]),
+        );
         Ok(())
     }
     fn memory_type(&mut self, _: p::MemoryType) -> R<enc::MemoryType> {
@@ -813,6 +905,9 @@ impl Reencode for Rewrite<'_> {
         for wrapper in &self.wrappers {
             cs.function(&self.access_wrapper(wrapper));
         }
+        if self.side_module {
+            cs.function(&self.side_initialize());
+        }
         Ok(())
     }
     fn parse_function_body(
@@ -909,7 +1004,9 @@ fn check_compiled_helper_layout(bytes: &[u8], shape: &Shape) -> Result<()> {
             function_type.params().is_empty() && function_type.results() == [p::ValType::I32],
             "compiled helper layout marker {name} has an invalid signature; rebuild helpers"
         );
-        let body_index = index.checked_sub(shape.imported_functions).context("layout marker cannot be an import")?;
+        let body_index = index
+            .checked_sub(shape.imported_functions)
+            .context("layout marker cannot be an import")?;
         let body = &bodies[body_index as usize];
         ensure!(
             body.get_locals_reader()?.get_count() == 0,
@@ -933,27 +1030,52 @@ pub fn translate(
     helpers: &[u8],
     digest: &str,
 ) -> Result<(Vec<u8>, serde_json::Value)> {
-    check_sdk_input(source, digest)?;
+    translate_kind(source, helpers, digest, false)
+}
+
+/// Translate one stamped side module into the calling process's grouped
+/// address space. The output keeps the dylink section and exports
+/// `__vm_side_initialize`, which runs the original start without the
+/// process-init gate.
+pub fn translate_side_module(
+    source: &[u8],
+    helpers: &[u8],
+    digest: &str,
+) -> Result<(Vec<u8>, serde_json::Value)> {
+    translate_kind(source, helpers, digest, true)
+}
+
+fn translate_kind(
+    source: &[u8],
+    helpers: &[u8],
+    digest: &str,
+    side_module: bool,
+) -> Result<(Vec<u8>, serde_json::Value)> {
+    check_sdk_input_kind(source, digest, side_module)?;
     p::Validator::new_with_features(p::WasmFeatures::all()).validate_all(helpers)?;
     let shape = scan(source)?;
     let helper_shape = scan(helpers)?;
     ensure!(
         helper_shape.imported_functions == 1
-            && helper_shape.function_imports.as_slice() == [(growth::MODULE.to_owned(), growth::IMPORT.to_owned())]
+            && helper_shape.function_imports.as_slice()
+                == [(growth::MODULE.to_owned(), growth::IMPORT.to_owned())]
             && helper_shape.data == 0
             && helper_shape.globals == 0
             && helper_shape.start.is_none(),
         "helpers must request only the exact versioned kernel growth import and have no static data, globals or startup"
     );
     let growth_signature = &helper_shape.types[helper_shape.functions[0] as usize];
-    ensure!(growth_signature.params() == [p::ValType::I32] && growth_signature.results() == [p::ValType::I32],
-        "kernel growth helper import signature is incompatible");
     ensure!(
-        helper_shape
-            .exports
-            .keys()
-            .all(|name| name == "memory" || REQUIRED_HELPERS.iter().any(|(helper, _, _)| name == helper)
-                || layout::WIRE.iter().any(|(key, _)| name == &format!("vm_layout_{key}"))),
+        growth_signature.params() == [p::ValType::I32]
+            && growth_signature.results() == [p::ValType::I32],
+        "kernel growth helper import signature is incompatible"
+    );
+    ensure!(
+        helper_shape.exports.keys().all(|name| name == "memory"
+            || REQUIRED_HELPERS.iter().any(|(helper, _, _)| name == helper)
+            || layout::WIRE
+                .iter()
+                .any(|(key, _)| name == &format!("vm_layout_{key}"))),
         "unexpected helper export"
     );
     for (name, params, results) in REQUIRED_HELPERS {
@@ -961,8 +1083,10 @@ pub fn translate(
             bail!("missing helper {name}; rebuild helpers");
         };
         let signature = &helper_shape.types[helper_shape.functions[index as usize] as usize];
-        ensure!(signature.params() == *params && signature.results() == *results,
-            "helper signature {name} differs from the translator declaration; rebuild helpers");
+        ensure!(
+            signature.params() == *params && signature.results() == *results,
+            "helper signature {name} differs from the translator declaration; rebuild helpers"
+        );
     }
     check_compiled_helper_layout(helpers, &helper_shape)?;
     let initial = shape.initial;
@@ -1009,6 +1133,7 @@ pub fn translate(
         wrappers,
         wrapper_indices,
         stop_polls: 0,
+        side_module,
     };
     let mut module = enc::Module::new();
     rewrite
@@ -1028,8 +1153,15 @@ pub fn translate(
         .context("validating grouped output")?;
     let facts = wasm_artifact::read_artifact_facts(&output).map_err(anyhow::Error::msg)?;
     let policy = wasm_artifact::grouped_memory::describe_failures(
-        &output, &facts, &wasm_artifact::ArtifactPolicy::default());
-    ensure!(policy.is_acceptable(), "invalid grouped executable contract: {}", policy.failures.join("; "));
+        &output,
+        &facts,
+        &wasm_artifact::ArtifactPolicy::default(),
+    );
+    ensure!(
+        policy.is_acceptable(),
+        "invalid grouped executable contract: {}",
+        policy.failures.join("; ")
+    );
     Ok((output, report))
 }
 use p::ValType::{I32, I64};

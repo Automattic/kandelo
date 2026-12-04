@@ -10,7 +10,7 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 SRC_DIR="$KANDELO_PACKAGE_WORK_DIR/bibata-src"
 kandelo_package_stage_primary_source bibata-cursor-theme "$SRC_DIR" "$KANDELO_PACKAGE_WORK_DIR"
 ARCHIVE="$KANDELO_PACKAGE_WORK_DIR/bibata-cursor-theme.zip"
-python3 "$SCRIPT_DIR/pack-theme.py" "$SRC_DIR" "$ARCHIVE"
+python3.14 "$SCRIPT_DIR/pack-theme.py" "$SRC_DIR" "$ARCHIVE"
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then

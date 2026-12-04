@@ -245,6 +245,8 @@ bash scripts/test-wasmtime-smoke.sh "$(bash scripts/resolve-binary.sh kernel.was
 The runner loads the production wasm32 kernel and a minimal VFS image with
 Wasmtime. The SDK-built test program opens and reads the image, sleeps through
 the kernel's parked-wait protocol, and exits through the guest syscall channel.
+The native adapter validates the ABI's read and write access directions and
+the requested range in the guest's shared linear memory.
 Missing imports trap when used. This is third-engine evidence for the tested
 path. Keep it in candidate validation alongside Node and browser tests.
 
@@ -512,6 +514,8 @@ run used the wrong config and toolchain, and its results are invalid.
   `KANDELO_PLAYWRIGHT_PORT` only when needed; an occupied explicit port
   fails loudly. Vite retains `--strictPort`, so losing the free-port probe's
   bind race also fails rather than moving silently to a different origin.
+  The browser test server disables Vite's dev socket and dependency
+  rediscovery so test pages keep their document state across host activity.
   Each run owns `test-results/<run-id>/artifacts` and default HTML, blob,
   JSON and JUnit reports beside it. CI uploads the enclosing `test-results`
   directory. Explicit `--output`, reporter options or reporter environment

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wasm_posix_shared::process_memory;
 
 use wasm_posix_shared::{
-    ABI_VERSION, ChannelStatus, Errno, Syscall,
+    ABI_VERSION, ChannelStatus, Errno, ProcessMemoryAccess, Syscall,
     abi::{
         HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
         HostAdapterManifest, extended_syscalls,
@@ -190,7 +190,14 @@ fn link_kernel(
     linker.func_wrap(
         "env",
         "host_proc_validate_range",
-        |caller: Caller<'_, KernelHost>, pid: u32, addr: u64, len: u32| -> i32 {
+        |caller: Caller<'_, KernelHost>, pid: u32, addr: u64, len: u32, access: u32| -> i32 {
+            if access != ProcessMemoryAccess::Read as u32
+                && access != ProcessMemoryAccess::Write as u32
+            {
+                return -(Errno::EINVAL as i32);
+            }
+            // The smoke guest uses linear Wasm memory with the same bounds
+            // for reads and writes.
             let host = caller.data();
             if pid != host.process || memory_range(&host.guest, addr, len as usize).is_none() {
                 return -(Errno::EFAULT as i32);
@@ -535,6 +542,12 @@ fn run_guest(engine: &Engine, module: &Module, memory: SharedMemory, channel: u6
     ] {
         linker.func_wrap("kernel", name, || -> i32 { 0 })?;
     }
+    use wasm_posix_shared::program_extensions::stat_cache_v1;
+    linker.func_wrap(
+        stat_cache_v1::MODULE,
+        stat_cache_v1::IMPORT,
+        |_path: i32, _output: i32, _request: i32| -> i32 { 0 },
+    )?;
     linker.define_unknown_imports_as_traps(module)?;
     let instance = linker.instantiate(&mut store, module)?;
     let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;

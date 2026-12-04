@@ -41,8 +41,7 @@ pub fn drain_releases(host: &mut dyn HostIO) -> Result<(), Errno> {
 enum Kind { Kernel(i64), Host(i64) }
 struct Held {
     kind: Kind,
-    ofd: crate::lock::OfdId,
-    ofd_held: bool,
+    ofd: Option<crate::lock::OfdId>,
     release: Option<IoBox<Release>>,
     acquired: bool,
     immutable_shared: bool,
@@ -50,7 +49,7 @@ struct Held {
 }
 impl Drop for Held {
     fn drop(&mut self) {
-        if self.ofd_held && crate::ofd::release_in_flight_ofd(self.ofd) { crate::ofd::note_possibly_orphaned_ofd_locks(); }
+        if self.ofd.is_some_and(crate::ofd::release_in_flight_ofd) { crate::ofd::note_possibly_orphaned_ofd_locks(); }
         if !self.acquired { return; }
         if self.immutable_shared {
             crate::rootfs::release_group_read_lease(match self.kind { Kind::Kernel(handle) => handle, _ => unreachable!() });
@@ -77,6 +76,23 @@ impl core::fmt::Debug for Source {
 impl PartialEq for Source { fn eq(&self, other: &Self) -> bool { self.0.identity() == other.0.identity() } }
 impl Eq for Source {}
 impl Source {
+    /// Retain the native file without prolonging the guest open description.
+    /// Native inode identity remains valid while this reference is held.
+    pub(crate) fn retain_host_inode(handle: i64) -> Result<Self, Errno> {
+        let release = IoBox::try_new(Release { effects: BackingReleaseEffects::default(), next: None })?;
+        let metadata = crate::io_buffer::IO_MEMORY.reserve(core::mem::size_of::<Held>())?;
+        let mut held = Held {
+            kind: Kind::Host(handle),
+            ofd: None,
+            release: Some(release),
+            acquired: false,
+            immutable_shared: false,
+            _metadata: metadata,
+        };
+        crate::ofd::host_handle_fork_ref(handle)?;
+        held.acquired = true;
+        Ok(Self(IoRc::try_new(held)?))
+    }
     pub(crate) fn kernel_handle(&self) -> Option<i64> {
         match self.0.kind { Kind::Kernel(handle) => Some(handle), _ => None }
     }
@@ -104,11 +120,11 @@ impl Source {
             .and_then(|bytes| bytes.checked_mul(2)).ok_or(Errno::ENOMEM)?;
         let metadata = crate::io_buffer::IO_MEMORY.reserve(metadata)?;
         let release = IoBox::try_new(Release { effects: BackingReleaseEffects::default(), next: None })?;
-        let mut held = Held { kind, ofd: ofd.ofd_id, ofd_held: false, release: Some(release), acquired: false, immutable_shared: false, _metadata: metadata };
+        let mut held = Held { kind, ofd: None, release: Some(release), acquired: false, immutable_shared: false, _metadata: metadata };
         // Acquire after all close storage exists. IoRc allocation failure drops
         // this exact hold into the admitted release queue.
         crate::ofd::retain_in_flight_ofd(ofd.ofd_id)?;
-        held.ofd_held = true;
+        held.ofd = Some(ofd.ofd_id);
         match kind {
             Kind::Kernel(handle) => crate::kernel_file_mapping::pin(handle)?,
             Kind::Host(handle) => crate::ofd::host_handle_fork_ref(handle)?,

@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 #
-# Build the browser lazy-archive bundle for Node.js. Reshapes the node
-# package's node.wasm plus native Amaro and unchanged bundled npm into a root-relative
-# spidermonkey-node.zip (bin/spidermonkey-node + bin/node symlink + bin/npm + bin/npx + lib/npm/…). Consumers see the
-# bare zip at programs/wasm32/spidermonkey-node.zip.
+# Package Node, its native helpers, and upstream npm as independently fetched
+# assets. The shell registers /usr/bin/node as a symlink to the interpreter.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -37,8 +35,10 @@ node_wasm="$NODE_DIR/node.wasm"
 [ -f "$SOURCE_DIR/deps/npm/bin/npm-cli.js" ] || fail "bundled npm not found in pinned Node archive"
 [ -f "$AMARO_DIR/lib/libnode-amaro.so" ] || fail "native Amaro dependency is missing"
 [ -f "$UNDICI_DIR/lib/libnode-undici-llhttp.so" ] || fail "native Undici parser dependency is missing"
+[ -f "$AMARO_DIR/lib/libnode-amaro.grouped.wasm" ] || fail "grouped Amaro variant is missing"
+[ -f "$UNDICI_DIR/lib/libnode-undici-llhttp.grouped.wasm" ] || fail "grouped Undici variant is missing"
 
-# Run the memfs->zip staging through the repo-locked tsx (never `npx`, which
+# Run the ZIP staging through the repo-locked tsx (never `npx`, which
 # would download a fresh tsx and fail offline). Point TMPDIR at a short /tmp
 # scratch dir so tsx's IPC socket path stays under the macOS unix-socket limit.
 DECLARED_TOOL_PATH="${KANDELO_DEV_SHELL_TOOL_PATH:-$PATH}"
@@ -49,14 +49,21 @@ TSX_CLI="$REPO_ROOT/node_modules/tsx/dist/cli.mjs"
 TSX_TMP="$(mktemp -d /tmp/kandelo-node.XXXXXX)"
 trap 'rm -rf -- "$TSX_TMP"' EXIT
 
-archive="$WORK_DIR/spidermonkey-node.zip"
+interpreter="$WORK_DIR/spidermonkey-node.wasm.zst"
+native_archive="$WORK_DIR/node-native.zip"
+npm_archive="$WORK_DIR/npm.zip"
+zstd -q -f -9 -o "$interpreter" "$node_wasm"
 TMPDIR="$TSX_TMP" PATH="$DECLARED_TOOL_PATH" \
     "$NODE_BIN" "$TSX_CLI" \
     "$REPO_ROOT/images/vfs/scripts/build-node-zip.ts" \
-    "$node_wasm" "$SOURCE_DIR/deps/npm" "$AMARO_DIR/lib/libnode-amaro.so" "$UNDICI_DIR/lib/libnode-undici-llhttp.so" "$archive"
+    "$SOURCE_DIR/deps/npm" "$native_archive" "$npm_archive" \
+    "$AMARO_DIR/lib/libnode-amaro.so" "$AMARO_DIR/lib/libnode-amaro.grouped.wasm" \
+    "$UNDICI_DIR/lib/libnode-undici-llhttp.so" "$UNDICI_DIR/lib/libnode-undici-llhttp.grouped.wasm"
 
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/install-local-binary.sh"
-install_local_binary node-browser-bundle "$archive" spidermonkey-node.zip
+install_local_binary node-browser-bundle "$interpreter" spidermonkey-node.wasm.zst
+install_local_binary node-browser-bundle "$native_archive" node-native.zip
+install_local_binary node-browser-bundle "$npm_archive" npm.zip

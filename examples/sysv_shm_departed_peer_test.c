@@ -10,10 +10,12 @@
  * again after one more unrelated syscall -- without detaching or
  * reattaching.
  */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ipc.h>
+#include <sys/mman.h>
 #include <sys/shm.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -141,7 +143,50 @@ static int run_case(enum child_mode mode, int seed) {
     return failures;
 }
 
-int main(void) {
+static int run_vm_edits(void) {
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    int id = shmget(IPC_PRIVATE, 3 * page, IPC_CREAT | 0600);
+    if (id < 0) goto fail;
+    unsigned char *base = shmat(id, NULL, 0);
+    if (base == (void *)-1) goto fail;
+    base[0] = 11;
+    base[page] = 22;
+    base[2 * page] = 33;
+    if (shmctl(id, IPC_RMID, NULL) != 0) goto fail;
+    unsigned char *peer = shmat(id, NULL, 0);
+    if (peer == (void *)-1 || peer[page] != 22) goto fail;
+    errno = 0;
+    if (mremap(peer, 3 * page, 4 * page, MREMAP_MAYMOVE) != MAP_FAILED
+        || errno != EOPNOTSUPP) goto fail;
+
+    unsigned char *replacement = mmap(base + page, page, PROT_READ | PROT_WRITE,
+                                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (replacement != base + page) goto fail;
+    replacement[0] = 44;
+    base[2 * page] = 55;
+    if (shmdt(base) != 0 || peer[2 * page] != 55 || peer[page] != 22) goto fail;
+    if (replacement[0] != 44 || munmap(replacement, page) != 0) goto fail;
+
+    unsigned char *target = mmap(NULL, 3 * page, PROT_NONE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (target == MAP_FAILED) goto fail;
+    if (mremap(peer, 3 * page, 3 * page, MREMAP_MAYMOVE | MREMAP_FIXED, target)
+        != target) goto fail;
+    if (target[0] != 11 || target[page] != 22 || target[2 * page] != 55) goto fail;
+    if (munmap(target + page, page) != 0 || shmdt(target) != 0) goto fail;
+    struct shmid_ds ds;
+    errno = 0;
+    if (shmctl(id, IPC_STAT, &ds) == 0 || (errno != EINVAL && errno != EIDRM)) goto fail;
+    puts("sysv-vm-edits: PASS");
+    return 0;
+
+fail:
+    printf("FAIL sysv-vm-edits (errno %d)\n", errno);
+    return 1;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "vm-edits") == 0) return run_vm_edits();
     int failures = 0;
     failures += run_case(CHILD_FRESH_ATTACH_THEN_SHMDT, 1);
     failures += run_case(CHILD_FRESH_ATTACH_NO_SHMDT, 2);

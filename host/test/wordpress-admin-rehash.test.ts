@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { createShellDerivedImageFilesystem } from "../../images/vfs/scripts/package-shell-vfs-build";
 import { writeVfsBinary } from "../src/vfs/image-helpers";
 import { configureWordPressRuntime } from "../../packages/registry/service-vfs-demo";
 import {
@@ -49,10 +50,8 @@ async function bootMachine(
   port: number,
   persisted?: MachineState,
 ): Promise<{ hash: string; loggedIn: boolean; state: MachineState }> {
-  const fs = KandeloImageFs.create();
-  fs.loadImage(new Uint8Array(readFileSync(imagePath)), {
-    maxDecompressedBytes: 1024 * 1024 * 1024,
-  });
+  const fs = createShellDerivedImageFilesystem();
+  fs.loadImage(readFileSync(imagePath), { maxDecompressedBytes: 1024 ** 3 });
   configureWordPressRuntime(fs, { port, freshSqliteDatabase: false, phpFpmWorkers: 1 });
   if (persisted) {
     writeVfsBinary(fs, DATABASE, persisted.database, 0o644);
@@ -110,12 +109,9 @@ function imageHash(): string {
   fs.loadImage(new Uint8Array(readFileSync(imagePath)), {
     maxDecompressedBytes: 1024 * 1024 * 1024,
   });
-  const st = fs.stat(DATABASE);
-  const fd = fs.open(DATABASE, 0, 0);
-  const bytes = new Uint8Array(st.size);
-  fs.read(fd, bytes, null, bytes.byteLength);
-  fs.close(fd);
-  return ADMIN_HASH.exec(new TextDecoder("latin1").decode(bytes))![0];
+  const hash = ADMIN_HASH.exec(new TextDecoder("latin1").decode(fs.readFile(DATABASE)))?.[0];
+  expect(hash, "shipped database contains the demo admin's password hash").toBeDefined();
+  return hash!;
 }
 
 describe.skipIf(!existsSync(imagePath))("WordPress admin hash re-salting", () => {

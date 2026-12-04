@@ -7,7 +7,7 @@ use core::mem::size_of;
 
 use wasm_posix_shared::abi::extended_syscalls;
 use wasm_posix_shared::host_abi::{
-    SyscallArgDesc, SyscallArgSize,
+    SyscallArgCopyOutLength, SyscallArgDesc, SyscallArgDirection, SyscallArgSize,
 };
 use wasm_posix_shared::{
     Errno, Syscall, WasmEpollEvent, WasmSysvMessageHeader, kernel_scratch_wire, prctl,
@@ -37,6 +37,10 @@ pub struct ChannelScratchRange {
 impl ChannelScratchRange {
     pub const fn start(self) -> usize {
         self.start
+    }
+
+    pub const fn len(self) -> usize {
+        self.length
     }
 }
 
@@ -156,6 +160,14 @@ impl ValidatedChannelScratchArgs {
         }
         Ok(self.ranges[index].map_or(0, ChannelScratchRange::start))
     }
+
+    /// The proven length of an argument's subrange: zero for a null one.
+    pub fn len(self, index: usize) -> Result<usize, Errno> {
+        if index >= self.ranges.len() || !self.described[index] {
+            return Err(Errno::EFAULT);
+        }
+        Ok(self.ranges[index].map_or(0, ChannelScratchRange::len))
+    }
 }
 
 fn checked_pointer(raw: i64) -> Result<usize, Errno> {
@@ -233,10 +245,27 @@ unsafe fn descriptor_size(
             arg_index,
             multiplier,
             add,
-        } => checked_size_scalar(args[arg_index as usize])?
-            .checked_mul(multiplier as usize)
-            .and_then(|length| length.checked_add(add as usize))
-            .ok_or(Errno::EINVAL),
+        } => {
+            let length = checked_size_scalar(args[arg_index as usize])?
+                .checked_mul(multiplier as usize)
+                .and_then(|length| length.checked_add(add as usize))
+                .ok_or(Errno::EINVAL)?;
+            Ok(match descriptor.copy_out_length {
+                // A result counted in entries (getgroups) never holds more
+                // than `max_value` of them, so the host lends no more than
+                // that, however large the caller's capacity. The count
+                // argument reaches the syscall unchanged so it can judge the
+                // count itself; the dispatch arm takes its capacity from the
+                // validated range (`ValidatedChannelScratchArgs::len`).
+                Some(SyscallArgCopyOutLength::ReturnValue {
+                    multiplier: entry_bytes,
+                    max_value,
+                }) if descriptor.direction == SyscallArgDirection::Out && multiplier > 1 => {
+                    length.min(max_value as usize * entry_bytes as usize)
+                }
+                _ => length,
+            })
+        }
         SyscallArgSize::Deref { arg_index } => {
             let pointer = checked_pointer(args[arg_index as usize])?;
             if pointer == 0 {
@@ -1417,6 +1446,34 @@ mod tests {
             unsafe { descriptor_size(&descriptor, &args, oversized_region, 4) },
             Err(Errno::E2BIG),
         );
+    }
+
+    #[test]
+    fn entry_counted_output_lends_at_most_its_result_bound() {
+        let descriptor = wasm_posix_shared::host_abi::SYSCALL_ARG_DESCRIPTORS
+            .iter()
+            .find(|entry| entry.syscall_number == Syscall::Getgroups as u32)
+            .unwrap()
+            .args[0];
+        let bound = platform_limits::NGROUPS_MAX * 4;
+        let buffer = vec![0u8; bound];
+        let region = ChannelScratchRegion::new(buffer.as_ptr() as usize, bound).unwrap();
+        let mut args = [0i64; 6];
+        args[1] = pointer_arg(buffer.as_ptr() as usize);
+        for (count, expected) in [
+            (1i64, 4usize),
+            (platform_limits::NGROUPS_MAX as i64, bound),
+            (1000, bound),
+            // wasm32 getgroups(-1, list): the int arrives as a size_t.
+            (0xffff_ffff, bound),
+        ] {
+            args[0] = count;
+            assert_eq!(
+                unsafe { descriptor_size(&descriptor, &args, region, 4) },
+                Ok(expected),
+                "count {count}",
+            );
+        }
     }
 
     // -----------------------------------------------------------------------

@@ -42,6 +42,9 @@ Node's bundled OpenSSL uses `no-secure-memory`, like the
 [standalone OpenSSL package](../openssl/README.md#no-secure-heap). WebAssembly
 linear memory cannot enforce the secure heap's guard pages. Node reports the
 secure heap as unavailable and still builds its OpenSSL crypto and TLS provider.
+With `--secure-heap`, Node reports initialization failure on stderr. The
+`total` in `crypto.secureHeapUsed()` reflects the requested capacity while
+`used` remains zero after key generation.
 The engine link uses Kandelo's opt-in `mprotect()` library for buffer commits.
 Requests to restrict memory access return `ENOTSUP`.
 
@@ -69,14 +72,30 @@ Normal-app JS/default TypeScript, REPL/await, Fetch and npm checks passed on all
 three browser engines. Exact artifacts and full receipts remain in the preserved
 local shipping checkpoint; these are bounded results, not module conformance.
 
-The current consolidation and develop reconciliation are unbuilt and untested,
-at the user's request, for source review before further qualification. Prior
-results are not results for this source update. Historical research, probes and
-reports remain preserved locally. The older frontend is absent from the port.
+The broader Node consolidation is not a qualified suite. Prior results are not
+results for this source update. Historical research, probes and reports remain
+preserved locally. The older frontend is absent from the port.
 
 All 19 core families remain required and unfinished. The B6 complete catalog and
-roadmap review still gates later activation. RSS reporting currently reaches
-ENOSYS. Inspector, native addons, diagnostic reports, startup heap snapshots and
+roadmap review still gates later activation. `process.memoryUsage.rss()` and
+`process.memoryUsage().rss` both call `uv_resident_set_memory`. That reads the
+calling process's `VmRSS` line. A live ordinary process reports `VmRSS: 0 kB`,
+so both return 0. That zero is no resident guest frames, not the linear
+reservation. A grouped launch can return the page-table measurement in bytes.
+The literal `unavailable` still makes `uv_resident_set_memory` return
+`UV_ENOSYS`. Peak RSS stays on `uv_getrusage` and is not this value. On the
+previous kernel, partial shell image
+`a980339211bb40375fc5d7e8cd52da7e77dc917e0e4ec60b3dc5fa8623b15027`
+(733128 bytes) and kernel
+`e34e630ecb28f7fff27f4c411c9852ef1e51ae3046c4ef8bc03d3e3afee1fe80`
+(3759278 bytes), ordinary installed Node 26.13.0 read `VmRSS: unavailable`
+and both RSS APIs returned `UV_ENOSYS` for `uv_resident_set_memory`. A grouped
+process returned 94502912 bytes from both `process.memoryUsage.rss()` and
+`process.memoryUsage().rss`, matching `VmRSS: 92288 kB`. `process.resourceUsage()`
+stayed `UV_ENOSYS` for `uv_getrusage`. That grouped process imported TypeScript
+through native Amaro and fetched `undici-ok` through native Undici. Unchanged
+upstream `parallel/test-stream-readable-to-web` passed through `tools/test.py`
+with `--timeout=40` (`ARCH_GUESS=arm`, release scale 3). Inspector, native addons, diagnostic reports, startup heap snapshots and
 general guest Wasm retain their agreed follow-up work. Public browser networking
 uses Kandelo's existing Internet bridge; controlled guest TLS has separate
 coverage. Native Safari and broad upstream core/POSIX suites remain unrun.

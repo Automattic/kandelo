@@ -3,6 +3,7 @@ import base from "./playwright.config";
 import { playwrightPort } from "../../tests/playwright-run";
 
 const port = await playwrightPort(process.env.KANDELO_PROGRAM_POLICY_PORT);
+process.env.KANDELO_PROGRAM_POLICY_PORT = String(port);
 
 export default defineConfig({
   ...base,

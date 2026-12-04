@@ -1,5 +1,6 @@
 script_path = "packages/registry/love/build-love.sh"
 inputs = [
+  "images/vfs/scripts/create-deterministic-zip.sh",
   "packages/registry/love/build-love.sh",
   "scripts/package-build-roots.sh",
   "packages/registry/love/src",
@@ -9,5 +10,5 @@ inputs = [
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 15
+revision = 16
 publication_state = "pending"

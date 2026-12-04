@@ -31,7 +31,7 @@ else
 fi
 echo "==> Ruby runtime: $RUNTIME_ZIP"
 mkdir -p "$work_tmpdir/runtime"
-unzip -oq "$RUNTIME_ZIP" -d "$work_tmpdir/runtime"
+python3.14 "$SCRIPT_DIR/extract-deterministic-zip.py" "$RUNTIME_ZIP" "$work_tmpdir/runtime"
 
 RUBY_RUNTIME_DIR="$work_tmpdir/runtime" TMPDIR="$work_tmpdir" \
   npx tsx "$SCRIPT_DIR/build-ruby-todo-vfs-image.ts" "$VFS"

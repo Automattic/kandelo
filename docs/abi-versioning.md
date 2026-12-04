@@ -16,6 +16,44 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Caller-sized getgroups capacity
+
+Host-adapter 45 forwards the caller's `getgroups` count unchanged. The host
+still lends at most `NGROUPS_MAX` entries, and Rust derives the same extent
+from the shared descriptor's result bound. Before, the host rewrote a larger
+count to `NGROUPS_MAX`, so a wasm32 `getgroups(-1, list)` (whose `int`
+arrives as a `size_t`) succeeded instead of failing with `EINVAL`. An older
+kernel would refuse the unclamped count, so rebuild the kernel and host
+together. Program ABI 56 and its digest are unchanged.
+
+## Positioned root filesystem
+
+Host-adapter 42 publishes the address of a read-only, little-endian u64
+through `kernel_rootfs_deferred_transfer_size_address()`. During the
+six-argument `host_fetch_deferred` import, that word holds the resource's
+declared length. The kernel clears it to `u64::MAX` when the import returns.
+The host snapshots the length before invoking its byte provider and uses it to
+bound deferred storage. The snapshot requires no reentrant kernel call or
+full namespace walk. Rust verifies the resource before use. Rebuild the
+kernel and host together. Program ABI 56 and its digest are unchanged.
+
+The optional rootfs stat lease is gated by
+`kernel_rootfs_supports_stat_lease()`. A mounted filesystem that supports it
+can certify an ordinary stat result through `kernel_rootfs_stat_lease()`.
+Grouped-memory programs use the ordinary stat syscall.
+
+`kernel_rootfs_compact_kifs_v3()` writes a verified compact snapshot of
+the quiescent volume through the positioned target storage imports. It
+returns zero or a negative errno.
+
+## Kernel-owned SysV detach
+
+Host-adapter 43 sends `shmdt` through the ordinary syscall channel. Rust
+publishes and detaches the surviving fragments, including after a partial
+unmap or fixed replacement. The old host sequence unmaps the original
+contiguous range and could remove replacement mappings. The kernel and host
+must be rebuilt together. Program ABI 56 and its digest stay unchanged.
+
 ## Integrated grouped and ordinary host contracts
 
 Host-adapter 38 combines the grouped ownership interfaces below with develop's
@@ -365,11 +403,28 @@ unchanged. The kernel now answers 304 with `ENOSYS` rather than the old
 fake success. Together these are kernel-host changes, so
 `HOST_ADAPTER_VERSION` advances from 5 to 6.
 
+### Process-shared POSIX synchronization extension
+
+`kandelo.psync.v1` uses a required Wasm import to negotiate the request
+for process-shared POSIX synchronization. Libc sends operations over the
+ordinary syscall channel so signals and cancellation follow the same rules
+as other blocking syscalls. Opt-in occurs at link time. A newly linked
+binary that uses a shared-capable initializer may require the extension
+even if it selects private mode at runtime.
+
+Direct-image admission, the request descriptor and the final
+`EAGAIN` classification are kernel-host surface. They advance
+`HOST_ADAPTER_VERSION` from 43 to 44. The base ABI remains 56 with the same
+program-contract digest and requests 400–414. Exec installs admission from
+the committed executable. The pthread operations use the same descriptor,
+admission and completion transport, so they require no further adapter bump.
+See the packet and operation contract in [program extensions](program-extensions.md#process-shared-posix-synchronization-version-1).
+
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never
-digested. The ABI-56 libc overlay issues process-shared pthread requests
-400–414 (`libc/musl-overlay/src/thread/wasm32posix/pthread_*.c`), but the
+digested. Earlier ABI-56 libc builds issue process-shared pthread requests
+400–414, but the
 digested `syscalls` section does not list them. Adding them there would
 change the ABI-56 program digest and refuse every existing program. That
 would turn a missing record into a mass rebuild.
@@ -383,9 +438,8 @@ would turn a missing record into a mass rebuild.
 - **checked:** `dump-abi --check` regenerates it from its source and
   fails on drift. Its producer also verifies the record against the code
   that uses it. `program_legacy_requests` comes from
-  `shared::legacy_pshared`, which the kernel's dispatch arms use. The
-  producer also checks it against the overlay's `#define SYS_PSHARED_*`
-  lines;
+  `shared::legacy_pshared`, which the kernel's dispatch arms use. The frozen cohort exercises
+  older binaries against those request numbers;
 - **not hashed:** `local_abi_identity` leaves it out of the program
   digest, so recording it keeps every existing program valid;
 - **frozen:** its first appearance is additive. Any later change to it
@@ -1856,11 +1910,14 @@ imports 77 host functions, down from 82.
   atime_nsec, mtime_sec, mtime_nsec, flags)`.
 - Added, the byte pipe for the kernel-owned `/`: `host_image_read(buf, len,
   off_lo, off_hi)`, a positioned read of the boot image, and
-  `host_fetch_deferred(uri_ptr, uri_len, buf, len, off_lo, off_hi)`, a
+  `host_fetch_deferred(uri_ptr, uri_len, buf, len, off_lo, off_hi, size_lo, size_hi)`, a
   positioned read of a resource the image names by URI but does not carry
   (a URL-backed lazy file or a lazy archive). The kernel relays the image's
   URI unread; the host fetches it and answers `EAGAIN` while the fetch is in
-  flight.
+  flight. The size words carry the filesystem's declared resource size so
+  the host can bound transport storage without a resident manifest.
+  A host without a deferred provider returns `ENOSYS`. Rust verifies
+  the resource contents.
 - Added `host_discard_deferred(uri_ptr, uri_len)`: native length or digest
   rejection evicts the completed transport cache entry. The failed read
   returns `EIO`; a later explicit read may fetch fresh bytes. Transport
@@ -2056,6 +2113,41 @@ resulting secure-exec state. It cannot replace a registered running image or
 consume a guest spawn target. The by-reference anonymous host-program path
 is unchanged. This is another kernel-host-only change within this unmerged
 adapter-4 batch, not a program ABI or disk-format change.
+
+### Optional KIFS v3 boot entry
+
+`kernel_rootfs_mount_kifs_v3` accepts the selected volume identity as eight
+little-endian 32-bit words. The adapter installs one positioned volume through
+the existing `env.host_overlay_*` imports before it calls the entry. The kernel
+validates the format and identity before mounting it. An adapter requesting
+this explicit boot mode refuses an older kernel that lacks the entry. Existing
+adapters and program binaries keep their existing interfaces.
+
+The optional scalar `kernel_rootfs_format_version()` reports the mounted
+KIFS format version. It returns zero when the root has no mounted KIFS
+image or volume. Hosts can omit the display when the export is absent.
+
+The optional `kernel_rootfs_stage_saved_kifs_v3(slot, profile, id0 … id7)`
+entry stages the effective legacy mount into a distinct positioned target
+and trial-reads it before returning zero. Profile 0 preserves capacity and
+profile 1 applies the development floor. Negative errno leaves publication
+to the caller. The native activation codec uses operations 26–28 to encode
+a KIFG lineage seal and verify the predecessor and successor. Operations
+29–30 encode and authenticate a KIFR v1 retirement receipt. Its eight-byte
+magic/version header precedes a 32-byte random nonce, the complete journal
+SHA-256 and an optional index SHA-256. For a legacy conversion the KIFG
+nonce field holds the SHA-256 of this 72- or 104-byte record. Operation 30
+returns the bound digests only after verifying the active KOGA and KIFG. The
+stored KOGA control encoding and guest ABI are unchanged.
+
+The optional `kernel_rootfs_kifs_compaction_needed` query reads committed
+counters. `kernel_rootfs_prepare_kifs_handoff` takes eight identity words,
+fences shared mappings, stages and verifies the compact tree, then holds
+source mutations. `kernel_rootfs_cancel_kifs_handoff` releases a prepared
+source before publication. After durable publication the adapter points
+the active I/O import at the verified target and calls
+`kernel_rootfs_activate_kifs_handoff`. That entry retains the live VFS
+pins and switches to the prepared tree without reading storage.
 
 ### ABI 55 persistent image storage and bounded admission
 
