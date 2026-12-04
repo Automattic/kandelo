@@ -1,6 +1,7 @@
 import { SessionHttpClient } from "./session-http";
 import type { HttpRequest, HttpResponse, SendHttpRequestOptions } from "./in-kernel-http";
 import type {
+  GuestTcpPeer,
   NetworkAddress,
   NetworkIO,
   TcpListenTarget,
@@ -20,6 +21,7 @@ import {
 } from "./host-tcp-service";
 
 const ENOENT = 2;
+const EACCES = 13;
 const EINVAL = 22;
 const EOPNOTSUPP = 95;
 const EADDRINUSE = 98;
@@ -215,11 +217,12 @@ export class SessionNetwork implements NetworkIO {
     return this.fallback?.udpSourceAddress?.(destination) ?? ENETUNREACH;
   }
 
-  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress): void {
+  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress, peer?: GuestTcpPeer): void {
     this.resetHandles.delete(handle);
     const service = this.serviceFor(addr, port);
     if (service) {
-      service.connect(handle, addr, port, source);
+      if (peer === undefined) return fail(EACCES);
+      service.connect(handle, addr, port, peer, source);
       this.serviceHandles.set(handle, service);
       return;
     }

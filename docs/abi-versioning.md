@@ -16,6 +16,13 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Guest TCP peer identity
+
+Host-adapter 46 adds the guest process ID and effective user and group IDs
+to the `host_net_connect` and `host_net_connect_from` imports. The host uses
+those scalars to identify new connections to embedder services. Rebuild the
+kernel and host together. Existing programs continue to use program ABI 56.
+
 ## Caller-sized getgroups capacity
 
 Host-adapter 45 forwards the caller's `getgroups` count unchanged. The host

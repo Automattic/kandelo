@@ -522,6 +522,16 @@
       "role": "lazy-archive"
     },
     {
+      "name": "linux-run",
+      "version": "0.1.0",
+      "role": "lazy-file"
+    },
+    {
+      "name": "linux-run-docs",
+      "version": "0.1.0",
+      "role": "lazy-archive"
+    },
+    {
       "name": "wasm-fork-instrument-docs",
       "version": "0.1.0",
       "role": "lazy-archive"

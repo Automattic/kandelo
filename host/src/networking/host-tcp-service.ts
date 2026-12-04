@@ -27,11 +27,12 @@ import { RemoteTcpEngine } from "./remote-tcp";
 import {
   REMOTE_TCP_DATA_BYTES,
   REMOTE_TCP_HEADER_BYTES,
+  TCP_FRAME,
   decodeRemoteTcp,
   encodeRemoteTcp,
 } from "./remote-tcp-codec";
 import { SegmentPortBridge, type SegmentPort } from "./remote-segment-port";
-import type { NetworkAddress, TcpConnectionPeer } from "../types";
+import type { GuestTcpPeer, NetworkAddress, TcpConnectionPeer } from "../types";
 
 /** The largest frame on a service port: one full data frame. */
 export const HOST_TCP_SERVICE_FRAME_BYTES = REMOTE_TCP_HEADER_BYTES + REMOTE_TCP_DATA_BYTES;
@@ -43,7 +44,9 @@ export const HOST_TCP_SERVICE_FRAME_BYTES = REMOTE_TCP_HEADER_BYTES + REMOTE_TCP
  */
 export const HOST_TCP_SERVICE_CLIENT_ADDRESS = Object.freeze([192, 0, 2, 2]);
 
+const GUEST_TCP_PEER_BYTES = 3 * Uint32Array.BYTES_PER_ELEMENT;
 const EAGAIN = 11;
+const EACCES = 13;
 const EINVAL = 22;
 const ECONNREFUSED = 111;
 
@@ -129,11 +132,21 @@ export class HostTcpServiceLink {
     else this.closeListeners.add(listener);
   }
 
-  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress): void {
+  connect(handle: number, addr: Uint8Array, port: number, peer: GuestTcpPeer, source?: NetworkAddress): void {
     if (!this.open) fail(ECONNREFUSED);
-    // The client side has one fixed address; a source the guest bound to
-    // another interface cannot be honoured, and the engine refuses it.
-    this.engine.connect(handle, { addr: addr.slice(), port }, source);
+    const { pid, uid, gid } = peer;
+    // Only the private service port carries this opening envelope. Keep the
+    // encoded TCP frame identical to the one the session network uses.
+    this.engine.connect(handle, { addr: addr.slice(), port }, source, (frame) => {
+      const tcp = encodeRemoteTcp(frame);
+      const opening = new Uint8Array(GUEST_TCP_PEER_BYTES + tcp.byteLength);
+      const header = new DataView(opening.buffer);
+      header.setUint32(0, pid);
+      header.setUint32(4, uid);
+      header.setUint32(8, gid);
+      opening.set(tcp, GUEST_TCP_PEER_BYTES);
+      return this.bridge.send("control", opening);
+    });
   }
   has(handle: number): boolean { return this.engine.has(handle); }
   connection(handle: number): TcpConnectionPeer & { status: number; local: NetworkAddress } {
@@ -148,6 +161,8 @@ export class HostTcpServiceLink {
 export interface HostTcpConnection {
   /** The guest's end of the connection. */
   readonly remote: { address: string; port: number };
+  /** Process ID and effective user and group IDs at connect() time. */
+  readonly peer: GuestTcpPeer;
   /** What the guest sends; ends at the guest's shutdown(SHUT_WR) or close. */
   readonly readable: ReadableStream<Uint8Array>;
   /** Bytes for the guest. close() is a half-close (the guest reads EOF). */
@@ -174,7 +189,7 @@ export class HostTcpServiceEndpoint implements HostTcpService {
   readonly address: string;
   readonly closed: Promise<string>;
   private readonly bridge: SegmentPortBridge;
-  private readonly engine: RemoteTcpEngine;
+  private readonly engine: RemoteTcpEngine<GuestTcpPeer>;
   private waiters: (() => void)[] = [];
 
   constructor(
@@ -185,7 +200,7 @@ export class HostTcpServiceEndpoint implements HostTcpService {
   ) {
     this.address = Array.from(address).join(".");
     this.bridge = openBridge(servicePort);
-    this.engine = new RemoteTcpEngine(address.slice(), {
+    this.engine = new RemoteTcpEngine<GuestTcpPeer>(address.slice(), {
       send: (frame) => this.bridge.send("tcp", encodeRemoteTcp(frame)),
       maxData: () => REMOTE_TCP_DATA_BYTES,
       canSend: () => this.bridge.canSend("tcp", HOST_TCP_SERVICE_FRAME_BYTES),
@@ -196,16 +211,32 @@ export class HostTcpServiceEndpoint implements HostTcpService {
       this.wake();
       resolve(reason);
     }));
-    this.bridge.onFrame((kind, frame, release) => {
+    this.bridge.onFrame((kind, message, release) => {
       try {
-        if (kind !== "tcp") throw new Error("the kernel sent a non-TCP frame to a host TCP service");
-        this.engine.receive(decodeRemoteTcp(frame));
+        if (kind === "control") {
+          if (message.byteLength !== GUEST_TCP_PEER_BYTES + REMOTE_TCP_HEADER_BYTES) {
+            throw new Error("invalid host TCP opening message length");
+          }
+          const frame = decodeRemoteTcp(message.subarray(GUEST_TCP_PEER_BYTES));
+          const header = new DataView(message.buffer, message.byteOffset, GUEST_TCP_PEER_BYTES);
+          const peer = { pid: header.getUint32(0), uid: header.getUint32(4), gid: header.getUint32(8) };
+          if (frame.kind !== TCP_FRAME.open || peer.pid === 0) {
+            throw new Error("invalid host TCP opening message");
+          }
+          this.engine.receive(frame, peer);
+        } else {
+          if (kind !== "tcp") throw new Error("the kernel sent a non-TCP frame to a host TCP service");
+          const frame = decodeRemoteTcp(message);
+          if (frame.kind === TCP_FRAME.open) throw new Error("host TCP opening message lacks peer identity");
+          this.engine.receive(frame);
+        }
       } finally { release(); this.wake(); }
     });
     this.bridge.onWritable(() => { this.engine.writable(); this.wake(); });
     const result = this.engine.listen("service", address, port, {
-      accept: (peer, _local, remote) => {
-        const connection = this.expose(peer, remote);
+      accept: (peer, _local, remote, identity) => {
+        if (identity === undefined) return EACCES;
+        const connection = this.expose(peer, remote, identity);
         // After the engine admits the stream: the callback may start I/O.
         queueMicrotask(() => onConnection(connection));
         return 0;
@@ -224,7 +255,7 @@ export class HostTcpServiceEndpoint implements HostTcpService {
     for (const resolve of waiters) resolve();
   }
 
-  private expose(peer: TcpConnectionPeer, remote: NetworkAddress): HostTcpConnection {
+  private expose(peer: TcpConnectionPeer, remote: NetworkAddress, identity: GuestTcpPeer): HostTcpConnection {
     let readDone = false;
     let writeDone = false;
     // Both directions finished: retire the stream with an orderly close.
@@ -268,6 +299,7 @@ export class HostTcpServiceEndpoint implements HostTcpService {
     });
     return {
       remote: { address: Array.from(remote.addr).join("."), port: remote.port },
+      peer: identity,
       readable,
       writable,
       abort: () => { writeDone = readDone = true; peer.abort(); this.wake(); },

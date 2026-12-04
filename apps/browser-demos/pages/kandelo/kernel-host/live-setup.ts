@@ -1,3 +1,5 @@
+import { linuxRunAssets } from "./linux-run-assets";
+import { BUILTIN_DISTROS } from "../../../../../host/src/linux/engine";
 import { waitForHttpPreview } from "../../../lib/init/http-preview-readiness";
 import { WebPreviewConnection } from "./web-preview-connection";
 import { BrowserComputerStore } from "../../../../../web-libs/kandelo-session/src/browser-computer-store";
@@ -1956,7 +1958,16 @@ async function bootProfile(
   let kernel: BrowserKernel | null = null;
   let filesystemUpgradeMessage: string | undefined;
   try {
+    const linuxAssets = linuxRunAssets(location);
     kernel = new BrowserKernel({
+      linux: linuxAssets && {
+        requireGuestPackage: true,
+        webSdkUrl: new URL("web.mjs", linuxAssets).href,
+        distros: BUILTIN_DISTROS.map((distro) => ({
+          ...distro,
+          image: new URL(distro.name + ".erofs", linuxAssets).href,
+        })),
+      },
       kernelOwnedFs: true,
       experimentalMemoryGroup,
       // Keep the host on the same memory profile as the app-side sizing

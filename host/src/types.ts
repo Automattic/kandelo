@@ -265,6 +265,12 @@ export interface PlatformIO {
   network?: NetworkIO;
 }
 
+export interface GuestTcpPeer {
+  readonly pid: number;
+  readonly uid: number;
+  readonly gid: number;
+}
+
 export interface NetworkAddress {
   addr: Uint8Array;
   port: number;
@@ -292,8 +298,8 @@ export interface TcpConnectionPeer {
   abort(): void;
 }
 
-export interface TcpListenTarget {
-  accept(peer: TcpConnectionPeer, local: NetworkAddress, remote: NetworkAddress): number;
+export interface TcpListenTarget<OpenContext = undefined> {
+  accept(peer: TcpConnectionPeer, local: NetworkAddress, remote: NetworkAddress, context?: OpenContext): number;
 }
 
 export interface UdpDatagram {
@@ -337,7 +343,7 @@ export interface NetworkIO {
   readonly localNetmask?: Uint8Array;
   /** Select a real routed UDP source; positive errno when no route exists. */
   udpSourceAddress?(destination: Uint8Array): Uint8Array | number;
-  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress): void;
+  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress, peer?: GuestTcpPeer): void;
   /** 0 = connected, positive errno = failed, -11 = still pending (EAGAIN). */
   connectStatus(handle: number): number;
   send(handle: number, data: Uint8Array, flags: number): number;

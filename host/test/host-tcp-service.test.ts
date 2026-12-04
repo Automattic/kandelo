@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { MessageChannel } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { resolveBinary } from "../src/binary-resolver";
 import { NET_READINESS } from "../src/generated/abi";
 import { FetchNetworkBackend } from "../src/networking/fetch-backend";
 import { HostTcpServiceEndpoint, type HostTcpConnection } from "../src/networking/host-tcp-service";
@@ -9,6 +10,7 @@ import { RemoteSegmentRuntime, SessionNetwork } from "../src/networking/remote-s
 import { NodeKernelHost } from "../src/node-kernel-host";
 
 const SERVICE = new Uint8Array([192, 0, 2, 1]);
+const PEER = { pid: 123, uid: 1000, gid: 1001 };
 const runtimes: RemoteSegmentRuntime[] = [];
 afterEach(() => { for (const runtime of runtimes.splice(0)) runtime.close(); });
 const errnoOf = (run: () => unknown) => { try { run(); return 0; } catch (error) { return (error as { errno?: number }).errno; } };
@@ -58,11 +60,13 @@ describe("host TCP services in the session network", () => {
   it("routes a guest connect to the embedder and carries both directions with half-close", async () => {
     const { runtime, network } = machine();
     const service = serve(runtime);
-    network.connect(1, SERVICE, 7022);
+    expect(errnoOf(() => network.connect(1, SERVICE, 7022))).toBe(13);
+    network.connect(1, SERVICE, 7022, undefined, PEER);
     await vi.waitFor(() => expect(network.connectStatus(1)).toBe(0));
     expect(network.localEndpoint(1).addr).toEqual(new Uint8Array([192, 0, 2, 2]));
     const connection = await service.next();
     expect(connection.remote.address).toBe("192.0.2.2");
+    expect(connection.peer).toEqual(PEER);
 
     // Guest -> host, then the guest's FIN ends the host's readable.
     const request = new TextEncoder().encode("hello host");
@@ -84,7 +88,7 @@ describe("host TCP services in the session network", () => {
   it("moves a megabyte through the credit window in both directions", async () => {
     const { runtime, network } = machine();
     const service = serve(runtime);
-    network.connect(7, SERVICE, 7022);
+    network.connect(7, SERVICE, 7022, undefined, PEER);
     await vi.waitFor(() => expect(network.connectStatus(7)).toBe(0));
     const connection = await service.next();
     // The service echoes; streams apply backpressure on each side.
@@ -124,7 +128,7 @@ describe("host TCP services in the session network", () => {
     expect(errnoOf(() => network.connect(2, SERVICE, 7022))).toBe(111);
     const service = serve(runtime);
     expect(errnoOf(() => network.connect(2, SERVICE, 7023))).toBe(111);
-    network.connect(3, SERVICE, 7022);
+    network.connect(3, SERVICE, 7022, undefined, PEER);
     await vi.waitFor(() => expect(network.connectStatus(3)).toBe(0));
     await service.next();
     service.endpoint.close();
@@ -147,12 +151,12 @@ describe("host TCP services in the session network", () => {
 
     const sessionAddress = new Uint8Array(hostAddress.split(".").map(Number));
     expect(joiner.runtime.snapshot().tcpListeners).toEqual([]);
-    expect(errnoOf(() => joiner.network.connect(1, SERVICE, 7022))).toBe(111);
-    joiner.network.connect(2, sessionAddress, 7022);
+    expect(errnoOf(() => joiner.network.connect(1, SERVICE, 7022, undefined, PEER))).toBe(111);
+    joiner.network.connect(2, sessionAddress, 7022, undefined, PEER);
     await vi.waitFor(() => expect(joiner.network.connectStatus(2)).toBe(111));
     joiner.network.close(2);
 
-    host.network.connect(3, SERVICE, 7022);
+    host.network.connect(3, SERVICE, 7022, undefined, PEER);
     await vi.waitFor(() => expect(host.network.connectStatus(3)).toBe(0));
     expect((await service.next()).remote.address).toBe("192.0.2.2");
     host.network.close(3);
@@ -171,6 +175,13 @@ describe("host TCP services in the session network", () => {
 });
 
 const fixture = new URL("./fixtures/host-tcp-service-client.wasm", import.meta.url);
+const serviceArgs = ["host-tcp-service-client", "192.0.2.1", "7022"];
+
+function echoUppercase(connection: HostTcpConnection): Promise<void> {
+  return connection.readable.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform: (chunk, controller) => controller.enqueue(chunk.map((b) => b >= 97 && b <= 122 ? b - 32 : b)),
+  })).pipeTo(connection.writable);
+}
 
 describe("a guest program reaching a host TCP service (Node host)", () => {
   async function image() {
@@ -199,25 +210,69 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
       expect(stderr).toBe("");
       stdout = "";
 
-      const upper = new TransformStream<Uint8Array, Uint8Array>({
-        transform: (chunk, controller) => controller.enqueue(chunk.map((b) => (b >= 97 && b <= 122 ? b - 32 : b))),
-      });
-      let served = 0;
+      const peers: HostTcpConnection["peer"][] = [];
       let echo: Promise<void> | undefined;
       const service = await host.serveHostTcp("192.0.2.1", 7022, (connection) => {
-        served++;
-        echo = connection.readable.pipeThrough(upper).pipeTo(connection.writable);
+        peers.push(connection.peer);
+        echo = echoUppercase(connection);
       });
-      const status = await host.spawn(bytes, ["host-tcp-service-client", "192.0.2.1", "7022", "300000"]);
+      const status = await host.spawn(bytes, [...serviceArgs, "300000"], { uid: 1000, gid: 1001 });
       await echo;
       expect(stderr).toBe("");
       expect(status).toBe(0);
-      expect(served).toBe(1);
+      expect(peers).toHaveLength(1);
+      expect(peers[0]).toEqual({ pid: expect.any(Number), uid: 1000, gid: 1001 });
+      expect(stdout).toContain(`peer ${peers[0]!.pid} 1000 1001 real 1000 1001`);
       expect(stdout).toContain("local 192.0.2.2");
       expect(stdout).toMatch(/sent 300000 received 300000 sum \d+ upper-cased/);
 
+      stdout = "";
+      expect(await host.spawn(bytes, [...serviceArgs, "1", "bound-effective"])).toBe(0);
+      await echo;
+      expect(stderr).toBe("");
+      expect(peers).toHaveLength(2);
+      expect(peers[1]).toEqual({ pid: expect.any(Number), uid: 1234, gid: 2345 });
+      expect(stdout).toContain("local 192.0.2.2:31523");
+      expect(stdout).toContain(`peer ${peers[1]!.pid} 1234 2345 real 0 0`);
+
       service.close();
       await service.closed;
+    } finally { await host.destroy(); }
+  }, 60_000);
+
+  it("reports the effective credentials of a program run by sudo", async () => {
+    const program = "/usr/bin/host-tcp-service-client-test";
+    let stdout = "";
+    let stderr = "";
+    const peers: HostTcpConnection["peer"][] = [];
+    const echoes: Promise<void>[] = [];
+    const host = new NodeKernelHost({
+      rootfsImage: readFileSync(resolveBinary("programs/wasm32/rootfs.vfs.zst")),
+      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+      onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
+    });
+    try {
+      await host.init();
+      await host.writeFileToVfs(program, readFileSync(fixture), 0o755);
+      await host.serveHostTcp("192.0.2.1", 7022, (connection) => {
+        peers.push(connection.peer);
+        echoes.push(echoUppercase(connection));
+      });
+
+      const command = 'exec /usr/bin/sudo -S -p "" -- "$@"';
+      const sudo = await host.spawnFromVfs("/bin/bash", [
+        "bash", "--noprofile", "--norc", "-c", command, "sudo-test", program, "192.0.2.1", "7022", "1",
+      ], {
+        uid: 1000,
+        // Maker has wheel as a supplementary group at login. Supply it as the
+        // primary group to exercise the installed sudoers policy in this probe.
+        gid: 10,
+        stdin: new TextEncoder().encode("kandelo\n"),
+      });
+      expect(await sudo.exit, stderr).toBe(0);
+      await Promise.all(echoes);
+      expect(peers).toEqual([{ pid: expect.any(Number), uid: 0, gid: 0 }]);
+      expect(stdout).toContain(`peer ${peers[0]!.pid} 0 0`);
     } finally { await host.destroy(); }
   }, 60_000);
 });

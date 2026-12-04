@@ -49,6 +49,8 @@ import type {
   PlatformIO,
   StatResult,
   StatfsResult,
+  GuestTcpPeer,
+  NetworkAddress,
 } from "./types";
 import { checkedHostFileOffset } from "./file-offset";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
@@ -3209,9 +3211,12 @@ export class WasmPosixKernel {
             dir, namePtr, nameLen, atimeSec, atimeNsec, mtimeSec, mtimeNsec, flags,
           );
         },
-        host_net_connect: (handle: number, addrPtr: KernelPointer, addrLen: number, port: number): number => {
-          return this.#hostNetConnect(handle, addrPtr, addrLen, port);
-        },
+        host_net_connect: (
+          handle: number, addrPtr: KernelPointer, addrLen: number, port: number,
+          pid: number, uid: number, gid: number,
+        ): number => this.#hostNetConnect(handle, addrPtr, addrLen, port, {
+          pid: pid >>> 0, uid: uid >>> 0, gid: gid >>> 0,
+        }),
         host_net_send: (handle: number, bufPtr: KernelPointer, bufLen: number, flags: number): number => {
           return this.#hostNetSend(handle, bufPtr, bufLen, flags);
         },
@@ -3238,9 +3243,14 @@ export class WasmPosixKernel {
         host_net_readiness: (handle: number): number => {
           return this.#hostNetReadiness(handle);
         },
-        host_net_connect_from: (handle: number, addrPtr: KernelPointer, addrLen: number, port: number, source: number, sourcePort: number): number => {
-          return this.#hostNetConnect(handle,addrPtr,addrLen,port,{addr:new Uint8Array([source >>> 24,(source >>> 16)&255,(source >>> 8)&255,source&255]),port:sourcePort});
-        },
+        host_net_connect_from: (
+          handle: number, addrPtr: KernelPointer, addrLen: number, port: number,
+          source: number, sourcePort: number, pid: number, uid: number, gid: number,
+        ): number => this.#hostNetConnect(
+          handle, addrPtr, addrLen, port,
+          { pid: pid >>> 0, uid: uid >>> 0, gid: gid >>> 0 },
+          { addr: new Uint8Array([source >>> 24, source >>> 16, source >>> 8, source]), port: sourcePort },
+        ),
         host_net_connect_status: (handle: number): number => {
           return this.#hostNetConnectStatus(handle);
         },
@@ -6675,7 +6685,8 @@ export class WasmPosixKernel {
     addrPtr: KernelPointer,
     addrLen: number,
     port: number,
-    source?: import("./types").NetworkAddress,
+    peer: GuestTcpPeer,
+    source?: NetworkAddress,
   ): number {
     if (!this.io.network) return -111; // -ECONNREFUSED
     let addr: Uint8Array;
@@ -6685,7 +6696,7 @@ export class WasmPosixKernel {
       return -14; // EFAULT
     }
     try {
-      this.io.network.connect(handle, addr, port, source);
+      this.io.network.connect(handle, addr, port, source, peer);
       return 0;
     } catch (error: any) {
       if (Number.isInteger(error?.errno) && error.errno > 0 && error.errno <= 4095) return -error.errno;

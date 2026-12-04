@@ -258,6 +258,7 @@ export interface KernelLike {
   getOwnedJobLifetime?(): { readonly closed: boolean };
   /** Optional copied group counters; reading never creates a group or backing. */
   getMemoryGroupUsage?(): Promise<MemoryGroupUsage | null>;
+  getLinuxMemoryUsage?(): Promise<{ instances: number; configuredBytes: number } | null>;
   // WHY there is no synchronous VFS handle here: the kernel worker owns the
   // filesystem, and the main thread must never hold worker-shared memory —
   // on WebKit only Worker.terminate() reclaims it. Every read below is an
@@ -3021,6 +3022,14 @@ export class LiveKernelHost implements KernelHost {
             out.push({ k: `${prefix}.${section}.${key}`, v: String(value) });
           }
         }
+      }
+    }
+    if (kernel?.getLinuxMemoryUsage) {
+      const usage = await kernel.getLinuxMemoryUsage();
+      if (kernel !== this.kernel) throw new Error("Kernel changed during state inspection; refresh to read the current machine");
+      if (usage !== null) {
+        out.push({ k: "kandelo.linux.instances", v: String(usage.instances) });
+        out.push({ k: "kandelo.linux.configuredMemoryBytes", v: String(usage.configuredBytes) });
       }
     }
     return out;

@@ -14,6 +14,7 @@ export default defineConfig({
     "src/worker-entry.ts",
     "src/worker-entry-browser.ts",
     "src/node-kernel-worker-entry.ts",
+    "src/node-linux-worker-entry.ts",
     "src/node-lazy-asset-resolver-entry.ts",
     "src/worker-main.ts",
     "src/program-policy-node-worker.ts",

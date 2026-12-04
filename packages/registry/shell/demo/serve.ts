@@ -10,14 +10,13 @@
  *   bash packages/registry/dash/build-dash.sh
  */
 
-import { readFileSync } from "fs";
-import { resolve, dirname } from "path";
-import { fileURLToPath } from "url";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(__dirname, "../../../..");
+const repoRoot = resolve(import.meta.dirname, "../../../..");
 
 function loadBytes(path: string): ArrayBuffer {
   const buf = readFileSync(path);
@@ -38,7 +37,46 @@ function readStdin(): Promise<Buffer> {
   });
 }
 
+async function runPartialShell(args: string[], stdin: Buffer): Promise<number> {
+  const partial = resolve(repoRoot, "local-binaries/partial");
+  const file = "shell-partial.vfs.zst";
+  const manifest = JSON.parse(readFileSync(resolve(partial, "partial.json"), "utf8"));
+  if (manifest.schema !== 1 || manifest.image !== "shell" || manifest.file !== file ||
+      !Array.isArray(manifest.packages)) {
+    throw new Error("Run ./run.sh partial shell with the packages you want to use.");
+  }
+  const image = readFileSync(resolve(partial, file));
+  if (createHash("sha256").update(image).digest("hex") !== manifest.sha256) {
+    throw new Error("The partial shell image changed while opening it. Retry the command.");
+  }
+  const host = new NodeKernelHost({
+    maxWorkers: 8,
+    rootfsImage: image,
+    linux: manifest.packages.includes("linux-run") ? {} : undefined,
+    onStdout: (_pid, data) => process.stdout.write(data),
+    onStderr: (_pid, data) => process.stderr.write(data),
+  });
+  await host.init();
+  try {
+    const process = await host.spawnFromVfs("/bin/bash", ["bash", ...args], {
+      uid: 1000,
+      gid: 1000,
+      env: ["HOME=/home/maker", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "TERM=dumb"],
+      cwd: "/home/maker",
+      stdin,
+    });
+    return await process.exit;
+  } finally {
+    await host.destroy();
+  }
+}
+
 async function main() {
+  const args = process.argv.slice(2);
+  if (args[0] === "--partial") {
+    process.exitCode = await runPartialShell(args.slice(1), await readStdin());
+    return;
+  }
   const dashBinary = tryResolveBinary("programs/dash.wasm");
   if (!dashBinary) {
     console.error(
@@ -48,8 +86,6 @@ async function main() {
     process.exit(1);
   }
 
-  // Parse args: everything after serve.ts goes to dash
-  const args = process.argv.slice(2);
   const dashArgv = ["dash", ...args];
 
   // Read piped stdin if available

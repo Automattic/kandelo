@@ -1,3 +1,4 @@
+import { linuxRun } from "./vite/linux-run";
 import { dropWorkerEntryExports } from "./vite/worker-entry-exports";
 import { fileURLToPath } from "url";
 import { createRequire } from "node:module";
@@ -1088,6 +1089,7 @@ export default defineConfig(() => {
       injectCorsProxyConfig(),
       devCorsProxyMiddleware(),
       devSignallingServer(repoRoot),
+      linuxRun(repoRoot),
     ],
     server: {
       host: "127.0.0.1",

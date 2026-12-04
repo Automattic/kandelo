@@ -2790,6 +2790,11 @@ cmd_run() {
             exec npx tsx "$REPO_ROOT/packages/registry/lamp/demo/serve.ts" "$@"
             ;;
         shell)
+            if [ "${1:-}" = "--partial" ]; then
+                need_host
+                step "Starting the partial shell"
+                exec npx tsx "$REPO_ROOT/packages/registry/shell/demo/serve.ts" "$@"
+            fi
             build_programs
             build_dash
             build_coreutils

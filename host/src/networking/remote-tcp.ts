@@ -18,23 +18,28 @@ export interface RemoteTcpRouter {
 }
 
 /** Worker-owned stream registry. Receive storage and pending controls are bounded. */
-export class RemoteTcpEngine {
-  private readonly streams = new Map<string, RemoteTcpPeer>();
-  private readonly handles = new Map<number, RemoteTcpPeer>();
-  private readonly listeners = new Map<string, {addr: Uint8Array; port: number; target: TcpListenTarget}>();
+export class RemoteTcpEngine<OpenContext = undefined> {
+  private readonly streams = new Map<string, RemoteTcpPeer<OpenContext>>();
+  private readonly handles = new Map<number, RemoteTcpPeer<OpenContext>>();
+  private readonly listeners = new Map<string, {addr: Uint8Array; port: number; target: TcpListenTarget<OpenContext>}>();
   private readonly highWater = new Map<number, number>();
   private serial = 0;
   private nextPort = 49152;
   constructor(readonly address: Uint8Array, private readonly router: RemoteTcpRouter, private readonly connectTimeoutMs = 10_000) {}
 
-  listen(id: string, addr: Uint8Array, port: number, target: TcpListenTarget): number {
+  listen(id: string, addr: Uint8Array, port: number, target: TcpListenTarget<OpenContext>): number {
     if (addr.length !== 4 || (!addr.every(v => v === 0) && !addr.every((v, i) => v === this.address[i]))) return 99;
     if (!Number.isInteger(port) || port < 1 || port > 65535) return 22;
     for (const [other, listener] of this.listeners) if (other !== id && listener.port === port) return 98;
     this.listeners.set(id, {addr: addr.slice(), port, target}); return 0;
   }
   unlisten(id: string): void { this.listeners.delete(id); }
-  connect(handle: number, destination: NetworkAddress, source?: NetworkAddress): void {
+  connect(
+    handle: number,
+    destination: NetworkAddress,
+    source?: NetworkAddress,
+    sendOpen?: RemoteTcpRouter["send"],
+  ): void {
     if (this.handles.has(handle)) fail(114);
     if (this.slotCount >= MAX_REMOTE_TCP_STREAMS || this.serial === 0xffffffff) fail(105);
     if (source && (source.addr.length !== 4 || (!source.addr.every(v=>v===0) && !source.addr.every((v,i)=>v===this.address[i])))) fail(99);
@@ -49,22 +54,22 @@ export class RemoteTcpEngine {
     }
     const peer = this.create(this.address[3], ++this.serial, {addr: this.address, port}, destination, false);
     this.handles.set(handle, peer);
-    peer.begin(this.connectTimeoutMs);
+    peer.begin(this.connectTimeoutMs, sendOpen);
   }
-  private create(origin: number, serial: number, local: NetworkAddress, remote: NetworkAddress, accepted: boolean): RemoteTcpPeer {
+  private create(origin: number, serial: number, local: NetworkAddress, remote: NetworkAddress, accepted: boolean): RemoteTcpPeer<OpenContext> {
     const peer = new RemoteTcpPeer(this, origin, serial, copyEndpoint(local), copyEndpoint(remote), accepted);
     this.streams.set(key(origin, serial), peer); return peer;
   }
-  connection(handle: number): RemoteTcpPeer { return this.handles.get(handle) ?? fail(107); }
+  connection(handle: number): RemoteTcpPeer<OpenContext> { return this.handles.get(handle) ?? fail(107); }
   has(handle: number): boolean { return this.handles.has(handle); }
   close(handle: number): void { const peer = this.handles.get(handle); this.handles.delete(handle); peer?.close(); }
-  retire(peer: RemoteTcpPeer): void { this.streams.delete(key(peer.origin, peer.serial)); }
+  retire(peer: RemoteTcpPeer<OpenContext>): void { this.streams.delete(key(peer.origin, peer.serial)); }
   send(frame: RemoteTcpFrame): boolean { return this.router.send(frame); }
   maxData(remote: Uint8Array): number { return Math.max(0, Math.min(REMOTE_TCP_DATA_BYTES, this.router.maxData(remote))); }
   canSend(destination: Uint8Array): boolean { return this.router.canSend?.(destination) ?? true; }
   fatal(reason: string): void { this.router.failed(reason); }
   writable(): void { for (const peer of [...this.streams.values()]) peer.linkWritable(); }
-  receive(frame: RemoteTcpFrame): void {
+  receive(frame: RemoteTcpFrame, openContext?: OpenContext): void {
     validateRemoteTcpFrame(frame);
     if (!frame.destination.addr.every((v, i) => v === this.address[i])) throw new Error('TCP frame addressed to a different machine');
     const id = key(frame.origin, frame.serial);
@@ -82,7 +87,7 @@ export class RemoteTcpEngine {
     if (errno) { this.refuse(frame, errno); return; }
     const peer = this.create(frame.origin, frame.serial, frame.destination, frame.source, true);
     peer.remoteCredit = frame.value;
-    try { errno = listener!.target.accept(peer, copyEndpoint(peer.local), copyEndpoint(peer.remote)); }
+    try { errno = listener!.target.accept(peer, copyEndpoint(peer.local), copyEndpoint(peer.remote), openContext); }
     catch { errno = 5; }
     if (errno) { peer.rejected(errno); this.refuse(frame, errno); return; }
     peer.accepted();
@@ -98,13 +103,13 @@ export class RemoteTcpEngine {
   get streamCount(): number { return this.streams.size; }
 }
 
-class RemoteTcpPeer implements TcpConnectionPeer {
+class RemoteTcpPeer<OpenContext> implements TcpConnectionPeer {
   remoteCredit = 0;
   private receiveBytes = 0;
   private buffer = new Uint8Array(REMOTE_TCP_WINDOW_BYTES);
   private readOffset = 0;
   private receiveAllowance = REMOTE_TCP_WINDOW_BYTES;
-  private readonly controls: {kind: number; value: number}[] = [];
+  private readonly controls: {kind: number; value: number; send?: RemoteTcpRouter["send"]}[] = [];
   private timer?: ReturnType<typeof setTimeout>;
   private connected: boolean;
   private error = 0;
@@ -116,14 +121,16 @@ class RemoteTcpPeer implements TcpConnectionPeer {
   private orphaned = false;
   private retired = false;
   private finSent = false;
-  constructor(private readonly engine: RemoteTcpEngine, readonly origin: number, readonly serial: number,
+  constructor(private readonly engine: RemoteTcpEngine<OpenContext>, readonly origin: number, readonly serial: number,
     readonly local: NetworkAddress, readonly remote: NetworkAddress, _accepted: boolean) { this.connected = false; }
   accepted(): void { this.connected = true; this.controls.unshift({kind: TCP_FRAME.accept, value: REMOTE_TCP_WINDOW_BYTES}); this.flushControls(); }
   get status(): number { return this.error || (this.connected ? 0 : -11); }
-  begin(timeout: number): void {
+  begin(timeout: number, sendOpen?: RemoteTcpRouter["send"]): void {
     this.timer = setTimeout(() => { this.setError(110); this.emitReset(); }, timeout);
     (this.timer as unknown as {unref?: () => void}).unref?.();
-    this.control(TCP_FRAME.open, REMOTE_TCP_WINDOW_BYTES);
+    // Keep the opening transport with this control until the link admits it.
+    this.controls.push({ kind: TCP_FRAME.open, value: REMOTE_TCP_WINDOW_BYTES, send: sendOpen });
+    this.flushControls();
   }
   private frame(kind: number, value = 0, data = new Uint8Array(0)): RemoteTcpFrame {
     return {kind, origin: this.origin, serial: this.serial, source: this.local, destination: this.remote, value, data};
@@ -140,7 +147,9 @@ class RemoteTcpPeer implements TcpConnectionPeer {
     if (this.error || this.retired) return;
     while (this.controls.length) {
       const next = this.controls[0];
-      if (!this.engine.send(this.frame(next.kind, next.value))) return;
+      const frame = this.frame(next.kind, next.value);
+      const sent = next.send ? next.send(frame) : this.engine.send(frame);
+      if (!sent) return;
       this.controls.shift();
       if (next.kind === TCP_FRAME.fin) this.finSent = true;
       if (next.kind === TCP_FRAME.credit) this.receiveAllowance += next.value;

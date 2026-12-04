@@ -102,6 +102,7 @@ const UPSTREAM_MAN_PAGE_ARCHIVES = [
   ["kandelo-exchange-docs", "share/man/man1/kandelo-exchange.1"],
   ["less-docs", "share/man/man1/less.1"],
   ["lhasa-docs", "share/man/man1/lha.1"],
+  ["linux-run-docs", "share/man/man1/linux-run.1"],
   ["libtool-docs", "share/man/man1/libtool.1"],
   ["login-docs", "share/man/man1/login.1"],
   ["love-docs", "share/man/man6/love.6"],
@@ -396,6 +397,11 @@ export function registerShellProfileScripts(
  */
 const SHELL_PROFILE_SCRIPTS = [
   {
+    path: "/etc/profile.d/linux-run.sh",
+    register: registerLinuxRunShellProfile,
+    owner: "linux-run",
+  },
+  {
     path: "/etc/profile.d/00-kandelo-shell.sh",
     register: registerDemoShellProfile,
   },
@@ -424,6 +430,23 @@ const SHELL_PROFILE_SCRIPTS = [
 /** Guest paths of every script `registerShellProfileScripts` writes. */
 export const SHELL_PROFILE_SCRIPT_PATHS: readonly string[] =
   SHELL_PROFILE_SCRIPTS.map((script) => script.path);
+
+export function registerLinuxRunShellProfile(fs: VfsImageFilesystem): void {
+  ensureDirRecursive(fs, "/etc/profile.d");
+  writeVfsFile(fs, "/etc/profile.d/linux-run.sh", [
+    'if [ -n "$HOME" ]; then',
+    '  _linux_run_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"',
+    '  case $_linux_run_data_dir in /*) ;; *) _linux_run_data_dir="$HOME/.local/share";; esac',
+    '  _linux_run_bin="$_linux_run_data_dir/linux-run/current/bin"',
+    '  case :$PATH: in',
+    '    *:"$_linux_run_bin":*) ;;',
+    '    *) PATH="${PATH:+$PATH:}$_linux_run_bin"; export PATH;;',
+    '  esac',
+    '  unset _linux_run_bin _linux_run_data_dir',
+    'fi',
+    '',
+  ].join("\n"), 0o644);
+}
 
 export function registerRustShellProfile(fs: VfsImageFilesystem): void {
   ensureDirRecursive(fs, "/etc/profile.d");

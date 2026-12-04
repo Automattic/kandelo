@@ -5702,7 +5702,10 @@ connections on an IPv4 address and port, like QEMU user networking's
 `NodeKernelHost` method. The callback receives each connection as a
 `ReadableStream` and a `WritableStream`. Closing the writable stream
 half-closes the connection. Calling `connection.abort()` resets it.
-Closing the service unregisters it and resets its open connections.
+Each connection's `peer` reports the guest process ID and effective user
+and group IDs at `connect()` time. The kernel supplies those values in the
+service's private opening message. Closing the service unregisters it and
+resets its open connections.
 
 `SessionNetwork` routes connects to registered endpoints before the session
 and the internet backend. Services are private to the registering machine
