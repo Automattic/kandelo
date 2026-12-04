@@ -83,7 +83,10 @@ called through the scoped instance of the entry that makes the write. A Rust
 copy-out inside a kernel entry cannot re-enter the kernel, so
 `ProcessTable::write_process_bytes` breaks the range in Rust before it asks
 the host to write. Copy-outs not yet routed through it still fault on a
-copy-on-write page. A grouped source offers no engine observation by virtual address:
+copy-on-write page. Fork copies the forking task's fork-save page, below its
+channel, with the channel itself: the child's process Worker reads the
+continuation anchor and resets its copied loader lock there before it has a
+break transport. A grouped source offers no engine observation by virtual address:
 the kernel Worker arms observations only on physical words Rust selected.
 
 Kernel image access outlives any one execution replica. Native channel listeners
