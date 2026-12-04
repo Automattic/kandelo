@@ -1,0 +1,10 @@
+-Xcc
+-D__unix__=1
+-Xcc
+-D__unix=1
+-Xcc
+-matomics
+-Xcc
+-mbulk-memory
+-Xcc
+-fno-trapping-math

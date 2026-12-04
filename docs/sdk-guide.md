@@ -5,7 +5,9 @@ It wraps LLVM tools for `wasm32-unknown-unknown` and `wasm64-unknown-unknown`
 and links against the corresponding musl sysroot. Rust guest support,
 including `std`, is documented separately in the [Rust SDK guide](../sdk/rust/README.md).
 The [D development SDK](../sdk/d/README.md) cross-compiles with LDC and
-links DRuntime and Phobos against the wasm32 musl sysroot.
+links DRuntime and Phobos against the wasm32 musl sysroot. The
+[Swift port](../sdk/swift/README.md) is a prototype that builds the Swift
+runtime and standard library for the same sysroot.
 
 The C/C++ tool entry points share the SDK driver (`crates/kandelo-cc`), which
 decides from the name it runs as whether to be `cc`, `c++`, `ar`, `configure`
