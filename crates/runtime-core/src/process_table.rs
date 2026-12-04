@@ -731,8 +731,6 @@ impl ProcessTable {
         Ok(ctid)
     }
 
-    /// Group configuration/lifecycle is host-driven; guest POSIX pgids do not
-    /// grant admission. The ledger itself cannot mint a ProcessTable task.
     /// Copy kernel bytes into `pid`'s guest memory through the host. A
     /// grouped image first breaks, in the kernel, every writable
     /// copy-on-write page of the range, so the bytes land in frames only
@@ -745,30 +743,36 @@ impl ProcessTable {
             return Ok(());
         }
         self.break_process_copy_on_write(host, pid, addr, bytes.len() as u64)?;
-        if host.proc_write_bytes(pid as i32, addr, bytes) < 0 {
-            return Err(Errno::EFAULT);
+        let written = host.proc_write_bytes(pid as i32, addr, bytes);
+        if written < 0 {
+            return Err(crate::copy_out::copy_out_error(written));
         }
         Ok(())
     }
 
     /// The break half of [`Self::write_process_bytes`], for a caller that
     /// writes through another host path. A refused break fails the copy-out:
-    /// `ENOMEM` when no frame was free.
+    /// `ENOMEM` when no frame was free (see
+    /// `MemoryGroups::break_kernel_copy_out`).
     pub fn break_process_copy_on_write(&mut self, host: &mut dyn crate::process::HostIO, pid: u32, addr: u64,
         length: u64,
     ) -> Result<(), Errno> {
         let Some(generation) = self.get(pid).map(|process| process.exec_generation) else {
             return Ok(());
         };
-        match self.memory_groups.break_copy_on_write_range(pid, generation, addr, length, host) {
-            // A task that no longer resolves leaves the write to fault.
-            Ok(()) | Err(Errno::ESRCH) => Ok(()),
-            // A staged mapping owns the table until it commits. A copy-out
-            // that races a mapping change has always failed with EFAULT
-            // (the host finds the page unmapped); keep that answer.
-            Err(Errno::EAGAIN) => Err(Errno::EFAULT),
-            Err(error) => Err(error),
-        }
+        self.memory_groups.break_kernel_copy_out(pid, generation, addr, length, host)
+    }
+
+    /// Run `copy` with a host whose copy-outs to `pid` break copy-on-write
+    /// first, for a kernel frame that holds no process borrow. See
+    /// [`crate::copy_out`].
+    pub fn with_copy_out<R>(&mut self, host: &mut dyn crate::process::HostIO, pid: u32,
+        copy: impl FnOnce(&mut dyn crate::process::HostIO) -> R,
+    ) -> R {
+        let Some(generation) = self.processes.get(&pid).map(|process| process.exec_generation) else {
+            return copy(host);
+        };
+        copy(&mut crate::copy_out::CopyOutHost::new(host, &mut self.memory_groups, pid, generation))
     }
 
     /// The kernel Worker's copy-on-write break for one page it writes
@@ -781,6 +785,8 @@ impl ProcessTable {
         self.memory_groups.break_copy_on_write_page(pid, generation, address, host)
     }
 
+    /// Group configuration/lifecycle is host-driven; guest POSIX pgids do not
+    /// grant admission. The ledger itself cannot mint a ProcessTable task.
     pub fn memory_groups(&mut self) -> &mut crate::memory_group::MemoryGroups {
         &mut self.memory_groups
     }
@@ -1746,9 +1752,12 @@ impl ProcessTable {
     ) -> Result<(), Errno> {
         let mut effects = crate::syscalls::IoctlEffects::default();
         let result = {
-            let (proc, locks) = self
-                .current_process_and_advisory_locks()
+            // DRM ioctls and SIOCGIFCONF copy out through pointers found
+            // inside the request; the copy-out host breaks each one.
+            let (proc, locks, mut copy_out) = self
+                .current_process_locks_and_copy_out()
                 .ok_or(Errno::ESRCH)?;
+            let host = &mut copy_out.host(host, proc);
             if request==wasm_posix_shared::dri_owned::REQUEST {
                 crate::owned_resource::ioctl(proc,locks,host,fd,buf)
             } else {crate::syscalls::sys_ioctl_local(proc, host, fd, request, buf, &mut effects)}
@@ -1846,6 +1855,55 @@ impl ProcessTable {
         processes
             .get_mut(&pid)
             .map(|process| (process, advisory_locks))
+    }
+
+    /// [`Self::current_process_and_advisory_locks`] plus the memory groups,
+    /// borrowed disjointly, for a frame that copies results out to the
+    /// caller (see [`crate::copy_out`]).
+    pub fn current_process_locks_and_copy_out(
+        &mut self,
+    ) -> Option<(&mut Process, &mut AdvisoryLockManager, crate::copy_out::CopyOut<'_>)> {
+        let pid = self.current_pid;
+        if !self.has_current_tid_binding(pid) {
+            return None;
+        }
+        let process = self.processes.get_mut(&pid)?;
+        Some((process, &mut self.advisory_locks, crate::copy_out::CopyOut::new(&mut self.memory_groups)))
+    }
+
+    /// [`Self::process_and_advisory_locks`] plus the memory groups, borrowed
+    /// disjointly (see [`crate::copy_out`]).
+    pub fn process_locks_and_copy_out(
+        &mut self,
+        pid: u32,
+    ) -> Option<(&mut Process, &mut AdvisoryLockManager, crate::copy_out::CopyOut<'_>)> {
+        if pid == SYNTHETIC_INIT_PID {
+            return None;
+        }
+        let process = self.processes.get_mut(&pid)?;
+        Some((process, &mut self.advisory_locks, crate::copy_out::CopyOut::new(&mut self.memory_groups)))
+    }
+
+    /// [`Self::current_process_peers_and_locks`] plus the memory groups,
+    /// borrowed disjointly (see [`crate::copy_out`]).
+    #[allow(clippy::type_complexity)]
+    pub fn current_process_peers_locks_and_copy_out(
+        &mut self,
+    ) -> Option<(&mut Process, Vec<&mut Process>, &mut AdvisoryLockManager, crate::copy_out::CopyOut<'_>)> {
+        let pid = self.current_pid;
+        if !self.has_current_tid_binding(pid) {
+            return None;
+        }
+        let mut caller = None;
+        let mut peers = Vec::new();
+        self.processes.for_each_mut(|proc| {
+            if proc.pid == pid {
+                caller = Some(proc);
+            } else {
+                peers.push(proc);
+            }
+        });
+        Some((caller?, peers, &mut self.advisory_locks, crate::copy_out::CopyOut::new(&mut self.memory_groups)))
     }
 
     /// Split the live records before borrowing the caller. epoll registrations

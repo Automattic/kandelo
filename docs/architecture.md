@@ -90,13 +90,22 @@ and preflight checks never break. A process Worker's transport is its own
 task's channel (request 603), refused while that channel carries a request.
 The kernel Worker's transport is the `kernel_memory_group_break_cow` export,
 called through the scoped instance of the entry that makes the write. A Rust
-copy-out inside a kernel entry cannot re-enter the kernel, so
-`ProcessTable::write_process_bytes` breaks the range in Rust before it asks
-the host to write. Copy-outs not yet routed through it still fault on a
-copy-on-write page. Fork copies the forking task's fork-save page, below its
-channel, with the channel itself: the child's process Worker reads the
-continuation anchor and resets its copied loader lock there before it has a
-break transport. A grouped source offers no engine observation by virtual address:
+copy-out inside a kernel entry cannot re-enter the kernel, so Rust breaks the
+range itself before it asks the host to write. The kernel frame that borrows
+the target process splits the `ProcessTable` to also borrow its memory groups,
+and wraps its host in `runtime_core::copy_out::CopyOutHost`, whose
+`proc_write_bytes` breaks every copy-on-write page of the range for that task.
+Every syscall that copies results out through a caller pointer (wait status,
+`epoll_wait` events, `getrandom`, `read`/`readv`/`recvmsg` buffers, System V
+IPC structures, `mq_receive`, `F_GETLK`, `MADV_DONTNEED` zeroing, DRM and
+`SIOCGIFCONF` ioctls, futex condition sequences) runs under such a host, so a
+page untouched since fork is broken, not refused. A refused break answers
+`ENOMEM`. If a kernel copy-out ever reaches an unbroken alias, the host
+reports it as a `copy-on-write` host diagnostic and the syscall fails with
+`EFAULT`. Fork copies the forking task's fork-save page, below its channel,
+with the channel itself: the child's process Worker reads the continuation
+anchor and resets its copied loader lock there before it has a break
+transport. A grouped source offers no engine observation by virtual address:
 the kernel Worker arms observations only on physical words Rust selected.
 
 Kernel image access outlives any one execution replica. Native channel listeners

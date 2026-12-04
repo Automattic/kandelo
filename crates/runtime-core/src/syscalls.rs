@@ -1521,8 +1521,9 @@ pub(crate) fn write_dri_bytes(host: &mut dyn HostIO, pid: i32, pointer: u64, byt
     if pointer == 0 {
         return Err(Errno::EFAULT);
     }
-    if host.proc_write_bytes(pid, pointer, bytes) < 0 {
-        return Err(Errno::EFAULT);
+    let written = host.proc_write_bytes(pid, pointer, bytes);
+    if written < 0 {
+        return Err(crate::copy_out::copy_out_error(written));
     }
     Ok(())
 }
@@ -13140,8 +13141,9 @@ pub fn sys_madvise(
             let mut cursor = start;
             while cursor < end {
                 let chunk = (end - cursor).min(zeros.len());
-                if host.proc_write_bytes(proc.pid as i32, cursor as u64, &zeros[..chunk]) < 0 {
-                    return Err(Errno::EFAULT);
+                let written = host.proc_write_bytes(proc.pid as i32, cursor as u64, &zeros[..chunk]);
+                if written < 0 {
+                    return Err(crate::copy_out::copy_out_error(written));
                 }
                 cursor += chunk;
             }
@@ -20205,7 +20207,7 @@ pub(crate) fn sys_ioctl_local(
         if written > 0 {
             let rc = host.proc_write_bytes(proc.pid as i32, ifc_buf, &out[..written]);
             if rc < 0 {
-                return Err(Errno::EFAULT);
+                return Err(crate::copy_out::copy_out_error(rc));
             }
         }
         buf[0..4].copy_from_slice(&(written as i32).to_le_bytes());
