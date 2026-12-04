@@ -1092,6 +1092,15 @@ These require features fundamentally unavailable in the Wasm architecture:
   native-style per-thread dynamic TLS-vector growth. Kandelo can replay the
   fixed TLS reservation of a Wasm side module across process `fork`, but that
   does not implement musl's general pthread DTV contract.
+- **A side module's `thread_local` is shared by every thread:** the loader
+  keeps one TLS block per loaded side module per process. Each pthread
+  Worker's instance of the module replays the parent's `__tls_base`, and no
+  thread runs `__wasm_init_tls` for a block of its own, so C++ `thread_local`
+  and C `_Thread_local` objects a side module defines are one object for the
+  whole process, in ordinary and grouped processes alike. POSIX and C++
+  require one per thread. `host/test/grouped-side-modules.test.ts`
+  (`side_module_thread_local_is_per_thread`) records it as an expected
+  failure until the loader allocates a block per thread.
 
 ### Linker Requirements for Signal Handlers
 
