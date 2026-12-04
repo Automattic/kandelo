@@ -690,11 +690,12 @@ pub fn reset_stream(handle: i64) -> Result<(), Errno> {
         let v = mixer.voice_mut(voice).ok_or(Errno::EBADF)?;
         v.reset();
         let played = v.played_bytes(consumer);
-        if alone {
+        if alone && queued_bytes() != 0 {
             // Nobody else is in the device queue: drop this stream's mixed
             // tail too, exactly as an exclusive device would. With other
             // streams playing, the already-mixed part (bounded by the
-            // shortest running stream's queue) still plays.
+            // shortest running stream's queue) still plays. An empty queue
+            // has nothing to discard, so the host sees no new generation.
             publish_discard(producer());
             TRANSPORT.control.generation.fetch_add(1, Ordering::AcqRel);
         }
@@ -1003,6 +1004,17 @@ mod tests {
     }
 
     #[test]
+    fn reset_of_a_played_out_stream_discards_nothing() {
+        let (_guard, handle) = fresh();
+        write(handle, &[0; 16], false).unwrap();
+        assert_eq!(drain_into(&mut [0; 16]), 16);
+        let generation = TRANSPORT.control.generation.load(Ordering::Acquire);
+        reset_stream(handle).unwrap();
+        assert_eq!(discard(), 0);
+        assert_eq!(TRANSPORT.control.generation.load(Ordering::Acquire), generation);
+    }
+
+    #[test]
     fn reset_discards_without_rewinding_monotonic_producer() {
         let (_guard, handle) = fresh();
         write(handle, &[0; 16], false).unwrap();
@@ -1239,6 +1251,78 @@ mod tests {
             // Each stream's delay stays within its own buffer, in its bytes.
             let delay = output_delay(h).unwrap();
             assert!(delay > 0 && delay <= 4096, "{delay}");
+        }
+    }
+
+    #[test]
+    fn resampled_writers_drain_to_completion() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let a = open_stream().unwrap();
+        let b = open_stream().unwrap();
+        let c = open_stream().unwrap();
+        set_format(b, pcm::PCM_FORMAT_U8).unwrap();
+        set_channels(b, 1).unwrap();
+        set_rate(b, 22_050).unwrap();
+        set_fragment(b, (2 << 16) | 9).unwrap();
+        set_rate(c, 44_100).unwrap();
+        set_fragment(c, (2 << 16) | 11).unwrap();
+        set_fragment(a, (2 << 16) | 11).unwrap();
+        let mut remaining = [48_000u64 * 4, 22_050, 44_100 * 4];
+        let handles = [a, b, c];
+        let mut synced = [false; 3];
+        for _ in 0..2000 {
+            for (i, h) in handles.iter().enumerate() {
+                while remaining[i] > 0 {
+                    let n = remaining[i].min(1024) as usize;
+                    match write(*h, &vec![0x88u8; n], true) {
+                        Ok(w) => remaining[i] -= w as u64,
+                        Err(Errno::EAGAIN) => break,
+                        Err(e) => panic!("{e:?}"),
+                    }
+                }
+                if remaining[i] == 0 && !synced[i] {
+                    synced[i] = sync(*h).is_ok();
+                }
+            }
+            if synced.iter().all(|s| *s) {
+                return;
+            }
+            tick(256);
+        }
+        panic!(
+            "never drained: remaining {remaining:?} synced {synced:?} delays {:?}",
+            handles.map(|h| output_delay(h).unwrap())
+        );
+    }
+
+    #[test]
+    fn blocking_full_buffer_writes_make_progress_after_resampling() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let h = open_stream().unwrap();
+        set_format(h, pcm::PCM_FORMAT_U8).unwrap();
+        set_channels(h, 1).unwrap();
+        set_rate(h, 22_050).unwrap();
+        assert_eq!(set_fragment(h, (2 << 16) | 9).unwrap(), (2 << 16) | 9);
+        let mut written = 0;
+        let mut ticks = 0;
+        while written < 22_050 {
+            match write(h, &[0x88; 1024], false) {
+                Ok(n) => written += n,
+                Err(Errno::EAGAIN) => {
+                    tick(256);
+                    ticks += 1;
+                    assert!(ticks < 2_000, "stuck: written {written} delay {:?} space {:?} pending {}",
+                        output_delay(h), output_space(h), pending_bytes());
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+        while sync(h) == Err(Errno::EAGAIN) {
+            tick(256);
+            ticks += 1;
+            assert!(ticks < 4_000, "sync stuck: delay {:?} pending {}", output_delay(h), pending_bytes());
         }
     }
 

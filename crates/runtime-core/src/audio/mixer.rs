@@ -165,49 +165,62 @@ impl VoiceRing {
 /// Linear-interpolating sample-rate converter in 32.32 fixed point.
 ///
 /// `a` is the input frame at the integer part of the read position and
-/// `phase` the fractional part. A phase of zero reproduces input frames
-/// exactly, so a 48 kHz stereo S16 voice passes through bit for bit.
+/// `phase` the fractional part; `b`, when loaded, is the following frame.
+/// Both are taken out of the ring when first needed, so a program's whole
+/// buffer always drains, even one that waits for all of it to be free before
+/// writing again. A phase of zero reproduces input frames exactly, so a
+/// 48 kHz stereo S16 voice passes through bit for bit.
 #[derive(Clone, Copy, Debug)]
 pub struct Converter {
     step: u64,
     phase: u64,
     a: [i32; 2],
+    b: [i32; 2],
     primed: bool,
+    has_b: bool,
 }
 
 impl Converter {
     pub fn new(rate: u32) -> Self {
-        Self { step: (u64::from(rate) << 32) / u64::from(DEVICE_RATE), phase: 0, a: [0; 2], primed: false }
+        Self {
+            step: (u64::from(rate) << 32) / u64::from(DEVICE_RATE),
+            phase: 0,
+            a: [0; 2],
+            b: [0; 2],
+            primed: false,
+            has_b: false,
+        }
     }
 
     pub fn reset(&mut self) {
         self.phase = 0;
         self.primed = false;
+        self.has_b = false;
     }
 
-    /// Whether every consumed input frame has been fully emitted.
+    /// Whether every input frame taken from the ring has been fully emitted.
     fn idle(&self) -> bool {
-        !self.primed || self.phase >= ONE
+        !self.primed || (self.phase >= ONE && !self.has_b)
     }
 
-    /// Device frames renderable from the queued input without waiting for
-    /// more data. Exact for the non-flushing case, which the mixer relies on
-    /// so that its target never runs a playing voice short.
+    /// Device frames renderable from the converter's frames and the queued
+    /// input without waiting for more data. Exact for the non-flushing case,
+    /// which the mixer relies on so that its target never runs a playing
+    /// voice short.
     pub fn available(&self, ring: &VoiceRing, fmt: VoiceFormat, flush: bool) -> u64 {
         let fb = u64::from(fmt.frame_bytes().max(1));
-        let mut frames = ring.queued() / fb;
-        let phase = if self.primed {
-            self.phase
-        } else if frames == 0 {
+        let queued = ring.queued() / fb;
+        // Frames at positions 1..=`following` after `a` are available.
+        let (phase, following) = if self.primed {
+            (self.phase, queued + u64::from(self.has_b))
+        } else if queued == 0 {
             return 0;
         } else {
-            frames -= 1;
-            0
+            (0, queued - 1)
         };
-        // Frames 0 (= `a`) ..= `frames` are available. Output j sits at
-        // position phase + j*step and needs the frame after it unless it
-        // lands exactly on an input frame, or unless the tail is flushed.
-        let last = frames * ONE;
+        // Output j sits at phase + j*step. It needs the frame after it unless
+        // it lands exactly on an input frame, or unless the tail is flushed.
+        let last = following * ONE;
         let usable = if flush { last + ONE - 1 } else { last };
         if phase > usable {
             0
@@ -221,34 +234,42 @@ impl Converter {
     pub fn render(&mut self, ring: &mut VoiceRing, fmt: VoiceFormat, out: &mut [i32], flush: bool) -> usize {
         let fb = u64::from(fmt.frame_bytes().max(1));
         let max = out.len() / 2;
-        let mut avail = ring.queued() / fb;
+        let take = |ring: &mut VoiceRing| {
+            let frame = ring.decode(ring.consumer, fmt);
+            ring.consumer += fb;
+            frame
+        };
+        let avail = |ring: &VoiceRing| ring.queued() / fb;
         if !self.primed {
-            if avail == 0 {
+            if avail(ring) == 0 {
                 return 0;
             }
-            self.a = ring.decode(ring.consumer, fmt);
-            ring.consumer += fb;
-            avail -= 1;
+            self.a = take(ring);
             self.primed = true;
         }
         let mut n = 0;
         while n < max {
             while self.phase >= ONE {
-                if avail == 0 {
-                    return n;
+                if !self.has_b {
+                    if avail(ring) == 0 {
+                        return n;
+                    }
+                    self.b = take(ring);
                 }
-                self.a = ring.decode(ring.consumer, fmt);
-                ring.consumer += fb;
-                avail -= 1;
+                self.a = self.b;
+                self.has_b = false;
                 self.phase -= ONE;
+            }
+            if self.phase != 0 && !self.has_b && avail(ring) > 0 {
+                self.b = take(ring);
+                self.has_b = true;
             }
             let frame = if self.phase == 0 {
                 self.a
-            } else if avail > 0 {
-                let b = ring.decode(ring.consumer, fmt);
+            } else if self.has_b {
                 let f = self.phase as i64;
                 let lerp = |x: i32, y: i32| (i64::from(x) + ((i64::from(y - x) * f) >> 32)) as i32;
-                [lerp(self.a[0], b[0]), lerp(self.a[1], b[1])]
+                [lerp(self.a[0], self.b[0]), lerp(self.a[1], self.b[1])]
             } else if flush {
                 self.a
             } else {
