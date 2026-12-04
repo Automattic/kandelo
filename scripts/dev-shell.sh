@@ -73,6 +73,14 @@ if [ "${1:-}" = "--shell" ]; then
     fi
     shift 2
 fi
+# Reject an unknown or mistyped option before realizing any shell.
+# Otherwise it would run as the command, after a full SDK shell realization.
+case "${1:-}" in
+    --*)
+        echo "dev-shell.sh: unknown option '$1'; usage: $0 [--shell NAME] <command> [args...]" >&2
+        exit 2
+        ;;
+esac
 
 if [ $# -eq 0 ]; then
     echo "usage: $0 [--shell NAME] <command> [args...]" >&2

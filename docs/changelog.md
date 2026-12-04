@@ -163,6 +163,8 @@ front. Start the paragraph with the bold label shown below. A
 Update-assembly PRs consume already-reviewed fragments and need no new entry.
 An omission is appropriate for internal maintenance and test-only changes.
 The check also accepts the original `Changelog: none <reason>` format.
+A branch created before this check lacks `scripts/changelog`; the check
+fails within seconds and asks you to merge or rebase onto the base branch.
 The PR check also rejects empty fragments, unknown categories, invalid names,
 and a stale generated index. Existing fragments are not rewritten by CI.
 
