@@ -6,7 +6,7 @@ import { withNativeBatch } from "./webgl/native-batch.js";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { interruptUniformUpload } from "./webgl/uniform-upload.js";
 import { recordComparisonMemoryShape, lookupComparisonMemoryShape, getSnapshotComparatorModule } from "./process-snapshot-comparator";
-import { GroupProcessAddressSpace, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
+import { GroupProcessAddressSpace, ProcessAddressFault, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
 import { MemoryGroupProtocolFault } from "./memory-group-protocol";
 import { cpuImageKey, PLANAR_IMAGE_RECORD_BYTES, planarImageKey, planarImageRecord, type PlanarPlaneStorage } from "./webgl/cpu-image-storage.js";
 import { drawGpuScanout, readGpuScanout, scanoutNeedsReduction, type GpuScanoutStorage } from "./webgl/kms-scanout.js";
@@ -4309,6 +4309,8 @@ export class WasmPosixKernel {
               return 0;
             }
           } catch (caught) { rethrowNativeGlFault(caught);
+            // A refused copy-on-write break means no frame was free.
+            if (caught instanceof ProcessAddressFault && caught.reason === 'nomem') return -12;
             return -14;
           }
           // A host write into process memory is a mutation-epoch event, so a

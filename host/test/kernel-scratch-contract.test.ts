@@ -615,6 +615,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: 'Host27 requests removal by a Rust-issued group identity. Rust requires no images, replicas, objects or native pins before dropping its foreign resource and backing lease. The result is a scalar status, never a page list or retirement proof supplied by JS.',
   },
   {
+    key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.#breakGroupedCopyOnWrite::kernel-export-direct-use::breakPage(pid, address >>> 0)',
+    disposition: 'kernel-control', count: 1,
+    why: 'kernel_memory_group_break_cow takes two scalars: a pid and the virtual address the kernel Worker is about to write. Rust resolves the pid to its grouped image, decides whether the page breaks, picks the frame and rewrites the table. The i64 result is a physical address or a negative errno; no kernel pointer crosses.',
+  },
+  {
     key: 'host/src/group-memory-transport.ts::GroupMemoryTransport.sweepFileObjects::kernel-export-direct-use::sweep(this.group)',
     disposition: 'kernel-control', count: 1,
     why: 'This scalar group identity requests collection of Rust-owned objects. Rust derives last VMA/inode/BO holds and rechecks SDK/native pins under its allocator fence. No host logical-object lookup or page selection is involved.',

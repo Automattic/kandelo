@@ -4867,6 +4867,23 @@ pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut
         .map(|()| SNAPSHOT_BYTES as i32).unwrap_or_else(|error| -(error as i32))
 }
 
+/// The kernel Worker's copy-on-write break for a host write it makes between
+/// kernel entries into grouped process `pid`. Returns the physical address
+/// for virtual `address`, or a negative errno: `ENOMEM` (no free frame),
+/// `EFAULT` (no readable page there, or a staged mapping owns the table, as
+/// a copy-out racing a mapping change has always answered), `ESRCH`.
+/// Like the kernel's own stores, it takes no pause gate.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_break_cow(pid: u32, address: u32) -> i64 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.break_process_copy_on_write_page(&mut WasmHostIO, pid, address) {
+        Ok(physical) => i64::from(physical),
+        Err(Errno::EAGAIN) => -(Errno::EFAULT as i64),
+        Err(error) => -(error as i64),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_storage_sweep(group: u32) -> i32 {
     let _gkl = GklGuard::acquire();
@@ -18787,7 +18804,10 @@ pub extern "C" fn kernel_drain_wait_completions(
         // An interrupted sleep's `rem` is stored now, before the host can
         // publish the result the guest will read it beside.
         parks.drain(out, max_records, now, &mut |pid, addr, bytes| {
-            WasmHostIO.proc_write_bytes(pid as i32, addr, bytes) == 0
+            // Break copy-on-write in the kernel first; the host may not
+            // re-enter it. The shared table borrow above is no longer used.
+            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+            table.write_process_bytes(&mut WasmHostIO, pid, addr, bytes).is_ok()
         }) as i32
     });
     // Every decision above, the sweep's EINTRs included, is unpublished

@@ -88,8 +88,12 @@ break transport to break each copy-on-write page, then translates the range
 again, so the host never stores into a frame another image still reads. Reads
 and preflight checks never break. A process Worker's transport is its own
 task's channel (request 603), refused while that channel carries a request.
-The kernel Worker has no transport yet, so its writes to a copy-on-write page
-fault. A grouped source offers no engine observation by virtual address:
+The kernel Worker's transport is the `kernel_memory_group_break_cow` export,
+called through the scoped instance of the entry that makes the write. A Rust
+copy-out inside a kernel entry cannot re-enter the kernel, so
+`ProcessTable::write_process_bytes` breaks the range in Rust before it asks
+the host to write. Copy-outs not yet routed through it still fault on a
+copy-on-write page. A grouped source offers no engine observation by virtual address:
 the kernel Worker arms observations only on physical words Rust selected.
 
 Kernel image access outlives any one execution replica. Native channel listeners

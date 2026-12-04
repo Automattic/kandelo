@@ -992,6 +992,7 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_memory_group_storage_prepare",
   "kernel_memory_group_storage_snapshot",
   "kernel_memory_group_storage_sweep",
+  "kernel_memory_group_break_cow",
   "kernel_memory_group_task_action",
   "kernel_memory_group_task_receipt",
   "kernel_owned_mapping_finish",

@@ -2656,6 +2656,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_memory_group_storage_prepare"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_sweep"),
+        HostAdapterKernelExport::optional("kernel_memory_group_break_cow"),
         HostAdapterKernelExport::optional("kernel_memory_group_task_action"),
         HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),

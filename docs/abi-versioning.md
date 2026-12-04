@@ -43,8 +43,13 @@ breaks the same way. The host's access helper, compiled from
 and exports `private`, which breaks every copy-on-write page of a range
 before the write is translated. It adds rights bit `PRIVATE` (4) for wait
 and notify, and result code `NO_MEMORY` (-6). A process Worker serves each
-break as request 603 on its own idle channel. The kernel Worker does not yet
-have a break transport: its writes to a copy-on-write page still fault. Program ABI 56, its digest, the base
+break as request 603 on its own idle channel. The kernel Worker calls the new
+optional kernel export `kernel_memory_group_break_cow(pid, address) -> i64`
+for writes it makes between kernel entries: the physical address, or
+`-ENOMEM`, `-EFAULT` or `-ESRCH`. Copy-outs the kernel makes itself, inside
+an entry, break in Rust before the host write
+(`ProcessTable::write_process_bytes`). Kernel-side breaks take no pause gate.
+A copy-out refused for lack of a frame fails with `ENOMEM`. Program ABI 56, its digest, the base
 syscall table and the supported-program baseline are unchanged.
 
 ## Caller-sized getgroups capacity
