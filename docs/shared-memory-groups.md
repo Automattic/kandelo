@@ -313,17 +313,29 @@ Under the image's root growth lock, the kernel:
 Either way it rewrites every entry of the writer's table that names the
 frame. Each entry keeps its own rights and loses bit 2, so aliases inside
 one process never diverge. The copy, or the taken frame, joins the writer's
-payload. The kernel
-never rewrites another running image's table: the last remaining sharer
-keeps bit 2 and takes the frame on its own next store.
+payload. The kernel never rewrites another running image's table: the last
+remaining sharer keeps bit 2 and takes the frame on its own next store.
+
+A sibling thread's mapping change (`mmap`, `munmap`, `mprotect`, `mremap`
+or `brk`) can stay staged across kernel entries while its image is paused,
+for example while a file mapping is populated. A kernel copy-out to
+another thread of that image, blocked in a syscall, may then need a break.
+The break proceeds. The staged change keeps a snapshot of the table and
+its planned table; the break rewrites the entries that name the broken
+frame in both, as it rewrites the table, and the change no longer drops
+that frame's share when it finishes. Publication still matches the table,
+and cancel or rollback keeps the break. Once a change is published it
+holds the root lock until it finishes or rolls back within its own kernel
+entry.
 
 A refused break changes no entry and no count, and returns any frame it
 charged, so neither image sees a byte change. `ENOMEM` means no frame is
-free. `EAGAIN` means the root lock is held or the image has a staged
-mapping. `EFAULT` means the page is unmapped or `PROT_NONE`. A write-only
-page breaks like any other: the kernel copies its bytes whatever the
-guest's rights. Only an entry that cannot be put back after a failed table
-store poisons the storage owner.
+free. `EAGAIN` means the root lock is held: another kernel change to the
+table is in progress, such as a mapping being published. `EFAULT` means
+the page is unmapped or `PROT_NONE`. A write-only page breaks like any
+other: the kernel copies its bytes whatever the guest's rights. Only an
+entry that cannot be put back after a failed table store poisons the
+storage owner.
 
 ### Dropping shares
 
@@ -439,10 +451,6 @@ built as grouped alternatives today and must fix this first.
   event or a System V message. This happens only when the group's frame
   pool is exhausted. A bad output pointer already loses input the same way,
   with `EFAULT`.
-- **Copy-out during a staged mapping.** While a sibling thread's mapping
-  change is staged, a break answers `EAGAIN` for every copy-on-write page of
-  the image, even one the mapping does not touch. A kernel copy-out has no
-  retry, so it fails with `EFAULT`.
 - **Stale translation after a break.** The break parks no sibling thread. A
   sibling of the breaking image that loaded the old entry just before the
   rewrite can read the old frame for a few instructions. By then the other
